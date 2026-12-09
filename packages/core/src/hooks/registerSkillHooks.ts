@@ -13,6 +13,8 @@
  */
 
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { stripAnsiAndControl } from '../utils/textUtils.js';
+import { hookIfProblem } from './hook-if-condition.js';
 import type { SessionHooksManager } from './sessionHooksManager.js';
 import type { SkillHooksSettings, SkillConfig } from '../skills/types.js';
 import {
@@ -104,6 +106,17 @@ export function registerSkillHooks(
           hookConfig,
           { skillRoot: skill.skillRoot, trustGated: skill.level === 'project' },
         );
+
+        const ifProblem = hookIfProblem(hookConfig.if, eventName);
+        if (ifProblem) {
+          const source = `Skill "${stripAnsiAndControl(skill.name)}" ${eventName} hook`;
+          // eslint-disable-next-line no-console -- report configuration problems at activation even when debug logs are disabled
+          console.warn(
+            ifProblem === 'invalid'
+              ? `${source} has an invalid "if" condition. The hook runs without that condition.`
+              : `${source} sets "if" on an event without a tool. The hook will never run.`,
+          );
+        }
 
         registeredCount++;
         debugLogger.debug(

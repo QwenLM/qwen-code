@@ -928,6 +928,42 @@ describe('ManagedHookRuntime', () => {
       ]),
     ).toThrow('managed_hook_manifest_invalid');
   });
+
+  it('deduplicates managed HTTP hooks with different conditions', async () => {
+    const base = definition();
+    const config = { type: HookType.Http as const, url: 'https://example.com' };
+    const instance = runtime([
+      {
+        ...base,
+        hookId: 'project',
+        source: HooksConfigSource.Project,
+        config: { ...config, if: 'Read' },
+      },
+      {
+        ...base,
+        hookId: 'duplicate',
+        source: HooksConfigSource.Project,
+        config: { ...config, if: 'Edit' },
+      },
+      {
+        ...base,
+        hookId: 'user',
+        source: HooksConfigSource.User,
+        config: { ...config, if: 'Grep' },
+      },
+    ]);
+    const view = await instance.control('runtime-session', {
+      kind: 'hook-catalog',
+      pin,
+      operationId: 'catalog-http-if-deduplication',
+      sessionKey: key,
+    });
+    const hooks = view.catalog!.hooks;
+    expect(hooks.map((hook) => hook.hookId)).toEqual(['project', 'user']);
+    expect(hooks[0].plannerKey).toBeDefined();
+    expect(hooks[0].plannerKey).toBe(hooks[1].plannerKey);
+  });
+
   it('rejects non-string display metadata and unknown hook config fields', () => {
     for (const field of ['description', 'statusMessage'] as const)
       expect(() =>

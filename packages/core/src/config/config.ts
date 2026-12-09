@@ -4583,6 +4583,7 @@ export class Config {
                     signal,
                     (input['tool_call_id'] as string) || undefined,
                     request.registerTimeoutOutput,
+                    request.getPermissionContext,
                   );
                   break;
                 }
@@ -4598,6 +4599,7 @@ export class Config {
                     typeof input['duration_ms'] === 'number'
                       ? input['duration_ms']
                       : undefined,
+                    request.getPermissionContext,
                   );
                   break;
                 case 'PostToolUseFailure':
@@ -4613,6 +4615,7 @@ export class Config {
                     typeof input['duration_ms'] === 'number'
                       ? input['duration_ms']
                       : undefined,
+                    request.getPermissionContext,
                   );
                   break;
                 case 'PostToolBatch':
@@ -4642,6 +4645,7 @@ export class Config {
                       | undefined) || undefined,
                     signal,
                     request.registerTimeoutOutput,
+                    request.getPermissionContext,
                   );
                   break;
                 case 'PermissionDenied':
@@ -4653,6 +4657,7 @@ export class Config {
                       'classifier_blocked',
                     signal,
                     (input['tool_call_id'] as string) || undefined,
+                    request.getPermissionContext,
                   );
                   break;
                 case 'SubagentStart':

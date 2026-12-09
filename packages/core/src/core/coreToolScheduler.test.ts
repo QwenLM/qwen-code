@@ -5334,6 +5334,7 @@ describe('CoreToolScheduler', () => {
       'classifier_blocked',
       abortController.signal,
       'auto-denied',
+      expect.any(Function),
     );
     expect(execute).not.toHaveBeenCalled();
     expect(firstBatch(harness.onAllToolCallsComplete)[0].status).toBe('error');
@@ -10106,6 +10107,7 @@ describe('CoreToolScheduler request queueing', () => {
       'classifier_blocked',
       expect.any(AbortSignal),
       'pending-protected-write',
+      expect.any(Function),
     );
     expect(reportedCalls(onToolCallsUpdate).map((c) => c.status)).toContain(
       'error',

@@ -94,6 +94,8 @@ import {
 import { HookEventName, NotificationType } from '../hooks/types.js';
 import type { PostToolBatchToolCall } from '../hooks/types.js';
 import type { MessageBus } from '../confirmation-bus/message-bus.js';
+import type { GetHookPermissionContext } from '../confirmation-bus/types.js';
+import type { PermissionCheckContext } from '../permissions/types.js';
 import {
   COMBINED_PASS_TOLERANCE_FACTOR,
   truncateLlmContent,
@@ -644,6 +646,7 @@ async function safelyFirePostToolUseFailureHook(
   tool_call_id?: string,
   durationMs?: number,
   owner?: HookExecutionOwner,
+  getPermissionContext?: GetHookPermissionContext,
 ): Promise<PostToolHookResult<PostToolUseFailureHookResult>> {
   try {
     return await waitForPostToolHook<
@@ -663,6 +666,7 @@ async function safelyFirePostToolUseFailureHook(
         tool_call_id,
         durationMs,
         owner,
+        getPermissionContext,
       ),
     );
   } catch (error) {
@@ -2034,6 +2038,10 @@ export class CoreToolScheduler {
   private readonly hookOwners = new Map<
     string,
     HookExecutionOwner | undefined
+  >();
+  private readonly hookPermissionContexts = new WeakMap<
+    AnyToolInvocation,
+    GetHookPermissionContext
   >();
   private requestQueue: Array<{
     request: ToolCallRequestInfo | ToolCallRequestInfo[];
@@ -4282,6 +4290,10 @@ export class CoreToolScheduler {
             denyMessage,
             requiresUserInteraction,
           } = flowResult;
+          let getPermissionContext = this.rememberHookPermissionContext(
+            invocation,
+            pmCtx,
+          );
 
           // ---- L5: Final decision based on permission + ApprovalMode ----
           const approvalMode = getToolApprovalMode(this.config, canonicalName);
@@ -4398,6 +4410,10 @@ export class CoreToolScheduler {
                   : planShellAmbientWorkingDirectory,
             };
             toolParams = invocation.params as Record<string, unknown>;
+            getPermissionContext = this.rememberHookPermissionContext(
+              invocation,
+              { ...pmCtx, toolParams },
+            );
           }
 
           const planShellDecision = isPlanShellCall
@@ -4599,6 +4615,7 @@ export class CoreToolScheduler {
                         getAutoModePermissionDeniedReason(decision),
                         signal,
                         reqInfo.callId,
+                        getPermissionContext,
                       ),
                   ),
                 );
@@ -4990,6 +5007,7 @@ export class CoreToolScheduler {
                           undefined,
                           signal,
                           this.hookOwners.get(reqInfo.callId),
+                          getPermissionContext,
                         ),
                       ),
                     );
@@ -6595,6 +6613,15 @@ export class CoreToolScheduler {
     }
   }
 
+  private rememberHookPermissionContext(
+    invocation: AnyToolInvocation,
+    context: PermissionCheckContext,
+  ): GetHookPermissionContext {
+    const getPermissionContext = () => context;
+    this.hookPermissionContexts.set(invocation, getPermissionContext);
+    return getPermissionContext;
+  }
+
   private async _executeToolCallBody(
     scheduledCall: ScheduledToolCall,
     signal: AbortSignal,
@@ -6604,6 +6631,7 @@ export class CoreToolScheduler {
     const batch = this.activeRequest;
     const canonicalName = canonicalToolName(toolName);
     const invocation = scheduledCall.invocation;
+    const getPermissionContext = this.hookPermissionContexts.get(invocation);
     const toolInput = scheduledCall.request.args as Record<string, unknown>;
 
     // Normalize shell-escaped path params so Post hooks see actual
@@ -7345,6 +7373,7 @@ export class CoreToolScheduler {
                 callId,
                 elapsedExecutionMs(),
                 this.hookOwners.get(callId),
+                getPermissionContext,
               ),
             this.postToolUseFailureEndMeta,
           );
@@ -7473,6 +7502,7 @@ export class CoreToolScheduler {
                     callId,
                     elapsedExecutionMs(),
                     this.hookOwners.get(callId),
+                    getPermissionContext,
                   ),
               ),
             (r) => {
@@ -8063,6 +8093,7 @@ export class CoreToolScheduler {
                 callId,
                 elapsedExecutionMs(),
                 this.hookOwners.get(callId),
+                getPermissionContext,
               ),
             this.postToolUseFailureEndMeta,
           );
@@ -8500,6 +8531,7 @@ export class CoreToolScheduler {
                 callId,
                 elapsedExecutionMs(),
                 this.hookOwners.get(callId),
+                getPermissionContext,
               ),
             this.postToolUseFailureEndMeta,
           );
@@ -8552,6 +8584,7 @@ export class CoreToolScheduler {
                 callId,
                 elapsedExecutionMs(),
                 this.hookOwners.get(callId),
+                getPermissionContext,
               ),
             this.postToolUseFailureEndMeta,
           );
@@ -9351,6 +9384,10 @@ export class CoreToolScheduler {
         }
         const { finalPermission, pmForcedAsk, pmCtx, requiresUserInteraction } =
           flowResult;
+        const getPermissionContext = this.rememberHookPermissionContext(
+          pendingTool.invocation,
+          pmCtx,
+        );
 
         if (requiresUserInteraction) {
           continue;
@@ -9435,6 +9472,7 @@ export class CoreToolScheduler {
                           getAutoModePermissionDeniedReason(decision),
                           signal,
                           pendingTool.request.callId,
+                          getPermissionContext,
                         ),
                   ),
                 ),

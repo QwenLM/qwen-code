@@ -24959,6 +24959,54 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('qwen/settings preserves command and HTTP hook conditions through an edit', async () => {
+    const settings = makeCoreSettings();
+    const command = { type: 'command', command: 'audit', if: '${HOOK_RULE}' };
+    const http = {
+      type: 'http',
+      url: 'https://example.test/audit',
+      if: 'Edit(docs/**)',
+    };
+    (settings.user.originalSettings as Record<string, unknown>) = {
+      hooks: { PreToolUse: [{ hooks: [command, http] }] },
+    };
+    (settings.user.settings as Record<string, unknown>)['hooks'] = {
+      PreToolUse: [{ hooks: [{ ...command, if: 'Read(docs/**)' }, http] }],
+    };
+    const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
+    try {
+      const result = (await agent.extMethod('qwen/settings/getCore', {})) as {
+        user: {
+          hooks: Array<{ hook: { hooks: Array<Record<string, unknown>> } }>;
+        };
+      };
+      const definition = result.user.hooks[0]!.hook;
+      expect(definition.hooks).toMatchObject([command, http]);
+
+      definition.hooks[0]!['description'] = 'Edited description';
+      await agent.extMethod('qwen/settings/setHook', {
+        scope: 'user',
+        event: 'PreToolUse',
+        index: 0,
+        hook: definition,
+      });
+      expect(settings.setValue).toHaveBeenCalledWith(
+        SettingScope.User,
+        'hooks',
+        {
+          PreToolUse: [
+            {
+              hooks: [{ ...command, description: 'Edited description' }, http],
+            },
+          ],
+        },
+      );
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('qwen/settings/setHook rejects a blank exec command', async () => {
     const settings = makeCoreSettings();
     const { agent, agentPromise } = await bootCoreSettingsAgent(settings);

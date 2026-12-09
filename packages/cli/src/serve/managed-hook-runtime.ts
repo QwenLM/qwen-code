@@ -830,6 +830,9 @@ export class ManagedHookRuntime {
               errorMessage: 'Managed hook handler failed.',
             }
           : { ...definition.config };
+      // Hosted dispatch ignores HTTP conditions. Keep them out of the
+      // registry and planner keys while retaining the original recipe.
+      if (config.type === HookType.Http) delete config.if;
       native.set(config, definition);
       const source = definition.source ?? HooksConfigSource.System;
       if (source === HooksConfigSource.Session) {

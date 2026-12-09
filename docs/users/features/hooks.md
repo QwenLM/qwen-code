@@ -424,7 +424,7 @@ Hooks fire at specific points during a Qwen Code session. Different events suppo
 
 ### Filter tool hooks by their arguments with `if`
 
-`matcher` picks tools by name. To also pick by arguments, set `if` on an individual command, HTTP or prompt hook. It holds one permission rule, written the same way as an entry in `permissions.deny`, and the hook runs only for the tool calls that a deny rule with the same text would deny. A hook that does not match is not started at all.
+`matcher` picks tools by name. To also pick by arguments, set `if` on an individual command, HTTP or prompt hook. It uses the same rule syntax and matcher as `permissions.deny`. Only matching calls start the hook.
 
 ```json
 {
@@ -449,6 +449,7 @@ Hooks fire at specific points during a Qwen Code session. Different events suppo
 - Rules do not look inside `$(...)` or backticks. A Bash or Monitor `if` therefore always matches a command that contains them, so `Bash(rm *)` runs for `echo $(date)` as well as for `echo $(rm -rf build)`.
 - Path rules follow the permission rules: `Edit(*.ts)` matches only TypeScript files in the project root, and `Edit(**/*.ts)` matches them at any depth. `Edit(...)` also covers `write_file`, and `Read(...)` also covers `grep_search`, `glob` and `list_directory`.
 - `if` is evaluated on `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest` and `PermissionDenied`. On any other event, including `PostToolBatch`, a hook with `if` never runs, and loading it prints a warning.
+- `PreToolUse` checks the input before the tool validates and normalizes it. Sequential hooks check after each earlier hook's changes. Some permission parameters, such as a saved workflow's script digest, become available during permission checking. Before those values are known, a hook can run when the other parts of the rule match. A `PermissionRequest` hook requires the derived values to match before it can run.
 - One rule per hook: there is no `&&`, `||` or list form. To run on several conditions, add one hook per condition. Copies of the same hook with different `if` values are kept apart, so each runs when its own condition matches.
 - An `if` that is not a permission rule, such as `"Bash(rm *"`, is ignored with a warning, and the hook runs as if it had no condition. An empty string also means no condition.
 - `if` is a filter, not a guarantee: a command can reach the same effect in a way the rule does not name. Use `permissions.deny` to forbid an action.

@@ -39,6 +39,7 @@ import { logHookCall } from '../telemetry/loggers.js';
 import { runWithAgentContext } from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { promptIdContext } from '../utils/promptIdContext.js';
+import { normalizeToolNameForProvider } from '../utils/tool-name-utils.js';
 
 // Mock the telemetry loggers module
 vi.mock('../telemetry/loggers.js', () => ({
@@ -80,6 +81,7 @@ describe('HookEventHandler', () => {
     );
 
   beforeEach(() => {
+    vi.mocked(logHookCall).mockClear();
     mockConfig = createBaseConfig();
 
     mockHookPlanner = {
@@ -943,6 +945,100 @@ describe('HookEventHandler', () => {
 
       expect(result.success).toBe(true);
       expect(mockHookRunner.executeHooksParallel).not.toHaveBeenCalled();
+    });
+
+    it('uses a sequential replacement for registry and session conditions', async () => {
+      const rewrite = commandHook('rewrite');
+      const oldPath = guard('Read(drafts/**)', 'old-path');
+      const newPath = guard('Read(docs/**)', 'new-path');
+      const updatedInput = { file_path: '/test/cwd/docs/today.md' };
+      const runner = new RealHookRunner();
+      const execute = vi
+        .spyOn(runner, 'executeHook')
+        .mockImplementation(async (hookConfig, eventName) => ({
+          hookConfig,
+          eventName,
+          success: true,
+          duration: 0,
+          ...(hookConfig === rewrite && {
+            output: { hookSpecificOutput: { updatedInput } },
+          }),
+        }));
+      arrange([rewrite, oldPath], { sequential: true });
+      vi.mocked(mockSessionHooksManager.getMatchingHooks).mockReturnValue([
+        {
+          hookId: 'new-path',
+          config: newPath,
+          matcher: 'Read',
+          eventName: HookEventName.PreToolUse,
+        },
+      ]);
+
+      await createHandler(mockConfig, runner).firePreToolUseEvent(
+        'read_file',
+        { file_path: '/test/cwd/drafts/today.md' },
+        'toolu_123',
+        PermissionMode.Default,
+      );
+
+      expect(execute.mock.calls.map(([config]) => config)).toEqual([
+        rewrite,
+        newPath,
+      ]);
+      expect(execute.mock.calls[1]?.[2]).toMatchObject({
+        tool_input: updatedInput,
+      });
+    });
+
+    it('matches a registered MCP permission alias on a tool event', async () => {
+      const alias = 'mcp__manuals__page.read';
+      const tool = normalizeToolNameForProvider(alias);
+      const condition = guard(alias);
+      const getPermissionAliases = vi.fn().mockReturnValue([alias]);
+      Object.assign(mockConfig, {
+        getToolRegistry: () => ({
+          getPermissionAliases,
+          getMcpToolIdentity: () => ({
+            serverName: 'manuals',
+            serverToolName: 'page.read',
+          }),
+        }),
+      });
+      arrange([condition]);
+
+      await hookEventHandler.firePreToolUseEvent(
+        tool,
+        { page: 'index' },
+        'toolu_123',
+        PermissionMode.Default,
+      );
+
+      expect(getPermissionAliases).toHaveBeenCalledWith(tool);
+      expectRan([condition], HookEventName.PreToolUse);
+    });
+
+    it('uses checked permission parameters without adding them to hook input', async () => {
+      const matching = guard('Workflow(name:index,sha256:stored)', 'matching');
+      const missing = guard('Workflow(name:index,sha256:other)', 'missing');
+      arrange([missing, matching]);
+
+      await hookEventHandler.firePermissionRequestEvent(
+        'workflow',
+        { name: 'index' },
+        PermissionMode.Default,
+        undefined,
+        undefined,
+        undefined,
+        () => ({
+          toolName: 'workflow',
+          toolParams: { name: 'index', sha256: 'stored' },
+        }),
+      );
+
+      expectRan([matching], HookEventName.PermissionRequest);
+      expect(inputOf<{ tool_input: unknown }>().tool_input).toEqual({
+        name: 'index',
+      });
     });
 
     it('never runs a hook with if on an event without a tool', async () => {

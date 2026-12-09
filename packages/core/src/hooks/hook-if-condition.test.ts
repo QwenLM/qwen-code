@@ -149,6 +149,7 @@ describe('hookRunsForIf', () => {
   it('ignores a condition that is not a rule', () => {
     expect(runsOn('Bash(rm *', HookEventName.PreToolUse)).toBe(true);
     expect(runsOn(7, HookEventName.PreToolUse)).toBe(true);
+    expect(runsOn('Read)', HookEventName.PreToolUse)).toBe(true);
   });
 
   it('applies a rule on tool events and never runs elsewhere', () => {
@@ -167,17 +168,56 @@ describe('hookIfProblem', () => {
     ).toBeUndefined();
   });
 
-  it.each([[42], ['  '], ['Bash(git *']])(
-    'rejects %j as invalid',
-    (condition) => {
-      expect(hookIfProblem(condition, HookEventName.PreToolUse)).toBe(
-        'invalid',
-      );
-    },
-  );
+  it.each([
+    [42],
+    ['  '],
+    ['Read('],
+    ['Read)'],
+    ['(Read)'],
+    ['Bash(printf x))'],
+    ['Read(notes) || Edit(notes)'],
+  ])('rejects %j as invalid', (condition) => {
+    expect(hookIfProblem(condition, HookEventName.PreToolUse)).toBe('invalid');
+  });
+
+  it.each([
+    'Read',
+    'Custom.Tool-Name',
+    'mcp__docs__page.*',
+    'Read(notes (2026).md)',
+    'Read(notes (draft.md)',
+    'Read(notes))',
+    "Bash(printf '(')",
+  ])('keeps valid rule syntax %j', (condition) => {
+    expect(hookIfProblem(condition, HookEventName.PreToolUse)).toBeUndefined();
+  });
 
   it('flags a rule on an event without a tool', () => {
     expect(hookIfProblem('Bash', HookEventName.Stop)).toBe('event');
     expect(hookIfProblem('Bash', HookEventName.PostToolBatch)).toBe('event');
   });
+});
+
+it('retains the known scope of a workflow rule before derived data is ready', () => {
+  const condition = 'Workflow(name:index,sha256:stored)';
+  expect(runs(condition, 'workflow', { name: 'index' })).toBe(true);
+  expect(runs(condition, 'workflow', { name: 'other' })).toBe(false);
+  expect(
+    runs(
+      condition,
+      'workflow',
+      { name: 'index' },
+      HookEventName.PermissionRequest,
+    ),
+  ).toBe(false);
+});
+
+it('treats a literal parenthesis as part of a path condition', () => {
+  const condition = 'Read(./docs/notes (draft.md)';
+  expect(
+    runs(condition, 'read_file', { file_path: '/repo/docs/notes (draft.md' }),
+  ).toBe(true);
+  expect(
+    runs(condition, 'read_file', { file_path: '/repo/docs/index.md' }),
+  ).toBe(false);
 });

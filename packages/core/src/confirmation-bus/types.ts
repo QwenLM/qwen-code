@@ -6,6 +6,7 @@
 
 import type { HookExecutionOwner } from '../hooks/hook-execution-context.js';
 import type { HookOutput } from '../hooks/types.js';
+import type { PermissionCheckContext } from '../permissions/types.js';
 import type { FunctionCall } from '@google/genai';
 import type {
   ToolConfirmationOutcome,
@@ -111,6 +112,8 @@ export type RegisterHookTimeoutOutput = (
   getOutput: () => HookOutput | undefined,
 ) => void;
 
+export type GetHookPermissionContext = () => PermissionCheckContext | undefined;
+
 export interface HookExecutionRequest {
   owner: HookExecutionOwner | undefined;
   type: MessageBusType.HOOK_EXECUTION_REQUEST;
@@ -121,6 +124,8 @@ export interface HookExecutionRequest {
   signal?: AbortSignal;
   /** In-process callback for a hook decision if waiting for the batch times out. */
   registerTimeoutOutput?: RegisterHookTimeoutOutput;
+  /** Invocation data for condition matching, kept out of the hook input. */
+  getPermissionContext?: GetHookPermissionContext;
 }
 
 export interface HookExecutionResponse {

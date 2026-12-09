@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
+import type {
+  GetHookPermissionContext,
+  HookProgress,
+} from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
 import {
@@ -1973,6 +1976,7 @@ export async function fireSessionPermissionDeniedForAutoMode(
   callId: string,
   signal?: AbortSignal,
   owner = captureHookExecutionOwner(config),
+  ...permissionContext: [getPermissionContext?: GetHookPermissionContext]
 ): Promise<void> {
   if (
     !config.getDisableAllHooks?.() &&
@@ -1989,6 +1993,7 @@ export async function fireSessionPermissionDeniedForAutoMode(
             getAutoModePermissionDeniedReason(decision),
             signal,
             callId,
+            ...permissionContext,
           ),
       );
     } catch (hookError) {
@@ -18308,6 +18313,16 @@ export class Session implements SessionContext {
         const toolUseId = generateToolUseId();
         const hooksEnabledForTool = !this.config.getDisableAllHooks?.();
         const messageBusForTool = this.config.getMessageBus?.();
+        const getAppPermissionContext: GetHookPermissionContext | undefined =
+          appExecution &&
+          (() => ({
+            toolName: policyToolName,
+            toolAliases: appExecution.tool.permissionAliases,
+            mcpIdentity: {
+              serverName: appExecution.tool.serverName,
+              serverToolName: appExecution.tool.serverToolName,
+            },
+          }));
         let preToolUseAsk: PreToolUseAsk | undefined;
         if (hooksEnabledForTool && messageBusForTool) {
           const preHookResult = await firePreToolUseHook(
@@ -18319,6 +18334,7 @@ export class Session implements SessionContext {
             activeToolAbortSignal,
             callId,
             hookOwner,
+            getAppPermissionContext,
           );
           preToolUseContext = preHookResult.additionalContext;
           const preHookCancellation = cancelBeforeExecutionIfAborted(toolName);
@@ -18428,6 +18444,7 @@ export class Session implements SessionContext {
         let approvalMode = this.config.getApprovalMode();
 
         let toolBuildSucceeded = false;
+        let getResultPermissionContext = getAppPermissionContext;
         try {
           const buildInvocation = (input: Record<string, unknown>) => {
             const built = appExecution
@@ -18446,6 +18463,13 @@ export class Session implements SessionContext {
           let invocation = buildInvocation(args);
           builtInvocation = invocation;
           toolBuildSucceeded = true;
+          let permissionMatchParams: Record<string, unknown> | undefined;
+          getResultPermissionContext = () => ({
+            toolName: policyToolName,
+            toolParams: permissionMatchParams,
+            toolAliases: invocation.permissionAliases,
+            mcpIdentity: invocation.mcpIdentity,
+          });
           // A complete call that builds is the model's recovery, as when the
           // scheduler clears a tool's retry counts on passing validation.
           toolLoopState?.partialEditRefusals?.delete(toolName);
@@ -18586,6 +18610,7 @@ export class Session implements SessionContext {
             denyMessage,
             requiresUserInteraction,
           } = flowResult;
+          permissionMatchParams = pmCtx.toolParams;
 
           // ---- L5: ApprovalMode overrides ----
           approvalMode = getToolApprovalMode(this.config, policyToolName);
@@ -18623,6 +18648,7 @@ export class Session implements SessionContext {
                   : planShellAmbientWorkingDirectory,
             };
             toolParams = invocation.params as Record<string, unknown>;
+            permissionMatchParams = toolParams;
           }
 
           const planShellDecision = isPlanShellCall
@@ -18797,6 +18823,7 @@ export class Session implements SessionContext {
               callId,
               abortSignal,
               hookOwner,
+              () => ctx,
             );
             const permissionDeniedHookCancellation =
               cancelBeforeExecutionIfAborted(toolName);
@@ -19131,6 +19158,7 @@ export class Session implements SessionContext {
                 undefined,
                 activeToolAbortSignal,
                 hookOwner,
+                () => pmCtx,
               );
               const permissionHookCancellation =
                 cancelBeforeExecutionIfAborted(toolName);
@@ -19374,6 +19402,7 @@ export class Session implements SessionContext {
                       }
                       cleanupSubAgentTracking();
                       invocation = replacement;
+                      permissionMatchParams = replacementFlow.pmCtx.toolParams;
                       args = replacementArgs;
                       confirmationDetails = replacementDetails;
                       trackAgentInvocation();
@@ -20605,6 +20634,7 @@ export class Session implements SessionContext {
               callId,
               elapsedExecutionMs(),
               hookOwner,
+              getResultPermissionContext,
             );
 
             if (activeToolAbortSignal.aborted && !movedToBackground) {
@@ -20683,6 +20713,7 @@ export class Session implements SessionContext {
                 callId,
                 elapsedExecutionMs(),
                 hookOwner,
+                getResultPermissionContext,
               );
               failureContext = failureHookResult.additionalContext;
               await this.emitHookArtifactsNotification({
@@ -20976,6 +21007,7 @@ export class Session implements SessionContext {
                 callId,
                 elapsedExecutionMs(),
                 hookOwner,
+                getResultPermissionContext,
               );
               failureContext = failureHookResult.additionalContext;
               await this.emitHookArtifactsNotification({

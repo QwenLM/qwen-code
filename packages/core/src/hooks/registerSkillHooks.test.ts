@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   registerSkillHooks,
   unregisterSkillHooks,
@@ -188,6 +188,35 @@ describe('registerSkillHooks', () => {
     expect(register(skill)).toBe(0);
 
     expect(preToolUseHooks()).toHaveLength(1);
+  });
+
+  it('warns once for malformed and non-tool skill hook conditions', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const skill = testSkill({
+        ...preToolUse(
+          '',
+          { ...command('audit-read'), if: 'Read(' },
+          { ...command('audit-shell'), if: 'Bash' },
+        ),
+        [HookEventName.Stop]: [
+          { hooks: [{ ...command('audit-stop'), if: 'Read' }] },
+        ],
+      });
+
+      expect(register(skill)).toBe(3);
+      expect(register(skill)).toBe(0);
+      expect(warn.mock.calls).toEqual([
+        [
+          'Skill "test-skill" PreToolUse hook has an invalid "if" condition. The hook runs without that condition.',
+        ],
+        [
+          'Skill "test-skill" Stop hook sets "if" on an event without a tool. The hook will never run.',
+        ],
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('still registers a same-command hook from a different skill', () => {

@@ -944,6 +944,10 @@ describe('HookSystem', () => {
 
   const signal = new AbortController().signal;
   const input = { command: 'ls -la' };
+  const getPermissionContext = () => ({
+    toolName: 'run_shell_command',
+    toolParams: input,
+  });
   const response = { output: 'file1.txt\nfile2.txt' };
   const suggestions: PermissionSuggestion[] = [
     { type: 'toolAlwaysAllow', tool: 'Bash' },
@@ -1057,9 +1061,10 @@ describe('HookSystem', () => {
         signal,
         'call-pre',
         vi.fn(),
+        getPermissionContext,
       ],
       required: ['Bash', input, 'toolu-default', PermissionMode.Default],
-      defaults: [undefined, undefined, undefined],
+      defaults: [undefined, undefined, undefined, undefined],
     },
     {
       method: 'firePostToolUseEvent',
@@ -1074,6 +1079,7 @@ describe('HookSystem', () => {
         signal,
         'call-post',
         57,
+        getPermissionContext,
       ],
       required: [
         'Bash',
@@ -1082,7 +1088,7 @@ describe('HookSystem', () => {
         'toolu-default',
         PermissionMode.Default,
       ],
-      defaults: [undefined, undefined, undefined],
+      defaults: [undefined, undefined, undefined, undefined],
     },
     {
       method: 'firePostToolUseFailureEvent',
@@ -1098,9 +1104,17 @@ describe('HookSystem', () => {
         signal,
         'call-failed',
         83,
+        getPermissionContext,
       ],
       required: ['toolu-default', 'Bash', input, 'Error occurred'],
-      defaults: [undefined, undefined, undefined, undefined, undefined],
+      defaults: [
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ],
     },
     {
       method: 'firePostToolBatchEvent',
@@ -1139,9 +1153,17 @@ describe('HookSystem', () => {
       method: 'firePermissionRequestEvent',
       event: HookEventName.PermissionRequest,
       outputType: PermissionRequestHookOutput,
-      args: ['Bash', input, PermissionMode.Yolo, suggestions, signal, vi.fn()],
+      args: [
+        'Bash',
+        input,
+        PermissionMode.Yolo,
+        suggestions,
+        signal,
+        vi.fn(),
+        getPermissionContext,
+      ],
       required: ['ReadFile', { file_path: '/test.txt' }, PermissionMode.Plan],
-      defaults: [undefined, undefined, undefined],
+      defaults: [undefined, undefined, undefined, undefined],
     },
     {
       method: 'firePermissionDeniedEvent',
@@ -1154,6 +1176,7 @@ describe('HookSystem', () => {
         'classifier_blocked',
         signal,
         'call-denied',
+        getPermissionContext,
       ],
       required: [
         'ReadFile',
@@ -1161,7 +1184,7 @@ describe('HookSystem', () => {
         'toolu-default',
         'classifier_unavailable',
       ],
-      defaults: [undefined, undefined],
+      defaults: [undefined, undefined, undefined],
     },
     {
       method: 'fireSubagentStartEvent',

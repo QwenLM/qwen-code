@@ -9,6 +9,7 @@ import type { HookExecutionOwner } from '../hooks/hook-execution-context.js';
 import type { MessageBus } from '../confirmation-bus/message-bus.js';
 import { MessageBusType } from '../confirmation-bus/types.js';
 import type {
+  GetHookPermissionContext,
   HookExecutionRequest,
   HookExecutionResponse,
 } from '../confirmation-bus/types.js';
@@ -139,6 +140,7 @@ export async function firePreToolUseHook(
   signal?: AbortSignal,
   tool_call_id?: string,
   owner?: HookExecutionOwner,
+  getPermissionContext?: GetHookPermissionContext,
 ): Promise<PreToolUseHookResult> {
   if (!messageBus) {
     return { shouldProceed: true };
@@ -153,6 +155,7 @@ export async function firePreToolUseHook(
         type: MessageBusType.HOOK_EXECUTION_REQUEST,
         owner,
         eventName: 'PreToolUse',
+        ...(getPermissionContext && { getPermissionContext }),
         input: {
           permission_mode: permissionMode,
           tool_name: toolName,
@@ -269,6 +272,7 @@ export async function firePostToolUseHook(
   tool_call_id?: string,
   durationMs?: number,
   owner?: HookExecutionOwner,
+  getPermissionContext?: GetHookPermissionContext,
 ): Promise<PostToolUseHookResult> {
   if (!messageBus) {
     return { shouldStop: false };
@@ -283,6 +287,7 @@ export async function firePostToolUseHook(
         type: MessageBusType.HOOK_EXECUTION_REQUEST,
         owner,
         eventName: 'PostToolUse',
+        ...(getPermissionContext && { getPermissionContext }),
         input: {
           permission_mode: permissionMode,
           tool_name: toolName,
@@ -371,6 +376,7 @@ export async function firePostToolUseFailureHook(
   tool_call_id?: string,
   durationMs?: number,
   owner?: HookExecutionOwner,
+  getPermissionContext?: GetHookPermissionContext,
 ): Promise<PostToolUseFailureHookResult> {
   if (!messageBus) {
     return {};
@@ -385,6 +391,7 @@ export async function firePostToolUseFailureHook(
         type: MessageBusType.HOOK_EXECUTION_REQUEST,
         owner,
         eventName: 'PostToolUseFailure',
+        ...(getPermissionContext && { getPermissionContext }),
         input: {
           permission_mode: permissionMode,
           tool_use_id: toolUseId,
@@ -611,6 +618,7 @@ export async function firePermissionRequestHook(
   permissionSuggestions?: PermissionSuggestion[],
   signal?: AbortSignal,
   owner?: HookExecutionOwner,
+  getPermissionContext?: GetHookPermissionContext,
 ): Promise<PermissionRequestHookResult> {
   if (!messageBus) {
     return { hasDecision: false };
@@ -625,6 +633,7 @@ export async function firePermissionRequestHook(
         type: MessageBusType.HOOK_EXECUTION_REQUEST,
         owner,
         eventName: 'PermissionRequest',
+        ...(getPermissionContext && { getPermissionContext }),
         input: {
           tool_name: toolName,
           tool_input: toolInput,

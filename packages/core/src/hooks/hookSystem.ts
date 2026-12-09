@@ -7,7 +7,10 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { statSync } from 'node:fs';
-import type { RegisterHookTimeoutOutput } from '../confirmation-bus/types.js';
+import type {
+  GetHookPermissionContext,
+  RegisterHookTimeoutOutput,
+} from '../confirmation-bus/types.js';
 import { splitListEntries } from './hook-matcher.js';
 import type { Config } from '../config/config.js';
 import { HookRegistry } from './hookRegistry.js';
@@ -557,6 +560,7 @@ export class HookSystem {
     signal?: AbortSignal,
     tool_call_id?: string,
     registerTimeoutOutput?: RegisterHookTimeoutOutput,
+    getPermissionContext?: GetHookPermissionContext,
   ): Promise<DefaultHookOutput | undefined> {
     const result = await this.hookEventHandler.firePreToolUseEvent(
       toolName,
@@ -566,6 +570,7 @@ export class HookSystem {
       signal,
       tool_call_id,
       registerTimeoutOutput,
+      getPermissionContext,
     );
     return result.finalOutput
       ? createHookOutput('PreToolUse', result.finalOutput)
@@ -584,6 +589,7 @@ export class HookSystem {
     signal?: AbortSignal,
     tool_call_id?: string,
     durationMs?: number,
+    getPermissionContext?: GetHookPermissionContext,
   ): Promise<DefaultHookOutput | undefined> {
     const result = await this.hookEventHandler.firePostToolUseEvent(
       toolName,
@@ -594,6 +600,7 @@ export class HookSystem {
       signal,
       tool_call_id,
       durationMs,
+      getPermissionContext,
     );
     return result.finalOutput
       ? createHookOutput('PostToolUse', result.finalOutput)
@@ -613,6 +620,7 @@ export class HookSystem {
     signal?: AbortSignal,
     tool_call_id?: string,
     durationMs?: number,
+    getPermissionContext?: GetHookPermissionContext,
   ): Promise<DefaultHookOutput | undefined> {
     const result = await this.hookEventHandler.firePostToolUseFailureEvent(
       toolUseId,
@@ -624,6 +632,7 @@ export class HookSystem {
       signal,
       tool_call_id,
       durationMs,
+      getPermissionContext,
     );
     return result.finalOutput
       ? createHookOutput('PostToolUseFailure', result.finalOutput)
@@ -778,6 +787,7 @@ export class HookSystem {
     permissionSuggestions?: PermissionSuggestion[],
     signal?: AbortSignal,
     registerTimeoutOutput?: RegisterHookTimeoutOutput,
+    getPermissionContext?: GetHookPermissionContext,
   ): Promise<DefaultHookOutput | undefined> {
     const result = await this.hookEventHandler.firePermissionRequestEvent(
       toolName,
@@ -786,6 +796,7 @@ export class HookSystem {
       permissionSuggestions,
       signal,
       registerTimeoutOutput,
+      getPermissionContext,
     );
     return result.finalOutput
       ? createHookOutput('PermissionRequest', result.finalOutput)
@@ -802,6 +813,7 @@ export class HookSystem {
     reason: PermissionDeniedReason,
     signal?: AbortSignal,
     tool_call_id?: string,
+    getPermissionContext?: GetHookPermissionContext,
   ): Promise<DefaultHookOutput | undefined> {
     const result = await this.hookEventHandler.firePermissionDeniedEvent(
       toolName,
@@ -810,6 +822,7 @@ export class HookSystem {
       reason,
       signal,
       tool_call_id,
+      getPermissionContext,
     );
     return result.finalOutput
       ? createHookOutput('PermissionDenied', result.finalOutput)
