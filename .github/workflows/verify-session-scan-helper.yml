@@ -117,7 +117,7 @@ jobs:
             packages/core/vendor/session-scan/src/qwen-session-scan.rs
 
       - name: 'Run Rust unit tests'
-        if: "${{ matrix.target == 'x64-linux' }}"
+        if: "${{ matrix.rust_target == '' }}"
         run: |-
           QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 rustc --edition=2021 -O -D warnings --test \
             -o "${RUNNER_TEMP}/qwen-session-scan-tests" \

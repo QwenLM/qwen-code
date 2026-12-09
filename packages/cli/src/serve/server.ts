@@ -2827,6 +2827,16 @@ export function createServeApp(
     opts.profile === 'hosted-harness'
       ? createHostedHarnessContract(opts.hostedHarnessCapabilityDigest!)
       : undefined;
+  // Must precede the Hosted routes: a Hosted turn's trace parent is this span.
+  app.use(
+    daemonTelemetryMiddleware(
+      createDaemonTelemetryWorkspaceResolver(
+        workspaceRegistry,
+        primaryBoundWorkspace,
+      ),
+      deps.recordDaemonRequest,
+    ),
+  );
   installHostedHarnessContractMiddleware(app, hostedHarness);
   let stopHostedPackagePreparation: (() => Promise<void>) | undefined;
   let stopHostedWorkPoll: (() => Promise<void>) | undefined;
@@ -2995,16 +3005,6 @@ export function createServeApp(
     requireAuth: opts.requireAuth === true,
     trustedLoopbackMode,
   });
-
-  app.use(
-    daemonTelemetryMiddleware(
-      createDaemonTelemetryWorkspaceResolver(
-        workspaceRegistry,
-        primaryBoundWorkspace,
-      ),
-      deps.recordDaemonRequest,
-    ),
-  );
 
   const buildWorkspaceCtx = createBuildWorkspaceCtx(primaryBoundWorkspace);
   registerSshWorkspaceBoundary(app, workspaceRegistry);

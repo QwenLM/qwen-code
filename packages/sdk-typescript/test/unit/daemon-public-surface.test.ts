@@ -1141,6 +1141,8 @@ it('mirrors runtime.nativeScanner as an additive path-free optional member', () 
         disabled: boolean;
         sessionScanShipped: boolean;
         expectedPackage?: string;
+        retired?: true;
+        retiredReason?: string;
       }
     | undefined
   >();
