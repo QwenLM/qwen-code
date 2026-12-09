@@ -6749,19 +6749,40 @@ export function useComposerCore(
       const files = pastedFilesRef.current;
       // Managed shell admission is asynchronous, so the selected match stays
       // in the editor as the live draft until the host accepts; a refused
-      // admission never calls this and leaves the draft intact.
+      // admission never calls this and leaves the draft intact. Capture the
+      // submitted draft identity and revision so a late acceptance never
+      // clears newer edits the user typed while admission was pending.
+      const draftStorageKey = draftIdentityRef.current.storageKey;
+      let editsAtSubmit: number | undefined;
+      let armed = false;
+      let committed = false;
       const commitAccepted = () => {
+        if (committed) return;
+        committed = true;
         onDismissFollowupRef.current?.();
         shellHistoryActionsRef.current.push(text);
         shellHistoryActionsRef.current.reset();
         historyDraftComposerTagsRef.current.shell = null;
         if (oneShotShellModeRef.current) setShellMode(false);
+        const currentView = viewRef.current;
+        const editorText = currentView
+          ? currentView.state.doc.toString()
+          : mobileTextRef.current;
+        if (
+          armed &&
+          (draftIdentityRef.current.storageKey !== draftStorageKey ||
+            editorText !== match ||
+            (draftStorageKey !== undefined &&
+              composerDraftEdits.get(draftStorageKey) !== editsAtSubmit))
+        ) {
+          return;
+        }
         pastedImagesRef.current = [];
         pastedFilesRef.current = [];
         restoredInputAnnotationsRef.current = [];
         setPastedImages([]);
         setPastedFiles([]);
-        forgetDraftAttachments(draftIdentityRef.current.storageKey);
+        forgetDraftAttachments(draftStorageKey);
         replaceEditorText('');
       };
       const accepted = onSubmitRef.current(
@@ -6777,6 +6798,10 @@ export function useComposerCore(
         // re-arm persistence and schedule the save explicitly.
         historyBrowseActiveRef.current = false;
         scheduleDraftSaveRef.current();
+        armed = true;
+        editsAtSubmit = draftStorageKey
+          ? composerDraftEdits.get(draftStorageKey)
+          : undefined;
         return;
       }
       commitAccepted();
