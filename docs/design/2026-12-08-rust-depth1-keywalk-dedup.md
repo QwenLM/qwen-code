@@ -45,7 +45,7 @@ Behaviour must stay identical, so the evidence is differential rather than asser
   - `summarize-usage --files-stdin --threads 1`: identical, 52,481,552 bytes, same sha256.
   - `search-sessions` over every project's chats directory with three queries (`timestamp`, `forkedFrom`, `assistant`): identical for all three.
   - `summarize-usage --files-stdin` at default thread count: same byte count and same line multiset, different byte order. **Control:** the pre-change helper run twice against itself also differs byte-for-byte with the same line multiset, so the ordering is inherent to multi-threaded completion order, not introduced here.
-- Performance, three interleaved rounds on the same snapshot at `--threads 1`: median 82.6 s before, 79.5 s after. The per-round ranges overlap (81.1–86.8 s before, 78.0–83.8 s after), so this is read as no regression rather than a measured speedup.
+- Performance, three interleaved rounds on the same snapshot at `--threads 1`, re-measured on the merged tree: median 101.3 s before, 91.3 s after. The per-round ranges overlap (90.3–106.2 s before, 82.1–93.6 s after), so this is read as no regression rather than a measured speedup. Absolute times are higher than an earlier round measured on an idle host; both arms of a round share the same load, which is what the comparison relies on.
 
 ## Platform binaries
 
