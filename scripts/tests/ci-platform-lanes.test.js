@@ -371,17 +371,13 @@ it('gives the shared Linux test lane one ceiling on both pools', () => {
 });
 
 it('prices the test step above the contended main lane on either event', () => {
-  // Measured on shard 2/2, 2026-12-09: the main lane (CLI then core) ran
-  // 34.5min on a healthy pull_request (de66bf803a8, no coverage) and 41.1min
-  // on push fd77fae7a92 with coverage; push 2efb2f55276 was killed at the old
-  // flat 45 with the CLI leg alone at 34.7min and every reported test passing.
-  // Coverage is not the only route to that tail: pull_request 43be0fb3a4f
-  // (#19617) had QWEN_CI_COVERAGE empty and still timed out at 45, its CLI leg
-  // alone at 34.8min, and passed on attempt 2 on another host. The cap has to
-  // clear the contended tail on BOTH events, which is why it is one literal
-  // rather than an event split — not because the ratchet forbids a split:
-  // `.ci-budget` measures job-level keys only, so a step expression is
-  // invisible to it either way.
+  // The measurements behind these numbers are recorded in
+  // docs/developers/development/ci-variables.md: a healthy main lane (CLI then
+  // core) at 34.5min without coverage and 41.1min with it, and two contended
+  // runs — one per event — whose CLI leg alone reached ~34.8min and were
+  // killed at the old flat 45 with every reported test passing. Contention
+  // measured +14.5% and +26.3% on that leg, so the cap has to clear the
+  // contended tail on BOTH events, not just the coverage one.
   const step = ci.jobs.test.steps.find(
     (s) => s.name === 'Run tests and generate reports',
   );
@@ -390,6 +386,15 @@ it('prices the test step above the contended main lane on either event', () => {
   // 41.1min measured honest cost, so the cap must leave real headroom over
   // it rather than the sub-four-minute margin that timed out.
   expect(step['timeout-minutes']).toBeGreaterThanOrEqual(41 + 10);
+  // Raising the step is only safe while the job ceiling still clears it by
+  // the pre-step entry offset plus the collector window. `stepCap < jobCap`
+  // alone would let a retune to 70 under a 75-minute job stay green here and
+  // then have the job cancel first at runtime, skipping the failure-gated
+  // collectors the raised cap exists to protect. The job cap stays a numeric
+  // literal: check-ci-budget.mjs counts an expression-valued one as unbounded.
+  const jobCap = ci.jobs.test['timeout-minutes'];
+  expect(typeof jobCap).toBe('number');
+  expect(jobCap - step['timeout-minutes']).toBeGreaterThanOrEqual(15);
 });
 
 it('skips every build-consuming shard step when test_build failed', () => {

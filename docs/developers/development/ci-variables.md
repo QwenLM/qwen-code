@@ -103,6 +103,42 @@ log is still there, because the first attempt is teed to a file — a truncation
 that keeps the evidence, rather than a refusal that throws away a retry while a
 quarter of the budget is unused.
 
+### What the unit-test step's 55-minute cap is priced against
+
+The step runs two concurrent lanes; the main lane runs the CLI suite and then
+the core suite one after the other, so its wall clock is the sum of the two.
+Measured on shard 2/2, 2026-12-09:
+
+| Run                       | Event        | Coverage | CLI leg | core leg | Main lane | Outcome                                        |
+| ------------------------- | ------------ | -------- | ------- | -------- | --------- | ---------------------------------------------- |
+| `de66bf803a8`             | pull_request | off      | 1653s   | 416s     | 34.5 min  | passed                                         |
+| `fd77fae7a92`             | push         | on       | 1818s   | 649s     | 41.1 min  | passed, under 4 min spare                      |
+| `2efb2f55276`             | push         | on       | 2082s   | killed   | > 45 min  | step timeout, 0 assertion failures             |
+| `43be0fb3a4f` (attempt 1) | pull_request | off      | 2088s   | killed   | > 45 min  | step timeout; attempt 2 on another host passed |
+
+Two things follow, and both matter to anyone re-pricing this cap:
+
+- **Coverage is not the only route to the tail.** The fourth row had
+  `QWEN_CI_COVERAGE` empty. Host contention alone breaches the old 45-minute
+  cap on a pull_request run, so an event split (higher on push, 45 on
+  pull_request) would leave the cheaper event exposed.
+- **The contention factor is measured, not assumed.** The two contended CLI
+  samples are +14.5% (2082 vs 1818) and +26.3% (2088 vs 1653) over their
+  healthy counterparts. Applying that range to the honest post-merge total
+  puts the contended main lane at roughly 46–52 minutes, which is what 55
+  covers. It is _not_ a 1.5x model: 41.1 min × 1.5 would be 61.7 min, above
+  this cap, and no measurement here supports that factor.
+
+The step cap must stay below the job's outer ceiling by enough to leave the
+failure-gated collectors room after it fires — the step enters around minute
+10, so `job cap − step cap` has to clear that offset plus the collector
+window. `scripts/tests/ci-platform-lanes.test.js` pins both literals and that
+margin. The **job** cap must also stay a numeric literal:
+`.github/scripts/check-ci-budget.mjs` reads job-level `timeout-minutes` only
+and counts an expression-valued one as an unbounded job, which would drop it
+out of the declared budget total. That constraint does not apply to the step
+key, which the checker never reads.
+
 ### Host load admission
 
 `QWEN_CI_HOST_LOAD_MAX_RATIO` is the load-per-CPU ceiling of the
