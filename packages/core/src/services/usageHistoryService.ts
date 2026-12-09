@@ -1721,8 +1721,12 @@ async function rebuildFromSessionJsonl(
         const afterMs = projectKey
           ? afterMsBySession?.get(projectKey)
           : undefined;
-        if (afterMs !== undefined && Number.isSafeInteger(afterMs)) {
-          nativeAfterMsByPath.set(filePath, afterMs);
+        if (projectKey) {
+          if (afterMs !== undefined && Number.isSafeInteger(afterMs)) {
+            nativeAfterMsByPath.set(filePath, afterMs);
+          } else {
+            nativeAfterMsByPath.delete(filePath);
+          }
         }
         const excludedRequestIds = projectKey
           ? knownRequestIdsBySession?.get(projectKey)
@@ -2515,6 +2519,12 @@ async function rebuildFromSessionJsonl(
           }
         }
       } catch (e) {
+        if (summarized.record) {
+          executionIdsOmittedRecords.add(summarized.record);
+          if (omittedPaths.get(filePath) === true) {
+            omittedRecordsWithExecutionIds.add(summarized.record);
+          }
+        }
         debugLogger.debug(
           `rebuildFromSessionJsonl: failed to hydrate execution IDs for ${filePath}: ${e}`,
         );

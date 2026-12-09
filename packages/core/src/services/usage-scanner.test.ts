@@ -3645,6 +3645,308 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       [sidFast, sidU2028].sort(),
     );
   });
+
+  it('activates native discovery automatically at the default 32-dir threshold and invalidates fingerprints on mtime-only and size-only edits', async () => {
+    delete process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS'];
+    const projectsDir = path.join(Storage.getGlobalQwenDir(), 'projects');
+    for (let i = 0; i < 31; i++) {
+      fs.mkdirSync(
+        path.join(projectsDir, `dir-${String(i).padStart(2, '0')}`),
+        {
+          recursive: true,
+        },
+      );
+    }
+    const proj = path.join(tmpHome, 'fp-threshold');
+    const sid = '19604000-0000-4000-8000-000000000041';
+    const ts = '2026-12-08T10:00:00.000Z';
+    const fp = writeSessionTranscript(proj, sid, [
+      makeTranscriptHeader(sid, proj, ts),
+      makeApiResponseLine({
+        sessionId: sid,
+        cwd: proj,
+        timestamp: ts,
+        model: 'qwen3-coder',
+        durationMs: 50,
+        input: 100,
+        output: 10,
+        cached: 0,
+        thoughts: 0,
+        total: 110,
+        executionId: 'fp-1',
+      }),
+    ]);
+
+    // 32 project dirs total (31 empty + 1 with transcript) -> meets default threshold
+    const spawnSpy = vi.fn(spawn);
+    setUsageScannerSpawnForTesting(spawnSpy as unknown as typeof spawn);
+    const readAt = Date.parse('2026-12-09T00:00:00.000Z');
+    const r1 = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    expect(spawnSpy.mock.calls[0]?.[1]).toContain('--projects-dir');
+    expect(r1[0]?.models['qwen3-coder']?.inputTokens).toBe(100);
+
+    // Same-byte-length edit with bumped mtime must invalidate cached fingerprint
+    const content1 = fs.readFileSync(fp, 'utf8');
+    const content2 = `${[
+      makeTranscriptHeader(sid, proj, ts),
+      makeApiResponseLine({
+        sessionId: sid,
+        cwd: proj,
+        timestamp: ts,
+        model: 'qwen3-coder',
+        durationMs: 50,
+        input: 200,
+        output: 10,
+        cached: 0,
+        thoughts: 0,
+        total: 210,
+        executionId: 'fp-1',
+      }),
+    ].join('\n')}\n`;
+    expect(Buffer.byteLength(content2)).toBe(Buffer.byteLength(content1));
+    const st1 = fs.statSync(fp);
+    fs.writeFileSync(fp, content2, 'utf8');
+    const bumped = new Date(st1.mtimeMs + 10);
+    fs.utimesSync(fp, bumped, bumped);
+
+    const r2 = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+    expect(r2[0]?.models['qwen3-coder']?.inputTokens).toBe(200);
+
+    // Same mtime with changed byte length must also invalidate cached fingerprint
+    const content3 = `${[
+      makeTranscriptHeader(sid, proj, ts),
+      makeApiResponseLine({
+        sessionId: sid,
+        cwd: proj,
+        timestamp: ts,
+        model: 'qwen3-coder',
+        durationMs: 50,
+        input: 2000,
+        output: 10,
+        cached: 0,
+        thoughts: 0,
+        total: 2010,
+        executionId: 'fp-1',
+      }),
+    ].join('\n')}\n`;
+    fs.writeFileSync(fp, content3, 'utf8');
+    fs.utimesSync(fp, bumped, bumped);
+
+    const r3 = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+    expect(r3[0]?.models['qwen3-coder']?.inputTokens).toBe(2000);
+  });
+
+  it('distinguishes 10,001 duplicate vs distinct execution IDs under omission and hydrates multi-root future-backed collisions', async () => {
+    process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS'] = '0';
+    const proj = path.join(tmpHome, 'cap-and-future');
+    const now = new Date();
+    const ts = new Date(now.getTime() - 60_000).toISOString();
+    const localDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const localMonth = localDate.slice(0, 7);
+
+    // 10,001 events sharing one execution_id (NOT overflowed -> hasRequestExecutionIds=true)
+    const sidDup = '19604000-0000-4000-8000-000000000051';
+    const dupLines = [makeTranscriptHeader(sidDup, proj, ts)];
+    for (let i = 0; i < 10_001; i++) {
+      dupLines.push(
+        makeApiResponseLine({
+          sessionId: sidDup,
+          cwd: proj,
+          timestamp: ts,
+          model: 'qwen3-coder',
+          durationMs: 1,
+          input: 1,
+          output: 10,
+          cached: 0,
+          thoughts: 0,
+          total: 11,
+          executionId: 'same-id',
+        }),
+      );
+    }
+    writeSessionTranscript(proj, sidDup, dupLines);
+
+    // 10,001 events with 10,001 distinct execution_ids (OVERFLOWED -> hasRequestExecutionIds=false)
+    const sidDist = '19604000-0000-4000-8000-000000000052';
+    const distLines = [makeTranscriptHeader(sidDist, proj, ts)];
+    for (let i = 0; i < 10_001; i++) {
+      distLines.push(
+        makeApiResponseLine({
+          sessionId: sidDist,
+          cwd: proj,
+          timestamp: ts,
+          model: 'qwen3-coder',
+          durationMs: 1,
+          input: 1,
+          output: 10,
+          cached: 0,
+          thoughts: 0,
+          total: 11,
+          executionId: `dist-${i}`,
+        }),
+      );
+    }
+    writeSessionTranscript(proj, sidDist, distLines);
+
+    const ledgerPath = getTokenUsageFilePath(localMonth);
+    fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+    const lRows: string[] = [];
+    for (let i = 0; i <= MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS; i++) {
+      lRows.push(
+        JSON.stringify({
+          schemaVersion: 1,
+          id: `fill-${i}`,
+          timestamp: ts,
+          localDate,
+          localMonth,
+          sessionId: 'filler',
+          executionId: `fe-${i}`,
+          model: 'qwen3-coder',
+          authType: AuthType.USE_OPENAI,
+          source: 'main',
+          inputTokens: 1,
+          outputTokens: 0,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 1,
+          apiDurationMs: 1,
+        }),
+      );
+    }
+    for (const sid of [sidDup, sidDist]) {
+      lRows.push(
+        JSON.stringify({
+          schemaVersion: 1,
+          id: `unid-${sid}`,
+          timestamp: ts,
+          localDate,
+          localMonth,
+          sessionId: sid,
+          model: 'qwen3-coder',
+          authType: AuthType.USE_OPENAI,
+          source: 'main',
+          inputTokens: 500,
+          outputTokens: 0,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 500,
+          apiDurationMs: 1,
+        }),
+      );
+    }
+    fs.writeFileSync(ledgerPath, `${lRows.join('\n')}\n`, 'utf8');
+
+    _resetReplayCacheForTest();
+    const rustSources = await loadUsageDashboardSources();
+    const rustDash = buildUsageDashboard(
+      rustSources.records,
+      { range: 'month' },
+      rustSources.ledgerDaily,
+      rustSources.runtimeScopes,
+    );
+    _resetReplayCacheForTest();
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsSources = await loadUsageDashboardSources();
+    const jsDash = buildUsageDashboard(
+      jsSources.records,
+      { range: 'month' },
+      jsSources.ledgerDaily,
+      jsSources.runtimeScopes,
+    );
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+
+    expect({ ...rustDash, generatedAt: '' }).toEqual({
+      ...jsDash,
+      generatedAt: '',
+    });
+    // Positive control: sidDup (not overflowed) adds 10,001*11, sidDist (overflowed) is covered by ledger
+    expect(rustDash.summary.totalTokens).toBe(
+      MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS + 1 + 500 + 500 + 10_001 * 11,
+    );
+
+    // Multi-root collision where rootA has ONLY a future-backed persisted record
+    const rootA = Storage.getGlobalQwenDir();
+    const rootB = path.join(tmpHome, 'future-root-b');
+    const sidFuture = '19604000-0000-4000-8000-000000000053';
+    fs.writeFileSync(
+      path.join(rootA, 'usage_record.jsonl'),
+      `${JSON.stringify({
+        version: 1,
+        sessionId: sidFuture,
+        project: proj,
+        timestamp: now.getTime() + 3_600_000,
+        startTime: now.getTime() - 60_000,
+        durationMs: 60_000,
+        totalLatencyMs: 50,
+        runScoped: true,
+        models: {
+          'qwen3-coder': {
+            requests: 1,
+            errors: 0,
+            inputTokens: 100,
+            outputTokens: 10,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 110,
+            totalLatencyMs: 50,
+          },
+        },
+        tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+        skills: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+        files: { linesAdded: 0, linesRemoved: 0 },
+        requestExecutionIds: ['future-shared-1'],
+        successfulRequestExecutionIds: ['future-shared-1'],
+      })}\n`,
+      'utf8',
+    );
+    const chatsB = path.join(new Storage(proj, rootB).getProjectDir(), 'chats');
+    fs.mkdirSync(chatsB, { recursive: true });
+    fs.writeFileSync(
+      path.join(chatsB, `${sidFuture}.jsonl`),
+      `${[
+        makeTranscriptHeader(sidFuture, proj, ts),
+        makeApiResponseLine({
+          sessionId: sidFuture,
+          cwd: proj,
+          timestamp: ts,
+          model: 'qwen3-coder',
+          durationMs: 50,
+          input: 100,
+          output: 10,
+          cached: 0,
+          thoughts: 0,
+          total: 110,
+          executionId: 'future-shared-1',
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    );
+
+    _resetReplayCacheForTest();
+    const rustMulti = await loadUsageDashboardSources([rootA, rootB]);
+    const rustMultiDash = buildUsageDashboard(
+      rustMulti.records,
+      { range: 'month' },
+      rustMulti.ledgerDaily,
+      rustMulti.runtimeScopes,
+    );
+    _resetReplayCacheForTest();
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsMulti = await loadUsageDashboardSources([rootA, rootB]);
+    const jsMultiDash = buildUsageDashboard(
+      jsMulti.records,
+      { range: 'month' },
+      jsMulti.ledgerDaily,
+      jsMulti.runtimeScopes,
+    );
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+
+    expect({ ...rustMultiDash, generatedAt: '' }).toEqual({
+      ...jsMultiDash,
+      generatedAt: '',
+    });
+  });
 });
 
 // Binary-independent resilience & cross-language schema invariants: always runs
