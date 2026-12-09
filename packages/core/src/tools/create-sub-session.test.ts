@@ -1043,6 +1043,26 @@ describe('CreateSubSessionTool', () => {
     },
   );
 
+  it.each(['', 'partial answer'])(
+    'reports a timed-out first turn with partial output %j',
+    async (result) => {
+      const spawner = vi.fn(async () => ({
+        sessionId: 'sub-3',
+        result,
+        stopReason: 'timeout',
+      }));
+      const res = await new CreateSubSessionTool(makeConfig(spawner))
+        .build({ prompt: 'summarize' })
+        .execute(new AbortController().signal);
+
+      expect(res.returnDisplay).toBe('[sub-3](qwen-session://sub-3) timed out');
+      expect(res.llmContent).toBe(
+        'Timed out waiting for the first turn of [sub-3](qwen-session://sub-3). It may still be running.' +
+          (result ? `\n\nPartial output:\n\n${result}` : ''),
+      );
+    },
+  );
+
   it('first-turn: warns when the parent link is live-only (parentSessionPersisted:false)', async () => {
     // The daemon reported the parent lineage was NOT durably written — surface
     // the degraded link so the caller knows it won't survive a daemon restart.
