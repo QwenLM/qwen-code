@@ -20,6 +20,7 @@ import { projectUserTranscriptForDisplay } from '../utils/transcript-records.js'
 import type { ChatRecord } from './chatRecordingService.js';
 import {
   isRustSessionScanDisabled,
+  recordSessionScannerOutcome,
   resolveSessionScanner,
 } from './session-scanner.js';
 import type {
@@ -591,6 +592,7 @@ export async function searchSessionsWithRust(options: {
     ) {
       retireSearchBinary(binary, code);
     }
+    recordSessionScannerOutcome(binary, 'healthy');
     return undefined;
   }
 
@@ -690,7 +692,9 @@ export async function searchSessionsWithRust(options: {
       crlfDelay: Infinity,
     });
 
+    let sawStdout = false;
     for await (const rawLine of rl) {
+      sawStdout = true;
       signal?.throwIfAborted();
       if (!rawLine) continue;
       const event = parseRustSearchStreamLine(rawLine);
@@ -769,12 +773,16 @@ export async function searchSessionsWithRust(options: {
     }
 
     clearInactivityTimer();
+    if (stoppedEarly) {
+      recordSessionScannerOutcome(binary, 'healthy');
+    }
     signal?.throwIfAborted();
     if (stoppedEarly) {
       killHelperChild(child);
       return hits;
     }
     if (protocolInvalid || timedOut) {
+      recordSessionScannerOutcome(binary, 'healthy');
       killHelperChild(child);
       return undefined;
     }
@@ -784,8 +792,14 @@ export async function searchSessionsWithRust(options: {
     }
     await exitPromise;
     clearInactivityTimer();
-    signal?.throwIfAborted();
+    if (signal?.aborted) {
+      if (exitCode === 0 && exitSignal === null) {
+        recordSessionScannerOutcome(binary, 'healthy');
+      }
+      signal.throwIfAborted();
+    }
     if (timedOut) {
+      recordSessionScannerOutcome(binary, 'healthy');
       killHelperChild(child);
       return undefined;
     }
@@ -800,20 +814,29 @@ export async function searchSessionsWithRust(options: {
       ) {
         retireSearchBinary(binary, code);
       }
+      recordSessionScannerOutcome(binary, 'healthy');
       return undefined;
     }
     if (exitCode === 2 || exitCode === 126 || exitCode === 127) {
       retireSearchBinary(binary, `exit code ${exitCode}`);
+      recordSessionScannerOutcome(binary, 'healthy');
       return undefined;
     }
     if (!sawHeader || !sawDone || exitCode !== 0 || exitSignal !== null) {
+      if (exitSignal === 'SIGKILL' && !sawStdout) {
+        recordSessionScannerOutcome(binary, 'sigkill-empty', 'search-sessions');
+      } else {
+        recordSessionScannerOutcome(binary, 'healthy');
+      }
       return undefined;
     }
+    recordSessionScannerOutcome(binary, 'healthy');
     return hits;
   } catch (error) {
     if (signal?.aborted) {
       throw signal.reason ?? error;
     }
+    recordSessionScannerOutcome(binary, 'healthy');
     return undefined;
   } finally {
     if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);

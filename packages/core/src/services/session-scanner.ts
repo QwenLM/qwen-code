@@ -50,8 +50,12 @@ export function createSessionScanInactivityWatchdog(
       logger.warn(
         `Rust ${label} stalled for ${SESSION_SCAN_INACTIVITY_TIMEOUT_MS}ms; falling back to JS.`,
       );
-      child.kill('SIGKILL');
       onTimeout();
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Child may already have exited.
+      }
     }, SESSION_SCAN_INACTIVITY_TIMEOUT_MS);
   };
   arm();
@@ -82,6 +86,7 @@ const MAX_PRUNE_STDERR_BYTES = 8 * 1024;
 const SCAN_TIMEOUT_MS = 30_000;
 const SCAN_TRANSIENT_FAILURE_THRESHOLD = 2;
 const SCAN_CONSECUTIVE_SIGKILL_RETIRE_THRESHOLD = 2;
+const SCAN_SIGKILL_STREAK_WINDOW_MS = 5 * 60_000;
 const SCAN_TRANSIENT_COOLDOWN_MS = 60_000;
 const MAX_TRANSIENT_FAILURE_ENTRIES = 256;
 const PRUNE_IDLE_TIMEOUT_MS = 30_000;
@@ -109,8 +114,13 @@ const PREBUILT_SESSION_SCAN_TARGETS = new Set([
   'arm64-darwin',
 ]);
 
-const failedBinaryPaths = new Set<string>();
-const consecutiveSigkillCounts = new Map<string, number>();
+interface SigkillStreakEntry {
+  count: number;
+  lastAt: number;
+}
+
+const failedBinaryReasons = new Map<string, string>();
+const consecutiveSigkillCounts = new Map<string, SigkillStreakEntry>();
 
 // Memoizes the expensive native-package resolution per target so status polls
 // stay in-memory. Only a candidate that exists is cached: the updater can adopt
@@ -195,9 +205,29 @@ function deleteTransientStatesForBinary(binary: string): void {
   }
 }
 
+function setSigkillStreak(binary: string, entry: SigkillStreakEntry): void {
+  if (consecutiveSigkillCounts.has(binary)) {
+    consecutiveSigkillCounts.delete(binary);
+  } else if (consecutiveSigkillCounts.size >= MAX_TRANSIENT_FAILURE_ENTRIES) {
+    const now = Date.now();
+    for (const [k, v] of consecutiveSigkillCounts) {
+      if (now - v.lastAt > SCAN_SIGKILL_STREAK_WINDOW_MS) {
+        consecutiveSigkillCounts.delete(k);
+      }
+    }
+    if (consecutiveSigkillCounts.size >= MAX_TRANSIENT_FAILURE_ENTRIES) {
+      const oldestKey = consecutiveSigkillCounts.keys().next().value;
+      if (oldestKey !== undefined) {
+        consecutiveSigkillCounts.delete(oldestKey);
+      }
+    }
+  }
+  consecutiveSigkillCounts.set(binary, entry);
+}
+
 function retireSessionScannerBinary(binary: string, reason: string): void {
-  if (failedBinaryPaths.has(binary)) return;
-  failedBinaryPaths.add(binary);
+  if (failedBinaryReasons.has(binary)) return;
+  failedBinaryReasons.set(binary, reason);
   deleteTransientStatesForBinary(binary);
   consecutiveSigkillCounts.delete(binary);
   debugLogger.warn(
@@ -213,10 +243,16 @@ function isEmptyOutputSigkillFailure(
 }
 
 function recordEmptyOutputSigkill(binary: string, subcommand: string): boolean {
-  if (failedBinaryPaths.has(binary)) {
+  if (failedBinaryReasons.has(binary)) {
     return true;
   }
-  const consecutive = (consecutiveSigkillCounts.get(binary) ?? 0) + 1;
+  const now = Date.now();
+  const prev = consecutiveSigkillCounts.get(binary);
+  const prevCount =
+    prev !== undefined && now - prev.lastAt <= SCAN_SIGKILL_STREAK_WINDOW_MS
+      ? prev.count
+      : 0;
+  const consecutive = prevCount + 1;
   if (consecutive >= SCAN_CONSECUTIVE_SIGKILL_RETIRE_THRESHOLD) {
     retireSessionScannerBinary(
       binary,
@@ -224,8 +260,20 @@ function recordEmptyOutputSigkill(binary: string, subcommand: string): boolean {
     );
     return true;
   }
-  consecutiveSigkillCounts.set(binary, consecutive);
+  setSigkillStreak(binary, { count: consecutive, lastAt: now });
   return false;
+}
+
+export function recordSessionScannerOutcome(
+  binary: string,
+  outcome: 'healthy' | 'sigkill-empty',
+  subcommand = 'session-scan',
+): boolean {
+  if (outcome === 'healthy') {
+    consecutiveSigkillCounts.delete(binary);
+    return false;
+  }
+  return recordEmptyOutputSigkill(binary, subcommand);
 }
 
 export type SessionScannerExecFile = typeof execFile;
@@ -306,7 +354,7 @@ export interface RustProjectIdScanOptions {
 }
 
 export function resetSessionScannerCacheForTesting(): void {
-  failedBinaryPaths.clear();
+  failedBinaryReasons.clear();
   consecutiveSigkillCounts.clear();
   transientFailureStates.clear();
   sessionScannerPathCache.clear();
@@ -397,7 +445,7 @@ export function resolveSessionScanner(
   if (!candidate || !path.isAbsolute(candidate)) {
     return undefined;
   }
-  if (failedBinaryPaths.has(candidate) || !existsSync(candidate)) {
+  if (failedBinaryReasons.has(candidate) || !existsSync(candidate)) {
     return undefined;
   }
   let resolved: string;
@@ -406,7 +454,7 @@ export function resolveSessionScanner(
   } catch {
     return undefined;
   }
-  if (failedBinaryPaths.has(resolved)) {
+  if (failedBinaryReasons.has(resolved)) {
     return undefined;
   }
   if (process.platform !== 'win32' && requestedPath === undefined) {
@@ -435,6 +483,22 @@ export interface SessionScannerHealth {
   expectedPackage?: string;
   expectedPath?: string;
   resolvedPath?: string;
+  retired?: boolean;
+  retiredReason?: string;
+}
+
+function lookupRetiredReason(
+  candidate: string | undefined,
+): string | undefined {
+  if (!candidate || !path.isAbsolute(candidate)) return undefined;
+  const direct = failedBinaryReasons.get(candidate);
+  if (direct !== undefined) return direct;
+  if (!existsSync(candidate)) return undefined;
+  try {
+    return failedBinaryReasons.get(realpathSync(candidate));
+  } catch {
+    return undefined;
+  }
 }
 
 export function inspectSessionScannerHealth(
@@ -472,12 +536,15 @@ export function inspectSessionScannerHealth(
   // chmod'ed by a status poll.
   const candidate = envOverride ?? defaultPath;
   const resolvedPath = candidate ? resolveSessionScanner(candidate) : undefined;
+  const retiredReason =
+    resolvedPath === undefined ? lookupRetiredReason(candidate) : undefined;
   return {
     available: resolvedPath !== undefined,
     disabled: false,
     ...shipped,
     ...(expectedPath ? { expectedPath } : {}),
     ...(resolvedPath ? { resolvedPath } : {}),
+    ...(retiredReason !== undefined ? { retired: true, retiredReason } : {}),
   };
 }
 
@@ -544,12 +611,15 @@ function runSessionScanner(
         },
         (error, stdout) => {
           if (signal?.aborted) {
+            if (!error) {
+              consecutiveSigkillCounts.delete(binary);
+            }
             releaseProbe();
             reject(signal.reason);
             return;
           }
           if (error) {
-            if (failedBinaryPaths.has(binary)) {
+            if (failedBinaryReasons.has(binary)) {
               releaseProbe();
               resolve(undefined);
               return;
@@ -1011,6 +1081,9 @@ export async function verifyTranscriptPrefixWithRust(
       },
       (error, out) => {
         if (options.signal?.aborted) {
+          if (!error) {
+            consecutiveSigkillCounts.delete(binary);
+          }
           reject(options.signal.reason);
           return;
         }
@@ -1204,6 +1277,8 @@ export async function forEachPrunedTranscriptLine(
         binary,
         `permanent spawn error (${String(code)})`,
       );
+    } else {
+      consecutiveSigkillCounts.delete(binary);
     }
     return undefined;
   }
@@ -1482,9 +1557,13 @@ export async function forEachPrunedTranscriptLine(
   }
 
   if (options.signal?.aborted) {
+    if (exitCode === 0 && exitSignal === null) {
+      consecutiveSigkillCounts.delete(binary);
+    }
     throw options.signal.reason;
   }
   if (callbackError !== undefined) {
+    consecutiveSigkillCounts.delete(binary);
     throw callbackError;
   }
   if (exitCode === EXIT_CODE_LINE_TOO_LARGE) {

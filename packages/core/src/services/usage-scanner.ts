@@ -11,6 +11,7 @@ import {
   MAX_EMPTY_STDOUT_LINES,
   createSessionScanInactivityWatchdog,
   isRustSessionScanDisabled,
+  recordSessionScannerOutcome,
   resolveSessionScanner,
 } from './session-scanner.js';
 import type { TokenUsageRecord } from './tokenUsageService.js';
@@ -693,6 +694,7 @@ export async function summarizeUsageTranscriptsWithRust(
       child,
       () => {
         timedOut = true;
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(null);
       },
       debugLogger,
@@ -708,6 +710,7 @@ export async function summarizeUsageTranscriptsWithRust(
 
     const failProtocol = (): void => {
       protocolError = true;
+      recordSessionScannerOutcome(binary, 'healthy');
       child.kill('SIGKILL');
       finish(null);
     };
@@ -728,7 +731,9 @@ export async function summarizeUsageTranscriptsWithRust(
       .join('\n');
     child.stdin?.end(`${stdinPayload}\n`);
 
+    let sawStdout = false;
     rl.on('line', (line) => {
+      sawStdout = true;
       if (settled || protocolError) return;
       if (!line) {
         emptyLineCount += 1;
@@ -821,6 +826,7 @@ export async function summarizeUsageTranscriptsWithRust(
       } else {
         debugLogger.debug(`Rust summarize-usage spawn error: ${err.message}`);
       }
+      recordSessionScannerOutcome(binary, 'healthy');
       finish(null);
     });
 
@@ -835,6 +841,7 @@ export async function summarizeUsageTranscriptsWithRust(
           binary,
           `exit code ${code}${stderrChunks.length ? `: ${stderrChunks.join('').trim()}` : ''}`,
         );
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(null);
         return;
       }
@@ -845,12 +852,22 @@ export async function summarizeUsageTranscriptsWithRust(
         !sawHeader ||
         !sawDone
       ) {
+        if (signal === 'SIGKILL' && !sawStdout) {
+          recordSessionScannerOutcome(
+            binary,
+            'sigkill-empty',
+            'summarize-usage',
+          );
+        } else {
+          recordSessionScannerOutcome(binary, 'healthy');
+        }
         debugLogger.debug(
           `Rust summarize-usage fallback (code=${code}, signal=${signal}, protocolError=${protocolError}, done=${sawDone})`,
         );
         finish(null);
         return;
       }
+      recordSessionScannerOutcome(binary, 'healthy');
       finish(results);
     });
   });
@@ -1050,6 +1067,7 @@ export async function aggregateTokenUsageMonthWithRust(
       child,
       () => {
         timedOut = true;
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(null);
       },
       debugLogger,
@@ -1067,6 +1085,7 @@ export async function aggregateTokenUsageMonthWithRust(
       stdoutBytes += chunk.length;
       if (stdoutBytes > MAX_LEDGER_STDOUT_BYTES) {
         overflowedStdout = true;
+        recordSessionScannerOutcome(binary, 'healthy');
         child.kill('SIGKILL');
         finish(null);
         return;
@@ -1088,6 +1107,7 @@ export async function aggregateTokenUsageMonthWithRust(
           `Rust aggregate-token-ledger spawn error: ${err.message}`,
         );
       }
+      recordSessionScannerOutcome(binary, 'healthy');
       finish(null);
     });
 
@@ -1101,16 +1121,27 @@ export async function aggregateTokenUsageMonthWithRust(
           binary,
           `exit code ${code}${stderrChunks.length ? `: ${stderrChunks.join('').trim()}` : ''}`,
         );
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(null);
         return;
       }
       if (code !== 0 || signal !== null) {
+        if (signal === 'SIGKILL' && stdoutBytes === 0) {
+          recordSessionScannerOutcome(
+            binary,
+            'sigkill-empty',
+            'aggregate-token-ledger',
+          );
+        } else {
+          recordSessionScannerOutcome(binary, 'healthy');
+        }
         debugLogger.debug(
           `Rust aggregate-token-ledger fallback (code=${code}, signal=${signal})`,
         );
         finish(null);
         return;
       }
+      recordSessionScannerOutcome(binary, 'healthy');
       const raw = Buffer.concat(stdoutChunks).toString('utf8');
       finish(parseRustTokenLedgerResponse(raw));
     });
