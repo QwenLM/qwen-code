@@ -1,6 +1,7 @@
 // Copyright 2026 Qwen Team
 // SPDX-License-Identifier: Apache-2.0
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{self, Write};
 
@@ -370,6 +371,37 @@ impl<'a> JsonParser<'a> {
             Err(())
         }
     }
+
+    /// Parses a JSON string as a borrowed slice when it contains no escapes,
+    /// otherwise falls back to allocating via `parse_string`.
+    pub(crate) fn parse_str_cow(&mut self) -> Result<Cow<'a, str>, ()> {
+        self.skip_ws();
+        if self.peek() != Some(b'"') {
+            return Err(());
+        }
+        let open_pos = self.i;
+        self.i += 1;
+        let start = self.i;
+        let mut scan = start;
+        while scan < self.b.len() {
+            let c = self.b[scan];
+            if c == b'"' {
+                let s = std::str::from_utf8(&self.b[start..scan]).map_err(|_| ())?;
+                self.i = scan + 1;
+                return Ok(Cow::Borrowed(s));
+            }
+            if c == b'\\' {
+                self.i = open_pos;
+                return self.parse_string().map(Cow::Owned);
+            }
+            if c < 0x20 {
+                return Err(());
+            }
+            scan += 1;
+        }
+        Err(())
+    }
+
 
     /// Parses a JSON object key as a borrowed slice when it contains no escapes,
     /// otherwise falls back to allocating.
@@ -819,6 +851,56 @@ pub(crate) fn has_zero_byte(x: u64) -> bool {
 }
 
 #[inline(always)]
+pub(crate) fn find_byte_swar(b: &[u8], mut i: usize, target: u8) -> Option<usize> {
+    let mask = u64::from_ne_bytes([target; 8]);
+    let len = b.len();
+    while i + 8 <= len {
+        let chunk = u64::from_ne_bytes([
+            b[i], b[i + 1], b[i + 2], b[i + 3], b[i + 4], b[i + 5], b[i + 6], b[i + 7],
+        ]);
+        if has_zero_byte(chunk ^ mask) {
+            break;
+        }
+        i += 8;
+    }
+    while i < len {
+        if b[i] == target {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+#[inline(always)]
+pub(crate) fn find_quote_backslash_or_e2(b: &[u8], mut i: usize) -> usize {
+    const QUOTE_MASK: u64 = 0x2222_2222_2222_2222; // b'"'
+    const SLASH_MASK: u64 = 0x5C5C_5C5C_5C5C_5C5C; // b'\\'
+    const E2_MASK: u64 = 0xE2E2_E2E2_E2E2_E2E2; // UTF-8 lead byte for U+2028/U+2029
+    let len = b.len();
+    while i + 8 <= len {
+        let chunk = u64::from_ne_bytes([
+            b[i], b[i + 1], b[i + 2], b[i + 3], b[i + 4], b[i + 5], b[i + 6], b[i + 7],
+        ]);
+        if has_zero_byte(chunk ^ QUOTE_MASK)
+            || has_zero_byte(chunk ^ SLASH_MASK)
+            || has_zero_byte(chunk ^ E2_MASK)
+        {
+            break;
+        }
+        i += 8;
+    }
+    while i < len {
+        let c = b[i];
+        if c == b'"' || c == b'\\' || c == 0xE2 {
+            return i;
+        }
+        i += 1;
+    }
+    len
+}
+
+#[inline(always)]
 pub(crate) fn find_quote_or_backslash(b: &[u8], mut i: usize) -> usize {
     const QUOTE_MASK: u64 = 0x2222_2222_2222_2222; // b'"'
     const SLASH_MASK: u64 = 0x5C5C_5C5C_5C5C_5C5C; // b'\\'
@@ -881,13 +963,13 @@ pub(crate) fn contains_bytes_anchored(hay: &[u8], needle: &[u8], anchor_idx: usi
     let mut pos = anchor_idx;
     let limit = hay.len() - tail_after;
     while pos < limit {
-        match hay[pos..limit].iter().position(|&b| b == anchor) {
-            Some(rel) => {
-                let start = pos + rel - anchor_idx;
+        match find_byte_swar(&hay[..limit], pos, anchor) {
+            Some(idx) => {
+                let start = idx - anchor_idx;
                 if &hay[start..start + nlen] == needle {
                     return true;
                 }
-                pos = pos + rel + 1;
+                pos = idx + 1;
             }
             None => return false,
         }
@@ -900,9 +982,8 @@ pub(crate) fn has_unicode_line_sep(bytes: &[u8]) -> bool {
     let mut pos = 0usize;
     let len = bytes.len();
     while pos + 2 < len {
-        match bytes[pos..len - 2].iter().position(|&b| b == 0xE2) {
-            Some(rel) => {
-                let idx = pos + rel;
+        match find_byte_swar(&bytes[..len - 2], pos, 0xE2) {
+            Some(idx) => {
                 if bytes[idx + 1] == 0x80 && (bytes[idx + 2] == 0xA8 || bytes[idx + 2] == 0xA9) {
                     return true;
                 }

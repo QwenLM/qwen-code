@@ -72,11 +72,41 @@ fn main() {
     let mut require_trailing_newline = false;
 
     if subcmd == "summarize-usage" || subcmd == "scan-pr-commands" {
+        let mut projects_dir: Option<String> = None;
+        let mut since_ms: Option<f64> = None;
+        let mut omit_execution_ids = false;
+        let mut manifest_stdin = false;
         let mut i = 2usize;
         while i < args.len() {
             match args[i].as_str() {
                 "--files-stdin" => {
                     files_stdin = true;
+                }
+                "--projects-dir" if subcmd == "summarize-usage" => {
+                    i += 1;
+                    let Some(v) = args.get(i) else {
+                        eprintln!("--projects-dir requires a value");
+                        std::process::exit(2);
+                    };
+                    projects_dir = Some(v.clone());
+                }
+                "--since-ms" if subcmd == "summarize-usage" => {
+                    i += 1;
+                    let Some(v) = args.get(i).and_then(|s| s.parse::<f64>().ok()) else {
+                        eprintln!("--since-ms requires a finite number");
+                        std::process::exit(2);
+                    };
+                    if !v.is_finite() {
+                        eprintln!("--since-ms requires a finite number");
+                        std::process::exit(2);
+                    }
+                    since_ms = Some(v);
+                }
+                "--omit-execution-ids" if subcmd == "summarize-usage" => {
+                    omit_execution_ids = true;
+                }
+                "--manifest-stdin" if subcmd == "summarize-usage" => {
+                    manifest_stdin = true;
                 }
                 "--threads" => {
                     i += 1;
@@ -92,7 +122,14 @@ fn main() {
             i += 1;
         }
         let res = if subcmd == "summarize-usage" {
-            cmd_summarize_usage(threads, files_stdin)
+            cmd_summarize_usage(
+                threads,
+                files_stdin,
+                projects_dir.as_deref(),
+                since_ms,
+                omit_execution_ids,
+                manifest_stdin,
+            )
         } else {
             cmd_scan_pr_commands(threads, files_stdin)
         };

@@ -47,11 +47,11 @@ const OPEN_NONBLOCK_FLAGS: i32 = 0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FileStamp {
-    size: u64,
-    mtime_secs: i64,
-    mtime_nanos: i64,
-    ctime_secs: i64,
-    ctime_nanos: i64,
+    pub(crate) size: u64,
+    pub(crate) mtime_secs: i64,
+    pub(crate) mtime_nanos: i64,
+    pub(crate) ctime_secs: i64,
+    pub(crate) ctime_nanos: i64,
 }
 
 pub(crate) fn system_time_to_ms(t: SystemTime) -> f64 {
