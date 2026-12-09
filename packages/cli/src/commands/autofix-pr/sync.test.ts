@@ -56,10 +56,15 @@ vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ensureAuthenticated: () => {},
 }));
 // The bare remote is a local path the real matcher cannot read.
-vi.mock('../review/lib/remote-match.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../review/lib/remote-match.js')>()),
-  matchRemotes: () => ({ matched: ['origin'] }),
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/remote-match.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/commands/review/lib/remote-match.js')
+    >()),
+    matchRemotes: () => ({ matched: ['origin'] }),
+  }),
+);
 vi.mock('./worktree.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./worktree.js')>();
   return {

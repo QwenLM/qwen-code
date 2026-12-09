@@ -739,6 +739,12 @@ export interface WorktreeCleanupExecution {
   removed: boolean;
   snapshot?: WorktreeSnapshotPaths;
   removal?: Awaited<ReturnType<GitWorktreeService['removeUserWorktree']>>;
+  /**
+   * Set when an operation errored (capture, guard, or removal failure) rather
+   * than a guard legitimately preserving the checkout; the retention sweep
+   * backs off retrying such candidates instead of re-capturing on every tick.
+   */
+  failed?: boolean;
 }
 
 export async function executeWorktreeCleanup(
@@ -749,10 +755,12 @@ export async function executeWorktreeCleanup(
   let snapshot: WorktreeSnapshotPaths | undefined;
   const preserved = (
     removal?: WorktreeCleanupExecution['removal'],
+    failed = false,
   ): WorktreeCleanupExecution => ({
     removed: false,
     ...(snapshot ? { snapshot } : {}),
     ...(removal ? { removal } : {}),
+    ...(failed ? { failed } : {}),
   });
   const marker = await readWorktreeSessionMarkerStrict(plan.lockKey);
   if (marker.state !== 'valid' || marker.sessionId !== sessionId) {
@@ -837,7 +845,7 @@ export async function executeWorktreeCleanup(
         sessionId,
         `snapshot failed: ${error instanceof Error ? error.message : String(error)}`,
       );
-      return preserved();
+      return preserved(undefined, true);
     }
   }
   const checkoutRemovalGuardsPass = async (): Promise<boolean> => {
@@ -946,7 +954,7 @@ export async function executeWorktreeCleanup(
         error instanceof Error ? error.message : String(error)
       }`,
     );
-    return preserved();
+    return preserved(undefined, true);
   }
   if (!checkoutMatchesCapture) {
     logWorktreeCleanupPreserve(sessionId, 'checkout changed during capture');
@@ -972,7 +980,7 @@ export async function executeWorktreeCleanup(
           error instanceof Error ? error.message : String(error)
         }`,
       );
-      return preserved();
+      return preserved(undefined, true);
     }
   }
   // originalCwd is the root the creating worktree service used; the
@@ -1003,7 +1011,7 @@ export async function executeWorktreeCleanup(
       sessionId,
       'checkout presence could not be confirmed after removal',
     );
-    return preserved(result);
+    return preserved(result, true);
   }
   if (!result.success) {
     const errorText = result.error ?? 'unknown error';
@@ -1020,7 +1028,7 @@ export async function executeWorktreeCleanup(
           )} reason=${safeLogValue(errorText)}`,
         );
       }
-      return preserved(result);
+      return preserved(result, true);
     }
     // A later prune or bookkeeping step can fail after the directory really
     // disappeared. Keep that diagnostic, but use the observed ENOENT so the
@@ -1045,7 +1053,7 @@ export async function executeWorktreeCleanup(
       sessionId,
       'checkout still present after removal',
     );
-    return preserved(result);
+    return preserved(result, true);
   }
   return {
     removed: true,

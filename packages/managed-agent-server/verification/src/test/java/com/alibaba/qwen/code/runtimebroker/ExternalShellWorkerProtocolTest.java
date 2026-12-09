@@ -68,27 +68,31 @@ class ExternalShellWorkerProtocolTest {
 
             var stdout = worker.copy(transport, channel, "stdout");
             assertEquals("hello\nworld\n", stdout.bytes());
-            assertEquals(List.of(false, true), stdout.eofs(),
-                    "The EOF is its own empty sequence after the data blocks");
+            assertEquals(List.of(true), stdout.eofs(),
+                    "A single-block stream folds EOF onto its final data block");
             // An empty stream still has its EOF: without it the stream is never
             // bounded and the drained stop could never answer.
             var stderr = worker.copy(transport, channel, "stderr");
             assertEquals("", stderr.bytes());
             assertEquals(List.of(true), stderr.eofs());
+            assertEquals(0, worker.routes("attest").size(),
+                    "Hot-path publication exchanges rely on pinned identity headers without extra attest RTTs");
 
             assertEquals("drained", worker.stopDrained(transport));
+            assertEquals(1, worker.routes("attest").size(),
+                    "Drained retirement still attests before closing");
         }
     }
 
     @Test
     @Timeout(60)
     void copiesALargeCaptureBlockByBlockWithoutLosingOrReorderingBytes() throws Exception {
-        // Larger than one 32 KiB block, and not a multiple of it, so the last
-        // data block is short and the EOF still follows it.
+        // Larger than one 256 KiB block, and not a multiple of it, so the last
+        // data block is short and carries EOF directly.
         // The multi-byte character straddles the first block boundary
         // (0xC3 ends block 0, 0xA9 starts block 1), so per-block decoding
         // would mangle a correct capture.
-        var payload = "x".repeat(32 * 1024 - 1) + "é" + "y".repeat(11) + "\n";
+        var payload = "x".repeat(256 * 1024 - 1) + "é" + "y".repeat(11) + "\n";
         try (var worker = ExternalShellWorkerFixture.start(payload, payload)) {
             var commandLine = String.join(" ", worker.launchCommand);
             assertTrue(commandLine.length() < 32767,
@@ -98,10 +102,10 @@ class ExternalShellWorkerProtocolTest {
             var stdout = worker.copy(transport, channel, "stdout");
 
             assertEquals(payload, stdout.bytes());
-            assertEquals(List.of(false, false, true), stdout.eofs());
+            assertEquals(List.of(false, true), stdout.eofs());
             var stderr = worker.copy(transport, channel, "stderr");
             assertEquals(payload, stderr.bytes());
-            assertEquals(List.of(false, false, true), stderr.eofs());
+            assertEquals(List.of(false, true), stderr.eofs());
             assertEquals("drained", worker.stopDrained(transport));
         }
     }
@@ -154,17 +158,18 @@ class ExternalShellWorkerProtocolTest {
             // unacknowledged sequence and the refusal cannot pass for
             // stderr's reason alone.
             worker.copy(transport, channel, "stderr");
-            // Read both of stdout's sequences but acknowledge only the data
-            // block. The EOF was delivered and never acked, so the bytes are
-            // still owed and the stop must refuse to claim a drained lane.
-            // The lagged-ack shape is what the shipped worker accepts: ack one
-            // behind the sequence being read.
-            transport.externalPublicationRead(worker.lease, worker.request, worker.seed,
+            // Read stdout's single block (which carries EOF) without acknowledging
+            // it. The EOF was delivered and never acked, so the bytes are still
+            // owed and the stop must refuse to claim a drained lane.
+            var answer = transport.externalPublicationRead(worker.lease, worker.request, worker.seed,
                     REVISION, channel, "stdout", 0, -1).toCompletableFuture().join();
-            transport.externalPublicationRead(worker.lease, worker.request, worker.seed,
-                    REVISION, channel, "stdout", 1, 0).toCompletableFuture().join();
+            assertEquals(Boolean.TRUE, answer.get("eof"));
 
             assertEquals("undrained", worker.stopDrained(transport));
+            // Acknowledging the final sequence via publication:ack completes the drain.
+            transport.externalPublicationAck(worker.lease, worker.request, worker.seed,
+                    REVISION, channel, 0, -1).toCompletableFuture().join();
+            assertEquals("drained", worker.stopDrained(transport));
         }
     }
 
@@ -187,6 +192,12 @@ class ExternalShellWorkerProtocolTest {
                     "acknowledgedSequence", 0), worker.lease);
             assertEquals(409, refused.getStatusCode());
             assertEquals("managed_runtime_publication_closed", refused.getCode());
+            var ackRefused = assertThrows(CompletionException.class, () ->
+                    transport.externalPublicationAck(worker.lease, worker.request, worker.seed,
+                            REVISION, channel, 0, -1).toCompletableFuture().join());
+            assertTrue(ackRefused.getCause() instanceof RuntimeBrokerException closed
+                    && closed.getStatusCode() == 409
+                    && "managed_runtime_publication_closed".equals(closed.getCode()));
             assertEquals("undrained", worker.stopDrained(transport));
         }
     }

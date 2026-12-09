@@ -1,0 +1,73 @@
+/**
+ * @license
+ * Copyright 2025 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type {
+  DaemonChannelEventsQuery,
+  DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnIndexPageOptions,
+} from './types.js';
+
+export function channelEventsQuerySuffix(
+  query: DaemonChannelEventsQuery | undefined,
+): string {
+  const params = new URLSearchParams();
+  if (query?.limit !== undefined) params.set('limit', String(query.limit));
+  if (query?.types?.length) params.set('type', query.types.join(','));
+  // One parameter per name: a Channel name may contain a comma, so a joined
+  // list could not be split back into the names the caller asked for.
+  for (const channel of query?.channels ?? [])
+    params.append('channel', channel);
+  if (query?.since !== undefined) params.set('since', query.since);
+  const encoded = params.toString();
+  return encoded ? `?${encoded}` : '';
+}
+
+export function transcriptPageSuffix(
+  opts: DaemonSessionTranscriptPageOptions,
+): string {
+  const query = new URLSearchParams();
+  if (opts.compactedReplayMode !== undefined)
+    query.set('compactedReplayMode', opts.compactedReplayMode);
+  if (opts.cursor !== undefined) query.set('cursor', opts.cursor);
+  if (opts.direction !== undefined) query.set('direction', opts.direction);
+  if (opts.atRecordId !== undefined) query.set('atRecordId', opts.atRecordId);
+  if (opts.snapshot !== undefined) query.set('snapshot', opts.snapshot);
+  if (opts.beforeRecordId !== undefined) {
+    query.set('beforeRecordId', opts.beforeRecordId);
+  }
+  if (opts.limit !== undefined) query.set('limit', String(opts.limit));
+  const value = query.toString();
+  return value ? `?${value}` : '';
+}
+
+export function turnIndexPageSuffix(
+  opts: DaemonSessionTurnIndexPageOptions,
+): string {
+  const query = new URLSearchParams();
+  if (opts.snapshot !== undefined) query.set('snapshot', opts.snapshot);
+  if (opts.start !== undefined) query.set('start', String(opts.start));
+  if (opts.limit !== undefined) query.set('limit', String(opts.limit));
+  const value = query.toString();
+  return value ? `?${value}` : '';
+}
+
+export interface DaemonSessionTasksOptions {
+  includeSubSessions?: boolean;
+  /** Also list launches on linked daemons; see `daemonLink`. */
+  includeRemoteSubSessions?: boolean;
+}
+
+export function sessionTasksSuffix(opts: DaemonSessionTasksOptions): string {
+  const query = new URLSearchParams();
+  if (opts.includeSubSessions) {
+    query.set('includeSubSessions', 'true');
+    if (opts.includeRemoteSubSessions) {
+      query.set('includeRemoteSubSessions', 'true');
+    }
+  }
+  const value = query.toString();
+  return value ? `?${value}` : '';
+}
