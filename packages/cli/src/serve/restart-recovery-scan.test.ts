@@ -4,27 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs, {
+import {
   appendFileSync,
   mkdtempSync,
   rmSync,
   symlinkSync,
-  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import * as promptLedger from '@qwen-code/acp-bridge/promptLedger';
 import {
   appendPromptLedgerRecord,
   type PromptLedgerRecord,
 } from '@qwen-code/acp-bridge/promptLedger';
 import {
   hasIntactRecoverySourceTail,
-  MAX_RESTART_RECOVERY_ITEMS,
-  scanRestartRecoveries,
+  readRestartRecoveryState,
 } from './restart-recovery-scan.js';
 
 const NOW = Date.UTC(2026, 10, 17, 12, 0, 0);
@@ -42,16 +39,13 @@ afterEach(() => {
 function makeScanRoot(): {
   root: string;
   ledgerPath(sessionId: string): string;
-  sessionService: { getPromptLedgerPath(sessionId: string): string };
 } {
   const root = mkdtempSync(path.join(tmpdir(), 'restart-recovery-scan-'));
   roots.push(root);
-  const ledgerPath = (sessionId: string) =>
-    path.join(root, `${sessionId}.ledger.jsonl`);
   return {
     root,
-    ledgerPath,
-    sessionService: { getPromptLedgerPath: ledgerPath },
+    ledgerPath: (sessionId: string) =>
+      path.join(root, `${sessionId}.ledger.jsonl`),
   };
 }
 
@@ -86,43 +80,22 @@ function terminal(
   };
 }
 
-describe('scanRestartRecoveries', () => {
+function interrupted(at: number, interruption: string) {
+  return {
+    kind: 'interrupted',
+    interruption,
+    lastActivityAt: new Date(at).toISOString(),
+  };
+}
+
+describe('readRestartRecoveryState', () => {
   it('lists a crash with no terminal as in_flight', async () => {
     const root = makeScanRoot();
-    writeLedger(root, 'crashed', [inFlight('p1', NOW)]);
+    const ledgerPath = writeLedger(root, 'crashed', [inFlight('p1', NOW)]);
 
-    expect(
-      await scanRestartRecoveries({
-        sessionService: root.sessionService,
-        sessionIds: ['crashed'],
-        sinceMs: WINDOW_START,
-      }),
-    ).toEqual({
-      items: [
-        {
-          sessionId: 'crashed',
-          lastActivityAt: new Date(NOW).toISOString(),
-          interruption: 'in_flight',
-        },
-      ],
-      truncated: false,
-    });
-  });
-
-  it('omits a session whose live prompt is still running', async () => {
-    const root = makeScanRoot();
-    writeLedger(root, 'running', [inFlight('p1', NOW)]);
-
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['running'],
-          sinceMs: WINDOW_START,
-          isSessionLiveActive: (sessionId) => sessionId === 'running',
-        })
-      ).items,
-    ).toEqual([]);
+    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+      interrupted(NOW, 'in_flight'),
+    );
   });
 
   it.each([
@@ -133,26 +106,14 @@ describe('scanRestartRecoveries', () => {
     'lists an interrupted terminal with code %s',
     async (code, expected) => {
       const root = makeScanRoot();
-      writeLedger(root, 's1', [
+      const ledgerPath = writeLedger(root, 's1', [
         inFlight('p1', NOW - 1000),
         terminal('p1', NOW, 'interrupted', code),
       ]);
 
-      expect(
-        (
-          await scanRestartRecoveries({
-            sessionService: root.sessionService,
-            sessionIds: ['s1'],
-            sinceMs: WINDOW_START,
-          })
-        ).items,
-      ).toEqual([
-        {
-          sessionId: 's1',
-          lastActivityAt: new Date(NOW).toISOString(),
-          interruption: expected,
-        },
-      ]);
+      expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+        interrupted(NOW, expected),
+      );
     },
   );
 
@@ -160,20 +121,14 @@ describe('scanRestartRecoveries', () => {
     'skips a session whose newest prompt ended %s',
     async (outcome) => {
       const root = makeScanRoot();
-      writeLedger(root, 'settled', [
+      const ledgerPath = writeLedger(root, 'settled', [
         inFlight('p1', NOW - 1000),
         terminal('p1', NOW, outcome),
       ]);
 
-      expect(
-        (
-          await scanRestartRecoveries({
-            sessionService: root.sessionService,
-            sessionIds: ['settled'],
-            sinceMs: WINDOW_START,
-          })
-        ).items,
-      ).toEqual([]);
+      expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
+        kind: 'settled',
+      });
     },
   );
 
@@ -182,23 +137,11 @@ describe('scanRestartRecoveries', () => {
     const records = Array.from({ length: 1500 }, (_, index) =>
       inFlight(`p${index}`, NOW - (1500 - index)),
     );
-    writeLedger(root, 'long-ledger', records);
+    const ledgerPath = writeLedger(root, 'long-ledger', records);
 
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['long-ledger'],
-          sinceMs: WINDOW_START,
-        })
-      ).items,
-    ).toEqual([
-      {
-        sessionId: 'long-ledger',
-        lastActivityAt: new Date(NOW - 1).toISOString(),
-        interruption: 'in_flight',
-      },
-    ]);
+    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+      interrupted(NOW - 1, 'in_flight'),
+    );
   });
 
   it('does not claim a stale in-flight record older than the bounded tail', async () => {
@@ -209,170 +152,101 @@ describe('scanRestartRecoveries', () => {
     for (let index = 0; index < 2000; index += 1) {
       records.push(terminal(`p${index}`, NOW - index, 'completed'));
     }
-    writeLedger(root, 'stale-beyond-tail', records);
+    const ledgerPath = writeLedger(root, 'stale-beyond-tail', records);
 
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['stale-beyond-tail'],
-          sinceMs: WINDOW_START,
-        })
-      ).items,
-    ).toEqual([]);
+    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
+      kind: 'settled',
+    });
   });
 
   it.each(['daemon_shutdown', 'channel_closed'] as const)(
     'lists a terminal error caused by %s',
     async (code) => {
       const root = makeScanRoot();
-      writeLedger(root, 'lifecycle-error', [
+      const ledgerPath = writeLedger(root, 'lifecycle-error', [
         inFlight('p1', NOW - 1000),
         terminal('p1', NOW, 'error', code),
       ]);
 
-      expect(
-        (
-          await scanRestartRecoveries({
-            sessionService: root.sessionService,
-            sessionIds: ['lifecycle-error'],
-            sinceMs: WINDOW_START,
-          })
-        ).items,
-      ).toEqual([
-        {
-          sessionId: 'lifecycle-error',
-          lastActivityAt: new Date(NOW).toISOString(),
-          interruption: code,
-        },
-      ]);
+      expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+        interrupted(NOW, code),
+      );
     },
   );
 
   it('keeps a queued prompt when an older prompt completes later', async () => {
     const root = makeScanRoot();
-    writeLedger(root, 'queued-behind-completion', [
+    const ledgerPath = writeLedger(root, 'queued-behind-completion', [
       inFlight('p1', NOW - 3000),
       inFlight('p2', NOW - 2000),
       terminal('p1', NOW - 1000, 'completed'),
     ]);
 
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['queued-behind-completion'],
-          sinceMs: WINDOW_START,
-        })
-      ).items,
-    ).toEqual([
-      {
-        sessionId: 'queued-behind-completion',
-        lastActivityAt: new Date(NOW - 1000).toISOString(),
-        interruption: 'in_flight',
-      },
-    ]);
+    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+      interrupted(NOW - 1000, 'in_flight'),
+    );
   });
 
   it('uses the newest record for the window even when an older prompt is in flight', async () => {
     const root = makeScanRoot();
-    writeLedger(root, 'old-flight-newer-terminal', [
+    const ledgerPath = writeLedger(root, 'old-flight-newer-terminal', [
       inFlight('p1', NOW - 2 * 60 * 60 * 1000),
       terminal('p2', NOW - 1000, 'interrupted', 'daemon_lost'),
     ]);
 
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['old-flight-newer-terminal'],
-          sinceMs: WINDOW_START,
-        })
-      ).items,
-    ).toEqual([
-      {
-        sessionId: 'old-flight-newer-terminal',
-        lastActivityAt: new Date(NOW - 1000).toISOString(),
-        interruption: 'in_flight',
-      },
-    ]);
+    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+      interrupted(NOW - 1000, 'in_flight'),
+    );
   });
 
   it('skips an unrelated terminal error with a code', async () => {
     const root = makeScanRoot();
-    writeLedger(root, 'model-error', [
+    const ledgerPath = writeLedger(root, 'model-error', [
       inFlight('p1', NOW - 1000),
       terminal('p1', NOW, 'error', 'upstream_error'),
     ]);
 
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['model-error'],
-          sinceMs: WINDOW_START,
-        })
-      ).items,
-    ).toEqual([]);
+    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
+      kind: 'settled',
+    });
   });
 
   it('uses the newest prompt, not an older interrupted one', async () => {
     const root = makeScanRoot();
-    writeLedger(root, 'moved-on', [
+    const ledgerPath = writeLedger(root, 'moved-on', [
       inFlight('p1', NOW - 3000),
       terminal('p1', NOW - 2000, 'interrupted', 'daemon_lost'),
       inFlight('p2', NOW - 1000),
       terminal('p2', NOW, 'completed'),
     ]);
 
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['moved-on'],
-          sinceMs: WINDOW_START,
-        })
-      ).items,
-    ).toEqual([]);
+    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
+      kind: 'settled',
+    });
   });
 
   it('lists a session whose newest prompt is interrupted after an older clean one', async () => {
     const root = makeScanRoot();
-    writeLedger(root, 'latest-interrupted', [
+    const ledgerPath = writeLedger(root, 'latest-interrupted', [
       inFlight('p1', NOW - 3000),
       terminal('p1', NOW - 2000, 'completed'),
       inFlight('p2', NOW - 1000),
       terminal('p2', NOW, 'interrupted', 'daemon_shutdown'),
     ]);
 
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['latest-interrupted'],
-          sinceMs: WINDOW_START,
-        })
-      ).items,
-    ).toEqual([
-      {
-        sessionId: 'latest-interrupted',
-        lastActivityAt: new Date(NOW).toISOString(),
-        interruption: 'daemon_shutdown',
-      },
-    ]);
+    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+      interrupted(NOW, 'daemon_shutdown'),
+    );
   });
 
   it('skips a missing ledger', async () => {
     const root = makeScanRoot();
     expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['never-written'],
-          sinceMs: WINDOW_START,
-        })
-      ).items,
-    ).toEqual([]);
+      await readRestartRecoveryState(
+        root.ledgerPath('never-written'),
+        WINDOW_START,
+      ),
+    ).toEqual({ kind: 'missing' });
   });
 
   it('skips a ledger whose only record is a torn tail', async () => {
@@ -381,15 +255,9 @@ describe('scanRestartRecoveries', () => {
     writeLedger(root, 'torn', []);
     appendFileSync(ledgerPath, '{"v":1,"promptId":"p1","state":"in_fl', 'utf8');
 
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['torn'],
-          sinceMs: WINDOW_START,
-        })
-      ).items,
-    ).toEqual([]);
+    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
+      kind: 'missing',
+    });
   });
 
   it('keeps an earlier valid record when a later tail is torn', async () => {
@@ -399,264 +267,82 @@ describe('scanRestartRecoveries', () => {
     ]);
     appendFileSync(ledgerPath, '{"v":1,"promptId":"p2', 'utf8');
 
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['torn-after-flight'],
-          sinceMs: WINDOW_START,
-        })
-      ).items,
-    ).toEqual([
-      {
-        sessionId: 'torn-after-flight',
-        lastActivityAt: new Date(NOW).toISOString(),
-        interruption: 'in_flight',
-      },
-    ]);
+    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+      interrupted(NOW, 'in_flight'),
+    );
   });
 
   it('skips a record whose timestamp cannot become an ISO string', async () => {
     const root = makeScanRoot();
-    writeLedger(root, 'out-of-range', [inFlight('p1', Number.MAX_VALUE)]);
+    const ledgerPath = writeLedger(root, 'out-of-range', [
+      inFlight('p1', Number.MAX_VALUE),
+    ]);
 
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['out-of-range'],
-          sinceMs: WINDOW_START,
-        })
-      ).items,
-    ).toEqual([]);
+    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
+      kind: 'missing',
+    });
   });
 
   it('falls back to `interrupted` for an oversized terminal code', async () => {
     const root = makeScanRoot();
-    writeLedger(root, 'long-code', [
+    const ledgerPath = writeLedger(root, 'long-code', [
       inFlight('p1', NOW - 1000),
       terminal('p1', NOW, 'interrupted', 'x'.repeat(65)),
     ]);
 
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['long-code'],
-          sinceMs: WINDOW_START,
-        })
-      ).items,
-    ).toEqual([
-      {
-        sessionId: 'long-code',
-        lastActivityAt: new Date(NOW).toISOString(),
-        interruption: 'interrupted',
-      },
-    ]);
+    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+      interrupted(NOW, 'interrupted'),
+    );
   });
 
   it('falls back to `interrupted` for a code with control characters', async () => {
     const root = makeScanRoot();
-    writeLedger(root, 'bad-code', [
+    const ledgerPath = writeLedger(root, 'bad-code', [
       inFlight('p1', NOW - 1000),
       terminal('p1', NOW, 'interrupted', 'bad\ncode'),
     ]);
 
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['bad-code'],
-          sinceMs: WINDOW_START,
-        })
-      ).items,
-    ).toEqual([
-      {
-        sessionId: 'bad-code',
-        lastActivityAt: new Date(NOW).toISOString(),
-        interruption: 'interrupted',
-      },
-    ]);
+    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+      interrupted(NOW, 'interrupted'),
+    );
   });
 
   it('drops an entry older than the window', async () => {
     const root = makeScanRoot();
-    writeLedger(root, 'old', [inFlight('p1', WINDOW_START - 1)]);
-
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['old'],
-          sinceMs: WINDOW_START,
-        })
-      ).items,
-    ).toEqual([]);
-  });
-
-  it('drops a ledger whose mtime is older than the window without reading it', async () => {
-    const root = makeScanRoot();
-    const ledgerPath = writeLedger(root, 'stale', [inFlight('p1', NOW)]);
-    const old = new Date(WINDOW_START - 60_000);
-    utimesSync(ledgerPath, old, old);
-
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['stale'],
-          sinceMs: WINDOW_START,
-        })
-      ).items,
-    ).toEqual([]);
-  });
-
-  it('sorts newest first and breaks equal-timestamp ties by input order under concurrent heterogeneous reads', async () => {
-    const root = makeScanRoot();
-    writeLedger(root, 'older', [inFlight('p1', NOW - 2000)]);
-    writeLedger(root, 'middle', [inFlight('p1', NOW - 1000)]);
-    const tiedIds: string[] = [];
-    // Vary file sizes across 120 equal-timestamp ledgers so concurrent async
-    // reads complete out of input order, pinning the `left.index - right.index`
-    // tiebreak deterministically.
-    for (let i = 0; i < 120; i += 1) {
-      const id = `tie-${String(i).padStart(3, '0')}`;
-      tiedIds.push(id);
-      const ledgerPath = root.ledgerPath(id);
-      const padLines = i % 3 === 0 ? 400 : i % 3 === 1 ? 80 : 0;
-      const lines: string[] = [];
-      for (let j = 0; j < padLines; j += 1) {
-        lines.push(
-          `${JSON.stringify({
-            v: 1,
-            promptId: `pad-${j}`,
-            terminal: 'completed',
-            at: NOW - 5000 - j,
-          })}\n`,
-        );
-      }
-      lines.push(
-        `${JSON.stringify({
-          v: 1,
-          promptId: 'p1',
-          state: 'in_flight',
-          at: NOW,
-        })}\n`,
-      );
-      writeFileSync(ledgerPath, lines.join(''), 'utf8');
-    }
-
-    const sessionIds = ['older', ...tiedIds, 'middle'];
-    const result = await scanRestartRecoveries({
-      sessionService: root.sessionService,
-      sessionIds,
-      sinceMs: WINDOW_START,
-    });
-    expect(result.items.map((item) => item.sessionId)).toEqual([
-      ...tiedIds,
-      'middle',
-      'older',
+    const ledgerPath = writeLedger(root, 'old', [
+      inFlight('p1', WINDOW_START - 1),
     ]);
+
+    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
+      kind: 'settled',
+    });
   });
 
-  it('truncates beyond the per-workspace cap', async () => {
+  it('classifies an old in-flight ledger without a window so the cache can apply the cutoff itself', async () => {
     const root = makeScanRoot();
-    const sessionIds = Array.from(
-      { length: MAX_RESTART_RECOVERY_ITEMS + 1 },
-      (_, index) => `s${index}`,
+    const ledgerPath = writeLedger(root, 'old-flight', [
+      inFlight('p1', WINDOW_START - 1),
+    ]);
+
+    // The cache stores window-independent verdicts and applies `sinceMs` at
+    // projection time, so omitting the window must still report the crash.
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
+      interrupted(WINDOW_START - 1, 'in_flight'),
     );
-    for (const [index, sessionId] of sessionIds.entries()) {
-      writeLedger(root, sessionId, [inFlight('p1', NOW - index * 1000)]);
-    }
-
-    const result = await scanRestartRecoveries({
-      sessionService: root.sessionService,
-      sessionIds,
-      sinceMs: WINDOW_START,
+    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
+      kind: 'settled',
     });
-    expect(result.truncated).toBe(true);
-    expect(result.items).toHaveLength(MAX_RESTART_RECOVERY_ITEMS);
-    expect(result.items[0]?.sessionId).toBe('s0');
-    expect(result.items.at(-1)?.sessionId).toBe(
-      `s${MAX_RESTART_RECOVERY_ITEMS - 1}`,
-    );
-
-    const exact = await scanRestartRecoveries({
-      sessionService: root.sessionService,
-      sessionIds: sessionIds.slice(0, MAX_RESTART_RECOVERY_ITEMS),
-      sinceMs: WINDOW_START,
-    });
-    expect(exact.truncated).toBe(false);
-    expect(exact.items).toHaveLength(MAX_RESTART_RECOVERY_ITEMS);
-  });
-
-  it('performs zero main-thread sync filesystem calls and yields to the event loop while scanning', async () => {
-    const root = makeScanRoot();
-    const sessionIds = Array.from({ length: 64 }, (_, i) => `async-${i}`);
-    for (const [index, id] of sessionIds.entries()) {
-      writeLedger(root, id, [inFlight('p1', NOW - index * 10)]);
-    }
-    const statSyncSpy = vi.spyOn(fs, 'statSync');
-    const lstatSyncSpy = vi.spyOn(fs, 'lstatSync');
-    const openSyncSpy = vi.spyOn(fs, 'openSync');
-    const readFileSyncSpy = vi.spyOn(fs, 'readFileSync');
-    const asyncLedgerSpy = vi.spyOn(
-      promptLedger,
-      'readPromptLedgerRecordsAsync',
-    );
-
-    let immediateFiredBeforeResolve = false;
-    let resolved = false;
-    const scanPromise = scanRestartRecoveries({
-      sessionService: root.sessionService,
-      sessionIds,
-      sinceMs: WINDOW_START,
-    }).then((result) => {
-      resolved = true;
-      return result;
-    });
-    setImmediate(() => {
-      if (!resolved) immediateFiredBeforeResolve = true;
-    });
-    const result = await scanPromise;
-    expect(result.items).toHaveLength(64);
-    expect(immediateFiredBeforeResolve).toBe(true);
-    expect(asyncLedgerSpy).toHaveBeenCalledTimes(64);
-    expect(statSyncSpy).not.toHaveBeenCalled();
-    expect(lstatSyncSpy).not.toHaveBeenCalled();
-    expect(openSyncSpy).not.toHaveBeenCalled();
-    expect(readFileSyncSpy).not.toHaveBeenCalled();
-  });
-
-  it('skips symlink and FIFO ledger paths safely without blocking', async () => {
-    if (process.platform === 'win32') return;
-    const root = makeScanRoot();
-    const target = writeLedger(root, 'real-target', [inFlight('p1', NOW)]);
-    symlinkSync(target, root.ledgerPath('symlink-session'));
-    execFileSync('mkfifo', [root.ledgerPath('fifo-session')]);
-
-    const result = await scanRestartRecoveries({
-      sessionService: root.sessionService,
-      sessionIds: ['symlink-session', 'fifo-session', 'real-target'],
-      sinceMs: WINDOW_START,
-    });
-    expect(result.items.map((item) => item.sessionId)).toEqual(['real-target']);
   });
 
   it('aborts promptly when the caller signal is aborted', async () => {
     const root = makeScanRoot();
-    writeLedger(root, 's1', [inFlight('p1', NOW)]);
+    const ledgerPath = writeLedger(root, 's1', [inFlight('p1', NOW)]);
     const controller = new AbortController();
     const reason = new Error('client gone');
     controller.abort(reason);
 
     await expect(
-      scanRestartRecoveries({
-        sessionService: root.sessionService,
-        sessionIds: ['s1'],
-        sinceMs: WINDOW_START,
-        signal: controller.signal,
-      }),
+      readRestartRecoveryState(ledgerPath, WINDOW_START, controller.signal),
     ).rejects.toBe(reason);
   });
 });

@@ -1440,6 +1440,25 @@ describe('POST /sessions/recovery', () => {
       sessionShellCommandEnabled: false,
     });
 
+    // Count overlapping member reads so replacing the bounded-concurrency
+    // batch with a serial loop turns this test red.
+    const origList = SessionService.prototype.listPromptLedgerSessionIds;
+    let activeMembers = 0;
+    let maxActiveMembers = 0;
+    vi.spyOn(
+      SessionService.prototype,
+      'listPromptLedgerSessionIds',
+    ).mockImplementation(async function (this: SessionService, state, signal) {
+      activeMembers += 1;
+      maxActiveMembers = Math.max(maxActiveMembers, activeMembers);
+      try {
+        await new Promise((resolve) => setImmediate(resolve));
+        return await origList.call(this, state, signal);
+      } finally {
+        activeMembers -= 1;
+      }
+    });
+
     const selectors = ['ws-e', 'ws-c', 'missing-ws', 'ws-d', 'ws-a', 'ws-b'];
     const response = await request(app)
       .post('/sessions/recovery')
@@ -1464,5 +1483,94 @@ describe('POST /sessions/recovery', () => {
         (item: { sessionId: string }) => item.sessionId,
       ),
     ).toEqual([interruptedId]);
+    expect(maxActiveMembers).toBeGreaterThan(1);
+    expect(maxActiveMembers).toBeLessThanOrEqual(4);
+  });
+
+  it('keeps the ledger cache warm across a persistence-only organization PATCH', async () => {
+    const fixture = makeFixture();
+    const pinned = randomUUID();
+    const recent = Date.now() - 60_000;
+    fixture.seed(pinned, [inFlight('p1', recent)]);
+    const old = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000);
+    for (let i = 0; i < 6; i += 1) {
+      const id = randomUUID();
+      fixture.seed(id, [
+        inFlight('p1', old.getTime() - 1000),
+        terminal('p1', old.getTime(), 'completed'),
+      ]);
+      utimesSync(fixture.sessionService.getPromptLedgerPath(id), old, old);
+    }
+    const recentDate = new Date(recent);
+    utimesSync(
+      fixture.sessionService.getPromptLedgerPath(pinned),
+      recentDate,
+      recentDate,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 75));
+
+    const first = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceId] });
+    expect(first.status).toBe(200);
+    expect(first.body.workspaces[0].items).toHaveLength(1);
+
+    const listSpy = vi.spyOn(
+      SessionService.prototype,
+      'listPromptLedgerSessionIds',
+    );
+    const lstatSpy = vi.spyOn(fs.promises, 'lstat');
+
+    // Pinning only rewrites session-organization.v1.json: no ledger moves, so
+    // the recovery cache must stay on its warm path.
+    const patch = await request(fixture.app)
+      .patch(`/session/${pinned}/organization`)
+      .send({ isPinned: true });
+    expect(patch.status).toBe(200);
+
+    const after = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceId] });
+    expect(after.status).toBe(200);
+    expect(after.body.workspaces[0].items).toHaveLength(1);
+    expect(listSpy).not.toHaveBeenCalled();
+    expect(lstatSpy).not.toHaveBeenCalled();
+  });
+
+  it('detects an archive from the directory change without an invalidation hook', async () => {
+    const fixture = makeFixture();
+    const archived = randomUUID();
+    const recent = Date.now() - 60_000;
+    fixture.seed(archived, [inFlight('p1', recent)]);
+    const recentDate = new Date(recent);
+    utimesSync(
+      fixture.sessionService.getPromptLedgerPath(archived),
+      recentDate,
+      recentDate,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 75));
+
+    const before = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceId] });
+    expect(before.status).toBe(200);
+    expect(before.body.workspaces[0].items).toHaveLength(1);
+
+    const listSpy = vi.spyOn(
+      SessionService.prototype,
+      'listPromptLedgerSessionIds',
+    );
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir');
+    await fixture.sessionService.archiveSessions([archived]);
+
+    const after = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceId] });
+    expect(after.status).toBe(200);
+    expect(after.body.workspaces[0].items).toEqual([]);
+    // Moving the ledger out changed the chats directory, so the warm path
+    // reconciled by listing it instead of trusting the cached verdict.
+    expect(readdirSpy).toHaveBeenCalled();
+    expect(listSpy).not.toHaveBeenCalled();
   });
 });

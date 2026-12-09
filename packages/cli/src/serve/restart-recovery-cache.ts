@@ -100,6 +100,14 @@ type LedgerInspectOutcome =
       readonly kind: 'entry';
       readonly entry: CachedLedgerEntry;
       readonly hot: boolean;
+      /**
+       * A non-empty ledger whose tail read produced no usable evidence. The
+       * reader collapses read failures (EMFILE, EIO, EACCES) into the same
+       * `missing` verdict as genuinely unreadable content, so the verdict must
+       * not be cached: retry it on the next scan instead of durably hiding a
+       * session that is still `in_flight`.
+       */
+      readonly retry: boolean;
     }
   | { readonly kind: 'missing' }
   | { readonly kind: 'transient_error' };
@@ -108,6 +116,7 @@ interface MissingDirSlot {
   readonly kind: 'missing';
   readonly chatsDir: string;
   readonly completedAt: number;
+  expired: boolean;
   expiryTimer?: ReturnType<typeof setTimeout>;
 }
 
@@ -133,6 +142,7 @@ interface PopulatedDirSlot {
   fullRescanRequired: boolean;
   watcher?: RestartRecoveryWatcher;
   watcherHealthy: boolean;
+  expired: boolean;
   expiryTimer?: ReturnType<typeof setTimeout>;
 }
 
@@ -178,16 +188,6 @@ const activeCaches = new Set<RestartRecoveryCache>();
 export function notifyRestartRecoveryLedgerChanged(ledgerPath: string): void {
   for (const cache of activeCaches) {
     cache.notifyLedgerChanged(ledgerPath);
-  }
-}
-
-/**
- * Synchronously notifies active restart-recovery caches that a workspace's
- * active chats directory changed (archive, unarchive, delete, or move).
- */
-export function notifyRestartRecoveryChatsDirChanged(chatsDir: string): void {
-  for (const cache of activeCaches) {
-    cache.notifyChatsDirChanged(chatsDir);
   }
 }
 
@@ -321,6 +321,7 @@ async function inspectLedgerEntry(
     return {
       kind: 'entry',
       hot,
+      retry: false,
       entry: {
         sessionId,
         isFile: false,
@@ -343,10 +344,12 @@ async function inspectLedgerEntry(
       ? prevEntry.state
       : await readWindowIndependentState(ledgerPath, signal);
   }
+  const retry = state?.kind === 'missing' && stat.size > 0;
 
   return {
     kind: 'entry',
     hot,
+    retry,
     entry: {
       sessionId,
       isFile: true,
@@ -354,7 +357,7 @@ async function inspectLedgerEntry(
       size: stat.size,
       mtimeMs: stat.mtimeMs,
       ctimeMs: stat.ctimeMs,
-      ...(state !== undefined ? { state } : {}),
+      ...(state !== undefined && !retry ? { state } : {}),
     },
   };
 }
@@ -467,6 +470,15 @@ export class RestartRecoveryCache {
       signal?.throwIfAborted();
 
       const existingInFlight = this.inFlights.get(chatsDir);
+      if (existingInFlight?.controller.signal.aborted) {
+        // The last waiter abandoned this load, so its shared controller is
+        // already aborted while the work has not observed it yet. Joining it
+        // would hand a still-connected caller that teardown AbortError.
+        if (this.inFlights.get(chatsDir) === existingInFlight) {
+          this.inFlights.delete(chatsDir);
+        }
+        continue;
+      }
       if (existingInFlight) {
         const outcome = await waitForSessionListLoad(existingInFlight, signal);
         signal?.throwIfAborted();
@@ -481,7 +493,9 @@ export class RestartRecoveryCache {
 
       if (slot?.kind === 'missing') {
         const expired =
-          now < slot.completedAt || now - slot.completedAt >= this.watchedTtlMs;
+          slot.expired ||
+          now < slot.completedAt ||
+          now - slot.completedAt >= this.watchedTtlMs;
         if (!expired) {
           const dirCheck = await statDirAsync(chatsDir, signal);
           signal?.throwIfAborted();
@@ -502,7 +516,9 @@ export class RestartRecoveryCache {
           ? this.watchedTtlMs
           : this.unwatchedTtlMs;
         const expired =
-          now < slot.completedAt || now - slot.completedAt >= ttlMs;
+          slot.expired ||
+          now < slot.completedAt ||
+          now - slot.completedAt >= ttlMs;
 
         if (
           !expired &&
@@ -621,7 +637,7 @@ export class RestartRecoveryCache {
     }
   }
 
-  notifyChatsDirChanged(chatsDir: string): void {
+  private notifyChatsDirChanged(chatsDir: string): void {
     const key = path.resolve(chatsDir);
     const inFlight = this.inFlights.get(key);
     if (inFlight) inFlight.fullRescanRequired = true;
@@ -716,9 +732,13 @@ export class RestartRecoveryCache {
   ): ReturnType<typeof setTimeout> {
     const timer = setTimeout(
       () => {
-        if (this.slots.get(chatsDir) === slot) {
-          this.deleteSlot(chatsDir, slot);
-        }
+        if (this.slots.get(chatsDir) !== slot) return;
+        // Keep the entries so the next scan can reuse unchanged verdicts as
+        // `prevSlotForReuse`; dropping them here would make every request
+        // spaced past the TTL pay a full tail re-read. Eviction bounds the map.
+        slot.expired = true;
+        slot.expiryTimer = undefined;
+        if (slot.kind === 'populated') this.closeWatcher(slot);
       },
       Math.max(1, delayMs),
     );
@@ -918,6 +938,7 @@ export class RestartRecoveryCache {
               kind: 'missing',
               chatsDir,
               completedAt: this.now(),
+              expired: false,
             });
           }
           return {
@@ -937,6 +958,7 @@ export class RestartRecoveryCache {
         const ledgersById = new Map<string, CachedLedgerEntry>();
         const interruptedIds = new Set<string>();
         const hotSessionIds = new Set<string>();
+        const retrySessionIds = new Set<string>();
         let hasTransientEntryError = false;
 
         await runWithConcurrency(
@@ -966,6 +988,7 @@ export class RestartRecoveryCache {
               interruptedIds.add(sessionId);
             }
             if (inspected.hot) hotSessionIds.add(sessionId);
+            if (inspected.retry) retrySessionIds.add(sessionId);
           },
           { signal: loadSignal },
         );
@@ -1020,10 +1043,14 @@ export class RestartRecoveryCache {
             hotSessionIds,
             sessionIdsByMtimeDesc: [],
             mtimeIndexDirty: true,
-            dirtySessionIds: new Set(load.dirtySessionIds),
+            dirtySessionIds: new Set([
+              ...load.dirtySessionIds,
+              ...retrySessionIds,
+            ]),
             fullRescanRequired: false,
             watcher: watcherHealthy ? watcher : undefined,
             watcherHealthy,
+            expired: false,
           };
           installedSlot = nextSlot;
           watcher = undefined;
@@ -1038,7 +1065,8 @@ export class RestartRecoveryCache {
           mutatedDuringScan:
             !canInstall ||
             dirClockChangedDuringScan ||
-            load.dirtySessionIds.size > 0,
+            load.dirtySessionIds.size > 0 ||
+            retrySessionIds.size > 0,
         };
       } catch (error) {
         closeUnusedWatcher();
@@ -1158,6 +1186,7 @@ export class RestartRecoveryCache {
                 }
                 if (inspected.hot) slot.hotSessionIds.add(sessionId);
                 else slot.hotSessionIds.delete(sessionId);
+                if (inspected.retry) slot.dirtySessionIds.add(sessionId);
                 slot.mtimeIndexDirty = true;
               },
               { signal: loadSignal },
@@ -1192,12 +1221,17 @@ export class RestartRecoveryCache {
                     sessionService.getPromptLedgerPath(entry.sessionId),
                     loadSignal,
                   );
-                  slot.ledgersById.set(entry.sessionId, { ...entry, state });
+                  const retry = state.kind === 'missing' && entry.size > 0;
+                  slot.ledgersById.set(entry.sessionId, {
+                    ...entry,
+                    ...(retry ? {} : { state }),
+                  });
                   if (state.kind === 'interrupted') {
                     slot.interruptedIds.add(entry.sessionId);
                   } else {
                     slot.interruptedIds.delete(entry.sessionId);
                   }
+                  if (retry) slot.dirtySessionIds.add(entry.sessionId);
                 },
                 { signal: loadSignal },
               );
@@ -1244,6 +1278,9 @@ export class RestartRecoveryCache {
               this.slots.get(chatsDir) !== slot ||
               load.fullRescanRequired ||
               load.dirtySessionIds.size > 0 ||
+              // Ids re-dirtied during this batch (watcher append, transient
+              // lstat, unreadable tail) were not refreshed by it.
+              slot.dirtySessionIds.size > 0 ||
               slot.fullRescanRequired,
           };
         } catch (error) {

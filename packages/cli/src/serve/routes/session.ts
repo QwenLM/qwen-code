@@ -345,10 +345,7 @@ import {
   MAX_RESTART_RECOVERY_WINDOW_MS,
   readRestartRecoveryState,
 } from '../restart-recovery-scan.js';
-import {
-  notifyRestartRecoveryChatsDirChanged,
-  RestartRecoveryCache,
-} from '../restart-recovery-cache.js';
+import { RestartRecoveryCache } from '../restart-recovery-cache.js';
 import { getServeAppLifecycleController } from '../serve-app-lifecycle.js';
 import {
   clearBranchWorktreeJournalDurable,
@@ -887,13 +884,6 @@ export function registerSessionRoutes(
       workspaceCwd: runtime.workspaceCwd,
       archiveStates,
     });
-    if (archiveStates.includes('active')) {
-      notifyRestartRecoveryChatsDirChanged(
-        createWorkspaceRuntimeSessionService(
-          runtime,
-        ).getChatsDirForArchiveState('active'),
-      );
-    }
   };
   // Combined operation for catalog mutations whose conservative
   // finally-semantics match (delete/archive/unarchive/close): invalidate the
