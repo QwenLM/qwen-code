@@ -37,6 +37,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type { SessionPrInfo } from '@qwen-code/acp-bridge/bridgeTypes';
+import { isWorkspaceSubSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
 import type {
   AcpSessionBridge,
   BridgeSessionSummary,
@@ -570,7 +571,9 @@ function matchesSessionMetadataSource(
     session.sourceType === filter.sourceType ||
     // Live-created tasks retain attribution while sharing the task catalog.
     (filter.sourceType === 'default' &&
-      (session.sourceType === undefined || session.sourceType === 'qwen-live'));
+      (session.sourceType === undefined ||
+        session.sourceType === 'qwen-live' ||
+        isWorkspaceSubSessionSourceType(session.sourceType)));
   return (
     sourceTypeMatches &&
     // Source identifiers remain exact within the selected catalog.
