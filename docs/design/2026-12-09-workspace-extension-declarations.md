@@ -98,7 +98,7 @@ Schema rules:
 
 ## Constraints and Risks
 
-- **Cache accumulation**: Removing global path references for declaration-owned selections means unused cached slots accumulate until the user runs `qwen extensions prune`. Cache eviction and credential retirement remain separate follow-up designs once real usage patterns are observed.
+- **Cache accumulation**: Removing global path references for declaration-owned selections means unused cached slots accumulate; `qwen extensions prune` never reclaims declaration-owned slots, so their reclamation is deferred to a future global-reference design. Cache eviction and credential retirement remain separate follow-up designs once real usage patterns are observed.
 - **Relative links across machines**: A relative `link` declaration (e.g., `./tools/my-ext`) retains a portable locator; each checkout syncs its own linked directory instead of reusing another checkout's symlink. An absolute `link` path remains host-specific.
 - **Malformed manifests**: Invalid JSON or unsupported schema versions emit an `invalid_manifest` diagnostic rather than crashing startup or silently changing security boundaries.
 

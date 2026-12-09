@@ -1960,6 +1960,71 @@ describe('extension management v2 REST', () => {
     }
   });
 
+  it('does not certify a manifest revision edited during full reconciliation', async () => {
+    const h = await makeHarness();
+    mockExtensionManager();
+    const base = `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`;
+    const manifestPath = path.join(
+      h.secondary.workspaceCwd,
+      '.qwen',
+      'extensions.json',
+    );
+    await fsp.mkdir(path.dirname(manifestPath), { recursive: true });
+    await fsp.writeFile(
+      manifestPath,
+      JSON.stringify({ version: 1, extensions: {} }),
+    );
+
+    try {
+      const before = await auth(request(h.app).get(base));
+      const capturedRevision = before.body.desiredManifestRevision;
+      expect(capturedRevision).toBeTypeOf('string');
+
+      // The manifest is edited while the runtime refresh is in flight. The
+      // reconciliation must certify the revision captured before the refresh,
+      // not the newer revision the runtime never loaded.
+      vi.mocked(
+        h.secondary.bridge.refreshExtensionsForAllSessions,
+      ).mockImplementation(async () => {
+        await fsp.writeFile(
+          manifestPath,
+          JSON.stringify({
+            version: 1,
+            extensions: {
+              demo: {
+                source: {
+                  type: 'npm',
+                  source: '@acme/demo',
+                  releaseTag: '1.0.0',
+                },
+                versionKey: 'npm:default:demo@1.0.0',
+                enabled: true,
+              },
+            },
+          }),
+        );
+        return { refreshed: 1, failed: 0 };
+      });
+
+      const refreshOp = await auth(
+        request(h.app).post(`${base}/refresh`).send({}),
+      );
+      expect(refreshOp.status).toBe(202);
+      await expect(
+        pollOperation(h.app, refreshOp.body.operationId),
+      ).resolves.toMatchObject({ status: 'succeeded' });
+
+      const after = await auth(request(h.app).get(base));
+      expect(after.body.appliedManifestRevision).toBe(capturedRevision);
+      expect(after.body.desiredManifestRevision).toBeTypeOf('string');
+      expect(after.body.desiredManifestRevision).not.toBe(
+        after.body.appliedManifestRevision,
+      );
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
   it('reconciles runtimes when the authoritative generation rolls back', async () => {
     vi.useFakeTimers();
     const h = await makeHarness();

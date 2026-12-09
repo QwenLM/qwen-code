@@ -842,23 +842,13 @@ export function registerWorkspaceExtensionRoutes(
   };
   const onRuntimeReconciled = (
     runtime: WorkspaceRuntime,
-    generation: number,
-    manifestRevision?: string | null,
+    desiredGeneration: number,
+    desiredManifestRevision: string | null,
   ): void => {
-    const desired =
-      manifestRevision === undefined
-        ? desiredWorkspaceState(runtime, generation)
-        : {
-            desiredGeneration: generation,
-            desiredManifestRevision: manifestRevision,
-          };
-    appliedGenerationByWorkspaceId.set(
-      runtime.workspaceId,
-      desired.desiredGeneration,
-    );
+    appliedGenerationByWorkspaceId.set(runtime.workspaceId, desiredGeneration);
     appliedManifestRevisionByWorkspaceId.set(
       runtime.workspaceId,
-      desired.desiredManifestRevision,
+      desiredManifestRevision,
     );
   };
   const globalReconciliationOptions = () =>
@@ -867,6 +857,7 @@ export function registerWorkspaceExtensionRoutes(
           refreshRuntimes: () => workspaceRegistry.listAll(),
           reserveRuntimeReconciliation,
           onRuntimeReconciled,
+          captureDesiredState: desiredWorkspaceState,
         }
       : {};
   const mutationClientBridges = (
@@ -2032,28 +2023,32 @@ export function registerWorkspaceExtensionRoutes(
         manager,
         waitForTurnDrainMs: Number(rawWait ?? 0),
         operationBasePath: '/extensions/operations',
-        onRuntimeReconciled: (runtime, generation) => {
-          const desired = desiredWorkspaceState(runtime, generation);
+        onRuntimeReconciled: (
+          runtime,
+          desiredGeneration,
+          desiredManifestRevision,
+        ) => {
           const applied = appliedGenerationByWorkspaceId.get(
             runtime.workspaceId,
           );
           // A skill refresh cannot certify an earlier failed full refresh.
           if (
             options.skillsOnly &&
-            applied !== desired.desiredGeneration - 1 &&
-            applied !== desired.desiredGeneration
+            applied !== desiredGeneration - 1 &&
+            applied !== desiredGeneration
           )
             return;
           onRuntimeReconciled(
             runtime,
-            desired.desiredGeneration,
+            desiredGeneration,
             options.skillsOnly
               ? (appliedManifestRevisionByWorkspaceId.get(
                   runtime.workspaceId,
                 ) ?? null)
-              : desired.desiredManifestRevision,
+              : desiredManifestRevision,
           );
         },
+        captureDesiredState: desiredWorkspaceState,
         reserveRuntimeReconciliation,
         ...options,
       },
