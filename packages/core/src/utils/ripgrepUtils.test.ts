@@ -512,6 +512,39 @@ describe('ripgrepUtils', () => {
       expect(result).toEqual(retriedWithOneThread());
     });
 
+    it('builds fresh arguments after startup and before a single-thread retry', async () => {
+      mockEagainThenSuccess(THREAD_EAGAIN_STDERR);
+      const buildArgs = vi
+        .fn()
+        .mockReturnValueOnce(['--json', '--threads', '4', 'drafts', 'notes'])
+        .mockReturnValueOnce(['--json', '--threads', '4', 'notes']);
+
+      expect(await runRipgrep(buildArgs)).toEqual(retriedWithOneThread());
+
+      expect(buildArgs.mock.invocationCallOrder[0]).toBeGreaterThan(
+        vi.mocked(execCommand).mock.invocationCallOrder[0],
+      );
+      expect(execFile.mock.calls.map(([, args]) => args)).toEqual([
+        ['--json', '--threads', '4', 'drafts', 'notes'],
+        ['--json', '--threads', '1', 'notes'],
+      ]);
+    });
+
+    it('skips the retry when fresh arguments cannot be built', async () => {
+      mockRipgrepAttempt({ error: exitError(2), stderr: THREAD_EAGAIN_STDERR });
+      const unavailable = new Error('No checked directories remain');
+      const buildArgs = vi
+        .fn()
+        .mockReturnValueOnce(['--json', '--threads', '4', 'drafts'])
+        .mockImplementationOnce(() => {
+          throw unavailable;
+        });
+
+      await expect(runRipgrep(buildArgs)).rejects.toBe(unavailable);
+
+      expect(execFile).toHaveBeenCalledOnce();
+    });
+
     it('returns the retry failure when the single-thread retry also fails', async () => {
       const retryError = exitError(2);
       mockRipgrepAttempt({ error: exitError(2), stderr: THREAD_EAGAIN_STDERR });

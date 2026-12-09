@@ -1640,7 +1640,7 @@ function realpathNearestExisting(
   const maxSymlinkHops = 40;
 
   while (true) {
-    if (localOnly && pathHasRedirectorHop(current)) return undefined;
+    if (localOnly && pathHasRedirectorHop(current, true)) return undefined;
     try {
       // Joining deliberately normalizes traversal in the unresolved suffix.
       return path.join(fs.realpathSync.native(current), ...missingSegments);
@@ -1660,7 +1660,8 @@ function realpathNearestExisting(
         }
         const target = fs.readlinkSync(current);
         const parentPath = path.dirname(current);
-        if (localOnly && pathHasRedirectorHop(parentPath)) return undefined;
+        if (localOnly && pathHasRedirectorHop(parentPath, true))
+          return undefined;
         const parent = fs.realpathSync.native(parentPath);
         current = resolveWithoutNormalizing(parent, target);
         continue;

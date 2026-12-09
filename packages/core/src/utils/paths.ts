@@ -10,6 +10,7 @@ import os from 'node:os';
 import * as crypto from 'node:crypto';
 import type { Config } from '../config/config.js';
 import { isNodeError } from './errors.js';
+import { isKnownLocalWindowsVolume } from './windows-local-volumes.js';
 
 export const QWEN_DIR = '.qwen';
 export const GOOGLE_ACCOUNTS_FILENAME = 'google_accounts.json';
@@ -559,25 +560,38 @@ export function isRedirectorRoutedPath(value: string): boolean {
 const REDIRECTOR_HOP_LIMIT = 40;
 
 /** Whether a path may leave the machine or its route cannot be inspected. */
-export function pathHasRedirectorHop(absolutePath: string): boolean {
-  return checkPathForRedirector(absolutePath, REDIRECTOR_HOP_LIMIT);
+export function pathHasRedirectorHop(
+  absolutePath: string,
+  requireLocalVolume = false,
+): boolean {
+  return checkPathForRedirector(
+    absolutePath,
+    REDIRECTOR_HOP_LIMIT,
+    requireLocalVolume,
+  );
 }
 
 function checkPathForRedirector(
   absolutePath: string,
   remainingHops: number,
+  requireLocalVolume: boolean,
 ): boolean {
   if (isRedirectorRoutedPath(absolutePath)) {
     return true;
   }
-  const absolute = path.isAbsolute(absolutePath)
+  const windows = process.platform === 'win32';
+  const platformPath = windows ? path.win32 : path.posix;
+  const absolute = platformPath.isAbsolute(absolutePath)
     ? absolutePath
-    : path.resolve(absolutePath);
+    : platformPath.resolve(absolutePath);
   if (absolute !== absolutePath && isRedirectorRoutedPath(absolute))
     return true;
 
-  let current = path.parse(absolute).root;
-  const windows = process.platform === 'win32';
+  let current = platformPath.parse(absolute).root;
+  if (windows && requireLocalVolume) {
+    const volume = platformPath.parse(platformPath.resolve(current)).root;
+    if (!isKnownLocalWindowsVolume(volume)) return true;
+  }
   const segments = absolute
     .slice(current.length)
     .split(windows ? /[\\/]/ : /\//)
@@ -592,7 +606,7 @@ function checkPathForRedirector(
   }
 
   for (const [index, segment] of segments.entries()) {
-    current = path.join(current, segment);
+    current = platformPath.join(current, segment);
     if (segment === '.' || segment === '..') continue;
 
     try {
@@ -601,13 +615,14 @@ function checkPathForRedirector(
 
       const target = fs.readlinkSync(current);
       if (isRedirectorRoutedPath(target)) return true;
-      const destination = path.isAbsolute(target)
+      const destination = platformPath.isAbsolute(target)
         ? target
-        : `${path.dirname(current)}${path.sep}${target}`;
+        : `${platformPath.dirname(current)}${platformPath.sep}${target}`;
       // Inspect the link target's ancestors before following the link.
       return checkPathForRedirector(
-        [destination, ...segments.slice(index + 1)].join(path.sep),
+        [destination, ...segments.slice(index + 1)].join(platformPath.sep),
         remainingHops - 1,
+        requireLocalVolume,
       );
     } catch (error) {
       // A missing component has no target to follow. Other failures leave

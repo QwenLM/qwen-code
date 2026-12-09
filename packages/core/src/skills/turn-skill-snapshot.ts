@@ -101,7 +101,7 @@ export function getTurnSkillSourcePath(
       // Staging creates regular files under a canonical root. If the actual
       // destination changed, evaluate it under the usual file policy instead
       // of transferring the original Skill's access to a different file.
-      if (localOnly && pathHasRedirectorHop(filePath)) return undefined;
+      if (localOnly && pathHasRedirectorHop(filePath, true)) return undefined;
       if (realpathNearestExisting(filePath) !== filePath) return undefined;
       return path.join(path.dirname(skill.sourceFilePath), relative);
     }

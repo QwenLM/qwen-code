@@ -54,9 +54,10 @@ export function resolveWorkspaceArtifactInputPath(
  */
 export function tryResolveForContainment(
   absolutePath: string,
+  requireLocalVolume = false,
 ): string | undefined {
   const resolved = path.resolve(absolutePath);
-  if (pathHasRedirectorHop(resolved)) {
+  if (pathHasRedirectorHop(resolved, requireLocalVolume)) {
     return undefined;
   }
   try {
@@ -64,7 +65,7 @@ export function tryResolveForContainment(
   } catch {
     try {
       const parent = path.dirname(resolved);
-      if (pathHasRedirectorHop(parent)) {
+      if (pathHasRedirectorHop(parent, requireLocalVolume)) {
         return undefined;
       }
       return path.join(realpathSync(parent), path.basename(resolved));
@@ -77,14 +78,15 @@ export function tryResolveForContainment(
 export function getArtifactFilePathsForMatching(
   filePath: string,
   targetDir: string,
-): readonly string[] {
+): readonly string[] | undefined {
   if (!path.isAbsolute(filePath)) return [filePath];
   const absolute = path.resolve(filePath);
   const paths = [filePath, absolute, path.relative(targetDir, absolute)];
   const source = process.platform === 'win32' ? absolute : filePath;
-  const local = pathHasRedirectorHop(source) ? undefined : tryRealpath(source);
+  if (pathHasRedirectorHop(source, true)) return undefined;
+  const local = tryRealpath(source);
   if (local !== undefined) {
-    const localDir = tryResolveForContainment(targetDir) ?? targetDir;
+    const localDir = tryResolveForContainment(targetDir, true) ?? targetDir;
     paths.push(local, path.relative(localDir, local));
   }
   return [
@@ -98,21 +100,22 @@ export function getRecordArtifactPathsForMatching(
   rawPath: string,
   targetDir: string,
   worktreeRoot?: string,
-): readonly string[] {
+): readonly string[] | undefined {
   const workspacePath = rawPath.trim();
   if (!workspacePath) return [];
-  const cwd = tryResolveForContainment(targetDir) ?? path.resolve(targetDir);
   const localOnly = true;
+  const cwd =
+    tryResolveForContainment(targetDir, localOnly) ?? path.resolve(targetDir);
   const boundRoot = resolveBoundWorkspaceRoot(
     cwd,
     worktreeRoot,
     undefined,
     localOnly,
   );
-  const root = tryResolveForContainment(boundRoot) ?? boundRoot;
+  const root = tryResolveForContainment(boundRoot, localOnly) ?? boundRoot;
   const paths = [workspacePath];
-  const includePath = (candidate: string): boolean => {
-    if (pathHasRedirectorHop(candidate)) return false;
+  const includePath = (candidate: string): boolean | undefined => {
+    if (pathHasRedirectorHop(candidate, localOnly)) return undefined;
     const relative = path.relative(cwd, candidate);
     paths.push(candidate, relative);
     if (isSubpath(cwd, candidate))
@@ -139,14 +142,13 @@ export function getRecordArtifactPathsForMatching(
     }
   };
 
-  if (
-    isRedirectorRoutedPath(workspacePath) ||
-    isForeignWindowsAbsolute(workspacePath)
-  )
-    return paths;
+  if (isRedirectorRoutedPath(workspacePath)) return undefined;
+  if (isForeignWindowsAbsolute(workspacePath)) return paths;
   const first = resolveWorkspaceArtifactInputPath(workspacePath, cwd, true);
+  const shouldTryFallback = includePath(first);
+  if (shouldTryFallback === undefined) return undefined;
   if (
-    includePath(first) &&
+    shouldTryFallback &&
     process.platform !== 'win32' &&
     workspacePath.includes('\\')
   ) {
@@ -155,7 +157,8 @@ export function getRecordArtifactPathsForMatching(
       cwd,
       false,
     );
-    if (fallback !== first) includePath(fallback);
+    if (fallback !== first && includePath(fallback) === undefined)
+      return undefined;
   }
   return [
     ...new Set(

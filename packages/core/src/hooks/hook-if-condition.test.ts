@@ -99,11 +99,13 @@ describe('hookIfMatches', () => {
   });
 
   it.each([
-    ['tool input', 'notes/draft.md'],
-    ['pattern base', 'reports'],
+    [HookEventName.PreToolUse, 'tool input', 'notes/draft.md'],
+    [HookEventName.PreToolUse, 'pattern base', 'reports'],
+    [HookEventName.PermissionRequest, 'tool input', 'notes/draft.md'],
+    [HookEventName.PermissionRequest, 'pattern base', 'reports'],
   ])(
-    'leaves a file condition eligible when the %s cannot be resolved locally',
-    (_label, unresolved) => {
+    '%s leaves a file condition eligible when the %s cannot be resolved locally',
+    (eventName, _label, unresolved) => {
       const unavailable = path.resolve(root, unresolved);
       const localCheck = vi
         .spyOn(paths, 'pathHasRedirectorHop')
@@ -115,8 +117,12 @@ describe('hookIfMatches', () => {
         .mockImplementation((candidate) => path.resolve(String(candidate)));
       const input = { file_path: path.join(root, 'notes/draft.md') };
 
-      expect(runs('Read(reports/**)', 'read_file', input)).toBe(true);
-      expect(runs('Edit(reports/**)', 'read_file', input)).toBe(false);
+      expect(runs('Read(reports/**)', 'read_file', input, eventName)).toBe(
+        true,
+      );
+      expect(runs('Edit(reports/**)', 'read_file', input, eventName)).toBe(
+        false,
+      );
       expect(localCheck).toHaveBeenCalled();
       expect(
         resolveNative.mock.calls.map(([candidate]) =>
@@ -124,8 +130,23 @@ describe('hookIfMatches', () => {
         ),
       ).not.toContain(unavailable);
 
+      if (eventName === HookEventName.PermissionRequest) {
+        expect(
+          hookIfMatches(
+            'Read(reports/**)',
+            eventName,
+            { cwd: root, tool_name: 'read_file', tool_input: input },
+            root,
+            undefined,
+            'approval',
+          ),
+        ).toBe(false);
+      }
+
       localCheck.mockReturnValue(false);
-      expect(runs('Read(reports/**)', 'read_file', input)).toBe(false);
+      expect(runs('Read(reports/**)', 'read_file', input, eventName)).toBe(
+        false,
+      );
     },
   );
 
@@ -313,11 +334,15 @@ describe('hookIfMatches', () => {
   });
 
   it('matches a local LSP document in relative, absolute, and URI form', () => {
+    vi.spyOn(paths, 'pathHasRedirectorHop').mockReturnValue(false);
+    vi.spyOn(realpathSync, 'native').mockImplementation((candidate) =>
+      String(candidate),
+    );
     const projectRoot = path.resolve(root);
     const relative = 'notes/overview.ts';
     const absolute = path.resolve(projectRoot, relative);
     const uri = pathToFileURL(absolute).toString();
-    const paths = [relative, absolute, uri];
+    const inputPaths = [relative, absolute, uri];
     const matches = (condition: string, filePath: string) =>
       hookIfMatches(
         condition,
@@ -330,8 +355,8 @@ describe('hookIfMatches', () => {
         projectRoot,
       );
 
-    for (const inputPath of paths) {
-      for (const rulePath of paths) {
+    for (const inputPath of inputPaths) {
+      for (const rulePath of inputPaths) {
         expect(
           matches(`Lsp(filePath:${rulePath},operation:hover)`, inputPath),
         ).toBe(true);
@@ -342,6 +367,40 @@ describe('hookIfMatches', () => {
       ).toBe(false);
     }
   });
+
+  it.each(['hover', 'incomingCalls'])(
+    'checks the remaining LSP predicates for %s when the backing file is unknown',
+    (operation) => {
+      const filePath = path.resolve(root, 'notes/index.ts');
+      vi.spyOn(paths, 'pathHasRedirectorHop').mockImplementation(
+        (candidate) => candidate === filePath,
+      );
+      const resolveNative = vi.spyOn(realpathSync, 'native');
+      const input =
+        operation === 'hover'
+          ? { operation, filePath }
+          : {
+              operation,
+              callHierarchyItem: { uri: pathToFileURL(filePath).href },
+            };
+
+      expect(
+        runs(
+          `Lsp(filePath:references/index.ts,operation:${operation})`,
+          'lsp',
+          input,
+        ),
+      ).toBe(true);
+      expect(
+        runs(
+          'Lsp(filePath:references/index.ts,operation:goToDefinition)',
+          'lsp',
+          input,
+        ),
+      ).toBe(false);
+      expect(resolveNative).not.toHaveBeenCalledWith(filePath);
+    },
+  );
 
   it('checks the remaining Agent predicates when the worktree is unknown', () => {
     const workingDir = 'pending-worktree';
@@ -363,6 +422,27 @@ describe('hookIfMatches', () => {
       runs('Agent(working_dir:notes,subagent_type:editor)', 'agent', input),
     ).toBe(false);
   });
+
+  it.each([
+    ['artifact', 'file_path'],
+    ['record_artifact', 'workspacePath'],
+  ])(
+    'checks the remaining %s predicates for a path that cannot be inspected',
+    (tool, key) => {
+      vi.spyOn(paths, 'pathHasRedirectorHop').mockReturnValue(true);
+      const input = {
+        [key]: path.resolve(root, 'notes/index.html'),
+        title: 'notes',
+      };
+
+      expect(
+        runs(`${tool}(${key}:references/index.html,title:notes)`, tool, input),
+      ).toBe(true);
+      expect(
+        runs(`${tool}(${key}:references/index.html,title:other)`, tool, input),
+      ).toBe(false);
+    },
+  );
 
   it('matches MCP tools by name', () => {
     expect(

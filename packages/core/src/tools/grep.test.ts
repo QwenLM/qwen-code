@@ -15,6 +15,7 @@ import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import type { Config } from '../config/config.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { tildeifyPath } from '../utils/paths.js';
+import * as shellUtils from '../utils/shell-utils.js';
 import { ToolErrorType } from './tool-error.js';
 import type { ToolResult } from './tools.js';
 import * as glob from 'glob';
@@ -555,6 +556,54 @@ describe('GrepTool', () => {
       },
     );
 
+    it('skips a directory removed while the previous directory was being searched', async () => {
+      const drafts = path.join(tempRootDir, 'drafts');
+      const notes = path.join(tempRootDir, 'notes');
+      const additionalDirectories = [drafts, notes];
+      const invocation = multiDirTool(additionalDirectories).build({
+        pattern: 'reference',
+      });
+      invocation.setWorkspaceSearchDirectories?.([tempRootDir, drafts, notes]);
+      const searchable = invocation as unknown as {
+        performGrepSearch(options: { path: string }): Promise<{
+          matches: Array<{
+            filePath: string;
+            absoluteFilePath: string;
+            lineNumber: number;
+            line: string;
+          }>;
+          incomplete: boolean;
+        }>;
+      };
+      const search = vi
+        .spyOn(searchable, 'performGrepSearch')
+        .mockImplementation(async ({ path: directory }) => {
+          if (directory === tempRootDir) additionalDirectories.splice(0, 1);
+          return {
+            matches: [
+              {
+                filePath: 'index.txt',
+                absoluteFilePath: path.join(directory, 'index.txt'),
+                lineNumber: 1,
+                line: 'reference',
+              },
+            ],
+            incomplete: false,
+          };
+        });
+
+      const result = await invocation.execute(abortSignal);
+
+      expect(search.mock.calls.map(([options]) => options.path)).toEqual([
+        tempRootDir,
+        notes,
+      ]);
+      expect(result.resultFilePaths).toEqual([
+        path.join(tempRootDir, 'index.txt'),
+        path.join(notes, 'index.txt'),
+      ]);
+    });
+
     it('should search across all workspace directories when no path is specified', async () => {
       // Despite the title, with no path the search covers only the target
       // directory (first workspace directory), not every workspace directory.
@@ -797,12 +846,21 @@ describe('GrepTool', () => {
     // pipe is what blocks the child forever.
     let stderrDrained: boolean[];
 
-    const fakeChild = (out: string, code: number, err = '') => {
+    const fakeChild = (
+      out: string,
+      code: number,
+      err = '',
+      onClose?: () => void,
+    ) => {
       stderrDrained.push(false);
       const index = stderrDrained.length - 1;
       return {
         on: (event: string, cb: (...a: unknown[]) => void) => {
-          if (event === 'close') setTimeout(() => cb(code), 0);
+          if (event === 'close')
+            setTimeout(() => {
+              onClose?.();
+              cb(code);
+            }, 0);
         },
         removeListener: () => {},
         stdout: {
@@ -880,6 +938,62 @@ describe('GrepTool', () => {
     afterEach(() => {
       if (previousSpawnImpl) spawnMock.mockImplementation(previousSpawnImpl);
     });
+
+    it.each(['grep', 'ls-files'])(
+      'does not launch another backend when the workspace root is removed during git %s',
+      async (removeDuring) => {
+        const drafts = path.join(tempRootDir, 'drafts');
+        await fs.mkdir(path.join(drafts, '.git'), { recursive: true });
+        const additionalDirectories = [drafts];
+        const invocation = multiDirTool(additionalDirectories).build({
+          pattern: 'reference',
+        });
+        invocation.setWorkspaceSearchDirectories?.([drafts]);
+        const availability = vi
+          .spyOn(shellUtils, 'isCommandAvailable')
+          .mockReturnValue({
+            available: true,
+            error: undefined,
+          });
+        const scan = vi.mocked(glob.globStream);
+        scan.mockClear();
+        spawnMock.mockImplementation((_command, args) => {
+          const action = (args as string[])[4];
+          return fakeChild(
+            action === 'ls-files' ? 'index.txt\0' : '',
+            action === 'ls-files' ? 0 : 2,
+            '',
+            action === removeDuring
+              ? () => {
+                  additionalDirectories.pop();
+                }
+              : undefined,
+          );
+        });
+
+        try {
+          expect(await invocation.execute(abortSignal)).toMatchObject({
+            error: { type: ToolErrorType.PATH_NOT_IN_WORKSPACE },
+          });
+          expect(
+            spawnMock.mock.calls.map(([command, args]) => [
+              command,
+              (args as string[])[4],
+            ]),
+          ).toEqual(
+            removeDuring === 'grep'
+              ? [['git', 'grep']]
+              : [
+                  ['git', 'grep'],
+                  ['git', 'ls-files'],
+                ],
+          );
+          expect(scan).not.toHaveBeenCalled();
+        } finally {
+          availability.mockRestore();
+        }
+      },
+    );
 
     it.skipIf(process.platform === 'win32')(
       'recovers into the JavaScript strategy when the scoped grep rejects a pattern',

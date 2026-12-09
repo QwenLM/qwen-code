@@ -24,16 +24,30 @@ import type { Config } from '../config/config.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { tildeifyPath } from '../utils/paths.js';
 import { spawn } from 'node:child_process';
-import { runRipgrep } from '../utils/ripgrepUtils.js';
 import { DEFAULT_FILE_FILTERING_OPTIONS } from '../utils/file-filtering-options.js';
 import { FileReadCache } from '../services/fileReadCache.js';
 import { logRipgrepRuntimeRecovery } from '../telemetry/loggers.js';
 import type { ToolResult } from './tools.js';
 import { ToolErrorType } from './tool-error.js';
 
-// Mock ripgrepUtils
-vi.mock('../utils/ripgrepUtils.js', () => ({
+const { runRipgrep, beforeRipgrepLaunch } = vi.hoisted(() => ({
   runRipgrep: vi.fn(),
+  beforeRipgrepLaunch: vi.fn(),
+}));
+
+vi.mock('../utils/ripgrepUtils.js', () => ({
+  runRipgrep: async (
+    args: string[] | (() => string[]),
+    signal?: AbortSignal,
+    useBuiltin?: boolean,
+  ) => {
+    await beforeRipgrepLaunch();
+    return runRipgrep(
+      typeof args === 'function' ? args() : args,
+      signal,
+      useBuiltin,
+    );
+  },
 }));
 
 vi.mock('../telemetry/loggers.js', () => ({
@@ -144,6 +158,7 @@ describe('RipGrepTool', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    beforeRipgrepLaunch.mockReset();
     vi.mocked(logRipgrepRuntimeRecovery).mockReset();
     mockSpawn.mockReset();
     _resetRipGrepCachesForTest();
@@ -892,7 +907,7 @@ describe('RipGrepTool', () => {
             : [tempRootDir],
         );
         expect(workspaceContext.getDirectories).toHaveBeenCalledTimes(
-          scopeSource === 'first-read' ? 2 : 1,
+          scopeSource === 'first-read' ? 3 : 2,
         );
       },
     );
@@ -906,6 +921,66 @@ describe('RipGrepTool', () => {
       expect(await invocation.execute(abortSignal)).toMatchObject({
         error: { type: ToolErrorType.PATH_NOT_IN_WORKSPACE },
       });
+      expect(runRipgrep).not.toHaveBeenCalled();
+    });
+
+    it('builds the arguments from the directories still present after startup', async () => {
+      const drafts = path.join(tempRootDir, 'drafts');
+      const notes = path.join(tempRootDir, 'notes');
+      const workspaceContext = createMockWorkspaceContext(tempRootDir, [
+        drafts,
+        notes,
+      ]);
+      for (const directory of [drafts, notes]) {
+        await fs.mkdir(directory);
+        await fs.writeFile(
+          path.join(directory, '.qwenignore'),
+          'archive.txt\n',
+        );
+      }
+      const tool = new RipGrepTool({
+        ...mockConfig,
+        getWorkspaceContext: () => workspaceContext,
+      } as unknown as Config);
+      const invocation = tool.build({ pattern: 'reference' });
+      invocation.setWorkspaceSearchDirectories?.([drafts, notes]);
+      beforeRipgrepLaunch.mockImplementationOnce(() => {
+        vi.mocked(workspaceContext.getDirectories).mockReturnValue([
+          tempRootDir,
+          notes,
+        ]);
+      });
+      rgReturns(hit('index.txt', 1, 'reference'));
+
+      const result = await invocation.execute(abortSignal);
+
+      expect(ignoreFileArgs()).toEqual([path.join(notes, '.qwenignore')]);
+      const [args] = rg.mock.calls[0];
+      expect(args.slice(args.indexOf('--threads') + 2)).toEqual([notes]);
+      expect(result.resultFilePaths).toEqual([path.join(notes, 'index.txt')]);
+    });
+
+    it('does not start a search when the last checked directory is removed during startup', async () => {
+      const drafts = path.join(tempRootDir, 'drafts');
+      const workspaceContext = createMockWorkspaceContext(tempRootDir, [
+        drafts,
+      ]);
+      const tool = new RipGrepTool({
+        ...mockConfig,
+        getWorkspaceContext: () => workspaceContext,
+      } as unknown as Config);
+      const invocation = tool.build({ pattern: 'notes' });
+      invocation.setWorkspaceSearchDirectories?.([drafts]);
+      beforeRipgrepLaunch.mockImplementationOnce(() => {
+        vi.mocked(workspaceContext.getDirectories).mockReturnValue([
+          tempRootDir,
+        ]);
+      });
+
+      expect(await invocation.execute(abortSignal)).toMatchObject({
+        error: { type: ToolErrorType.PATH_NOT_IN_WORKSPACE },
+      });
+      expect(beforeRipgrepLaunch).toHaveBeenCalledOnce();
       expect(runRipgrep).not.toHaveBeenCalled();
     });
 
@@ -1113,26 +1188,19 @@ describe('RipGrepTool', () => {
           'cursor-secret.txt\n',
         );
         withCustomIgnores('.cursorignore');
-        rgReturns('');
 
         process.chdir(testCwd);
 
         const invocation = grepTool.build({
           pattern: 'secret',
+          path: outsideDir,
         }) as unknown as {
-          performRipgrepSearch(options: {
-            pattern: string;
-            paths: string[];
-            signal: AbortSignal;
-          }): Promise<{ stdout: string; truncated: boolean }>;
+          buildRipgrepArgs(paths: readonly string[]): string[];
         };
-        await invocation.performRipgrepSearch({
-          pattern: 'secret',
-          paths: ['outside'],
-          signal: abortSignal,
-        });
 
-        expect(ignoreFileArgs()).toEqual([]);
+        expect(
+          ignoreFileArgs(invocation.buildRipgrepArgs(['outside'])),
+        ).toEqual([]);
       } finally {
         process.chdir(originalCwd);
         await fs.rm(testCwd, { recursive: true, force: true });

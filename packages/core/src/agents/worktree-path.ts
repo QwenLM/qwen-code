@@ -41,7 +41,9 @@ export function getExternalWorktreePathsForMatching(
 
   const absolutePath = path.resolve(targetDir, workingDir);
   const lookupLocalWorktree = () =>
-    pathHasRedirectorHop(absolutePath) ? undefined : tryRealpath(absolutePath);
+    pathHasRedirectorHop(absolutePath, true)
+      ? undefined
+      : tryRealpath(absolutePath);
   const canonicalPath = resolveWorktree
     ? resolveWorktree(workingDir, lookupLocalWorktree)
     : lookupLocalWorktree();

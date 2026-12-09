@@ -186,22 +186,70 @@ export function hookIfMatches(
   const projectedParams = resolvePreToolUseParams?.(toolInput);
   if (projectedParams) toolInput = { ...toolInput, ...projectedParams };
 
-  const checksAgentWorktree =
+  const pathParameter = FILE_TOOL_PATH_PARAMETERS.get(toolName);
+  const toolPath = pathParameter ? toolInput[pathParameter] : undefined;
+  const filePath =
+    typeof toolPath === 'string' &&
     eventName === HookEventName.PreToolUse &&
-    toolName === ToolNames.AGENT &&
-    rule.toolParamMatchers?.some(({ key }) => key === 'working_dir');
-  const workingDir = checksAgentWorktree
-    ? agentWorkingDirForMatching(toolInput)
-    : undefined;
-  const worktreePaths =
-    workingDir !== undefined
-      ? getExternalWorktreePathsForMatching(
-          workingDir,
-          targetDir,
-          permissionContext?.resolvePreToolUseWorktree,
-        )
-      : undefined;
-
+    !effectiveToolParams
+      ? unescapePath(toolPath.trim())
+      : toolPath;
+  if (pathParameter && filePath !== toolPath) {
+    toolInput = { ...toolInput, [pathParameter]: filePath };
+  }
+  let pathMatcher:
+    | { key: string; paths: readonly string[] | undefined }
+    | undefined;
+  if (eventName === HookEventName.PreToolUse) {
+    const hasMatcher = (key: string) =>
+      rule.toolParamMatchers?.some((matcher) => matcher.key === key);
+    if (toolName === ToolNames.AGENT && hasMatcher('working_dir')) {
+      const workingDir = agentWorkingDirForMatching(toolInput);
+      pathMatcher = {
+        key: 'working_dir',
+        paths:
+          workingDir === undefined
+            ? undefined
+            : getExternalWorktreePathsForMatching(
+                workingDir,
+                targetDir,
+                permissionContext?.resolvePreToolUseWorktree,
+              ),
+      };
+    } else if (toolName === ToolNames.LSP && hasMatcher('filePath')) {
+      pathMatcher = {
+        key: 'filePath',
+        paths: getLspDocumentPathsForMatching(toolInput, projectRoot),
+      };
+    } else if (
+      (toolName === ToolNames.ARTIFACT ||
+        toolName === ToolNames.DISPLAY_IMAGE) &&
+      typeof filePath === 'string' &&
+      hasMatcher('file_path')
+    ) {
+      const actualPath =
+        toolName === ToolNames.DISPLAY_IMAGE && path.isAbsolute(filePath)
+          ? path.resolve(filePath)
+          : filePath;
+      const paths = getArtifactFilePathsForMatching(actualPath, targetDir);
+      pathMatcher = { key: 'file_path', paths: paths && [filePath, ...paths] };
+    } else if (
+      toolName === ToolNames.RECORD_ARTIFACT &&
+      hasMatcher('workspacePath')
+    ) {
+      const workspacePath = toolInput['workspacePath'];
+      if (typeof workspacePath === 'string') {
+        pathMatcher = {
+          key: 'workspacePath',
+          paths: getRecordArtifactPathsForMatching(
+            workspacePath,
+            targetDir,
+            permissionContext?.worktreeRoot,
+          ),
+        };
+      }
+    }
+  }
   const derivedParameter = DERIVED_PARAMETERS.get(toolName);
   const knownMatchers = rule.toolParamMatchers?.filter(({ key }) => {
     if (effectiveToolParams === undefined && key === derivedParameter) {
@@ -211,8 +259,8 @@ export function hookIfMatches(
       const resolvedPath = projectedParams?.[key];
       return typeof resolvedPath === 'string' && resolvedPath.trim() !== '';
     }
-    if (checksAgentWorktree && key === 'working_dir') {
-      return worktreePaths !== undefined;
+    if (pathMatcher?.key === key) {
+      return pathMatcher.paths !== undefined;
     }
     return true;
   });
@@ -239,17 +287,6 @@ export function hookIfMatches(
   ) {
     toolInput = { ...toolInput, url: rewriteGitHubBlobUrl(url) };
   }
-  const pathParameter = FILE_TOOL_PATH_PARAMETERS.get(toolName);
-  const toolPath = pathParameter ? toolInput[pathParameter] : undefined;
-  const filePath =
-    typeof toolPath === 'string' &&
-    eventName === HookEventName.PreToolUse &&
-    !effectiveToolParams
-      ? unescapePath(toolPath.trim())
-      : toolPath;
-  if (pathParameter && filePath !== toolPath) {
-    toolInput = { ...toolInput, [pathParameter]: filePath };
-  }
   const searchesWorkspace =
     (toolName === ToolNames.GREP || toolName === ToolNames.GLOB) &&
     (filePath === undefined || filePath === '');
@@ -263,7 +300,9 @@ export function hookIfMatches(
     getPermissionsDeny: () => [condition],
     getProjectRoot: () => projectRoot,
     getCwd: () => projectRoot,
-    localPathMatchingOnly: eventName === HookEventName.PreToolUse,
+    localPathMatchingOnly:
+      eventName === HookEventName.PreToolUse ||
+      eventName === HookEventName.PermissionRequest,
   });
   const ctx = buildPermissionCheckContext(
     input.tool_name,
@@ -286,58 +325,15 @@ export function hookIfMatches(
   }
   if (match === 'approval') return matcher.matchesRuleForApproval(rule, ctx);
   matcher.initialize();
-  const matchesPathParameter = (key: string, paths: readonly string[]) =>
-    paths.some(
+  if (pathMatcher?.paths) {
+    const { key, paths } = pathMatcher;
+    return paths.some(
       (value) =>
         matcher.findMatchingDenyRule({
           ...ctx,
           toolParams: { ...toolInput, [key]: value },
         }) !== undefined,
     );
-  if (
-    eventName === HookEventName.PreToolUse &&
-    toolName === ToolNames.LSP &&
-    rule.toolParamMatchers?.some(({ key }) => key === 'filePath')
-  ) {
-    return matchesPathParameter(
-      'filePath',
-      getLspDocumentPathsForMatching(toolInput, projectRoot),
-    );
-  }
-  if (worktreePaths) {
-    return matchesPathParameter('working_dir', worktreePaths);
-  }
-  if (eventName === HookEventName.PreToolUse) {
-    if (
-      (toolName === ToolNames.ARTIFACT ||
-        toolName === ToolNames.DISPLAY_IMAGE) &&
-      typeof filePath === 'string' &&
-      rule.toolParamMatchers?.some(({ key }) => key === 'file_path')
-    ) {
-      const actualPath =
-        toolName === ToolNames.DISPLAY_IMAGE && path.isAbsolute(filePath)
-          ? path.resolve(filePath)
-          : filePath;
-      return matchesPathParameter('file_path', [
-        filePath,
-        ...getArtifactFilePathsForMatching(actualPath, targetDir),
-      ]);
-    }
-    const workspacePath = toolInput['workspacePath'];
-    if (
-      toolName === ToolNames.RECORD_ARTIFACT &&
-      typeof workspacePath === 'string' &&
-      rule.toolParamMatchers?.some(({ key }) => key === 'workspacePath')
-    ) {
-      return matchesPathParameter(
-        'workspacePath',
-        getRecordArtifactPathsForMatching(
-          workspacePath,
-          targetDir,
-          permissionContext?.worktreeRoot,
-        ),
-      );
-    }
   }
   if (searchesWorkspace && rule.specifierKind === 'path') {
     const directories =

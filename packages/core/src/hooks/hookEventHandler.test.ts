@@ -61,6 +61,7 @@ import type {
 import { logHookCall } from '../telemetry/loggers.js';
 import { runWithAgentContext } from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
+import * as paths from '../utils/paths.js';
 import { promptIdContext } from '../utils/promptIdContext.js';
 import * as shellUtils from '../utils/shell-utils.js';
 import { normalizeToolNameForProvider } from '../utils/tool-name-utils.js';
@@ -1260,6 +1261,10 @@ describe('HookEventHandler', () => {
     it.each(['direct', 'call hierarchy'])(
       'matches the LSP %s document before and after a sequential replacement',
       async (route) => {
+        vi.spyOn(paths, 'pathHasRedirectorHop').mockReturnValue(false);
+        vi.spyOn(realpathSync, 'native').mockImplementation((candidate) =>
+          String(candidate),
+        );
         const projectRoot = path.resolve(mockConfig.getProjectRoot());
         const beforePath = 'notes/original.ts';
         const afterPath = 'notes/revised.ts';

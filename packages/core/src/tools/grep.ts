@@ -90,7 +90,8 @@ interface GrepSearchResult {
 async function gitAwareFileList(
   cwd: string,
   signal: AbortSignal,
-): Promise<string[] | null> {
+  canSearch?: () => boolean,
+): Promise<string[] | null | undefined> {
   // An abort must not be mistaken for "no git here": null sends the search to
   // the recursive branch below, which has no abort handling at all.
   signal.throwIfAborted();
@@ -135,6 +136,7 @@ async function gitAwareFileList(
     const LSTAT_BATCH = 1024;
     const searchable: string[] = [];
     for (let i = 0; i < entries.length; i += LSTAT_BATCH) {
+      if (canSearch?.() === false) return undefined;
       const stats = await Promise.all(
         entries.slice(i, i + LSTAT_BATCH).map(async (entry) => {
           try {
@@ -168,6 +170,7 @@ async function grepOverFileList(
   glob: string | undefined,
   signal: AbortSignal,
   parse: (output: string, basePath: string) => GrepMatch[],
+  canSearch?: () => boolean,
 ): Promise<GrepSearchResult> {
   const ARGV_BUDGET_BYTES = 128 * 1024;
   const STDERR_SUMMARY_BYTES = 4096;
@@ -176,10 +179,11 @@ async function grepOverFileList(
   let batch: string[] = [];
   let bytes = 0;
   const flush = async () => {
-    if (batch.length === 0) return;
+    if (batch.length === 0) return true;
     // A listener added after the abort already fired never runs, so without
     // this every batch past a cancellation would spawn unkillable.
     signal.throwIfAborted();
+    if (canSearch?.() === false) return false;
     const args = ['-n', '-H', '-E', '--null', '--ignore-case'];
     if (glob) args.push(`--include=${glob}`);
     args.push('-e', pattern, '--', ...batch);
@@ -234,15 +238,22 @@ async function grepOverFileList(
     });
     // loop instead of spread: a single batch can exceed the argument limit
     for (const match of parse(output, cwd)) matches.push(match);
+    return true;
   };
   for (const file of files) {
     const operand = file === '-' ? './-' : file;
     const size = Buffer.byteLength(operand) + 1;
-    if (bytes + size > ARGV_BUDGET_BYTES && batch.length > 0) await flush();
+    if (
+      bytes + size > ARGV_BUDGET_BYTES &&
+      batch.length > 0 &&
+      !(await flush())
+    ) {
+      return { matches, incomplete: true };
+    }
     batch.push(operand);
     bytes += size;
   }
-  await flush();
+  if (!(await flush())) incomplete = true;
   return { matches, incomplete };
 }
 
@@ -298,17 +309,14 @@ class GrepToolInvocation extends BaseToolInvocation<
     try {
       // Determine which directories to search
       const searchDirs: string[] = [];
-      let searchLocationDescription: string;
+      const { path: explicitPath } = this.params;
 
-      if (this.params.path) {
+      if (explicitPath) {
         // User specified a path — search only that directory
-        const searchDirAbs = resolveAndValidatePath(
-          this.config,
-          this.params.path,
-          { allowExternalPaths: true },
-        );
+        const searchDirAbs = resolveAndValidatePath(this.config, explicitPath, {
+          allowExternalPaths: true,
+        });
         searchDirs.push(searchDirAbs);
-        searchLocationDescription = `in path "${this.params.path}"`;
       } else {
         const workspaceDirs = getWorkspaceSearchDirectoriesForExecution(
           this.workspaceSearchDirectories,
@@ -317,44 +325,51 @@ class GrepToolInvocation extends BaseToolInvocation<
         if (workspaceDirs.length === 0)
           return noWorkspaceSearchDirectoriesError();
         searchDirs.push(...workspaceDirs);
-        searchLocationDescription =
-          workspaceDirs.length > 1
-            ? `across ${workspaceDirs.length} workspace directories`
-            : `in the workspace directory`;
       }
 
       // Perform grep search across all directories
       let rawMatches: GrepMatch[] = [];
       let searchIncomplete = false;
+      let searchedDirectoryCount = 0;
       for (const searchDir of searchDirs) {
-        const { matches, incomplete } = await this.performGrepSearch({
+        const canSearch = explicitPath
+          ? undefined
+          : () =>
+              this.config
+                .getWorkspaceContext()
+                .getDirectories()
+                .includes(searchDir);
+        if (canSearch?.() === false) continue;
+        const result = await this.performGrepSearch({
           pattern: this.params.pattern,
           path: searchDir,
           glob: this.params.glob,
           signal,
+          canSearch,
         });
-        searchIncomplete ||= incomplete;
-        // When searching multiple directories, convert relative file paths
-        // to absolute paths so results from different directories are
-        // unambiguous.
-        if (searchDirs.length > 1) {
-          for (const match of matches) {
-            if (!path.isAbsolute(match.filePath)) {
-              match.filePath = path.resolve(searchDir, match.filePath);
-            }
-          }
-        }
-        rawMatches.push(...matches);
+        if (result === undefined) continue;
+        searchedDirectoryCount++;
+        searchIncomplete ||= result.incomplete;
+        rawMatches.push(...result.matches);
       }
 
+      if (searchedDirectoryCount === 0)
+        return noWorkspaceSearchDirectoriesError();
+      const searchLocationDescription = explicitPath
+        ? `in path "${explicitPath}"`
+        : searchedDirectoryCount > 1
+          ? `across ${searchedDirectoryCount} workspace directories`
+          : 'in the workspace directory';
+
       // Deduplicate matches that might appear from overlapping workspace
-      // directories (e.g. parent + child both in workspace dirs).
-      if (searchDirs.length > 1) {
+      // directories and use absolute paths to disambiguate different roots.
+      if (searchedDirectoryCount > 1) {
         const seen = new Set<string>();
         rawMatches = rawMatches.filter((match) => {
-          const key = `${match.filePath}:${match.lineNumber}`;
+          const key = `${match.absoluteFilePath}:${match.lineNumber}`;
           if (seen.has(key)) return false;
           seen.add(key);
+          match.filePath = match.absoluteFilePath;
           return true;
         });
       }
@@ -644,8 +659,9 @@ class GrepToolInvocation extends BaseToolInvocation<
     path: string; // Expects absolute path
     glob?: string;
     signal: AbortSignal;
-  }): Promise<GrepSearchResult> {
-    const { pattern, path: absolutePath, glob } = options;
+    canSearch?: () => boolean;
+  }): Promise<GrepSearchResult | undefined> {
+    const { pattern, path: absolutePath, glob, canSearch } = options;
     let strategyUsed = 'none';
 
     try {
@@ -719,6 +735,7 @@ class GrepToolInvocation extends BaseToolInvocation<
         }
       }
 
+      if (canSearch?.() === false) return undefined;
       // --- Strategy 2: System grep ---
       const { available: grepAvailable } = isCommandAvailable('grep');
       // Extract directory names from exclusion patterns. Both system-grep
@@ -745,8 +762,9 @@ class GrepToolInvocation extends BaseToolInvocation<
         })
         .filter((dir): dir is string => !!dir);
       const corpus = grepAvailable
-        ? await gitAwareFileList(absolutePath, options.signal)
+        ? await gitAwareFileList(absolutePath, options.signal, canSearch)
         : null;
+      if (corpus === undefined || canSearch?.() === false) return undefined;
       if (corpus) {
         strategyUsed = 'system grep';
         const excludedDirs = new Set(commonExcludes);
@@ -768,6 +786,7 @@ class GrepToolInvocation extends BaseToolInvocation<
             glob,
             options.signal,
             (output, basePath) => this.parseGrepOutput(output, basePath),
+            canSearch,
           );
         } catch (scopedGrepError: unknown) {
           // Recover into the JavaScript strategy, not into the recursive grep
@@ -868,6 +887,7 @@ class GrepToolInvocation extends BaseToolInvocation<
         }
       }
 
+      if (canSearch?.() === false) return undefined;
       // --- Strategy 3: Pure JavaScript Fallback ---
       debugLogger.debug(
         'GrepLogic: Falling back to JavaScript grep implementation.',
@@ -876,7 +896,12 @@ class GrepToolInvocation extends BaseToolInvocation<
       const globPattern = glob ? glob : '**/*';
       const ignorePatterns = this.fileExclusions.getGlobExcludes();
 
-      const jsCorpus = await gitAwareFileList(absolutePath, options.signal);
+      const jsCorpus = await gitAwareFileList(
+        absolutePath,
+        options.signal,
+        canSearch,
+      );
+      if (jsCorpus === undefined || canSearch?.() === false) return undefined;
       // Where the filesystem folds case, git reports the index spelling while
       // the walk below reports the on-disk one, and `--others` lists only the
       // first because git treats them as one file — so a case-only rename git

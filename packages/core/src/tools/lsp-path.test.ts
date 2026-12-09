@@ -28,6 +28,7 @@ describe('getLspDocumentPathsForMatching', () => {
   ])(
     'matches the document URI and backing file for %s',
     (operation, target) => {
+      vi.spyOn(paths, 'pathHasRedirectorHop').mockReturnValue(false);
       const lookup = vi
         .spyOn(fs.realpathSync, 'native')
         .mockImplementation((file) => {
@@ -69,7 +70,7 @@ describe('getLspDocumentPathsForMatching', () => {
     expect(lookup).not.toHaveBeenCalled();
   });
 
-  it('keeps the document URI for a path reported as redirected', () => {
+  it('leaves the backing file unknown for a path reported as redirected', () => {
     vi.spyOn(paths, 'pathHasRedirectorHop').mockImplementation(
       (value) => value === documentPath,
     );
@@ -82,7 +83,21 @@ describe('getLspDocumentPathsForMatching', () => {
         { operation: 'hover', filePath: documentUri },
         workspaceRoot,
       ),
-    ).toEqual(expect.arrayContaining([documentUri, documentPath]));
+    ).toBeUndefined();
     expect(lookup).not.toHaveBeenCalledWith(documentPath);
+  });
+
+  it('leaves the backing file unknown when the native lookup fails', () => {
+    vi.spyOn(paths, 'pathHasRedirectorHop').mockReturnValue(false);
+    vi.spyOn(fs.realpathSync, 'native').mockImplementation(() => {
+      throw new Error('File is unavailable');
+    });
+
+    expect(
+      getLspDocumentPathsForMatching(
+        { operation: 'hover', filePath: documentUri },
+        workspaceRoot,
+      ),
+    ).toBeUndefined();
   });
 });

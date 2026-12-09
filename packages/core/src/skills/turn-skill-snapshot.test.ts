@@ -306,7 +306,7 @@ describe('turn skill snapshot', () => {
     try {
       runWithTurnSkillSnapshot(snapshot, () => {
         expect(getTurnSkillSourcePath(staged, true)).toBeUndefined();
-        expect(checkRoute).toHaveBeenCalledWith(staged);
+        expect(checkRoute).toHaveBeenCalledWith(staged, true);
         expect(resolve).not.toHaveBeenCalled();
       });
     } finally {

@@ -768,14 +768,14 @@ async function runRipgrepOnce(
 
 /**
  * Runs ripgrep with the provided arguments
- * @param args The arguments to pass to ripgrep
+ * @param args The arguments to pass to ripgrep, or a function that builds them before each attempt
  * @param signal The signal to abort the ripgrep process
  * @param useBuiltin Whether to allow the bundled ripgrep when PATH `rg` is missing or unusable
  * @returns The result of running ripgrep
  * @throws {Error} If an error occurs while running ripgrep.
  */
 export async function runRipgrep(
-  args: string[],
+  args: string[] | (() => string[]),
   signal?: AbortSignal,
   useBuiltin: boolean = true,
 ): Promise<RipgrepRunResult> {
@@ -784,13 +784,14 @@ export async function runRipgrep(
     throw new Error('ripgrep not found.');
   }
 
-  const firstAttempt = await runRipgrepOnce(selection, args, signal);
+  const buildArgs = typeof args === 'function' ? args : () => args;
+  const firstAttempt = await runRipgrepOnce(selection, buildArgs(), signal);
   if (
     firstAttempt.failureKind === 'eagain' &&
     !firstAttempt.canceled &&
     signal?.aborted !== true
   ) {
-    const retryArgs = withSingleRipgrepThread(args);
+    const retryArgs = withSingleRipgrepThread(buildArgs());
     if (retryArgs !== null) {
       // A thread creation failure is scoped to this invocation, so retry once
       // without lowering concurrency for later searches.

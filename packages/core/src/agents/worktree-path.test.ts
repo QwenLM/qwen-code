@@ -50,7 +50,7 @@ describe('getExternalWorktreePathsForMatching', () => {
       getExternalWorktreePathsForMatching(workingDir, targetDir),
     ).toBeUndefined();
     expect(projection).toHaveBeenCalledOnce();
-    expect(guard).toHaveBeenCalledWith(target);
+    expect(guard).toHaveBeenCalledWith(target, true);
     expect(lookup).not.toHaveBeenCalled();
   });
 

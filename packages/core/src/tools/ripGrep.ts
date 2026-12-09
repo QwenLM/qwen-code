@@ -42,6 +42,8 @@ const RIPGREP_FIELD_SEPARATOR = '';
 const RIPGREP_INCOMPLETE_NOTICE =
   'Search did not complete: the results above may not include all matches.';
 
+class NoWorkspaceSearchDirectoriesError extends Error {}
+
 interface RipgrepJsonEvent {
   type: string;
   data?: {
@@ -100,7 +102,7 @@ function trimCache<K, V>(m: Map<K, V>): void {
 
 function toAbsoluteResultPath(
   filePath: string,
-  searchPaths: string[],
+  searchPaths: readonly string[],
   cache?: Map<string, string>,
 ): string {
   const cachedPath = cache?.get(filePath);
@@ -207,42 +209,44 @@ class GrepToolInvocation extends BaseToolInvocation<
 
   async execute(signal: AbortSignal): Promise<ToolResult> {
     try {
-      // Determine which paths to search
-      const searchPaths: string[] = [];
-      let searchDirDisplay: string;
+      const { path: explicitPath } = this.params;
+      const initialSearchPaths = explicitPath
+        ? [
+            resolveAndValidatePath(this.config, explicitPath, {
+              allowFiles: true,
+              allowExternalPaths: true,
+            }),
+          ]
+        : getWorkspaceSearchDirectoriesForExecution(
+            this.workspaceSearchDirectories,
+            this.config.getWorkspaceContext().getDirectories(),
+          );
+      if (initialSearchPaths.length === 0)
+        return noWorkspaceSearchDirectoriesError();
 
-      if (this.params.path) {
-        // User specified a path — search only that path
-        const searchDirAbs = resolveAndValidatePath(
-          this.config,
-          this.params.path,
-          { allowFiles: true, allowExternalPaths: true },
-        );
-        searchPaths.push(searchDirAbs);
-        searchDirDisplay = this.params.path;
-      } else {
-        const workspaceDirs = getWorkspaceSearchDirectoriesForExecution(
-          this.workspaceSearchDirectories,
+      // Keep the paths from the attempt that produced the output.
+      let searchPaths = initialSearchPaths;
+      const buildWorkspaceArgs = () => {
+        searchPaths = getWorkspaceSearchDirectoriesForExecution(
+          initialSearchPaths,
           this.config.getWorkspaceContext().getDirectories(),
         );
-        if (workspaceDirs.length === 0)
-          return noWorkspaceSearchDirectoriesError();
-        searchPaths.push(...workspaceDirs);
-        searchDirDisplay = '.';
-      }
-
-      // Get raw ripgrep output
-      const searchResult = await this.performRipgrepSearch({
-        pattern: this.params.pattern,
-        paths: searchPaths,
-        glob: this.params.glob,
+        if (searchPaths.length === 0)
+          throw new NoWorkspaceSearchDirectoriesError();
+        return this.buildRipgrepArgs(searchPaths);
+      };
+      const searchResult = await runRipgrep(
+        explicitPath ? this.buildRipgrepArgs(searchPaths) : buildWorkspaceArgs,
         signal,
-      });
+        this.config.getUseBuiltinRipgrep(),
+      );
+      this.logRipgrepRuntimeRecovery(searchResult);
       const rawOutput = searchResult.stdout;
+      if (searchResult.error && !rawOutput.trim()) throw searchResult.error;
 
       // Build search description
-      const searchLocationDescription = this.params.path
-        ? `in path "${searchDirDisplay}"`
+      const searchLocationDescription = explicitPath
+        ? `in path "${explicitPath}"`
         : searchPaths.length > 1
           ? `across ${searchPaths.length} workspace directories`
           : `in the workspace directory`;
@@ -499,6 +503,9 @@ class GrepToolInvocation extends BaseToolInvocation<
           : {}),
       };
     } catch (error) {
+      if (error instanceof NoWorkspaceSearchDirectoriesError) {
+        return noWorkspaceSearchDirectoriesError();
+      }
       debugLogger.error('Error during ripgrep search operation:', error);
       const errorMessage = getErrorMessage(error);
       return {
@@ -514,7 +521,7 @@ class GrepToolInvocation extends BaseToolInvocation<
 
   private filterQwenIgnoredMatches(
     lines: RipgrepMatchLine[],
-    searchPaths: string[],
+    searchPaths: readonly string[],
     resolvedPathCache: Map<string, string>,
     customIgnoreFiles?: string[],
   ): RipgrepMatchLine[] {
@@ -543,13 +550,8 @@ class GrepToolInvocation extends BaseToolInvocation<
     });
   }
 
-  private async performRipgrepSearch(options: {
-    pattern: string;
-    paths: string[]; // Can be files or directories
-    glob?: string;
-    signal: AbortSignal;
-  }): Promise<RipgrepRunResult> {
-    const { pattern, paths, glob } = options;
+  private buildRipgrepArgs(paths: readonly string[]): string[] {
+    const { pattern, glob } = this.params;
 
     const rgArgs: string[] = [
       '--json',
@@ -620,18 +622,7 @@ class GrepToolInvocation extends BaseToolInvocation<
     rgArgs.push('--threads', '4');
     // Pass all search paths to ripgrep (it supports multiple paths natively)
     rgArgs.push(...paths);
-
-    const result = await runRipgrep(
-      rgArgs,
-      options.signal,
-      this.config.getUseBuiltinRipgrep(),
-    );
-    this.logRipgrepRuntimeRecovery(result);
-    if (result.error && !result.stdout.trim()) {
-      throw result.error;
-    }
-
-    return result;
+    return rgArgs;
   }
 
   private buildIncompleteSearchMessage(

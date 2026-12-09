@@ -445,6 +445,34 @@ describe('GlobTool', () => {
       },
     );
 
+    it('skips a directory removed while the previous directory was being searched', async () => {
+      const drafts = path.join(tempRootDir, 'drafts');
+      const notes = path.join(tempRootDir, 'notes');
+      const additionalDirectories = [drafts, notes];
+      const invocation = workspaceTool(additionalDirectories).build({
+        pattern: '*.txt',
+      });
+      invocation.setWorkspaceSearchDirectories?.([tempRootDir, drafts, notes]);
+      const search = vi.spyOn(globSearch, 'searchGlobDirectory');
+      const emptySearch = { entries: [], hitLimit: false };
+      try {
+        search
+          .mockResolvedValue(emptySearch)
+          .mockImplementationOnce(async () => {
+            additionalDirectories.splice(0, 1);
+            return emptySearch;
+          });
+
+        expect((await invocation.execute(abortSignal)).error).toBeUndefined();
+        expect(search.mock.calls.map(([{ searchDir }]) => searchDir)).toEqual([
+          tempRootDir,
+          notes,
+        ]);
+      } finally {
+        search.mockRestore();
+      }
+    });
+
     it('should search across all workspace directories when no path is specified', async () => {
       const secondDir = await makeSecondDir({
         'extra.txt': 'extra content',

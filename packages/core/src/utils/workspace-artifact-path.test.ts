@@ -104,7 +104,7 @@ describe('resolveBoundWorkspaceRoot', () => {
             true,
           ),
         ).toBe(customWorktree);
-        expect(checkRoute).toHaveBeenCalledWith(metadata);
+        expect(checkRoute).toHaveBeenCalledWith(metadata, true);
         expect(stat).not.toHaveBeenCalled();
       } finally {
         checkRoute.mockRestore();

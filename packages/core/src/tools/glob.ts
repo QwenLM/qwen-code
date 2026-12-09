@@ -251,17 +251,14 @@ class GlobToolInvocation extends BaseToolInvocation<
     try {
       // Determine which directories to search
       const searchDirs: string[] = [];
-      let searchLocationDescription: string;
+      const { path: explicitPath } = this.params;
 
-      if (this.params.path) {
+      if (explicitPath) {
         // User specified a path — search only that directory
-        const searchDirAbs = resolveAndValidatePath(
-          this.config,
-          this.params.path,
-          { allowExternalPaths: true },
-        );
+        const searchDirAbs = resolveAndValidatePath(this.config, explicitPath, {
+          allowExternalPaths: true,
+        });
         searchDirs.push(searchDirAbs);
-        searchLocationDescription = `within ${searchDirAbs}`;
       } else {
         const workspaceDirs = getWorkspaceSearchDirectoriesForExecution(
           this.workspaceSearchDirectories,
@@ -270,10 +267,6 @@ class GlobToolInvocation extends BaseToolInvocation<
         if (workspaceDirs.length === 0)
           return noWorkspaceSearchDirectoriesError();
         searchDirs.push(...workspaceDirs);
-        searchLocationDescription =
-          workspaceDirs.length > 1
-            ? `across ${workspaceDirs.length} workspace directories`
-            : `in the workspace directory`;
       }
 
       // Collect entries from all search directories
@@ -281,8 +274,19 @@ class GlobToolInvocation extends BaseToolInvocation<
       const allFilteredEntries: GlobPath[] = [];
       const seenPaths = new Set<string>();
       let hitCollectionLimit = false;
+      let searchDirectoryCount = searchDirs.length;
 
       for (const searchDir of searchDirs) {
+        if (
+          !explicitPath &&
+          !this.config
+            .getWorkspaceContext()
+            .getDirectories()
+            .includes(searchDir)
+        ) {
+          searchDirectoryCount--;
+          continue;
+        }
         const remainingEntries =
           MAX_GLOB_COLLECTED_ENTRIES - allFilteredEntries.length;
         if (remainingEntries <= 0) {
@@ -306,6 +310,13 @@ class GlobToolInvocation extends BaseToolInvocation<
         }
       }
 
+      if (searchDirectoryCount === 0)
+        return noWorkspaceSearchDirectoriesError();
+      const searchLocationDescription = explicitPath
+        ? `within ${searchDirs[0]}`
+        : searchDirectoryCount > 1
+          ? `across ${searchDirectoryCount} workspace directories`
+          : 'in the workspace directory';
       const filteredEntries = allFilteredEntries;
       const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
 

@@ -38,7 +38,8 @@ function isLinkedWorktreeOfBase(
   const baseGitDir = path.join(candidateBaseDir, '.git');
   if (
     localOnly &&
-    (pathHasRedirectorHop(worktreeGit) || pathHasRedirectorHop(baseGitDir))
+    (pathHasRedirectorHop(worktreeGit, true) ||
+      pathHasRedirectorHop(baseGitDir, true))
   ) {
     return false;
   }

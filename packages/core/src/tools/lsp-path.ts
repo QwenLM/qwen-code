@@ -33,16 +33,17 @@ export function lspUsesCallHierarchyItem(operation: unknown): boolean {
   return operation === 'incomingCalls' || operation === 'outgoingCalls';
 }
 
-function localPathForMatching(filePath: string): string {
-  if (pathHasRedirectorHop(filePath)) return filePath;
-  return tryRealpath(filePath) ?? filePath;
+function localPathForMatching(filePath: string): string | undefined {
+  return pathHasRedirectorHop(filePath, true)
+    ? undefined
+    : tryRealpath(filePath);
 }
 
-/** Match the document URI and the local file used to synchronize it. */
+/** Match the document URI and its backing file, or leave an unresolved file unknown. */
 export function getLspDocumentPathsForMatching(
   input: Readonly<Record<string, unknown>>,
   workspaceRoot: string,
-): readonly string[] {
+): readonly string[] | undefined {
   const usesItem = lspUsesCallHierarchyItem(input['operation']);
   const item = input['callHierarchyItem'];
   const itemUri =
@@ -60,7 +61,8 @@ export function getLspDocumentPathsForMatching(
   try {
     const absolutePath = fileURLToPath(uri);
     const backingPath = localPathForMatching(absolutePath);
-    const backingRoot = localPathForMatching(workspaceRoot);
+    if (backingPath === undefined) return undefined;
+    const backingRoot = localPathForMatching(workspaceRoot) ?? workspaceRoot;
     const localPaths = [
       absolutePath,
       backingPath,

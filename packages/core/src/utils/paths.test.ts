@@ -35,6 +35,7 @@ import {
   realpathNearestExistingAsync,
   _resetValidatePathCacheForTest,
 } from './paths.js';
+import * as windowsLocalVolumes from './windows-local-volumes.js';
 import type { Config } from '../config/config.js';
 
 const { sep } = path;
@@ -677,6 +678,61 @@ describe('pathHasRedirectorHop', () => {
       stat.mockRestore();
       readlink.mockRestore();
     }
+  });
+
+  describe('when the volume must be local on Windows', () => {
+    const originalPlatform = process.platform;
+    beforeAll(() => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+    });
+    afterAll(() => {
+      Object.defineProperty(process, 'platform', { value: originalPlatform });
+    });
+
+    it('skips metadata calls on an unverified volume and inspects a verified one', () => {
+      const classify = vi
+        .spyOn(windowsLocalVolumes, 'isKnownLocalWindowsVolume')
+        .mockImplementation((root) => root === 'C:\\');
+      const stat = vi
+        .spyOn(fs, 'lstatSync')
+        .mockReturnValue({ isSymbolicLink: () => false } as fs.Stats);
+
+      try {
+        expect(pathHasRedirectorHop('D:\\notes\\index.txt', true)).toBe(true);
+        expect(classify).toHaveBeenCalledWith('D:\\');
+        expect(stat).not.toHaveBeenCalled();
+        expect(pathHasRedirectorHop('C:\\notes\\index.txt', true)).toBe(false);
+        expect(stat).toHaveBeenCalledWith('C:\\notes\\index.txt');
+      } finally {
+        stat.mockRestore();
+        classify.mockRestore();
+      }
+    });
+
+    it('checks the destination volume before inspecting a link target', () => {
+      const alias = 'C:\\notes';
+      const target = 'D:\\work';
+      const classify = vi
+        .spyOn(windowsLocalVolumes, 'isKnownLocalWindowsVolume')
+        .mockImplementation((root) => root === 'C:\\');
+      const stat = vi
+        .spyOn(fs, 'lstatSync')
+        .mockImplementation(
+          (candidate) =>
+            ({ isSymbolicLink: () => candidate === alias }) as fs.Stats,
+        );
+      const readlink = vi.spyOn(fs, 'readlinkSync').mockReturnValue(target);
+
+      try {
+        expect(pathHasRedirectorHop('C:\\notes\\index.txt', true)).toBe(true);
+        expect(classify.mock.calls).toEqual([['C:\\'], ['D:\\']]);
+        expect(stat).toHaveBeenCalledExactlyOnceWith(alias);
+      } finally {
+        stat.mockRestore();
+        readlink.mockRestore();
+        classify.mockRestore();
+      }
+    });
   });
 });
 
