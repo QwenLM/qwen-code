@@ -492,6 +492,242 @@ describe('session-prompt-time-scanner protocol and guards', () => {
     batch!.dispose();
   });
 
+  it('rejects a batch lookup whose file identity drifted since collection', async () => {
+    const bin = await makeFakeBinary('bin-identity');
+    const child = createFakeChild();
+    setSessionPromptTimeScanSpawnForTesting(
+      (() => child) as unknown as SessionPromptTimeScanSpawn,
+    );
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = '1';
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+    const identity = {
+      filePath: '/tmp/identity.jsonl',
+      expectedSessionId: 's-identity',
+      size: 512,
+      dev: 1,
+      ino: 301,
+      lastUpdated: '2026-12-09T00:00:00.000Z',
+    };
+    const batch = startPromptTimeScanBatch([identity], {
+      maxLineBytes: 32 * 1024 * 1024,
+      maxIndexBuildBytes: 100_000,
+      binaryPath: bin,
+    });
+    expect(batch).toBeDefined();
+    queueMicrotask(() => {
+      child.stdout.write('{"version":1,"type":"header"}\n');
+      child.stdout.write(
+        JSON.stringify({
+          type: 'result',
+          key: identity.filePath,
+          status: 'ok',
+          lastUserPromptAt: '2026-12-09T01:00:00.000Z',
+          leafUuid: 'u1',
+          firstRecordOwner: { sessionId: identity.expectedSessionId },
+          prefixSha256: 'c'.repeat(64),
+          prefixUuidBloom: buildPromptUuidBloom(['u1'], 1),
+          estimatedBytes: 1200,
+        }) + '\n',
+      );
+      child.stdout.end('{"type":"done"}\n');
+      child.emit('close', 0, null);
+    });
+    const limits = {
+      maxLineBytes: 32 * 1024 * 1024,
+      maxIndexBuildBytes: 100_000,
+    };
+    try {
+      // Positive control: the exact collected identity is served.
+      await expect(batch!.lookup.get(identity, limits)).resolves.toMatchObject({
+        status: 'ok',
+      });
+    } finally {
+      batch!.dispose();
+    }
+
+    // Each drift dimension must fail closed on its own.
+    for (const drift of [
+      { size: identity.size + 1 },
+      { ino: identity.ino + 1 },
+      { dev: identity.dev + 1 },
+      { lastUpdated: '2026-12-09T00:00:01.000Z' },
+      { expectedSessionId: 'other-session' },
+    ]) {
+      const driftBin = await makeFakeBinary('bin-identity-drift');
+      const driftChild = createFakeChild();
+      setSessionPromptTimeScanSpawnForTesting(
+        (() => driftChild) as unknown as SessionPromptTimeScanSpawn,
+      );
+      const driftBatch = startPromptTimeScanBatch([identity], {
+        maxLineBytes: 32 * 1024 * 1024,
+        maxIndexBuildBytes: 100_000,
+        binaryPath: driftBin,
+      });
+      expect(driftBatch).toBeDefined();
+      queueMicrotask(() => {
+        driftChild.stdout.write('{"version":1,"type":"header"}\n');
+        driftChild.stdout.write(
+          JSON.stringify({
+            type: 'result',
+            key: identity.filePath,
+            status: 'ok',
+            lastUserPromptAt: '2026-12-09T01:00:00.000Z',
+            leafUuid: 'u1',
+            firstRecordOwner: { sessionId: identity.expectedSessionId },
+            prefixSha256: 'c'.repeat(64),
+            prefixUuidBloom: buildPromptUuidBloom(['u1'], 1),
+            estimatedBytes: 1200,
+          }) + '\n',
+        );
+        driftChild.stdout.end('{"type":"done"}\n');
+        driftChild.emit('close', 0, null);
+      });
+      try {
+        await expect(
+          driftBatch!.lookup.get({ ...identity, ...drift }, limits),
+        ).resolves.toBeUndefined();
+      } finally {
+        driftBatch!.dispose();
+      }
+    }
+  });
+
+  it('keeps an unverifiable inode out of the batch on non-Windows', async () => {
+    if (process.platform === 'win32') return;
+    const bin = await makeFakeBinary('bin-inode');
+    setSessionPromptTimeScanSpawnForTesting((() =>
+      createFakeChild()) as unknown as SessionPromptTimeScanSpawn);
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = '1';
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+    const base = {
+      filePath: '/tmp/inode.jsonl',
+      expectedSessionId: 's-inode',
+      size: 512,
+      dev: 1,
+      lastUpdated: '2026-12-09T00:00:00.000Z',
+    };
+    const opts = {
+      maxLineBytes: 32 * 1024 * 1024,
+      maxIndexBuildBytes: 100_000,
+      binaryPath: bin,
+    };
+    // ino 0 cannot be verified, so the only candidate is dropped and no batch starts.
+    expect(
+      startPromptTimeScanBatch([{ ...base, ino: 0 }], opts),
+    ).toBeUndefined();
+    // Positive control: a verifiable inode does start a batch.
+    const ok = startPromptTimeScanBatch([{ ...base, ino: 401 }], opts);
+    expect(ok).toBeDefined();
+    ok!.dispose();
+  });
+
+  it('does not start a batch below both the min-files and min-bytes thresholds', async () => {
+    const bin = await makeFakeBinary('bin-min-gate');
+    setSessionPromptTimeScanSpawnForTesting((() =>
+      createFakeChild()) as unknown as SessionPromptTimeScanSpawn);
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = '8';
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = String(1024 * 1024);
+    const small = [0, 1].map((i) => ({
+      filePath: `/tmp/small-${i}.jsonl`,
+      expectedSessionId: `s-small-${i}`,
+      size: 512,
+      dev: 1,
+      ino: 501 + i,
+      lastUpdated: '2026-12-09T00:00:00.000Z',
+    }));
+    const opts = {
+      maxLineBytes: 32 * 1024 * 1024,
+      maxIndexBuildBytes: 100_000,
+      binaryPath: bin,
+    };
+    expect(startPromptTimeScanBatch(small, opts)).toBeUndefined();
+    // Positive control: crossing the byte threshold alone starts a batch.
+    const big = small.map((s) => ({ ...s, size: 1024 * 1024 }));
+    const byBytes = startPromptTimeScanBatch(big, opts);
+    expect(byBytes).toBeDefined();
+    byBytes!.dispose();
+    // Positive control: crossing the file-count threshold alone starts a batch.
+    const many = Array.from({ length: 8 }, (_, i) => ({
+      ...small[0]!,
+      filePath: `/tmp/many-${i}.jsonl`,
+      expectedSessionId: `s-many-${i}`,
+      ino: 601 + i,
+    }));
+    const byCount = startPromptTimeScanBatch(many, opts);
+    expect(byCount).toBeDefined();
+    byCount!.dispose();
+  });
+
+  it('evicts the batch slot that would exceed the retained-bytes cap', async () => {
+    const bin = await makeFakeBinary('bin-retained-cap');
+    const child = createFakeChild();
+    setSessionPromptTimeScanSpawnForTesting(
+      (() => child) as unknown as SessionPromptTimeScanSpawn,
+    );
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = '1';
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+    const identities = Array.from({ length: 9 }, (_, i) => ({
+      filePath: `/tmp/retained-${i}.jsonl`,
+      expectedSessionId: `s-retained-${i}`,
+      size: 512,
+      dev: 1,
+      ino: 701 + i,
+      lastUpdated: '2026-12-09T00:00:00.000Z',
+    }));
+    const batch = startPromptTimeScanBatch(identities, {
+      maxLineBytes: 32 * 1024 * 1024,
+      maxIndexBuildBytes: 100_000,
+      binaryPath: bin,
+    });
+    expect(batch).toBeDefined();
+    // Each frame is padded to 1.9 M chars, so the accounting charges
+    // 256 + 1_900_000 * 2 = 3_800_256 bytes: eight fit under the 32 MiB cap
+    // (30_402_048) and the ninth (34_202_304) must be evicted.
+    const frameFor = (id: (typeof identities)[number]) => {
+      const frame = JSON.stringify({
+        type: 'result',
+        key: id.filePath,
+        status: 'ok',
+        lastUserPromptAt: '2026-12-09T01:00:00.000Z',
+        leafUuid: 'u1',
+        firstRecordOwner: { sessionId: id.expectedSessionId, cwd: '/ws' },
+        prefixSha256: 'd'.repeat(64),
+        prefixUuidBloom: buildPromptUuidBloom(['u1'], 1),
+        estimatedBytes: 1200,
+      });
+      const pad = 1_900_000 - frame.length;
+      expect(pad).toBeGreaterThan(0);
+      const padded = frame.replace(
+        '"cwd":"/ws"',
+        `"cwd":"/ws${'x'.repeat(pad)}"`,
+      );
+      expect(padded.length).toBe(1_900_000);
+      return padded;
+    };
+    queueMicrotask(() => {
+      child.stdout.write('{"version":1,"type":"header"}\n');
+      for (const id of identities) child.stdout.write(frameFor(id) + '\n');
+      child.stdout.end('{"type":"done"}\n');
+      child.emit('close', 0, null);
+    });
+    const limits = {
+      maxLineBytes: 32 * 1024 * 1024,
+      maxIndexBuildBytes: 100_000,
+    };
+    try {
+      for (const [i, id] of identities.entries()) {
+        const got = await batch!.lookup.get(id, limits);
+        if (i < 8) {
+          expect(got?.status).toBe('ok');
+        } else {
+          expect(got).toBeUndefined();
+        }
+      }
+    } finally {
+      batch!.dispose();
+    }
+  });
+
   it('unblocks tryScanPromptTimeWithRust immediately when caller signal aborts during a pending batch', async () => {
     const binStall = await makeFakeBinary('bin-batch-abort');
     const stalledChild = createFakeChild();
@@ -852,9 +1088,17 @@ describeRealHelper(
 
     it('matches JS across all USER_PROMPT_ALLOWED_SUBTYPES, excluded subtypes, provenance/forkedFrom/agentId/isSidechain, and NON_CONVERSATION/ARTIFACT subtypes', async () => {
       // 1. Every allowed user subtype must be recognized natively in Rust.
-      for (const [idx, allowedSubtype] of [
-        ...USER_PROMPT_ALLOWED_SUBTYPES,
-      ].entries()) {
+      // Hardcoded so removing a member from the exported set cannot also
+      // remove the fixture that would have caught it.
+      const allowedSubtypeLiterals = [
+        'mid_turn_user_message',
+        'realtime_message',
+        'agent_mention',
+      ] as const;
+      expect([...USER_PROMPT_ALLOWED_SUBTYPES].sort()).toEqual(
+        [...allowedSubtypeLiterals].sort(),
+      );
+      for (const [idx, allowedSubtype] of allowedSubtypeLiterals.entries()) {
         const sid = `22222222-2222-4222-8222-22222222000${idx}`;
         const ts = `2026-12-09T03:0${idx}:00.000Z`;
         const content =
