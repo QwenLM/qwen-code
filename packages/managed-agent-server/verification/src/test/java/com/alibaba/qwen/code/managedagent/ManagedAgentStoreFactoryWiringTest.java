@@ -4,7 +4,6 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
-import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
@@ -70,7 +69,6 @@ class ManagedAgentStoreFactoryWiringTest {
                 .withBean(WorkspaceProfileLifecycleVerifier.class, () -> mock(WorkspaceProfileLifecycleVerifier.class))
                 .withBean(JdbcManagedAgentDefinitionStore.class, () -> mock(JdbcManagedAgentDefinitionStore.class))
                 .withBean(JdbcSessionWorktreeStore.class, () -> mock(JdbcSessionWorktreeStore.class))
-                .withBean(ManagedTracer.class, () -> mock(ManagedTracer.class))
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     var store = context.getBean(ManagedAgentStore.class);
@@ -84,9 +82,6 @@ class ManagedAgentStoreFactoryWiringTest {
                             "sessionWorktrees", JdbcSessionWorktreeStore.class)
                             .forEach((field, type) -> assertThat(com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, field))
                                     .as(field).isSameAs(context.getBean(type)));
-                    Object storeRows = ReflectionTestUtils.getField(target, "storeRows");
-                    assertThat(ReflectionTestUtils.getField(storeRows, "tracer"))
-                            .isSameAs(context.getBean(ManagedTracer.class));
                     var records = (Advised) com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, "configRecords");
                     assertThat(records).isNotNull();
                     assertThat(context.getBeanFactory().containsSingleton("factoryRecordStore")).isFalse();

@@ -5,10 +5,12 @@ import com.alibaba.qwen.code.managedagent.config.ManagedTelemetryConfiguration;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
+import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeAttestation;
@@ -74,8 +76,9 @@ class ManagedTracePropagationTest {
                     ManagedAgentStore store = new ManagedAgentStore(
                             jdbc, mapper, Clock.systemUTC(), events -> {},
                             new JdbcManagedWorkspaceRegistry(jdbc),
-                            properties, mock(HarnessRules.class));
-                    store.configureTracer(tracer);
+                            properties, mock(HarnessRules.class), null,
+                            new JdbcManagedSessionSkills(jdbc, mapper, new RequestDigests(), null),
+                            null, null, null, null, null, null, null, tracer);
 
                     TraceContext inbound1 = TraceContext.parse(
                             "00-" + TRACE_ID_1 + "-" + SPAN_ID_1 + "-01", "tenant=alpha");

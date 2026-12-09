@@ -37,11 +37,7 @@ final class AgentStoreRows {
     private final HarnessRules harnessRules;
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
-    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
-
-    void configureTracer(ManagedTracer value) {
-        this.tracer = value == null ? ManagedTracer.NOOP : value;
-    }
+    private final ManagedTracer tracer;
 
     String traceparent() {
         return tracer.currentContext().map(TraceContext::traceparent).orElse(null);
@@ -60,6 +56,14 @@ final class AgentStoreRows {
     AgentStoreRows(HarnessRules harnessRules,
             JdbcTemplate jdbc,
             ObjectMapper objectMapper) {
+        this(harnessRules, jdbc, objectMapper, null);
+    }
+
+    AgentStoreRows(HarnessRules harnessRules,
+            JdbcTemplate jdbc,
+            ObjectMapper objectMapper,
+            ManagedTracer tracer) {
+        this.tracer = tracer == null ? ManagedTracer.NOOP : tracer;
         this.harnessRules = harnessRules;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;

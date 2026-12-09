@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 class ManagedTelemetryIntegrationTest {
     private static final String TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -70,6 +71,14 @@ class ManagedTelemetryIntegrationTest {
         TraceContext badState = TraceContext.parse("00-" + TRACE_ID + "-" + SPAN_ID + "-01", "a=1\nb=2");
         assertThat(badState).isNotNull();
         assertThat(badState.tracestate()).isNull();
+
+        String future = "01-" + TRACE_ID + "-" + SPAN_ID + "-01-";
+        String longest = future + "x".repeat(TraceContext.MAX_TRACEPARENT_LENGTH - future.length());
+        assertThat(TraceContext.parse(longest, null)).isNotNull();
+        assertThat(TraceContext.parse(longest + "x", null)).isNull();
+        String state = "a=" + "x".repeat(TraceContext.MAX_TRACESTATE_BYTES - 2);
+        assertThat(TraceContext.parse(longest, state).tracestate()).isEqualTo(state);
+        assertThat(TraceContext.parse(longest, state + "x").tracestate()).isNull();
     }
 
     @Test
@@ -94,12 +103,16 @@ class ManagedTelemetryIntegrationTest {
                 .hasMessageContaining("otlp-protocol");
 
         telemetry.setOtlpProtocol("http/protobuf");
-        telemetry.setSamplingRatio(1.5);
-        assertThatThrownBy(telemetry::validate)
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("sampling-ratio");
-
-        telemetry.setSamplingRatio(0.5);
+        for (double invalid : new double[] {1.5, -0.1, Double.NaN, Double.POSITIVE_INFINITY}) {
+            telemetry.setSamplingRatio(invalid);
+            assertThatThrownBy(telemetry::validate)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("sampling-ratio");
+        }
+        for (double valid : new double[] {0.0, 1.0, 0.5}) {
+            telemetry.setSamplingRatio(valid);
+            telemetry.validate();
+        }
         telemetry.setOtlpTracesEndpoint("not a uri");
         assertThatThrownBy(telemetry::validate)
                 .isInstanceOf(IllegalStateException.class)
@@ -152,7 +165,23 @@ class ManagedTelemetryIntegrationTest {
                     ManagedTracer tracer = context.getBean(ManagedTracer.class);
                     assertThat(tracer).isSameAs(ManagedTracer.NOOP);
                     assertThat(tracer.isEnabled()).isFalse();
+                    assertThat(tracer.extract(name -> "00-" + TRACE_ID + "-" + SPAN_ID + "-01")).isNull();
                     assertThat(context).doesNotHaveBean(OpenTelemetry.class);
+                });
+    }
+
+    @Test
+    void enabledTelemetryBacksOffForAHostSuppliedTracer() {
+        ManagedTracer supplied = mock(ManagedTracer.class);
+        new ApplicationContextRunner()
+                .withBean(ManagedTracer.class, () -> supplied)
+                .withUserConfiguration(PropertiesConfiguration.class, ManagedTelemetryConfiguration.class)
+                .withPropertyValues(
+                        "qwen.managed-agent.telemetry.enabled=true",
+                        "qwen.managed-agent.telemetry.otlp-endpoint=")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBean(ManagedTracer.class)).isSameAs(supplied);
                 });
     }
 

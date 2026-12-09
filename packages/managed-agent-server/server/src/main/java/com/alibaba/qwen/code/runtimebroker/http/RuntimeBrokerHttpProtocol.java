@@ -79,9 +79,7 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     }
 
     void accept(BrokerHttpExchange exchange) {
-        String rawPath = exchange.getRequestURI() == null
-                ? "" : exchange.getRequestURI().getRawPath();
-        String route = classifyRoute(rawPath);
+        String route = requestRoute(exchange);
         String spanName = route.startsWith(ROUTE_PREFIX + "/executions")
                 ? "managed_agent.runtime.tool_execute"
                 : "managed_agent.runtime.broker_request";
@@ -1056,6 +1054,15 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
             }
         } finally {
             exchange.close();
+        }
+    }
+
+    /** A malformed URI only loses its route label here; handle() authorizes and answers the request. */
+    private static String requestRoute(BrokerHttpExchange exchange) {
+        try {
+            return classifyRoute(exchange.getRequestURI().getRawPath());
+        } catch (IllegalArgumentException malformed) {
+            return classifyRoute(null);
         }
     }
 

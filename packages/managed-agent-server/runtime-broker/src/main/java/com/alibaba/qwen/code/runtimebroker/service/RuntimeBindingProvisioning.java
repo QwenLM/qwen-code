@@ -196,14 +196,14 @@ final class RuntimeBindingProvisioning {
         }
         provisionTracing.trace(record, request,
                 () -> provisionBinding(record, request.getScope().getLifecycleAuthority())).whenComplete(
-                (context, error) -> {
-                    bindingRegistry.finishBindingOperation(record.getBindingId(), created);
-                    if (error == null) {
-                        created.complete(context);
-                    } else {
-                        created.completeExceptionally(unwrap(error));
-                    }
-                });
+                    (context, error) -> {
+                        bindingRegistry.finishBindingOperation(record.getBindingId(), created);
+                        if (error == null) {
+                            created.complete(context);
+                        } else {
+                            created.completeExceptionally(unwrap(error));
+                        }
+                    });
         return created;
     }
 

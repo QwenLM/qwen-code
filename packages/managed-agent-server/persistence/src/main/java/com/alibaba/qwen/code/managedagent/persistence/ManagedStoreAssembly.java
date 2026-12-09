@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
@@ -21,7 +22,6 @@ import java.util.Locale;
  * An ordinary immutable object — Spring wiring stays on the facade.
  */
 final class ManagedStoreAssembly {
-    private final AgentStoreRows storeRows;
     private final AgentEventJournal eventJournal;
     private final AgentSessionQueries sessionQueries;
     private final AgentMessageProjection messageProjection;
@@ -43,7 +43,7 @@ final class ManagedStoreAssembly {
             JdbcWorkspaceLifecycleStore lifecycle, JdbcManagedAgentDefinitionStore definitions,
             JdbcSessionWorktreeStore sessionWorktrees,
             JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
-            JdbcJournalPacks journalPacks) {
+            JdbcJournalPacks journalPacks, ManagedTracer tracer) {
         String approvalMode =
                 properties.getHarness().getApprovalMode().toLowerCase(Locale.ROOT);
         String agentRevision = properties.getAgentRevision();
@@ -64,8 +64,7 @@ final class ManagedStoreAssembly {
                             + " characters");
         }
 
-        AgentStoreRows storeRows = new AgentStoreRows(harnessRules, jdbc, objectMapper);
-        this.storeRows = storeRows;
+        AgentStoreRows storeRows = new AgentStoreRows(harnessRules, jdbc, objectMapper, tracer);
         this.eventJournal = new AgentEventJournal(storeRows, jdbc, clock, eventPublisher);
         this.sessionQueries = new AgentSessionQueries(storeRows, worktreeFiles, jdbc, modelCatalog);
         this.messageProjection = new AgentMessageProjection(eventJournal, storeRows, jdbc, objectMapper, clock);
@@ -79,10 +78,6 @@ final class ManagedStoreAssembly {
         this.turnHandOff = new AgentTurnHandOff(turnExecution, storeRows, jdbc, clock);
         this.actionParking = new AgentActionParking(storeRows, jdbc, clock);
         this.executionOperations = new AgentExecutionOperations(eventJournal, lifecycleOperations, sessionPolicies, sessionQueries, storeRows, worktreeFiles, jdbc, clock, workspaces, workspaceFilesEnabled, journalPacks);
-    }
-
-    AgentStoreRows storeRows() {
-        return storeRows;
     }
 
     AgentEventJournal eventJournal() {

@@ -34,7 +34,7 @@ public interface ManagedTracer {
     Optional<TraceContext> currentContext();
 
     default TraceContext extract(Function<String, String> headerGetter) {
-        if (headerGetter == null) {
+        if (headerGetter == null || !isEnabled()) {
             return null;
         }
         String traceparent = headerGetter.apply(TraceContext.TRACEPARENT);

@@ -16,6 +16,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -25,6 +28,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -218,6 +222,29 @@ class RuntimeBrokerHttpProtocolTraceTest {
                             .isEqualTo(503L);
                     assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
                 });
+    }
+
+    @Test
+    void answersAMalformedQueryAndReleasesTheExchange() throws Exception {
+        ManagedAgentProperties properties = new ManagedAgentProperties();
+        properties.getRuntimeBroker().setToken("broker-secret");
+        try (var controller = new RuntimeBrokerHttpController(properties, mock(RuntimeBrokerService.class), null)) {
+            for (String token : List.of("broker-secret", "wrong")) {
+                var request = new MockHttpServletRequest("GET", RuntimeBrokerHttpController.ROUTE_PREFIX + "/executions");
+                request.setQueryString("x=%zz");
+                request.setAsyncSupported(true);
+                request.addHeader("Authorization", "Bearer " + token);
+                var response = new MockHttpServletResponse();
+                controller.accept(request, response);
+                Set<?> exchanges = (Set<?>) ReflectionTestUtils.getField(controller, "exchanges");
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!exchanges.isEmpty() && System.nanoTime() < deadline) {
+                    Thread.sleep(10);
+                }
+                assertThat(exchanges).isEmpty();
+                assertThat(response.getStatus()).isEqualTo("wrong".equals(token) ? 401 : 400);
+            }
+        }
     }
 
     @Configuration(proxyBeanMethods = false)

@@ -179,6 +179,7 @@ public class ManagedTelemetryConfiguration {
         }
 
         @Bean
+        @ConditionalOnMissingBean(ManagedTracer.class)
         ManagedTracer managedTracer(OpenTelemetry openTelemetry, ManagedAgentProperties properties) {
             return new OtelManagedTracer(openTelemetry, properties.getTelemetry().isInboundForceSampled());
         }
