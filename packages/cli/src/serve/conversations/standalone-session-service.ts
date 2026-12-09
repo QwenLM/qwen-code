@@ -71,7 +71,7 @@ import {
   ConversationDirectoryIdentityError,
   isSameConversationPath,
   type ConversationDirectoryIdentity,
-} from '../../utils/conversation-directory-identity.js';
+} from '@qwen-code/serve/support/utils/conversation-directory-identity.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import type { SessionArchiveCoordinator } from '../server/session-archive.js';
 import {
@@ -930,6 +930,7 @@ export class StandaloneSessionService {
   async export(
     rawSessionId: string,
     format: SessionExportFormat,
+    signal?: AbortSignal,
   ): Promise<SessionExportResult> {
     const { sessionId } = parseRequiredSessionId(rawSessionId);
     const runtime = await this.options.ensureRuntime();
@@ -951,6 +952,8 @@ export class StandaloneSessionService {
           archiveState: durable.location,
           runtimeBaseDir: runtime.sessionRuntimeBaseDir,
           config: { getChannel: () => this.options.exportChannel },
+          preferStream: true,
+          ...(signal ? { signal } : {}),
         });
       });
     });

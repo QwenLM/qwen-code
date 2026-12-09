@@ -122,13 +122,14 @@ jobs:
           fi
           rm -f desktop-latest.json SHA256SUMS.txt
           # Mirroring an existing GitHub release has to be able to reproduce the
-          # feed that release actually shipped, so a platform added later (arm64
-          # Linux, #12806) is tolerated as absent here. The artifact path is a
-          # fresh build and stays strict: a leg that failed to upload must fail
-          # the mirror, not be published as missing.
+          # feed that release actually shipped, so the platforms added later
+          # (arm64 Linux — both its AppImage and its .deb leg, #12806) are
+          # tolerated as absent here. The artifact path is a fresh build and
+          # stays strict: a leg that failed to upload must fail the mirror, not
+          # be published as missing.
           manifest_args=()
           if [ "$SOURCE" = 'release' ]; then
-            manifest_args=(--allow-missing-platform linux-aarch64)
+            manifest_args=(--allow-missing-platform linux-aarch64 --allow-missing-platform linux-aarch64-deb)
           fi
           node ../../.github/scripts/create-desktop-update-manifest.mjs \
             --assets . \

@@ -316,7 +316,10 @@ import {
   hashProjectHooks,
   summarizeProjectHooks,
 } from '../config/hook-approvals.js';
-import { assembleMcpServers } from '../config/mcpServers.js';
+import {
+  assembleMcpServers,
+  getDisplayMcpServerConfig,
+} from '../config/mcpServers.js';
 import { recomputeMcpGating } from '../config/hot-reload.js';
 import {
   REDACTED_MCP_SECRET,
@@ -470,7 +473,6 @@ import {
 } from '../i18n/index.js';
 import {
   createLocalWorkflowAncestorTrustProvider,
-  isWorkspaceTrusted,
   loadTrustedFolders,
 } from '../config/trustedFolders.js';
 import { createParentWorkflowAncestorTrustProvider } from './workflow-ancestor-trust.js';
@@ -5645,6 +5647,7 @@ class QwenAgent implements Agent {
       registerSession({
         sessionId,
         cwd: config.getTargetDir(),
+        projectRoot: config.storage?.getProjectRoot?.(),
         qwenVersion: config.getCliVersion() ?? null,
         // What spawned this process, as far as it can tell: the daemon
         // marks the children it starts, and anything else running
@@ -8152,9 +8155,10 @@ class QwenAgent implements Agent {
     >;
     const mergedSettings = settings.merged as Record<string, unknown>;
 
+    let extensionManager: ExtensionManager;
     let extensions: ReturnType<ExtensionManager['getLoadedExtensions']> = [];
     try {
-      const extensionManager = new ExtensionManager({
+      extensionManager = new ExtensionManager({
         workspaceDir: cwd,
         isWorkspaceTrusted: settings.isTrusted,
         locale: getCurrentLanguage(),
@@ -8170,16 +8174,13 @@ class QwenAgent implements Agent {
 
     const extensionEntries = await Promise.all(
       extensions.map(async (extension) => {
-        const userEnv = await getScopedEnvContents(
-          extension.config,
-          extension.id,
-          ExtensionSettingScope.USER,
-        );
-        const workspaceEnv = await getScopedEnvContents(
-          extension.config,
-          extension.id,
-          ExtensionSettingScope.WORKSPACE,
-        );
+        const { config, id } = extension;
+        const pathOptions =
+          extensionManager.getExtensionSettingsPathOptions(extension);
+        const readEnv = (scope: ExtensionSettingScope) =>
+          getScopedEnvContents(config, id, scope, pathOptions);
+        const userEnv = await readEnv(ExtensionSettingScope.USER);
+        const workspaceEnv = await readEnv(ExtensionSettingScope.WORKSPACE);
         const settingDefs = extension.settings ?? [];
         return {
           id: extension.id,
@@ -8646,7 +8647,11 @@ class QwenAgent implements Agent {
               configOrigin === 'user_settings' ||
               configOrigin === 'workspace_settings';
             if (server && typeof server === 'object') {
-              const candidate = server as {
+              const candidate = getDisplayMcpServerConfig(
+                config,
+                name,
+                server,
+              ) as {
                 command?: unknown;
                 args?: unknown;
                 httpUrl?: unknown;
@@ -16538,8 +16543,7 @@ class QwenAgent implements Agent {
         const settings = loadRequestSettings(settingsCwd);
         const extensionManager = new ExtensionManager({
           workspaceDir: settingsCwd,
-          isWorkspaceTrusted:
-            isWorkspaceTrusted(settings.merged).isTrusted ?? true,
+          isWorkspaceTrusted: settings.isTrusted,
           locale: getCurrentLanguage(),
         });
         await extensionManager.refreshCache();
@@ -16553,12 +16557,22 @@ class QwenAgent implements Agent {
           toSettingsScope(params['scope']) === SettingScope.Workspace
             ? ExtensionSettingScope.WORKSPACE
             : ExtensionSettingScope.USER;
+        if (
+          extScope === ExtensionSettingScope.WORKSPACE &&
+          !settings.isTrusted
+        ) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Workspace is not trusted for workspace extension settings',
+          );
+        }
         await updateSetting(
           extension.config,
           extension.id,
           settingKey,
           async () => value,
           extScope,
+          extensionManager.getExtensionSettingsPathOptions(extension),
         );
         // Unlike the sibling core-setting handlers, this persists through
         // `updateSetting` (extension settings store), not `settings.setValue`,

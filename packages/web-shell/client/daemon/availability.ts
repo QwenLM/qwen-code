@@ -210,11 +210,18 @@ export class DaemonAvailability implements ServiceAvailabilityController {
         );
         return response;
       } catch (error) {
+        const request = input instanceof Request ? input : undefined;
+        const method = init?.method ?? request?.method ?? 'GET';
+        const [path] = (request?.url ?? String(input)).split(/[?#]/, 1);
+        const inputHistoryRead =
+          method.toUpperCase() === 'GET' &&
+          /\/(?:workspace|workspaces\/[^/]+)\/input-history\/?$/.test(path);
+        // A best-effort history read needs a health check before pausing session actions.
         this.reportFailure(
           error,
           init?.signal ?? undefined,
           generation,
-          'fetch',
+          inputHistoryRead ? 'consumer' : 'fetch',
         );
         throw error;
       }

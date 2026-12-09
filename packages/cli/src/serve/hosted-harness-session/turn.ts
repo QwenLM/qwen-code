@@ -5,6 +5,7 @@
  */
 
 import type { Part } from '@google/genai';
+import { context as otelContext } from '@opentelemetry/api';
 import { WorkflowStartCancelledError } from '@qwen-code/qwen-code-core/agents/runtime/workflow-runner.js';
 import { convertToFunctionErrorResponse } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import { HTTP_MANAGED_SESSION_STORE_CONTRACT } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
@@ -18,6 +19,7 @@ import {
   type ManagedSessionDurableRef,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import { withInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import type { Application, Request, Response } from 'express';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -375,22 +377,44 @@ export async function startHostedRecoveredTurn(
   // The record reaches this callback even when its own commit later dies,
   // so the turn's already-computed stopReason outlives the raw cause —
   // an armed write latch reports that only as ManagedSessionWritesStoppedError.
+  const parentContext = otelContext.active();
   let turnResult: ChatRecord | undefined;
-  const resumed = executeHostedTurn(
-    session,
-    sessionId,
-    cwd,
-    resume.promptId,
-    resume.text,
-    abort,
-    brokerOptions,
-    resumeApproval || resumeModel ? undefined : resume.parts,
-    (result) => {
-      turnResult = result;
+  const resumed = withInteractionSpan(
+    {
+      getSessionId: () => sessionId,
+      getApprovalMode: () => session.approval?.mode ?? 'default',
     },
-    resolveReady,
-    resumeApproval,
-    resumeModel,
+    {
+      promptId: resume.promptId,
+      model: 'hosted-harness',
+      messageType: 'recovered',
+      parentContext,
+    },
+    async () =>
+      await executeHostedTurn(
+        session,
+        sessionId,
+        cwd,
+        resume.promptId,
+        resume.text,
+        abort,
+        brokerOptions,
+        resumeApproval || resumeModel ? undefined : resume.parts,
+        (result) => {
+          turnResult = result;
+        },
+        resolveReady,
+        resumeApproval,
+        resumeModel,
+      ),
+    (result) => {
+      const state = (
+        result?.systemPayload as { state?: unknown } | undefined
+      )?.['state'];
+      if (state === 'cancelled') return 'cancelled';
+      if (state === 'error') return 'error';
+      return 'ok';
+    },
   );
   // Do not attach a Session whose original continuation cannot acquire
   // Workspace ownership. The caller can retry load without losing it.
@@ -1750,6 +1774,7 @@ export function registerHostedPromptRoute({
       abort,
     };
     session.active = active;
+    const parentContext = otelContext.active();
     void (async () => {
       // A settled Turn's owed file-history retirement runs at admission,
       // while the busy flag still holds the gate — a retirement deferred
@@ -1833,25 +1858,47 @@ export function registerHostedPromptRoute({
         rememberHostedAdmission(session, promptId, { digest, lastEventId });
         res.status(202).json({ promptId, lastEventId, eventEpoch: epoch });
         pushEvents(lastEventId);
-        turnResult = await executeHostedTurn(
-          session,
-          req.params['id'],
-          cwd,
-          promptId,
-          text,
-          abort,
-          brokerOptions,
-          undefined,
-          (result) => {
-            turnResult = result;
-            // Only cleanup is left now, which a status read may wait out.
-            active.settling = settling;
+        turnResult = await withInteractionSpan(
+          {
+            getSessionId: () => req.params['id'],
+            getApprovalMode: () =>
+              approvalSelection?.mode ?? session.approval?.mode ?? 'default',
           },
-          undefined,
-          undefined,
-          undefined,
-          workflowLaunch,
-          { input: promptInput, modelSelection, approvalSelection },
+          {
+            promptId,
+            model: modelSelection?.modelId ?? 'hosted-harness',
+            messageType: workflowLaunch ? 'workflow' : 'userQuery',
+            parentContext,
+          },
+          async () =>
+            await executeHostedTurn(
+              session,
+              req.params['id'],
+              cwd,
+              promptId,
+              text,
+              abort,
+              brokerOptions,
+              undefined,
+              (result) => {
+                turnResult = result;
+                // Only cleanup is left now, which a status read may wait out.
+                active.settling = settling;
+              },
+              undefined,
+              undefined,
+              undefined,
+              workflowLaunch,
+              { input: promptInput, modelSelection, approvalSelection },
+            ),
+          (result) => {
+            const state = (
+              result?.systemPayload as { state?: unknown } | undefined
+            )?.['state'];
+            if (state === 'cancelled') return 'cancelled';
+            if (state === 'error') return 'error';
+            return 'ok';
+          },
         );
         settled = true;
       } catch (cause) {

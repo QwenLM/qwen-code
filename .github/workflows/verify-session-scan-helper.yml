@@ -20,6 +20,8 @@ on:
       - 'packages/core/src/services/usageHistoryService.ts'
       - 'packages/core/src/services/pr-command-scanner.ts'
       - 'packages/core/src/services/pr-command-scanner.test.ts'
+      - 'packages/core/src/services/session-export-scanner.ts'
+      - 'packages/core/src/services/session-export-scanner.test.ts'
       - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
   push:
     branches:
@@ -42,6 +44,8 @@ on:
       - 'packages/core/src/services/usageHistoryService.ts'
       - 'packages/core/src/services/pr-command-scanner.ts'
       - 'packages/core/src/services/pr-command-scanner.test.ts'
+      - 'packages/core/src/services/session-export-scanner.ts'
+      - 'packages/core/src/services/session-export-scanner.test.ts'
       - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
   workflow_dispatch:
 
@@ -113,7 +117,7 @@ jobs:
             packages/core/vendor/session-scan/src/qwen-session-scan.rs
 
       - name: 'Run Rust unit tests'
-        if: "${{ matrix.target == 'x64-linux' }}"
+        if: "${{ matrix.rust_target == '' }}"
         run: |-
           QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 rustc --edition=2021 -O -D warnings --test \
             -o "${RUNNER_TEMP}/qwen-session-scan-tests" \
