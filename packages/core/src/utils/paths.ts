@@ -533,6 +533,92 @@ export function realpathNearestExisting(inputPath: string): string {
   }
 }
 
+export function isRedirectorRoutedPath(value: string): boolean {
+  // NT junctions often readlink as `\??\UNC\host\share`. Treat that as `\\?\`.
+  const slashes = value.replace(/\//g, '\\').replace(/^\\\?\?\\/, '\\\\?\\');
+  if (/\\Device\\Mup\\/i.test(slashes)) {
+    return true;
+  }
+  // On POSIX, `//repo/file` is a local absolute path, not SMB.
+  const posixDoubleSlash =
+    process.platform !== 'win32' &&
+    !value.includes('\\') &&
+    /^\/\//.test(value);
+  if (
+    !posixDoubleSlash &&
+    (/^\\\\[^\\?]+(?:\\|$)/.test(slashes) ||
+      /^\\\\\?\\[Uu][Nn][Cc]\\/.test(slashes))
+  ) {
+    return true;
+  }
+  // `\\?\C:\...` is a local drive; every other `\\?\` form (UNC, Mup,
+  // GLOBALROOT, Volume GUID) can leave the machine via the redirector.
+  return /^\\\\\?\\/.test(slashes) && !/^\\\\\?\\[A-Za-z]:\\/.test(slashes);
+}
+
+const REDIRECTOR_HOP_LIMIT = 8;
+
+export function pathHasRedirectorHop(absolutePath: string): boolean {
+  if (isRedirectorRoutedPath(absolutePath)) {
+    return true;
+  }
+  const resolved = path.resolve(absolutePath);
+  const root = path.parse(resolved).root;
+  const relative = path.relative(root, resolved);
+  if (!relative || relative.startsWith('..')) {
+    return symlinkChainHitsRedirector(resolved);
+  }
+  let acc = root;
+  for (const segment of relative.split(path.sep).filter(Boolean)) {
+    acc = path.join(acc, segment);
+    if (isRedirectorRoutedPath(acc) || symlinkChainHitsRedirector(acc)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function symlinkChainHitsRedirector(absolutePath: string): boolean {
+  let current = absolutePath;
+  for (let hop = 0; hop < REDIRECTOR_HOP_LIMIT; hop++) {
+    let lst;
+    try {
+      lst = fs.lstatSync(current);
+    } catch {
+      return false;
+    }
+    if (!lst.isSymbolicLink()) {
+      return false;
+    }
+    let target: string;
+    try {
+      target = fs.readlinkSync(current);
+    } catch {
+      return false;
+    }
+    if (isRedirectorRoutedPath(target)) {
+      return true;
+    }
+    const next = path.isAbsolute(target)
+      ? target
+      : path.resolve(path.dirname(current), target);
+    if (isRedirectorRoutedPath(next)) {
+      return true;
+    }
+    current = next;
+  }
+  return false;
+}
+
+/** Get the on-disk spelling of a path that can be resolved. */
+export function tryRealpath(inputPath: string): string | undefined {
+  try {
+    return fs.realpathSync.native(inputPath);
+  } catch {
+    return undefined;
+  }
+}
+
 async function resolveLeafSymlinkAsync(inputPath: string): Promise<string> {
   const maxHops = 40; // POSIX SYMLOOP_MAX
   let current = path.resolve(inputPath);

@@ -6,7 +6,11 @@
 
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { unescapePath } from '../utils/paths.js';
+import {
+  pathHasRedirectorHop,
+  tryRealpath,
+  unescapePath,
+} from '../utils/paths.js';
 
 export function normalizeLspFilePath(filePath: string): string {
   return unescapePath(filePath.trim());
@@ -29,7 +33,12 @@ export function lspUsesCallHierarchyItem(operation: unknown): boolean {
   return operation === 'incomingCalls' || operation === 'outgoingCalls';
 }
 
-/** Match local documents by URI or by absolute and workspace-relative paths. */
+function localPathForMatching(filePath: string): string {
+  if (pathHasRedirectorHop(filePath)) return filePath;
+  return tryRealpath(filePath) ?? filePath;
+}
+
+/** Match the document URI and the local file used to synchronize it. */
 export function getLspDocumentPathsForMatching(
   input: Readonly<Record<string, unknown>>,
   workspaceRoot: string,
@@ -50,15 +59,22 @@ export function getLspDocumentPathsForMatching(
 
   try {
     const absolutePath = fileURLToPath(uri);
-    const relativePath = path.relative(workspaceRoot, absolutePath) || '.';
+    const backingPath = localPathForMatching(absolutePath);
+    const backingRoot = localPathForMatching(workspaceRoot);
+    const localPaths = [
+      absolutePath,
+      backingPath,
+      path.relative(workspaceRoot, absolutePath) || '.',
+      path.relative(workspaceRoot, backingPath) || '.',
+      path.relative(backingRoot, backingPath) || '.',
+    ];
     return [
       ...new Set([
         uri,
         pathToFileURL(absolutePath).toString(),
-        absolutePath,
-        relativePath,
-        absolutePath.replaceAll(path.sep, '/'),
-        relativePath.replaceAll(path.sep, '/'),
+        pathToFileURL(backingPath).toString(),
+        ...localPaths,
+        ...localPaths.map((localPath) => localPath.replaceAll(path.sep, '/')),
         normalizedPath,
       ]),
     ];

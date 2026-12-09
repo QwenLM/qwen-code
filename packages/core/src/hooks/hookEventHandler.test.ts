@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { realpathSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -1325,99 +1326,183 @@ describe('HookEventHandler', () => {
       },
     );
 
-    it('matches the invoking Agent worktree before and after a sequential replacement', async () => {
-      const toolConfig = createBaseConfig();
-      const targetDir = path.resolve('/test/session/child');
-      const alpha = path.join(targetDir, 'alpha');
-      const beta = path.join(targetDir, 'beta');
-      const canonicalAlpha = path.resolve('/test/worktrees/alpha');
-      const canonicalBeta = path.resolve('/test/worktrees/beta');
-      Object.assign(toolConfig, {
-        getProjectRoot: () => path.resolve('/test/project'),
-        getTargetDir: () => targetDir,
-      });
-      const resolveActualPath = realpathSync.native;
-      const resolveWorktree = vi
-        .spyOn(realpathSync, 'native')
-        .mockImplementation((candidate, options) => {
-          if (candidate === alpha) return canonicalAlpha;
-          if (candidate === beta) return canonicalBeta;
-          return resolveActualPath(candidate, options);
+    it.each([
+      ['explicit', 'explicit'],
+      ['inherited', 'explicit'],
+      ['explicit', 'inherited'],
+    ])(
+      'matches the invoking Agent worktree across a sequential replacement from %s to %s',
+      async (before, after) => {
+        const toolConfig = createBaseConfig();
+        const targetDir = path.resolve('/test/session/child');
+        const alpha = path.join(targetDir, 'alpha');
+        const beta = path.join(targetDir, 'beta');
+        const canonicalAlpha = path.resolve('/test/worktrees/alpha');
+        const canonicalBeta = path.resolve('/test/worktrees/beta');
+        const canonicalInherited = path.resolve('/test/worktrees/current');
+        Object.assign(toolConfig, {
+          getProjectRoot: () => path.resolve('/test/project'),
+          getTargetDir: () => targetDir,
         });
-      const original = { working_dir: 'alpha', subagent_type: 'reviewer' };
-      const replacement = { ...original, working_dir: 'beta' };
-      const previousCondition = `Agent(working_dir:${canonicalAlpha},subagent_type:reviewer)`;
-      const first = guard(previousCondition, 'first');
-      const update = commandHook('replace-input');
-      const stale = guard(previousCondition, 'stale');
-      const next = guard(
-        `Agent(working_dir:${canonicalBeta},subagent_type:reviewer)`,
-        'next',
-      );
-      const { runner, execute } = mockSequentialReplacement(
-        update,
-        replacement,
-      );
-      arrange([first, update, stale, next], { sequential: true });
+        const resolveActualPath = realpathSync.native;
+        const resolveWorktree = vi
+          .spyOn(realpathSync, 'native')
+          .mockImplementation((candidate, options) => {
+            if (candidate === alpha) return canonicalAlpha;
+            if (candidate === beta) return canonicalBeta;
+            if (candidate === targetDir) return canonicalInherited;
+            return resolveActualPath(candidate, options);
+          });
+        const original = {
+          subagent_type: 'reviewer',
+          ...(before === 'explicit' && { working_dir: 'alpha' }),
+        };
+        const replacement = {
+          subagent_type: 'reviewer',
+          ...(after === 'explicit' && { working_dir: 'beta' }),
+        };
+        const beforeWorktree =
+          before === 'explicit' ? canonicalAlpha : canonicalInherited;
+        const afterWorktree =
+          after === 'explicit' ? canonicalBeta : canonicalInherited;
+        const previousCondition = `Agent(working_dir:${beforeWorktree},subagent_type:reviewer)`;
+        const first = guard(previousCondition, 'first');
+        const update = commandHook('replace-input');
+        const stale = guard(previousCondition, 'stale');
+        const next = guard(
+          `Agent(working_dir:${afterWorktree},subagent_type:reviewer)`,
+          'next',
+        );
+        const { runner, execute } = mockSequentialReplacement(
+          update,
+          replacement,
+        );
+        arrange([first, update, stale, next], { sequential: true });
 
-      const aggregator = new RealHookAggregator();
-      vi.mocked(mockHookAggregator.aggregateResults).mockImplementation(
-        aggregator.aggregateResults.bind(aggregator),
-      );
-      const handler = createHandler(mockConfig, runner);
-      const bus = new MessageBus();
-      bus.subscribe<HookExecutionRequest>(
-        MessageBusType.HOOK_EXECUTION_REQUEST,
-        async ({ correlationId, getPermissionContext }) => {
-          const result = await handler.firePreToolUseEvent(
-            'agent',
+        const aggregator = new RealHookAggregator();
+        vi.mocked(mockHookAggregator.aggregateResults).mockImplementation(
+          aggregator.aggregateResults.bind(aggregator),
+        );
+        const handler = createHandler(mockConfig, runner);
+        const bus = new MessageBus();
+        bus.subscribe<HookExecutionRequest>(
+          MessageBusType.HOOK_EXECUTION_REQUEST,
+          async ({ correlationId, getPermissionContext }) => {
+            const result = await handler.firePreToolUseEvent(
+              'agent',
+              original,
+              'toolu_123',
+              PermissionMode.Default,
+              undefined,
+              undefined,
+              undefined,
+              getPermissionContext,
+            );
+            await bus.publish({
+              type: MessageBusType.HOOK_EXECUTION_RESPONSE,
+              correlationId,
+              success: result.success,
+              output: result.finalOutput && { ...result.finalOutput },
+            });
+          },
+        );
+        const result = await firePreToolUseHook(
+          bus,
+          'agent',
+          original,
+          'toolu_123',
+          PermissionMode.Default,
+          undefined,
+          undefined,
+          undefined,
+          () => ({ toolName: 'agent', config: toolConfig }),
+        );
+
+        expect(result).toMatchObject({
+          shouldProceed: true,
+          updatedInput: replacement,
+          preToolUseWorktreePath: afterWorktree,
+        });
+        expect(resolveWorktree).toHaveBeenCalledWith(
+          before === 'explicit' ? alpha : targetDir,
+        );
+        expect(resolveWorktree).toHaveBeenCalledWith(
+          after === 'explicit' ? beta : targetDir,
+        );
+        expect(execute.mock.calls.map(([config]) => config)).toEqual([
+          first,
+          update,
+          next,
+        ]);
+        expect(execute.mock.calls[0]?.[2]).toMatchObject({
+          tool_input: original,
+        });
+        expect(execute.mock.calls[2]?.[2]).toMatchObject({
+          tool_input: replacement,
+        });
+      },
+    );
+
+    it.each([
+      ['Artifact', 'artifact', 'file_path', 'html'],
+      ['DisplayImage', 'display_image', 'file_path', 'png'],
+      ['RecordArtifact', 'record_artifact', 'workspacePath', 'txt'],
+    ])(
+      'matches the actual %s target after a sequential replacement',
+      async (ruleName, toolName, key, extension) => {
+        const directory = mkdtempSync(
+          path.join(os.tmpdir(), 'qwen-hook-files-'),
+        );
+        try {
+          const targetDir = realpathSync(directory);
+          Object.assign(mockConfig, { getTargetDir: () => targetDir });
+          const originalName = `agenda.${extension}`;
+          const replacementName = `summary.${extension}`;
+          const originalFile = path.join(targetDir, originalName);
+          const replacementFile = path.join(targetDir, replacementName);
+          writeFileSync(originalFile, 'Agenda');
+          writeFileSync(replacementFile, 'Summary');
+          const original = {
+            [key]: ` ${key === 'workspacePath' ? originalName : originalFile} `,
+          };
+          const replacement = {
+            [key]: ` ${key === 'workspacePath' ? replacementName : replacementFile} `,
+          };
+          const before = guard(`${ruleName}(${key}:${originalFile})`, 'before');
+          const update = commandHook('replace-input');
+          const after = guard(
+            `${ruleName}(${key}:${replacementFile})`,
+            'after',
+          );
+          const { runner, execute } = mockSequentialReplacement(
+            update,
+            replacement,
+          );
+          arrange([before, update, after], { sequential: true });
+
+          await createHandler(mockConfig, runner).firePreToolUseEvent(
+            toolName,
             original,
             'toolu_123',
             PermissionMode.Default,
-            undefined,
-            undefined,
-            undefined,
-            getPermissionContext,
           );
-          await bus.publish({
-            type: MessageBusType.HOOK_EXECUTION_RESPONSE,
-            correlationId,
-            success: result.success,
-            output: result.finalOutput && { ...result.finalOutput },
-          });
-        },
-      );
-      const result = await firePreToolUseHook(
-        bus,
-        'agent',
-        original,
-        'toolu_123',
-        PermissionMode.Default,
-        undefined,
-        undefined,
-        undefined,
-        () => ({ toolName: 'agent', config: toolConfig }),
-      );
 
-      expect(result).toMatchObject({
-        shouldProceed: true,
-        updatedInput: replacement,
-        preToolUseWorktreePath: canonicalBeta,
-      });
-      expect(resolveWorktree).toHaveBeenCalledWith(alpha);
-      expect(resolveWorktree).toHaveBeenCalledWith(beta);
-      expect(execute.mock.calls.map(([config]) => config)).toEqual([
-        first,
-        update,
-        next,
-      ]);
-      expect(execute.mock.calls[0]?.[2]).toMatchObject({
-        tool_input: original,
-      });
-      expect(execute.mock.calls[2]?.[2]).toMatchObject({
-        tool_input: replacement,
-      });
-    });
+          expect(execute.mock.calls.map(([config]) => config)).toEqual([
+            before,
+            update,
+            after,
+          ]);
+          expect(execute.mock.calls[0]?.[2]).toMatchObject({
+            tool_input: original,
+          });
+          expect(execute.mock.calls[2]?.[2]).toMatchObject({
+            tool_input: replacement,
+          });
+        } finally {
+          rmSync(directory, { recursive: true, force: true });
+        }
+      },
+    );
 
     it.skipIf(process.platform === 'win32')(
       'matches the original terminal path until a sequential hook replaces it',

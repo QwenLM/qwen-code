@@ -91,6 +91,9 @@ export interface ToolInvocation<
   /** Returns the directories this invocation will use for a workspace-wide search. */
   getWorkspaceSearchDirectories?(): readonly string[];
 
+  /** Supplies the directory list already used for this call's checks. */
+  setWorkspaceSearchDirectories?(directories: readonly string[]): void;
+
   /**
    * Whether a host-level allow decision may be confirmed without forwarding
    * an interaction payload. Tools that collect data through their approval

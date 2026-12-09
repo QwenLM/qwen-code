@@ -855,19 +855,22 @@ describe('RipGrepTool', () => {
   });
 
   describe('multi-directory workspace', () => {
-    it.each([true, false])(
-      'searches the workspace directories captured on first use (read before execution: %s)',
-      async (readBeforeExecution) => {
+    it.each(['first-read', 'provided', 'execution'])(
+      'searches the workspace directories captured on first use (scope source: %s)',
+      async (scopeSource) => {
         const workspaceContext = createMockWorkspaceContext(tempRootDir);
         const tool = new RipGrepTool({
           ...mockConfig,
           getWorkspaceContext: () => workspaceContext,
         } as unknown as Config);
         const invocation = tool.build({ pattern: 'notes' });
-        if (readBeforeExecution) {
+        if (scopeSource === 'first-read') {
           expect(invocation.getWorkspaceSearchDirectories?.()).toEqual([
             tempRootDir,
           ]);
+        }
+        if (scopeSource === 'provided') {
+          invocation.setWorkspaceSearchDirectories?.([tempRootDir]);
         }
         const additionalDirectory = path.join(tempRootDir, 'notes');
         vi.mocked(workspaceContext.getDirectories).mockReturnValue([
@@ -880,11 +883,13 @@ describe('RipGrepTool', () => {
         expect(runRipgrep).toHaveBeenCalledOnce();
         const [args] = rg.mock.calls[0];
         expect(args.slice(args.indexOf('--threads') + 2)).toEqual(
-          readBeforeExecution
-            ? [tempRootDir]
-            : [tempRootDir, additionalDirectory],
+          scopeSource === 'execution'
+            ? [tempRootDir, additionalDirectory]
+            : [tempRootDir],
         );
-        expect(workspaceContext.getDirectories).toHaveBeenCalledOnce();
+        expect(workspaceContext.getDirectories).toHaveBeenCalledTimes(
+          scopeSource === 'provided' ? 0 : 1,
+        );
       },
     );
 

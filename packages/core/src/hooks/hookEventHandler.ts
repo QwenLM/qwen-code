@@ -1060,6 +1060,7 @@ export class HookEventHandler {
           permissionContext = {
             projectRoot: toolConfig.getProjectRoot(),
             targetDir: toolConfig.getTargetDir?.(),
+            worktreeRoot: toolConfig.getWorktreeRoot?.(),
             getToolRegistry: registry && (() => registry),
             getWorkspaceDirectories: () =>
               toolConfig.getWorkspaceContext().getDirectories(),

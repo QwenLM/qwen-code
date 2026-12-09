@@ -125,6 +125,7 @@ export type GetHookPermissionContext = () =>
         Config,
         | 'getProjectRoot'
         | 'getTargetDir'
+        | 'getWorktreeRoot'
         | 'getWorkspaceContext'
         | 'getFileSystemService'
         | 'getToolRegistry'

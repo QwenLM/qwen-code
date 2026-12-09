@@ -128,6 +128,10 @@ class GlobToolInvocation extends BaseToolInvocation<
     return this.workspaceSearchDirectories;
   }
 
+  setWorkspaceSearchDirectories(directories: readonly string[]): void {
+    this.workspaceSearchDirectories = directories;
+  }
+
   getDescription(): string {
     let description = `'${this.params.pattern}'`;
     if (this.params.path) {

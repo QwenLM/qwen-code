@@ -4,22 +4,28 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { realpathSync } from 'node:fs';
 import path from 'node:path';
+import { tryRealpath } from '../utils/paths.js';
+
+export { tryRealpath as canonicalExternalWorktreePath };
+
+export const WORKTREE_CHANGED_AFTER_PRE_TOOL_USE =
+  'The worktree changed after PreToolUse. Retry the Agent call.';
 
 export type ResolvePreToolUseWorktree = (
   workingDir: string,
   absolutePath: string,
 ) => string | undefined;
 
-export function canonicalExternalWorktreePath(
-  absolutePath: string,
+export function agentWorkingDirForMatching(
+  input: Readonly<Record<string, unknown>>,
 ): string | undefined {
-  try {
-    return realpathSync.native(absolutePath);
-  } catch {
-    return undefined;
+  const workingDir = input['working_dir'];
+  if (typeof workingDir === 'string' && workingDir.trim() !== '') {
+    return workingDir;
   }
+  // An isolated launch provisions its directory after PreToolUse.
+  return input['isolation'] === 'worktree' ? undefined : '.';
 }
 
 export function getExternalWorktreePathsForMatching(
@@ -30,7 +36,7 @@ export function getExternalWorktreePathsForMatching(
   const absolutePath = path.resolve(targetDir, workingDir);
   const canonicalPath = resolveWorktree
     ? resolveWorktree(workingDir, absolutePath)
-    : canonicalExternalWorktreePath(absolutePath);
+    : tryRealpath(absolutePath);
   if (canonicalPath === undefined) return undefined;
 
   const paths = [

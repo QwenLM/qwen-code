@@ -17736,7 +17736,9 @@ export class Session implements SessionContext {
     let builtInvocation:
       | Pick<
           ToolInvocation<Record<string, unknown>, ToolResult>,
-          'release' | 'getAttributedDurationMs'
+          | 'release'
+          | 'getAttributedDurationMs'
+          | 'getWorkspaceSearchDirectories'
         >
       | undefined;
     let toolType: 'native' | 'mcp' = 'native';
@@ -18316,9 +18318,18 @@ export class Session implements SessionContext {
         const toolUseId = generateToolUseId();
         const hooksEnabledForTool = !this.config.getDisableAllHooks?.();
         const messageBusForTool = this.config.getMessageBus?.();
+        let preToolWorkspaceSearchDirectories: readonly string[] | undefined;
+        const getPreToolWorkspaceSearchDirectories =
+          policyToolName === ToolNames.GLOB || policyToolName === ToolNames.GREP
+            ? () =>
+                (preToolWorkspaceSearchDirectories ??= this.config
+                  .getWorkspaceContext()
+                  .getDirectories())
+            : undefined;
         const getPreToolPermissionContext: GetHookPermissionContext = () => ({
           toolName: policyToolName,
           config: this.config,
+          getWorkspaceSearchDirectories: getPreToolWorkspaceSearchDirectories,
           resolvePreToolUseParams: createMediaPolicyPreToolUseResolver({
             config: this.config,
             tool,
@@ -18475,6 +18486,12 @@ export class Session implements SessionContext {
               input['working_dir'] === preToolUseWorkingDir
             ) {
               built.setPreToolUseWorktreePath?.(preToolUseWorktreePath);
+            }
+            if (built.setWorkspaceSearchDirectories) {
+              const directories =
+                preToolWorkspaceSearchDirectories ??
+                builtInvocation?.getWorkspaceSearchDirectories?.();
+              if (directories) built.setWorkspaceSearchDirectories(directories);
             }
             return built;
           };

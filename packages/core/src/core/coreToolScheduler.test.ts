@@ -1079,6 +1079,64 @@ describe('CoreToolScheduler', () => {
     },
   );
 
+  it('passes the workspace directories checked by PreToolUse to the replacement search', async () => {
+    const initialDirectories = ['/workspace/notes'];
+    const getDirectories = vi.fn().mockReturnValue(initialDirectories);
+    const checked = vi.fn();
+    const setWorkspaceSearchDirectories = vi.fn();
+    const execute = vi.fn().mockResolvedValue(textResult('searched'));
+    const tool = new MockTool({
+      name: ToolNames.GLOB,
+      kind: Kind.Read,
+      execute,
+    });
+    const build = tool.build.bind(tool);
+    vi.spyOn(tool, 'build').mockImplementation((args) =>
+      Object.assign(build(args), { setWorkspaceSearchDirectories }),
+    );
+    const replacement = { pattern: '*.md' };
+    const messageBus = hookBus((request) => {
+      if (request.eventName !== 'PreToolUse') return hookResponse('done', {});
+      const getSearchDirectories =
+        request.getPermissionContext?.()?.getWorkspaceSearchDirectories;
+      const firstDirectories = getSearchDirectories?.();
+      getDirectories.mockReturnValue([
+        ...initialDirectories,
+        '/workspace/references',
+      ]);
+      checked(firstDirectories, getSearchDirectories?.());
+      return hookResponse('checked', {
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          updatedInput: replacement,
+        },
+      });
+    });
+    const { scheduler, onAllToolCallsComplete } = schedulerWithCallbacks(
+      makeSchedulerConfig(makeToolRegistry(tool), {
+        getDisableAllHooks: () => false,
+        getMessageBus: () => messageBus,
+        getWorkspaceContext: () => ({ getDirectories }),
+      }),
+    );
+    await scheduleBatch(
+      scheduler,
+      toolRequest('search', tool.name, { pattern: '*.txt' }, 'prompt'),
+    );
+    await vi.waitFor(() =>
+      expect(onAllToolCallsComplete).toHaveBeenCalledOnce(),
+    );
+
+    expect(checked).toHaveBeenCalledWith(
+      initialDirectories,
+      initialDirectories,
+    );
+    expect(setWorkspaceSearchDirectories).toHaveBeenCalledExactlyOnceWith(
+      initialDirectories,
+    );
+    expect(execute).toHaveBeenCalledExactlyOnceWith(replacement);
+  });
+
   it('keeps execution observer unsettled until an abort-ignoring tool actually returns', async () => {
     let resolveExecution!: (result: ToolResult) => void;
     const execute = vi.fn(

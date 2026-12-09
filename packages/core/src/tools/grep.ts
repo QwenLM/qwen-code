@@ -264,6 +264,10 @@ class GrepToolInvocation extends BaseToolInvocation<
     return this.workspaceSearchDirectories;
   }
 
+  setWorkspaceSearchDirectories(directories: readonly string[]): void {
+    this.workspaceSearchDirectories = directories;
+  }
+
   /**
    * Returns 'ask' for paths outside the workspace, so that external grep
    * searches require user confirmation.

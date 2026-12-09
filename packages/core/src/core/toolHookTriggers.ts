@@ -6,7 +6,10 @@
 
 import type { HookExecutionOwner } from '../hooks/hook-execution-context.js';
 
-import { canonicalExternalWorktreePath } from '../agents/worktree-path.js';
+import {
+  agentWorkingDirForMatching,
+  canonicalExternalWorktreePath,
+} from '../agents/worktree-path.js';
 import type { MessageBus } from '../confirmation-bus/message-bus.js';
 import { MessageBusType } from '../confirmation-bus/types.js';
 import type {
@@ -170,9 +173,9 @@ export async function firePreToolUseHook(
       })
     : getPermissionContext;
   const checkedWorktree = (input: Record<string, unknown>) => {
-    const workingDir = input['working_dir'];
+    const workingDir = worktrees && agentWorkingDirForMatching(input);
     const checkedPath =
-      typeof workingDir === 'string' ? worktrees?.get(workingDir) : undefined;
+      workingDir === undefined ? undefined : worktrees?.get(workingDir);
     return checkedPath === undefined
       ? {}
       : { preToolUseWorktreePath: checkedPath };

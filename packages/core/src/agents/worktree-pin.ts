@@ -23,7 +23,10 @@
 import * as path from 'node:path';
 import type { Config } from '../config/config.js';
 import { GitWorktreeService } from '../services/gitWorktreeService.js';
-import { canonicalExternalWorktreePath } from './worktree-path.js';
+import {
+  canonicalExternalWorktreePath,
+  WORKTREE_CHANGED_AFTER_PRE_TOOL_USE,
+} from './worktree-path.js';
 
 /** A validated pin target. `branch` / `slug` are labels, never gates. */
 export interface ResolvedWorktreePin {
@@ -113,7 +116,7 @@ export async function resolveExternalWorktreeDir(
   const canonicalPath = canonicalExternalWorktreePath(resolvedPath);
   if (expectedPath !== undefined && canonicalPath !== expectedPath) {
     return {
-      error: 'The worktree changed after PreToolUse. Retry the Agent call.',
+      error: WORKTREE_CHANGED_AFTER_PRE_TOOL_USE,
     };
   }
   const pinnedPath = canonicalPath ?? resolvedPath;

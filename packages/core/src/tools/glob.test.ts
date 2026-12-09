@@ -410,17 +410,20 @@ describe('GlobTool', () => {
       return dir;
     };
 
-    it.each([true, false])(
-      'searches the workspace directories captured on first use (read before execution: %s)',
-      async (readBeforeExecution) => {
+    it.each(['first-read', 'provided', 'execution'])(
+      'searches the workspace directories captured on first use (scope source: %s)',
+      async (scopeSource) => {
         const additionalDirectories: string[] = [];
         const invocation = workspaceTool(additionalDirectories).build({
           pattern: '*.txt',
         });
-        if (readBeforeExecution) {
+        if (scopeSource === 'first-read') {
           expect(invocation.getWorkspaceSearchDirectories?.()).toEqual([
             tempRootDir,
           ]);
+        }
+        if (scopeSource === 'provided') {
+          invocation.setWorkspaceSearchDirectories?.([tempRootDir]);
         }
         const additionalDirectory = path.join(tempRootDir, 'notes');
         additionalDirectories.push(additionalDirectory);
@@ -430,9 +433,9 @@ describe('GlobTool', () => {
           search.mockResolvedValue({ entries: [], hitLimit: false });
           expect((await invocation.execute(abortSignal)).error).toBeUndefined();
           expect(search.mock.calls.map(([{ searchDir }]) => searchDir)).toEqual(
-            readBeforeExecution
-              ? [tempRootDir]
-              : [tempRootDir, additionalDirectory],
+            scopeSource === 'execution'
+              ? [tempRootDir, additionalDirectory]
+              : [tempRootDir],
           );
         } finally {
           search.mockRestore();

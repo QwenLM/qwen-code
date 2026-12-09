@@ -79,6 +79,10 @@ import {
   writeWorktreeSessionMarker,
 } from '../../services/gitWorktreeService.js';
 import { resolveExternalWorktreeDir } from '../../agents/worktree-pin.js';
+import {
+  canonicalExternalWorktreePath,
+  WORKTREE_CHANGED_AFTER_PRE_TOOL_USE,
+} from '../../agents/worktree-path.js';
 import { truncateWorkflowText } from '../../agents/workflow-result-format.js';
 import { getStartupContextLength } from '../../core/environmentContext.js';
 import {
@@ -1743,6 +1747,13 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
 
   setPreToolUseWorktreePath(worktreePath: string): void {
     this.preToolUseWorktreePath = worktreePath;
+  }
+
+  private matchesCheckedWorktree(cwd: string): boolean {
+    return (
+      this.preToolUseWorktreePath === undefined ||
+      canonicalExternalWorktreePath(cwd) === this.preToolUseWorktreePath
+    );
   }
 
   getAttributedDurationMs(): number | undefined {
@@ -3905,6 +3916,12 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // Fork subagents share the parent's lifecycle and need no per-spawn
       // dispose, so this stays undefined on the fork path.
       let subagentDispose: (() => Promise<void>) | undefined;
+      if (
+        !worktreeIsolation &&
+        !this.matchesCheckedWorktree(agentConfig.getTargetDir())
+      ) {
+        return failWorktreeProvisioning(WORKTREE_CHANGED_AFTER_PRE_TOOL_USE);
+      }
       if (isFork) {
         const fork = await this.createForkSubagent(
           agentConfig,
@@ -5564,6 +5581,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           );
         }
         cwd = resolved.path;
+      } else if (!this.matchesCheckedWorktree(cwd)) {
+        return this.buildSpawnBlockedResult(
+          WORKTREE_CHANGED_AFTER_PRE_TOOL_USE,
+          'Invalid teammate working_dir',
+        );
       }
 
       if (signal?.aborted) {

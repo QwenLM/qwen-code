@@ -5,12 +5,15 @@
  */
 
 import { codeModeFields } from '../code-mode/tool-call-runtime.js';
-import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { isNodeError } from '../utils/errors.js';
 import { isWithinRoot } from '../utils/fileUtils.js';
+import {
+  isRedirectorRoutedPath,
+  pathHasRedirectorHop,
+} from '../utils/paths.js';
 import {
   MAX_DIRECTORY_ARTIFACT_DEPTH,
   collectRecordableWorkspaceFiles,
@@ -30,6 +33,12 @@ import type {
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolErrorType } from './tool-error.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
+import {
+  isAbsoluteWorkspaceInput,
+  isForeignWindowsAbsolute,
+  resolveWorkspaceArtifactInputPath,
+  tryResolveForContainment,
+} from './artifact/file-paths.js';
 
 export interface RecordArtifactParams {
   title: string;
@@ -736,43 +745,6 @@ function hasLegacyPathField(params: RecordArtifactParams): boolean {
   );
 }
 
-function isRedirectorRoutedPath(value: string): boolean {
-  // NT junctions often readlink as `\??\UNC\host\share`. Treat that as `\\?\`.
-  const slashes = value.replace(/\//g, '\\').replace(/^\\\?\?\\/, '\\\\?\\');
-  if (/\\Device\\Mup\\/i.test(slashes)) {
-    return true;
-  }
-  // On POSIX, `//repo/file` is a local absolute path, not SMB.
-  const posixDoubleSlash =
-    process.platform !== 'win32' &&
-    !value.includes('\\') &&
-    /^\/\//.test(value);
-  if (
-    !posixDoubleSlash &&
-    (/^\\\\[^\\?]+(?:\\|$)/.test(slashes) ||
-      /^\\\\\?\\[Uu][Nn][Cc]\\/.test(slashes))
-  ) {
-    return true;
-  }
-  // `\\?\C:\...` is a local drive; every other `\\?\` form (UNC, Mup,
-  // GLOBALROOT, Volume GUID) can leave the machine via the redirector.
-  return /^\\\\\?\\/.test(slashes) && !/^\\\\\?\\[A-Za-z]:\\/.test(slashes);
-}
-
-function isForeignWindowsAbsolute(value: string): boolean {
-  if (process.platform === 'win32') {
-    return false;
-  }
-  return /^[A-Za-z]:/.test(value) || value.startsWith('\\');
-}
-
-function isAbsoluteWorkspaceInput(value: string): boolean {
-  return (
-    path.isAbsolute(value) ||
-    (process.platform === 'win32' && path.win32.isAbsolute(value))
-  );
-}
-
 function formatWorkspaceSuccess(
   title: string,
   locator: WorkspaceLocatorSuccess,
@@ -866,87 +838,6 @@ async function resolveExistingDir(dir: string): Promise<string> {
   }
 }
 
-/**
- * Compare absolute locators against a realpath'd workspace root. `path.resolve`
- * alone keeps macOS `/var` vs `/private/var` (and similar symlink roots) in
- * different namespaces and false-rejects files that are inside the workspace.
- * Returns undefined when neither the path nor its parent can be realpath'd, so
- * callers do not mix namespaces and call a missing-but-inside path "outside".
- */
-function tryResolveForContainment(absolutePath: string): string | undefined {
-  const resolved = path.resolve(absolutePath);
-  if (pathHasRedirectorHop(resolved)) {
-    return undefined;
-  }
-  try {
-    return realpathSync(resolved);
-  } catch {
-    try {
-      const parent = path.dirname(resolved);
-      if (pathHasRedirectorHop(parent)) {
-        return undefined;
-      }
-      return path.join(realpathSync(parent), path.basename(resolved));
-    } catch {
-      return undefined;
-    }
-  }
-}
-
-const REDIRECTOR_HOP_LIMIT = 8;
-
-function pathHasRedirectorHop(absolutePath: string): boolean {
-  if (isRedirectorRoutedPath(absolutePath)) {
-    return true;
-  }
-  const resolved = path.resolve(absolutePath);
-  const root = path.parse(resolved).root;
-  const relative = path.relative(root, resolved);
-  if (!relative || relative.startsWith('..')) {
-    return symlinkChainHitsRedirector(resolved);
-  }
-  let acc = root;
-  for (const segment of relative.split(path.sep).filter(Boolean)) {
-    acc = path.join(acc, segment);
-    if (isRedirectorRoutedPath(acc) || symlinkChainHitsRedirector(acc)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function symlinkChainHitsRedirector(absolutePath: string): boolean {
-  let current = absolutePath;
-  for (let hop = 0; hop < REDIRECTOR_HOP_LIMIT; hop++) {
-    let lst;
-    try {
-      lst = lstatSync(current);
-    } catch {
-      return false;
-    }
-    if (!lst.isSymbolicLink()) {
-      return false;
-    }
-    let target: string;
-    try {
-      target = readlinkSync(current);
-    } catch {
-      return false;
-    }
-    if (isRedirectorRoutedPath(target)) {
-      return true;
-    }
-    const next = path.isAbsolute(target)
-      ? target
-      : path.resolve(path.dirname(current), target);
-    if (isRedirectorRoutedPath(next)) {
-      return true;
-    }
-    current = next;
-  }
-  return false;
-}
-
 async function resolveWorkspaceArtifactLocator(
   rawPath: string,
   config: Config,
@@ -1000,23 +891,21 @@ function workspacePathCandidate(
       WORKSPACE_PATH_HINT,
     );
   }
+  const candidate = resolveWorkspaceArtifactInputPath(
+    locator,
+    cwd,
+    preservePosixBackslash,
+  );
   if (isAbsoluteWorkspaceInput(locator)) {
-    const absolute = path.resolve(locator);
-    const comparable = tryResolveForContainment(absolute);
+    const comparable = tryResolveForContainment(candidate);
     if (comparable && !isWithinRoot(comparable, root)) {
       return locatorFailure(
         ToolErrorType.PATH_NOT_IN_WORKSPACE,
         `Failed to record artifact: "${locator}" is outside the workspace.\n${WORKSPACE_PATH_HINT}`,
       );
     }
-    return { ok: true, path: absolute };
   }
-
-  const relative =
-    preservePosixBackslash && process.platform !== 'win32'
-      ? locator
-      : locator.replace(/\\/g, '/');
-  return { ok: true, path: path.resolve(cwd, relative) };
+  return { ok: true, path: candidate };
 }
 
 async function inspectWorkspaceCandidate(

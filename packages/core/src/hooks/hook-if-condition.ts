@@ -6,6 +6,7 @@
 
 import path from 'node:path';
 import {
+  agentWorkingDirForMatching,
   getExternalWorktreePathsForMatching,
   type ResolvePreToolUseWorktree,
 } from '../agents/worktree-path.js';
@@ -24,6 +25,10 @@ import type {
   PermissionRule,
 } from '../permissions/types.js';
 import { getLspDocumentPathsForMatching } from '../tools/lsp-path.js';
+import {
+  getArtifactFilePathsForMatching,
+  getRecordArtifactPathsForMatching,
+} from '../tools/artifact/file-paths.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { rewriteGitHubBlobUrl } from '../tools/web-fetch-url.js';
 import { resolvePath, unescapePath } from '../utils/paths.js';
@@ -54,6 +59,8 @@ const DERIVED_PARAMETERS: ReadonlyMap<string, string> = new Map([
 const FILE_TOOL_PATH_PARAMETERS: ReadonlyMap<string, string> = new Map([
   [ToolNames.READ_FILE, 'file_path'],
   [ToolNames.ZOOM_IMAGE, 'file_path'],
+  [ToolNames.DISPLAY_IMAGE, 'file_path'],
+  [ToolNames.ARTIFACT, 'file_path'],
   [ToolNames.EDIT, 'file_path'],
   [ToolNames.WRITE_FILE, 'file_path'],
   [ToolNames.NOTEBOOK_EDIT, 'notebook_path'],
@@ -83,6 +90,7 @@ export type HookPermissionContext = Pick<
   Pick<PermissionManagerConfig, 'getToolRegistry'> & {
     projectRoot?: string;
     targetDir?: string;
+    worktreeRoot?: string;
     getWorkspaceDirectories?: () => readonly string[];
     getWorkspaceSearchDirectories?: () => readonly string[] | undefined;
     resolvePreToolUseParams?: ResolvePreToolUseParams;
@@ -163,6 +171,7 @@ export function hookIfMatches(
     return false;
   }
   const projectRoot = permissionContext?.projectRoot ?? defaultProjectRoot;
+  const targetDir = permissionContext?.targetDir ?? input.cwd;
   const toolName = resolveToolName(input.tool_name);
   const effectiveToolParams = permissionContext?.toolParams;
   let toolInput =
@@ -177,20 +186,21 @@ export function hookIfMatches(
   const projectedParams = resolvePreToolUseParams?.(toolInput);
   if (projectedParams) toolInput = { ...toolInput, ...projectedParams };
 
-  const workingDir = toolInput['working_dir'];
   const checksAgentWorktree =
     eventName === HookEventName.PreToolUse &&
     toolName === ToolNames.AGENT &&
-    typeof workingDir === 'string' &&
-    workingDir.trim() !== '' &&
     rule.toolParamMatchers?.some(({ key }) => key === 'working_dir');
-  const worktreePaths = checksAgentWorktree
-    ? getExternalWorktreePathsForMatching(
-        workingDir,
-        permissionContext?.targetDir ?? input.cwd,
-        permissionContext?.resolvePreToolUseWorktree,
-      )
+  const workingDir = checksAgentWorktree
+    ? agentWorkingDirForMatching(toolInput)
     : undefined;
+  const worktreePaths =
+    workingDir !== undefined
+      ? getExternalWorktreePathsForMatching(
+          workingDir,
+          targetDir,
+          permissionContext?.resolvePreToolUseWorktree,
+        )
+      : undefined;
 
   const derivedParameter = DERIVED_PARAMETERS.get(toolName);
   const knownMatchers = rule.toolParamMatchers?.filter(({ key }) => {
@@ -295,6 +305,38 @@ export function hookIfMatches(
   }
   if (worktreePaths) {
     return matchesPathParameter('working_dir', worktreePaths);
+  }
+  if (eventName === HookEventName.PreToolUse) {
+    if (
+      (toolName === ToolNames.ARTIFACT ||
+        toolName === ToolNames.DISPLAY_IMAGE) &&
+      typeof filePath === 'string' &&
+      rule.toolParamMatchers?.some(({ key }) => key === 'file_path')
+    ) {
+      const actualPath =
+        toolName === ToolNames.DISPLAY_IMAGE && path.isAbsolute(filePath)
+          ? path.resolve(filePath)
+          : filePath;
+      return matchesPathParameter('file_path', [
+        filePath,
+        ...getArtifactFilePathsForMatching(actualPath, targetDir),
+      ]);
+    }
+    const workspacePath = toolInput['workspacePath'];
+    if (
+      toolName === ToolNames.RECORD_ARTIFACT &&
+      typeof workspacePath === 'string' &&
+      rule.toolParamMatchers?.some(({ key }) => key === 'workspacePath')
+    ) {
+      return matchesPathParameter(
+        'workspacePath',
+        getRecordArtifactPathsForMatching(
+          workspacePath,
+          targetDir,
+          permissionContext?.worktreeRoot,
+        ),
+      );
+    }
   }
   if (searchesWorkspace && rule.specifierKind === 'path') {
     const directories =

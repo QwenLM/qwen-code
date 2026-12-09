@@ -1604,6 +1604,92 @@ describe('Session', () => {
           );
         });
 
+        it('passes the workspace directories checked by PreToolUse to the ACP replacement search', async () => {
+          const initialDirectories = ['/workspace/notes'];
+          const getDirectories = vi.fn().mockReturnValue(initialDirectories);
+          mockConfig.getWorkspaceContext = vi.fn().mockReturnValue({
+            getDirectories,
+            isPathWithinWorkspace: () => true,
+          });
+          mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
+          const checked = vi.fn();
+          const replacement = { pattern: 'index' };
+          const messageBus = {
+            publish: vi.fn(),
+            request: vi.fn(async (request: core.HookExecutionRequest) => {
+              if (request.eventName !== 'PreToolUse')
+                return { success: true, output: {} };
+              const getSearchDirectories =
+                request.getPermissionContext?.()?.getWorkspaceSearchDirectories;
+              const firstDirectories = getSearchDirectories?.();
+              getDirectories.mockReturnValue([
+                ...initialDirectories,
+                '/workspace/references',
+              ]);
+              checked(firstDirectories, getSearchDirectories?.());
+              return {
+                success: true,
+                output: {
+                  hookSpecificOutput: {
+                    hookEventName: 'PreToolUse',
+                    updatedInput: replacement,
+                  },
+                },
+              };
+            }),
+          };
+          mockConfig.getMessageBus = vi.fn().mockReturnValue(messageBus);
+          const setWorkspaceSearchDirectories = vi.fn();
+          const execute = vi.fn().mockResolvedValue({
+            llmContent: 'searched',
+            returnDisplay: 'done',
+          });
+          const tool = {
+            name: 'grep_search',
+            kind: core.Kind.Read,
+            build: vi.fn((params: Record<string, unknown>) => ({
+              params,
+              getDefaultPermission: vi.fn().mockResolvedValue('allow'),
+              setWorkspaceSearchDirectories,
+              execute,
+            })),
+          };
+          mockToolRegistry.getTool.mockReturnValue(tool);
+          mockChat.sendMessageStream = vi
+            .fn()
+            .mockResolvedValue(createEmptyStream())
+            .mockResolvedValueOnce(
+              createStreamWithChunks([
+                {
+                  type: core.StreamEventType.CHUNK,
+                  value: {
+                    functionCalls: [
+                      {
+                        id: 'call-search',
+                        name: tool.name,
+                        args: { pattern: 'heading' },
+                      },
+                    ],
+                  },
+                },
+              ]),
+            );
+          await session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: 'search the workspace notes' }],
+          });
+
+          expect(checked).toHaveBeenCalledWith(
+            initialDirectories,
+            initialDirectories,
+          );
+          expect(tool.build).toHaveBeenCalledWith(replacement);
+          expect(setWorkspaceSearchDirectories).toHaveBeenCalledExactlyOnceWith(
+            initialDirectories,
+          );
+          expect(execute).toHaveBeenCalledOnce();
+        });
+
         describe('updatedInput', () => {
           const ok = { llmContent: 'ok', returnDisplay: 'ok' };
 

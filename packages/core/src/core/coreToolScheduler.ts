@@ -2700,6 +2700,11 @@ export class CoreToolScheduler {
       ) {
         invocationOrError.setPreToolUseWorktreePath?.(checkedWorktree);
       }
+      if (invocationOrError.setWorkspaceSearchDirectories) {
+        const directories = call.invocation.getWorkspaceSearchDirectories?.();
+        if (directories)
+          invocationOrError.setWorkspaceSearchDirectories(directories);
+      }
       argsUpdated = true;
       return {
         ...call,
@@ -4030,6 +4035,11 @@ export class CoreToolScheduler {
         const preToolUseWorktreePath = hook?.result.preToolUseWorktreePath;
         if (preToolUseWorktreePath) {
           invocationOrError.setPreToolUseWorktreePath?.(preToolUseWorktreePath);
+        }
+        if (hook?.workspaceSearchDirectories) {
+          invocationOrError.setWorkspaceSearchDirectories?.(
+            hook.workspaceSearchDirectories,
+          );
         }
         // Reset all validation retry counters for this tool since it passed validation
         this.clearRetryCountsForTool(reqInfo.name);
@@ -6400,12 +6410,27 @@ export class CoreToolScheduler {
     tool: AnyDeclarativeTool,
     batchState: BatchAbortState,
     signal: AbortSignal,
-  ): Promise<{ result: PreToolUseHookResult; toolSpan: Span } | undefined> {
+  ): Promise<
+    | {
+        result: PreToolUseHookResult;
+        toolSpan: Span;
+        workspaceSearchDirectories?: readonly string[];
+      }
+    | undefined
+  > {
     if (signal.aborted) return undefined;
     const messageBus = this.config.getMessageBus() as MessageBus | undefined;
     if (this.config.getDisableAllHooks() || !messageBus) return undefined;
     const { callId } = reqInfo;
     const canonicalName = canonicalToolName(reqInfo.name);
+    let workspaceSearchDirectories: readonly string[] | undefined;
+    const getWorkspaceSearchDirectories =
+      canonicalName === ToolNames.GLOB || canonicalName === ToolNames.GREP
+        ? () =>
+            (workspaceSearchDirectories ??= this.config
+              .getWorkspaceContext()
+              .getDirectories())
+        : undefined;
     // Hooks see actual filesystem paths, as tool validation does; the tool
     // is still built from the unmodified arguments and normalizes them once.
     const toolInput = structuredClone(reqInfo.args);
@@ -6442,9 +6467,12 @@ export class CoreToolScheduler {
                 () => ({
                   config: this.config,
                   toolName: canonicalName,
+                  getWorkspaceSearchDirectories,
                   toolParams:
                     pathWasNormalized &&
                     (canonicalName === ToolNames.LSP ||
+                      canonicalName === ToolNames.ARTIFACT ||
+                      canonicalName === ToolNames.DISPLAY_IMAGE ||
                       getSpecifierKind(canonicalName) === 'path')
                       ? reqInfo.args
                       : undefined,
@@ -6479,7 +6507,7 @@ export class CoreToolScheduler {
         ),
       ),
     );
-    return { result, toolSpan };
+    return { result, toolSpan, workspaceSearchDirectories };
   }
 
   /** Apply the verdict before any argument-dependent validation or approval. */
