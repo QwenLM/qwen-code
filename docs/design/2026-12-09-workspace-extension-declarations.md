@@ -77,7 +77,7 @@ Schema rules:
    1. `<workspace>/.qwen/extensions.json` declaration:
       - `enabled === false`: extension is disabled; global primary is shadowed and inactive.
       - `enabled !== false` and matching artifact exists in `<QWEN_HOME>/extension-versions/`: that exact slot is selected and active (zero re-install across Git worktrees); the manifest's `enabled` field is authoritative over the store's host-local workspace override and user/global default activation for the declared name.
-      - `enabled !== false` and matching artifact is absent: extension enters a `missing` diagnostic state (`Run "qwen extensions sync" to install`); global primary is shadowed and never activated as a fallback.
+      - `enabled !== false` and matching artifact is absent: extension enters a `missing` diagnostic state (the declared artifact is not installed in the host-local store, so it stays inactive); global primary is shadowed and never activated as a fallback.
    2. Host-local `state.json` `workspaceOverrides` (preserves `#18526` local-only bindings and credentialed workspace installs).
    3. Global primary install (`<QWEN_HOME>/extensions/<name>/`).
 

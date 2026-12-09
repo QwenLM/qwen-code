@@ -1633,7 +1633,7 @@ export class ExtensionManager {
             expectedExtensionId,
             source: declaration.source,
             versionKey: declaration.versionKey,
-            message: `Extension "${name}" is declared in .qwen/extensions.json but not installed locally. Run "qwen extensions sync" to install.`,
+            message: `Extension "${name}" is declared in .qwen/extensions.json but its artifact is not installed in the host-local store, so it stays inactive.`,
           });
         }
       }

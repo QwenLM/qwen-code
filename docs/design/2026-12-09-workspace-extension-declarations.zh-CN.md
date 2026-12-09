@@ -77,7 +77,7 @@ Schema 规则：
    1. `<workspace>/.qwen/extensions.json` 声明：
       - `enabled === false`：扩展保持禁用，遮蔽全局主安装。
       - `enabled !== false` 且 `<QWEN_HOME>/extension-versions/` 存在匹配产物：直接选中并激活该版本槽（跨 Git Worktree 零重装继承）；manifest 的 `enabled` 字段是权威，会覆盖 store 对本机工作区与用户/全局默认激活的设置。
-      - `enabled !== false` 且本机无匹配产物：进入 `missing` 诊断状态（提示执行 `qwen extensions sync` 安装），同样遮蔽全局主安装，绝不静默回退。
+      - `enabled !== false` 且本机无匹配产物：进入 `missing` 诊断状态（声明的产物未安装到本机存储，因此保持未激活），同样遮蔽全局主安装，绝不静默回退。
    2. 本机 `state.json` 的 `workspaceOverrides`（兼容 `#18526` 既有本机覆盖、`--local-only` 及带私有凭据的工作区安装）。
    3. 全局主安装（`<QWEN_HOME>/extensions/<name>/`）。
 
