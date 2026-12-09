@@ -4513,6 +4513,22 @@ it('keeps an unedited branch quote local to its destination draft', async () => 
   expect(isUnchangedBranchSelectionDraft(child, quote)).toBe(false);
 });
 
+it('declassifies a branch quote once the seeded draft is edited', async () => {
+  const sessionId = 'branch-draft-edited';
+  const quote = 'First line\nSecond line';
+  seedSessionComposerDraft(sessionId, quote);
+  const mounted = await mount({ sessionId });
+  expect(latest!.getText()).toBe(quote);
+  expect(isUnchangedBranchSelectionDraft(sessionId, quote)).toBe(true);
+
+  const edited = `${quote} edited`;
+  act(() => latest!.setText(edited));
+  mounted.switchSession('branch-draft-edited-other', undefined);
+  await act(async () => {});
+  expect(isUnchangedBranchSelectionDraft(sessionId, edited)).toBe(false);
+  expect(localStorage.getItem(getSessionDraftKey(sessionId))).toBe(edited);
+});
+
 it.each(['/help', '!ls'])(
   'quotes an untouched command selection (%s)',
   async (selection) => {

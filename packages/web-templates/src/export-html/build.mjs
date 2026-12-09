@@ -122,7 +122,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // managed-session message projection; third-party input mix unchanged,
 // FORBIDDEN_DOCUMENT_INPUTS passes) measures 2,191,367 injected JS bytes;
 // retain the derived 713 / 1,713 byte warning and ceiling margins below.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_191_367;
+// The selection explain/branch surface (#19381: the streaming selection-action
+// arms in the transcript-reachable copy menu, the AssistantMessage enable
+// disjunction, and their EN/ZH-CN catalog entries; zh-TW/RU remain
+// transcript-stubbed) on merged main c230a524e4 measures 2,195,142 injected JS
+// bytes (component CSS 1,937,665 bytes; third-party input mix unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes); retain the derived 713 / 1,713 byte
+// warning and ceiling margins below.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_195_142;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

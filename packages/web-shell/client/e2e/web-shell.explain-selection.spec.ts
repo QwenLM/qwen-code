@@ -588,6 +588,7 @@ for (const { title, repetitions, error } of [
 
     await input.fill('A shorter question');
     await expect(input).toHaveValue('A shorter question');
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
     await cancel.click();
     await expect(dialog).toHaveCount(0);
     await expect(page.locator('[data-web-shell-btw-content]')).toHaveCount(0);
@@ -910,6 +911,9 @@ test('explains only the live selection without conversation context', async ({
   await page.setViewportSize({ width: 740, height: 960 });
   await resizedDraft.send.focus();
   await resizedDraft.send.press('Control+b');
+  await expect(
+    page.getByRole('dialog', { name: 'Workspace sidebar' }),
+  ).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(resizedDraft.dialog).toHaveCount(0);
   const rightPanelDrawer = page.getByRole('dialog', { name: 'Right panel' });
@@ -937,6 +941,10 @@ test('explains only the live selection without conversation context', async ({
       }),
     ).toHaveCount(0);
     await expect(allowOnce).toBeVisible();
+    // The yield must not park focus on the panel trigger either.
+    await expect(
+      page.getByRole('button', { name: 'Right panel', exact: true }),
+    ).not.toBeFocused();
     // An approval must not retarget a key still meant for the dismissed editor.
     await expect(permission.locator(':focus')).toHaveCount(0);
     await page.keyboard.press('Space');
@@ -1299,6 +1307,66 @@ for (const layout of [
     expect(daemon.promptRequests()).toHaveLength(0);
   });
 }
+
+test('keeps a generating Explain tab and its Stop control across a same-session reload', async ({
+  page,
+}, testInfo) => {
+  const sideAnswer = 'Answer that survives the reload.';
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      userTextEvent(oldUser, { id: 1 }),
+      assistantTextEvent(`${oldSurrounding} **${oldSelection}** here.`, {
+        id: 2,
+      }),
+      turnCompleteEvent('earlier-prompt', { id: 3 }),
+    ],
+  });
+  scenario.capabilities.features.push('session_generation');
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  const generation = await installSideStream(page, 'generate');
+  await page.goto(`/session/${scenario.sessionId}?theme=light&lang=en`);
+  await completeReplay(daemon, scenario.sessionId, scenario.events.length);
+
+  const selection = page
+    .locator('[data-web-shell-message-list] strong')
+    .filter({ hasText: oldSelection });
+  await dragSelection(page, selection, oldSelection);
+  await selectionActions(page).explainWithoutContext.click();
+  await selectionDraft(page, independent).send.click();
+  await expect.poll(generation.requests).toHaveLength(1);
+
+  const panel = page.getByRole('complementary', { name: 'Right panel' });
+  const explainTab = panel.getByRole('tab', { name: 'Explain', exact: true });
+  const stop = panel.getByRole('button', { name: 'Stop', exact: true });
+  await expect(explainTab).toBeVisible();
+  await expect(stop).toBeVisible();
+
+  await daemon.sse.error('Simulated transport failure');
+  await completeReplay(daemon, scenario.sessionId, scenario.events.length);
+  await expect(explainTab).toBeVisible();
+  await expect(stop).toBeVisible();
+  expect(await generation.requests()).toHaveLength(1);
+  expect((await generation.requests())[0].aborted).toBe(false);
+
+  await generation.write(0, {
+    v: 1,
+    type: 'delta',
+    requestId: 'explain-0',
+    seq: 1,
+    text: sideAnswer,
+  });
+  await expect(panel.getByText(sideAnswer, { exact: true })).toBeVisible();
+  await generation.write(0, {
+    v: 1,
+    type: 'done',
+    requestId: 'explain-0',
+    model: 'qwen-test',
+    modelSource: 'main',
+  });
+  await expect(stop).toHaveCount(0);
+});
 
 test('branches at the selected historical checkpoint with an unsent child draft', async ({
   page,

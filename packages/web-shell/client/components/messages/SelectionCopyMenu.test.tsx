@@ -170,6 +170,41 @@ describe('SelectionCopyMenu', () => {
     expect(menuButtons()).toHaveLength(0);
   });
 
+  it('opens the selection menu on streaming replies with only a branch action', async () => {
+    const branch = vi.fn();
+    const render = mountBody(
+      (value) => (
+        <SelectionActionsContext.Provider value={{ branch }}>
+          <AssistantMessage content={value} isStreaming />
+        </SelectionActionsContext.Provider>
+      ),
+      'Before **bold text** after',
+    );
+    await choose('mouse', true, false, () =>
+      render('Before **bold text** after the first delta'),
+    );
+    expect(menuButtons().map((button) => button.textContent)).toEqual([
+      'Branch conversation from here',
+      'Copy plain text',
+      'Copy Markdown',
+    ]);
+  });
+
+  it('keeps the selection menu closed on streaming replies without selection actions', async () => {
+    const render = mountBody(
+      (value) => (
+        <SelectionActionsContext.Provider value={{}}>
+          <AssistantMessage content={value} isStreaming />
+        </SelectionActionsContext.Provider>
+      ),
+      'Before **bold text** after',
+    );
+    await choose('mouse', true, false, () =>
+      render('Before **bold text** after the first delta'),
+    );
+    expect(menuButtons()).toHaveLength(0);
+  });
+
   it.each([
     ['en', false, 'x'.repeat(3_885)],
     ['en', true, 'x'.repeat(3_884) + '"'],
