@@ -85,6 +85,7 @@ const MAX_EMITTED_CURSOR_SESSION_IDS = 64;
 const PERSISTED_SESSION_LIST_CACHE_TTL_MS = 2_000;
 const PERSISTED_SESSION_LIST_WATCHED_TTL_MS = 30_000;
 const PERSISTED_SIDECAR_TTL_MS = PERSISTED_SESSION_LIST_CACHE_TTL_MS;
+const WATCHED_PERSISTED_SIDECAR_TTL_MS = 15_000;
 const snapshotLowerSummaryIndex = new WeakMap<
   PersistedSessionListSnapshot,
   Map<string, Array<Readonly<BridgeSessionSummary>>>
@@ -133,9 +134,9 @@ const persistedSessionListCache = new PersistedSessionListCache(
     },
   },
 );
-// Row sidecars (PR, artifact, goal, worktree, continuation) expire on the
-// short 2s TTL even when the parent catalog snapshot stays cached for up to
-// 30s, so updated sidecars refresh without rescanning every transcript.
+// Row sidecars (PR, artifact, goal, worktree, continuation) expire on the 2s
+// TTL when unwatched; while a healthy directory watcher is active, individual
+// rows invalidate on write events with a 15s watchdog bound against silent drops.
 interface PersistedSidecarLoad extends SessionListLoad<BridgeSessionSummary> {
   completedAt?: number;
   worktreeLoad?: SessionListLoad<BridgeSessionSummary>;
@@ -143,7 +144,7 @@ interface PersistedSidecarLoad extends SessionListLoad<BridgeSessionSummary> {
 
 interface CachedCatalogSnapshot extends PersistedSessionListSnapshot {
   revalidateWorktree: boolean;
-  hasHealthyWatcher: boolean;
+  isWatcherHealthy: () => boolean;
 }
 
 const persistedSidecarLoads = new WeakMap<
@@ -1269,20 +1270,23 @@ function readPersistedSidecars(
   archiveState: SessionArchiveState,
   signal: AbortSignal | undefined,
   revalidateWorktree: boolean,
-  hasHealthyWatcher: boolean,
+  isWatcherHealthy: () => boolean,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
   sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
 ): Promise<BridgeSessionSummary> {
   signal?.throwIfAborted();
   const cachedLoad = persistedSidecarLoads.get(session);
-  // With a healthy directory watcher active, onSidecarDirty evicts individual
-  // rows on sidecar changes; only apply the 2s TTL fallback when unwatched.
+  // Check live watcher health at read time: while healthy, onSidecarDirty
+  // evicts changed rows immediately and a 15s watchdog bounds silent misses;
+  // when unwatched or degraded, fall back immediately to the 2s TTL.
+  const sidecarTtlMs = isWatcherHealthy()
+    ? WATCHED_PERSISTED_SIDECAR_TTL_MS
+    : PERSISTED_SIDECAR_TTL_MS;
   const sidecarExpired =
-    !hasHealthyWatcher &&
     cachedLoad !== undefined &&
     cachedLoad.settled &&
     cachedLoad.completedAt !== undefined &&
-    Date.now() - cachedLoad.completedAt >= PERSISTED_SIDECAR_TTL_MS;
+    Date.now() - cachedLoad.completedAt >= sidecarTtlMs;
   let load = sidecarExpired ? undefined : cachedLoad;
   // A load created or still pending for this call already read the sidecar
   // in this request; revalidating it again would double every page read.
@@ -1389,7 +1393,7 @@ async function enrichCatalogPage(
   archiveState: SessionArchiveState,
   signal: AbortSignal | undefined,
   revalidateWorktree: boolean,
-  hasHealthyWatcher: boolean,
+  isWatcherHealthy: () => boolean,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
 ): Promise<void> {
   const selectedIds = new Set(page.map((session) => session.sessionId));
@@ -1416,7 +1420,7 @@ async function enrichCatalogPage(
             archiveState,
             signal,
             revalidateWorktree,
-            hasHealthyWatcher,
+            isWatcherHealthy,
             isSessionRetirementFenced,
             getRuntimeRoots,
           ),
@@ -1815,10 +1819,19 @@ async function listAllPersistedSummaries(
       snapshot.catalogReadFallbacks ?? 0,
     );
   }
+  const isWatcherHealthy = (): boolean => {
+    if (snapshotContentVersion === undefined) return false;
+    const liveVersions = persistedSessionListCache.getCurrentVersions(scope);
+    return (
+      liveVersions !== undefined &&
+      liveVersions.contentVersion === snapshotContentVersion &&
+      liveVersions.hasHealthyWatcher
+    );
+  };
   return {
     ...snapshot,
     revalidateWorktree: lookup.status === 'cache_hit',
-    hasHealthyWatcher: matchedVersions?.hasHealthyWatcher === true,
+    isWatcherHealthy,
   };
 }
 
@@ -2220,7 +2233,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
     archiveState,
     readOptions.signal,
     persisted.revalidateWorktree,
-    persisted.hasHealthyWatcher,
+    persisted.isWatcherHealthy,
     (id) => isBridgeSessionRetirementFenced(bridge, id),
   );
   return {
@@ -2449,7 +2462,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
     archiveState,
     readOptions.signal,
     persisted.revalidateWorktree,
-    persisted.hasHealthyWatcher,
+    persisted.isWatcherHealthy,
     (id) => isBridgeSessionRetirementFenced(bridge, id),
   );
   return {
@@ -2775,7 +2788,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
         archiveState,
         readOptions.signal,
         cachedCatalog.revalidateWorktree,
-        cachedCatalog.hasHealthyWatcher,
+        cachedCatalog.isWatcherHealthy,
         (id) => isBridgeSessionRetirementFenced(bridge, id),
       );
       return {
@@ -2813,7 +2826,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
       archiveState,
       readOptions.signal,
       cachedCatalog.revalidateWorktree,
-      cachedCatalog.hasHealthyWatcher,
+      cachedCatalog.isWatcherHealthy,
       (id) => isBridgeSessionRetirementFenced(bridge, id),
     );
     mergedPage.sort((a, b) => {

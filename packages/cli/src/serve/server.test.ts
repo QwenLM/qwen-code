@@ -26473,6 +26473,10 @@ describe('createServeApp', () => {
         SessionService.prototype,
         'listSessions',
       );
+      const readCatalogItemSpy = vi.spyOn(
+        SessionService.prototype,
+        'readCatalogSessionItem',
+      );
       const app = createServeApp(
         { ...baseOpts, workspace: WS_BOUND, token: 'secret' },
         undefined,
@@ -26509,14 +26513,29 @@ describe('createServeApp', () => {
           { mergeLive: false, runtimeBaseDir: runtimeDir },
         );
         expect(persistedOnly.sessions[0]?.displayName).toBe('persisted title');
-        expect(listSessionsSpy).toHaveBeenCalledTimes(2);
+        if (process.platform === 'darwin') {
+          expect(listSessionsSpy).toHaveBeenCalledTimes(2);
+        } else {
+          // On watched platforms, metadata updates reconcile the affected
+          // session incrementally without wiping the warm catalog for a full
+          // listSessions rescan.
+          expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+          expect(readCatalogItemSpy).toHaveBeenCalledWith(
+            sessionId,
+            'active',
+            expect.anything(),
+          );
+        }
 
         expect((await list()).body.sessions).toEqual([
           expect.objectContaining({ sessionId, displayName: 'live title' }),
         ]);
-        expect(listSessionsSpy).toHaveBeenCalledTimes(2);
+        expect(listSessionsSpy).toHaveBeenCalledTimes(
+          process.platform === 'darwin' ? 2 : 1,
+        );
       } finally {
         listSessionsSpy.mockRestore();
+        readCatalogItemSpy.mockRestore();
       }
     });
 

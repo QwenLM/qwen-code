@@ -4385,5 +4385,120 @@ describe('PersistedSessionListCache', () => {
         fs.rmSync(tempRoot, { recursive: true, force: true });
       }
     });
+
+    it('reconcile arms pendingDirReconcile so a same-clock create with no sessionIds and a silent watcher is still discovered', async () => {
+      if (process.platform === 'darwin') return;
+      const tempRoot = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-reconcile-r2-'),
+      );
+      const chatsDir = path.join(tempRoot, 'chats');
+      fs.mkdirSync(chatsDir, { recursive: true });
+      const sidA = '550e8400-e29b-41d4-a716-446655440321';
+      const sidNew = '550e8400-e29b-41d4-a716-446655440322';
+      fs.writeFileSync(path.join(chatsDir, `${sidA}.jsonl`), '{"a":1}\n');
+
+      // Inject a silent watcher so no fs.watch event ever arrives.
+      const silentWatch: WatchSessionListDirectory = () => ({
+        close: vi.fn(),
+      });
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory: silentWatch,
+      });
+      const summaryA = {
+        sessionId: sidA,
+        workspaceCwd: '/w',
+        createdAt: '2026-08-10T00:00:00.000Z',
+        clientCount: 0,
+        hasActivePrompt: false,
+      } as BridgeSessionSummary;
+      const initialSnap: PersistedSessionListSnapshot = {
+        sessions: [summaryA],
+        summaryById: new Map([[sidA, summaryA]]),
+        storageMetaById: new Map([
+          [sidA, { fileName: `${sidA}.jsonl`, mtimeMs: 1_000 }],
+        ]),
+        scanPages: 1,
+        truncated: false,
+        scanDurationMs: 1,
+      };
+      const loader = vi.fn(async () => initialSnap);
+      const refreshFiles = vi.fn(
+        async (
+          files: ReadonlySet<string>,
+          current: PersistedSessionListSnapshot,
+        ) => {
+          const nextSummaryById = new Map(current.summaryById);
+          const nextMeta = new Map(current.storageMetaById ?? []);
+          for (const file of files) {
+            const id = file.replace(/\.jsonl$/, '');
+            nextSummaryById.set(id, {
+              sessionId: id,
+              workspaceCwd: '/w',
+              createdAt: '2026-08-10T00:00:00.000Z',
+              clientCount: 0,
+              hasActivePrompt: false,
+            } as BridgeSessionSummary);
+            nextMeta.set(id, { fileName: file, mtimeMs: 2_000 });
+          }
+          return {
+            ...current,
+            sessions: [...nextSummaryById.values()],
+            summaryById: nextSummaryById,
+            storageMetaById: nextMeta,
+          };
+        },
+      );
+
+      let statSpy: { mockRestore(): void } | undefined;
+      try {
+        const baselineDirStat = fs.statSync(chatsDir);
+        await (
+          await cache.lookup(SCOPE, loader, {
+            watchDir: chatsDir,
+            trustHealthyWatcher: true,
+            refreshFiles,
+          })
+        ).promise;
+        // Let coarse FS clock window settle so withinCoarseWindow === false.
+        await new Promise((r) => setTimeout(r, 80));
+
+        // Create sidNew.jsonl while freezing stat(chatsDir) to the baseline
+        // mtimeMs/ctimeMs (simulating a coarse-clock same-tick create where
+        // dirClockChanged === false and withinCoarseWindow === false).
+        fs.writeFileSync(path.join(chatsDir, `${sidNew}.jsonl`), '{"n":1}\n');
+        const origStat = fsPromises.stat.bind(fsPromises);
+        statSpy = vi.spyOn(fsPromises, 'stat').mockImplementation(((
+          p: Parameters<typeof fsPromises.stat>[0],
+          ...rest: unknown[]
+        ) => {
+          if (String(p) === chatsDir) {
+            return Promise.resolve(baselineDirStat);
+          }
+          return (origStat as (...args: unknown[]) => Promise<unknown>)(
+            p,
+            ...rest,
+          );
+        }) as typeof fsPromises.stat);
+
+        cache.reconcile(SCOPE);
+        expect(cache.getCurrentVersions(SCOPE)).toBeUndefined();
+        const next = await (
+          await cache.lookup(SCOPE, loader, {
+            watchDir: chatsDir,
+            trustHealthyWatcher: true,
+            refreshFiles,
+          })
+        ).promise;
+        expect(loader).toHaveBeenCalledTimes(1);
+        expect(refreshFiles).toHaveBeenCalledTimes(1);
+        expect(next.summaryById?.has(sidNew)).toBe(true);
+        expect(cache.getCurrentVersions(SCOPE)?.hasHealthyWatcher).toBe(true);
+      } finally {
+        statSpy?.mockRestore();
+        cache.clear();
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
   });
 });

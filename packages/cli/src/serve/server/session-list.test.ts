@@ -35,6 +35,7 @@ import type {
 import {
   InvalidCursorError,
   clearPersistedSessionListCacheForTest,
+  getPersistedSessionListCacheVersions,
   hasActivePersistedSessionsCached,
   listWorkspaceSessionsForResponse,
   searchWorkspaceSessionsForResponse,
@@ -3565,6 +3566,137 @@ describe('worktree sidecar enrichment (R3-1)', () => {
           expect(abortHarness.reads).toBe(2);
         } finally {
           watchFailSpy.mockRestore();
+        }
+
+        // Watchdog bound on a silent healthy watcher: even if fs.watch misses
+        // an in-place sidecar overwrite (directory mtime unchanged) while the
+        // 30s catalog snapshot stays warm, row sidecars still expire and
+        // refresh at the 15s watchdog ceiling instead of staying stale
+        // indefinitely. And if the watcher emits an error, live health
+        // degrades immediately back to the 2s fallback.
+        clearPersistedSessionListCacheForTest();
+        let watcherErrorHandler: (() => void) | undefined;
+        const silentWatchSpy = vi.spyOn(fsSync, 'watch').mockReturnValue({
+          close: vi.fn(),
+          unref: vi.fn(),
+          on: vi.fn((event: string, listener: () => void) => {
+            if (event === 'error') watcherErrorHandler = listener;
+          }),
+        } as unknown as fsSync.FSWatcher);
+        const listSessionsSpy = vi.spyOn(
+          SessionService.prototype,
+          'listSessions',
+        );
+        const baseNow = Date.now();
+        let fakeNow = baseNow;
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+        const activeScope = {
+          runtimeBaseDir: new Storage(
+            workspaceCwd,
+            runtimeBaseDir,
+          ).getRuntimeBaseDir(),
+          workspaceCwd,
+          archiveState: 'active' as const,
+        };
+        try {
+          abortHarness.reads = 0;
+          const watched1 = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(watched1.sessions[0]?.artifactCount).toBe(8);
+          expect(abortHarness.reads).toBe(1);
+          expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+          // Positive control: watcher actually attached in healthy mode.
+          expect(
+            getPersistedSessionListCacheVersions(activeScope)
+              ?.hasHealthyWatcher,
+          ).toBe(true);
+
+          // In-place overwrite (no directory rename/mtime change) with silent
+          // watcher: past 2s stays cached...
+          await fs.writeFile(
+            sidecarPath,
+            JSON.stringify({
+              version: 1,
+              artifactCount: 11,
+              updatedAt: new Date(fakeNow).toISOString(),
+            }),
+          );
+          fakeNow = baseNow + 2_500;
+          const watchedMid = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(watchedMid.sessions[0]?.artifactCount).toBe(8);
+          expect(abortHarness.reads).toBe(1);
+
+          // ...but once the 15s watchdog ceiling elapses (well inside the 30s
+          // catalog TTL), the sidecar refreshes without rescanning transcripts.
+          fakeNow = baseNow + 15_100;
+          const watchedBound = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(watchedBound.sessions[0]?.artifactCount).toBe(11);
+          expect(abortHarness.reads).toBe(2);
+          expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+
+          // Watcher error immediately degrades live watcher health to false
+          // while the snapshot is still cached, restoring the 2s TTL fallback.
+          clearPersistedSessionListCacheForTest();
+          watcherErrorHandler = undefined;
+          const baseNow2 = baseNow + 40_000;
+          fakeNow = baseNow2;
+          abortHarness.reads = 0;
+          const beforeErr = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(beforeErr.sessions[0]?.artifactCount).toBe(11);
+          expect(abortHarness.reads).toBe(1);
+          expect(
+            getPersistedSessionListCacheVersions(activeScope)
+              ?.hasHealthyWatcher,
+          ).toBe(true);
+          expect(watcherErrorHandler).toBeDefined();
+
+          fakeNow = baseNow2 + 100;
+          watcherErrorHandler!();
+          expect(
+            getPersistedSessionListCacheVersions(activeScope)
+              ?.hasHealthyWatcher,
+          ).toBe(false);
+
+          await fs.writeFile(
+            sidecarPath,
+            JSON.stringify({
+              version: 1,
+              artifactCount: 14,
+              updatedAt: new Date(fakeNow).toISOString(),
+            }),
+          );
+          fakeNow = baseNow2 + 2_100;
+          const afterErr = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(afterErr.sessions[0]?.artifactCount).toBe(14);
+          expect(abortHarness.reads).toBe(2);
+        } finally {
+          nowSpy.mockRestore();
+          listSessionsSpy.mockRestore();
+          silentWatchSpy.mockRestore();
         }
       }
     } finally {

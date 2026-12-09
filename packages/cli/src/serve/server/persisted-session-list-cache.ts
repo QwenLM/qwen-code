@@ -461,7 +461,8 @@ export class PersistedSessionListCache {
       !slot?.value ||
       slot.inFlight !== undefined ||
       slot.inFlightRefresh !== undefined ||
-      (slot.dirtyFiles !== undefined && slot.dirtyFiles.size > 0)
+      (slot.dirtyFiles !== undefined && slot.dirtyFiles.size > 0) ||
+      slot.value.lightweightDirStat?.pendingDirReconcile === true
     ) {
       return undefined;
     }
@@ -2526,6 +2527,9 @@ export class PersistedSessionListCache {
     if (!watcher) return;
     this.clearWatcherIdleTimer(watcher);
     slot.watcher = undefined;
+    if (slot.value) {
+      slot.value.lightweightWatcherMode = false;
+    }
     try {
       watcher.handle.close();
     } catch {

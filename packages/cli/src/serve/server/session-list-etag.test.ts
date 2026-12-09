@@ -1380,7 +1380,9 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
 
       // 5. Fail-closed control: when active canRestore relies on an interrupted
       // two-phase snapshot move (hardlinked twin across chats/archive and chats/),
-      // fast 304 memoization is skipped.
+      // fast 304 memoization is skipped — first with meta already moved, then
+      // with BOTH pair files present in chats/ at nlink === 2n (isolating the
+      // nlink === 1n guard alone).
       await fs.unlink(wtRoot);
       await fs.mkdir(wtRoot, { recursive: true });
       await fs.link(
@@ -1398,6 +1400,21 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       await new Promise((r) => setTimeout(r, 80));
       lookupSpy.mockClear();
       await get(url).set('If-None-Match', etagInterrupted).expect(304);
+      expect(lookupSpy).toHaveBeenCalled();
+
+      // 5b. Isolate the nlink === 1n guard: both archive and meta exist in
+      // chats/, but both are hardlinked twins (nlink === 2n) with chats/archive/.
+      await fs.link(
+        path.join(archivedDir, remMetaKey),
+        path.join(chatsDir, remMetaKey),
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      const bothTwins = await get(url).expect(200);
+      expect(bothTwins.body.sessions[0]?.worktree?.canRestore).toBe(true);
+      const etagBothTwins = bothTwins.headers['etag'] as string;
+      await new Promise((r) => setTimeout(r, 80));
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etagBothTwins).expect(304);
       expect(lookupSpy).toHaveBeenCalled();
     } finally {
       lookupSpy.mockRestore();

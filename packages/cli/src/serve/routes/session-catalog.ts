@@ -171,7 +171,10 @@ export interface LiveStateCatalogReconcileTarget {
  * healthy watched snapshot: live sessions (current plus any that just closed
  * since the previous exposure) are marked dirty in `active`, while both
  * `active` and `archived` schedule a lightweight directory reconcile so newly
- * created or removed transcripts surface on the next catalog read.
+ * created or removed transcripts surface on the next catalog read. The
+ * returned commit callback records the exposed version only after response
+ * preparation and runtime-open checks pass, so a throwing request safely
+ * re-reconciles on the next poll instead of skipping an unexposed version.
  */
 export function createLiveStateCatalogReconciler(): (
   target: LiveStateCatalogReconcileTarget,
