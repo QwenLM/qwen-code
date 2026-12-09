@@ -321,6 +321,50 @@ describe('resolveAttemptTimeoutMs', () => {
 });
 
 describe('Aliyun OIDC RAM release policy prefixes', () => {
+  function extractOidcUploadTargets(workflowContent, rendererScript) {
+    const targets = new Set();
+
+    for (const invocation of workflowContent.matchAll(
+      /node\s+scripts\/upload-aliyun-oss-assets\.js(?:\\\r?\n|[^\n])*/g,
+    )) {
+      const prefixValues = [
+        ...invocation[0].matchAll(
+          /--prefix(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s"']+))/g,
+        ),
+      ].map((match) => match[1] ?? match[2] ?? match[3]);
+      if (prefixValues.length !== 1) {
+        throw new Error(
+          `upload-aliyun-oss-assets.js invocation must declare exactly one --prefix (found ${prefixValues.length})`,
+        );
+      }
+      targets.add(prefixValues[0]);
+    }
+
+    for (const match of workflowContent.matchAll(
+      /oss:\/\/(?:\$\{ALIYUN_OSS_BUCKET\}|qwen-code-assets)\/([^\s"'`]+)/g,
+    )) {
+      targets.add(match[1]);
+    }
+
+    if (
+      workflowContent.includes('run-release-step.sh publish-export-renderer')
+    ) {
+      const objectKeys = [
+        ...rendererScript.matchAll(/^\s*const objectKey = `([^`]+)`/gm),
+      ].map((match) => match[1]);
+      if (objectKeys.length === 0) {
+        throw new Error(
+          'publish-export-renderer is wired but no objectKey was extracted from scripts/publish-export-renderer-oss.js',
+        );
+      }
+      for (const objectKey of objectKeys) {
+        targets.add(objectKey);
+      }
+    }
+
+    return targets;
+  }
+
   it('keeps every ALIYUN_OSS_ROLE_ARN upload prefix covered by the documented RAM policy', () => {
     const guide = fs.readFileSync(
       'scripts/installation/INSTALLATION_GUIDE.md',
@@ -362,29 +406,7 @@ describe('Aliyun OIDC RAM release policy prefixes', () => {
         path.join(workflowDir, workflowFile),
         'utf8',
       );
-      const targets = new Set();
-      for (const invocation of content.matchAll(
-        /upload-aliyun-oss-assets\.js(?:\\\r?\n|[^\n])*/g,
-      )) {
-        for (const match of invocation[0].matchAll(
-          /--prefix(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s"']+))/g,
-        )) {
-          targets.add(match[1] ?? match[2] ?? match[3]);
-        }
-      }
-      for (const match of content.matchAll(
-        /oss:\/\/(?:\$\{ALIYUN_OSS_BUCKET\}|qwen-code-assets)\/([^\s"'`]+)/g,
-      )) {
-        targets.add(match[1]);
-      }
-      if (content.includes('run-release-step.sh publish-export-renderer')) {
-        for (const match of rendererScript.matchAll(
-          /^\s*const objectKey = `([^`]+)`/gm,
-        )) {
-          targets.add(match[1]);
-        }
-      }
-
+      const targets = extractOidcUploadTargets(content, rendererScript);
       expect(
         targets.size,
         `${workflowFile} uses vars.ALIYUN_OSS_ROLE_ARN but no OSS upload prefix was extracted`,
@@ -405,5 +427,39 @@ describe('Aliyun OIDC RAM release policy prefixes', () => {
       uncovered,
       'New OSS upload prefixes must be added to the Aliyun RAM role policy for ALIYUN_OSS_ROLE_ARN and documented in scripts/installation/INSTALLATION_GUIDE.md',
     ).toEqual([]);
+  });
+
+  it('rejects an upload invocation whose --prefix is missing', () => {
+    const workflow = [
+      'run: |',
+      '  node scripts/upload-aliyun-oss-assets.js \\',
+      '    --bucket "$ALIYUN_OSS_BUCKET" \\',
+      '    --config "$RUNNER_TEMP/.ossutilconfig" \\',
+      '    "${assets[@]}"',
+    ].join('\n');
+    expect(() => extractOidcUploadTargets(workflow, '')).toThrow(
+      /must declare exactly one --prefix \(found 0\)/,
+    );
+  });
+
+  it('rejects an upload invocation with more than one --prefix', () => {
+    const workflow = [
+      'run: |',
+      '  node scripts/upload-aliyun-oss-assets.js \\',
+      '    --prefix "releases/qwen-code/v1" \\',
+      '    --prefix "releases/qwen-code/v2" \\',
+      '    --bucket b --config c a.txt',
+    ].join('\n');
+    expect(() => extractOidcUploadTargets(workflow, '')).toThrow(
+      /must declare exactly one --prefix \(found 2\)/,
+    );
+  });
+
+  it('rejects a wired renderer publish step whose script exposes no objectKey', () => {
+    const workflow =
+      "run: '.release-workflow/.github/scripts/run-release-step.sh publish-export-renderer'";
+    expect(() =>
+      extractOidcUploadTargets(workflow, 'const somethingElse = 1;'),
+    ).toThrow(/no objectKey was extracted/);
   });
 });
