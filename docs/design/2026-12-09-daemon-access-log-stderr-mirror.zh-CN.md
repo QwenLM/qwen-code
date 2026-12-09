@@ -55,12 +55,14 @@ emit 时刻的健康并不构成全部保证。文件副本是在镜像判定之
 - 有一处既有的 stderr 写仍然无保护，且不在本次范围内：丢弃会计里那条一次性的 `daemon log queue limit reached` 横幅。该横幅上的 stderr 抛错会传播出日志调用，与改动前完全一致。
 - issue 在一个运行内是累积的（`issues` 只增不减），所以一次瞬时的 `rotation_failed`、`queue_overflow` 或启动期 `retention_failed`，会让该 daemon 余生恢复逐请求镜像。该优化是按运行生效、不会自愈；清除 issue 会改变公开的 `logHealth` / `logIssues` 语义，而本次改动明确不动它。运维可凭 `logIssues` 与 status 的 `daemon_log_degraded` 字段判断优化已关闭。
 - 补发的副本在「得知丢失」时才写，对已入队的记录来说，这会排在它后面入队的记录之后。只有被抑制的访问记录可能这样重排；其它记录都保持同步 stderr 顺序，正如[最初 daemon logger 设计](2026-05-26-daemon-logger-design.md)所要求。
-- 补发只属于被抑制的记录。`raw()` 保持只写文件的契约：ACP 子进程 stderr 不会因此获得 stderr 副本。
-- 策略按记录 message 判定，而不是按每次调用的 flag，所以 `DaemonLogger` 接口与所有既有调用点都保持原签名。
+- 补发只属于被抑制的记录。`raw()` 不传 `onLost`，所以被丢弃的子进程 stderr 记录或文件丢弃汇总只计数、不补发。这说的是**日志记录**，不是子进程的输出本身：bridge 的 stderr forwarder 会先把每一行子进程输出自己写进 `process.stderr`，再交给 `raw()`，因此话多的 ACP 子进程仍是外部捕获上的无界生产者，本次改动不处理它。
+- 策略按发射方的按次选择加入判定，而不是按消息文本。`info` 只增加一个可选参数；`warn`、`error`、`raw` 与所有既有调用点都保持原签名。
 
 ## 验证
 
 单元覆盖在 `packages/cli/src/serve/daemon-logger.test.ts`（`access-log stderr mirror policy`，17 例）：健康 stable sink 上只写文件、只写文件的记录仍保留 trace 上下文、WARN 与 ERROR 访问记录仍镜像、degraded stable 恢复副本、fallback 保留副本、退出文件日志保留副本、`close()` 之后保留副本。四例覆盖丢弃点补发：sink 失效后的第一条记录、触发队列溢出的那一条、sink poisoned 时已在队列里的记录，以及被失败轮转丢弃的记录。一例钉住健康条件的广度——文件仍可写时的启动期 `retention_failed` 也会恢复镜像，而只判 `write_failed` 的条件做不到。一例钉住补发的适用范围：emit 时已镜像的记录，即使文件副本被丢弃，也只上 stderr 恰好一次，且保持 emit 顺序。三例覆盖评审的第二条保留意见：不带 flag 打到同样消息文本的无关调用方仍镜像、抛错的 stderr 写不会让被抑制记录失去文件副本、补发里抛错的 stderr 写不会传播给调用方。
+
+接缝本身由 `packages/cli/src/serve/server/access-log.stderr-mirror.test.ts` 覆盖：把真实中间件装到真实 `initDaemonLogger` logger 上，stderr 用捕获 sink。20 条常规请求加一条 404 → stderr 零访问 INFO、一条 WARN，文件 21 条全在；退出文件日志那一臂把 3 条常规请求全部放回 stderr 且不创建文件；fallback 家族 3 条全镜像且同样落文件。去掉发射方的 `{ accessLog: true }` 会打红第一例，报 20 条访问行回到 stderr——正是本 issue 要防的回归，且是在接线处而非策略处被抓到。
 
 每个策略条件与每条补发路径都有区分性用例，并已在最终代码形状上复跑。一次删掉一个镜像条件，恰好打红对应用例；删掉整个补发，恰好打红那四条丢弃点用例；只删异步结算回调，打红三条异步用例而同步溢出用例仍绿；把健康条件收窄成 `write_failed`，只打红广度那一例；无条件传补发回调，只打红「恰好一次」那一例并出现重复 stderr 行；把策略改回按消息字符串判定，只打红无关调用方那一例；去掉补发的抛错保护，只打红传播那一例；完全去掉抑制（即改动前行为）打红四例，其中包含抛错 stderr 那一例——这正是「本次改动是消除一处暴露而非新增一处」的实测依据。
 
