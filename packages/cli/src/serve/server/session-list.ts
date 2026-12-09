@@ -2719,9 +2719,7 @@ async function enrichPromptTimes(
         }
       : undefined;
   const batch =
-    toResolve.length > 1 &&
-    typeof service.resolveColdPromptTimeScanCandidate === 'function' &&
-    typeof service.getPromptTimeScanLimits === 'function'
+    toResolve.length > 1
       ? startPromptTimeScanBatch(
           await collectPromptTimeScanBatchCandidates(
             toResolve.map((session) => session.sessionId),

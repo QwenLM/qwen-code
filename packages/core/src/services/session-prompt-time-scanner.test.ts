@@ -1426,5 +1426,301 @@ describeRealHelper(
       );
       expect(afterCandidates).toEqual([]);
     });
+
+    it('matches JS on parent cycles, non-conversation ancestors, managed-header precedence, escaped emoji UUIDs, and CRLF/NBSP/BOM', async () => {
+      const sid = '99999999-aaaa-4999-8999-999999990001';
+      // 1. Cycle blocks earlier user prompt
+      await compareDualTrack(
+        sid,
+        [
+          {
+            uuid: 'u1',
+            parentUuid: null,
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: 'user',
+            timestamp: '2026-12-09T01:00:00.000Z',
+          },
+          {
+            uuid: 'a1',
+            parentUuid: 'a2',
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: 'assistant',
+          },
+          {
+            uuid: 'a2',
+            parentUuid: 'a1',
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: 'assistant',
+          },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join('\n') + '\n',
+        { expectRustStatus: 'ok' },
+      );
+
+      // 2. Non-conversation ancestor stops active-chain walk
+      await compareDualTrack(
+        sid,
+        [
+          {
+            uuid: 'u1',
+            parentUuid: null,
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: 'user',
+            timestamp: '2026-12-09T01:00:00.000Z',
+          },
+          {
+            uuid: 'art1',
+            parentUuid: 'u1',
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: 'system',
+            subtype: 'session_artifact_event',
+          },
+          {
+            uuid: 'a2',
+            parentUuid: 'art1',
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: 'assistant',
+          },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join('\n') + '\n',
+        { expectRustStatus: 'ok' },
+      );
+
+      // 3. Managed header without conversation records => empty; foreign sessionId beats managed
+      await compareDualTrack(
+        sid,
+        JSON.stringify({
+          uuid: 'h1',
+          parentUuid: null,
+          sessionId: sid,
+          cwd: workspaceDir,
+          type: 'system',
+          subtype: 'managed_session_header_v1',
+        }) + '\n',
+        { expectRustStatus: 'empty' },
+      );
+      await compareDualTrack(
+        sid,
+        [
+          {
+            uuid: 'h1',
+            parentUuid: null,
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: 'system',
+            subtype: 'managed_session_header_v1',
+          },
+          {
+            uuid: 'u1',
+            parentUuid: 'h1',
+            sessionId: sid.toUpperCase(),
+            cwd: workspaceDir,
+            type: 'user',
+            timestamp: '2026-12-09T01:00:00.000Z',
+          },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join('\n') + '\n',
+        { expectRustStatus: 'session_mismatch' },
+      );
+
+      // 4. Escaped/surrogate-pair emoji UUID, CRLF, NBSP blank line, unterminated EOF, and BOM fallback
+      await compareDualTrack(
+        sid,
+        `\u00A0\uFEFF\r\n{"uuid":"\\u0075-\\uD83D\\uDE80","parentUuid":null,"sessionId":"${sid}","cwd":"${workspaceDir}","type":"user","timestamp":"2026-12-09T01:00:00.123\\u005A"}\r\n{"uuid":"a-1","parentUuid":"u-🚀","sessionId":"${sid}","type":"assistant"}`,
+        { expectRustStatus: 'ok' },
+      );
+      await compareDualTrack(
+        sid,
+        `\uFEFF${JSON.stringify({
+          uuid: 'u1',
+          parentUuid: null,
+          sessionId: sid,
+          cwd: workspaceDir,
+          type: 'user',
+          timestamp: '2026-12-09T01:00:00.000Z',
+        })}\n`,
+        { expectRustStatus: 'fallback' },
+      );
+    });
+
+    it('matches --threads 1 across BatchMemoryBudget deferral, allowAppend prefix bounds, and >=4 MiB error precedence', async () => {
+      // 1. Concurrent BatchMemoryBudget deferred tail pass parity (10 files x ~50 KiB under 64 KiB budget)
+      const deferTargets = [];
+      for (let f = 0; f < 10; f += 1) {
+        const sid = `aaaaaaaa-2222-4222-8222-${String(f).padStart(12, '0')}`;
+        const lines: string[] = [];
+        for (let i = 0; i < 100; i += 1) {
+          lines.push(
+            JSON.stringify({
+              uuid: `u-${f}-${i}`,
+              parentUuid: i === 0 ? null : `u-${f}-${i - 1}`,
+              sessionId: sid,
+              cwd: workspaceDir,
+              type: i === 50 ? 'user' : 'assistant',
+              ...(i === 50
+                ? {
+                    timestamp: `2026-12-09T01:${String(f).padStart(2, '0')}:00.000Z`,
+                  }
+                : {}),
+            }),
+          );
+        }
+        const { filePath } = await writeTranscript(
+          homeRust,
+          sid,
+          lines.join('\n') + '\n',
+        );
+        const st = await fs.stat(filePath);
+        deferTargets.push({
+          key: `d-${f}`,
+          filePath,
+          expectedSessionId: sid,
+          expectedSize: st.size,
+          expectedDev: st.dev,
+          expectedIno: st.ino,
+        });
+      }
+      const d1 = await scanSessionPromptTimesBatchWithRust(deferTargets, {
+        maxLineBytes: 32 * 1024 * 1024,
+        maxIndexBytes: 64 * 1024,
+        threads: 1,
+      });
+      const d4 = await scanSessionPromptTimesBatchWithRust(deferTargets, {
+        maxLineBytes: 32 * 1024 * 1024,
+        maxIndexBytes: 64 * 1024,
+        threads: 4,
+      });
+      expect(d4).toEqual(d1);
+      expect(d4?.size).toBe(10);
+      for (const t of deferTargets) {
+        expect(d4?.get(t.key)?.status).toBe('ok');
+      }
+
+      // 2. allowAppend prefix-only scan (expectedSize < actualSize) vs truncation (expectedSize > actualSize)
+      const sidApp = 'aaaaaaaa-3333-4333-8333-000000000001';
+      const part1 =
+        JSON.stringify({
+          uuid: 'u1',
+          parentUuid: null,
+          sessionId: sidApp,
+          cwd: workspaceDir,
+          type: 'user',
+          timestamp: '2026-12-09T01:00:00.000Z',
+        }) + '\n';
+      const part2 =
+        JSON.stringify({
+          uuid: 'u2',
+          parentUuid: 'u1',
+          sessionId: sidApp,
+          cwd: workspaceDir,
+          type: 'user',
+          timestamp: '2026-12-09T05:00:00.000Z',
+        }) + '\n';
+      const { filePath: appPath } = await writeTranscript(
+        homeRust,
+        sidApp,
+        part1 + part2,
+      );
+      const appStat = await fs.stat(appPath);
+      const appWire = await scanSessionPromptTimesBatchWithRust(
+        [
+          {
+            key: 'prefix',
+            filePath: appPath,
+            expectedSessionId: sidApp,
+            expectedSize: Buffer.byteLength(part1),
+            expectedDev: appStat.dev,
+            expectedIno: appStat.ino,
+          },
+          {
+            key: 'trunc',
+            filePath: appPath,
+            expectedSessionId: sidApp,
+            expectedSize: appStat.size + 10,
+            expectedDev: appStat.dev,
+            expectedIno: appStat.ino,
+          },
+        ],
+        { maxLineBytes: 32 * 1024 * 1024, maxIndexBytes: 512 * 1024 * 1024 },
+      );
+      expect(appWire?.get('prefix')).toMatchObject({
+        status: 'ok',
+        lastUserPromptAt: '2026-12-09T01:00:00.000Z',
+        prefixSha256: crypto.createHash('sha256').update(part1).digest('hex'),
+      });
+      expect(appWire?.get('trunc')?.status).toBe('changed');
+
+      // 3. >= 4.5 MiB MT first-error-in-file-order precedence: Fallback in part 1 before LineTooLarge in part 3
+      const sidOrd = 'aaaaaaaa-4444-4444-8444-000000000001';
+      const pad = 'b'.repeat(8 * 1024);
+      const ordLines: string[] = [];
+      for (let i = 0; i < 600; i += 1) {
+        if (i === 180) {
+          ordLines.push(
+            `{"uuid":"g1","parentUuid":"r-179","sessionId":"${sidOrd}","type":"assistant"}{"uuid":"g2","parentUuid":"g1","sessionId":"${sidOrd}","type":"assistant"}`,
+          );
+        } else if (i === 500) {
+          ordLines.push(
+            JSON.stringify({
+              uuid: `r-${i}`,
+              parentUuid: `r-${i - 1}`,
+              sessionId: sidOrd,
+              cwd: workspaceDir,
+              type: 'assistant',
+              pad: 'L'.repeat(20 * 1024),
+            }),
+          );
+        } else {
+          ordLines.push(
+            JSON.stringify({
+              uuid: `r-${i}`,
+              parentUuid: i === 0 ? null : `r-${i - 1}`,
+              sessionId: sidOrd,
+              cwd: workspaceDir,
+              type: i === 0 ? 'user' : 'assistant',
+              ...(i === 0 ? { timestamp: '2026-12-09T01:00:00.000Z' } : {}),
+              pad,
+            }),
+          );
+        }
+      }
+      const { filePath: ordPath } = await writeTranscript(
+        homeRust,
+        sidOrd,
+        ordLines.join('\n') + '\n',
+      );
+      const ordStat = await fs.stat(ordPath);
+      const ordTarget = [
+        {
+          key: 'ord',
+          filePath: ordPath,
+          expectedSessionId: sidOrd,
+          expectedSize: ordStat.size,
+          expectedDev: ordStat.dev,
+          expectedIno: ordStat.ino,
+        },
+      ];
+      const o1 = await scanSessionPromptTimesBatchWithRust(ordTarget, {
+        maxLineBytes: 16 * 1024,
+        maxIndexBytes: 512 * 1024 * 1024,
+        threads: 1,
+      });
+      const o4 = await scanSessionPromptTimesBatchWithRust(ordTarget, {
+        maxLineBytes: 16 * 1024,
+        maxIndexBytes: 512 * 1024 * 1024,
+        threads: 4,
+      });
+      expect(o1?.get('ord')?.status).toBe('fallback');
+      expect(o4?.get('ord')).toEqual(o1?.get('ord'));
+    });
   },
 );
