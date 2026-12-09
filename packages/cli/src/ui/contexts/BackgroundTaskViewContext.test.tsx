@@ -511,6 +511,44 @@ describe('BackgroundTaskViewProvider approval surfacing', () => {
     expect(result.current.state.dialogMode).toBe('closed');
   });
 
+  it('stays closed for already listed approvals after closing agent details', () => {
+    const { config } = makeConfig(() => [
+      workflowEntry(['wfap-a'], 'wf-a', 300),
+      workflowEntry(['wfap-b'], 'wf-b', 100),
+    ]);
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <BackgroundTaskViewProvider config={config}>
+        {children}
+      </BackgroundTaskViewProvider>
+    );
+    const { result } = renderHook(
+      () => ({
+        state: useBackgroundTaskViewState(),
+        actions: useBackgroundTaskViewActions(),
+      }),
+      { wrapper },
+    );
+
+    expect(result.current.state.dialogMode).toBe('list');
+    expect(result.current.state.autoOpened).toBe(true);
+    expect(
+      result.current.state.entries[result.current.state.selectedIndex],
+    ).toMatchObject({ runId: 'wf-a' });
+
+    const agentIndex = result.current.state.entries.findIndex(
+      (entry) => entry.kind === 'agent',
+    );
+    expect(agentIndex).toBeGreaterThanOrEqual(0);
+    act(() => result.current.actions.acknowledgeAutoOpen());
+    act(() => result.current.actions.setSelectedIndex(agentIndex));
+    act(() => result.current.actions.enterDetail());
+    expect(result.current.state.dialogMode).toBe('detail');
+
+    act(() => result.current.actions.closeDialog());
+    expect(result.current.state.dialogMode).toBe('closed');
+    expect(result.current.state.autoOpened).toBe(false);
+  });
+
   it.each(['starts', 'finishes', 'is removed', 'reorders', 'drains'] as const)(
     'keeps dismissed heads suppressed when another task %s',
     (change) => {
