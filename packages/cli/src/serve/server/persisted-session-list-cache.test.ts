@@ -4500,5 +4500,77 @@ describe('PersistedSessionListCache', () => {
         fs.rmSync(tempRoot, { recursive: true, force: true });
       }
     });
+
+    it('reconcile resolves mixed-case sessionIds against storageMetaById fileName', async () => {
+      const tempRoot = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-reconcile-case-'),
+      );
+      const chatsDir = path.join(tempRoot, 'chats');
+      fs.mkdirSync(chatsDir, { recursive: true });
+      const fileLower = '550e8400-e29b-41d4-a716-446655440099.jsonl';
+      const headerMixed = '550E8400-e29b-41d4-a716-446655440099';
+      fs.writeFileSync(path.join(chatsDir, fileLower), '{"v":1}\n');
+
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        shouldInvalidateFilename: isSessionCatalogRelevantFilename,
+        watchDirectory: () => ({ close: vi.fn() }),
+      });
+      const summaryInitial = {
+        sessionId: headerMixed,
+        workspaceCwd: '/w',
+        createdAt: '2026-08-10T00:00:00.000Z',
+        clientCount: 0,
+        hasActivePrompt: false,
+      } as BridgeSessionSummary;
+      const initialSnap: PersistedSessionListSnapshot = {
+        sessions: [summaryInitial],
+        summaryById: new Map([[headerMixed, summaryInitial]]),
+        storageMetaById: new Map([
+          [headerMixed, { fileName: fileLower, mtimeMs: 1_000 }],
+        ]),
+        scanPages: 1,
+        truncated: false,
+        scanDurationMs: 1,
+      };
+      const loader = vi.fn(async () => initialSnap);
+      const refreshFiles = vi.fn(
+        async (
+          _files: ReadonlySet<string>,
+          current: PersistedSessionListSnapshot,
+        ) => current,
+      );
+
+      try {
+        await (
+          await cache.lookup(SCOPE, loader, {
+            watchDir: chatsDir,
+            trustHealthyWatcher: true,
+            refreshFiles,
+          })
+        ).promise;
+
+        // Reconcile using an all-uppercase id that differs from BOTH the
+        // storageMetaById key casing and the lowercase on-disk filename.
+        cache.reconcile(SCOPE, {
+          sessionIds: ['550E8400-E29B-41D4-A716-446655440099'],
+        });
+        await (
+          await cache.lookup(SCOPE, loader, {
+            watchDir: chatsDir,
+            trustHealthyWatcher: true,
+            refreshFiles,
+          })
+        ).promise;
+        expect(loader).toHaveBeenCalledTimes(1);
+        expect(refreshFiles).toHaveBeenCalledTimes(1);
+        expect([...(refreshFiles.mock.calls[0]?.[0] ?? [])]).toEqual([
+          fileLower,
+        ]);
+      } finally {
+        cache.clear();
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
   });
 });

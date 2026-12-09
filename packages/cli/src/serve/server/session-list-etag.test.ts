@@ -1378,13 +1378,46 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       expect(lookupSpy).toHaveBeenCalled();
       expect(afterSymlink.body.sessions[0]?.worktree?.canRestore).toBe(false);
 
+      // 4b. Moving an ancestor (.qwen) into .git and symlinking it back
+      // preserves .qwen/worktrees dev/ino/mode on lstat, so realpath must
+      // invalidate fast 304 and flip canRestore to false.
+      await fs.unlink(wtRoot);
+      await fs.mkdir(wtRoot, { recursive: true });
+      await new Promise((r) => setTimeout(r, 80));
+      const beforeAncestorMove = await get(url).expect(200);
+      expect(beforeAncestorMove.body.sessions[0]?.worktree?.canRestore).toBe(
+        true,
+      );
+      const etag5b = beforeAncestorMove.headers['etag'] as string;
+      await new Promise((r) => setTimeout(r, 80));
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag5b).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+
+      const qwenDir = path.join(workspaceCwd, '.qwen');
+      const relocatedQwenDir = path.join(
+        workspaceCwd,
+        '.git',
+        'relocated-qwen',
+      );
+      await fs.rename(qwenDir, relocatedQwenDir);
+      await fs.symlink(relocatedQwenDir, qwenDir);
+      lookupSpy.mockClear();
+      const afterAncestorSymlink = await get(url)
+        .set('If-None-Match', etag5b)
+        .expect(200);
+      expect(lookupSpy).toHaveBeenCalled();
+      expect(afterAncestorSymlink.body.sessions[0]?.worktree?.canRestore).toBe(
+        false,
+      );
+      await fs.unlink(qwenDir);
+      await fs.rename(relocatedQwenDir, qwenDir);
+
       // 5. Fail-closed control: when active canRestore relies on an interrupted
       // two-phase snapshot move (hardlinked twin across chats/archive and chats/),
       // fast 304 memoization is skipped — first with meta already moved, then
       // with BOTH pair files present in chats/ at nlink === 2n (isolating the
       // nlink === 1n guard alone).
-      await fs.unlink(wtRoot);
-      await fs.mkdir(wtRoot, { recursive: true });
       await fs.link(
         path.join(chatsDir, remArchiveKey),
         path.join(archivedDir, remArchiveKey),
@@ -1415,6 +1448,22 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       await new Promise((r) => setTimeout(r, 80));
       lookupSpy.mockClear();
       await get(url).set('If-None-Match', etagBothTwins).expect(304);
+      expect(lookupSpy).toHaveBeenCalled();
+
+      // 5c. When canRestore is false because a corrupt same-key snapshot sits
+      // in chats/archive, skip fast-304 memoization so an in-place repair (no
+      // directory mtime change) cannot be masked by a stale 304.
+      await fs.unlink(path.join(chatsDir, remMetaKey));
+      await fs.writeFile(path.join(archivedDir, remMetaKey), '{corrupt');
+      await new Promise((r) => setTimeout(r, 80));
+      const corruptInArchive = await get(url).expect(200);
+      expect(corruptInArchive.body.sessions[0]?.worktree?.canRestore).toBe(
+        false,
+      );
+      const etagCorrupt = corruptInArchive.headers['etag'] as string;
+      await new Promise((r) => setTimeout(r, 80));
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etagCorrupt).expect(304);
       expect(lookupSpy).toHaveBeenCalled();
     } finally {
       lookupSpy.mockRestore();

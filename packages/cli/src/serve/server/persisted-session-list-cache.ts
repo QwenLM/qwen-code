@@ -1640,9 +1640,25 @@ export class PersistedSessionListCache {
         ) {
           continue;
         }
-        const existingMeta = value.snapshot.storageMetaById?.get(sessionId);
-        const fileName = existingMeta?.fileName ?? `${sessionId}.jsonl`;
-        slot.dirtyFiles.add(fileName);
+        const storageMetaById = value.snapshot.storageMetaById;
+        const existingMeta = storageMetaById?.get(sessionId);
+        if (existingMeta !== undefined) {
+          slot.dirtyFiles.add(existingMeta.fileName);
+        } else if (storageMetaById !== undefined) {
+          const lower = sessionId.toLowerCase();
+          let matched = false;
+          for (const [metaId, meta] of storageMetaById) {
+            if (metaId.toLowerCase() === lower) {
+              slot.dirtyFiles.add(meta.fileName);
+              matched = true;
+            }
+          }
+          if (!matched) {
+            slot.dirtyFiles.add(`${sessionId}.jsonl`);
+          }
+        } else {
+          slot.dirtyFiles.add(`${sessionId}.jsonl`);
+        }
         this.onSidecarDirty?.(value.snapshot, sessionId);
         const foundPromptTime = findPromptTimeEntryCaseInsensitive(
           value.snapshot.promptTimesBySessionId,

@@ -307,6 +307,34 @@ async function isPathAbsent(
   }
 }
 
+async function resolveExistingPathRealpath(
+  targetPath: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const resolved = path.resolve(targetPath);
+  const trailing: string[] = [];
+  let current = resolved;
+  for (;;) {
+    signal?.throwIfAborted();
+    try {
+      const real = await fsPromises.realpath(current);
+      signal?.throwIfAborted();
+      return trailing.length === 0
+        ? real
+        : path.join(real, ...trailing.reverse());
+    } catch (error) {
+      signal?.throwIfAborted();
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return undefined;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) return undefined;
+      trailing.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 async function readDirectoryLstatStamp(
   dirPath: string,
   signal?: AbortSignal,
@@ -316,10 +344,15 @@ async function readDirectoryLstatStamp(
     const st = await fsPromises.lstat(dirPath, { bigint: true });
     signal?.throwIfAborted();
     if (!st.isDirectory()) return undefined;
-    return `${st.dev}:${st.ino}:${st.mode}`;
+    const real = await fsPromises.realpath(dirPath);
+    signal?.throwIfAborted();
+    return `${st.dev}:${st.ino}:${st.mode}:${real}`;
   } catch (error) {
     signal?.throwIfAborted();
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'enoent';
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      const real = await resolveExistingPathRealpath(dirPath, signal);
+      return real !== undefined ? `enoent:${real}` : undefined;
+    }
     return undefined;
   }
 }
@@ -724,28 +757,48 @@ export async function recordSessionListResponseEtag(
           return;
         }
         // If active canRestore relies on an interrupted snapshot move in
-        // chats/archive rather than a complete owned pair inside chats/, skip
-        // memoization.
-        if (capture.archiveState === 'active' && entry.canRestore) {
-          if (!entry.archiveKey.endsWith('.tar.gz')) {
+        // chats/archive rather than a complete owned pair inside chats/, or if
+        // a same-key snapshot file already exists in chats/archive (where an
+        // in-place repair would not change directory mtime), skip memoization.
+        if (capture.archiveState === 'active') {
+          if (
+            !entry.archiveKey.endsWith('.tar.gz') ||
+            entry.archiveKey.includes('/') ||
+            entry.archiveKey.includes('\\') ||
+            entry.archiveKey.includes('..') ||
+            entry.archiveKey.includes('\0')
+          ) {
             removedValid = false;
             return;
           }
           const metaKey = `${entry.archiveKey.slice(0, -'.tar.gz'.length)}.json`;
-          const [archiveInChats, metaInChats] = await Promise.all([
-            readRegularFileStamp(
-              path.join(chatsDir, entry.archiveKey),
-              ctx.signal,
-            ),
-            readRegularFileStamp(path.join(chatsDir, metaKey), ctx.signal),
-          ]);
-          if (
-            archiveInChats === undefined ||
-            metaInChats === undefined ||
-            archiveInChats.nlink !== 1n ||
-            metaInChats.nlink !== 1n
-          ) {
-            removedValid = false;
+          if (entry.canRestore) {
+            const [archiveInChats, metaInChats] = await Promise.all([
+              readRegularFileStamp(
+                path.join(chatsDir, entry.archiveKey),
+                ctx.signal,
+              ),
+              readRegularFileStamp(path.join(chatsDir, metaKey), ctx.signal),
+            ]);
+            if (
+              archiveInChats === undefined ||
+              metaInChats === undefined ||
+              archiveInChats.nlink !== 1n ||
+              metaInChats.nlink !== 1n
+            ) {
+              removedValid = false;
+            }
+          } else if (otherChatsDir !== undefined) {
+            const [archiveAbsent, metaAbsent] = await Promise.all([
+              isPathAbsent(
+                path.join(otherChatsDir, entry.archiveKey),
+                ctx.signal,
+              ),
+              isPathAbsent(path.join(otherChatsDir, metaKey), ctx.signal),
+            ]);
+            if (!archiveAbsent || !metaAbsent) {
+              removedValid = false;
+            }
           }
         }
       },
