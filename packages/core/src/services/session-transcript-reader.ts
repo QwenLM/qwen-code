@@ -31,7 +31,12 @@ import {
   RustTranscriptLineTooLargeError,
 } from './session-scanner.js';
 import {
+  INDEX_CONTAINER_BASE_BYTES,
+  INDEX_ENTRY_BASE_BYTES,
+  INDEX_HINT_BASE_BYTES,
+  INDEX_MAP_ENTRY_BYTES,
   estimatePromptScanNodeBytes,
+  estimateStringBytes,
   finalizePromptScanActiveChain,
   isMetadataReanchorRecord,
   isPromptTimeSidecarEligibleForFastPath,
@@ -670,13 +675,8 @@ const INDEX_CACHE_OVERSIZED_MAX_BYTES = 256 * 1024 * 1024;
 // still fail closed before exhausting a 1 GiB heap.
 export const SESSION_TRANSCRIPT_MAX_INDEX_ESTIMATE_BYTES = 512 * 1024 * 1024;
 const INDEX_CACHE_TTL_MS = 5 * 60 * 1000;
-const INDEX_ENTRY_BASE_BYTES = 256;
 const INDEX_SEGMENT_BYTES = 64;
-const INDEX_STRING_BYTES = 2;
-const INDEX_HINT_BASE_BYTES = 64;
-const INDEX_CONTAINER_BASE_BYTES = 64;
 const INDEX_CONTAINER_SLOT_BYTES = 8;
-const INDEX_MAP_ENTRY_BYTES = 48;
 const READ_CHUNK_SIZE = 64 * 1024;
 const COOPERATIVE_READ_BYTE_BUDGET = 2 * 1024 * 1024;
 const COOPERATIVE_READ_TIME_BUDGET_MS = 8;
@@ -2119,12 +2119,6 @@ export function getSessionTranscriptMaxLineBytes(): number {
 
 function getMaxAllReplayBytes(): number {
   return maxAllReplayBytesForTest ?? SESSION_TRANSCRIPT_MAX_ALL_REPLAY_BYTES;
-}
-
-function estimateStringBytes(value: unknown): number {
-  return typeof value === 'string' && value.length > 0
-    ? value.length * INDEX_STRING_BYTES
-    : 0;
 }
 
 function estimatePhysicalRecordHintBytes(record: PhysicalRecordHint): number {

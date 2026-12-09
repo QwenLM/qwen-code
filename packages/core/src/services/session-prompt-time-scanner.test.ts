@@ -951,6 +951,22 @@ describeRealHelper(
       });
     });
 
+    it('enforces the exact depth-256 nesting boundary (256 ok, 257 fallback)', async () => {
+      const sid = '44444444-4444-4444-8444-444444440256';
+      const makeNested = (depth: number) =>
+        `{"uuid":"u1","parentUuid":null,"sessionId":"${sid}","cwd":"${workspaceDir}","type":"user","timestamp":"2026-12-09T01:00:00.000Z","payload":${'['.repeat(depth)}1${']'.repeat(depth)}}\n`;
+
+      const ok256 = await compareDualTrack(sid, makeNested(256), {
+        expectRustStatus: 'ok',
+      });
+      expect(ok256.rust.ts).toBe('2026-12-09T01:00:00.000Z');
+
+      const fb257 = await compareDualTrack(sid, makeNested(257), {
+        expectRustStatus: 'fallback',
+      });
+      expect(fb257.rust.ts).toBe('2026-12-09T01:00:00.000Z');
+    });
+
     it('fails closed to JS fallback on glued JSON, duplicate/escaped keys, lone surrogates, non-strict timestamps, non-UTF-8, symlinks, and FIFOs', async () => {
       const sid = '44444444-4444-4444-8444-444444440001';
       const fallbackCases: Array<{ name: string; content: string | Buffer }> = [

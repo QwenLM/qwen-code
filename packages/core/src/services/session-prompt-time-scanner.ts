@@ -1249,17 +1249,29 @@ export interface PromptScanNode {
   lastUserPromptAt?: string;
 }
 
-const PROMPT_SCAN_NODE_BASE_BYTES = 256 + 64 * 2 + 48;
+export const INDEX_ENTRY_BASE_BYTES = 256;
+export const INDEX_STRING_BYTES = 2;
+export const INDEX_HINT_BASE_BYTES = 64;
+export const INDEX_CONTAINER_BASE_BYTES = 64;
+export const INDEX_MAP_ENTRY_BYTES = 48;
+
+export function estimateStringBytes(value: unknown): number {
+  return typeof value === 'string' && value.length > 0
+    ? value.length * INDEX_STRING_BYTES
+    : 0;
+}
 
 export function estimatePromptScanNodeBytes(
   uuid: string,
   node: PromptScanNode,
 ): number {
   return (
-    PROMPT_SCAN_NODE_BASE_BYTES +
-    uuid.length * 4 +
-    (node.parentUuid ? node.parentUuid.length * 2 : 0) +
-    (node.lastUserPromptAt ? node.lastUserPromptAt.length * 2 : 0)
+    INDEX_ENTRY_BASE_BYTES +
+    INDEX_HINT_BASE_BYTES * 2 +
+    INDEX_MAP_ENTRY_BYTES +
+    estimateStringBytes(uuid) * 2 +
+    estimateStringBytes(node.parentUuid) +
+    estimateStringBytes(node.lastUserPromptAt)
   );
 }
 
