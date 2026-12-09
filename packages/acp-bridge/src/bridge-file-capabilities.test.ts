@@ -374,6 +374,33 @@ describe('ACP bridge file capabilities', () => {
     ).toBe(10);
   });
 
+  it('bounds the daemon-local transcript read and reports an unavailable snapshot on expiry', async () => {
+    const handle = makeChannel();
+    bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      readLocalTranscriptPage: () => new Promise(() => {}),
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+    vi.useFakeTimers();
+    try {
+      let captured: unknown;
+      const pending = bridge
+        .getSessionTranscriptPage({ sessionId: session.sessionId })
+        .catch((error: unknown) => {
+          captured = error;
+        });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await pending;
+      expect(captured).toMatchObject({
+        code: -32010,
+        data: { errorKind: 'transcript_snapshot_unavailable' },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('unlinks staged LOAD_REPLAY files when a timed-out loadSession resolves late', async () => {
     let stagingDir = '';
     let resolveDelayedLoad!: (value: Record<string, unknown>) => void;

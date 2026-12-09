@@ -11,6 +11,7 @@ import {
   parseSessionStartupConfig,
   type SessionStartupConfig,
 } from './session-startup-config.js';
+import { readLocalTranscriptPageBounded } from './local-transcript-read.js';
 import {
   createSameHostStagingManager,
   discardStagedLoadReplayState,
@@ -8411,7 +8412,12 @@ export function createSessionControlPlane(
           !!current?.backgroundTurn
         );
       };
-      return opts.readLocalTranscriptPage(req, { shouldFinalizeDangling });
+      return readLocalTranscriptPageBounded(
+        opts.readLocalTranscriptPage,
+        req,
+        shouldFinalizeDangling,
+        Math.max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS),
+      );
     }
     return requestSessionTranscriptPageViaChannel(req);
   }

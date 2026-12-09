@@ -2984,5 +2984,36 @@ describe('EventBus', () => {
         vi.useRealTimers();
       }
     });
+
+    it('keeps the expiry reschedule off the hot path for tail publishes that cannot move the oldest oversized frame', () => {
+      // Counted rather than timed: a wall-clock threshold would depend on
+      // machine speed and could pass without the guard ever being reached.
+      const proto = EventBus.prototype as unknown as {
+        rescheduleOversizedExpiryTimer: (now?: number) => void;
+      };
+      const rescheduleSpy = vi.spyOn(proto, 'rescheduleOversizedExpiryTimer');
+      const bus = new EventBus(100, 10, undefined, {
+        oversizedFrameThresholdBytes: 1024,
+        oversizedFrameRetentionMs: 60_000,
+      });
+      try {
+        bus.publish({ type: 'big', data: 'x'.repeat(2048) });
+        expect(rescheduleSpy).toHaveBeenCalledTimes(1);
+
+        for (let i = 0; i < 20; i += 1) {
+          bus.publish({ type: 'small', data: `s${i}` });
+        }
+        expect(rescheduleSpy).toHaveBeenCalledTimes(1);
+        expect(bus.retentionSnapshot().ringCount).toBe(21);
+
+        // Positive control: a second oversized publish must still reschedule,
+        // so the assertion above is not passing because the call site is dead.
+        bus.publish({ type: 'big', data: 'y'.repeat(2048) });
+        expect(rescheduleSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        bus.close();
+        rescheduleSpy.mockRestore();
+      }
+    });
   });
 });

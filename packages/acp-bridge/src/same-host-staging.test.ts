@@ -236,21 +236,30 @@ describe('same-host staging helpers', () => {
     expect(await enabled.getCapability()).toBeUndefined();
     await expect(fs.stat(capA!.dir)).rejects.toMatchObject({ code: 'ENOENT' });
 
-    // R1-6: cleanup racing with in-flight getCapability() awaits removal
-    // so no qwen-acp-stage-* directory remains after cleanup() resolves.
-    const beforeDirs = new Set(
-      (await fs.readdir(os.tmpdir())).filter((n) =>
-        n.startsWith('qwen-acp-stage-'),
-      ),
-    );
-    const racing = createSameHostStagingManager(true);
-    const capPromise = racing.getCapability();
-    await racing.cleanup();
-    expect(await capPromise).toBeUndefined();
-    const afterDirs = (await fs.readdir(os.tmpdir())).filter(
-      (n) => n.startsWith('qwen-acp-stage-') && !beforeDirs.has(n),
-    );
-    expect(afterDirs).toEqual([]);
+    // R1-6: the disposed-during-creation branch must finish removing the
+    // 0700 dir *before* the in-flight capability settles. Asserting at that
+    // settlement point (rather than after cleanup resolves) is what kills a
+    // fire-and-forget cleanup: its rm is still queued I/O there. A private
+    // TMPDIR keeps concurrent workers' staging dirs out of scope.
+    const privateTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-r16-'));
+    const previousTmpDir = process.env['TMPDIR'];
+    process.env['TMPDIR'] = privateTmp;
+    try {
+      const racing = createSameHostStagingManager(true);
+      const capPromise = racing.getCapability();
+      const cleanupPromise = racing.cleanup();
+      expect(await capPromise).toBeUndefined();
+      expect(await fs.readdir(privateTmp)).toEqual([]);
+      await cleanupPromise;
+      expect(racing.getDir()).toBeUndefined();
+    } finally {
+      if (previousTmpDir === undefined) {
+        delete process.env['TMPDIR'];
+      } else {
+        process.env['TMPDIR'] = previousTmpDir;
+      }
+      await fs.rm(privateTmp, { recursive: true, force: true });
+    }
   });
 
   it('resolves staged LOAD_REPLAY envelopes and fails closed when disabled or conflicting', async () => {

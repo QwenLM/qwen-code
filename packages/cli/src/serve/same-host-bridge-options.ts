@@ -30,7 +30,7 @@ type LocalTranscriptDeps = {
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES: number;
   encodeSessionTranscriptCursor: typeof import('@qwen-code/qwen-code-core/services/session-transcript-reader.js').encodeSessionTranscriptCursor;
   replayTranscriptRecordPage: typeof import('../acp-integration/session/history-replay-page.js').replayTranscriptRecordPage;
-  getLightweightTranscriptReplayConfig: typeof import('../acp-integration/session/history-replay-page.js').getLightweightTranscriptReplayConfig;
+  acquireLightweightTranscriptReplayConfig: typeof import('../acp-integration/session/history-replay-page.js').acquireLightweightTranscriptReplayConfig;
   debugLogger: ReturnType<
     typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js').createDebugLogger
   >;
@@ -81,8 +81,8 @@ function loadLocalTranscriptDeps(): Promise<LocalTranscriptDeps> {
           readerMod.SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
         encodeSessionTranscriptCursor: readerMod.encodeSessionTranscriptCursor,
         replayTranscriptRecordPage: replayMod.replayTranscriptRecordPage,
-        getLightweightTranscriptReplayConfig:
-          replayMod.getLightweightTranscriptReplayConfig,
+        acquireLightweightTranscriptReplayConfig:
+          replayMod.acquireLightweightTranscriptReplayConfig,
         debugLogger: loggerMod.createDebugLogger('SERVE_LOCAL_TRANSCRIPT'),
       };
     })();
@@ -307,20 +307,25 @@ export function createSameHostBridgeOptions(
           );
         }
         const finalizeAfterRead = options?.shouldFinalizeDangling?.() ?? true;
-        const replayConfig = await deps.getLightweightTranscriptReplayConfig(
+        const lease = await deps.acquireLightweightTranscriptReplayConfig(
           workspaceCwd,
           resolvedBaseDir,
           deps.debugLogger,
         );
-        const replay = await deps.replayTranscriptRecordPage({
-          sessionId: req.sessionId,
-          page,
-          ...(replayConfig ? { config: replayConfig } : {}),
-          finalizeDangling: finalizeBeforeRead && finalizeAfterRead,
-          encodeCursor: (state) =>
-            deps.encodeSessionTranscriptCursor(state, workspaceCwd),
-          logger: deps.debugLogger,
-        });
+        let replay;
+        try {
+          replay = await deps.replayTranscriptRecordPage({
+            sessionId: req.sessionId,
+            page,
+            ...(lease.config ? { config: lease.config } : {}),
+            finalizeDangling: finalizeBeforeRead && finalizeAfterRead,
+            encodeCursor: (state) =>
+              deps.encodeSessionTranscriptCursor(state, workspaceCwd),
+            logger: deps.debugLogger,
+          });
+        } finally {
+          lease.release();
+        }
         return {
           v: 1,
           sessionId: req.sessionId,

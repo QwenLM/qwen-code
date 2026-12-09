@@ -111,6 +111,16 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   validation on the parsed envelope. Failing closed when staging is disabled
   and falling back to inline if staging write fails preserve full
   compatibility.
+- Staged-envelope cleanup covers the paths where the daemon learns the
+  `fileName`: successful resolve, a late success after the restore was
+  abandoned, and an `assertEngineReceipt` throw (the latter two call
+  `discardStagedLoadReplayState`). **Accepted residual:** if the child is
+  killed after `writeStagedPayload()` and never delivers a response, the
+  daemon never learns the `fileName`, so the `0600` file stays in the `0700`
+  staging directory until `bridge.shutdown()` removes the whole directory.
+  Exposure is same-UID only and bounded by daemon lifetime; a periodic sweep
+  of aged staged refs is deliberately not added, because the timeout branch
+  has no ref to act on and a directory-wide sweep would race live restores.
 
 ### 2. Same-Host Daemon-Local Transcript Refresh & `flushOnly` Barrier
 
@@ -128,6 +138,18 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   `resolveHistoryAnchorRecordId` / `getSessionTranscriptPage` when reading from
   a local runtime) flushes the live recorder with `flushSessionTranscript`
   (~70 bytes) and reads the bounded page in-process in the daemon.
+- The daemon-local read carries the same bound as the channel path it
+  replaces, `max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS)`, because it
+  initializes a replay `Config` and touches the workspace filesystem; expiry
+  surfaces as `transcript_snapshot_unavailable` (`-32010`) so the client
+  re-anchors instead of seeing a missing session.
+- Replay tool metadata comes from a cached lightweight read-only `Config`
+  (`acquireLightweightTranscriptReplayConfig`, same lenient flags as
+  `QwenAgent.getTranscriptReplayConfig`). The cache holds at most 32
+  `path.resolve(workspaceCwd)` + `runtimeBaseDir` keys in LRU order and hands
+  out leases: an evicted entry's tool registry is stopped only after the last
+  in-flight replay releases it, so cache churn cannot stop a registry
+  mid-page.
 
 ### 3. Same-Host Daemon-Local Workflow History Merge for `sessionTasks`
 

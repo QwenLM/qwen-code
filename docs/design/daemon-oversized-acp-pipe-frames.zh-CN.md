@@ -94,6 +94,13 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   `session-control-plane.ts` 读取校验并在 `finally` 中删除，随后对解析后的信封执行
   与内联路径完全一致的 `extractLoadReplayResponse` 校验。未开启 staging 时
   fail-closed，暂存失败回退内联。
+- 暂存信封的清理覆盖 Daemon 能得知 `fileName` 的全部路径：正常解析、恢复被判为
+  abandoned 之后迟到返回的成功回包，以及 `assertEngineReceipt` 抛错（后两者调用
+  `discardStagedLoadReplayState`）。**已接受的残余：** 若子进程在
+  `writeStagedPayload()` 之后被杀死且从未返回响应，Daemon 无从得知 `fileName`，
+  该 `0600` 文件会留在 `0700` 暂存目录中，直到 `bridge.shutdown()` 删除整个目录。
+  暴露面仅限同 UID，且以 Daemon 生命周期为上界；此处刻意不引入按龄清扫，因为
+  超时分支没有可操作的 ref，而目录级清扫会与进行中的恢复竞争。
 
 ### 2. 同机热附着本地直读 Transcript 与零负载 `flushOnly` 屏障
 
@@ -110,6 +117,16 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
 - `session-control-plane.ts` 中 `refreshedReplayFieldsFor`（以及本地运行时的
   `resolveHistoryAnchorRecordId` / `getSessionTranscriptPage`）先以约 70 字节的
   `flushSessionTranscript` 刷新落盘，再在 Daemon 进程内直接读取分页。
+- 本地直读与它所替代的通道路径使用同一超时预算
+  `max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS)`——该路径会初始化回放
+  `Config` 并访问工作区文件系统；超时对外表现为
+  `transcript_snapshot_unavailable`（`-32010`），让客户端重新锚定而不是误判会话不存在。
+- 回放的工具元数据来自带缓存的轻量只读 `Config`
+  （`acquireLightweightTranscriptReplayConfig`，lenient 标志与
+  `QwenAgent.getTranscriptReplayConfig` 一致）。缓存按 LRU 最多保留 32 个
+  `path.resolve(workspaceCwd)` + `runtimeBaseDir` 键，并以租约形式发放：被淘汰
+  条目的工具注册表要等最后一个进行中的回放释放后才停止，避免缓存 churn 在分页
+  中途停掉注册表。
 
 ### 3. 同机 `sessionTasks` 本地合并落盘 Workflow 历史
 

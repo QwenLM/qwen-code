@@ -991,6 +991,7 @@ export class EventBus {
     // would push it to O(1) but adds index bookkeeping; deferred until
     // profiling actually flags it, or the operator bumps
     // `--event-ring-size` to an order of magnitude larger.
+    const evictionsBeforePublish = this.ringEvictedEvents;
     while (
       this.ring.length > this.ringSize ||
       (this.retainedBytes() > this.maxRingBytes && this.ring.length > 1) ||
@@ -998,7 +999,17 @@ export class EventBus {
     ) {
       this.evictRingHead();
     }
-    this.rescheduleOversizedExpiryTimer(publishedAt);
+    // Appending at the tail cannot change the oldest oversized entry, so a
+    // small publish with no eviction leaves the armed timer untouched. Only
+    // those three cases can move the expiry target, and skipping the rest
+    // keeps `rescheduleOversizedExpiryTimer`'s ring scan off the hot path.
+    if (
+      oversized ||
+      this.ringEvictedEvents !== evictionsBeforePublish ||
+      this.oversizedExpiryTimer === undefined
+    ) {
+      this.rescheduleOversizedExpiryTimer(publishedAt);
+    }
     const getEventBytes = () => eventBytes;
     // Snapshot the subscribers so an in-loop `this.subs.delete(sub)`
     // (the new immediate-eviction cleanup below) doesn't mutate the

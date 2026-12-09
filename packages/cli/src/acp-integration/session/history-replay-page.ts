@@ -594,70 +594,132 @@ export async function replayTranscriptRecordPage({
 }
 
 const MAX_LIGHTWEIGHT_REPLAY_CONFIGS = 32;
+
+interface LightweightReplayConfigEntry {
+  pending: Promise<Config | undefined>;
+  holders: number;
+  retired: boolean;
+}
+
 const lightweightReplayConfigCache = new Map<
   string,
-  Promise<Config | undefined>
+  LightweightReplayConfigEntry
 >();
+
+export interface LightweightTranscriptReplayConfigLease {
+  config: Config | undefined;
+  release(): void;
+}
+
+function stopLightweightReplayConfig(config: Config | undefined): void {
+  if (!config) return;
+  try {
+    void Promise.resolve(config.getToolRegistry()?.stop()).catch(
+      () => undefined,
+    );
+  } catch {
+    // Registry teardown is best-effort; a replay lease must never reject.
+  }
+}
 
 /**
  * Builds and caches a lightweight read-only `Config` with the same lenient
  * flags used by `QwenAgent.getTranscriptReplayConfig` so daemon-local
  * transcript replays populate full tool metadata (`kind`, `locations`, title)
  * without starting MCP servers, hooks, skills, or file checkpointing.
+ *
+ * The lease keeps an evicted entry's tool registry alive until the last
+ * in-flight replay releases it, so cache churn cannot stop a registry
+ * mid-page.
  */
-export function getLightweightTranscriptReplayConfig(
+export async function acquireLightweightTranscriptReplayConfig(
   workspaceCwd: string,
   runtimeBaseDir?: string,
   logger?: ReplayLogger,
-): Promise<Config | undefined> {
+): Promise<LightweightTranscriptReplayConfigLease> {
   const resolvedWorkspaceCwd = path.resolve(workspaceCwd);
   const key = `${resolvedWorkspaceCwd}\0${runtimeBaseDir ?? ''}`;
-  const existing = lightweightReplayConfigCache.get(key);
-  if (existing) return existing;
+  let entry = lightweightReplayConfigCache.get(key);
 
-  const pending = (async (): Promise<Config | undefined> => {
-    try {
-      const config = new Config({
-        sessionId: 'daemon-transcript-replay',
-        targetDir: resolvedWorkspaceCwd,
-        cwd: resolvedWorkspaceCwd,
-        debugMode: false,
-        chatRecording: false,
-        ...(runtimeBaseDir ? { sessionRuntimeBaseDir: runtimeBaseDir } : {}),
-      });
-      await config.initialize({
-        skipMcpDiscovery: true,
-        skipHooks: true,
-        skipSkillManager: true,
-        skipFileCheckpointing: true,
-        lenientToolWarmup: true,
-      });
-      return config;
-    } catch (error) {
-      logger?.warn(
-        '[historyReplay] Failed to initialize lightweight replay config for %s:',
-        resolvedWorkspaceCwd,
-        error,
-      );
-      return undefined;
-    }
-  })();
+  if (entry) {
+    // Refresh recency so the eviction order is LRU, not insertion order.
+    lightweightReplayConfigCache.delete(key);
+    lightweightReplayConfigCache.set(key, entry);
+  } else {
+    const created: LightweightReplayConfigEntry = {
+      holders: 0,
+      retired: false,
+      pending: (async (): Promise<Config | undefined> => {
+        try {
+          const config = new Config({
+            sessionId: 'daemon-transcript-replay',
+            targetDir: resolvedWorkspaceCwd,
+            cwd: resolvedWorkspaceCwd,
+            debugMode: false,
+            chatRecording: false,
+            ...(runtimeBaseDir
+              ? { sessionRuntimeBaseDir: runtimeBaseDir }
+              : {}),
+          });
+          await config.initialize({
+            skipMcpDiscovery: true,
+            skipHooks: true,
+            skipSkillManager: true,
+            skipFileCheckpointing: true,
+            lenientToolWarmup: true,
+          });
+          return config;
+        } catch (error) {
+          logger?.warn(
+            '[historyReplay] Failed to initialize lightweight replay config for %s:',
+            resolvedWorkspaceCwd,
+            error,
+          );
+          return undefined;
+        }
+      })(),
+    };
+    entry = created;
+    lightweightReplayConfigCache.set(key, created);
+    void created.pending.then((config) => {
+      // A failed initialization must not be cached; retry on the next read.
+      if (!config) retireLightweightReplayConfigEntry(key, created);
+    });
 
-  if (lightweightReplayConfigCache.size >= MAX_LIGHTWEIGHT_REPLAY_CONFIGS) {
-    const oldestEntry = lightweightReplayConfigCache.entries().next().value;
-    if (oldestEntry !== undefined) {
-      const [oldestKey, oldestPending] = oldestEntry;
-      lightweightReplayConfigCache.delete(oldestKey);
-      void oldestPending
-        .then((config) => config?.getToolRegistry()?.stop())
-        .catch(() => undefined);
+    while (lightweightReplayConfigCache.size > MAX_LIGHTWEIGHT_REPLAY_CONFIGS) {
+      const oldest = lightweightReplayConfigCache.entries().next().value;
+      if (oldest === undefined) break;
+      retireLightweightReplayConfigEntry(oldest[0], oldest[1]);
     }
   }
-  lightweightReplayConfigCache.set(key, pending);
-  void pending.then((config) => {
-    if (!config && lightweightReplayConfigCache.get(key) === pending) {
-      lightweightReplayConfigCache.delete(key);
-    }
-  });
-  return pending;
+
+  entry.holders += 1;
+  const leased = entry;
+  const config = await leased.pending;
+  let released = false;
+  return {
+    config,
+    release() {
+      if (released) return;
+      released = true;
+      leased.holders -= 1;
+      if (leased.retired && leased.holders === 0) {
+        stopLightweightReplayConfig(config);
+      }
+    },
+  };
+}
+
+function retireLightweightReplayConfigEntry(
+  key: string,
+  entry: LightweightReplayConfigEntry,
+): void {
+  if (entry.retired) return;
+  entry.retired = true;
+  if (lightweightReplayConfigCache.get(key) === entry) {
+    lightweightReplayConfigCache.delete(key);
+  }
+  if (entry.holders === 0) {
+    void entry.pending.then(stopLightweightReplayConfig);
+  }
 }
