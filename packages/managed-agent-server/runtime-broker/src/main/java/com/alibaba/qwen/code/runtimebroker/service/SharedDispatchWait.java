@@ -19,6 +19,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -56,6 +57,7 @@ final class SharedDispatchWait {
     private final RuntimeBindingRepository bindingRepository;
     private final ToolExecutionRepository executionRepository;
     private final ScheduledExecutorService scheduler;
+    private final Executor reconcileExecutor;
     private final ClaimDispatcher claimDispatcher;
     private final String brokerOwnerId;
     private final Duration dispatchLeaseDuration;
@@ -74,7 +76,7 @@ final class SharedDispatchWait {
             RuntimeExecutionState executionState,
             RuntimeBindingRepository bindingRepository,
             ToolExecutionRepository executionRepository,
-            ScheduledExecutorService scheduler,
+            ScheduledExecutorService scheduler, Executor reconcileExecutor,
             ClaimDispatcher claimDispatcher, String brokerOwnerId,
             Duration dispatchLeaseDuration, Duration resultWindow, Clock clock,
             AtomicBoolean closed) {
@@ -83,6 +85,7 @@ final class SharedDispatchWait {
         this.bindingRepository = bindingRepository;
         this.executionRepository = executionRepository;
         this.scheduler = scheduler;
+        this.reconcileExecutor = reconcileExecutor;
         this.claimDispatcher = claimDispatcher;
         this.brokerOwnerId = brokerOwnerId;
         this.dispatchLeaseDuration = dispatchLeaseDuration;
@@ -348,13 +351,17 @@ final class SharedDispatchWait {
             failBlockedByUnknown(prepared, blocker, queued);
             return;
         }
-        // Arm the deadline watchdog before the reconcile work begins: a
-        // synchronous blocking reconciliation (or a completion callback
-        // blocked on a store read) would otherwise never reach the arming,
-        // leaving the PREPARED row stranded past the result window.
         ScheduledFuture<?> watchdog = armDeadlineWatchdog(prepared, deadline, queued);
-        safeStage(() -> reconciler.reconcile(blocker))
-                .whenComplete((reconciled, error) -> {
+        // Run the reconcile and its completion callback on a separate executor,
+        // never the single-threaded coordination scheduler that runs this tick
+        // and the deadline watchdog: a repository read that blocks the
+        // coordination thread would otherwise prevent the watchdog from ever
+        // settling the PREPARED row at the result window.
+        CompletableFuture
+                .supplyAsync(() -> safeStage(() -> reconciler.reconcile(blocker)),
+                        reconcileExecutor)
+                .thenCompose(stage -> stage)
+                .whenCompleteAsync((reconciled, error) -> {
                     try {
                         if (queued.isDone() || closed.get()) {
                             return;
@@ -407,7 +414,7 @@ final class SharedDispatchWait {
                             watchdog.cancel(false);
                         }
                     }
-                });
+                }, reconcileExecutor);
     }
 
     /**
@@ -415,9 +422,11 @@ final class SharedDispatchWait {
      * deadline (the tick is not rescheduled until it completes). A hung store
      * read or an uncapped scan would otherwise strand the PREPARED row past
      * the result window, so this watchdog settles it dispatch_timeout exactly
-     * like the tick's deadline branch. It is armed before the reconcile starts
-     * so a synchronous blocking reconcile cannot skip it, and the returned
-     * handle lets the completion path cancel it once the reconcile settles.
+     * like the tick's deadline branch. It runs on the coordination scheduler
+     * while the reconcile is offloaded to a separate executor, so a blocking
+     * repository read cannot occupy the coordination thread and skip this
+     * timer. The returned handle lets the completion path cancel it once the
+     * reconcile settles.
      */
     private ScheduledFuture<?> armDeadlineWatchdog(ToolExecutionRecord prepared,
             Instant deadline, CompletableFuture<Void> queued) {
