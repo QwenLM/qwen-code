@@ -650,46 +650,6 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
     );
   }
 
-  const exportTranscriptRenderer = join(
-    root,
-    'packages',
-    'web-templates',
-    'src',
-    'export-html',
-    'dist',
-    'export-transcript-document.js',
-  );
-  const exportTranscriptCss = join(
-    root,
-    'packages',
-    'web-templates',
-    'src',
-    'export-html',
-    'dist',
-    'export-transcript-document.css',
-  );
-  if (existsSync(exportTranscriptRenderer) && existsSync(exportTranscriptCss)) {
-    copyFileSync(
-      exportTranscriptRenderer,
-      join(distDir, 'export-transcript-document.js'),
-    );
-    copyFileSync(
-      exportTranscriptCss,
-      join(distDir, 'export-transcript-document.css'),
-    );
-    console.log('Copied HTML export renderer to dist/');
-  } else {
-    const missingExportTranscriptAssets = [
-      exportTranscriptRenderer,
-      exportTranscriptCss,
-    ].filter((assetPath) => !existsSync(assetPath));
-    console.warn(
-      `Warning: HTML export renderer assets not found at ${missingExportTranscriptAssets.join(', ')}; ` +
-        'dist/ will carry no HTML export renderer. ' +
-        'Run a full `npm run build` before bundling to include it.',
-    );
-  }
-
   // Stamp what the review sources looked like at build time. `/review` drives
   // the bundle, not the working tree, so a review command edited after this
   // point takes no effect — and without a record of what was built, the run

@@ -4,21 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  AgentTask,
+  Config,
+  MonitorTask,
+  ShellTask,
+  WorkflowSnapshot,
+  WorkflowTask,
+} from '@qwen-code/qwen-code-core';
 import {
   buildBackgroundEntryLabel,
+  MAX_RETAINED_TERMINAL_AGENTS,
+} from '@qwen-code/qwen-code-core/agents/background-tasks.js';
+import {
   getSubagentSessionDir,
   MAX_AGENT_TRACE_NODES,
-  MAX_RETAINED_TERMINAL_AGENTS,
   readAgentMetaAsync,
   sanitizeFilenameComponent,
-  snapshotArgsUnavailable,
-  type AgentTask,
-  type Config,
-  type MonitorTask,
-  type ShellTask,
-  type WorkflowSnapshot,
-  type WorkflowTask,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import { snapshotArgsUnavailable } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
 import {
   nextCronJobFireMs,
   type CronJob,

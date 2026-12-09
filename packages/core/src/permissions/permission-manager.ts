@@ -271,6 +271,7 @@ export class PermissionManager {
     deny: [],
   };
 
+  private readonly autoRuleOwners = new Set<object>();
   /**
    * Bounded 2-entry cache for pure data-sink heredoc partitioning and derived
    * body analyses shared across `hasRelevantRules`, `evaluate`,
@@ -282,11 +283,11 @@ export class PermissionManager {
   >();
 
   /**
-   * Allow rules temporarily removed while the user is in AUTO mode.
+   * Allow rules temporarily removed while any AUTO owner is active.
    * Populated by `stripDangerousRulesForAutoMode` (called from
    * `Config.setApprovalMode` on AUTO entry) and drained by
-   * `restoreDangerousRules` (called on AUTO exit). `undefined` means
-   * "not currently in AUTO mode" — distinct from "no rules stripped".
+   * `restoreDangerousRules` (after the last AUTO owner exits). `undefined` means
+   * "no AUTO owner remains" — distinct from "no rules stripped".
    */
   private strippedAllowRules?: {
     persistent: PermissionRule[];
@@ -2255,14 +2256,16 @@ export class PermissionManager {
   /**
    * Remove any allow rules whose breadth would defeat the AUTO classifier
    * (see {@link findDangerousAllowRules}) and stash them for restore.
-   * Idempotent — calling twice while in AUTO is a no-op. Deny rules are
+   * Idempotent per owner; the root uses this manager as its owner token.
+   * Child owners keep rules stripped after the root leaves AUTO. Deny rules are
    * never stripped; users intend deny rules as hard blocks regardless of
    * mode.
    */
-  stripDangerousRulesForAutoMode(): {
+  stripDangerousRulesForAutoMode(owner: object = this): {
     persistent: PermissionRule[];
     session: PermissionRule[];
   } {
+    this.autoRuleOwners.add(owner);
     if (this.strippedAllowRules) {
       return this.strippedAllowRules;
     }
@@ -2296,10 +2299,12 @@ export class PermissionManager {
 
   /**
    * Reverse of {@link stripDangerousRulesForAutoMode}: re-attach previously
-   * stripped allow rules to their original scope. Idempotent when not
-   * currently in AUTO.
+   * stripped allow rules to their original scope once the last owner releases.
+   * Releasing the same owner twice is harmless.
    */
-  restoreDangerousRules(): void {
+  restoreDangerousRules(owner: object = this): void {
+    this.autoRuleOwners.delete(owner);
+    if (this.autoRuleOwners.size > 0) return;
     if (!this.strippedAllowRules) return;
     if (this.strippedAllowRules.persistent.length > 0) {
       this.persistentRules.allow = [
@@ -2332,7 +2337,7 @@ export class PermissionManager {
   /**
    * Return a snapshot of currently-stashed dangerous allow rules.
    * Used by the UI to surface a "the following rules are disabled in AUTO
-   * mode" notice. Returns `undefined` when not currently in AUTO.
+   * mode" notice. Returns `undefined` when no AUTO owner holds the stash.
    */
   getStrippedDangerousRules():
     | {

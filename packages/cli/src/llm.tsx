@@ -55,8 +55,8 @@ import {
   buildDisabledSkillNamesProvider,
   buildEnabledSkillNamesProvider,
   loadCliConfig,
-  parseArguments,
 } from './config/config.js';
+import { parseArguments } from './config/parse-arguments.js';
 import type { DnsResolutionOrder } from './config/settings.js';
 import {
   ENV_CORRUPTED_PATH,

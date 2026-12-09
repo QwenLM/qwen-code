@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -84,6 +85,15 @@ class ManagedAgentStoreWiringTest {
                 assertThat(com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, name)).as(name).isNull();
             }
             assertThat(AopUtils.isAopProxy(com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, "configRecords"))).isTrue();
+        });
+    }
+
+    @Test
+    void autowiredConstructorHandsTheTracerToTheSharedRows() {
+        runner("").withBean(ManagedTracer.class, () -> mock(ManagedTracer.class)).run(context -> {
+            Object target = AopTestUtils.getUltimateTargetObject(context.getBean(ManagedAgentStore.class));
+            Object rows = com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, "storeRows");
+            assertThat(ReflectionTestUtils.getField(rows, "tracer")).isSameAs(context.getBean(ManagedTracer.class));
         });
     }
 

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { connect as netConnect, type AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
@@ -21,7 +22,12 @@ import {
 } from '@qwen-code/qwen-code-core/services/web-terminal-registry.js';
 import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 
-const IDENTITY = { token: 'test-token', leaseId: 'lease-1', epoch: 7 };
+const IDENTITY = {
+  token: 'test-token',
+  leaseId: 'lease-1',
+  epoch: 7,
+  tenantId: 'tenant-a',
+};
 const WORKSPACE_CWD = process.cwd();
 // Sampled once: the watchdogs, the ceiling and the self-test's arm must all
 // agree, and the load-average predicate can cross its threshold between
@@ -696,3 +702,107 @@ describe('ManagedRuntimeTerminals control', { timeout: TEST_CEILING }, () => {
     registry.release('reuse-id');
   });
 });
+
+describe(
+  'ManagedRuntimeTerminals runCommand',
+  { timeout: TEST_CEILING },
+  () => {
+    const commandId = (): string => `cmd-${Date.now()}-${randomUUID()}`;
+
+    it('preserves produced output when a command is aborted mid-run', async () => {
+      await start();
+      const controller = new AbortController();
+      const id = commandId();
+      const registry = (
+        terminals as unknown as { registry: WebTerminalRegistry }
+      ).registry;
+      const run = terminals!.runCommand(
+        'session-a',
+        id,
+        '.',
+        'echo user-shell-marker; sleep 30',
+        controller.signal,
+      );
+      // Wait until the marker is actually buffered before aborting, so the
+      // assertion observes output that existed prior to the abort.
+      await vi.waitFor(
+        () => {
+          expect(registry.readSnapshot(id)?.output).toContain(
+            'user-shell-marker',
+          );
+        },
+        { timeout: WAIT_TIMEOUT_MS },
+      );
+      controller.abort();
+      const result = await run;
+      expect(result.aborted).toBe(true);
+      expect(result.exitCode).toBe(TERMINAL_RELEASE_EXIT_CODE);
+      // The abort path must replay the bytes produced before the release; the
+      // regression released the session first and returned an empty body.
+      expect(result.output).toContain('user-shell-marker');
+    });
+
+    it('preserves produced output when a live command is terminated', async () => {
+      await start();
+      const id = commandId();
+      const registry = (
+        terminals as unknown as { registry: WebTerminalRegistry }
+      ).registry;
+      const run = terminals!.runCommand(
+        'session-a',
+        id,
+        '.',
+        'echo terminate-marker; sleep 30',
+        new AbortController().signal,
+      );
+      await vi.waitFor(
+        () => {
+          expect(registry.readSnapshot(id)?.output).toContain(
+            'terminate-marker',
+          );
+        },
+        { timeout: WAIT_TIMEOUT_MS },
+      );
+      // A Broker-driven terminate releases the registry entry while the
+      // command is still running; it must replay the buffered output instead
+      // of an empty body.
+      terminals!.control({
+        kind: 'terminal-terminate',
+        operationId: `terminal-attach:${id}:process`,
+        sessionKey: { tenantId: 'tenant-a', sessionId: 'session-a' },
+        targetOperationId: id,
+      });
+      const result = await run;
+      expect(result.exitCode).toBe(TERMINAL_RELEASE_EXIT_CODE);
+      expect(result.output).toContain('terminate-marker');
+    });
+
+    it('preserves produced output when the worker disposes a live command', async () => {
+      await start();
+      const id = commandId();
+      const registry = (
+        terminals as unknown as { registry: WebTerminalRegistry }
+      ).registry;
+      const run = terminals!.runCommand(
+        'session-a',
+        id,
+        '.',
+        'echo dispose-marker; sleep 30',
+        new AbortController().signal,
+      );
+      await vi.waitFor(
+        () => {
+          expect(registry.readSnapshot(id)?.output).toContain('dispose-marker');
+        },
+        { timeout: WAIT_TIMEOUT_MS },
+      );
+      // The worker close path releases every live session without the
+      // terminate/abort capture; it must replay the buffered output instead
+      // of an empty body.
+      terminals!.dispose();
+      const result = await run;
+      expect(result.exitCode).toBe(TERMINAL_RELEASE_EXIT_CODE);
+      expect(result.output).toContain('dispose-marker');
+    });
+  },
+);

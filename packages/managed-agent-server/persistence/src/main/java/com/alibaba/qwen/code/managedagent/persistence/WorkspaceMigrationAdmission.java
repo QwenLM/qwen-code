@@ -203,17 +203,17 @@ final class WorkspaceMigrationAdmission {
             WorkspaceRecoveryProtocol.check(tenant.equals(head[0]) && session.equals(head[1]), "migration_identity_conflict");
             workspace = head[2];
         }
-        if (workspace == null) {
-            return null;
-        }
-        String expectedWorkspace = workspace;
+        return workspace == null ? null : workspaceStorage(jdbc, tenant, workspace);
+    }
+
+    static String workspaceStorage(JdbcTemplate jdbc, String tenant, String workspace) {
         var registry = jdbc.query("SELECT tenant_id, workspace_id, storage_id FROM ma_workspace WHERE tenant_id = ? AND workspace_id = ?",
                 (row, index) -> new String[] {row.getString("tenant_id"), row.getString("workspace_id"), row.getString("storage_id")}, tenant, workspace);
         if (registry.isEmpty()) {
             return null;
         }
         var row = registry.getFirst();
-        WorkspaceRecoveryProtocol.check(tenant.equals(row[0]) && expectedWorkspace.equals(row[1]), "migration_identity_conflict");
+        WorkspaceRecoveryProtocol.check(tenant.equals(row[0]) && workspace.equals(row[1]), "migration_identity_conflict");
         return row[2];
     }
 }

@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -24,41 +24,42 @@ const sessionScanVendorDir = path.join(packageRoot, 'vendor', 'session-scan');
  * Remove quarantine attribute and set executable permissions on macOS/Linux
  * This script never throws errors to avoid blocking npm workflows.
  */
-function setupRipgrepBinaries() {
+export function setupRipgrepBinaries({
+  platform = process.platform,
+  arch = process.arch,
+  vendorDir: targetVendorDir = vendorDir,
+} = {}) {
   try {
-    if (!fs.existsSync(vendorDir)) {
+    if (!fs.existsSync(targetVendorDir)) {
       console.log('ℹ Vendor directory not found, skipping ripgrep setup');
-      return;
+      return false;
     }
-
-    const platform = process.platform;
-    const arch = process.arch;
 
     // Determine the binary directory based on platform and architecture
     let binaryDir;
     if (platform === 'darwin' || platform === 'linux') {
       const archStr = arch === 'x64' || arch === 'arm64' ? arch : null;
       if (archStr) {
-        binaryDir = path.join(vendorDir, `${archStr}-${platform}`);
+        binaryDir = path.join(targetVendorDir, `${archStr}-${platform}`);
       }
     } else if (platform === 'win32') {
       // Windows doesn't need these fixes
       console.log('ℹ Windows detected, skipping ripgrep setup');
-      return;
+      return false;
     }
 
     if (!binaryDir || !fs.existsSync(binaryDir)) {
       console.log(
         `ℹ Binary directory not found for ${platform}-${arch}, skipping ripgrep setup`,
       );
-      return;
+      return false;
     }
 
     const rgBinary = path.join(binaryDir, 'rg');
 
     if (!fs.existsSync(rgBinary)) {
       console.log(`ℹ Ripgrep binary not found at ${rgBinary}, skipping setup`);
-      return;
+      return false;
     }
 
     try {
@@ -69,7 +70,7 @@ function setupRipgrepBinaries() {
       // On macOS, remove quarantine attribute
       if (platform === 'darwin') {
         try {
-          execSync(`xattr -d com.apple.quarantine "${rgBinary}"`, {
+          execFileSync('xattr', ['-d', 'com.apple.quarantine', rgBinary], {
             stdio: 'pipe',
           });
           console.log(`✓ Removed quarantine attribute from ${rgBinary}`);
@@ -78,17 +79,20 @@ function setupRipgrepBinaries() {
           console.log('ℹ Quarantine attribute not present or already removed');
         }
       }
+      return true;
     } catch (error) {
       console.log(
         `⚠ Could not complete ripgrep setup: ${error.message || 'Unknown error'}`,
       );
       console.log('  This is not critical - ripgrep may still work correctly');
+      return false;
     }
   } catch (error) {
     console.log(
       `⚠ Ripgrep setup encountered an issue: ${error.message || 'Unknown error'}`,
     );
     console.log('  Continuing anyway - this should not affect functionality');
+    return false;
   }
 }
 
@@ -140,7 +144,7 @@ export function setupSessionScanBinary({
     console.log(`✓ Set executable permissions on ${binary}`);
     if (platform === 'darwin') {
       try {
-        execSync(`xattr -d com.apple.quarantine "${binary}"`, {
+        execFileSync('xattr', ['-d', 'com.apple.quarantine', binary], {
           stdio: 'pipe',
         });
       } catch {

@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WakeStamp;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
@@ -24,6 +25,7 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.State;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,6 +40,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import javax.sql.DataSource;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -55,6 +58,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 public class HarnessPlacementStoreTest {
     protected JdbcTemplate jdbc;
@@ -292,6 +296,46 @@ public class HarnessPlacementStoreTest {
         assertThat(placements.findActivePlacementEpochs("pod-a", "boot-a", query)).isEmpty();
         assertThat(placements.findActivePlacementEpochs("pod-b", "boot-b", query))
                 .containsExactlyEntriesOf(Map.of(new SessionKey(TENANT, sessionD), 1L));
+    }
+
+    @Test
+    void findPlacedWorkspacesReturnsOnlyPlacedSessionsWithStoredWorkspaces() {
+        String released = "22222222-2222-4222-8222-222222222222";
+        String noWorkspace = "33333333-3333-4333-8333-333333333333";
+        String unplaced = "44444444-4444-4444-8444-444444444444";
+        for (String extra : List.of(released, noWorkspace, unplaced)) {
+            jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
+                    + " VALUES (?, ?, 'qwen-code', 1, 1)", TENANT, extra);
+        }
+        byte[] ref = "ref".getBytes(StandardCharsets.UTF_8);
+        String bindWorkspace = "UPDATE ma_session SET workspace_id = ?, workspace_generation = 1,"
+                + " workspace_storage_id = 'storage', cwd_relative = '', context_config_ref = ?,"
+                + " context_revision = 1, workspace_config_ref = ?, workspace_policy_ref = ?"
+                + " WHERE tenant_id = ? AND session_id = ?";
+        jdbc.update(bindWorkspace, "ws-a", ref, ref, ref, TENANT, SESSION);
+        jdbc.update(bindWorkspace, "ws-b", ref, ref, ref, TENANT, released);
+        jdbc.update(bindWorkspace, "ws-unplaced", ref, ref, ref, TENANT, unplaced);
+
+        place("pod-a", "boot-a");
+        tx.execute(status -> placements.claim(TENANT, released,
+                new Placement(TENANT, released, "ws-b", null, null, 0, "UNASSIGNED"), "pod-a", "boot-a"));
+        jdbc.update("UPDATE ma_session SET harness_placement_state = 'RELEASED'"
+                + " WHERE tenant_id = ? AND session_id = ?", TENANT, released);
+        tx.execute(status -> placements.claim(TENANT, noWorkspace,
+                new Placement(TENANT, noWorkspace, null, null, null, 0, "UNASSIGNED"), "pod-a", "boot-a"));
+
+        assertThat(placements.findPlacedWorkspaces(null)).isEmpty();
+        assertThat(placements.findPlacedWorkspaces(List.of())).isEmpty();
+        assertThat(placements.findPlacedWorkspaces(List.of(
+                new SessionKey(TENANT, SESSION),
+                new SessionKey(TENANT, released),
+                new SessionKey(TENANT, noWorkspace),
+                new SessionKey(TENANT, unplaced),
+                new SessionKey(TENANT, "missing"),
+                new SessionKey(TENANT, SESSION))))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(
+                        new SessionKey(TENANT, SESSION), "ws-a",
+                        new SessionKey(TENANT, released), "ws-b"));
     }
 
     @Test
@@ -813,6 +857,42 @@ public class HarnessPlacementStoreTest {
         assertThat(jdbc.queryForMap("SELECT harness_claim_requested_at, harness_claim_reserved_until FROM ma_session"))
                 .containsEntry("harness_claim_requested_at", null)
                 .containsEntry("harness_claim_reserved_until", null);
+    }
+
+    // #19580: otherwise pollers open Sessions for Turns that are already gone while newer Turns time out.
+    @ParameterizedTest
+    @CsvSource({"fail,false,false", "cancel,false,false", "fail,true,true"})
+    void aTurnThatEndsBeforeItsSubmissionWithdrawsItsDemand(String end, boolean submitted, boolean kept) {
+        var agents = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(),
+                Clock.systemUTC(), events -> {}, mock(JdbcManagedWorkspaceRegistry.class), new ManagedAgentProperties(),
+                new SdkHarnessRules());
+        String session = tx.execute(status -> agents.insertSessionCommand(TENANT, "CREATE_SESSION", "create", "digest",
+                "qwen-code", "1", null, List.of(), null)).sessionId();
+        String turn = tx.execute(status -> agents.insertTurnCommand(TENANT, "SUBMIT", "submit", "digest", session,
+                List.of(Map.of("type", "text", "text", "hi")), "payload")).turnId();
+        tx.execute(status -> agents.claimTurn(TENANT, session, turn, "owner", Duration.ofSeconds(30)).orElseThrow());
+        tx.execute(status -> placements.recordDemand(TENANT, session));
+        if (submitted) {
+            tx.executeWithoutResult(status -> agents.markSubmissionAttempted(TENANT, session, turn, "owner"));
+        }
+
+        // A worker that lost the Turn changes nothing.
+        tx.executeWithoutResult(status -> agents.failTurn(TENANT, session, turn, "other", "code", "message"));
+        assertThat(placements.findClaimCandidates(10)).hasSize(1);
+        tx.executeWithoutResult(status -> {
+            if ("cancel".equals(end)) {
+                agents.cancelBeforeAdmission(TENANT, session, turn, "owner");
+            } else {
+                agents.failTurn(TENANT, session, turn, "owner", "code", "message");
+            }
+        });
+        assertThat(jdbc.queryForObject("SELECT status FROM ma_turn WHERE tenant_id = ? AND turn_id = ?", String.class,
+                TENANT, turn)).isEqualTo("cancel".equals(end) ? "CANCELLED" : "FAILED");
+        assertThat(placements.findClaimCandidates(10)).hasSize(kept ? 1 : 0);
+
+        // Work that still waits for the Session asks again.
+        tx.execute(status -> placements.recordDemand(TENANT, session));
+        assertThat(placements.findClaimCandidates(10)).hasSize(1);
     }
 
     @Test

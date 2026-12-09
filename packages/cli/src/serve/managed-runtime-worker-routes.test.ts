@@ -24,6 +24,7 @@ import {
 } from './managed-workspace-activation.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { MANAGED_TERMINAL_WORKER_ROUTE } from './managed-terminal-routes.js';
+import { MANAGED_USER_SHELL_WORKER_ROUTE } from './managed-user-shell-routes.js';
 import { OWNED_MANAGED_RUNTIME_ROUTES } from './managed-runtime-attestation-contract.js';
 import { MANAGED_CONTEXT_WORKER_ROUTES } from './managed-context-worker.js';
 import { MANAGED_RUNTIME_PROVIDER_ROUTE } from './managed-runtime-provider-protocol.js';
@@ -263,6 +264,7 @@ describe('resolveManagedRuntimeWorkerRoutePlan', () => {
       keys([
         ...MANAGED_CONTEXT_WORKER_ROUTES,
         MANAGED_TERMINAL_WORKER_ROUTE,
+        MANAGED_USER_SHELL_WORKER_ROUTE,
         ...MANAGED_RUNTIME_TOOL_V4_ROUTES,
         ...MANAGED_TOOL_RESULT_ROUTES,
         PUBLICATION_INSTALL_ROUTE,
@@ -398,6 +400,7 @@ const UNIVERSE = keys([
   ...MANAGED_CONTEXT_WORKER_ROUTES,
   ...MANAGED_RUNTIME_TOOL_V4_ROUTES,
   MANAGED_TERMINAL_WORKER_ROUTE,
+  MANAGED_USER_SHELL_WORKER_ROUTE,
   ...MANAGED_TOOL_RESULT_ROUTES,
   ...EXTENSION_ROUTES,
   ...CSI_ROUTES,
