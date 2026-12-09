@@ -367,9 +367,9 @@ describe('Aliyun OIDC RAM release policy prefixes', () => {
         /upload-aliyun-oss-assets\.js(?:\\\r?\n|[^\n])*/g,
       )) {
         for (const match of invocation[0].matchAll(
-          /--prefix\s+(?:"([^"]+)"|'([^']+)')/g,
+          /--prefix(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s"']+))/g,
         )) {
-          targets.add(match[1] ?? match[2]);
+          targets.add(match[1] ?? match[2] ?? match[3]);
         }
       }
       for (const match of content.matchAll(
@@ -379,7 +379,7 @@ describe('Aliyun OIDC RAM release policy prefixes', () => {
       }
       if (content.includes('run-release-step.sh publish-export-renderer')) {
         for (const match of rendererScript.matchAll(
-          /const objectKey = `([^`]+)`/g,
+          /^\s*const objectKey = `([^`]+)`/gm,
         )) {
           targets.add(match[1]);
         }
