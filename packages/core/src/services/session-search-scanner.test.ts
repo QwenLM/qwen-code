@@ -928,6 +928,132 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     expect(spawnCalls).toEqual([]);
   });
 
+  it('spawns the explicitly supplied helper after the pre-stat yield and keeps its result', async () => {
+    writeRawSession(
+      SESSION_1,
+      JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'u1',
+          message: {
+            role: 'user',
+            parts: [{ text: 'yielded-spawn-needle' }],
+          },
+        }),
+      ) + '\n',
+    );
+    for (let i = 0; i < 63; i++) {
+      const fillerId = `9c0e8400-e29b-41d4-a716-44655544${String(i).padStart(4, '0')}`;
+      writeRawSession(
+        fillerId,
+        JSON.stringify(
+          makeRecord(fillerId, {
+            uuid: `s${i}`,
+            message: { role: 'user', parts: [{ text: 'unrelated filler' }] },
+          }),
+        ) + '\n',
+      );
+    }
+    const fakeBin = path.join(runtimeBaseDir, 'yielded-spawn-helper');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '65');
+    vi.stubEnv('QWEN_SESSION_SEARCH_MIN_BYTES', '1');
+
+    const spawnCalls: string[] = [];
+    const fakeSpawn = ((command: string) => {
+      spawnCalls.push(command);
+      const child = new EventEmitter() as ReturnType<SessionSearchSpawn>;
+      const stdout = new PassThrough();
+      const stdin = new PassThrough();
+      Object.assign(child, {
+        stdout,
+        stdin,
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        kill: () => {
+          Object.assign(child, { killed: true });
+          return true;
+        },
+      });
+      // A complete helper run that finds nothing. The JavaScript track
+      // would find SESSION_1, so an empty result can only come from here.
+      setImmediate(() => {
+        stdout.write('{"version":1,"type":"header"}\n');
+        stdout.write('{"type":"done"}\n');
+        stdout.end();
+        child.emit('close', 0, null);
+      });
+      return child;
+    }) as unknown as SessionSearchSpawn;
+    setSessionSearchSpawnForTesting(fakeSpawn);
+    const abort = new AbortController();
+
+    const hits = await searchSessionContentInDir({
+      chatsDir: chatsDir(),
+      query: 'yielded-spawn-needle',
+      searchOptions: { signal: abort.signal },
+      belongsToProject: async () => true,
+      binaryPath: fakeBin,
+    });
+
+    expect(spawnCalls).toEqual([fs.realpathSync(fakeBin)]);
+    expect(hits).toEqual([]);
+    setSessionSearchSpawnForTesting(undefined);
+  });
+
+  it('does not spawn a helper whose earlier resolution a concurrent scan retired', async () => {
+    const fakeBin = path.join(runtimeBaseDir, 'retired-reused-resolution');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+
+    const spawnCalls: string[] = [];
+    let scanner: typeof import('./session-scanner.js') | undefined;
+    vi.resetModules();
+    try {
+      const mod = await import('./session-search-scanner.js');
+      const scannerMod = await import('./session-scanner.js');
+      scanner = scannerMod;
+      mod.setSessionSearchSpawnForTesting(((command: string) => {
+        spawnCalls.push(command);
+        throw new Error('unexpected search spawn');
+      }) as unknown as SessionSearchSpawn);
+      // The resolution is taken first; a catalog scan then retires the same
+      // helper (ENOENT) before the result is passed on.
+      const resolved = scannerMod.resolveSessionScanner(fakeBin);
+      expect(resolved).toBe(fs.realpathSync(fakeBin));
+      scannerMod.setSessionScannerExecFileForTesting(((
+        _file: string,
+        _args: readonly string[],
+        _opts: unknown,
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        cb(Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }), '');
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile);
+      await scannerMod.scanCatalogWithRust(chatsDir(), { binaryPath: fakeBin });
+
+      const hits = await mod.searchSessionsWithRust({
+        chatsDir: chatsDir(),
+        lowerQuery: 'retired-reused-resolution-needle',
+        maxFiles: 100,
+        maxResults: 20,
+        belongsToProject: async () => true,
+        resolvedBinaryPath: resolved,
+      });
+
+      expect(hits).toBeUndefined();
+      expect(spawnCalls).toEqual([]);
+    } finally {
+      scanner?.resetSessionScannerCacheForTesting();
+      vi.resetModules();
+    }
+  });
+
   it('retires permanent exit codes (2 and 127) while keeping transient exit code 1 retryable', async () => {
     const runTwice = async (exitCode: number, binName: string) => {
       const fakeBin = path.join(runtimeBaseDir, binName);

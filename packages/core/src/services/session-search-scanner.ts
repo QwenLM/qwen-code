@@ -550,7 +550,13 @@ export async function searchSessionsWithRust(options: {
   belongsToProject: ProjectMembershipCheck;
   signal?: AbortSignal;
   binaryPath?: string;
-  /** Path already returned by `resolveSessionScanner(binaryPath)` for this search. */
+  /**
+   * A path already returned by `resolveSessionScanner(binaryPath)`. It is
+   * equivalent to a fresh call only while nothing else can have run in
+   * between: the search passes its gate result only when its pre-stat pass did
+   * not yield. A caller that passes a result taken before an `await` relies on
+   * the retired-set check inside the function.
+   */
   resolvedBinaryPath?: string;
 }): Promise<SessionContentSearchHit[] | undefined> {
   const {
@@ -570,7 +576,8 @@ export async function searchSessionsWithRust(options: {
   // a second one here. The search passes its gate result only when no await ran
   // in between; a caller that passes an older result still gets the retired-set
   // check below, because a catalog or project-ID scan may have retired the
-  // helper since.
+  // helper since. No in-repo caller passes a result across an `await` today;
+  // the check is pinned by the direct call in the regression suite.
   const binary = resolvedBinaryPath ?? resolveSessionScanner(binaryPath);
   if (
     !binary ||
@@ -977,9 +984,11 @@ export async function searchSessionContentInDir(options: {
       signal,
       binaryPath,
       // Reuse the gate's resolution only when nothing could have run in
-      // between. After a yield the helper path, the disable switch and the
-      // scanner's retired set may all have changed, so the Rust step resolves
-      // again itself, as it did before the gate started passing its result.
+      // between. After a yield the helper path, the scanner's disable switch
+      // (`QWEN_DISABLE_RUST_SESSION_SCAN`) and the scanner's retired set may
+      // all have changed, so the Rust step resolves again itself, as it did
+      // before the gate started passing its result. The search switch
+      // (`QWEN_DISABLE_RUST_SESSION_SEARCH`) is read once, at the gate.
       resolvedBinaryPath: preStatYielded ? undefined : resolvedBinaryPath,
     });
     if (rustHits !== undefined) {
