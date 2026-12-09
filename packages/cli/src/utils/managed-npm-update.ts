@@ -151,6 +151,11 @@ function resolveNpmGlobalConfigPath(): string {
   return output;
 }
 
+// Both mirror-lag paths (a failed explicit retry, and npm silently skipping an
+// unsynced optional dependency) must name the same remedy.
+const NATIVE_MIRROR_GUIDANCE =
+  'your npm registry mirror may not have synced it yet; wait for the mirror to sync, or point the scope at a registry that has it by setting `@qwen-code:registry=https://registry.npmjs.org` and `replace-registry-host=never` in ~/.npmrc';
+
 function readBaseInstallation(bootstrapPath: string): {
   version: string;
   ctimeMs: number;
@@ -234,7 +239,7 @@ async function validateInstallation(
     const nativeSpec = declaredNativePlatformPackage(manifest);
     if (nativeSpec && resolveNativePlatformPackageRoot(root) === null) {
       throw new Error(
-        `Installed package is missing platform native package ${nativeSpec.packageName}@${nativeSpec.version}`,
+        `Installed package is missing platform native package ${nativeSpec.packageName}@${nativeSpec.version} (${NATIVE_MIRROR_GUIDANCE})`,
       );
     }
   }
@@ -438,10 +443,9 @@ export function prepareManagedNpmUpdate(
       '--package-lock=false',
       '--no-audit',
       '--no-fund',
-      // With a scoped `@qwen-code:registry`, npm's default host replacement
-      // pulls this scope's tarballs back onto the top-level mirror, which 404s
-      // while that mirror has not synced the version. Decided here, before the
-      // spec, so the `--prefer-online` retry inherits the same choice.
+      // No `--replace-registry-host` override: pacote applies that option
+      // host-wide, so forcing it would reroute every non-@qwen-code tarball
+      // off a pass-through mirror.
       `${PACKAGE_NAME}@${version}`,
     ],
   };
@@ -507,7 +511,7 @@ export async function stageManagedNpmUpdate(
         await runNpmInstall(retryArgs, update.stagingDir, env, spawnFn);
       } catch (error) {
         throw new Error(
-          `Platform native package ${nativeSpec.packageName}@${nativeSpec.version} could not be installed (your npm registry mirror may not have synced it yet; wait for the mirror to sync, or point the scope at a registry that has it by setting \`@qwen-code:registry=https://registry.npmjs.org\` and \`replace-registry-host=never\` in ~/.npmrc): ${error instanceof Error ? error.message : String(error)}`,
+          `Platform native package ${nativeSpec.packageName}@${nativeSpec.version} could not be installed (${NATIVE_MIRROR_GUIDANCE}): ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }

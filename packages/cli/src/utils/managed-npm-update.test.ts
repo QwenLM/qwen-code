@@ -1069,6 +1069,41 @@ describe('managed npm update', () => {
   );
 
   it.skipIf(!currentNativePkg)(
+    'gives the mirror remedy when npm silently skips the unsynced native package',
+    async () => {
+      const root = makeTemporaryDirectory();
+      const bootstrap = writeBaseInstallation(root);
+      // Both attempts exit 0 without landing the native package: npm skipped
+      // the optional dependency because the mirror lacks its packument.
+      const spawnFn = vi.fn(
+        (
+          _command: string,
+          args: readonly string[],
+        ): ReturnType<typeof spawn> => {
+          const stagingDir = args[args.indexOf('--prefix') + 1]!;
+          writeInstallation(stagingDir, '2.0.0', {
+            declareNativeVersion: '2.0.0',
+          });
+          const child = new EventEmitter();
+          queueMicrotask(() => child.emit('close', 0));
+          return child as ReturnType<typeof spawn>;
+        },
+      );
+
+      await expect(
+        stageManagedNpmUpdate(
+          '2.0.0',
+          bootstrap,
+          path.join(root, 'updates'),
+          spawnFn as unknown as typeof spawn,
+        ),
+      ).rejects.toThrow(
+        /missing platform native package.*@qwen-code:registry=https:\/\/registry\.npmjs\.org.*replace-registry-host=never/,
+      );
+    },
+  );
+
+  it.skipIf(!currentNativePkg)(
     'rejects direct activation when a staged payload omits its declared native package',
     async () => {
       const root = makeTemporaryDirectory();
