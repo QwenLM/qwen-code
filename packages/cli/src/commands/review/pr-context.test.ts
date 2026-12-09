@@ -1256,7 +1256,7 @@ describe('blockerSection — both channels, and the budget', () => {
     const withRefs = (n: number) => ({
       id: n,
       user: { login: 'r' },
-      body: `**[Critical]** blocker ${n} — see \`src/a${n}.ts:10\`, \`src/b${n}.ts:20\`. ${'y'.repeat(3700)}`,
+      body: `**[Critical]** blocker ${n} — see \`src/a${n}.ts:10\`, \`src/b${n}.ts:20\`. ${'y'.repeat(3650)} TAIL${n}`,
     });
     const md = buildMarkdown(
       '1',
@@ -1270,9 +1270,13 @@ describe('blockerSection — both channels, and the budget', () => {
       md.indexOf('## Blockers to re-check'),
       md.indexOf('## Description'),
     );
-    // All four bodies fit by themselves. The headings and references push
-    // the fourth over the section budget.
+    // With the references charged, the first three fit and the fourth degrades.
+    for (const n of [1, 2, 3]) {
+      expect(section).toContain(`TAIL${n}`);
+    }
+    expect(section).not.toContain('TAIL4');
     expect(section).toContain('comment-body 4 --kind issue --repo o/r');
+    expect(section.match(/section budget spent/g)).toHaveLength(1);
     // And the section stays inside the window one read returns.
     expect(section.length).toBeLessThan(25_000);
   });
