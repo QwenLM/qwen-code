@@ -1,8 +1,17 @@
 package com.alibaba.qwen.code.managedagent.config;
 
+import com.alibaba.qwen.code.managedagent.api.ManagedSessionStoreController;
 import com.alibaba.qwen.code.managedagent.api.RequestIdFilter;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitReceipt;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
+import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionResourceObjects;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedNativeJournalSnapshots;
+import com.alibaba.qwen.code.runtimebroker.http.RuntimeBrokerHttpController;
 import io.micrometer.tracing.Tracer;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
@@ -22,6 +31,7 @@ import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpHeaders;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
@@ -35,7 +45,10 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class ManagedTelemetryIntegrationTest {
     private static final String TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -306,6 +319,139 @@ class ManagedTelemetryIntegrationTest {
         filter.doFilter(request, response, chain);
         assertThat(observedTraceId.get()).isEqualTo(TRACE_ID);
         assertThat(MDC.get("traceId")).isNull();
+    }
+
+    @Test
+    void requestIdFilterActivatesInboundTraceContextForNonBrokerPathsAndCleansUp() {
+        InMemorySpanExporter exporter = InMemorySpanExporter.create();
+        new ApplicationContextRunner()
+                .withUserConfiguration(
+                        PropertiesConfiguration.class,
+                        ManagedTelemetryConfiguration.class,
+                        RequestIdFilter.class)
+                .withBean("testSpanExporter", SpanExporter.class, () -> exporter)
+                .withPropertyValues(
+                        "qwen.managed-agent.telemetry.enabled=true",
+                        "qwen.managed-agent.telemetry.otlp-endpoint=")
+                .run(context -> {
+                    ManagedTracer tracer = context.getBean(ManagedTracer.class);
+                    RequestIdFilter filter = context.getBean(RequestIdFilter.class);
+                    MockHttpServletRequest request = new MockHttpServletRequest(
+                            "POST", "/internal/managed-session-store/v1/sessions/s1/transactions:commit");
+                    request.addHeader(TraceContext.TRACEPARENT, "00-" + TRACE_ID + "-" + SPAN_ID + "-00");
+                    request.addHeader(TraceContext.TRACESTATE, "vendor=harness");
+                    MockHttpServletResponse response = new MockHttpServletResponse();
+
+                    AtomicReference<String> observedMdcTraceId = new AtomicReference<>();
+                    AtomicReference<String> observedMdcSpanId = new AtomicReference<>();
+                    FilterChain chain = (req, res) -> {
+                        observedMdcTraceId.set(MDC.get("traceId"));
+                        observedMdcSpanId.set(MDC.get("spanId"));
+                        try (ManagedTracer.SpanScope ignored = tracer
+                                .spanBuilder("managed_agent.session_store.commit")
+                                .start()) {
+                            assertThat(tracer.currentContext()).isPresent();
+                        }
+                    };
+
+                    MDC.clear();
+                    filter.doFilter(request, response, chain);
+
+                    assertThat(observedMdcTraceId.get()).isEqualTo(TRACE_ID);
+                    assertThat(observedMdcSpanId.get()).isEqualTo(SPAN_ID);
+                    assertThat(tracer.currentContext()).isEmpty();
+                    assertThat(MDC.get("traceId")).isNull();
+                    assertThat(MDC.get("spanId")).isNull();
+
+                    context.getBean(SdkTracerProvider.class).forceFlush().join(5, TimeUnit.SECONDS);
+                    List<SpanData> spans = exporter.getFinishedSpanItems();
+                    assertThat(spans).hasSize(1);
+                    SpanData commit = spans.getFirst();
+                    assertThat(commit.getName()).isEqualTo("managed_agent.session_store.commit");
+                    assertThat(commit.getTraceId()).isEqualTo(TRACE_ID);
+                    assertThat(commit.getParentSpanId()).isEqualTo(SPAN_ID);
+                });
+    }
+
+    @Test
+    void requestIdFilterSkipsActivatingTraceContextForRuntimeBrokerPaths() {
+        InMemorySpanExporter exporter = InMemorySpanExporter.create();
+        new ApplicationContextRunner()
+                .withUserConfiguration(PropertiesConfiguration.class, ManagedTelemetryConfiguration.class)
+                .withBean("testSpanExporter", SpanExporter.class, () -> exporter)
+                .withPropertyValues(
+                        "qwen.managed-agent.telemetry.enabled=true",
+                        "qwen.managed-agent.telemetry.otlp-endpoint=")
+                .run(context -> {
+                    ManagedTracer tracer = context.getBean(ManagedTracer.class);
+                    RequestIdFilter filter = new RequestIdFilter(tracer);
+                    MockHttpServletRequest request = new MockHttpServletRequest(
+                            "POST", RuntimeBrokerHttpController.ROUTE_PREFIX + "/executions/e1:start");
+                    request.addHeader(TraceContext.TRACEPARENT, "00-" + TRACE_ID + "-" + SPAN_ID + "-01");
+                    MockHttpServletResponse response = new MockHttpServletResponse();
+
+                    AtomicReference<Boolean> hadCurrentContext = new AtomicReference<>();
+                    AtomicReference<String> observedTraceId = new AtomicReference<>();
+                    FilterChain chain = (req, res) -> {
+                        hadCurrentContext.set(tracer.currentContext().isPresent());
+                        observedTraceId.set(MDC.get("traceId"));
+                    };
+
+                    MDC.clear();
+                    filter.doFilter(request, response, chain);
+
+                    assertThat(hadCurrentContext.get()).isFalse();
+                    assertThat(observedTraceId.get()).isEqualTo(TRACE_ID);
+                    assertThat(MDC.get("traceId")).isNull();
+                });
+    }
+
+    @Test
+    void sessionStoreCommitExtractsInboundTraceparentWhenNoActiveContext() {
+        InMemorySpanExporter exporter = InMemorySpanExporter.create();
+        new ApplicationContextRunner()
+                .withUserConfiguration(PropertiesConfiguration.class, ManagedTelemetryConfiguration.class)
+                .withBean("testSpanExporter", SpanExporter.class, () -> exporter)
+                .withPropertyValues(
+                        "qwen.managed-agent.telemetry.enabled=true",
+                        "qwen.managed-agent.telemetry.otlp-endpoint=")
+                .run(context -> {
+                    ManagedTracer tracer = context.getBean(ManagedTracer.class);
+                    JdbcManagedSessionStore store = mock(JdbcManagedSessionStore.class);
+                    CommitReceipt receipt = new CommitReceipt(
+                            55L, "tx-1", "cmd-1", "append_record", 1L, 1L, 1L, "sha256:abc", false);
+                    when(store.commit(eq("tenant-1"), eq("session-1"), eq("writer-token"), any(), any()))
+                            .thenReturn(receipt);
+
+                    ManagedSessionStoreController controller = new ManagedSessionStoreController(
+                            store,
+                            mock(JdbcManagedUserMessageStore.class),
+                            mock(ManagedNativeJournalSnapshots.class),
+                            mock(JdbcSessionResourceObjects.class));
+                    controller.configureTracer(tracer);
+
+                    HttpHeaders headers = new HttpHeaders();
+                    headers.add(TraceContext.TRACEPARENT, "00-" + TRACE_ID + "-" + SPAN_ID + "-01");
+                    headers.add(TraceContext.TRACESTATE, "vendor=harness");
+
+                    CommitReceipt actual = controller.commit(
+                            new TenantContext("tenant-1", "actor-1"),
+                            "session-1",
+                            "writer-token",
+                            mock(CommitTransactionRequest.class),
+                            headers);
+                    assertThat(actual.journalRevision()).isEqualTo(55L);
+
+                    context.getBean(SdkTracerProvider.class).forceFlush().join(5, TimeUnit.SECONDS);
+                    List<SpanData> spans = exporter.getFinishedSpanItems();
+                    assertThat(spans).hasSize(1);
+                    SpanData commit = spans.getFirst();
+                    assertThat(commit.getName()).isEqualTo("managed_agent.session_store.commit");
+                    assertThat(commit.getTraceId()).isEqualTo(TRACE_ID);
+                    assertThat(commit.getParentSpanId()).isEqualTo(SPAN_ID);
+                    assertThat(commit.getAttributes().get(AttributeKey.longKey("managed_agent.journal_revision")))
+                            .isEqualTo(55L);
+                });
     }
 
     @Test

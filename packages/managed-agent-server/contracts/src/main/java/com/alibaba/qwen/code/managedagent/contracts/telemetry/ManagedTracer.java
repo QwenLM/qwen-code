@@ -33,6 +33,14 @@ public interface ManagedTracer {
 
     Optional<TraceContext> currentContext();
 
+    /**
+     * Activates an extracted remote {@link TraceContext} on the current thread so downstream spans
+     * inherit its trace and parent identifiers even when no upstream HTTP observation filter ran.
+     */
+    default Scope makeCurrent(TraceContext context) {
+        return () -> {};
+    }
+
     default TraceContext extract(Function<String, String> headerGetter) {
         if (headerGetter == null || !isEnabled()) {
             return null;
@@ -106,6 +114,18 @@ public interface ManagedTracer {
 
         /** Starts the span without activating a thread-local scope, for async completion chains. */
         SpanHandle startDetached();
+
+        /** Runs the work in the span. A failure is recorded by type only: its message may quote a payload. */
+        default <T> T call(Function<SpanHandle, T> work) {
+            try (SpanScope span = start()) {
+                try {
+                    return work.apply(span);
+                } catch (RuntimeException | Error failure) {
+                    span.setError(failure.getClass().getSimpleName(), null);
+                    throw failure;
+                }
+            }
+        }
     }
 
     interface Scope extends AutoCloseable {
