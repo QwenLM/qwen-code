@@ -179,5 +179,5 @@ The rows for `session-restore.ts`, `worktree-ownership-op.ts` and the four §1 t
 
 ## Open questions
 
-- Inherited from the master design (manual-push ledger); none decided here. Default-on timing and the `cancelled`/`stale` CI predicates were settled on 2026-11-14: off by default, and core's predicate kept.
+- Inherited from the master design (manual-push ledger); none decided here. Default-on timing and the `cancelled`/`stale` CI predicates were originally settled on 2026-11-14 (off by default, older core predicate retained); the CI predicate was **superseded on 2026-12-08**: core's `aggregateChecks` and `parseGhPrView` now exclude `CANCELLED`/`STALE` and collapse per-check reruns (see master design decision 5).
 - Whether the `gh` hosts enumeration should cache across ticks. Proposed: read once per deps build, since a host added while the daemon runs is an operator action that a restart already covers; revisit if PR B's alias needs live channel hosting changes.

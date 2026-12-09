@@ -180,17 +180,14 @@ describe('touch follow-up chip theme tokens', () => {
   });
 });
 
-describe('Collapsed composer FAB hierarchy', () => {
-  // The stop FAB sits beside the primary expand FAB on the collapsed bar; a
-  // colored border or running-blue glyph here reads as the tap target and
-  // gets hit by mistake. Pin the stop rule to exactly the muted glyph so a
-  // re-colored border or status color cannot creep back.
-  it('keeps the stop FAB muted and neutral-bordered beside expand', () => {
-    const stop = findRules(appCss, '.collapsedComposerStopButton');
-    expect(stop).toHaveLength(1);
-    expect([...stop[0]!.entries()]).toEqual([
-      ['color', 'var(--muted-foreground)'],
-    ]);
+describe('Collapsed composer FAB contract', () => {
+  // The collapsed bar intentionally renders only the safe expand FAB — never
+  // a one-tap Stop button in the thumb zone — and signals in-flight turns via
+  // a non-interactive running ring around the expand button.
+  it('omits collapsed stop FAB rules and styles the non-interactive running ring', () => {
+    expect(findRules(appCss, '.collapsedComposerStopButton')).toEqual([]);
+    expect(findRules(appCss, '.collapsedComposerStopIcon')).toEqual([]);
+
     const base = findRules(appCss, '.collapsedComposerButton');
     expect(base.length).toBeGreaterThan(0);
     expect(
@@ -199,5 +196,39 @@ describe('Collapsed composer FAB hierarchy', () => {
     expect(
       base.some((decls) => decls.get('color') === 'var(--foreground)'),
     ).toBe(true);
+
+    const ringRules = findRules(appCss, '.collapsedComposerRunningRing');
+    expect(ringRules).toHaveLength(2);
+    const defaultRing = ringRules[0]!;
+    expect(defaultRing.get('pointer-events')).toBe('none');
+    expect(defaultRing.get('border-top-color')).toContain(
+      '--status-running-fg',
+    );
+    expect(defaultRing.get('animation')).toContain('collapsedComposerSpin');
+
+    let hasSpinKeyframes = false;
+    appCss.walkAtRules('keyframes', (atRule) => {
+      if (atRule.params.trim() === 'collapsedComposerSpin') {
+        hasSpinKeyframes = true;
+      }
+    });
+    expect(hasSpinKeyframes).toBe(true);
+
+    let reducedMotionRing: Map<string, string> | undefined;
+    appCss.walkAtRules('media', (atRule) => {
+      if (!atRule.params.includes('prefers-reduced-motion: reduce')) return;
+      atRule.walkRules((rule) => {
+        if (
+          rule.selectors.map(tidy).includes('.collapsedComposerRunningRing')
+        ) {
+          reducedMotionRing = declarations(rule);
+        }
+      });
+    });
+    expect(reducedMotionRing).toBeDefined();
+    expect(reducedMotionRing!.get('animation')).toBe('none');
+    expect(reducedMotionRing!.get('border-color')).toContain(
+      '--status-running-fg',
+    );
   });
 });

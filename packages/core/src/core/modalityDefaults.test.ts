@@ -359,12 +359,15 @@ describe('isQwenFamilyWireModel', () => {
 });
 
 describe('isTieredEffortWireModel', () => {
-  it('matches the qwen3.8-max family including snapshots and aliases', () => {
+  it('matches the qwen3.8-max and qwen3.8-flash families including snapshots and aliases', () => {
     expect(isTieredEffortWireModel('qwen3.8-max')).toBe(true);
     expect(isTieredEffortWireModel('qwen3.8-max-preview')).toBe(true);
     expect(isTieredEffortWireModel('qwen3.8-max-2026-01-15')).toBe(true);
     expect(isTieredEffortWireModel('qwen3.8-max-latest')).toBe(true);
     expect(isTieredEffortWireModel('Qwen3.8-Max')).toBe(true);
+    expect(isTieredEffortWireModel('qwen3.8-flash')).toBe(true);
+    expect(isTieredEffortWireModel('qwen3.8-flash-latest')).toBe(true);
+    expect(isTieredEffortWireModel('Qwen3.8-Flash')).toBe(true);
   });
 
   it('matches the invite-series and qwen4 prefixes case-insensitively', () => {
@@ -390,6 +393,13 @@ describe('isTieredEffortWireModel', () => {
   it('keeps a configured toggle-only protocol ahead of the new prefixes', () => {
     expect(
       isTieredEffortWireModel('qwen-latest-series-invite-202610-m6', {
+        thinking: true,
+        toggleOnly: true,
+        disableField: 'enable_thinking',
+      }),
+    ).toBe(false);
+    expect(
+      isTieredEffortWireModel('qwen3.8-flash', {
         thinking: true,
         toggleOnly: true,
         disableField: 'enable_thinking',

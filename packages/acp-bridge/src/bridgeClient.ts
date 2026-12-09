@@ -273,6 +273,13 @@ function isSubSessionWorkspaceSelector(value: unknown): value is string {
   );
 }
 
+/** A link name on the operator's daemon, as `qwen daemon link add` takes it. */
+function isDaemonLinkName(value: unknown): value is string {
+  return (
+    typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value)
+  );
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -1776,7 +1783,11 @@ export class BridgeClient implements Client {
           'Invalid workspace selector',
         );
       }
-      return { ...resolve(callerSessionId, workspace) };
+      const daemon = params['daemon'];
+      if (daemon !== undefined && !isDaemonLinkName(daemon)) {
+        throw RequestError.invalidParams(undefined, 'Invalid daemon link name');
+      }
+      return { ...(await resolve(callerSessionId, workspace, daemon)) };
     }
     if (method === SERVE_CONTROL_EXT_METHODS.createSubSession) {
       return this.handleCreateSubSession(params);
@@ -2509,6 +2520,18 @@ export class BridgeClient implements Client {
     const workspaceGeneration = params['workspaceGeneration'];
     const requiresYolo = params['requiresYolo'];
     const requiresAutoMode = params['requiresAutoMode'];
+    const daemon = params['daemon'];
+    if (
+      daemon !== undefined &&
+      (!isDaemonLinkName(daemon) ||
+        workspace === undefined ||
+        params['sessionId'] !== undefined)
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`daemon` must be a link name, requires `workspace`, and cannot be combined with `sessionId`',
+      );
+    }
     if (
       workspace !== undefined &&
       (!isSubSessionWorkspaceSelector(workspace) ||
@@ -2589,6 +2612,7 @@ export class BridgeClient implements Client {
         ? {
             workspace,
             workspaceGeneration,
+            ...(typeof daemon === 'string' ? { daemon } : {}),
             ...(requiresYolo === true ? { requiresYolo } : {}),
             ...(requiresAutoMode === true ? { requiresAutoMode } : {}),
           }
