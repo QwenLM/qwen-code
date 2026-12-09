@@ -78,6 +78,7 @@ import {
   getComposerTagValue,
   getFollowupCompletion,
 } from '../hooks/useComposerCore';
+import type { PreparePastedImage } from '../hooks/pasted-image-uploads';
 import { AtMentionPanel } from './AtMentionPanel';
 import {
   useFileUpload,
@@ -86,6 +87,7 @@ import {
 } from '../hooks/useFileUpload';
 import { fileReferenceInsertText } from '../hooks/useAtMentionMenu';
 import { AddMenu } from './composer/AddMenu';
+import { PastedImageUploadStatus } from './composer/PastedImageUploadStatus';
 import { computePrependSkillTransaction } from './composer/prependSkillInvocation';
 import { cssUrlVar } from '../utils/cssUrlVar';
 import { getShadowAwareActiveElement } from '../utils/dom';
@@ -133,6 +135,7 @@ import {
   ArrowDownIcon,
   ArrowRightIcon,
   ArrowUpIcon,
+  AtSignIcon,
   BlocksIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -403,6 +406,7 @@ interface ChatEditorProps {
   addMenuScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   workspaceFeaturesEnabled?: boolean;
   fileReferenceActions?: AtMentionWorkspaceActions;
   fileUploadTarget?: UseFileUploadOptions & {
@@ -429,6 +433,7 @@ interface ChatEditorProps {
   voiceStatusRevision?: VoiceStatusRevision;
   composerIntegrations?: ComposerIntegrations;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
+  preparePastedImage?: PreparePastedImage;
   /** Click a pasted image in the composer to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
@@ -1624,9 +1629,8 @@ function resolveSlashItemDisplay(
     };
   }
   const name = item.type === 'skill' ? item.label : item.id;
-  const skill = skillsByName.get(name);
-  const isSkill =
-    Boolean(skill) || item.type === 'skill' || item.category === 'skill';
+  const isSkill = item.type === 'skill' || item.category === 'skill';
+  const skill = isSkill ? skillsByName.get(name) : undefined;
   const rawExtensionName =
     skill?.extensionName ??
     (isSkill &&
@@ -2216,6 +2220,7 @@ export const ChatEditor = memo(
       addMenuScopeKey,
       disableLegacyHistoryFallback,
       shellModeEnabled = true,
+      oneShotShellMode,
       workspaceFeaturesEnabled = true,
       fileReferenceActions,
       fileUploadTarget,
@@ -2239,6 +2244,7 @@ export const ChatEditor = memo(
       voiceStatusRevision,
       composerIntegrations,
       onImageIngestionNotice,
+      preparePastedImage,
       onImagePreview,
       onAttachmentPreview,
       compactOverlays = false,
@@ -2434,6 +2440,7 @@ export const ChatEditor = memo(
       disableLegacyHistoryFallback:
         disableLegacyHistoryFallback ?? composerScopeKey === 'standalone',
       shellModeEnabled,
+      oneShotShellMode,
       attachmentsEnabled,
       workspaceFeaturesEnabled,
       fileReferenceActions,
@@ -2445,6 +2452,7 @@ export const ChatEditor = memo(
       onComposerTagClick,
       onFileTagClick: handleComposerTagClick,
       onImageIngestionNotice,
+      preparePastedImage,
       onFileUploadRequest: uploadEnabled ? triggerFilePicker : undefined,
       workspaceUploadBusy: fileUpload.isBusy,
       editorTheme: CHAT_EDITOR_THEME,
@@ -4034,7 +4042,10 @@ export const ChatEditor = memo(
         <AddMenu
           simpleMode={isSimple}
           onOpenChange={(open) => {
-            if (open) core.closeSlashMenu();
+            if (open) {
+              core.closeSlashMenu();
+              if (isMobile) core.closeAtMenu();
+            }
           }}
           key={JSON.stringify([
             addMenuScopeKey ?? sessionId,
@@ -5171,6 +5182,7 @@ export const ChatEditor = memo(
                           onImagePreview ? () => onImagePreview(src) : undefined
                         }
                       />
+                      <PastedImageUploadStatus image={img} />
                       <button
                         type="button"
                         className={styles.imageRemove}
@@ -5426,6 +5438,7 @@ export const ChatEditor = memo(
                 anchorRef={containerRef}
                 panelRef={atPanelRef}
                 compact={compactOverlays}
+                mobile={Boolean(core.mobileComposer)}
                 onSelect={core.selectAtCompletion}
                 onAccept={core.acceptAtCompletion}
                 onBack={() => {
@@ -5516,6 +5529,20 @@ export const ChatEditor = memo(
                   >
                     <SlashIcon />
                   </button>
+                  <button
+                    type="button"
+                    className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
+                    disabled={disabled}
+                    aria-label={t('composerMobile.insertAt')}
+                    aria-haspopup="listbox"
+                    aria-expanded={hasAtMenu}
+                    title={t('composerMobile.insertAt')}
+                    data-web-shell-mobile-insert-at
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => core.pressEditingKey('at')}
+                  >
+                    <AtSignIcon aria-hidden="true" />
+                  </button>
                   {/* Beside the Up/Down recall keys: the Add drawer buries
                       this below every attachment and reference page, which
                       is too deep for the only entry to past prompts. */}
@@ -5569,6 +5596,7 @@ export const ChatEditor = memo(
                         onClick={() => {
                           clearSlashPanelPointerState();
                           core.closeSlashMenu();
+                          core.closeAtMenu();
                           core.mobileComposer?.textareaRef.current?.blur();
                         }}
                       >
@@ -5589,6 +5617,7 @@ export const ChatEditor = memo(
                           textarea?.selectionEnd ?? 0,
                         ];
                         core.closeSlashMenu();
+                        core.closeAtMenu();
                         setExpandedEditor(true);
                       }}
                     >

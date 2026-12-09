@@ -290,21 +290,20 @@ async function resolveStyleFileToRead(
     return null;
   }
   const realPath = await fs.realpath(filePath);
-  // `os.homedir()` is '' on a machine with no home directory; an absent root
-  // grants nothing rather than becoming `realpath('')`.
-  const configuredRoots = (
-    typeof confineTo === 'string' ? [confineTo] : confineTo
-  ).filter((root) => root !== '');
+  const roots = typeof confineTo === 'string' ? [confineTo] : confineTo;
   const realRoots: string[] = [];
-  for (const root of configuredRoots) {
+  for (const root of roots) {
+    // `os.homedir()` is '' on a machine with no home directory; an absent
+    // root grants nothing rather than becoming `realpath('')`.
+    if (!root) continue;
     let realRoot: string;
     try {
       realRoot = await fs.realpath(root);
     } catch {
       // A nonempty root that cannot canonicalize -- a `HOME` naming a missing
       // directory -- grants nothing either, and must not abort the walk: the
-      // refusal still names the roots that could canonicalize instead of
-      // surfacing as a missing-path error.
+      // refusal still reports where the loader looked instead of surfacing as
+      // a missing-path error.
       continue;
     }
     if (realPath === realRoot || isWithinRoot(realPath, realRoot)) {
@@ -312,14 +311,13 @@ async function resolveStyleFileToRead(
     }
     if (!realRoots.includes(realRoot)) realRoots.push(realRoot);
   }
-  // A refusal has to name something actionable. When no supplied root could
-  // canonicalize there is no resolved root to list, so fall back to the roots
-  // as configured rather than ending the sentence after "outside".
-  const escaped = realRoots.length > 0 ? realRoots : configuredRoots;
+  // When no root could canonicalize there is no real path to name, so fall
+  // back to the configured spellings rather than naming nothing at all.
+  const namedRoots =
+    realRoots.length > 0 ? realRoots : [...new Set(roots.filter(Boolean))];
+  const named = namedRoots.join(' and ') || 'any configured root';
   debugLogger.warn(
-    `Skipping output style ${filePath}: it resolves outside ${
-      escaped.join(' and ') || 'the configured roots, none of which resolved'
-    }`,
+    `Skipping output style ${filePath}: it resolves outside ${named}`,
   );
   return null;
 }
@@ -431,25 +429,6 @@ export async function loadOutputStylesFromDir(
   return styles;
 }
 
-/**
- * `os.homedir()` throws instead of returning '' when `$HOME` cannot be
- * represented -- past the platform path limit `uv_os_homedir` fails with
- * `ENOBUFS`. That is the same absence an empty home already is, so it degrades
- * to "no home" rather than escaping the catalog.
- */
-function safeHomedir(): string {
-  try {
-    return os.homedir();
-  } catch (error) {
-    debugLogger.warn(
-      `Treating the home directory as absent: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-    return '';
-  }
-}
-
 export function getUserOutputStylesDir(): string {
   return path.join(Storage.getGlobalQwenDir(), OUTPUT_STYLES_DIR_NAME);
 }
@@ -467,7 +446,7 @@ export function getUserOutputStylesRoot(): string {
   if (envDir) {
     return Storage.getGlobalQwenDir();
   }
-  return safeHomedir() || path.dirname(Storage.getGlobalQwenDir());
+  return homeDirOrEmpty() || path.dirname(Storage.getGlobalQwenDir());
 }
 
 /**
@@ -482,7 +461,7 @@ function resolveUserStyleLevel(): { dir: string; roots: string[] } | null {
   try {
     return {
       dir: getUserOutputStylesDir(),
-      roots: [getUserOutputStylesRoot(), safeHomedir()],
+      roots: [getUserOutputStylesRoot(), homeDirOrEmpty()],
     };
   } catch (error) {
     debugLogger.warn(
@@ -491,6 +470,32 @@ function resolveUserStyleLevel(): { dir: string; roots: string[] } | null {
       })`,
     );
     return null;
+  }
+}
+
+/**
+ * The home directory, or '' when it cannot be read at all. `os.homedir()`
+ * throws on an unusable `$HOME` -- one longer than the platform's path buffer,
+ * for example. An unreadable home grants nothing, which the loader already
+ * expresses as an empty root.
+ *
+ * On its own this guards the catalog's second confine root only. The user
+ * level as a whole is guarded by `resolveUserStyleLevel()`, which catches the
+ * `os.homedir()` reads that happen earlier -- `Storage.getGlobalQwenDir()` and
+ * `getUserOutputStylesRoot()` when `QWEN_HOME` is unset, `Storage.resolvePath()`
+ * for a `~/...` spelling -- and skips the level instead of throwing out of the
+ * catalog. Callers outside the catalog still see those reads throw.
+ */
+function homeDirOrEmpty(): string {
+  try {
+    return os.homedir();
+  } catch (error) {
+    // Dropping a root silently would hide why a style stopped resolving, so
+    // the loss is reported the same way a skipped file is.
+    debugLogger.warn(
+      `Skipping the home directory as an output-style root: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return '';
   }
 }
 

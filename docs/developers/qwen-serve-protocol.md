@@ -393,23 +393,24 @@ The same tag also exposes workspace-qualified project-agent CRUD at `/workspaces
 
 All routes use the daemon bearer authentication rules above. `X-Qwen-Client-Id` is optional for the V2 mutation routes; when supplied, it must identify a client registered with one of the mutation's target workspace runtimes. `:extensionId` is the lowercase 64-hex extension identity. `:workspace` resolves as an exact workspace id first and otherwise as a URL-encoded absolute cwd after canonicalization.
 
-| Method and path                                                    | Success                                                                     |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| `GET /extensions`                                                  | `200` global artifact catalog                                               |
-| `PUT /extensions/activation`                                       | `202` global default-activation batch operation                             |
-| `PUT /extensions/:extensionId/activation`                          | `202` global default-activation operation                                   |
-| `POST /extensions/install`                                         | `202` install operation                                                     |
-| `POST /extensions/check-updates`                                   | `202` update-check operation                                                |
-| `POST /extensions/:extensionId/update`                             | `202` update operation                                                      |
-| `DELETE /extensions/:extensionId`                                  | `202` uninstall operation, or idempotent `204` when the extension is absent |
-| `GET /extensions/operations/:operationId`                          | `200` operation snapshot                                                    |
-| `GET /workspaces/:workspace/extensions`                            | `200` workspace activation projection                                       |
-| `GET /workspaces/:workspace/extensions/:extensionId/state`         | `200` workspace resource state (`extension_state`)                          |
-| `PUT /workspaces/:workspace/extensions/:extensionId/state`         | `202` workspace resource-state operation (`extension_state`)                |
-| `PUT /workspaces/:workspace/extensions/activation`                 | `202` exact workspace-activation batch operation                            |
-| `PUT /workspaces/:workspace/extensions/:extensionId/activation`    | `202` exact workspace-activation operation                                  |
-| `DELETE /workspaces/:workspace/extensions/:extensionId/activation` | `202` clear-override operation                                              |
-| `POST /workspaces/:workspace/extensions/refresh`                   | `202` runtime-refresh operation                                             |
+| Method and path                                                    | Success                                                                                      |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `GET /extensions`                                                  | `200` global artifact catalog                                                                |
+| `PUT /extensions/activation`                                       | `202` global default-activation batch operation                                              |
+| `PUT /extensions/:extensionId/activation`                          | `202` global default-activation operation                                                    |
+| `POST /extensions/install`                                         | `202` install operation                                                                      |
+| `POST /extensions/check-updates`                                   | `202` update-check operation                                                                 |
+| `POST /extensions/:extensionId/update-local`                       | `202` update from a verified local ZIP when `local_extension_atomic_update_v1` is advertised |
+| `POST /extensions/:extensionId/update`                             | `202` update operation                                                                       |
+| `DELETE /extensions/:extensionId`                                  | `202` uninstall operation, or idempotent `204` when the extension is absent                  |
+| `GET /extensions/operations/:operationId`                          | `200` operation snapshot                                                                     |
+| `GET /workspaces/:workspace/extensions`                            | `200` workspace activation projection                                                        |
+| `GET /workspaces/:workspace/extensions/:extensionId/state`         | `200` workspace resource state (`extension_state`)                                           |
+| `PUT /workspaces/:workspace/extensions/:extensionId/state`         | `202` workspace resource-state operation (`extension_state`)                                 |
+| `PUT /workspaces/:workspace/extensions/activation`                 | `202` exact workspace-activation batch operation                                             |
+| `PUT /workspaces/:workspace/extensions/:extensionId/activation`    | `202` exact workspace-activation operation                                                   |
+| `DELETE /workspaces/:workspace/extensions/:extensionId/activation` | `202` clear-override operation                                                               |
+| `POST /workspaces/:workspace/extensions/refresh`                   | `202` runtime-refresh operation                                                              |
 
 #### Explicit Extension refresh
 
@@ -508,6 +509,20 @@ Install requires explicit consent and an initial activation:
 ```
 
 For workspace-only initial activation use `{ "scope": "workspace", "workspaceId": "target-workspace-id" }`; the target must exist and be trusted. Daemon installs accept GitHub, Git, and npm sources. When `extension_local_path_install` is advertised, they also accept an absolute path that exists on the daemon host. `ref` does not apply to npm, `ref` and `autoUpdate` do not apply to local sources, and `registry` applies only to npm. `ref`, `autoUpdate`, `allowPreRelease`, and `registry` are optional.
+
+When `local_extension_atomic_update_v1` is advertised, replace an installed `local` extension via `POST /extensions/:extensionId/update-local`. Get the installed ID and version from `GET /extensions` and the trusted workspace ID from `GET /capabilities`. Stage a ZIP of at most 100 MiB under the workspace, named after its lowercase SHA-256. Supply all five fields, replacing the example path and digest with the canonical absolute path on the daemon host:
+
+```json
+{
+  "workspaceId": "target-workspace-id",
+  "source": "/workspace/uploads/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.zip",
+  "expectedVersion": "1.0.0",
+  "version": "2.0.0",
+  "consent": true
+}
+```
+
+The operation changes the shared installation across workspaces. It preserves the original source, ID and activation overrides. The digest checks integrity only. Only send trusted code. Invalid arguments return HTTP 400, and an untrusted workspace returns 403. HTTP 202 acknowledges an operation. Poll `GET /extensions/operations/:operationId` until terminal, and keep the ZIP available until then. A mismatched installed version, candidate name, target version or digest fails before commit. The regular `waitForTurnDrainMs` behavior applies. After success, `GET /workspace/extensions/:name/details` reports the verified `archiveSha256`. Check any warnings for runtime refresh failures before relying on the new version.
 
 When `extension_git_credentials` is advertised, an HTTPS Git source may include userinfo, for example `https://username:token@git.example.com/org/repository.git`. `credentialPersistence` is valid only with such a source. It is `stored` or `one_time` and defaults to `one_time` when omitted. Stored mode saves the credential through the daemon's hybrid secret storage and keeps only the clean repository URL in install metadata, so the extension remains updatable. One-time mode saves neither the repository URL nor the credential and creates a non-updatable `snapshot`; `autoUpdate: true` is rejected for this mode. Supplying the field without URL credentials, supplying invalid credentials, or using credentials with npm, archive, local, SSH, or non-Git sources returns `400`.
 
@@ -1085,7 +1100,7 @@ runtime routes return `503`.
 
 `runtime.loadAdmission` is additive and reports the load-based fresh-session admission verdict: `enabled`, `overloaded`, `reason` (`cpu_load` / `event_loop_lag` / `observation_gap` / `null`), `loadRatio` (host load average divided by host core count), `eventLoopLagP99Ms` (window-scoped daemon event-loop p99), and `sampledAtMs` (0 until the first tick). The measured signals come from the last 2 s tick, while the sampling-blackout latch is evaluated both on overdue ticks and whenever the snapshot is read: the CPU signal enters after three consecutive samples at ratio >= 2 with p99 >= 250 ms and the lag signal at p99 >= 1000 ms, and releases only after every active signal stays below its own exit threshold for three consecutive samples (CPU: ratio < 1.0 or p99 < 100 ms; lag: p99 < 250 ms), so refusals continue while any active signal sits between its exit and enter thresholds. A sampling blackout (monotonic age of the last tick over three intervals) latches `reason: "observation_gap"` (which alone sets `overloaded: true` and outranks both signal reasons, even if both measured figures sit below their enter thresholds) and refuses until three timely healthy ticks land after the signals clear; cold start stays fail-open. `enabled: false` marks both the `--no-load-admission` opt-out and an injected bridge that never receives admission; `overloaded` is then always false. While `overloaded`, fresh child spawns on `POST /session`, `POST /standalone/sessions`, load/resume and branch return REST 503 with `code: "system_overloaded"`, the same measured fields and `Retry-After: 15` (ACP JSON-RPC: `-32603` with `data.errorKind: "system_overloaded"`, `data.httpStatus: 503`, `retryable: true`); live sessions, prompts, cancel, detach and status are never gated. Fresh `per_run` child dispatch through `/scheduled-tasks/:id/run` and its workspace-qualified equivalent uses that same `503` + `Retry-After: 15` + `code: "system_overloaded"` shape when the gate refuses allocation. Creating a scheduled task that needs a new bound child through `POST /scheduled-tasks`, or its workspace-qualified equivalent, uses the same 503 contract before writing the task; other initial spawn failures retain `scheduled_tasks_session_failed`. For `POST /session` with `branch` or `worktree`, the daemon checks overload before git preparation because those requests force a fresh `thread` child; the final bridge reservation and existing rollback still cover a later load transition. It retains the failed-attempt bookkeeping, including the `sessionDispatchFailed` marker and restoration of a consumed one-shot for inspection, before responding; ordinary dispatch failures keep `scheduled_task_session_dispatch_failed` instead. A live bound-session attach is not a fresh child spawn, so it remains available under load; a cold restore is still subject to admission. The status rollup gains a path-free `system_overloaded` warning while paused. The SDK mirror carries the block as an additive optional member.
 
-`runtime.nativeScanner` is additive and reports whether the native `session-scan` helper is usable, so a silently degraded install is visible over HTTP: `available`, `disabled` (the `QWEN_DISABLE_RUST_SESSION_SCAN` opt-out), `sessionScanShipped`, and `expectedPackage` (the `@qwen-code/native-<os>-<arch>` optional dependency that should carry the helper, omitted when this release ships none for the target). `available: false` together with `sessionScanShipped: true` and `disabled: false` marks a degraded install whose catalog, transcript-prune, search, artifact and usage scans have fallen back to JavaScript; the daemon logs one startup warning for the same condition. `sessionScanShipped: false` means this release ships no prebuilt helper for the daemon's OS/arch — that includes the ripgrep-only `darwin-x64` and `win32-x64` targets, which are fully supported installs, so the flag must not be read as "platform unsupported". The block is path-free by contract: the resolved binary path and any `QWEN_SESSION_SCAN_BIN` override stay in the daemon log and are never projected here. A resolved helper path is memoized per target for the process lifetime, so polling this route does not repeat the native-package resolution; an absent helper is deliberately not memoized, so an update that adopts the missing platform package into the running installation becomes visible on the next poll. Availability is re-derived on every read and still reflects runtime helper failures. The SDK mirror carries the block as an additive optional member.
+`runtime.nativeScanner` is additive and reports whether the native `session-scan` helper is usable, so a silently degraded install is visible over HTTP: `available`, `disabled` (the `QWEN_DISABLE_RUST_SESSION_SCAN` opt-out), `sessionScanShipped`, `expectedPackage` (the `@qwen-code/native-<os>-<arch>` optional dependency that should carry the helper, omitted when this release ships none for the target), and optionally `retired` (`true`) plus `retiredReason` (a path-free summary such as consecutive empty-stdout `SIGKILL` exits or a permanent spawn/exit error on core scanner paths) when the helper was retired at runtime for the remainder of the process lifetime. `available: false` together with `sessionScanShipped: true` and `disabled: false` marks a degraded install (or a runtime-retired helper when `retired: true`) whose catalog, transcript-prune, search, artifact and usage scans have fallen back to JavaScript; the daemon logs one startup warning for a startup-time degraded install, while runtime retirement is surfaced through the `retired` and `retiredReason` status fields. `sessionScanShipped: false` means this release ships no prebuilt helper for the daemon's OS/arch — that includes the ripgrep-only `darwin-x64` and `win32-x64` targets, which are fully supported installs, so the flag must not be read as "platform unsupported". The block is path-free by contract: the resolved binary path and any `QWEN_SESSION_SCAN_BIN` override stay in the daemon log and are never projected here. A resolved helper path is memoized per target for the process lifetime, so polling this route does not repeat the native-package resolution; an absent helper is deliberately not memoized, so an update that adopts the missing platform package into the running installation becomes visible on the next poll. Availability is re-derived on every read and still reflects runtime helper failures. The SDK mirror carries the block as an additive optional member.
 
 `limits.maxRegisteredWorkspaces` is additive and reports the resolved user registration cap (default 256, configurable from 1 through 256). `limits.maxChannelControlWorkspaces` reports the independent control/recovery owner cap of 25 on the standard daemon, even while channels are disabled. Custom controllers advertise that field only when they enforce it. These fields are present on both bootstrap and ready responses; older daemons may omit them. The channel controller rejects transitional owner unions over its cap with `409 channel_control_workspace_limit_reached` before constructing candidate workers; an initial boot-time union over the cap fails startup before the listener is published, so it has no HTTP surface. Registration capacity does not determine the SDK channel timeout.
 
@@ -4279,6 +4294,18 @@ later through the same replayable event and never changes `turn_complete` into
 send or publish a delivery result.
 
 Validation: `prompt` must be a non-empty array of objects. Other failures return `400` before reaching the bridge.
+
+To override follow-up suggestions for this prompt, send
+`"_meta": {"qwen.daemon.followupSuggestionCount": 3}` alongside `prompt`.
+The supported values are integers from `0` to `3`. The value `0` suppresses
+generation. The value `1` requests a single hint in `suggestion`, and `2` or
+`3` requests up to that many entries in `suggestions`. Counts `1`–`3` take
+precedence over `ui.enableFollowupSuggestions: false` for that turn. An omitted
+or unrecognized value falls back to workspace settings without an HTTP 400
+for the override. PLAN mode, cancelled turns, and other turn-level suppression
+rules still apply.
+Any result arrives asynchronously as `followup_suggestion` on the session SSE
+stream. Match its `daemonPromptId` to the `promptId` from the 202 receipt.
 
 `idempotencyKey` is an optional non-empty string of at most 200 characters
 (invalid values return `400 invalid_idempotency_key`). It identifies the

@@ -87,6 +87,19 @@ function isDaemonSessionPrCommentActivity(
   );
 }
 
+function isDaemonSessionPrMergeStateStatus(value: unknown): boolean {
+  return (
+    value === 'behind' ||
+    value === 'blocked' ||
+    value === 'clean' ||
+    value === 'dirty' ||
+    value === 'draft' ||
+    value === 'has_hooks' ||
+    value === 'unknown' ||
+    value === 'unstable'
+  );
+}
+
 function isDaemonSessionPrActivity(
   value: unknown,
 ): value is DaemonSessionPrActivity {
@@ -99,10 +112,13 @@ function isDaemonSessionPrActivity(
     (v['headSha'] === undefined ||
       (typeof v['headSha'] === 'string' &&
         /^[0-9a-f]{7,64}$/i.test(v['headSha']))) &&
+    (v['isDraft'] === undefined || typeof v['isDraft'] === 'boolean') &&
     (v['mergeable'] === undefined ||
       v['mergeable'] === 'mergeable' ||
       v['mergeable'] === 'conflicting' ||
       v['mergeable'] === 'unknown') &&
+    (v['mergeStateStatus'] === undefined ||
+      isDaemonSessionPrMergeStateStatus(v['mergeStateStatus'])) &&
     (v['checks'] === undefined ||
       v['checks'] === 'none' ||
       v['checks'] === 'passing' ||
@@ -128,7 +144,16 @@ function isDaemonSessionPrActivity(
         v['failingChecksTotal'] > 0 &&
         v['failingChecksTotal'] <= 10_000)) &&
     (v['latestComment'] === undefined ||
-      isDaemonSessionPrCommentActivity(v['latestComment']))
+      isDaemonSessionPrCommentActivity(v['latestComment'])) &&
+    (v['unresolvedReviewThreads'] === undefined ||
+      (typeof v['unresolvedReviewThreads'] === 'number' &&
+        Number.isInteger(v['unresolvedReviewThreads']) &&
+        v['unresolvedReviewThreads'] > 0 &&
+        v['unresolvedReviewThreads'] <= 10_000)) &&
+    (v['unresolvedReviewThreadsTruncated'] === undefined ||
+      (v['unresolvedReviewThreadsTruncated'] === true &&
+        typeof v['unresolvedReviewThreads'] === 'number' &&
+        v['unresolvedReviewThreads'] > 0))
   );
 }
 

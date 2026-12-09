@@ -1179,7 +1179,11 @@ export interface BridgePendingUserQuestion {
   answerKey: string;
   header?: string;
   question?: string;
-  options?: Array<{ label?: string; description?: string }>;
+  options?: Array<{
+    label?: string;
+    description?: string;
+    recommended?: boolean;
+  }>;
   multiSelect?: boolean;
   [key: string]: unknown;
 }
@@ -1450,16 +1454,30 @@ export type SessionPrReviewDecisionInfo =
   | 'changes_requested'
   | 'review_required';
 
+export type SessionPrMergeStateStatusInfo =
+  | 'behind'
+  | 'blocked'
+  | 'clean'
+  | 'dirty'
+  | 'draft'
+  | 'has_hooks'
+  | 'unknown'
+  | 'unstable';
+
 export interface SessionPrActivityInfo {
   observedAt: string;
   commentsObservedAt?: string;
   headSha?: string;
+  isDraft?: boolean;
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  mergeStateStatus?: SessionPrMergeStateStatusInfo;
   checks?: 'none' | 'passing' | 'failing' | 'pending';
   failingChecks?: string[];
   failingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecisionInfo;
   latestComment?: SessionPrCommentActivityInfo;
+  unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: true;
 }
 
 export interface SessionPrInfo {

@@ -470,6 +470,7 @@ export interface DaemonCommandInfo {
   argumentHint?: string;
   autoSubmit?: boolean;
   source?: string;
+  displayCategory?: 'skill';
   altNames?: string[];
   raw: DaemonAvailableCommand;
 }
@@ -817,6 +818,20 @@ export interface DaemonSessionActions {
     attachment: DaemonPromptImage | DaemonPromptFile,
     opts?: { signal?: AbortSignal; sessionId?: string },
   ): Promise<DaemonSessionAttachmentReference>;
+  preparePastedImage?(
+    image: DaemonPromptImage,
+    options: {
+      sessionId: string;
+      signal: AbortSignal;
+      onProgress: (fraction: number) => void;
+    },
+  ): Promise<
+    | {
+        session: DaemonSessionClient;
+        reference: DaemonSessionAttachmentReference;
+      }
+    | undefined
+  >;
   readAttachment(attachmentId: string): Promise<DaemonSessionAttachmentData>;
   /** List every attachment currently stored for the session, upload order. */
   listAttachments(): Promise<DaemonSessionAttachmentReference[]>;

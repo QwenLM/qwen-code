@@ -3,9 +3,11 @@
 [English](2026-12-08-serve-package.md) | [简体中文](2026-12-08-serve-package.zh-CN.md)
 
 Status: in progress, tracked in #19476. Done: the boundary check
-(`scripts/check-serve-boundary.mjs`) and the split of the argument parser out of
-`packages/cli/src/config/config.ts` (#19477). In progress: block L, starting
-with the package itself. The rest is proposed.
+(`scripts/check-serve-boundary.mjs`) and its rules for moved modules (#19509);
+the split of the argument parser out of `packages/cli/src/config/config.ts`
+(#19477); the package with its first module (#19498); nine modules of
+`runtime/` (#19537). In progress: block L, moving leaf modules in batches. The
+rest is proposed.
 
 ## Problem
 
@@ -110,10 +112,14 @@ path mappings of `packages/cli/tsconfig.json`, which esbuild also reads when it
 bundles; the aliases of `packages/cli/vitest.config.ts`; and the loader that
 `scripts/dev.js` writes, which `npm run dev:daemon` also goes through. Neither
 the CLI tests nor a dev run need a build of the package. Its own `tsconfig.json`
-copies the `acp-bridge` entries of `packages/cli/tsconfig.json`, so a bridge
-module resolves to the same file from either package and the bundle holds one
-copy of it; when those entries change, both files change together. A package
-for the settings layer (block T) can be set up the same way.
+copies the core and `acp-bridge` entries of `packages/cli/tsconfig.json`, so a
+core or bridge module resolves to the same file from either package and the
+bundle holds one copy of it; when those entries change, both files change
+together. `scripts/tests/core-subpath-exports-resolution.test.js` bundles the
+core subpaths from the package as it does from the CLI, and fails when one
+resolves to core's build output. The package's own tests read core and the
+bridge from source, so they need no build either. A package for the settings
+layer (block T) can be set up the same way.
 
 `acp-integration` keeps importing moved modules through the re-exports at their
 old paths. Its lint rule from #8084 rejects every specifier with a `serve`
@@ -153,6 +159,14 @@ cut along that line:
   of its own first.
 - No collecting entry point under `packages/serve/src/support`, so the static
   closure of the serve fast path does not grow.
+- Moved code and its tests import core from the module that defines a symbol,
+  not from the package root. The root-barrel lint rule (#10908) covers the
+  package and its list of exceptions names CLI files only, and the package root
+  needs builds of core's workspace dependencies, which the package's tests
+  otherwise do without. A module that re-exports core's root, such as
+  `utils/deferred-core-runtime.ts`, stays until it is rewritten.
+- A third-party package that a moved module imports is declared in the
+  package's manifest, at the version the CLI declares.
 - The pull request that moves a module also moves the CI paths that covered it,
   such as the trigger paths of a workflow, so that no check goes quiet.
 

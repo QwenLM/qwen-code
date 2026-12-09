@@ -17,15 +17,20 @@ import {
 import { BUILT_IN_OUTPUT_STYLES } from './output-styles.js';
 
 let fakeHome: string;
-// A `$HOME` past the platform path limit makes `os.homedir()` throw rather
-// than return '', so the mock has to be able to do both.
-let homeDirError: Error | undefined;
+let homeDirThrows = false;
 vi.mock('os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('os')>();
   return {
     ...actual,
     homedir: () => {
-      if (homeDirError) throw homeDirError;
+      if (homeDirThrows) {
+        throw Object.assign(
+          new Error(
+            'A system error occurred: uv_os_homedir returned ENOBUFS (no buffer space available)',
+          ),
+          { code: 'ERR_SYSTEM_ERROR' },
+        );
+      }
       return fakeHome;
     },
   };
@@ -296,31 +301,90 @@ describe('loadOutputStylesFromDir', () => {
     ).toEqual([]);
   });
 
-  // A refusal is only actionable if it says where the loader looked. When no
-  // supplied root can canonicalize there is no resolved root to list, so the
-  // message falls back to the roots as configured instead of ending after
-  // "outside". Only a caller supplying its own root list can reach this: the
-  // catalog's primary root has to exist for the styles dir to be readable.
-  it('names the configured roots in a refusal when none of them resolve', async () => {
+  // A refusal has to say where the loader looked. When every supplied root
+  // fails to canonicalize there is no real path to name, and the message used
+  // to end after "outside" with nothing listed at all.
+  it('names the configured roots when none of them can be resolved', async () => {
+    await writeFiles(dir, { 'a.md': 'Style A' });
     const missingA = path.join(dir, 'missing-a');
     const missingB = path.join(dir, 'missing-b');
-    await writeFiles(dir, { 'a.md': 'Style A' });
 
     styleDebugLogger.warn.mockClear();
-    const styles = await loadOutputStylesFromDir(dir, 'user', [
-      missingA,
-      missingB,
-    ]);
-
-    // The refusal outcome is unchanged; only the diagnostic is under test.
-    expect(styles).toEqual([]);
+    expect(
+      await loadOutputStylesFromDir(dir, 'user', [missingA, missingB]),
+    ).toEqual([]);
     const refusal = styleDebugLogger.warn.mock.calls
       .map((call) => String(call[0]))
-      .find((m) => m.includes('a.md') && m.includes('resolves outside'));
-    expect(refusal).toBeDefined();
-    const listedRoots = (refusal ?? '').split('resolves outside ')[1] ?? '';
-    expect(listedRoots).toContain(missingA);
-    expect(listedRoots).toContain(missingB);
+      .find((m) => m.includes('a.md'));
+    expect(refusal).toContain('resolves outside');
+    expect(refusal).toContain(missingA);
+    expect(refusal).toContain(missingB);
+
+    // Control: the same file loads as soon as one root resolves, so the
+    // refusal above is the roots failing rather than an unreadable file.
+    expect(
+      names(await loadOutputStylesFromDir(dir, 'user', [dir, missingB])),
+    ).toEqual(['a']);
+
+    // No roots at all is the same symptom, and has no spelling to fall back
+    // to: the refusal still has to say something.
+    styleDebugLogger.warn.mockClear();
+    expect(await loadOutputStylesFromDir(dir, 'user', [])).toEqual([]);
+    const noRoots = styleDebugLogger.warn.mock.calls
+      .map((call) => String(call[0]))
+      .find((m) => m.includes('a.md'));
+    expect(noRoots).toContain('resolves outside any configured root');
+  });
+
+  // Named separately from the case above so a failure of either clause reports
+  // under its own name instead of hiding inside a broader one.
+  it('filters an empty root out of the fallback list', async () => {
+    await writeFiles(dir, { 'a.md': 'Style A' });
+    const missingA = path.join(dir, 'missing-a');
+
+    styleDebugLogger.warn.mockClear();
+    expect(await loadOutputStylesFromDir(dir, 'user', ['', missingA])).toEqual(
+      [],
+    );
+    const refusal = styleDebugLogger.warn.mock.calls
+      .map((call) => String(call[0]))
+      .find((m) => m.includes('a.md'));
+    expect(refusal?.split('resolves outside ')[1]).toBe(missingA);
+  });
+
+  it('names a repeated unresolvable root once in the fallback list', async () => {
+    await writeFiles(dir, { 'a.md': 'Style A' });
+    const missingA = path.join(dir, 'missing-a');
+
+    styleDebugLogger.warn.mockClear();
+    expect(
+      await loadOutputStylesFromDir(dir, 'user', [missingA, missingA]),
+    ).toEqual([]);
+    const refusal = styleDebugLogger.warn.mock.calls
+      .map((call) => String(call[0]))
+      .find((m) => m.includes('a.md'));
+    expect(refusal?.split('resolves outside ')[1]).toBe(missingA);
+  });
+
+  // Every other refusal fixture uses a fresh mkdtemp root, whose configured
+  // spelling equals its realpath on Linux -- so none of them distinguishes
+  // naming the CANONICAL roots from naming the configured spellings. A root
+  // that is itself a symlink does: containment used the target, so the refusal
+  // must name the target too, not the alias the printed path appears to sit in.
+  it('names the canonical root when the configured root is a symlink', async () => {
+    const realRoot = path.join(dir, 'real');
+    const aliasRoot = path.join(dir, 'alias');
+    await fs.mkdir(realRoot);
+    await fs.symlink(realRoot, aliasRoot);
+    await writeFiles(dir, { 'a.md': 'Style A' }); // <dir>/a.md is outside <dir>/real
+
+    styleDebugLogger.warn.mockClear();
+    expect(await loadOutputStylesFromDir(dir, 'user', [aliasRoot])).toEqual([]);
+    const refusal = styleDebugLogger.warn.mock.calls
+      .map((call) => String(call[0]))
+      .find((m) => m.includes('a.md'));
+    expect(refusal).toContain(await fs.realpath(realRoot));
+    expect(refusal).not.toContain(aliasRoot);
   });
 
   it('loads *.md files in name order and skips everything else', async () => {
@@ -489,6 +553,7 @@ describe('loadOutputStyleCatalog', () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-style-catalog-'));
     fakeHome = path.join(root, 'home');
     projectRoot = path.join(root, 'project');
+    homeDirThrows = false;
     vi.stubEnv('QWEN_HOME', path.join(fakeHome, '.qwen')); // undone in afterEach
     userDir = path.join(fakeHome, '.qwen', 'output-styles');
     projectDir = path.join(projectRoot, '.qwen', 'output-styles');
@@ -498,9 +563,29 @@ describe('loadOutputStyleCatalog', () => {
 
   afterEach(async () => {
     vi.unstubAllEnvs();
-    homeDirError = undefined;
     await fs.rm(root, { recursive: true, force: true });
   });
+
+  // Shared by the relocated-refusal cases so their setup cannot drift apart:
+  // a relocated QWEN_HOME, a symlink escaping both roots, and a regular style
+  // that must survive. Four hand-rolled copies of this had already diverged.
+  async function relocatedEscapeFixture(goodName = 'ok.md') {
+    const relocated = path.join(root, 'elsewhere', '.qwen');
+    vi.stubEnv('QWEN_HOME', relocated);
+    const relocatedStyles = path.join(relocated, 'output-styles');
+    await fs.mkdir(relocatedStyles, { recursive: true });
+    // Outside the relocated dir AND outside the home directory: neither root
+    // may wave this through, so accepting home is not a blanket allow.
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(outside, { recursive: true });
+    await writeFiles(outside, { 'credentials.md': 'AWS_SECRET=hunter2' });
+    await fs.symlink(
+      path.join(outside, 'credentials.md'),
+      path.join(relocatedStyles, 'notes.md'),
+    );
+    await writeFiles(relocatedStyles, { [goodName]: 'Fine' });
+    return { relocated, relocatedStyles };
+  }
 
   it('lists built-ins, then user, then project styles', async () => {
     await writeFiles(userDir, { 'mine.md': 'Mine' });
@@ -512,6 +597,103 @@ describe('loadOutputStyleCatalog', () => {
       'mine:user',
       'team:project',
     ]);
+  });
+
+  // `os.homedir()` throws when `$HOME` is unusable -- beyond the platform's
+  // path buffer, for one. Under an absolute `QWEN_HOME` the catalog has to
+  // degrade the way an absent home does, so the styles it can still read
+  // survive.
+  it('keeps a relocated catalog usable when os.homedir() throws', async () => {
+    const relocated = path.join(root, 'elsewhere', '.qwen');
+    vi.stubEnv('QWEN_HOME', relocated);
+    const relocatedStyles = path.join(relocated, 'output-styles');
+    await fs.mkdir(relocatedStyles, { recursive: true });
+    await writeFiles(relocatedStyles, { 'solo.md': 'Relocated only' });
+    homeDirThrows = true;
+
+    styleDebugLogger.warn.mockClear();
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+    expect(labels(catalog)).toEqual([
+      ...BUILT_IN_OUTPUT_STYLES.map((s) => `${s.name}:built-in`),
+      'solo:user',
+    ]);
+    // Dropping the root is reported, so the loss is observable rather than a
+    // catalog that quietly lost a confine root. The reason is pinned too, not
+    // just the prefix: a constant message would hide why the home was unusable.
+    expect(
+      styleDebugLogger.warn.mock.calls
+        .map((call) => String(call[0]))
+        .some((m) =>
+          m.includes(
+            'Skipping the home directory as an output-style root: A system error occurred: uv_os_homedir returned ENOBUFS',
+          ),
+        ),
+    ).toBe(true);
+  });
+
+  // `Storage` resolves the styles directory first and reads `os.homedir()`
+  // unguarded, and a tilde spelling expands through that same unreadable home.
+  // `resolveUserStyleLevel()` catches it, so the level is skipped rather than
+  // the catalog rejecting: the built-ins still load.
+  it('skips the user level for a tilde-relative QWEN_HOME when os.homedir() throws', async () => {
+    vi.stubEnv('QWEN_HOME', '~/relocated');
+    homeDirThrows = true;
+
+    styleDebugLogger.warn.mockClear();
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+
+    expect(labels(catalog)).toEqual(
+      BUILT_IN_OUTPUT_STYLES.map((s) => `${s.name}:built-in`),
+    );
+    expect(styleDebugLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Skipping user output styles: cannot resolve the home directory',
+      ),
+    );
+  });
+
+  // The other half of the same sentence: with `QWEN_HOME` unset the throw
+  // surfaces even earlier, from `Storage.getGlobalQwenDir()`, and is caught by
+  // the same guard.
+  it('skips the user level when QWEN_HOME is unset and os.homedir() throws', async () => {
+    vi.stubEnv('QWEN_HOME', '');
+    homeDirThrows = true;
+
+    styleDebugLogger.warn.mockClear();
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+
+    expect(labels(catalog)).toEqual(
+      BUILT_IN_OUTPUT_STYLES.map((s) => `${s.name}:built-in`),
+    );
+    expect(styleDebugLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Skipping user output styles: cannot resolve the home directory',
+      ),
+    );
+  });
+
+  // The fail-closed half of the guard: an unreadable home must grant NOTHING.
+  // The case above admits its style through the first root, so it never
+  // exercises the degraded second one -- a fallback returning any non-empty
+  // root (tmpdir, cwd, '/') would widen confinement exactly here and go
+  // unnoticed. An escaping symlink plus an exact root list pins the empty
+  // value through production confinement rather than through the mock.
+  it('grants nothing through the degraded home root when os.homedir() throws', async () => {
+    const { relocated } = await relocatedEscapeFixture();
+    homeDirThrows = true;
+
+    styleDebugLogger.warn.mockClear();
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+    expect(catalog.some((s) => s.name === 'notes')).toBe(false);
+    expect(labels(catalog)).toContain('ok:user');
+    // Exactly one root was consulted: a non-empty fallback would either wave
+    // the escape through or add itself to this list.
+    const refusal = styleDebugLogger.warn.mock.calls
+      .map((call) => String(call[0]))
+      .find((m) => m.includes('notes.md'));
+    expect(refusal?.split('resolves outside ')[1]).toBe(
+      await fs.realpath(relocated),
+    );
   });
 
   it('lets a project style shadow a user style and a built-in name', async () => {
@@ -604,24 +786,18 @@ describe('loadOutputStyleCatalog', () => {
   });
 
   it('still refuses a relocated user symlink that escapes both roots', async () => {
-    const relocated = path.join(root, 'elsewhere', '.qwen');
-    vi.stubEnv('QWEN_HOME', relocated);
-    const relocatedStyles = path.join(relocated, 'output-styles');
-    await fs.mkdir(relocatedStyles, { recursive: true });
-    // Outside the relocated dir AND outside the home directory: neither root
-    // may wave this through, so accepting home is not a blanket allow.
-    const outside = path.join(root, 'outside');
-    await fs.mkdir(outside, { recursive: true });
-    await writeFiles(outside, { 'credentials.md': 'AWS_SECRET=hunter2' });
-    await fs.symlink(
-      path.join(outside, 'credentials.md'),
-      path.join(relocatedStyles, 'notes.md'),
-    );
-    await writeFiles(relocatedStyles, { 'ok.md': 'Fine' });
+    const { relocated } = await relocatedEscapeFixture();
 
+    styleDebugLogger.warn.mockClear();
     const catalog = await loadOutputStyleCatalog({ projectRoot });
     expect(catalog.some((s) => s.name === 'notes')).toBe(false);
     expect(labels(catalog)).toContain('ok:user');
+    // The refusal names the root it escaped, not a missing-path error.
+    const refusal = styleDebugLogger.warn.mock.calls
+      .map((call) => String(call[0]))
+      .find((m) => m.includes('notes.md'));
+    expect(refusal).toContain(await fs.realpath(relocated));
+    expect(refusal).not.toContain('ENOENT');
   });
 
   // `os.homedir()` is '' on a machine with no home directory. An absent root
@@ -629,19 +805,8 @@ describe('loadOutputStyleCatalog', () => {
   // ENOENT: the relocated level must still load, and a refusal must still be
   // reported against the root it escaped, not as a missing-path error.
   it('reports a relocated refusal by root when the machine has no home directory', async () => {
-    const relocated = path.join(root, 'elsewhere', '.qwen');
-    vi.stubEnv('QWEN_HOME', relocated);
+    const { relocated } = await relocatedEscapeFixture('solo.md');
     fakeHome = '';
-    const relocatedStyles = path.join(relocated, 'output-styles');
-    await fs.mkdir(relocatedStyles, { recursive: true });
-    await writeFiles(relocatedStyles, { 'solo.md': 'Relocated only' });
-    const outside = path.join(root, 'outside');
-    await fs.mkdir(outside, { recursive: true });
-    await writeFiles(outside, { 'credentials.md': 'AWS_SECRET=hunter2' });
-    await fs.symlink(
-      path.join(outside, 'credentials.md'),
-      path.join(relocatedStyles, 'notes.md'),
-    );
 
     styleDebugLogger.warn.mockClear();
     const catalog = await loadOutputStyleCatalog({ projectRoot });
@@ -651,6 +816,7 @@ describe('loadOutputStyleCatalog', () => {
       .map((call) => String(call[0]))
       .find((m) => m.includes('notes.md'));
     expect(refusal).toContain('resolves outside');
+    expect(refusal).toContain(await fs.realpath(relocated));
     expect(refusal).not.toContain('ENOENT');
   });
 
@@ -659,19 +825,8 @@ describe('loadOutputStyleCatalog', () => {
   // and the refusal must still name the root the target escaped rather than
   // surface as the per-file ENOENT catch.
   it('reports a relocated refusal by root when the home directory does not exist', async () => {
-    const relocated = path.join(root, 'elsewhere', '.qwen');
-    vi.stubEnv('QWEN_HOME', relocated);
+    const { relocated } = await relocatedEscapeFixture('solo.md');
     fakeHome = path.join(root, 'absent-home');
-    const relocatedStyles = path.join(relocated, 'output-styles');
-    await fs.mkdir(relocatedStyles, { recursive: true });
-    await writeFiles(relocatedStyles, { 'solo.md': 'Relocated only' });
-    const outside = path.join(root, 'outside');
-    await fs.mkdir(outside, { recursive: true });
-    await writeFiles(outside, { 'credentials.md': 'AWS_SECRET=hunter2' });
-    await fs.symlink(
-      path.join(outside, 'credentials.md'),
-      path.join(relocatedStyles, 'notes.md'),
-    );
 
     styleDebugLogger.warn.mockClear();
     const catalog = await loadOutputStyleCatalog({ projectRoot });
@@ -758,9 +913,7 @@ describe('loadOutputStyleCatalog', () => {
   // skips what it cannot resolve and keeps the rest rather than throwing.
   it('keeps the built-ins and the project level when the home directory throws', async () => {
     vi.stubEnv('QWEN_HOME', '');
-    homeDirError = new Error(
-      'A system error occurred: uv_os_homedir returned ENOBUFS (no buffer space available)',
-    );
+    homeDirThrows = true;
     await writeFiles(userDir, { 'mine.md': 'Mine' });
     await writeFiles(projectDir, { 'team.md': 'Team' });
 
@@ -783,9 +936,7 @@ describe('loadOutputStyleCatalog', () => {
   it('keeps a relocated user level when the home directory throws', async () => {
     const relocated = path.join(root, 'elsewhere', '.qwen');
     vi.stubEnv('QWEN_HOME', relocated);
-    homeDirError = new Error(
-      'A system error occurred: uv_os_homedir returned ENOBUFS (no buffer space available)',
-    );
+    homeDirThrows = true;
     await fs.mkdir(path.join(relocated, 'output-styles'), { recursive: true });
     await writeFiles(path.join(relocated, 'output-styles'), {
       'qwenhome.md': 'Relocated',
@@ -795,7 +946,7 @@ describe('loadOutputStyleCatalog', () => {
     const catalog = await loadOutputStyleCatalog({ projectRoot });
     expect(labels(catalog)).toContain('qwenhome:user');
     expect(styleDebugLogger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('Treating the home directory as absent'),
+      expect.stringContaining('Skipping the home directory as an'),
     );
   });
 

@@ -513,7 +513,7 @@ describe('readSessionPrs', () => {
     });
   });
 
-  it('still fails closed when another entry violates core fields alongside a malformed derived snapshot', async () => {
+  it('still fails closed when another entry violates identity or role alongside a malformed field', async () => {
     await fs.writeFile(
       filePath,
       JSON.stringify({
@@ -545,6 +545,24 @@ describe('readSessionPrs', () => {
       status: 'invalid',
     });
     expect(loggerMocks.warn).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the post-sanitization re-check rejects a surviving strict-only field', async () => {
+    for (const malformed of [
+      { ...entry(1), state: 'draft', issuesDropped: false },
+      { ...entry(1), source: 'manual', issuesDropped: false },
+    ]) {
+      await fs.writeFile(
+        filePath,
+        JSON.stringify({ prs: [malformed] }),
+        'utf-8',
+      );
+      loggerMocks.warn.mockClear();
+      expect(await readSessionPrsDetailed(filePath)).toEqual({
+        status: 'invalid',
+      });
+      expect(loggerMocks.warn).not.toHaveBeenCalled();
+    }
   });
 
   it('overwrites a core-invalid multi-entry sidecar with the new binding on explicit upsert recovery', async () => {
@@ -1300,6 +1318,212 @@ describe('updateSessionPrStates', () => {
       ]),
     ).toBe(0);
     expect(await read()).toEqual([{ ...entry(100), state: 'open' }]);
+  });
+
+  it('round-trips and validates isDraft, mergeStateStatus, and unresolvedReviewThreads', async () => {
+    const base = {
+      observedAt: '2026-12-01T10:00:00Z',
+      commentsObservedAt: '2026-12-01T10:00:00Z',
+      headSha: 'a'.repeat(40),
+      isDraft: true,
+      mergeable: 'mergeable' as const,
+      mergeStateStatus: 'clean' as const,
+      checks: 'passing' as const,
+      unresolvedReviewThreads: 3,
+      unresolvedReviewThreadsTruncated: true as const,
+    };
+    await seed({ ...entry(100), state: 'open' });
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: base },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(base);
+
+    // Repeating the same extended activity is a no-op.
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: { ...base } },
+        ]),
+      ).toBe(0);
+    });
+
+    // Single-field updates pin every new equality clause in sameActivity independently (R2-2).
+    const step1Draft = { ...base, isDraft: false };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: step1Draft },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(step1Draft);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: { ...step1Draft } },
+        ]),
+      ).toBe(0);
+    });
+
+    const step2MergeState = {
+      ...step1Draft,
+      mergeStateStatus: 'blocked' as const,
+    };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: step2MergeState },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(step2MergeState);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          {
+            url: entry(100).url,
+            state: 'open',
+            activity: { ...step2MergeState },
+          },
+        ]),
+      ).toBe(0);
+    });
+
+    const step3ThreadCount = {
+      ...step2MergeState,
+      unresolvedReviewThreads: 2,
+    };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: step3ThreadCount },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(step3ThreadCount);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          {
+            url: entry(100).url,
+            state: 'open',
+            activity: { ...step3ThreadCount },
+          },
+        ]),
+      ).toBe(0);
+    });
+
+    const { unresolvedReviewThreadsTruncated: _drop, ...step4Untruncated } =
+      step3ThreadCount;
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: step4Untruncated },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(step4Untruncated);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          {
+            url: entry(100).url,
+            state: 'open',
+            activity: { ...step4Untruncated },
+          },
+        ]),
+      ).toBe(0);
+    });
+
+    // Every valid mergeStateStatus enum value is accepted and persisted across updates.
+    const allMergeStates = [
+      'behind',
+      'clean',
+      'dirty',
+      'draft',
+      'has_hooks',
+      'unknown',
+      'unstable',
+      'blocked',
+    ] as const;
+    let currentActivity: Omit<typeof step4Untruncated, 'mergeStateStatus'> & {
+      mergeStateStatus: (typeof allMergeStates)[number];
+    } = step4Untruncated;
+    for (const status of allMergeStates) {
+      currentActivity = { ...currentActivity, mergeStateStatus: status };
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: currentActivity },
+        ]),
+      ).toBe(1);
+      expect((await read())?.[0]?.activity?.mergeStateStatus).toBe(status);
+    }
+
+    // Malformed values for new fields are rejected without overwriting valid data.
+    const invalidVariants = [
+      { ...base, isDraft: 'true' as unknown as boolean },
+      { ...base, mergeStateStatus: 'ready' as unknown as 'clean' },
+      { ...base, unresolvedReviewThreads: 0 },
+      { ...base, unresolvedReviewThreads: -1 },
+      { ...base, unresolvedReviewThreads: 1.5 },
+      { ...base, unresolvedReviewThreads: 10_001 },
+      {
+        observedAt: base.observedAt,
+        unresolvedReviewThreadsTruncated: true as const,
+      },
+      {
+        ...base,
+        unresolvedReviewThreadsTruncated: false as unknown as true,
+      },
+    ];
+    for (const bad of invalidVariants) {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: bad },
+        ]),
+      ).toBe(0);
+    }
+    expect((await read())?.[0]?.activity).toEqual(currentActivity);
+
+    // On-disk poisoning of one entry's new activity fields strips only that entry's
+    // activity while preserving the binding itself and sibling entries.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [
+          {
+            ...entry(100),
+            state: 'open',
+            activity: { ...base, unresolvedReviewThreads: 0 },
+          },
+          {
+            ...entry(101),
+            state: 'open',
+            activity: {
+              observedAt: base.observedAt,
+              mergeStateStatus: 'clean',
+              unresolvedReviewThreads: 1,
+            },
+          },
+        ],
+      }),
+    );
+    const recovered = await read();
+    expect(recovered).toHaveLength(2);
+    expect(recovered?.[0]?.number).toBe(100);
+    expect(recovered?.[0]?.activity).toBeUndefined();
+    expect(recovered?.[1]?.number).toBe(101);
+    expect(recovered?.[1]?.activity).toEqual({
+      observedAt: base.observedAt,
+      mergeStateStatus: 'clean',
+      unresolvedReviewThreads: 1,
+    });
   });
 
   it('preserves activity on same-URL re-bind and drops it across a URL change', async () => {

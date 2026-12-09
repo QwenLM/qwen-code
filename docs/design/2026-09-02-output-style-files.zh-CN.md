@@ -36,15 +36,20 @@ kebab-case：它们正是为其他 CLI agent 编写的样式文件已经在用�
   本来就是 home 目录，所以 `~/.qwen/output-styles/x.md -> ~/dotfiles/x.md` 能解析。
   显式的 `QWEN_HOME` 会把主根一起迁走；若把该级只 confine 到迁移后的目录，就会丢掉
   同样这套文档认可的用法，尽管目标仍是用户自己的文件。因此 catalog 传入
-  `[getUserOutputStylesRoot(), safeHomedir()]`，目标落在任一根内即接受。空根、或无法
-  规范化的根，不授予任何权限，也不会中断遍历，因此拒绝诊断会把能规范化的那些根各列
-  一次，并在没有一个能规范化时回落到配置的根。
-  `safeHomedir()` 把抛错的 `os.homedir()`（`$HOME` 超过平台路径上限、`ENOBUFS`）当作
-  home 不存在，因此该根不授予任何权限；当样式目录本身必须经它解析时，user 级被跳过，
-  而内置样式与 project 级保持可用。project 级保持单根。迁移后的 `QWEN_HOME` 应当仅由
-  该用户可写：在共享或
-  系统目录上，任何能写该目录的人都能指名调用用户 home 内的文件，而其正文会送达
-  模型。
+  `[getUserOutputStylesRoot(), homeDirOrEmpty()]`，目标落在任一根内即接受。空根、或无法
+  规范化的根，不授予任何权限，也不会中断遍历，因此拒绝诊断仍会把能规范化的那些根
+  各列一次；若一个都无法规范化，则按传入原样列出配置的根，一个都没传时则输出
+  `any configured root`。`homeDirOrEmpty()` 把根本读不出来的 home 目录
+  （`os.homedir()` 抛错）视为缺失，因此**绝对路径** `QWEN_HOME` 下的 catalog 会
+  降级到它仍能读到的样式，而不是抛错，并经与跳过文件相同的 debug 日志报告被丢弃
+  的根。`resolveUserStyleLevel()` 把 user 级整体守住：`getUserOutputStylesRoot()`
+  回落到 `homeDirOrEmpty()`，而仍会抛错的那几条读取——`QWEN_HOME` 未设置时的
+  `Storage.getGlobalQwenDir()`、写作 `~/...` 时的 `Storage.resolvePath()`——会被接住，
+  于是跳过该级而不是把异常抛出 catalog，内置样式与 project 级保持可用。波浪号写法要
+  展开的正是那个读不出来的 home，所以这一路仍然没有 user 级样式可读；跳过本身经同一条
+  debug 日志报告。project 级保持单根。迁移后的
+  `QWEN_HOME` 应当仅由该用户可写：在共享或系统目录上，任何能写该目录的人都能指名
+  调用用户 home 内的文件，而其正文会送达模型。
 - **`--bare` 与 `--safe-mode` 只保留内置样式。** 这两种模式本就忽略该设置并拒绝
   `/output-style`；那里从不读 catalog，所以一个坏文件影响不到诊断运行。
 - **优先级 project > user > built-in，按大小写不敏感的名字。** 与 `SkillManager`
