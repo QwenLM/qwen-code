@@ -46,6 +46,7 @@ import {
   SessionStorageEntryError,
 } from './sessionService.js';
 import {
+  READ_CHUNK_SIZE,
   SessionTranscriptTooLargeError,
   setSessionTranscriptMaxLineBytesForTest,
 } from './session-transcript-reader.js';
@@ -2476,6 +2477,26 @@ describe.skipIf(!hasRealBinary)(
         records.map((r) => JSON.stringify(r)).join('\n') + '\n',
       );
 
+      // assertSingleParity alone cannot enforce the cross-track claim here: a
+      // Rust `fallback` has no branch in the dual-track switch and is answered
+      // by JS, so the comparison would degenerate to JS-vs-JS. Pin the native
+      // status for this exact fixture as well.
+      const st = await fs.lstat(filePath);
+      const raw = await scanSessionArtifactsBatchWithRust(
+        [
+          {
+            key: filePath,
+            filePath,
+            expectedSessionId: id,
+            expectedSize: st.size,
+            expectedDev: st.dev,
+            expectedIno: st.ino,
+          },
+        ],
+        { threads: 1 },
+      );
+      expect(raw?.get(filePath)?.status).toBe('ok');
+
       const outcome = await assertSingleParity(id);
       expect(outcome.ok).toBe(true);
       if (outcome.ok) {
@@ -2594,3 +2615,39 @@ describe.skipIf(!hasRealBinary)(
     });
   },
 );
+
+describe('session-scan read-grid contract', () => {
+  // Every Rust reader that reproduces the JS chunk grid must track the single
+  // exported READ_CHUNK_SIZE. Without this guard a tuning edit on any side
+  // changes line_too_large measuredBytes on one track only, and the parity
+  // fixtures cannot see it: their oversized lines are multiples of both grids.
+  const GRID_CONSTANTS = [
+    'ARTIFACT_JS_STREAM_CHUNK_BYTES',
+    'PRUNE_READ_BUF_SIZE',
+    'PROMPT_TIME_READ_BUF_SIZE',
+  ] as const;
+
+  it('pins every Rust read-grid constant to the exported READ_CHUNK_SIZE', async () => {
+    const coreRoot = path.resolve(import.meta.dirname, '../..');
+    const rsSrc = await fs.readFile(
+      path.join(coreRoot, 'vendor/session-scan/src/qwen-session-scan.rs'),
+      'utf8',
+    );
+    // Floor: emptying the list would otherwise make the loop below vacuous.
+    expect(GRID_CONSTANTS).toHaveLength(3);
+    for (const name of GRID_CONSTANTS) {
+      const match = rsSrc.match(
+        new RegExp(
+          `const ${name}:\\s*u(?:64|size)\\s*=\\s*(\\d+(?:\\s*\\*\\s*\\d+)*);`,
+        ),
+      );
+      expect(match, `${name} declaration not found`).not.toBeNull();
+      const value = match![1]!
+        .split('*')
+        .reduce((acc, part) => acc * Number(part.trim()), 1);
+      expect(value, `${name} drifted from READ_CHUNK_SIZE`).toBe(
+        READ_CHUNK_SIZE,
+      );
+    }
+  });
+});
