@@ -140,14 +140,17 @@ Java 按 SDK 拉流解码器的规则解码每个 envelope，使投影器看到�
 
 回复为 `{ "cursor": 131, "leaseRenewAfterMillis": 20000, "terminal": false }`。
 
-| 回复                                                                | Harness 的处理                                                                                                                                                                           |
-| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 成功，`terminal: false`                                             | 从 `cursor` 继续；若请求带了结束标记则停止                                                                                                                                               |
-| `managed_event_ingest_cursor_mismatch`                              | 从返回的游标重新读 journal                                                                                                                                                               |
-| `managed_event_ingest_not_ready`                                    | 退避重试，最长不超过租约时长                                                                                                                                                             |
-| `terminal: true`、`managed_event_ingest_not_owner`、writer 校验被拒 | 停止为这次准入上报                                                                                                                                                                       |
-| `managed_event_ingest_end_refused`                                  | `reason: "journal_behind"` 时在同一游标上按递增退避重试，直到 journal 追平；`turn_state_unsupported` 时停止上报，由 cancel 路径或租约过期恢复 Turn；其余情况在同一序号上重试一次后停止。 |
-| 传输失败                                                            | 原样重发同一请求                                                                                                                                                                         |
+| 回复                                                                | Harness 的处理                                                   |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| 成功，`terminal: false`                                             | 从 `cursor` 继续；若请求带了结束标记则停止                       |
+| `managed_event_ingest_cursor_mismatch`                              | 从返回的游标重新读 journal                                       |
+| `managed_event_ingest_not_ready`                                    | 退避重试，最长不超过租约时长                                     |
+| `terminal: true`、`managed_event_ingest_not_owner`、writer 校验被拒 | 停止为这次准入上报                                               |
+| `managed_event_ingest_end_refused`                                  | `parked` 标记被拒后停止；`recovery_blocked` 标记按下文规则重试。 |
+| 传输失败                                                            | 原样重发同一请求                                                 |
+
+`recovery_blocked` 标记被拒时，`journal_behind` 会继续重试，序号不推进时退避；
+`turn_state_unsupported` 会立即停止。其他原因或未返回原因时，同一序号最多重试一次。
 
 ## 5. 派发者的改动
 
@@ -167,7 +170,7 @@ Java 按 SDK 拉流解码器的规则解码每个 envelope，使投影器看到�
   - 复用事件路由的 `eventEnvelope` 投影和 `streamedDeltaIds` 初始化，按同样的 250 毫秒节奏从游标调用 `authority.readEvents`。
   - 从准入的 `lastEventId` 开始。
   - 通过 Session Store 客户端新增的 `ingestEvents` 方法发送。
-  - 收到 `terminal: true` 的回复、`not_owner`、writer 校验拒绝，或结束标记被确认后停止。结束标记因 `turn_state_unsupported` 被拒时同样停止；`end_marker_not_applicable` 在同一序号上重试一次后停止；`journal_behind` 则退避重试，直到 journal 追平。
+  - 收到 `terminal: true` 的回复、`not_owner`、writer 校验拒绝，或结束标记被确认后停止。`parked` 标记被拒后也停止；`recovery_blocked` 标记被拒则遵循上文回复规则。
 - **准入。** 格式错误的 `eventDelivery` 返回 400 `invalid_hosted_event_delivery`；没有 HTTP Session Store 的 Session 返回 409 `hosted_event_ingest_unavailable`。连接器只在 Session Store 开启时声明支持上报，因此派发者不会把它发给这样的 Session。
 - **重放的准入。** 重试的提交可能由内存中的准入或 journal 回答 202。带 `eventDelivery` 的这类回答也会从它回答的水位启动上报器，因为派发者收到任何 202 都会交接。该 prompt 已在运行的上报器会被替换。
 - **挂起与关闭。** 上报器视同一条打开的事件流：普通的空闲挂起会等它停止，各条关闭路径都会停掉它。因 Action 停靠而挂起时，会在 seal 之前暂停所有上报器。
@@ -201,7 +204,7 @@ Java 按 SDK 拉流解码器的规则解码每个 envelope，使投影器看到�
 | 接管后的过期 Harness               | 被 writer 校验拒绝，或被 `dispatch_owner` CAS 拒绝                                                                                                                      |
 | 心跳与一次写入重叠                 | 两者都在 Turn 行锁上串行，校验的是 `dispatch_owner` 和租约有效期而不是 `version`，因此互不使对方失效                                                                    |
 | 停靠标记丢失                       | 租约过期，由现有恢复处理这个已 seal 但未停靠的 Turn，与派发者在流结束后、停靠前死掉的情况相同                                                                           |
-| 发送结束标记时游标未到已提交序号   | 标记被拒，带 `journal_behind` 和 `committedSequence`。Harness 在同一游标上按递增退避重试，直到 journal 追平、租约过期或派发被收回。                                     |
+| 发送结束标记时游标未到已提交序号   | 标记被拒，带 `journal_behind` 和 `committedSequence`。`recovery_blocked` 标记的游标不推进时退避；`parked` 标记被拒后不重试。                                            |
 | 结束标记因 Turn 状态不受支持被拒   | 标记被拒，带 `turn_state_unsupported` 和当前 `turnStatus`。Harness 停止上报，由 cancel 路径或租约过期恢复 Turn。                                                        |
 
 ## 9. 涉及的文件
