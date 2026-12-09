@@ -36,13 +36,13 @@
 }
 
 .chip:where(:not([aria-disabled='true'])):hover,
-.chip:focus-visible,
+.chip:where(:not([aria-disabled='true'])):focus-visible,
 .chip[aria-expanded='true'] {
   background: var(--accent);
-  outline: none;
 }
 
 .chip:focus-visible {
+  outline: none;
   box-shadow: 0 0 0 2px
     color-mix(in srgb, var(--ring, var(--border)) 70%, transparent);
 }
