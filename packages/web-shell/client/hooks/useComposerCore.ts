@@ -45,13 +45,17 @@ import {
   completionStatus,
   moveCompletionSelection,
   startCompletion,
-  type Completion,
 } from '@codemirror/autocomplete';
 import { minimalSetup } from 'codemirror';
 import {
   isCoarsePointerDevice,
   useIsTouchComposer,
 } from './useIsTouchComposer';
+import {
+  clearCompletionHoverInfo,
+  hasCommandHoverInfo,
+  renderCompletionHoverInfo,
+} from './completion-hover-info.js';
 import type { CommandInfo } from '../adapters/types';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -200,120 +204,6 @@ function nextSlashSelectionIndex(
   if (count <= 0) return null;
   const delta = direction === 'up' ? -1 : 1;
   return (((selectedIndex + delta) % count) + count) % count;
-}
-
-function isSlashCommandCompletion(completion: Completion): boolean {
-  return (
-    typeof completion.apply === 'string' &&
-    completion.apply.trim().startsWith('/')
-  );
-}
-
-function hasCommandHoverInfo(completion: Completion): boolean {
-  return isSlashCommandCompletion(completion);
-}
-
-function getCompletionInfoTitle(completion: Completion): string {
-  if (typeof completion.apply === 'string') {
-    return completion.apply.trim();
-  }
-  return completion.displayLabel?.trim() || completion.label;
-}
-
-function clearCompletionHoverInfo(portal: Element) {
-  portal.querySelectorAll('.cm-completionInfo-hover').forEach((node) => {
-    node.remove();
-  });
-}
-
-function showCompletionHoverInfo(
-  anchor: HTMLElement,
-  completion: Completion,
-  event: MouseEvent,
-) {
-  if (!completion.detail || !hasCommandHoverInfo(completion)) return;
-  const portal = anchor.closest('[data-web-shell-tooltip-portal]');
-  if (!portal) return;
-
-  let info = portal.querySelector<HTMLElement>('.cm-completionInfo-hover');
-  if (!info) {
-    info = document.createElement('div');
-    info.className =
-      'cm-tooltip cm-completionInfo cm-completionInfo-hover cm-completionInfo-right-narrow';
-    portal.appendChild(info);
-  }
-  info.textContent = `${getCompletionInfoTitle(completion)}\n\n${completion.detail}`;
-  const hideTimerId = info.dataset['hideTimerId'];
-  if (hideTimerId) {
-    window.clearTimeout(Number(hideTimerId));
-    delete info.dataset['hideTimerId'];
-  }
-
-  const infoRect = info.getBoundingClientRect();
-  const offsetX = 18;
-  const offsetY = 12;
-  const padding = 12;
-  const viewportWidth = window.innerWidth;
-  const viewportHeight = window.innerHeight;
-  const preferredLeft = event.clientX + offsetX;
-  const left =
-    preferredLeft + infoRect.width + padding > viewportWidth
-      ? Math.max(padding, event.clientX - infoRect.width - offsetX)
-      : preferredLeft;
-  const top = Math.min(
-    Math.max(padding, event.clientY + offsetY),
-    Math.max(padding, viewportHeight - infoRect.height - padding),
-  );
-
-  info.style.position = 'fixed';
-  info.style.left = `${left}px`;
-  info.style.top = `${top}px`;
-  info.style.right = 'auto';
-  info.style.bottom = 'auto';
-}
-
-function scheduleClearCompletionHoverInfo(portal: Element) {
-  const info = portal.querySelector<HTMLElement>('.cm-completionInfo-hover');
-  if (!info) return;
-  const timerId = window.setTimeout(() => {
-    info.remove();
-  }, 180);
-  info.dataset['hideTimerId'] = String(timerId);
-  info.addEventListener(
-    'mouseenter',
-    () => {
-      window.clearTimeout(timerId);
-      delete info.dataset['hideTimerId'];
-    },
-    { once: true },
-  );
-  info.addEventListener(
-    'mouseleave',
-    () => {
-      info.remove();
-    },
-    { once: true },
-  );
-}
-
-function renderCompletionHoverInfo(completion: Completion): HTMLElement | null {
-  if (!completion.detail || !hasCommandHoverInfo(completion)) return null;
-  const anchor = document.createElement('span');
-  anchor.className = 'cm-command-hover-info-anchor';
-  anchor.setAttribute('aria-hidden', 'true');
-  queueMicrotask(() => {
-    const option = anchor.closest('li');
-    if (!option || option.hasAttribute('data-web-shell-hover-info')) return;
-    option.setAttribute('data-web-shell-hover-info', 'true');
-    option.addEventListener('mouseenter', (event) => {
-      showCompletionHoverInfo(anchor, completion, event);
-    });
-    option.addEventListener('mouseleave', () => {
-      const portal = anchor.closest('[data-web-shell-tooltip-portal]');
-      if (portal) scheduleClearCompletionHoverInfo(portal);
-    });
-  });
-  return anchor;
 }
 
 // ---- Tag serialization (shared) ----
@@ -1121,6 +1011,7 @@ export interface UseComposerCoreOptions {
   composerScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   attachmentsEnabled?: boolean;
   workspaceFeaturesEnabled?: boolean;
   fileReferenceActions?: AtMentionWorkspaceActions;
@@ -1686,6 +1577,7 @@ export function useComposerCore(
     composerScopeKey,
     disableLegacyHistoryFallback = false,
     shellModeEnabled = true,
+    oneShotShellMode = false,
     attachmentsEnabled = true,
     workspaceFeaturesEnabled = true,
     fileReferenceActions,
@@ -2085,6 +1977,8 @@ export function useComposerCore(
   const [shellMode, setShellModeState] = useState(false);
   const shellModeEnabledRef = useRef(shellModeEnabled);
   shellModeEnabledRef.current = shellModeEnabled;
+  const oneShotShellModeRef = useRef(oneShotShellMode);
+  oneShotShellModeRef.current = oneShotShellMode;
   const setShellMode = useCallback<
     React.Dispatch<React.SetStateAction<boolean>>
   >((value) => {
@@ -2228,6 +2122,15 @@ export function useComposerCore(
     setShellMode((value) => !value);
     viewRef.current?.focus();
   }, [setShellMode]);
+  const enterShellModeFromBang = useCallback(() => {
+    if (!oneShotShellModeRef.current) {
+      toggleShellMode();
+      return;
+    }
+    onDismissFollowupRef.current?.();
+    setShellMode(true);
+    viewRef.current?.focus();
+  }, [setShellMode, toggleShellMode]);
   const [searchMode, setSearchMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchMatches, setSearchMatches] = useState<string[]>([]);
@@ -4600,6 +4503,7 @@ export function useComposerCore(
         return;
       }
       historyBrowseActiveRef.current = false;
+      if (isShellMode && oneShotShellModeRef.current) setShellMode(false);
 
       saveComposerDraft(submissionIdentity.draftStorageKey, '');
       if (draftAssignment.assignedSessionId)
@@ -5380,7 +5284,7 @@ export function useComposerCore(
             view.state.doc.toString() === '' &&
             completionStatus(view.state) !== 'active'
           ) {
-            toggleShellMode();
+            enterShellModeFromBang();
             return true;
           }
           if (
@@ -5963,7 +5867,7 @@ export function useComposerCore(
         shellModeEnabledRef.current &&
         view.state.doc.toString() === ''
       ) {
-        toggleShellMode();
+        enterShellModeFromBang();
         return;
       }
       const selection = view.state.selection.main;
@@ -5996,7 +5900,7 @@ export function useComposerCore(
     searchMode,
     dialogOpen,
     refreshSlashMenuForView,
-    toggleShellMode,
+    enterShellModeFromBang,
   ]);
 
   // ---- Imperative methods ----
@@ -6950,10 +6854,49 @@ export function useComposerCore(
       if (!text) return;
       const images = pastedImagesRef.current;
       const files = pastedFilesRef.current;
+      // Managed shell admission is asynchronous, so the selected match stays
+      // in the editor as the live draft until the host accepts; a refused
+      // admission never calls this and leaves the draft intact. Capture the
+      // submitted draft identity and revision so a late acceptance never
+      // clears newer edits the user typed while admission was pending.
+      const draftStorageKey = draftIdentityRef.current.storageKey;
+      let editsAtSubmit: number | undefined;
+      let armed = false;
+      let committed = false;
+      const commitAccepted = () => {
+        if (committed) return;
+        committed = true;
+        onDismissFollowupRef.current?.();
+        shellHistoryActionsRef.current.push(text);
+        shellHistoryActionsRef.current.reset();
+        historyDraftComposerTagsRef.current.shell = null;
+        const currentView = viewRef.current;
+        const editorText = currentView
+          ? currentView.state.doc.toString()
+          : mobileTextRef.current;
+        if (
+          armed &&
+          (draftIdentityRef.current.storageKey !== draftStorageKey ||
+            editorText !== match ||
+            (draftStorageKey !== undefined &&
+              composerDraftEdits.get(draftStorageKey) !== editsAtSubmit))
+        ) {
+          return;
+        }
+        if (oneShotShellModeRef.current) setShellMode(false);
+        pastedImagesRef.current = [];
+        pastedFilesRef.current = [];
+        restoredInputAnnotationsRef.current = [];
+        setPastedImages([]);
+        setPastedFiles([]);
+        forgetDraftAttachments(draftStorageKey);
+        replaceEditorText('');
+      };
       const accepted = onSubmitRef.current(
         `!${text}`,
         images.length > 0 ? [...images] : undefined,
         files.length > 0 ? [...files] : undefined,
+        commitAccepted,
       );
       if (accepted === false) {
         restoreSelectedHistoryMatch(match);
@@ -6962,19 +6905,13 @@ export function useComposerCore(
         // re-arm persistence and schedule the save explicitly.
         historyBrowseActiveRef.current = false;
         scheduleDraftSaveRef.current();
+        armed = true;
+        editsAtSubmit = draftStorageKey
+          ? composerDraftEdits.get(draftStorageKey)
+          : undefined;
         return;
       }
-      onDismissFollowupRef.current?.();
-      shellHistoryActionsRef.current.push(text);
-      shellHistoryActionsRef.current.reset();
-      historyDraftComposerTagsRef.current.shell = null;
-      pastedImagesRef.current = [];
-      pastedFilesRef.current = [];
-      restoredInputAnnotationsRef.current = [];
-      setPastedImages([]);
-      setPastedFiles([]);
-      forgetDraftAttachments(draftIdentityRef.current.storageKey);
-      replaceEditorText('');
+      commitAccepted();
     },
     [
       closeSearch,
@@ -6982,6 +6919,7 @@ export function useComposerCore(
       isTouchComposer,
       replaceEditorText,
       restoreSelectedHistoryMatch,
+      setShellMode,
     ],
   );
 
