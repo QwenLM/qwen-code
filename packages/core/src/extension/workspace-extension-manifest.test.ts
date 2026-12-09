@@ -915,6 +915,68 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     ).rejects.toThrow(/Cannot parse/);
   });
 
+  it('rolls back a mismatched install and keeps syncing later declarations', async () => {
+    const installNames: string[] = [];
+    const rollbackNames: string[] = [];
+    const ownedNames: string[] = [];
+    const installResults = [
+      { id: 'mismatched-foo', name: 'foo' },
+      { id: 'expected-baz', name: 'baz' },
+    ];
+    await expect(
+      syncDeclaredWorkspaceExtensions({
+        manifest: {
+          version: 1,
+          extensions: {
+            foo: {
+              source: { type: 'npm' as const, source: '@acme/foo' },
+              versionKey: 'npm:foo@1.0.0',
+              enabled: true,
+            },
+            baz: {
+              source: { type: 'npm' as const, source: '@acme/baz' },
+              versionKey: 'npm:baz@1.0.0',
+              enabled: true,
+            },
+          },
+        },
+        manifestError: undefined,
+        diagnostics: [
+          {
+            kind: 'missing',
+            name: 'foo',
+            expectedExtensionId: 'expected-foo',
+            message: 'missing',
+          },
+          {
+            kind: 'missing',
+            name: 'baz',
+            expectedExtensionId: 'expected-baz',
+            message: 'missing',
+          },
+        ],
+        workspaceDir: '/tmp/ws',
+        loadedExtensions: [],
+        resolveId: (name) => `expected-${name}`,
+        markDeclarationOwned: async ({ name }) => {
+          ownedNames.push(name);
+        },
+        install: async () => {
+          const result = installResults.shift()!;
+          installNames.push(result.name);
+          return result;
+        },
+        rollback: async (extension) => {
+          rollbackNames.push(extension.name);
+        },
+      }),
+    ).rejects.toThrow(/Integrity mismatch for "foo"/);
+
+    expect(installNames).toEqual(['foo', 'baz']);
+    expect(rollbackNames).toEqual(['foo']);
+    expect(ownedNames).toEqual(['baz']);
+  });
+
   it('reports disabled-only declarations as a no-op sync instead of empty', async () => {
     const { wsWorktree, makeManager } = await setupHarness();
     await writeWorkspaceExtensionsManifest(wsWorktree, {

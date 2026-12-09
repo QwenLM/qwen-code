@@ -822,6 +822,7 @@ export async function syncDeclaredWorkspaceExtensions<
     name: string;
   }) => Promise<unknown>;
   install: (metadata: ExtensionInstallMetadata) => Promise<TExtension>;
+  rollback?: (extension: TExtension) => Promise<unknown>;
 }): Promise<{
   installed: TExtension[];
   alreadyPresent: string[];
@@ -838,6 +839,7 @@ export async function syncDeclaredWorkspaceExtensions<
   );
   const installed: TExtension[] = [];
   const alreadyPresent: string[] = [];
+  const mismatches: Error[] = [];
   let disabledCount = 0;
   for (const [name, declaration] of Object.entries(
     params.manifest.extensions,
@@ -861,16 +863,21 @@ export async function syncDeclaredWorkspaceExtensions<
     );
     const ext = await params.install({ ...metadata, versionKey: undefined });
     if (missing.expectedExtensionId && ext.id !== missing.expectedExtensionId) {
-      // The slot is committed without `declarationOwned` (the caller installs
-      // host-local then adopts after verify), so a mismatched artifact stays
-      // a reclaimable slot instead of an unprunable declaration-owned orphan.
-      throw new Error(
-        `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
+      // Roll back the host-local install so a mismatched artifact does not
+      // keep a workspace activation that leaves it unprunable, then continue
+      // syncing the remaining declarations instead of aborting on the first.
+      await params.rollback?.(ext);
+      mismatches.push(
+        new Error(
+          `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
+        ),
       );
+      continue;
     }
     // Adopt only after the identity verifies.
     await params.markDeclarationOwned({ id: ext.id, name: ext.name });
     installed.push(ext);
   }
+  if (mismatches.length > 0) throw mismatches[0];
   return { installed, alreadyPresent, disabledCount };
 }

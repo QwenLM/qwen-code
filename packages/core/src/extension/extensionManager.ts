@@ -150,6 +150,8 @@ import {
   type WorkspaceExtensionDiagnostic,
   type WorkspaceExtensionsManifest,
 } from './workspace-extension-manifest.js';
+import { copyExtension } from './copy-extension.js';
+import { parseSkillStates } from './extension-skill-states.js';
 import {
   computeDirectoryContentHash,
   computeVersionKey,
@@ -4681,6 +4683,11 @@ export class ExtensionManager {
             skipManifestWrite: true,
           },
         ),
+      rollback: (extension) =>
+        this.extensionStore.clearWorkspaceActivation(
+          { id: extension.id, name: extension.name },
+          this.workspaceDir,
+        ),
     });
     await this.refreshCache();
     return result;
@@ -5060,44 +5067,7 @@ export class ExtensionManager {
   }
 }
 
-export async function copyExtension(
-  source: string,
-  destination: string,
-  options: {
-    skipSymlinks?: boolean;
-    excludeRootGitDirectory?: boolean;
-    filter?: (relativePath: string) => boolean;
-  } = {},
-): Promise<void> {
-  const copySource = options.skipSymlinks
-    ? await fs.promises.realpath(source)
-    : source;
-  await fs.promises.cp(copySource, destination, {
-    recursive: true,
-    dereference: !options.skipSymlinks,
-    filter: async (src: string) => {
-      try {
-        const relativePath = path.relative(copySource, src);
-        if (
-          (options.excludeRootGitDirectory && relativePath === '.git') ||
-          options.filter?.(relativePath) === false
-        ) {
-          return false;
-        }
-        const stats = options.skipSymlinks
-          ? await fs.promises.lstat(src)
-          : await fs.promises.stat(src);
-        if (options.skipSymlinks && stats.isSymbolicLink()) return false;
-        // Only copy regular files and directories
-        // Skip sockets, FIFOs, block devices, and character devices
-        return stats.isFile() || stats.isDirectory();
-      } catch {
-        // If we can't stat the file, skip it
-        return false;
-      }
-    },
-  });
-}
+export { copyExtension };
 
 export function getExtensionId(
   config: ExtensionConfig,
@@ -5159,23 +5129,6 @@ export function resolveDeclaredExtensionId(
   return getExtensionId(
     { name, version: '' },
     resolveDeclaredInstallMetadata(name, declaration, workspaceDir),
-  );
-}
-
-function parseSkillStates(value: unknown): Record<string, boolean> | undefined {
-  if (value === undefined) return undefined;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('"skillStates" must be an object of boolean values.');
-  }
-  return Object.fromEntries(
-    Object.entries(value).map(([name, enabled]) => {
-      const normalizedName = name.trim().toLowerCase();
-      validateSkillName(normalizedName);
-      if (typeof enabled !== 'boolean') {
-        throw new Error('"skillStates" must be an object of boolean values.');
-      }
-      return [normalizedName, enabled];
-    }),
   );
 }
 
