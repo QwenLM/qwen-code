@@ -66,3 +66,12 @@ describe('Markdown bidirectional text contract', () => {
     );
   });
 });
+
+describe('Markdown list trailing spacing contract', () => {
+  it('clears bottom margin on the final list item', () => {
+    const lastListItem = markdownCss.match(
+      /\.content\s+li:last-child\s*\{[^}]*\}/,
+    )?.[0];
+    expect(lastListItem).toMatch(/margin-bottom:\s*0;/);
+  });
+});

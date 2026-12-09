@@ -128,6 +128,8 @@ export const AssistantMessage = memo(function AssistantMessage({
       hookTurn !== undefined ||
       (turnSources?.length ?? 0) > 0) &&
     !documentMode;
+  const overlayFooter =
+    !showFooterActions && !(turnSources?.length ?? 0) && !footerAlwaysVisible;
   const customFooter = useMemo(
     () =>
       customFooterInfo
@@ -270,7 +272,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       {showFooter && (
         <TooltipProvider delayDuration={300} disableHoverableContent>
           <div
-            className={`${styles.messageFooter}${footerAlwaysVisible ? ` ${styles.messageFooterVisible}` : ''}`}
+            className={`${styles.messageFooter}${footerAlwaysVisible ? ` ${styles.messageFooterVisible}` : ''}${overlayFooter ? ` ${styles.messageFooterOverlay}` : ''}`}
           >
             {showFooterActions && (
               <>

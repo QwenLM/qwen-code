@@ -94,6 +94,10 @@
   margin-bottom: 0.5rem;
 }
 
+.content li:last-child {
+  margin-bottom: 0;
+}
+
 .content li > p:first-child {
   display: inline;
   margin: 0;

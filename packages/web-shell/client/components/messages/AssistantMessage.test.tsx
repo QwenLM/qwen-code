@@ -1270,6 +1270,42 @@ describe('AssistantMessage Markdown copy', () => {
     ).toBe(false);
   });
 
+  it('overlays only intermediate hook-only footers while keeping completed footers in flow', () => {
+    const completed = render(
+      <AssistantMessage content="answer" showFooterActions />,
+    );
+    expect(
+      completed
+        .querySelector(`.${styles.messageFooter}`)
+        ?.classList.contains(styles.messageFooterOverlay),
+    ).toBe(false);
+
+    const visibleCompleted = render(
+      <AssistantMessage
+        content="answer"
+        showFooterActions
+        footerAlwaysVisible
+      />,
+    );
+    expect(
+      visibleCompleted
+        .querySelector(`.${styles.messageFooter}`)
+        ?.classList.contains(styles.messageFooterOverlay),
+    ).toBe(false);
+
+    const intermediate = render(
+      <AssistantMessage
+        content="intermediate"
+        hookTurn={{ sessionId: 's1', promptId: 'p1' }}
+      />,
+    );
+    expect(
+      intermediate
+        .querySelector(`.${styles.messageFooter}`)
+        ?.classList.contains(styles.messageFooterOverlay),
+    ).toBe(true);
+  });
+
   it('reports clipboard failure without a success flash', async () => {
     vi.stubGlobal('navigator', {
       clipboard: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },

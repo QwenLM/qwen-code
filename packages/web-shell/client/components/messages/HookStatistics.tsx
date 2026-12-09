@@ -232,7 +232,7 @@ function HookStatisticsEntry({
               <button
                 ref={trigger}
                 type="button"
-                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                className="inline-flex size-5 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                 aria-label={t('hooks.title')}
                 onClick={() => showDialog(false)}
               >
@@ -267,7 +267,7 @@ function HookStatisticsEntry({
             <button
               ref={moreTrigger}
               type="button"
-              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent"
+              className="inline-flex size-5 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-accent"
               aria-label={t('hooks.more')}
             >
               <MoreHorizontalIcon className="size-4" aria-hidden="true" />

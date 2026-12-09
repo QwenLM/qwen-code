@@ -1,7 +1,13 @@
 .message {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.message:hover,
+.message:focus-within {
+  z-index: 2;
 }
 
 /* Names the agent that wrote the reply, in a transcript several agents share.
@@ -61,10 +67,20 @@
   width: fit-content;
   align-items: center;
   gap: 4px;
+  margin-top: 4px;
   margin-inline-start: -2px;
   color: var(--muted-foreground);
   opacity: 0;
   transition: opacity 0.12s ease;
+}
+
+.messageFooterOverlay {
+  position: absolute;
+  top: 100%;
+  inset-inline-start: 0;
+  z-index: 2;
+  margin-top: 0;
+  padding-top: 2px;
 }
 
 .messageFooterVisible,
@@ -487,6 +503,12 @@
   .messageFooter,
   .footerTime {
     opacity: 1;
+  }
+
+  .messageFooterOverlay {
+    position: static;
+    margin-top: 4px;
+    padding-top: 0;
   }
 
   .thinkingExpandedWrap .expandToggle {

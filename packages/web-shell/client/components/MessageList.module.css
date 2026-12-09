@@ -214,6 +214,11 @@
   min-width: 0;
 }
 
+.virtualRow:hover,
+.virtualRow:focus-within {
+  z-index: 2;
+}
+
 .sessionTimelineLayer {
   position: absolute;
   inset: 0;
