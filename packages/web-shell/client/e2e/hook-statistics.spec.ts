@@ -382,21 +382,30 @@ test('intermediate Hook statistics leaves the next tool row clickable @smoke', a
     exact: true,
   });
   const tool = page.getByRole('button', { name: /verified-source\.txt/ });
+  const timestamp = page
+    .locator('[data-web-shell-message-row]')
+    .filter({ has: reply })
+    .getByText(/\b\d{2}:\d{2}:\d{2}$/);
   await expect(hook).toBeVisible();
   await expect(tool).toHaveAttribute('aria-expanded', 'false');
 
   await reply.hover();
+  await expect(timestamp).toHaveCSS('opacity', '1');
+  const replyBox = await reply.boundingBox();
   const hookBox = await hook.boundingBox();
+  const timestampBox = await timestamp.boundingBox();
   const toolBox = await tool.boundingBox();
   const iconBox = await tool
     .locator('span[aria-hidden="true"]')
     .first()
     .boundingBox();
-  if (!hookBox || !toolBox || !iconBox) {
+  if (!replyBox || !hookBox || !timestampBox || !toolBox || !iconBox) {
     throw new Error(
-      'Expected the Hook button, tool row and tool icon to have visible boxes',
+      'Expected visible boxes for the reply, Hook button, timestamp and tool',
     );
   }
+  expect(hookBox.y).toBeLessThan(replyBox.y + replyBox.height);
+  expect(timestampBox.x + timestampBox.width).toBeLessThanOrEqual(hookBox.x);
   expect(hookBox.y + hookBox.height).toBeLessThanOrEqual(toolBox.y);
 
   const point = {

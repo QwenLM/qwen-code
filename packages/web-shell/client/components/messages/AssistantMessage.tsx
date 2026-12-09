@@ -278,6 +278,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         <TooltipProvider delayDuration={300} disableHoverableContent>
           <div
             className={`${styles.messageFooter}${footerAlwaysVisible ? ` ${styles.messageFooterVisible}` : ''}`}
+            data-inline-hook-footer={inlineHookFooter ? '' : undefined}
           >
             {showFooterActions && (
               <>

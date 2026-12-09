@@ -71,6 +71,13 @@
   opacity: 0;
 }
 
+@media (hover: hover) {
+  .row:has([data-inline-hook-footer]:not(:empty)) > .tip {
+    /* Leave the 1.25rem Hook button clear on single-line replies. */
+    inset-inline-end: calc(1.25rem + 4px);
+  }
+}
+
 /* Chat mode: timestamp shown at bottom-right on hover */
 .chatRow {
   position: relative;
