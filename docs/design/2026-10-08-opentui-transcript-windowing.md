@@ -72,9 +72,10 @@ renderable holding the live selection anchor, because `Renderable.destroy()`
 never clears the renderer's selection and the anchor would silently re-target
 onto rows the drag never covered. While `renderer.getSelection()?.isDragging`,
 the window is expanded to keep the anchor's item mounted, provided the result
-stays under `MAX_MOUNTED_ITEMS`; if it cannot fit, the selection is cleared
-before the unmount. OpenTUI copy-on-selection reads that selection, so this is
-now a correctness guard rather than a painted-only limitation.
+stays under `MAX_MOUNTED_ITEMS`; if it cannot fit, the window keeps its last
+mounted slice until the drag ends rather than unmounting the anchor. OpenTUI
+copy-on-selection reads that selection, so this is now a correctness guard
+rather than a painted-only limitation.
 
 The window is computed during render, not in an effect: a streaming turn
 appends to `items` and re-renders, and computing in an effect would leave the

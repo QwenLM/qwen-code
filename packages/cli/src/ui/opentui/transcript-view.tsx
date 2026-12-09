@@ -67,6 +67,7 @@ import {
   type LiveArenaSessionItem,
 } from './live-session-model.js';
 import { renderDiffBody } from './diff-render.js';
+import { findSelectionAnchorItemIndex } from './selection-anchor.js';
 import {
   ESTIMATED_FIRST_ITEM_ROWS,
   ESTIMATED_ITEM_ROWS,
@@ -374,16 +375,11 @@ function useTranscriptWindow(
   const selectionPinnedIndex = useCallback((): number | undefined => {
     const selection = renderer?.getSelection?.();
     if (!selection?.isDragging) return undefined;
-    const selected = new Set([
-      ...selection.selectedRenderables,
-      ...selection.touchedRenderables,
-    ]);
-    if (selected.size === 0) return undefined;
-    for (let index = 0; index < itemsRef.current.length; index++) {
-      const node = nodesRef.current.get(itemKey(itemsRef.current[index]))?.node;
-      if (node && selected.has(node)) return index;
-    }
-    return undefined;
+    return findSelectionAnchorItemIndex(
+      selection,
+      itemsRef.current.length,
+      (index) => nodesRef.current.get(itemKey(itemsRef.current[index]))?.node,
+    );
   }, [renderer]);
 
   const offsets = useMemo(() => {
@@ -405,7 +401,7 @@ function useTranscriptWindow(
   trailingRowsRef.current = trailingRows;
 
   const pinnedIndex = selectionPinnedIndex();
-  const win = computeTranscriptWindow({
+  let win = computeTranscriptWindow({
     itemCount: items.length,
     offsets,
     scrollTop: scrollRef.current.top,
@@ -413,6 +409,16 @@ function useTranscriptWindow(
     trailingRows,
     pinnedIndex,
   });
+  if (
+    pinnedIndex !== undefined &&
+    !(win.start <= pinnedIndex && pinnedIndex < win.end)
+  ) {
+    // The drag has scrolled farther than the mount cap can follow. Keep the
+    // last window rather than unmounting the anchor; the view catches up when
+    // the drag ends.
+    const current = mountedRef.current;
+    if (current.end > current.start) win = current;
+  }
   // Recorded here rather than in the frame handler: the render body is what
   // mounts a window, so it is also what can say which items the move pulled in
   // above the viewport.
@@ -438,15 +444,6 @@ function useTranscriptWindow(
   }
   mountedRef.current = win;
 
-  // A drag far enough that its anchor no longer fits under the mount cap can
-  // no longer be copied safely; drop it rather than leaving a re-targeted
-  // selection behind.
-  useEffect(() => {
-    if (pinnedIndex === undefined) return;
-    if (win.start <= pinnedIndex && pinnedIndex < win.end) return;
-    renderer?.clearSelection?.();
-  }, [renderer, pinnedIndex, win.start, win.end]);
-
   useEffect(() => {
     if (!renderer?.on) return;
     let bar: ScrollBoxRenderable['verticalScrollBar'] | null = null;
@@ -470,14 +467,21 @@ function useTranscriptWindow(
       // Compared against the painted window rather than adopted here: the
       // render body is what mounts a window, so it is also what records which
       // items the move pulled in.
+      const pinnedIndex = selectionPinnedIndex();
       const next = computeTranscriptWindow({
         itemCount: itemsRef.current.length,
         offsets: offsetsRef.current,
         scrollTop: top,
         viewportRows: rows,
         trailingRows: trailingRowsRef.current,
-        pinnedIndex: selectionPinnedIndex(),
+        pinnedIndex,
       });
+      if (
+        pinnedIndex !== undefined &&
+        !(next.start <= pinnedIndex && pinnedIndex < next.end)
+      ) {
+        return false;
+      }
       return !sameWindow(next, mountedRef.current, screenReader);
     };
 
