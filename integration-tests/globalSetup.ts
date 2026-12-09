@@ -12,6 +12,7 @@ if (process.env['NO_COLOR'] !== undefined) {
 import {
   copyFile,
   mkdir,
+  mkdtemp,
   readdir,
   rm,
   readFile,
@@ -31,6 +32,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = join(__dirname, '..');
 const integrationTestsDir = join(rootDir, '.integration-tests');
 let runDir = ''; // Make runDir accessible in teardown
+let runTmpDir = '';
 let sdkE2eRunDir = ''; // SDK E2E test run directory
 
 // Resolved before the redirect below, so setup() can still find the host's
@@ -55,8 +57,10 @@ const hostQwenDir = Storage.getGlobalQwenDir();
 // that pins QWEN_HOME — globalSetup.test.ts, or someone reproducing against
 // real state — keeps it, and owns its lifecycle.
 const HERMETIC_HOME_PREFIX = 'qwen-e2e-home-';
+// Captured before setup() points TMPDIR at the run's own temp dir.
+const hostTmpDir = tmpdir();
 const hermeticQwenHome = join(
-  tmpdir(),
+  hostTmpDir,
   `${HERMETIC_HOME_PREFIX}${process.pid}-${Date.now()}`,
 );
 const ownsQwenHome = !process.env['QWEN_HOME'];
@@ -117,16 +121,16 @@ async function carryOverHostConfig() {
 async function sweepLeakedQwenHomes() {
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
   try {
-    const entries = await readdir(tmpdir());
+    const entries = await readdir(hostTmpDir);
     await Promise.all(
       entries
         .filter(
           (entry) =>
             entry.startsWith(HERMETIC_HOME_PREFIX) &&
-            join(tmpdir(), entry) !== hermeticQwenHome,
+            join(hostTmpDir, entry) !== hermeticQwenHome,
         )
         .map(async (entry) => {
-          const dir = join(tmpdir(), entry);
+          const dir = join(hostTmpDir, entry);
           try {
             if ((await stat(dir)).mtimeMs < cutoff) {
               await rm(dir, { recursive: true, force: true, maxRetries: 3 });
@@ -156,6 +160,15 @@ export async function setup() {
     }
     // File doesn't exist, which is fine.
   }
+
+  // Suites and the CLIs they spawn write scratch dirs and the Node compile
+  // cache under the OS temp dir, and most never remove them. On the
+  // persistent pool that dir is a shared tmpfs with a fixed inode budget: a
+  // day of leftovers filled it, and the disk floor gate then refused every
+  // job on the host. Give the run its own temp dir, removed in teardown and
+  // nested under the sweeper's prefix for runs that never reach teardown.
+  runTmpDir = await mkdtemp(join(hostTmpDir, `${HERMETIC_HOME_PREFIX}t`));
+  process.env['TMPDIR'] = runTmpDir;
 
   // Setup for CLI integration tests
   runDir = join(integrationTestsDir, `${Date.now()}`);
@@ -241,6 +254,10 @@ export async function teardown() {
   // artifact, and it holds a copy of the developer's credentials.
   if (ownsQwenHome) {
     await removeScratchDir(hermeticQwenHome);
+  }
+
+  if (runTmpDir) {
+    await removeScratchDir(runTmpDir);
   }
 }
 

@@ -262,6 +262,7 @@ console.log('ORACLE:'+nonce+':'+phase);`;
       writeFileSync(join(plugin, 'hooks/register.js'), source);
       const env = {
         PATH: process.env['PATH'],
+        TMPDIR: process.env['TMPDIR'],
         TERM: 'xterm-256color',
         LANG: 'en_US.UTF-8',
         HOME: join(scratch, 'os-home'),
