@@ -120,6 +120,7 @@ function parseWorkflowPermissions(source, file) {
   let inJobs = false;
   let currentJob = null;
   let blockScalarIndent = null;
+  let inJobNestedBlock = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!line.trim()) continue;
@@ -153,7 +154,10 @@ function parseWorkflowPermissions(source, file) {
     // check. Step-level `uses` (no dash, indent >= 8) is intentionally exempt.
     if (inJobs) {
       const bareUses = /^(['"]?)uses\1\s*:/.test(line.slice(indent));
-      if (bareUses && (indent === 6 || (indent === 4 && !currentJob))) {
+      if (
+        bareUses &&
+        ((indent === 6 && !inJobNestedBlock) || (indent === 4 && !currentJob))
+      ) {
         throw new Error(
           `${file}: unsupported 'uses' indentation (${indent} spaces)${
             currentJob ? ` in job '${currentJob.name}'` : ''
@@ -163,7 +167,10 @@ function parseWorkflowPermissions(source, file) {
       const barePermissions = /^(['"]?)permissions\1\s*:/.test(
         line.slice(indent),
       );
-      if (barePermissions && (indent === 6 || (indent === 4 && !currentJob))) {
+      if (
+        barePermissions &&
+        ((indent === 6 && !inJobNestedBlock) || (indent === 4 && !currentJob))
+      ) {
         throw new Error(
           `${file}: unsupported 'permissions' indentation (${indent} spaces)`,
         );
@@ -172,6 +179,7 @@ function parseWorkflowPermissions(source, file) {
 
     if (indent === 0) {
       currentJob = null;
+      inJobNestedBlock = false;
       const jobsMatch = /^(['"]?)jobs\1\s*:(.*)$/.exec(line);
       if (jobsMatch) {
         const jobsValue = stripComment(jobsMatch[2]);
@@ -201,6 +209,7 @@ function parseWorkflowPermissions(source, file) {
     }
 
     if (indent === 2) {
+      inJobNestedBlock = false;
       const jobMatch = /^ {2}(['"]?)([\w-]+)\1\s*:\s*(?:#.*)?$/.exec(line);
       if (jobMatch) {
         currentJob = { name: jobMatch[2], uses: null, permissions: null };
@@ -219,6 +228,7 @@ function parseWorkflowPermissions(source, file) {
 
     if (indent === 4 && currentJob) {
       if (/^ {4}(['"]?)permissions\1\s*:/.test(line)) {
+        inJobNestedBlock = false;
         currentJob.permissions = parsePermissionsAt(
           lines,
           i,
@@ -226,6 +236,7 @@ function parseWorkflowPermissions(source, file) {
           `${file} job '${currentJob.name}'`,
         );
       } else if (/^ {4}(['"]?)uses\1\s*:/.test(line)) {
+        inJobNestedBlock = false;
         const rawUses = stripComment(
           line.slice(4).replace(/^(['"]?)uses\1\s*:/, ''),
         );
@@ -241,6 +252,12 @@ function parseWorkflowPermissions(source, file) {
           );
         }
         currentJob.uses = unquote(rawUses);
+      } else {
+        // `with`, `env`, `secrets` and `outputs` map arbitrary child names, so
+        // a bare `uses`/`permissions` key at the next indentation is a legit
+        // input or variable name, not a shifted structural key.
+        inJobNestedBlock =
+          /^ {4}(['"]?)(?:with|env|secrets|outputs)\1\s*:/.test(line);
       }
     }
     if (/:\s*[|>][+-]?\d*\s*(?:#.*)?$/.test(line)) {
@@ -856,6 +873,39 @@ describe('reusable workflow permissions contract', () => {
     assert.deepEqual(errors, []);
     assert.deepEqual(checked, []);
     assert.deepEqual(skipped, []);
+  });
+
+  it('ignores job-level with inputs and env vars that reuse structural key names', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-job-nested-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'callee.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'jobs:',
+        '  gate:',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  build:',
+        '    uses: ./.github/workflows/callee.yml',
+        '    with:',
+        '      permissions: read-all',
+        '    env:',
+        '      uses: checkout',
+      ].join('\n') + '\n',
+    );
+    const { checked, skipped, errors } = checkReusableWorkflowPermissions(dir);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(checked, []);
+    assert.deepEqual(skipped, ['caller.yml:build->callee.yml']);
   });
 
   it('enforces read-all and write-all callee requirements, including transitive aggregation', (t) => {
