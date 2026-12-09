@@ -1127,7 +1127,7 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
   const makeDiff = ({
     indexRange = '1111111..2222222',
     mode = '100644',
-    hunk = '@@ -10,4 +10,5 @@ function greet()',
+    hunk = '@@ -10,3 +10,3 @@ function greet()',
     added = '+  return "hi";',
     extra = '',
   } = {}) =>
@@ -1151,7 +1151,7 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
     const shifted = canonicalDiffHash(
       makeDiff({
         indexRange: 'aaaaaaa..bbbbbbb',
-        hunk: '@@ -42,4 +48,5 @@ function greet()',
+        hunk: '@@ -42,3 +48,3 @@ function greet()',
       }),
       1,
     );
@@ -1166,7 +1166,7 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
     assert.notEqual(canonicalDiffHash(makeDiff({ mode: '100755' }), 1), before);
     assert.notEqual(
       canonicalDiffHash(
-        makeDiff({ hunk: '@@ -42,4 +48,5 @@ function other()' }),
+        makeDiff({ hunk: '@@ -42,3 +48,3 @@ function other()' }),
         1,
       ),
       before,
@@ -1200,6 +1200,23 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
           'index 1111111..2222222 100644',
           '--- a/src/greet.ts',
           '+++ b/src/greet.ts',
+        ].join('\n'),
+        1,
+      ),
+      null,
+    );
+    // A hunk truncated mid-body must also fail closed: the header declares
+    // 3 old + 3 new lines but only two body lines arrive.
+    assert.equal(
+      canonicalDiffHash(
+        [
+          'diff --git a/src/greet.ts b/src/greet.ts',
+          'index 1111111..2222222 100644',
+          '--- a/src/greet.ts',
+          '+++ b/src/greet.ts',
+          '@@ -10,3 +10,3 @@ function greet()',
+          ' export function greet() {',
+          '-  return "hello";',
         ].join('\n'),
         1,
       ),
@@ -1327,7 +1344,7 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
       diffs: {
         [HEAD]: makeDiff({
           indexRange: 'aaaaaaa..bbbbbbb',
-          hunk: '@@ -30,4 +30,5 @@ function greet()',
+          hunk: '@@ -30,3 +30,3 @@ function greet()',
         }),
         [OLD]: makeDiff(),
       },

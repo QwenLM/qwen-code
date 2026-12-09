@@ -143,13 +143,47 @@ export function staleApprovalReviews(reviews, headSha, authorLogin = '') {
   );
 }
 
+// A truncated compare can still report the expected section count and even a
+// full hunk header; verify every hunk body carries exactly the line counts its
+// header declares so a diff cut off mid-hunk fails closed.
+function diffHunksComplete(diffText) {
+  const lines = diffText.split('\n');
+  let i = 0;
+  while (i < lines.length) {
+    if (!lines[i].startsWith('@@ ')) {
+      i++;
+      continue;
+    }
+    const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(lines[i]);
+    if (!match) return false;
+    const oldCount = match[2] === undefined ? 1 : Number(match[2]);
+    const newCount = match[4] === undefined ? 1 : Number(match[4]);
+    let oldSeen = 0;
+    let newSeen = 0;
+    i++;
+    while (i < lines.length && !lines[i].startsWith('@@ ')) {
+      const body = lines[i];
+      if (body[0] === '+') newSeen++;
+      else if (body[0] === '-') oldSeen++;
+      else if (body[0] === ' ') {
+        oldSeen++;
+        newSeen++;
+      }
+      i++;
+    }
+    if (oldSeen !== oldCount || newSeen !== newCount) return false;
+  }
+  return true;
+}
+
 // Compute a verbatim semantic hash of a unified `git diff` so approvals can
 // survive no-op base-branch merges or clean rebases without weakening review
 // guarantees. Strips ONLY blob index SHAs (keeping trailing file modes) and
 // hunk line-number offsets (keeping function/section headers and every context,
 // added, removed, mode, and rename line verbatim with all whitespace intact).
-// Fails closed (returns null) on empty diffs, binary files, incomplete
-// sections, or file-count mismatches (such as GitHub compare truncation).
+// Fails closed (returns null) on empty diffs, binary files, incomplete or
+// truncated sections, or file-count mismatches (such as GitHub compare
+// truncation).
 export function canonicalDiffHash(diffText, expectedFileCount) {
   if (typeof diffText !== 'string' || !diffText.startsWith('diff --git ')) {
     return null;
@@ -167,6 +201,9 @@ export function canonicalDiffHash(diffText, expectedFileCount) {
   // A truncated compare can still report the expected section count; require
   // every section to reach its hunk header so an incomplete patch fails closed.
   if (sections.some((section) => !/^@@ /m.test(section))) {
+    return null;
+  }
+  if (!diffHunksComplete(diffText)) {
     return null;
   }
   const normalizedLines = diffText.split('\n').map((line) => {
