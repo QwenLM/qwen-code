@@ -46,7 +46,7 @@ import {
 import { DaemonDrainingError } from '../server/session-archive.js';
 import { invalidateWorkspaceSessionListCache } from '../server/session-list.js';
 import type { SessionPrArchiveLane } from '../server/session-pr-refresh.js';
-import { isValidSessionId } from '../../config/session-id.js';
+import { isValidSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import {
   WorkspaceGenerationClosedError,

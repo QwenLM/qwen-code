@@ -292,8 +292,30 @@ describe('sdk-routed core subpaths bundle from the core src tree', () => {
 // packages/serve/tsconfig.json per importing file.
 const expectedServeSrcTargets = {
   ...expectedSrcTargets,
+  '@qwen-code/qwen-code-core/config/storage.js':
+    'packages/core/src/config/storage.ts',
+  '@qwen-code/qwen-code-core/memory/import-budget.js':
+    'packages/core/src/memory/import-budget.ts',
+  '@qwen-code/qwen-code-core/memory/import-model.js':
+    'packages/core/src/memory/import-model.ts',
+  '@qwen-code/qwen-code-core/memory/import-paths.js':
+    'packages/core/src/memory/import-paths.ts',
+  '@qwen-code/qwen-code-core/memory/indexer.js':
+    'packages/core/src/memory/indexer.ts',
+  '@qwen-code/qwen-code-core/memory/paths.js':
+    'packages/core/src/memory/paths.ts',
+  '@qwen-code/qwen-code-core/memory/recall.js':
+    'packages/core/src/memory/recall.ts',
+  '@qwen-code/qwen-code-core/memory/structured-scan.js':
+    'packages/core/src/memory/structured-scan.ts',
+  '@qwen-code/qwen-code-core/memory/trusted-memory-filesystem.js':
+    'packages/core/src/memory/trusted-memory-filesystem.ts',
+  '@qwen-code/qwen-code-core/qwen/subscription-session.js':
+    'packages/core/src/qwen/subscription-session.ts',
   '@qwen-code/qwen-code-core/services/cronTasksFile.js':
     'packages/core/src/services/cronTasksFile.ts',
+  '@qwen-code/qwen-code-core/utils/auth-type.js':
+    'packages/core/src/utils/auth-type.ts',
   '@qwen-code/qwen-code-core/utils/terminalSafe.js':
     'packages/core/src/utils/terminalSafe.ts',
 };
