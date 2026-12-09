@@ -20,9 +20,15 @@ on:
       - 'packages/core/src/services/usageHistoryService.ts'
       - 'packages/core/src/services/pr-command-scanner.ts'
       - 'packages/core/src/services/pr-command-scanner.test.ts'
+      - 'packages/core/src/services/session-prompt-time-scanner.ts'
+      - 'packages/core/src/services/session-prompt-time-scanner.test.ts'
+      - 'packages/core/src/services/last-user-prompt-time.ts'
+      - 'packages/core/src/services/session-prompt-time-sidecar.ts'
+      - 'packages/core/src/services/session-transcript-reader.ts'
       - 'packages/core/src/services/session-export-scanner.ts'
       - 'packages/core/src/services/session-export-scanner.test.ts'
       - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
+      - 'packages/cli/src/serve/server/session-list.ts'
   push:
     branches:
       - 'main'
@@ -44,9 +50,15 @@ on:
       - 'packages/core/src/services/usageHistoryService.ts'
       - 'packages/core/src/services/pr-command-scanner.ts'
       - 'packages/core/src/services/pr-command-scanner.test.ts'
+      - 'packages/core/src/services/session-prompt-time-scanner.ts'
+      - 'packages/core/src/services/session-prompt-time-scanner.test.ts'
+      - 'packages/core/src/services/last-user-prompt-time.ts'
+      - 'packages/core/src/services/session-prompt-time-sidecar.ts'
+      - 'packages/core/src/services/session-transcript-reader.ts'
       - 'packages/core/src/services/session-export-scanner.ts'
       - 'packages/core/src/services/session-export-scanner.test.ts'
       - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
+      - 'packages/cli/src/serve/server/session-list.ts'
   workflow_dispatch:
 
 permissions:
@@ -572,7 +584,7 @@ jobs:
 
               // project-export parity: active-chain projection, internal-system exclusion
               // (including microcompaction), parent stitching, index-0 cwd/gitBranch retention,
-              // and the fail-closed shapes. Without this the export subcommand is only digest-pinned.
+              // payload retention on kept records, and every fail-closed / bound status frame.
               const peFile = path.join(tmp, "export-transcript.jsonl");
               const peRec = (o) => JSON.stringify({ sessionId: id1, timestamp: "2026-12-03T00:00:00.000Z", ...o });
               fs.writeFileSync(peFile, [
@@ -604,33 +616,143 @@ jobs:
               assert.equal(peRecs[0].cwd, tmp, "index 0 must retain cwd");
               assert.equal(peRecs[0].gitBranch, "main", "index 0 must retain gitBranch");
               assert.equal(peRecs[0].systemPayload, undefined, "index 0 internal payload must be stripped");
+              // provenance/version stripping is position-independent, so pin it on every emitted record.
+              for (const [i, r] of peRecs.entries()) {
+                assert.equal(r.provenance, undefined, `provenance must be stripped on record ${i}`);
+                assert.equal(r.version, undefined, `version must be stripped on record ${i}`);
+              }
               assert.equal(peRecs[1].cwd, undefined, "cwd must be stripped after index 0");
+              assert.equal(peRecs[2].cwd, undefined, "cwd must be stripped on every record after index 0");
+              assert.equal(peRecs[2].gitBranch, undefined, "gitBranch must be stripped after index 0");
+              assert.equal(peRecs[3].gitBranch, undefined, "gitBranch must be stripped on kept system records too");
               assert.equal(peRecs[2].parentUuid, "e1", "dropped internal records must be stitched over");
               assert.deepEqual(peRecs[2].backgroundTurn, { turnId: "bg-1" });
+              assert.deepEqual(peRecs[3].systemPayload, { displayText: "done" }, "kept system records must retain their payload");
 
-              const peShape = (name, content, extraArgs, expect) => {
+              // Each shape pins the WHOLE status frame (status + reason + measured size), not a
+              // substring: the consumer switches on status, so a status-only regression must fail.
+              const peShape = (name, content, extraArgs, expectFrame, expectSid = id1) => {
                 const f = path.join(tmp, `pe-${name}.jsonl`);
                 fs.writeFileSync(f, content);
-                const a = ["project-export", f, "--expected-session-id", id1, ...extraArgs];
+                const a = ["project-export", f, "--expected-session-id", expectSid, ...extraArgs];
                 const c = runHelper(committed, a, { encoding: "utf8", timeout: helperTimeout });
                 const r = runHelper(rebuilt, a, { encoding: "utf8", timeout: helperTimeout });
                 assert.equal(c, r, `committed and rebuilt project-export ${name} outputs differ`);
-                assert.ok(c.includes(expect), `project-export ${name} must report ${expect}; got ${c.slice(0, 200)}`);
+                assert.ok(c.startsWith("s\t"), `project-export ${name} must emit a status frame; got ${c.slice(0, 200)}`);
+                assert.deepEqual(JSON.parse(c.slice(2)), expectFrame, `project-export ${name} status frame mismatch`);
               };
               const peOne = peRec({ uuid: "u1", parentUuid: null, type: "user" });
-              peShape("unknown", peRec({ uuid: "u1", parentUuid: null, type: "system", subtype: "future_unknown_subtype" }) + "\n", [], "\"reason\":\"unknown_subtype\"");
-              peShape("gap", peRec({ uuid: "u2", parentUuid: "missing", type: "user" }) + "\n", [], "\"reason\":\"history_gap\"");
-              peShape("dup", peOne + "\n" + peOne + "\n", [], "\"reason\":\"duplicate_uuid\"");
-              peShape("glued", peOne + peOne + "\n", [], "\"reason\":\"invalid_json\"");
-              peShape("toolarge", peOne + "\n", ["--max-bytes", "10"], "\"status\":\"too_large\"");
-              peShape("changed", peOne + "\n", ["--expected-size", "999999"], "\"status\":\"changed\"");
+              peShape("unknown", peRec({ uuid: "u1", parentUuid: null, type: "system", subtype: "future_unknown_subtype" }) + "\n", [], { status: "fallback", reason: "unknown_subtype" });
+              peShape("gap", peRec({ uuid: "u2", parentUuid: "missing", type: "user" }) + "\n", [], { status: "fallback", reason: "history_gap" });
+              peShape("dup", peOne + "\n" + peOne + "\n", [], { status: "fallback", reason: "duplicate_uuid" });
+              peShape("glued", peOne + peOne + "\n", [], { status: "fallback", reason: "invalid_json" });
+              peShape("sidmismatch", peOne + "\n", [], { status: "fallback", reason: "session_id_mismatch" }, "11111111-1111-4111-8111-111111111999");
+              peShape("toolarge", peOne + "\n", ["--max-bytes", "10"], { status: "too_large", measuredBytes: Buffer.byteLength(peOne + "\n") });
+              peShape("linetoolarge", peOne + "\n", ["--max-line-bytes", "16"], { status: "line_too_large", measuredBytes: Buffer.byteLength(peOne) });
+              peShape("changed", peOne + "\n", ["--expected-size", "999999"], { status: "changed" });
+              // dev and ino are compared independently, so each gets a case that mismatches
+              // ONLY that field — a combined mismatch would still pass if either arm regressed.
+              const peIdFile = path.join(tmp, "pe-identity.jsonl");
+              fs.writeFileSync(peIdFile, peOne + "\n");
+              const peSt = fs.statSync(peIdFile);
+              for (const [name, extra] of [
+                ["devonly", ["--expected-dev", String(peSt.dev + 1), "--expected-ino", String(peSt.ino)]],
+                ["inoonly", ["--expected-dev", String(peSt.dev), "--expected-ino", String(peSt.ino + 1)]],
+              ]) {
+                const a = ["project-export", peIdFile, "--expected-session-id", id1, ...extra];
+                const c = runHelper(committed, a, { encoding: "utf8", timeout: helperTimeout });
+                const r = runHelper(rebuilt, a, { encoding: "utf8", timeout: helperTimeout });
+                assert.equal(c, r, `committed and rebuilt project-export ${name} outputs differ`);
+                assert.ok(c.startsWith("s\t"), `project-export ${name} must emit a status frame`);
+                assert.deepEqual(JSON.parse(c.slice(2)), { status: "changed" }, `project-export ${name} must report changed`);
+              }
               const peLink = path.join(tmp, "pe-symlink.jsonl");
               fs.symlinkSync(peFile, peLink);
               const peLinkArgs = ["project-export", peLink, "--expected-session-id", id1];
               const peLinkC = runHelper(committed, peLinkArgs, { encoding: "utf8", timeout: helperTimeout });
               const peLinkR = runHelper(rebuilt, peLinkArgs, { encoding: "utf8", timeout: helperTimeout });
               assert.equal(peLinkC, peLinkR, "committed and rebuilt project-export symlink outputs differ");
-              assert.ok(peLinkC.includes("\"status\":\"fallback\""), "symlinked transcript must fall back, not be read");
+              assert.ok(peLinkC.startsWith("s\t"), "symlinked transcript must emit a status frame");
+              assert.equal(JSON.parse(peLinkC.slice(2)).status, "fallback", "symlinked transcript must fall back, not be read");
+
+              // scan-prompt-time parity: active-chain/rewind/reanchor, offset normalization, SHA-256, Bloom, managed/empty/mismatch/fallback/symlink/FIFO, budgets, and >=4 MiB MT parity
+              const ptDir = path.join(tmp, "pt-chats");
+              fs.mkdirSync(ptDir);
+              const ptId1 = "33333333-3333-4333-8333-333333333301";
+              const ptPath1 = path.join(ptDir, `${ptId1}.jsonl`);
+              const ptContent1 = [
+                JSON.stringify({ uuid: "u1", parentUuid: null, sessionId: ptId1, cwd: tmp, type: "user", timestamp: "2026-12-09T10:00:00+08:00" }),
+                JSON.stringify({ uuid: "a1", parentUuid: "u1", sessionId: ptId1, cwd: tmp, type: "assistant", timestamp: "2026-12-09T02:00:05.000Z" }),
+                JSON.stringify({ uuid: "u-aband", parentUuid: "a1", sessionId: ptId1, cwd: tmp, type: "user", timestamp: "2026-12-09T05:00:00.000Z" }),
+                JSON.stringify({ uuid: "a2", parentUuid: "a1", sessionId: ptId1, cwd: tmp, type: "assistant", timestamp: "2026-12-09T02:01:00.000Z" }),
+                JSON.stringify({ uuid: "t1", parentUuid: "a2", sessionId: ptId1, cwd: tmp, type: "system", subtype: "custom_title", timestamp: "2026-12-09T02:02:00.000Z" }),
+              ].join("\n") + "\n";
+              fs.writeFileSync(ptPath1, ptContent1);
+              const ptIdManaged = "33333333-3333-4333-8333-333333333302";
+              const ptPathManaged = path.join(ptDir, `${ptIdManaged}.jsonl`);
+              fs.writeFileSync(ptPathManaged, [
+                JSON.stringify({ uuid: "h1", parentUuid: null, sessionId: ptIdManaged, cwd: tmp, type: "system", subtype: "managed_session_header_v1" }),
+                JSON.stringify({ uuid: "u1", parentUuid: "h1", sessionId: ptIdManaged, cwd: tmp, type: "user", timestamp: "2026-12-09T01:00:00.000Z" }),
+              ].join("\n") + "\n");
+              const ptIdMis = "33333333-3333-4333-8333-333333333303";
+              const ptPathMis = path.join(ptDir, `${ptIdMis}.jsonl`);
+              fs.writeFileSync(ptPathMis, JSON.stringify({ uuid: "u1", parentUuid: null, sessionId: "other-sid", cwd: tmp, type: "user", timestamp: "2026-12-09T01:00:00.000Z" }) + "\n");
+              const ptPathEmpty = path.join(ptDir, "empty.jsonl");
+              fs.writeFileSync(ptPathEmpty, "\n");
+              const ptReqLines = [
+                { key: "ok", path: ptPath1, expectedSessionId: ptId1, expectedSize: Buffer.byteLength(ptContent1) },
+                { key: "managed", path: ptPathManaged, expectedSessionId: ptIdManaged, expectedSize: fs.statSync(ptPathManaged).size },
+                { key: "mismatch", path: ptPathMis, expectedSessionId: ptIdMis, expectedSize: fs.statSync(ptPathMis).size },
+                { key: "empty", path: ptPathEmpty, expectedSessionId: ptId1, expectedSize: fs.statSync(ptPathEmpty).size },
+                { key: "glued", path: artPath2, expectedSessionId: artId2, expectedSize: fs.statSync(artPath2).size },
+                { key: "sym", path: artSym, expectedSessionId: artId1, expectedSize: fs.statSync(artPath1).size },
+                { key: "fifo", path: artFifo, expectedSessionId: artId1, expectedSize: 10 },
+              ].map((r) => JSON.stringify(r)).join("\n") + "\n";
+              const ptCommittedMap = parseArtBatch(runHelper(committed, ["scan-prompt-time", "-"], { input: ptReqLines, encoding: "utf8", timeout: helperTimeout }));
+              const ptRebuiltMap = parseArtBatch(runHelper(rebuilt, ["scan-prompt-time", "-"], { input: ptReqLines, encoding: "utf8", timeout: helperTimeout }));
+              assert.deepEqual(ptCommittedMap, ptRebuiltMap, "committed and rebuilt scan-prompt-time outputs differ");
+              assert.equal(ptCommittedMap.get("ok")?.status, "ok");
+              assert.equal(ptCommittedMap.get("ok")?.lastUserPromptAt, "2026-12-09T02:00:00.000Z");
+              assert.equal(ptCommittedMap.get("ok")?.leafUuid, "a2");
+              assert.equal(ptCommittedMap.get("ok")?.anchorLeafUuid, "t1");
+              assert.equal(ptCommittedMap.get("ok")?.prefixSha256, crypto.createHash("sha256").update(ptContent1).digest("hex"));
+              assert.equal(ptCommittedMap.get("ok")?.prefixUuidBloom?.count, 5);
+              assert.equal(ptCommittedMap.get("managed")?.status, "managed");
+              assert.equal(ptCommittedMap.get("mismatch")?.status, "session_mismatch");
+              assert.equal(ptCommittedMap.get("empty")?.status, "empty");
+              assert.equal(ptCommittedMap.get("glued")?.status, "fallback");
+              assert.equal(ptCommittedMap.get("sym")?.status, "fallback");
+              assert.equal(ptCommittedMap.get("fifo")?.status, "fallback");
+
+              const ptBudgetReq = JSON.stringify({ key: "kb", path: ptPath1, expectedSessionId: ptId1, expectedSize: Buffer.byteLength(ptContent1) }) + "\n";
+              assert.equal(parseArtBatch(runHelper(rebuilt, ["scan-prompt-time", "-", "--max-line-bytes", "32"], { input: ptBudgetReq, encoding: "utf8", timeout: helperTimeout })).get("kb")?.status, "line_too_large");
+              assert.equal(parseArtBatch(runHelper(rebuilt, ["scan-prompt-time", "-", "--max-index-bytes", "512"], { input: ptBudgetReq, encoding: "utf8", timeout: helperTimeout })).get("kb")?.status, "index_too_large");
+
+              const ptMtId = "33333333-3333-4333-8333-333333333309";
+              const ptMtPath = path.join(ptDir, `${ptMtId}.jsonl`);
+              const ptPad = "x".repeat(8 * 1024);
+              const ptMtLines = [];
+              for (let k = 0; k < 560; k += 1) {
+                ptMtLines.push(JSON.stringify({ uuid: `r-${k}`, parentUuid: k === 0 ? null : `r-${k - 1}`, sessionId: ptMtId, cwd: tmp, type: k % 100 === 0 ? "user" : "assistant", timestamp: `2026-12-09T01:${String(Math.floor(k / 60)).padStart(2, "0")}:${String(k % 60).padStart(2, "0")}.000Z`, pad: ptPad }));
+              }
+              const ptMtContent = ptMtLines.join("\n") + "\n";
+              fs.writeFileSync(ptMtPath, ptMtContent);
+              assert.ok(Buffer.byteLength(ptMtContent) > 4 * 1024 * 1024, "ptMtPath must exceed 4 MiB");
+              const ptMtReq = JSON.stringify({ key: "mt", path: ptMtPath, expectedSessionId: ptMtId, expectedSize: Buffer.byteLength(ptMtContent) }) + "\n";
+              const ptMt1 = parseArtBatch(runHelper(rebuilt, ["scan-prompt-time", "-", "--threads", "1"], { input: ptMtReq, encoding: "utf8", timeout: helperTimeout }));
+              const ptMt4 = parseArtBatch(runHelper(rebuilt, ["scan-prompt-time", "-", "--threads", "4"], { input: ptMtReq, encoding: "utf8", timeout: helperTimeout }));
+              const ptMtCommitted4 = parseArtBatch(runHelper(committed, ["scan-prompt-time", "-", "--threads", "4"], { input: ptMtReq, encoding: "utf8", timeout: helperTimeout }));
+              assert.deepEqual(ptMt4, ptMt1, "scan-prompt-time --threads 4 must match --threads 1");
+              assert.deepEqual(ptMtCommitted4, ptMt4, "committed and rebuilt scan-prompt-time MT outputs differ");
+              assert.equal(ptMt4.get("mt")?.status, "ok");
+
+              let wrongFlagCode = 0;
+              try {
+                runHelper(rebuilt, ["scan-artifacts", "-", "--max-index-bytes", "1024"], { input: "", stdio: "pipe", timeout: helperTimeout });
+              } catch (e) {
+                wrongFlagCode = e.status;
+              }
+              assert.equal(wrongFlagCode, 2, "--max-index-bytes on scan-artifacts must exit 2");
             } finally {
               fs.rmSync(tmp, { recursive: true, force: true });
             }

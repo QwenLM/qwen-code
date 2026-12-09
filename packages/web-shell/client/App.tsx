@@ -384,11 +384,10 @@ import {
 import { useFanoutOrigins, useHostFanout } from './config/host-fanout';
 import { SplitView } from './components/SplitView';
 import {
-  ChevronLeftIcon,
-  GaugeIcon,
-  LayersIcon,
-  PanelBottomOpenIcon,
-} from 'lucide-react';
+  CollapsedComposerBar,
+  useCollapsedComposerVoice,
+} from './components/composer/CollapsedComposerBar';
+import { ChevronLeftIcon, GaugeIcon, LayersIcon } from 'lucide-react';
 import type { PaneHeaderActionsRenderer } from './components/ChatPane';
 import type { RemoteSessionTarget } from './components/artifacts/SessionPanel';
 import {
@@ -25991,6 +25990,12 @@ export function App({
     mobileComposerCollapsed &&
     !approvalOverlayActive &&
     !projectHooksApprovalActive;
+  const collapsedComposerVoice = useCollapsedComposerVoice({
+    effectiveComposerCollapsed,
+    liveVoiceSlot,
+    liveVoicePageSlot,
+    onTranscriptInserted: expandMobileComposerIfCollapsed,
+  });
   const collapsedComposerInset = effectiveComposerCollapsed
     ? COLLAPSED_COMPOSER_INSET_PX
     : 0;
@@ -30122,7 +30127,14 @@ export function App({
                             const btwPanel =
                               !showMobileWelcomeFooterMiddle &&
                               btwMessage?.role === 'btw' ? (
-                                <div className={styles.btwPanel}>
+                                <div
+                                  className={
+                                    effectiveComposerCollapsed &&
+                                    collapsedComposerVoice.hasExtras
+                                      ? `${styles.btwPanel} ${styles.btwPanelCollapsedStacked}`
+                                      : styles.btwPanel
+                                  }
+                                >
                                   <BtwMessage
                                     key={btwMessage.id}
                                     question={btwMessage.question}
@@ -30179,7 +30191,9 @@ export function App({
                             showBottomPanels
                               ? `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerWithTodos}`
                               : effectiveComposerCollapsed
-                                ? `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerCollapsed}`
+                                ? collapsedComposerVoice.hasExtras
+                                  ? `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerCollapsed} ${styles.scrollToBottomLayerCollapsedStacked}`
+                                  : `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerCollapsed}`
                                 : styles.scrollToBottomLayer
                           }
                         >
@@ -30206,38 +30220,21 @@ export function App({
                         </div>
                       )}
                       {effectiveComposerCollapsed && (
-                        <div
-                          className={styles.collapsedComposerBar}
-                          data-web-shell-collapsed-composer-fab
-                        >
-                          <button
-                            type="button"
-                            className={styles.collapsedComposerButton}
-                            aria-label={collapsedComposerExpandLabel}
-                            title={collapsedComposerExpandLabel}
-                            data-web-shell-collapsed-composer-expand
-                            onClick={expandMobileComposerIfCollapsed}
-                          >
-                            {collapsedComposerRunning && (
-                              <span
-                                className={styles.collapsedComposerRunningRing}
-                                data-web-shell-collapsed-composer-running-indicator
-                                aria-hidden="true"
-                              />
-                            )}
-                            <PanelBottomOpenIcon
-                              className={styles.collapsedComposerIcon}
-                              aria-hidden="true"
-                            />
-                            {hasComposerDraft && (
-                              <span
-                                className={styles.collapsedComposerDraftDot}
-                                data-web-shell-collapsed-composer-draft-dot
-                                aria-hidden="true"
-                              />
-                            )}
-                          </button>
-                        </div>
+                        <CollapsedComposerBar
+                          expandLabel={collapsedComposerExpandLabel}
+                          running={collapsedComposerRunning}
+                          hasDraft={hasComposerDraft}
+                          hasExtras={collapsedComposerVoice.hasExtras}
+                          voiceActive={collapsedComposerVoice.voiceActive}
+                          liveActive={collapsedComposerVoice.liveActive}
+                          onExpand={expandMobileComposerIfCollapsed}
+                          onLiveSlotChange={
+                            collapsedComposerVoice.setCollapsedLiveSlot
+                          }
+                          onVoiceSlotChange={
+                            collapsedComposerVoice.setCollapsedVoiceSlot
+                          }
+                        />
                       )}
                       {showBottomPanels && (
                         <div
@@ -30653,7 +30650,8 @@ export function App({
                         composerProps={{
                           addMenuScopeKey: composerMenuScopeKey,
                           liveVoicePortalContainer:
-                            liveVoiceSlot ?? liveVoicePageSlot,
+                            collapsedComposerVoice.liveVoicePortalContainer,
+                          collapsedVoice: collapsedComposerVoice.composerBridge,
                           compactOverlays: compactComposerOverlays,
                           onInputTextChange: handleComposerTextChange,
                           onSubmitBlockedChange: setComposerSubmitBlocked,
