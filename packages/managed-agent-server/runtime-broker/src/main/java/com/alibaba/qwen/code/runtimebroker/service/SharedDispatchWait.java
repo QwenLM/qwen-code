@@ -329,6 +329,15 @@ final class SharedDispatchWait {
         }
     }
 
+    /**
+     * A blocking {@code UNKNOWN} occupant gets one bounded reconcile attempt
+     * for this wait's lifetime, then the waiter fails {@code dispatch_blocked}
+     * instead of retrying until the result-window deadline. This is a
+     * deliberate trade: an unresolved UNKNOWN is an answer, not a retry signal,
+     * so an unreachable worker no longer stalls the wait for the whole window,
+     * at the cost that a worker settling moments later still turns a transient
+     * condition into a terminal tool refusal.
+     */
     private void handleUnknownOccupant(ToolExecutionRecord prepared,
             ToolExecutionRecord blocker, Set<String> reconciledOccupants,
             Runnable tick, CompletableFuture<Void> queued) {
