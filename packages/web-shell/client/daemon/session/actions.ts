@@ -56,6 +56,7 @@ import {
   isSessionLimitExceededError,
   isSystemOverloadedError,
 } from './httpErrors.js';
+import { noteLocalOnlyRefusal } from './local-only-approvals.js';
 import {
   applyConfigOptions,
   applySessionConfigContext,
@@ -1305,6 +1306,7 @@ export function createDaemonSessionActions({
         'Permission response timed out',
       );
     } catch (error) {
+      noteLocalOnlyRefusal(error, session.client, requestId);
       throw dispatchActionError(
         addNotice,
         'Permission response failed',
