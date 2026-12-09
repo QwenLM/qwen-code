@@ -1241,7 +1241,9 @@ On other platforms, configure the viewer to reopen the pathname after it is
 replaced. A viewer that keeps only the old file handle will remain on the
 archive after rotation.
 
-The log captures lifecycle messages, route errors (with `route=` and `sessionId=` context), ACP child stderr, and — when `QWEN_SERVE_DEBUG=1` is set — extra bridge breadcrumbs. Lines that go to stderr today still go to stderr; the file log is **additive**, not a replacement.
+The log captures lifecycle messages, route errors (with `route=` and `sessionId=` context), ACP child stderr, and — when `QWEN_SERVE_DEBUG=1` is set — extra bridge breadcrumbs. Lifecycle messages, warnings, and errors logged through `info` / `warn` / `error` still go to stderr; for them the file log is **additive**, not a replacement. The boot record is file-only. ACP child stderr is not: the bridge writes each child line to stderr as it arrives, prefixed with the child's pid and workspace, and also records it in the file. A chatty child therefore still grows an external capture, and this change does nothing about that.
+
+The one exception is the routine per-request access record (`INFO ... request completed`). While the stable file log is healthy, that record is written to the file only, so steady-state UI polling cannot grow an external capture that has no rotation of its own (`launchd`, `systemd`, or shell redirection). Read those records with `tail -F ~/.qwen/debug/daemon/daemon.log`. Access records for status 400 and above are WARN and still reach stderr, as does every access record when the file log is degraded, when this daemon writes to a fallback family, or when file logging is disabled with `QWEN_DAEMON_LOG_FILE=0`. A record whose file copy is refused or lost while the daemon runs — queue pressure, a failed write, a failed rotation — also reaches stderr. A record still queued when the process exits can be lost like any buffered file write, so the last requests before a kill may be missing from both destinations; the same is true if the stderr write itself fails, for example when the capture's volume is full. Once any log issue is reported, this daemon mirrors access records to stderr again for the rest of its run.
 
 Failed standalone creation adds `Standalone session creation failed.` with the validated target `sessionId`, failed `phase`, safe `reason`, `dispatchState` and `cleanupOutcome`. Child creation retains the child ID and records the validated parent separately as `relatedSessionId`. Correlate `source_persistence_failed` lines by session ID for private source acknowledgement or transport details; `write_not_confirmed` does not identify a filesystem cause. A completed quarantine is distinct from rollback, and `unknown` does not establish cleanup success. Public error codes and retry behavior remain unchanged. These diagnostics omit raw causes, prompts and source payloads.
 
@@ -1268,7 +1270,7 @@ There is no age-based expiry.
 
 ### Disabling
 
-Set `QWEN_DAEMON_LOG_FILE=0` (or `false`/`off`/`no`) to skip file logging entirely. Stderr output is unaffected.
+Set `QWEN_DAEMON_LOG_FILE=0` (or `false`/`off`/`no`) to skip file logging entirely. Every record that reached stderr before still reaches it, and routine access records return to stderr as well, because there is no file left to hold them. This setting therefore does not reduce an external capture's growth; it increases it.
 
 ### Relation to session debug logs
 

@@ -78,6 +78,7 @@ import {
   SESSION_ATTACHMENT_CHUNK_BYTES,
   SessionAttachmentUploadError,
 } from '@qwen-code/acp-bridge/sessionAttachments';
+import * as wtInit from './worktree-initial-cwd.js';
 import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
@@ -113,9 +114,9 @@ import {
   isValidSessionId,
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
-} from '../../config/session-id.js';
-import { isChannelDeliveryError } from '../../runtime/channel-delivery-ipc.js';
-import { parseChannelDelivery } from '../../runtime/channel-delivery.js';
+} from '@qwen-code/serve/support/config/session-id.js';
+import { isChannelDeliveryError } from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
+import { parseChannelDelivery } from '@qwen-code/serve/support/runtime/channel-delivery.js';
 import {
   canonicalizeWorkspaceAsync,
   BranchWhilePromptActiveError,
@@ -137,7 +138,6 @@ import {
   SessionShellDisabledError,
   type AcpSessionBridge,
   type BridgePromptContentBlock,
-  type BridgeSessionCatalogVersion,
 } from '../acp-session-bridge.js';
 import {
   parseTranscriptLimitQuery,
@@ -180,15 +180,21 @@ import {
 import {
   InvalidCursorError,
   getWorkspaceSessionInfoForResponse,
-  invalidateWorkspaceSessionListCache,
   isBridgeSessionRetirementFenced,
-  isPersistedSessionCursor,
-  listLiveWorkspaceSessionsForResponse,
-  listWorkspaceSessionsForResponse,
   parseSessionPageSizeQuery,
   searchWorkspaceSessionsForResponse,
   type ListWorkspaceSessionsOptions,
 } from '../server/session-list.js';
+import {
+  createLiveStateCatalogReconciler,
+  invalidateSessionLists,
+  invalidateSessionListsAndMarkCatalog,
+  runWithSessionListInvalidation,
+} from './session-catalog.js';
+import {
+  resolveUsePersistedForSessionList,
+  sendSessionListWithEtag,
+} from '../server/session-list-etag.js';
 import {
   archiveDaemonSessions,
   assertSessionArchived,
@@ -252,7 +258,7 @@ import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
   isHiddenCatalogSource,
-} from '../../runtime/agent-session-source.js';
+} from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import {
   omitSkillDetailsForSdkSurface,
   omitSkillDetailsFromReplayArrays,
@@ -298,11 +304,14 @@ import {
   parseVirtualSubagentSessionId,
   type VirtualSubagentSessions,
 } from '../virtual-subagent-sessions.js';
+import { isWithinRoot } from '../../config/path-comparison.js';
 import {
   captureWorkspaceEntryCurrency,
   failedBatchMember,
   isGenerationClosedError,
   MAX_BATCH_WORKSPACES,
+  canonicalizeExistingAncestorAsync,
+  canonicalizeIfPresentAsync,
   MAX_MEMBER_BYTES,
   MAX_SELECTOR_CHARS,
   realpathAsync,
@@ -860,40 +869,6 @@ export function registerSessionRoutes(
     sessionShellCommandEnabled,
     virtualSubagentSessions,
   } = deps;
-  const invalidateSessionLists = (
-    runtime: WorkspaceRuntime,
-    archiveStates: readonly SessionArchiveState[],
-  ): void => {
-    invalidateWorkspaceSessionListCache({
-      runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-      workspaceCwd: runtime.workspaceCwd,
-      archiveStates,
-    });
-  };
-  // Combined operation for catalog mutations whose conservative
-  // finally-semantics match (delete/archive/unarchive/close): invalidate the
-  // persisted cache scopes, then advance the runtime bridge's catalog
-  // revision. The ordering guarantees a newly exposed version never precedes
-  // the invalidation. Paths with exact no-op semantics (rename, group
-  // delete) gate the mark on an actual change instead of using this helper.
-  const invalidateSessionListsAndMarkCatalog = (
-    runtime: WorkspaceRuntime,
-    archiveStates: readonly SessionArchiveState[],
-  ): void => {
-    invalidateSessionLists(runtime, archiveStates);
-    runtime.bridge.markSessionCatalogChanged?.();
-  };
-  const runWithSessionListInvalidation = async <T>(
-    runtime: WorkspaceRuntime,
-    archiveStates: readonly SessionArchiveState[],
-    mutation: () => Promise<T>,
-  ): Promise<T> => {
-    try {
-      return await mutation();
-    } finally {
-      invalidateSessionListsAndMarkCatalog(runtime, archiveStates);
-    }
-  };
   const requestedSessionIdAdmission =
     deps.requestedSessionIdAdmission ??
     createRequestedSessionIdAdmission({
@@ -1356,45 +1331,6 @@ export function registerSessionRoutes(
   > => {
     const cwd = parseOptionalWorkspaceCwd(body, boundWorkspace, res);
     if (cwd === undefined) return undefined;
-    const isWithinConversationRoot = (root: string, candidate: string) => {
-      const relative = path.relative(root, candidate);
-      return (
-        relative === '' ||
-        (relative !== '..' &&
-          !relative.startsWith(`..${path.sep}`) &&
-          !path.isAbsolute(relative))
-      );
-    };
-    const canonicalizeIfPresent = async (
-      candidate: string,
-    ): Promise<string> => {
-      const resolved = path.resolve(candidate);
-      try {
-        return await fs.promises.realpath(resolved);
-      } catch {
-        return resolved;
-      }
-    };
-    const canonicalizeExistingAncestor = async (
-      candidate: string,
-    ): Promise<string> => {
-      let ancestor = path.resolve(candidate);
-      const missingTail: string[] = [];
-      while (true) {
-        try {
-          return path.join(
-            await fs.promises.realpath(ancestor),
-            ...missingTail,
-          );
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-          const parent = path.dirname(ancestor);
-          if (parent === ancestor) throw error;
-          missingTail.unshift(path.basename(ancestor));
-          ancestor = parent;
-        }
-      }
-    };
     const rejectReservedConversationRoot = (): undefined => {
       res.status(400).json({
         error:
@@ -1406,9 +1342,9 @@ export function registerSessionRoutes(
     if (
       'cwd' in body &&
       deps.liveConversationRootPath &&
-      isWithinConversationRoot(
-        path.resolve(deps.liveConversationRootPath),
+      isWithinRoot(
         path.resolve(cwd),
+        path.resolve(deps.liveConversationRootPath),
       )
     ) {
       return rejectReservedConversationRoot();
@@ -1418,7 +1354,7 @@ export function registerSessionRoutes(
     try {
       key = await canonicalizeWorkspaceAsync(cwd);
       reservedCheckKey =
-        'cwd' in body ? await canonicalizeExistingAncestor(key) : key;
+        'cwd' in body ? await canonicalizeExistingAncestorAsync(key) : key;
     } catch (err) {
       if (workspaceRegistry.listEntries().length > 1 && 'cwd' in body) {
         logSessionRoutingFailure('POST /session', 'workspace_mismatch', {
@@ -1438,13 +1374,13 @@ export function registerSessionRoutes(
       ...(deps.liveConversationRootPath
         ? [
             path.resolve(deps.liveConversationRootPath),
-            await canonicalizeIfPresent(deps.liveConversationRootPath),
+            await canonicalizeIfPresentAsync(deps.liveConversationRootPath),
           ]
         : []),
     ];
     if (
       'cwd' in body &&
-      liveRoots.some((root) => isWithinConversationRoot(root, reservedCheckKey))
+      liveRoots.some((root) => isWithinRoot(reservedCheckKey, root))
     ) {
       return rejectReservedConversationRoot();
     }
@@ -1777,30 +1713,6 @@ export function registerSessionRoutes(
       return null;
     }
     return runtime;
-  };
-
-  const hasActivePersistedSessions = async (
-    runtime: WorkspaceRuntime,
-    signal: AbortSignal,
-  ) => {
-    try {
-      const page = await createWorkspaceRuntimeSessionService(
-        runtime,
-      ).listSessions({
-        archiveState: 'active',
-        size: 1,
-        signal,
-        excludeSourceTypes: [
-          AGENT_HOST_SESSION_SOURCE_TYPE,
-          AGENT_SESSION_SOURCE_TYPE,
-        ],
-      });
-      signal.throwIfAborted();
-      return page.items.length > 0;
-    } catch {
-      signal.throwIfAborted();
-      return false;
-    }
   };
 
   const requireTrustedRuntimeForWorkspaceRoute = (
@@ -3385,9 +3297,29 @@ export function registerSessionRoutes(
     let worktreeBaseBranch: string | undefined;
     let worktreeBaseCommit: string | undefined;
     let worktreeRootParsed: ParsedWorktreeRoot | undefined;
+    let worktreeAllowedRoots: string[] | undefined;
     let worktreeCarriedEntries: WorktreeSession['carriedEntries'];
     let worktreeDurablyAttached = false;
+    let spawnAttempted = false;
     let spawnCompleted = false;
+    let coldPreheatHandle: wtInit.ColdWorktreePreheatHandle | undefined;
+    const failedSpawnTeardowns: Array<Promise<boolean>> = [];
+    const removeCreatedWorktree = (slug: string) =>
+      new GitWorktreeService(workspaceCwd, {
+        worktreeRoot: worktreeRootParsed?.normalized,
+      }).removeUserWorktree(slug, {
+        deleteBranch: true,
+        baseCommit: worktreeBaseCommit,
+      });
+    const deleteCreatedSession = (sessionId: string) =>
+      runWithWorkspaceRuntimeStorage(runtime, () =>
+        deleteDaemonSessionIfOrphan({
+          sessionId,
+          service: createWorkspaceRuntimeSessionService(runtime),
+          bridge: runtime.bridge,
+          coordinator: archiveCoordinator,
+        }),
+      );
 
     try {
       // ── Branch creation ────────────────────────────────────────────
@@ -3696,11 +3628,13 @@ export function registerSessionRoutes(
             load.eventLoopLagP99Ms,
           );
         }
+        coldPreheatHandle = wtInit.startColdWorktreePreheat(runtime.bridge);
         const wtResult = await wtService.createUserWorktree(slug, baseBranch, {
           carryDirtyState: true,
           detached: true,
         });
         if (!wtResult.success || !wtResult.worktree) {
+          wtInit.retireUnusedWorktreePreheat(runtime.bridge, coldPreheatHandle);
           // An in-progress merge/rebase is a state the user can clear, not a
           // daemon fault: answer a readable 409 rather than a 500 (R12-1).
           if (wtResult.code === 'invalid_worktree_root') {
@@ -3730,6 +3664,11 @@ export function registerSessionRoutes(
           baseCommit: worktreeBaseCommit,
           baseBranch: worktreeBaseBranch,
         };
+        worktreeAllowedRoots = await wtInit.resolveWorktreeCreateAllowedRoots(
+          workspaceCwd,
+          worktreeRootParsed.segments,
+          () => wtService.getRepoTopLevel(),
+        );
         worktreeCarriedEntries = wtResult.carriedEntries;
         // Worktree sessions must be independent — never coalesce onto an
         // existing single-scope session that lives in the main checkout.
@@ -3751,6 +3690,7 @@ export function registerSessionRoutes(
           : undefined;
 
       assertRuntimeGenerationOpen?.();
+      spawnAttempted = true;
       const session = await runtime.bridge.spawnOrAttach({
         workspaceCwd,
         modelServiceId,
@@ -3762,7 +3702,11 @@ export function registerSessionRoutes(
           ? { sourceType: source.sourceType }
           : {}),
         ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
-        ...(worktreeMeta ? { worktree: worktreeMeta } : {}),
+        ...wtInit.buildWorktreeSpawnFields(
+          worktreeMeta,
+          worktreeAllowedRoots,
+          failedSpawnTeardowns,
+        ),
         ...(branchMeta ? { branch: branchMeta } : {}),
         ...(plainBaseCommit ? { baseCommit: plainBaseCommit } : {}),
         ...(requestedSessionId !== undefined
@@ -3770,6 +3714,10 @@ export function registerSessionRoutes(
           : {}),
       });
       spawnCompleted = true;
+      const enteredWorktreeDuringSpawn = Boolean(
+        worktreeMeta &&
+          wtInit.didEnterWorktreeDuringSpawn(session, workspaceCwd),
+      );
       // Defensive: the bridge/agent must honor a caller-supplied id. If it was
       // dropped anywhere in the chain (older agent binary, coalesced attach),
       // never return a surprise id — fail the request instead.
@@ -3783,34 +3731,29 @@ export function registerSessionRoutes(
             actual: session.sessionId,
           });
         }
+        let removedSession = false;
         if (!session.attached) {
-          await runWithWorkspaceRuntimeStorage(runtime, () =>
-            deleteDaemonSessionIfOrphan({
-              sessionId: session.sessionId,
-              service: createWorkspaceRuntimeSessionService(runtime),
-              bridge: runtime.bridge,
-              coordinator: archiveCoordinator,
-            }),
-          ).catch(() => false);
+          removedSession = await deleteCreatedSession(session.sessionId).catch(
+            () => false,
+          );
         } else {
           await runtime.bridge
             .detachClient(session.sessionId, session.clientId)
             .catch(() => {});
         }
-        // This early return runs inside the outer try, but a return skips
-        // that try's catch — so replicate the catch's resource cleanup here.
-        // Otherwise the branch/worktree created for this request is orphaned
-        // and inFlightBranchWorkspaces permanently blocks the workspace.
-        if (worktreeMeta) {
-          await new GitWorktreeService(workspaceCwd, {
-            worktreeRoot: worktreeRootParsed?.normalized,
-          })
-            .removeUserWorktree(worktreeMeta.slug, {
-              deleteBranch: true,
-              baseCommit: worktreeBaseCommit,
-            })
-            .catch(() => {});
-        }
+        await wtInit.cleanupOrPreservePostSpawnWorktree({
+          worktreeMeta: worktreeMeta
+            ? { ...worktreeMeta, sessionId: session.sessionId }
+            : undefined,
+          enteredWorktreeDuringSpawn,
+          removedSession,
+          removeWorktree: () => removeCreatedWorktree(worktreeMeta!.slug),
+          preserveMessage:
+            'preserving worktree after session_id_not_honored because session cleanup was inconclusive',
+          removalFailureMessage:
+            'worktree removal failed during session_id_not_honored rollback',
+          daemonLog,
+        });
         if (branchMeta) {
           await rollbackBranchCreation(
             workspaceCwd,
@@ -3828,16 +3771,10 @@ export function registerSessionRoutes(
       try {
         assertRuntimeGenerationOpen?.();
       } catch (error) {
+        let removedSession = false;
         if (!session.attached) {
           try {
-            await runWithWorkspaceRuntimeStorage(runtime, () =>
-              deleteDaemonSessionIfOrphan({
-                sessionId: session.sessionId,
-                service: createWorkspaceRuntimeSessionService(runtime),
-                bridge: runtime.bridge,
-                coordinator: archiveCoordinator,
-              }),
-            );
+            removedSession = await deleteCreatedSession(session.sessionId);
           } catch {
             // Runtime disposal remains responsible for final containment.
           }
@@ -3846,40 +3783,19 @@ export function registerSessionRoutes(
             .detachClient(session.sessionId, session.clientId)
             .catch(() => {});
         }
-        // Relocation is only attempted after this check, so no session has
-        // entered the worktree and nothing can own the checkout regardless of
-        // how session cleanup turned out. This deliberately differs from the
-        // relocation and persistence failure handlers below, which may still
-        // have a live session inside the checkout and so remove it only after
-        // a definitive session delete; leaving the checkout here would orphan
-        // the directory, its git registration, and its branch permanently.
-        if (worktreeMeta) {
-          const rollbackSlug = worktreeMeta.slug;
-          await new GitWorktreeService(workspaceCwd, {
-            worktreeRoot: worktreeRootParsed?.normalized,
-          })
-            .removeUserWorktree(rollbackSlug, {
-              deleteBranch: true,
-              baseCommit: worktreeBaseCommit,
-            })
-            .catch((removalError) => {
-              // A failed removal here recreates the exact orphan this block
-              // exists to prevent, and the caller only sees the generation
-              // 503 — name the worktree in the daemon log so the leak is
-              // diagnosable.
-              daemonLog?.warn(
-                'worktree removal failed during generation-closed rollback',
-                {
-                  sessionId: session.sessionId,
-                  slug: rollbackSlug,
-                  error:
-                    removalError instanceof Error
-                      ? removalError.message
-                      : String(removalError),
-                },
-              );
-            });
-        }
+        await wtInit.cleanupOrPreservePostSpawnWorktree({
+          worktreeMeta: worktreeMeta
+            ? { ...worktreeMeta, sessionId: session.sessionId }
+            : undefined,
+          enteredWorktreeDuringSpawn,
+          removedSession,
+          removeWorktree: () => removeCreatedWorktree(worktreeMeta!.slug),
+          preserveMessage:
+            'preserving worktree during generation-closed rollback because session cleanup was inconclusive',
+          removalFailureMessage:
+            'worktree removal failed during generation-closed rollback',
+          daemonLog,
+        });
         throw error;
       }
       // Client may have disconnected during the 1–3s spawn window. If
@@ -3939,14 +3855,17 @@ export function registerSessionRoutes(
             if (removed) {
               // Clean up the worktree if one was created for this session.
               if (worktreeMeta) {
-                await new GitWorktreeService(workspaceCwd, {
-                  worktreeRoot: worktreeRootParsed?.normalized,
-                })
-                  .removeUserWorktree(worktreeMeta.slug, {
-                    deleteBranch: true,
-                    baseCommit: worktreeBaseCommit,
-                  })
-                  .catch(() => {});
+                await wtInit.removeWorktreeOrLog({
+                  worktreeMeta: {
+                    ...worktreeMeta,
+                    sessionId: session.sessionId,
+                  },
+                  removeWorktree: () =>
+                    removeCreatedWorktree(worktreeMeta!.slug),
+                  removalFailureMessage:
+                    'worktree removal failed during early-return rollback',
+                  daemonLog,
+                });
               }
               // Roll back the branch if one was created for this session.
               if (branchMeta) {
@@ -3999,93 +3918,23 @@ export function registerSessionRoutes(
         return;
       }
 
-      // Relocate the freshly spawned session into its worktree. The
-      // cd chains onto the session's promptQueue, so it completes
-      // before any subsequent prompt is processed.
+      // Verify the session landed in its worktree. Modern ACP children honor
+      // `initialCwd` during `session/new`; older children and test stubs fall
+      // back to post-spawn `changeSessionCwd`.
       if (worktreeMeta) {
-        try {
-          const parsedRoot =
-            worktreeRootParsed ?? readRuntimeWorktreeRootForRoute(runtime);
-          const canonicalizeAllowedRoot = async (
-            candidate: string,
-          ): Promise<string> => {
-            try {
-              return await realpathAsync(candidate);
-            } catch {
-              return path.resolve(candidate);
-            }
-          };
-          const createAllowedRoots = [
-            await canonicalizeAllowedRoot(
-              path.join(workspaceCwd, ...parsedRoot.segments),
-            ),
-          ];
-          let createRepoTop: string | null = null;
-          try {
-            createRepoTop = await new GitWorktreeService(workspaceCwd, {
-              worktreeRoot: parsedRoot.normalized,
-            }).getRepoTopLevel();
-          } catch {
-            // Not a git repo or getRepoTopLevel unavailable.
-          }
-          if (createRepoTop && createRepoTop !== workspaceCwd) {
-            createAllowedRoots.push(
-              await canonicalizeAllowedRoot(
-                path.join(createRepoTop, ...parsedRoot.segments),
-              ),
-            );
-          }
-          const expectedWorktreePath = await realpathAsync(worktreeMeta.path);
-          const changed = await runtime.bridge.changeSessionCwd(
-            session.sessionId,
-            {
-              path: worktreeMeta.path,
-              allowedRoots: createAllowedRoots,
-            },
-          );
-          if (changed.newCwd !== expectedWorktreePath) {
-            throw new Error('Worktree relocation returned an unexpected path');
-          }
-          worktreeMeta = { ...worktreeMeta, path: expectedWorktreePath };
-          runtime.bridge.setSessionWorktree(session.sessionId, worktreeMeta);
-          session.worktree = worktreeMeta;
-          session.currentCwd = changed.newCwd;
-        } catch (cdErr) {
-          if (daemonLog) {
-            daemonLog.warn('worktree cd failed, rolling back', {
-              sessionId: session.sessionId,
-              error: cdErr instanceof Error ? cdErr.message : String(cdErr),
-            });
-          }
-          const removedSession = await runWithWorkspaceRuntimeStorage(
-            runtime,
-            () =>
-              deleteDaemonSessionIfOrphan({
-                sessionId: session.sessionId,
-                service: createWorkspaceRuntimeSessionService(runtime),
-                bridge: runtime.bridge,
-                coordinator: archiveCoordinator,
-              }),
-          ).catch(() => false);
-          // A bridge timeout is caller-facing only: relocation may still
-          // complete after this rejection. Remove the checkout only when the
-          // session was definitively removed.
-          if (removedSession) {
-            await new GitWorktreeService(workspaceCwd, {
-              worktreeRoot: worktreeRootParsed?.normalized,
-            })
-              .removeUserWorktree(worktreeMeta.slug, {
-                deleteBranch: true,
-                baseCommit: worktreeBaseCommit,
-              })
-              .catch(() => {});
-          }
-          res.status(500).json({
-            error: 'Failed to relocate session into worktree',
-            code: 'worktree_relocate_failed',
-          });
-          return;
-        }
+        const canonicalMeta = await wtInit.finalizeWorktreeEntryAfterSpawn({
+          bridge: runtime.bridge,
+          session,
+          workspaceCwd,
+          worktreeMeta,
+          allowedRoots: worktreeAllowedRoots,
+          deleteOrphanSession: () => deleteCreatedSession(session.sessionId),
+          removeWorktree: () => removeCreatedWorktree(worktreeMeta!.slug),
+          res,
+          daemonLog,
+        });
+        if (!canonicalMeta) return;
+        worktreeMeta = canonicalMeta;
 
         try {
           await createWorktreeSessionMarkerExclusive(
@@ -4135,14 +3984,13 @@ export function registerSessionRoutes(
             // Preserve the live session and its worktree when ownership is uncertain.
           }
           if (removed) {
-            await new GitWorktreeService(workspaceCwd, {
-              worktreeRoot: worktreeRootParsed?.normalized,
-            })
-              .removeUserWorktree(worktreeMeta.slug, {
-                deleteBranch: true,
-                baseCommit: worktreeBaseCommit,
-              })
-              .catch(() => {});
+            await wtInit.removeWorktreeOrLog({
+              worktreeMeta: { ...worktreeMeta, sessionId: session.sessionId },
+              removeWorktree: () => removeCreatedWorktree(worktreeMeta!.slug),
+              removalFailureMessage:
+                'worktree removal failed during persistence rollback',
+              daemonLog,
+            });
           } else {
             daemonLog?.warn(
               'worktree preserved after persistence cleanup was inconclusive',
@@ -4169,18 +4017,15 @@ export function registerSessionRoutes(
 
       res.status(200).json(session);
     } catch (err) {
-      // Roll back the worktree if spawn failed — otherwise the directory
-      // and branch are orphaned (the agent-* stale cleanup won't collect
-      // user-named worktrees).
-      if (worktreeMeta && !worktreeDurablyAttached && !spawnCompleted) {
-        await new GitWorktreeService(workspaceCwd, {
-          worktreeRoot: worktreeRootParsed?.normalized,
-        })
-          .removeUserWorktree(worktreeMeta.slug, {
-            deleteBranch: true,
-            baseCommit: worktreeBaseCommit,
-          })
-          .catch(() => {});
+      // Retire the speculative preheat whenever the request failed without
+      // consuming a channel: before dispatch, and also when `spawnOrAttach`
+      // rejected at pre-dispatch admission (`reserveFreshSession`) so no
+      // teardown settlement was registered.
+      if (
+        !spawnAttempted ||
+        (!spawnCompleted && failedSpawnTeardowns.length === 0)
+      ) {
+        wtInit.retireUnusedWorktreePreheat(runtime.bridge, coldPreheatHandle);
       }
       // Roll back the branch if spawn failed — switch back to the base
       // branch and delete the newly created one.
@@ -4200,6 +4045,7 @@ export function registerSessionRoutes(
       // recording back the way the other spawn-failure paths do, naming
       // the session the rejection was actually applied to. Uncertain
       // outcomes keep it: the close result is unknown.
+      let startupConfigRemoved: boolean | undefined;
       const rejectedSessionId =
         (isSessionStartupConfigError(err) ? err.sessionId : undefined) ??
         requestedSessionId;
@@ -4209,18 +4055,20 @@ export function registerSessionRoutes(
         err.code === 'startup_config_rejected'
       ) {
         let rollbackError: unknown;
-        const removed = await runWithWorkspaceRuntimeStorage(runtime, () =>
-          deleteDaemonSessionIfOrphan({
-            sessionId: rejectedSessionId,
-            service: createWorkspaceRuntimeSessionService(runtime),
-            bridge: runtime.bridge,
-            coordinator: archiveCoordinator,
-          }),
+        startupConfigRemoved = await runWithWorkspaceRuntimeStorage(
+          runtime,
+          () =>
+            deleteDaemonSessionIfOrphan({
+              sessionId: rejectedSessionId,
+              service: createWorkspaceRuntimeSessionService(runtime),
+              bridge: runtime.bridge,
+              coordinator: archiveCoordinator,
+            }),
         ).catch((cleanupError: unknown) => {
           rollbackError = cleanupError;
           return false;
         });
-        if (!removed) {
+        if (!startupConfigRemoved) {
           // The definite rejection still owes the caller its 422, so an
           // inconclusive rollback — refused because the session stayed
           // live, or failed outright — is a daemon-log line, not a throw.
@@ -4239,6 +4087,31 @@ export function registerSessionRoutes(
             },
           );
         }
+      }
+      if (worktreeMeta && !worktreeDurablyAttached && !spawnCompleted) {
+        const slugToRemove = worktreeMeta.slug;
+        await wtInit.cleanupWorktreeAfterFailedSpawn({
+          err,
+          worktreeMeta,
+          failedSpawnTeardowns,
+          startupConfigRemoved,
+          daemonLog,
+          removeWorktree: () => removeCreatedWorktree(slugToRemove),
+          removalFailureMessage:
+            'worktree removal failed during failed-spawn rollback',
+        });
+      }
+      if (
+        worktreeMeta &&
+        !spawnCompleted &&
+        wtInit.sendWorktreeInitialCwdRejectionResponse(
+          res,
+          worktreeMeta,
+          err,
+          daemonLog,
+        )
+      ) {
+        return;
       }
       // Only the plain creation path can promise that the initialize
       // handshake preceded every durable mutation: `branch`/`worktree`
@@ -5032,16 +4905,22 @@ export function registerSessionRoutes(
                       undefined,
                     baseBranch: effectiveOldSidecar.originalBranch || undefined,
                   },
+                  initialCwd: {
+                    path: realTarget,
+                    allowedRoots: candidateRoots,
+                  },
                 });
                 spawnedNew = { sessionId: spawned.sessionId };
-                // 2. Relocate into the checkout.
-                const changed = await runtime.bridge.changeSessionCwd(
-                  spawned.sessionId,
-                  { path: realTarget, allowedRoots: candidateRoots },
-                );
-                if (changed.newCwd !== realTarget) {
-                  throw new Error('Worktree relocation was rejected');
-                }
+                // 2. Verify or relocate into the checkout.
+                await wtInit.ensureSessionInWorktree({
+                  bridge: runtime.bridge,
+                  session: spawned,
+                  workspaceCwd,
+                  targetPath: realTarget,
+                  expectedCanonicalPath: realTarget,
+                  allowedRoots: candidateRoots,
+                  mismatchMessage: 'Worktree relocation was rejected',
+                });
                 // 3. The old sidecar names its replacement first: that
                 // backward link is the only door into the resume
                 // classification above, so a crash between the two writes
@@ -6599,12 +6478,22 @@ export function registerSessionRoutes(
               await clearWorktreeSessionDurable(sidecarPath).catch(
                 () => undefined,
               );
-              await placementService
-                .removeUserWorktree(slug, {
-                  deleteBranch: true,
-                  baseCommit,
-                })
-                .catch(() => undefined);
+              await wtInit.removeWorktreeOrLog({
+                worktreeMeta: {
+                  slug,
+                  path: worktree.path,
+                  branch: '',
+                  sessionId: storageSessionId,
+                },
+                removeWorktree: () =>
+                  placementService.removeUserWorktree(slug, {
+                    deleteBranch: true,
+                    baseCommit,
+                  }),
+                removalFailureMessage:
+                  'worktree removal failed during handoff rollback',
+                daemonLog,
+              });
               throw error;
             }
           } finally {
@@ -11026,10 +10915,7 @@ export function registerSessionRoutes(
       const key = sessionId
         ? parseVirtualSubagentSessionId(sessionId)
         : undefined;
-      if (!sessionId || !key) {
-        next();
-        return;
-      }
+      if (!sessionId || !key) return next();
       const clientId = parseClientIdHeader(req, res);
       if (clientId === null) return;
       try {
@@ -11040,6 +10926,7 @@ export function registerSessionRoutes(
         );
         if (!runtime) return;
         await runOwnerRuntimeActivity(runtime, async () => {
+          virtualSubagentSessions?.detachClient(runtime, sessionId, clientId);
           res.status(204).end();
         });
       } catch (err) {
@@ -11101,14 +10988,18 @@ export function registerSessionRoutes(
       // ACP session/close can fall back to a shared gate because it has
       // connection-local promptAbort state; REST close does not.
       await runOwnerRuntimeActivity(runtime, () =>
-        runWithSessionListInvalidation(runtime, ['active'], () =>
-          archiveCoordinator.runExclusiveMany([sessionId], async () =>
-            runtime.bridge.closeSession(
-              sessionId,
-              clientId !== undefined ? { clientId } : undefined,
-              { cancelReason: 'user' },
+        runWithSessionListInvalidation(
+          runtime,
+          ['active'],
+          () =>
+            archiveCoordinator.runExclusiveMany([sessionId], async () =>
+              runtime.bridge.closeSession(
+                sessionId,
+                clientId !== undefined ? { clientId } : undefined,
+                { cancelReason: 'user' },
+              ),
             ),
-          ),
+          { sessionIds: [sessionId] },
         ),
       );
       clearBranchSessionEntry(sessionId);
@@ -11376,7 +11267,9 @@ export function registerSessionRoutes(
             initialDisplayName.slice(0, 256),
             clientId !== undefined ? { clientId } : undefined,
           );
-          invalidateSessionLists(runtime, ['active']);
+          invalidateSessionLists(runtime, ['active'], {
+            sessionIds: [sessionId],
+          });
           res.status(200).json({ sessionId, ...effective });
           return;
         }
@@ -11442,7 +11335,9 @@ export function registerSessionRoutes(
             effective = { ...effective, prs: persistedPrs };
           }
         } finally {
-          invalidateSessionLists(runtime, ['active']);
+          invalidateSessionLists(runtime, ['active'], {
+            sessionIds: [sessionId],
+          });
         }
         res.status(200).json({ sessionId, ...effective });
       },
@@ -11662,7 +11557,9 @@ export function registerSessionRoutes(
               // clients keep the stale metadata.
               runtime.bridge.markSessionCatalogChanged();
             }
-            invalidateSessionLists(runtime, ['active', 'archived']);
+            invalidateSessionLists(runtime, ['active', 'archived'], {
+              sessionIds: [sessionId],
+            });
             res.status(200).json({ sessionId, ...effective });
           });
         });
@@ -11775,10 +11672,11 @@ export function registerSessionRoutes(
                 ? { color: rawColor as SessionGroupPresetColor | null }
                 : {}),
             });
-            invalidateSessionListsAndMarkCatalog(runtime, [
-              'active',
-              'archived',
-            ]);
+            invalidateSessionListsAndMarkCatalog(
+              runtime,
+              ['active', 'archived'],
+              {},
+            );
             res.status(200).json({ sessionId, ...organization });
           });
         })(),
@@ -11851,7 +11749,7 @@ export function registerSessionRoutes(
           color: body['color'] as SessionGroupColor,
         }),
       );
-      invalidateSessionListsAndMarkCatalog(runtime, ['active', 'archived']);
+      invalidateSessionListsAndMarkCatalog(runtime, ['active', 'archived'], {});
       res.status(201).json({ group });
     } catch (err) {
       if (sendSessionOrganizationError(res, err)) return;
@@ -11885,7 +11783,11 @@ export function registerSessionRoutes(
             },
           ),
         );
-        invalidateSessionListsAndMarkCatalog(runtime, ['active', 'archived']);
+        invalidateSessionListsAndMarkCatalog(
+          runtime,
+          ['active', 'archived'],
+          {},
+        );
         res.status(200).json({ group });
       } catch (err) {
         if (sendSessionOrganizationError(res, err)) return;
@@ -11911,7 +11813,11 @@ export function registerSessionRoutes(
         // A delete that reports `deleted: false` changed nothing and must
         // not advance the catalog version.
         if (deleted) {
-          invalidateSessionListsAndMarkCatalog(runtime, ['active', 'archived']);
+          invalidateSessionListsAndMarkCatalog(
+            runtime,
+            ['active', 'archived'],
+            {},
+          );
         }
         res.status(200).json({ deleted });
       } catch (err) {
@@ -11960,7 +11866,11 @@ export function registerSessionRoutes(
             color: body['color'] as SessionGroupColor,
           }),
         );
-        invalidateSessionListsAndMarkCatalog(runtime, ['active', 'archived']);
+        invalidateSessionListsAndMarkCatalog(
+          runtime,
+          ['active', 'archived'],
+          {},
+        );
         res.status(201).json({ group });
       } catch (err) {
         if (sendSessionOrganizationError(res, err)) return;
@@ -11994,7 +11904,11 @@ export function registerSessionRoutes(
             },
           ),
         );
-        invalidateSessionListsAndMarkCatalog(runtime, ['active', 'archived']);
+        invalidateSessionListsAndMarkCatalog(
+          runtime,
+          ['active', 'archived'],
+          {},
+        );
         res.status(200).json({ group });
       } catch (err) {
         if (sendSessionOrganizationError(res, err)) return;
@@ -12019,7 +11933,11 @@ export function registerSessionRoutes(
         // A delete that reports `deleted: false` changed nothing and must
         // not advance the catalog version.
         if (deleted) {
-          invalidateSessionListsAndMarkCatalog(runtime, ['active', 'archived']);
+          invalidateSessionListsAndMarkCatalog(
+            runtime,
+            ['active', 'archived'],
+            {},
+          );
         }
         res.status(200).json({ deleted });
       } catch (err) {
@@ -12192,83 +12110,40 @@ export function registerSessionRoutes(
             });
             return;
           }
-          // Organized/archived views always need the persisted store: organized
-          // cursors are opaque (non-numeric) and archived-only workspaces have no
-          // active persisted sessions, so the live-only fallback would drop them.
-          // Metadata filters gather the whole workspace
-          // (persisted + live) to filter completely and paginates with an opaque
-          // activity cursor, so the numeric-cursor live fallback can't serve it.
-          // `liveOnly` bypasses the persisted store on purpose: its callers need
-          // the sessions holding slots, not a page of closed history.
-          const usePersisted =
-            readOnlySecondary ||
-            (!liveOnly &&
-              (runtime.primary ||
-                view === 'organized' ||
-                sortBy === 'lastUserPromptAt' ||
-                archiveState === 'archived' ||
-                parentSessionId !== undefined ||
-                parsedSource.sourceType !== undefined ||
-                (cursor !== undefined && cursor !== ''
-                  ? isPersistedSessionCursor(cursor)
-                  : await hasActivePersistedSessions(
-                      runtime,
-                      controller.signal,
-                    ))));
-          // The live path only reads cursor/size; persisted-only options
-          // (organized view or archived state) would be silently dropped there.
-          // usePersisted already routes those to the persisted path — assert it so
-          // a future option added to validation but not to that gate fails loudly.
-          if (
-            !usePersisted &&
-            (view !== undefined ||
-              archiveState === 'archived' ||
-              parentSessionId !== undefined ||
-              parsedSource.sourceType !== undefined)
-          ) {
-            throw new Error(
-              'session list live path received persisted-only options',
-            );
-          }
-          const listSessions = () =>
-            usePersisted
-              ? runWorkspaceInspectionWithLogPolicy(runtime, () =>
-                  listWorkspaceSessionsForResponse(
-                    runtime.bridge,
-                    key,
-                    options,
-                    {
-                      mergeLive: !readOnlySecondary,
-                      allowSidecarWrite: runtime.trusted,
-                      runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-                      worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
-                      signal: controller.signal,
-                    },
-                  ),
-                )
-              : listLiveWorkspaceSessionsForResponse(
-                  runtime.bridge,
-                  key,
-                  options,
-                  {
-                    runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-                    signal: controller.signal,
-                  },
-                );
-          const result =
-            liveRuntime && deps.conversationRuntimeActivity
-              ? await deps.conversationRuntimeActivity.run(listSessions)
-              : await listSessions();
-          controller.signal.throwIfAborted();
-          if (res.destroyed) return;
-          res.status(200).json({
-            sessions: result.sessions,
-            ...(result.nextCursor != null
-              ? { nextCursor: result.nextCursor }
-              : {}),
-            ...(result.liveMergeFailed ? { liveMergeFailed: true } : {}),
-            ...(result.truncated ? { truncated: true } : {}),
+          const worktreeRoot = resolveRuntimeWorktreeRootSetting(runtime);
+          const usePersisted = await resolveUsePersistedForSessionList({
+            readOnlySecondary,
+            liveOnly,
+            isPrimary: runtime.primary,
+            workspaceCwd: runtime.workspaceCwd,
+            runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+            worktreeRoot,
+            options,
+            signal: controller.signal,
           });
+          const respond = () =>
+            sendSessionListWithEtag(
+              req,
+              res,
+              {
+                bridge: runtime.bridge,
+                workspaceCwd: key,
+                runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+                worktreeRoot,
+                usePersisted,
+                liveOnly,
+                mergeLive: !readOnlySecondary,
+                allowSidecarWrite: runtime.trusted,
+                options,
+                signal: controller.signal,
+              },
+              (fn) => runWorkspaceInspectionWithLogPolicy(runtime, fn),
+            );
+          if (liveRuntime && deps.conversationRuntimeActivity) {
+            await deps.conversationRuntimeActivity.run(respond);
+          } else {
+            await respond();
+          }
         } catch (err) {
           if (controller.signal.aborted || res.destroyed) {
             return;
@@ -12458,32 +12333,20 @@ export function registerSessionRoutes(
     searchWorkspaceSessionsHandler('workspace'),
   );
 
-  // Last catalog version successfully exposed per bridge by the live-state
-  // route. A newly observed version synchronously invalidates the persisted
-  // catalog cache scopes before the version is answered, so a client that
-  // reconciles with the `live A -> full catalog -> live B` handshake can
-  // never load a catalog snapshot that predates the version it observed.
-  // WeakMap: replaced bridges (runtime replacement) drop with the instance.
-  const lastExposedCatalogVersions = new WeakMap<
-    AcpSessionBridge,
-    BridgeSessionCatalogVersion
-  >();
+  const prepareLiveStateCatalogReconcile = createLiveStateCatalogReconciler();
 
   const readWorkspaceLiveState = (runtime: WorkspaceRuntime) => {
     const assertRuntimeOpen = captureRuntimeGenerationAssertion(runtime);
     const bridge = runtime.bridge;
     assertRuntimeOpen?.();
     const catalogVersion = bridge.getSessionCatalogVersion();
-    const lastExposed = lastExposedCatalogVersions.get(bridge);
-    if (
-      lastExposed === undefined ||
-      lastExposed.generation !== catalogVersion.generation ||
-      lastExposed.revision !== catalogVersion.revision
-    ) {
-      invalidateSessionLists(runtime, ['active', 'archived']);
-    }
-    const sessions = bridge
-      .listWorkspaceSessions(runtime.workspaceCwd)
+    const liveSessions = bridge.listWorkspaceSessions(runtime.workspaceCwd);
+    const commitLiveState = prepareLiveStateCatalogReconcile(
+      runtime,
+      catalogVersion,
+      liveSessions,
+    );
+    const sessions = liveSessions
       .filter(
         (session) => session.sourceType !== AGENT_HOST_SESSION_SOURCE_TYPE,
       )
@@ -12509,7 +12372,7 @@ export function registerSessionRoutes(
           : {}),
       }));
     assertRuntimeOpen?.();
-    lastExposedCatalogVersions.set(bridge, catalogVersion);
+    commitLiveState();
     return { v: 1 as const, catalogVersion, sessions };
   };
 

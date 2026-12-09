@@ -491,6 +491,7 @@ export function registerSseEventsRoutes(
           ? await deps.virtualSubagentSessions?.subscribe(runtime, sessionId, {
               signal: abort.signal,
               lastEventId,
+              ...(clientId !== undefined ? { clientId } : {}),
               ...(maxQueued !== undefined ? { maxQueued } : {}),
               onSubscriberDiagnostic,
             })

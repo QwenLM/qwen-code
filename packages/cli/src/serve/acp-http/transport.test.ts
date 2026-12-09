@@ -57,6 +57,10 @@ import {
 } from '../../config/settings.js';
 import { WorkspaceVoiceError } from '../../services/voice-service.js';
 import {
+  clearPersistedSessionListCacheForTest,
+  listWorkspaceSessionsForResponse,
+} from '../server/session-list.js';
+import {
   SetupGithubError,
   type SetupGithubResult,
 } from '../../services/setup-github.js';
@@ -6870,6 +6874,184 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         'merged',
       );
     } finally {
+      registry.dispose();
+      rememberLane.dispose();
+      await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reconciles the active persisted session catalog without full rescan on ACP update_metadata and session/close (R1-12)', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440199';
+    const runtimeBaseDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-acp-reconcile-'),
+    );
+    const chatsDir = path.join(
+      new Storage(TEST_WORKSPACE, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chatsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(chatsDir, `${sessionId}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u-1',
+        parentUuid: null,
+        sessionId,
+        timestamp: '2026-08-10T00:00:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'initial acp session' }] },
+        cwd: TEST_WORKSPACE,
+      })}\n`,
+      'utf8',
+    );
+
+    const archiveCoordinator = new SessionArchiveCoordinator();
+    const registry = new ConnectionRegistry();
+    const rememberLane = new WorkspaceRememberTaskLane(
+      bridge as unknown as HttpAcpBridge,
+    );
+    const dispatcher = new AcpDispatcher(
+      bridge as unknown as HttpAcpBridge,
+      TEST_WORKSPACE,
+      () => process.env,
+      fakeWorkspace,
+      rememberLane,
+      createRequestedSessionIdAdmission({
+        archiveCoordinator,
+        getBridges: () => [bridge as unknown as HttpAcpBridge],
+        getPersistenceTargets: () => [
+          { workspaceCwd: TEST_WORKSPACE, runtimeBaseDir },
+        ],
+      }),
+      undefined,
+      undefined,
+      false,
+      registry,
+      archiveCoordinator,
+      () => true,
+      () => undefined,
+      undefined,
+      runtimeBaseDir,
+    );
+    const conn = registry.create(true)!;
+    conn.ownSession(sessionId);
+    conn.getOrCreateSession(sessionId).clientId = 'client-acp-reconcile';
+    const frames: unknown[] = [];
+    conn.attachConnStream({
+      kind: 'sse',
+      isClosed: false,
+      async send(message: unknown): Promise<void> {
+        frames.push(message);
+      },
+      async sendSerialized(payload: Buffer) {
+        frames.push(JSON.parse(payload.toString('utf8')));
+        return 'delivered' as const;
+      },
+      close(): void {},
+    } satisfies TransportStream);
+
+    clearPersistedSessionListCacheForTest();
+    const listSessionsSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    const reconcileSpy = vi.spyOn(
+      PersistedSessionListCache.prototype,
+      'reconcile',
+    );
+    const invalidateSpy = vi.spyOn(
+      PersistedSessionListCache.prototype,
+      'invalidate',
+    );
+    const listBridge = {
+      listWorkspaceSessions: () => [],
+      getSessionCatalogVersion: () => ({ generation: 1, revision: 0 }),
+    } as unknown as Parameters<typeof listWorkspaceSessionsForResponse>[0];
+
+    try {
+      const warm = await listWorkspaceSessionsForResponse(
+        listBridge,
+        TEST_WORKSPACE,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir, mergeLive: false },
+      );
+      expect(warm.sessions.map((s) => s.sessionId)).toEqual([sessionId]);
+      expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+
+      // 1. ACP _qwen/session/update_metadata reconciles active scope for sessionId.
+      await dispatcher.handle(conn, {
+        jsonrpc: '2.0',
+        id: 501,
+        method: '_qwen/session/update_metadata',
+        params: {
+          sessionId,
+          metadata: { displayName: 'Renamed over ACP' },
+        },
+      });
+      await waitUntil(() =>
+        frames.some(
+          (f) =>
+            typeof f === 'object' &&
+            f !== null &&
+            'id' in f &&
+            (f as { id: unknown }).id === 501,
+        ),
+      );
+      expect(reconcileSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceCwd: TEST_WORKSPACE,
+          archiveState: 'active',
+        }),
+        { sessionIds: [sessionId] },
+      );
+      expect(invalidateSpy).not.toHaveBeenCalled();
+
+      await listWorkspaceSessionsForResponse(
+        listBridge,
+        TEST_WORKSPACE,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir, mergeLive: false },
+      );
+      if (process.platform !== 'darwin') {
+        expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+      }
+
+      // 2. ACP session/close reconciles active scope for sessionId without full wipe.
+      reconcileSpy.mockClear();
+      await dispatcher.handle(conn, {
+        jsonrpc: '2.0',
+        id: 502,
+        method: 'session/close',
+        params: { sessionId },
+      });
+      await waitUntil(() =>
+        frames.some(
+          (f) =>
+            typeof f === 'object' &&
+            f !== null &&
+            'id' in f &&
+            (f as { id: unknown }).id === 502,
+        ),
+      );
+      expect(reconcileSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceCwd: TEST_WORKSPACE,
+          archiveState: 'active',
+        }),
+        { sessionIds: [sessionId] },
+      );
+      expect(invalidateSpy).not.toHaveBeenCalled();
+
+      await listWorkspaceSessionsForResponse(
+        listBridge,
+        TEST_WORKSPACE,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir, mergeLive: false },
+      );
+      if (process.platform !== 'darwin') {
+        expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      listSessionsSpy.mockRestore();
+      reconcileSpy.mockRestore();
+      invalidateSpy.mockRestore();
+      clearPersistedSessionListCacheForTest();
       registry.dispose();
       rememberLane.dispose();
       await fs.rm(runtimeBaseDir, { recursive: true, force: true });

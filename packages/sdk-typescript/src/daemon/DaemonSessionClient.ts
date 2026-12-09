@@ -902,6 +902,7 @@ export class DaemonSessionClient {
     name: string,
     mimeType: string,
     signal?: AbortSignal,
+    onProgress?: (acknowledgedBytes: number) => void,
   ): Promise<DaemonSessionAttachmentReference> {
     return await this.withClientIdSelfHeal(() =>
       this.client.uploadSessionAttachment(
@@ -912,6 +913,7 @@ export class DaemonSessionClient {
         {
           ...(signal ? { signal } : {}),
           ...(this.clientId ? { clientId: this.clientId } : {}),
+          ...(onProgress ? { onProgress } : {}),
         },
       ),
     );

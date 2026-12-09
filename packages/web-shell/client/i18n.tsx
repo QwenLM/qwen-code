@@ -327,6 +327,8 @@ const EN: Messages = {
   'managed.discarded': 'Request discarded. The draft is back in the composer.',
   'managed.newRequired': 'Start a new task to send another message.',
   'managed.truncated': '[Details truncated]',
+  'managed.userShell.timedOut': 'Timed out',
+  'managed.userShell.exitCode': (v) => `Exit code: ${v?.code}`,
   'managed.actions.title': 'Pending requests',
   'managed.actions.root': 'This session',
   'managed.actions.child': (v) => `Child session · ${v?.session}`,
@@ -1323,6 +1325,7 @@ const EN: Messages = {
   'composerMobile.caretDown': 'Move cursor down',
   'composerMobile.caretRight': 'Move cursor right',
   'composerMobile.insertSlash': 'Insert slash',
+  'composerMobile.insertAt': 'Insert @',
   'composerMobile.stop': 'Stop',
   'composerMobile.attachments': (v) =>
     `Attached files/images: ${v?.count ?? 0}`,
@@ -1509,6 +1512,7 @@ The main session is waiting for me to answer the questions above. I want to unde
 
 Write the explanation as a self-contained single-file HTML (inline CSS, no external resources). Language requirement: write the entire page in English — every heading, body sentence, list item, and label must be in English; do not mix in another language. Borrow the ASD-STE100 controlled-language sentence rules: one idea per sentence, active voice, short sentences (about 20 words max), one term per concept, conditions before actions, lists for three or more items, no metaphors or exclamations. Keep code, commands, paths, and config keys verbatim. Cover the background of each question, every option's meaning, differences, impact and risks, and a recommendation with reasons. Do not answer the questions for me and do not change the main session. Save the file under .qwen/tmp/ (for example .qwen/tmp/ask-details.html), then reply with its path and a one-sentence summary.`,
   'askUser.multiHint': 'multiple choice',
+  'askUser.recommended': 'Recommended',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} questions`,
   'askUser.selectAnswer': 'Select an answer',
   'askUser.typePlaceholder': 'Type something...',
@@ -3215,6 +3219,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'error.loopDetected.providerDuplicateId':
     'The model service sent a tool call that had already run, so this turn was stopped instead of running it again. Your session is still open—send a new message to continue.',
   'shell.command': 'Shell Command',
+  'managed.shell.unavailable':
+    'Shell commands are unavailable for this session.',
+  'managed.shell.idle':
+    'Wait until this session is idle before running a shell command.',
+  'managed.shell.textOnly': 'Enter a command without attachments.',
   'shell.result.timedOut': 'Timed out',
   'shell.result.notices': 'Notices',
   'shell.result.truncated': 'Output preview truncated',

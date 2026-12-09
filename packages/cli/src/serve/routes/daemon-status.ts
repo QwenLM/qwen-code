@@ -123,6 +123,10 @@ export function registerDaemonStatusRoutes(
               ...(health.expectedPackage
                 ? { expectedPackage: health.expectedPackage }
                 : {}),
+              ...(health.retired ? { retired: true } : {}),
+              ...(health.retiredReason
+                ? { retiredReason: health.retiredReason }
+                : {}),
             };
           },
         }),

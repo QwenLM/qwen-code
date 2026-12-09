@@ -454,6 +454,35 @@ describe('pr-watch-store', () => {
     ).toBe('absent');
     expect(checks).toBeGreaterThanOrEqual(3);
     expect(existsSync(prWatchOwnerPath(dir))).toBe(true);
+
+    // Flip predicate only AFTER the in-lock readOwnerFileGuarded observes
+    // owner.pid (i.e. after lock-entry shouldRelease already returned true,
+    // immediately before unlink): must abort without unlinking owner.pid.
+    const ownerPath = prWatchOwnerPath(dir);
+    const currentRecord = JSON.parse(
+      readFileSync(ownerPath, 'utf8'),
+    ) as ReturnType<typeof buildPrWatchOwnerRecord>;
+    let allowRelease = true;
+    const realLstat = fsPromises.lstat;
+    const lstatSpy = vi
+      .spyOn(fsPromises, 'lstat')
+      .mockImplementation(async (target, opts) => {
+        const stats = await realLstat(target, opts);
+        if (String(target) === ownerPath) {
+          allowRelease = false;
+        }
+        return stats;
+      });
+    try {
+      expect(
+        await releasePrWatchOwnership(dir, currentRecord, () => allowRelease),
+      ).toBe(false);
+      expect(allowRelease).toBe(false);
+      expect(existsSync(ownerPath)).toBe(true);
+    } finally {
+      lstatSpy.mockRestore();
+    }
+
     expect(await releaseOwnedPrWatch(dir)).toBe('released');
     expect(existsSync(prWatchOwnerPath(dir))).toBe(false);
   });
@@ -772,4 +801,47 @@ describe('pr-watch-store', () => {
       }
     },
   );
+
+  it('validates and round-trips isDraft, mergeStateStatus, and unresolvedReviewThreads', () => {
+    const valid = minimalState({
+      isDraft: true,
+      mergeStateStatus: 'blocked',
+      unresolvedReviewThreads: 5,
+      unresolvedReviewThreadsTruncated: true,
+    });
+    expect(parsePrWatchState(valid)).toEqual(valid);
+    const validUntruncated = minimalState({
+      isDraft: false,
+      mergeStateStatus: 'clean',
+      unresolvedReviewThreads: 3,
+    });
+    expect(parsePrWatchState(validUntruncated)).toEqual(validUntruncated);
+
+    expect(
+      parsePrWatchState(minimalState({ isDraft: 'yes' as unknown as boolean })),
+    ).toBeNull();
+    expect(
+      parsePrWatchState(
+        minimalState({ mergeStateStatus: 'ready' as unknown as 'clean' }),
+      ),
+    ).toBeNull();
+    for (const badCount of [0, -1, 1.5, 10_001]) {
+      expect(
+        parsePrWatchState(minimalState({ unresolvedReviewThreads: badCount })),
+      ).toBeNull();
+    }
+    expect(
+      parsePrWatchState(
+        minimalState({ unresolvedReviewThreadsTruncated: true }),
+      ),
+    ).toBeNull();
+    expect(
+      parsePrWatchState(
+        minimalState({
+          unresolvedReviewThreads: 2,
+          unresolvedReviewThreadsTruncated: false as unknown as true,
+        }),
+      ),
+    ).toBeNull();
+  });
 });

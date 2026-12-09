@@ -9,12 +9,14 @@ import { linkCommand, handleLink } from './link.js';
 import yargs from 'yargs';
 
 const mockInstallExtension = vi.hoisted(() => vi.fn());
+const mockSetExtensionScope = vi.hoisted(() => vi.fn());
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
 vi.mock('./utils.js', () => ({
   getExtensionManager: vi.fn().mockResolvedValue({
     installExtension: mockInstallExtension,
+    setExtensionScope: mockSetExtensionScope,
   }),
 }));
 
@@ -72,10 +74,41 @@ describe('handleLink', () => {
         type: 'link',
       },
       expect.any(Function),
+      // The install records the value the link targets, the invoking workspace
+      // as the install workspace, and the user scope by default.
+      undefined,
+      process.cwd(),
+      undefined,
+      { scope: 'user' },
     );
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
       'Extension "linked-extension" linked successfully and enabled.',
     );
+
+    processExitSpy.mockRestore();
+  });
+
+  it('links at workspace scope without changing the shared scope preference', async () => {
+    const processExitSpy = vi
+      .spyOn(process, 'exit')
+      .mockImplementation(() => undefined as never);
+
+    mockInstallExtension.mockResolvedValueOnce({ name: 'linked-extension' });
+
+    await handleLink({ path: '/some/local/path', scope: 'workspace' });
+
+    expect(mockInstallExtension).toHaveBeenCalledWith(
+      {
+        source: '/some/local/path',
+        type: 'link',
+      },
+      expect.any(Function),
+      undefined,
+      process.cwd(),
+      undefined,
+      { scope: 'workspace', workspacePath: process.cwd(), versioned: true },
+    );
+    expect(mockSetExtensionScope).not.toHaveBeenCalled();
 
     processExitSpy.mockRestore();
   });

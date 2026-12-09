@@ -112,7 +112,7 @@ public final class ManagedAcpStore {
 
     record ControlRequest(long id, String rpcIdJson, String streamScope, String method,
             String sessionId, String workspaceId, String cwdRelative, String state, String resultJson,
-            String errorCode, Integer errorStatus, String errorMessage, Long emittedEventId, long gmtCreate) {
+            String errorCode, Integer errorStatus, String errorMessage, Long emittedEventId, long gmtModified) {
     }
 
     record ControlReservation(long id, String requestKey) {
@@ -502,6 +502,12 @@ public final class ManagedAcpStore {
         return new ControlReservation(id == null ? 0L : id, requestKey);
     }
 
+    boolean touchControlRequest(long id) {
+        return jdbc.update("UPDATE ma_acp_control_request SET gmt_modified = " + NOW
+                        + " WHERE id = ? AND state = 'PENDING'",
+                id) == 1;
+    }
+
     boolean completeControlRequest(long id, String sessionId, String resultJson) {
         return jdbc.update("UPDATE ma_acp_control_request SET state = 'COMPLETED',"
                         + " session_id = COALESCE(?, session_id), result_json = ?, gmt_modified = " + NOW
@@ -533,7 +539,7 @@ public final class ManagedAcpStore {
     List<ControlRequest> listControlRequestsFrom(String connectionHash, long minRowId) {
         return jdbc.query("SELECT id, rpc_id_json, stream_scope, method, session_id,"
                         + " workspace_id, cwd_relative, state, result_json, error_code, error_status,"
-                        + " error_message, emitted_event_id, gmt_create"
+                        + " error_message, emitted_event_id, gmt_modified"
                         + " FROM ma_acp_control_request"
                         + " WHERE connection_hash = ? AND stream_scope = 'CONTROL' AND id >= ? ORDER BY id ASC",
                 (row, index) -> mapControlRequest(row),
@@ -543,7 +549,7 @@ public final class ManagedAcpStore {
     List<ControlRequest> listSessionRequests(String connectionHash, String sessionId, long lastSentId) {
         return jdbc.query("SELECT id, rpc_id_json, stream_scope, method, session_id,"
                         + " workspace_id, cwd_relative, state, result_json, error_code, error_status,"
-                        + " error_message, emitted_event_id, gmt_create"
+                        + " error_message, emitted_event_id, gmt_modified"
                         + " FROM ma_acp_control_request"
                         + " WHERE connection_hash = ? AND stream_scope = 'SESSION' AND session_id = ?"
                         + " AND (state = 'PENDING' OR emitted_event_id IS NULL OR emitted_event_id > ?)"
