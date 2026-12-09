@@ -25,6 +25,16 @@ import {
 } from './hosted-question-wait.js';
 import { probeNeverStarted } from './hosted-never-started-reconcile.js';
 import {
+  childAgentAdmissionsEnabled,
+  childRunAdmissionsEnabled,
+  childWorkflowAdmissionsEnabled,
+  monitorRunAdmissionsEnabled,
+  sessionCommandAdmissionsEnabled,
+  sessionMessageAdmissionsEnabled,
+  teamAdmissionsEnabled,
+  teamPlanAdmissionsEnabled,
+} from './hosted-tool-admissions.js';
+import {
   RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
   isMeasuredWorkspaceCapability,
 } from './managed-workspace-activation.js';
@@ -151,8 +161,6 @@ import {
   type ToolResultEnvelope,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import {
-  assertManagedSessionChildRunKindEnabled,
-  assertManagedSessionDomainEnabled,
   assertManagedSessionDurableRef,
   assertManagedSessionStableId,
   ManagedSessionAppendUnsettledError,
@@ -198,6 +206,7 @@ import {
 import { MANAGED_WORKSPACE_CONTEXT_FILES } from './managed-runtime-provider-protocol.js';
 import type { HostedMcpSession } from './hosted-mcp-session.js';
 import type { HostedClientFilesSession } from './hosted-client-files-session.js';
+import { clientFilesResultParts } from './hosted-client-files-result.js';
 import type {
   HostedHookSession,
   HostedPromptHookRunner,
@@ -489,104 +498,12 @@ function unreservableBatchFit(
     : undefined;
 }
 
-// H3: background admissions exist only while the child_run domain's shell
-// kind is enabled for commits; otherwise the turn keeps its foreground
-// refusals. The domain itself never joins the plain enabled list — its
-// admission is per kind — so this reads the kind gate (#13856).
-function childRunAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionChildRunKindEnabled('shell');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// H3: Monitor admissions exist only while the monitor_run domain is
-// enabled for commits; otherwise the turn keeps its monitor refusals.
-function monitorRunAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionDomainEnabled('monitor_run');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// H4b: child-agent admissions exist only while the child_run domain's
-// child_agent kind is enabled for commits; H3's shell keeps its own gate,
-// so this never reads the plain domain list.
-function childAgentAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionChildRunKindEnabled('child_agent');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// H4d-b: session message admissions exist only while the session_message
-// domain is enabled for commits.
-function sessionMessageAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionDomainEnabled('session_message');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// #13803 (K1/K4): workflow-child admissions exist only while the
-// child_run domain's workflow kind is enabled for commits — its own
-// reader beside the child agent's, so the two kinds' enablement stays
-// decoupled in code even while the gate lists both.
-function childWorkflowAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionChildRunKindEnabled('workflow');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// H4e-b3: the member board tools exist only while the session_command
-// domain is enabled for commits.
-function sessionCommandAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionDomainEnabled('session_command');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * H4e-b3 decision 4: a command's wait bound, measured from the outbound
  * entry's own commit — well inside the Turn deadline and the relay's
  * inactivity bound.
  */
 export const COMMAND_WAIT_MS = 120_000;
-
-function teamPlanAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionDomainEnabled('team_plan');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// H4e-b1: the team tools, and the agent tool's `name`, exist only while
-// both lead-side team domains are enabled for commits.
-function teamAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionDomainEnabled('team_state');
-    assertManagedSessionDomainEnabled('team_task');
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Walk one `args` value for nesting the launch could not commit. The
@@ -2113,35 +2030,6 @@ function convertToFunctionResponse(
 ): ReturnType<typeof baseFunctionResponse> {
   const parts = baseFunctionResponse(...args);
   for (const part of parts) diagnosticResults.set(part, 'success');
-  return parts;
-}
-
-/** Converts an MCP tool result's content array into model response parts. */
-function clientFilesResultParts(result: { content?: unknown[] }): Part[] {
-  const parts: Part[] = [];
-  for (const item of result.content ?? []) {
-    if (!item || typeof item !== 'object') continue;
-    const entry = item as {
-      type?: string;
-      text?: string;
-      data?: string;
-      mimeType?: string;
-    };
-    if (entry.type === 'text' && typeof entry.text === 'string') {
-      parts.push({ text: entry.text });
-    } else if (
-      entry.type === 'image' &&
-      typeof entry.data === 'string' &&
-      typeof entry.mimeType === 'string'
-    ) {
-      parts.push({
-        inlineData: { mimeType: entry.mimeType, data: entry.data },
-      });
-    } else {
-      parts.push({ text: JSON.stringify(item) });
-    }
-  }
-  if (parts.length === 0) parts.push({ text: '' });
   return parts;
 }
 
@@ -5946,6 +5834,7 @@ export class HostedWorkspaceToolTurn {
     let renewTimer: NodeJS.Timeout | undefined;
     let renewInFlight: Promise<void> | null = null;
     let renewGrants: (() => Promise<void>) | undefined;
+    let lastGrantRenewedAt = 0;
     let messageId: string;
     let refusals: Array<string | undefined>;
     const inputRefs = new Map<number, ManagedSessionDurableRef>(
@@ -6203,6 +6092,7 @@ export class HostedWorkspaceToolTurn {
     // Set once the batch's first call may run; every reservation is made
     // before that.
     let executing = false;
+    let firstPublicationRefusal: HostedWorkspaceBrokerRejection | undefined;
     try {
       const bindings = [];
       for (const [ordinal, request] of requests.entries()) {
@@ -6606,9 +6496,9 @@ export class HostedWorkspaceToolTurn {
             throw new Error('Tool publication reservation was not confirmed.');
           saved.originalBinding = parseToolPublicationBinding(binding);
         }
-        renewGrants = () => {
-          if (renewInFlight) return renewInFlight;
-          const pending = (async () => {
+        if (!restored) lastGrantRenewedAt = Date.now();
+        renewGrants = () =>
+          (renewInFlight ??= (async () => {
             const writer = await this.publication!.owner.owner();
             for (const saved of shellBindings.values()) {
               await this.publication!.owner.request(
@@ -6623,12 +6513,10 @@ export class HostedWorkspaceToolTurn {
                 saved.publicationToken,
               );
             }
-          })();
-          renewInFlight = pending.finally(() => {
+            lastGrantRenewedAt = Date.now();
+          })().finally(() => {
             renewInFlight = null;
-          });
-          return renewInFlight;
-        };
+          }));
         renewTimer = setInterval(() => {
           void renewGrants!().catch((cause: unknown) => {
             writeStderrLineSafe(
@@ -7171,7 +7059,7 @@ export class HostedWorkspaceToolTurn {
         if ((request.isShell || request.monitoring) && this.publication) {
           const saved = shellBindings.get(executionCallId);
           if (!saved) throw new Error('Original Shell publication is missing.');
-          await renewGrants!();
+          if (Date.now() - lastGrantRenewedAt >= 5_000) await renewGrants!();
           let result: ToolResultEnvelope;
           try {
             result = await this.broker.executeV3(
@@ -7182,6 +7070,17 @@ export class HostedWorkspaceToolTurn {
               signal,
             );
           } catch (failure) {
+            // Only the first call's publication-open refusal is in scope.
+            // Native tools may commit effects without a Broker record.
+            if (
+              index === 0 &&
+              failure instanceof HostedWorkspaceBrokerRejection &&
+              failure.status === 409 &&
+              failure.code === 'managed_runtime_publication_closed'
+            ) {
+              firstPublicationRefusal = failure;
+              throw failure;
+            }
             if (
               !(failure instanceof HostedWorkspaceBrokerRejection) ||
               failure.status !== 409 ||
@@ -7401,14 +7300,17 @@ export class HostedWorkspaceToolTurn {
       // never dispatched.
       const limitRefusal =
         !executing && isPublicationLimitRefusal(cause) ? cause : undefined;
+      const startRefusal = signal.aborted ? undefined : firstPublicationRefusal;
       const undispatched = new Set<string>();
-      if (limitRefusal)
+      if (limitRefusal || startRefusal) {
         for (const id of reservedIds)
           if (
+            (limitRefusal || !shellBindings.has(id)) &&
             (await this.broker.status(id).catch(() => undefined))?.state ===
-            'prepared'
+              'prepared'
           )
             undispatched.add(id);
+      }
       const cancellationBarriers = new Set<string>();
       const cancellationResults = await Promise.allSettled(
         reservedIds.map((id) => this.broker.cancel(id)),
@@ -7438,6 +7340,8 @@ export class HostedWorkspaceToolTurn {
       // The ids whose child run or monitor record (when the call has one)
       // settled as never started.
       const recordsSettled = new Set<string>();
+      const closedNotStarted = new Set<string>();
+      const probeProven = new Set<string>();
       const settleNeverStarted = async (
         executionCallId: string,
         request: (typeof requests)[number] | undefined,
@@ -7513,6 +7417,7 @@ export class HostedWorkspaceToolTurn {
             );
         }
         if (grantOwnerState === 'NOT_STARTED') {
+          closedNotStarted.add(executionCallId);
           await settleNeverStarted(executionCallId, request, false);
           continue;
         }
@@ -7546,6 +7451,7 @@ export class HostedWorkspaceToolTurn {
         // The original process ledger proved the background Shell never
         // started. Publication absence alone proves nothing.
         await settleNeverStarted(executionCallId, request, true);
+        probeProven.add(executionCallId);
       }
       if (
         limitRefusal &&
@@ -7602,6 +7508,45 @@ export class HostedWorkspaceToolTurn {
           );
         } catch (answerCause) {
           throw new HostedToolRecoveryRequiredError(answerCause);
+        }
+      }
+      if (
+        startRefusal &&
+        !signal.aborted &&
+        reservedIds.every(
+          (id) =>
+            cancellationBarriers.has(id) &&
+            (shellBindings.has(id)
+              ? recordsSettled.has(id) &&
+                (closedNotStarted.has(id) || probeProven.has(id))
+              : undispatched.has(id)),
+        )
+      ) {
+        const unstartedExecution = await this.settledNeverStarted(
+          reservedIds,
+          new Set(shellBindings.keys()),
+        );
+        if (
+          !signal.aborted &&
+          reservedIds.every((id) => unstartedExecution.has(id))
+        ) {
+          const detail = startRefusal.reason ?? startRefusal.message;
+          writeStderrLineSafe(
+            `qwen serve: Tool execution batch ${messageId} was proven not started after start failure: ${detail}`,
+          );
+          const failureReason = `This call was not started: ${detail}`;
+          try {
+            return await this.answerUnstartedBatch(
+              requests,
+              refusal,
+              reserved,
+              paths,
+              model,
+              () => failureReason,
+            );
+          } catch (answerCause) {
+            throw new HostedToolRecoveryRequiredError(answerCause);
+          }
         }
       }
       // Any other failure leaves some reserved call's outcome unproven: it

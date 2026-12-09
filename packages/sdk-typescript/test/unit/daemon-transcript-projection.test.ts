@@ -4,9 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   projectChatRecordsToDaemonTranscript,
+  projectChatRecordsToDaemonTranscriptAsync,
   TranscriptProjectionInputError,
 } from '../../src/daemon/transcript.js';
 
@@ -745,5 +746,127 @@ describe('projectChatRecordsToDaemonTranscript', () => {
       ['mid-text-plus-image'],
       ['mid-image-only'],
     ]);
+  });
+
+  it('produces identical results for async and sync projection across trimmed history', async () => {
+    const records: Array<Record<string, unknown>> = [];
+    let parentUuid: string | null = null;
+    for (let i = 0; i < 60; i += 1) {
+      const userId = `u-${i}`;
+      records.push(
+        record(userId, parentUuid, {
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `prompt ${i}` }] },
+        }),
+      );
+      const assistantId = `a-${i}`;
+      const callId = `call-${i}`;
+      records.push(
+        record(assistantId, userId, {
+          type: 'assistant',
+          message: {
+            role: 'model',
+            parts: [
+              { text: `reply ${i}` },
+              {
+                functionCall: {
+                  id: callId,
+                  name: 'read_file',
+                  args: { file_path: `/tmp/file-${i}.ts` },
+                },
+              },
+            ],
+          },
+        }),
+      );
+      const toolId = `t-${i}`;
+      records.push(
+        record(toolId, assistantId, {
+          type: 'tool_result',
+          message: {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  id: callId,
+                  name: 'read_file',
+                  response: { output: `content ${i}` },
+                },
+              },
+            ],
+          },
+          toolCallResult: {
+            callId,
+            resultDisplay: `content ${i}`,
+          },
+        }),
+      );
+      parentUuid = toolId;
+    }
+
+    const syncProjection = projectChatRecordsToDaemonTranscript(records, {
+      maxBlocks: 25,
+    });
+    const asyncProjection = await projectChatRecordsToDaemonTranscriptAsync(
+      records,
+      { maxBlocks: 25 },
+    );
+
+    expect(syncProjection.truncated).toBe(true);
+    expect(asyncProjection).toEqual(syncProjection);
+    await expect(
+      projectChatRecordsToDaemonTranscriptAsync([], { maxBlocks: 0 }),
+    ).rejects.toMatchObject({ code: 'invalid_max_blocks' });
+  });
+
+  it('yields to the event loop on the 12 ms slice budget per record and before finalize', async () => {
+    const records: Array<Record<string, unknown>> = [];
+    let parentUuid: string | null = null;
+    for (let i = 0; i < 600; i += 1) {
+      const id = `yield-${i}`;
+      records.push(
+        record(id, parentUuid, {
+          message: { role: 'user', parts: [{ text: `prompt ${i}` }] },
+        }),
+      );
+      parentUuid = id;
+    }
+    // Drive the clock instead of relying on it: each Date.now call advances 6 ms,
+    // so every second record crosses the 12 ms budget (~300 yields + 1 before
+    // finalize). That pins per-record budgeted yielding — masking by 16 drops
+    // yields to ~18, removing the budget check yields on every record (>600),
+    // and removing the yield yields zero.
+    let now = 0;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => (now += 6));
+    const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
+    let yields = 0;
+    try {
+      const projection = await projectChatRecordsToDaemonTranscriptAsync(
+        records,
+        { maxBlocks: 1_000 },
+      );
+      expect(projection.blocks.length).toBeGreaterThan(0);
+      yields = immediateSpy.mock.calls.length;
+    } finally {
+      immediateSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+    expect(yields).toBeGreaterThan(100);
+    expect(yields).toBeLessThan(records.length);
+
+    // A single-record non-empty projection still yields once before finalize().
+    let singleYields = 0;
+    const singleNow = vi.spyOn(Date, 'now').mockReturnValue(0);
+    const singleImmediate = vi.spyOn(globalThis, 'setImmediate');
+    try {
+      await projectChatRecordsToDaemonTranscriptAsync([records[0]!], {
+        maxBlocks: 1_000,
+      });
+      singleYields = singleImmediate.mock.calls.length;
+    } finally {
+      singleImmediate.mockRestore();
+      singleNow.mockRestore();
+    }
+    expect(singleYields).toBe(1);
   });
 });

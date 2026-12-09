@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import type { Application } from 'express';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import type { AcpHttpHandle } from '../acp-http/index.js';
@@ -113,6 +114,17 @@ export function registerDaemonStatusRoutes(
           getChildHeapPolicySnapshot: deps.getChildHeapPolicySnapshot,
           getCommittedAcpChildCount: deps.getCommittedAcpChildCount,
           childAdmissionEnforced: deps.childAdmissionEnforced,
+          getNativeScannerHealth: () => {
+            const health = inspectSessionScannerHealth();
+            return {
+              available: health.available,
+              disabled: health.disabled,
+              sessionScanShipped: health.sessionScanShipped,
+              ...(health.expectedPackage
+                ? { expectedPackage: health.expectedPackage }
+                : {}),
+            };
+          },
         }),
       );
     } catch (err) {

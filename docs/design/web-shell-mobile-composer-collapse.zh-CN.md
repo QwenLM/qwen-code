@@ -87,7 +87,7 @@
 - **自动恢复展开（重置 `mobileComposerCollapsed = false`）**：
   1. 切换会话（`connection.sessionId` 变化）、进入空白新会话（`isChatEmptyState` 变为 `true`），或清空全部可阅读内容（`hasCollapsibleChatContent` 变为 `false`，例如 `/clear`）。
   2. 位于 `composerStatus` 内的阻断型恢复/告警条出现**上升沿（`false -> true`）**时（`runtimeStopped`、`standaloneWriterBlocked`、`standaloneCreationRecovery`、`working_directory_missing`、`working_directory_compromised`、`sessionLimitReached && workspaceContextActive`，或可操作的 `SessionRecoveryBanner` 恢复状态）。按上升沿自动展开既能确保新告警立即可见，也允许用户在阅读完提示后主动再次收起查看历史。
-  3. 显式向输入框写入或回填内容的用户动作：点击“使用技能”（`handleUseSkill`）、点击“在对话中提及”（`onMentionAgent`）、从 `ComposerTaskChips` 返回输入（`handleReturnToEditor`）、从 `ArtifactPanel` 插入文件标签、编辑排队消息（`editQueuedPrompt` / `editLastQueuedPrompt`）、应用跨宿主切换带入的草稿、取消无产出回合退回原提示词（`takeBackCancelledPrompt`），以及当后续建议采纳回调（`onAccept`）被程序性调用时的防御性展开（后续建议芯片本身在收起态随输入框隐藏）。Generated UI 卡片在后台静默同步上下文标签（`mcpAppModelContext.attach`）**不会**触发自动展开。
+  3. 显式向输入框写入或回填内容的用户动作：点击“使用技能”（`handleUseSkill`）、点击“在对话中提及”（`onMentionAgent`）、从 `ComposerTaskChips` 返回输入（`handleReturnToEditor`）、从 `ArtifactPanel` 插入文件标签、编辑排队消息（`editQueuedPrompt` / `editLastQueuedPrompt`）、应用跨宿主切换带入的草稿、取消无产出回合退回原提示词（`takeBackCancelledPrompt`），以及当单条后续建议采纳回调（`onAccept`）被程序性调用时的防御性展开（单条触控回填芯片在收起态随输入框隐藏；多条可点击后续建议列表渲染在对话流尾部，点击时直接提交而不展开输入框）。Generated UI 卡片在后台静默同步上下文标签（`mcpAppModelContext.attach`）**不会**触发自动展开。
 
 ## 关键设计决策与权衡
 

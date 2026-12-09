@@ -18,6 +18,7 @@ import {
   forEachPrunedTranscriptLine,
   getRustSessionScanMinFiles,
   getRustTranscriptIndexMinBytes,
+  inspectSessionScannerHealth,
   isRustSessionScanDisabled,
   isRustTranscriptIndexDisabled,
   resetSessionScannerCacheForTesting,
@@ -161,6 +162,96 @@ describe('session-scanner helper resolution', () => {
       }),
     ).toBeUndefined();
   });
+
+  it('reports native session-scan health for available, missing, disabled, and unsupported states', () => {
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '/nonexistent/qwen-session-scan');
+    const missing = inspectSessionScannerHealth();
+    expect(missing.available).toBe(false);
+    expect(missing.disabled).toBe(false);
+    expect(missing.expectedPath).toBe('/nonexistent/qwen-session-scan');
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+    const disabled = inspectSessionScannerHealth();
+    expect(disabled.available).toBe(false);
+    expect(disabled.disabled).toBe(true);
+    // The opt-out returns before resolving the install layout, so it reports
+    // only an explicit override, never a probed default path.
+    expect(disabled.expectedPath).toBe('/nonexistent/qwen-session-scan');
+    expect(disabled.resolvedPath).toBeUndefined();
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '');
+    expect(inspectSessionScannerHealth().expectedPath).toBeUndefined();
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '');
+    const unsupported = inspectSessionScannerHealth('freebsd', 'x64');
+    expect(unsupported).toEqual({
+      available: false,
+      disabled: false,
+      sessionScanShipped: false,
+    });
+    for (const [plat, arch] of [
+      ['win32', 'x64'],
+      ['darwin', 'x64'],
+    ] as const) {
+      const noPrebuilt = inspectSessionScannerHealth(plat, arch);
+      expect(noPrebuilt).toMatchObject({
+        disabled: false,
+        sessionScanShipped: false,
+      });
+      expect(noPrebuilt.expectedPackage).toBeUndefined();
+      expect(noPrebuilt.expectedPath).toBeUndefined();
+    }
+
+    if (hasLocalScanner) {
+      const available = inspectSessionScannerHealth();
+      expect(available.available).toBe(true);
+      expect(available.disabled).toBe(false);
+      expect(available.sessionScanShipped).toBe(true);
+      expect(available.resolvedPath).toBeDefined();
+    }
+  });
+
+  it('names every shipping target as shipped with its platform package', () => {
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '');
+    // Mirrors scripts/release-packages.mjs requiredTools; the set-equality
+    // guard lives in scripts/tests/session-scan-prebuilt-targets.test.js.
+    for (const [plat, arch, pkg] of [
+      ['linux', 'x64', '@qwen-code/native-linux-x64'],
+      ['linux', 'arm64', '@qwen-code/native-linux-arm64'],
+      ['linux', 'riscv64', '@qwen-code/native-linux-riscv64'],
+      ['darwin', 'arm64', '@qwen-code/native-darwin-arm64'],
+    ] as const) {
+      const health = inspectSessionScannerHealth(plat, arch);
+      expect(health.sessionScanShipped).toBe(true);
+      expect(health.expectedPackage).toBe(pkg);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not chmod a deliberately non-executable override during a health probe',
+    () => {
+      const dir = fs.mkdtempSync(path.join(tmpdir(), 'scan-health-mode-'));
+      try {
+        const override = path.join(dir, 'qwen-session-scan');
+        fs.writeFileSync(override, '#!/bin/sh\nexit 0\n');
+        fs.chmodSync(override, 0o600);
+        vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+        vi.stubEnv('QWEN_SESSION_SCAN_BIN', override);
+
+        const health = inspectSessionScannerHealth();
+
+        // The probe reports the candidate without granting execute bits;
+        // an execution failure later marks it through failedBinaryPaths.
+        expect(health.expectedPath).toBe(override);
+        expect(health.available).toBe(true);
+        expect(fs.statSync(override).mode & 0o777).toBe(0o600);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('pins Linux x86_64, aarch64, and riscv64 O_NOFOLLOW literals in session-scan source', () => {
     const rsPath = path.resolve(
@@ -2483,6 +2574,85 @@ describe.skipIf(!hasLocalScanner)(
       expect(
         at32Rust.items.find((i) => i.sessionId === id64kPlus1)?.customTitle,
       ).toBe('Saved title');
+    });
+
+    it('routes Rust per-file fallback through strict title-sidecar reads: retries EMFILE and falls back on EACCES (F1/A2)', async () => {
+      const base = 1_760_400_000_000;
+      const fallbackId = '50000000-0000-4000-8000-000000000001';
+      // managed_session_header_v1 forces Rust to emit status:'fallback', which
+      // routes through listSessionsWithRustCatalog's per-file fallback loop.
+      writeSession(
+        fallbackId,
+        `${makeLine(fallbackId, 'system', { subtype: 'managed_session_header_v1' })}\n${makeLine(fallbackId, 'user', { message: { role: 'user', parts: [{ text: 'Native Fallback Prompt' }] } })}\n`,
+        base + 1_000,
+      );
+      fs.writeFileSync(
+        sessionTitleSidecarPath(chatsDir, fallbackId),
+        JSON.stringify({
+          version: 1,
+          displayName: 'Native Fallback Title',
+          source: 'manual',
+          updatedAt: '2026-12-03T00:00:00.000Z',
+        }),
+      );
+
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '0');
+
+      const realOpen = fs.promises.open.bind(fs.promises);
+      const emfile = Object.assign(new Error('too many open files'), {
+        code: 'EMFILE',
+      });
+      const eacces = Object.assign(new Error('permission denied'), {
+        code: 'EACCES',
+      });
+      let injected: NodeJS.ErrnoException | undefined = emfile;
+      const openSpy = vi
+        .spyOn(fs.promises, 'open')
+        .mockImplementation(async (targetPath, ...rest) => {
+          if (
+            injected &&
+            String(targetPath).endsWith(`${fallbackId}.title.json`)
+          ) {
+            throw injected;
+          }
+          return realOpen(targetPath, ...rest);
+        });
+
+      try {
+        // Transient EMFILE on Rust per-file fallback -> omit + queue retry.
+        const onEmfile = await service.listSessions({
+          forCatalog: true,
+          size: 10,
+        });
+        expect(onEmfile.catalogReadFallbacks).toBeGreaterThanOrEqual(1);
+        expect(onEmfile.items).toEqual([]);
+        expect(onEmfile.retryFilenames).toEqual([`${fallbackId}.jsonl`]);
+
+        // Permanent EACCES -> list with first-prompt fallback, no retry.
+        injected = eacces;
+        const onEacces = await service.listSessions({
+          forCatalog: true,
+          size: 10,
+        });
+        expect(onEacces.items).toHaveLength(1);
+        expect(onEacces.items[0]?.sessionId).toBe(fallbackId);
+        expect(onEacces.items[0]?.prompt).toBe('Native Fallback Prompt');
+        expect(onEacces.items[0]?.customTitle).toBeUndefined();
+        expect(onEacces.retryFilenames).toBeUndefined();
+
+        // Fault cleared -> intact manual title restored.
+        injected = undefined;
+        const intact = await service.listSessions({
+          forCatalog: true,
+          size: 10,
+        });
+        expect(intact.items).toHaveLength(1);
+        expect(intact.items[0]?.customTitle).toBe('Native Fallback Title');
+        expect(intact.retryFilenames).toBeUndefined();
+      } finally {
+        openSpy.mockRestore();
+      }
     });
   },
 );

@@ -9,6 +9,7 @@ import type {
   useConnection,
   DaemonProductSessionContext,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { SessionGitIntent } from '../components/GitModePopover';
 import type { useI18n } from '../i18n';
 
 export type SessionActionsWithCreate = {
@@ -46,6 +47,24 @@ export type NewSessionIntent =
    */
   | { kind: 'inherit'; leaveLive?: boolean }
   | { kind: 'workspace'; cwd: string };
+
+/** Options for clearing the current chat before starting a new session. */
+export type CreateNewSessionOptions = {
+  /** Preserve the current full-page view and/or active panel while clearing. */
+  keepView?: boolean;
+  keepPanel?: boolean;
+  // A directory recovery reset clears local state; a later prompt
+  // still observes fresh-child admission independently.
+  allowRecoveryReset?: boolean;
+  /**
+   * Git mode the new workspace draft starts with. Set here, in the same
+   * synchronous step that resets the previous intent, so the first
+   * prompt sees it even while the clear is still in flight.
+   */
+  gitIntent?: SessionGitIntent;
+  carryManualTitle?: string;
+  requireDetachSessionId?: string;
+};
 
 export function useLeaveStandaloneForDelete({
   connectionRef,

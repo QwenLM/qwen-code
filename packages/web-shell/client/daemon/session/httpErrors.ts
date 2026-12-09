@@ -126,10 +126,17 @@ export function isRetryablePayloadTooLargeHttpError(error: unknown): boolean {
 }
 
 export function isTerminalSessionHttpError(error: unknown): boolean {
-  if (isSessionArchivedHttpError(error)) return true;
+  if (isSessionArchivedHttpError(error) || isWorkspaceChangedHttpError(error)) {
+    return true;
+  }
   if (isRetryablePayloadTooLargeHttpError(error)) return false;
   const status = extractHttpStatus(error);
   return status !== undefined && TERMINAL_SESSION_HTTP_STATUSES.has(status);
+}
+
+function conflictCode(error: unknown): unknown {
+  if (!(error instanceof DaemonHttpError) || error.status !== 409) return;
+  return isRecord(error.body) ? error.body['code'] : undefined;
 }
 
 /**
@@ -141,9 +148,12 @@ export function isTerminalSessionHttpError(error: unknown): boolean {
  * instead of reconnecting.
  */
 export function isSessionArchivedHttpError(error: unknown): boolean {
-  if (!(error instanceof DaemonHttpError) || error.status !== 409) return false;
-  const body = isRecord(error.body) ? error.body : undefined;
-  return body?.['code'] === 'session_archived';
+  return conflictCode(error) === 'session_archived';
+}
+
+/** The workspace was registered again; the expected generation never returns. */
+export function isWorkspaceChangedHttpError(error: unknown): boolean {
+  return conflictCode(error) === 'workspace_changed';
 }
 
 export function isAuthFailureHttpError(error: unknown): boolean {

@@ -425,6 +425,15 @@ public class JdbcHarnessPlacementStore
                 tenant, session);
     }
 
+    /**
+     * Drops the demand of a Turn that ended before its submission, so no poller opens the Session for it. The caller
+     * holds the Session row lock. Any other work still waiting for the Session records demand again when it retries.
+     */
+    static void withdrawDemand(JdbcTemplate jdbc, String tenant, String session) {
+        jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL WHERE tenant_id = ? AND session_id = ?"
+                + " AND harness_claim_requested_at IS NOT NULL", tenant, session);
+    }
+
     private Claim reserveClaim(String tenant, String session, Placement expected, String instance, String boot,
             LifecycleClaim lifecycle) {
         identity(instance);
@@ -494,14 +503,7 @@ public class JdbcHarnessPlacementStore
 
     static Placement requireCurrent(JdbcTemplate jdbc, WriterCredentialPolicy credentials,
             String tenant, String workspace, String session, String token, String writer, boolean newWork) {
-        return requireCurrent(jdbc, credentials, tenant, workspace, session, token, writer, newWork, true);
-    }
-
-    static Placement requireCurrent(JdbcTemplate jdbc, WriterCredentialPolicy credentials,
-            String tenant, String workspace, String session, String token, String writer,
-            boolean newWork, boolean lock) {
-        var rows = jdbc.query("SELECT " + COLUMNS + " FROM ma_session WHERE tenant_id = ? AND session_id = ?"
-                        + (lock ? " FOR UPDATE" : ""),
+        var rows = jdbc.query("SELECT " + COLUMNS + " FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
                 (row, index) -> new Placement(row.getString(1), row.getString(2), row.getString(3),
                         row.getString(4), row.getString(5), row.getLong(6), row.getString(7)), tenant, session);
         return requireCurrent(rows.isEmpty() ? null : rows.getFirst(), credentials,

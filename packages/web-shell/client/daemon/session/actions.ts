@@ -47,6 +47,7 @@ import {
   isStaleBranchPointError,
   type PromptResult,
 } from '@qwen-code/sdk/daemon';
+import { getConnectionAfterSessionClear } from './session-clear-state.js';
 import { isDefinitelyRejectedPromptAdmission } from '../../utils/promptAdmission.js';
 import {
   extractHttpStatus,
@@ -67,6 +68,14 @@ import {
   selectGoalState,
   selectGoalStateFromRead,
 } from './mappers.js';
+import {
+  formatPermissionResponseOutcome,
+  hasPendingPermissionInStore,
+  isConsensusPermissionPolicy,
+  resolvePendingPermissionInStore,
+  type AcceptedPermissionEntry,
+  type AcceptedPermissionTracker,
+} from './accepted-permissions.js';
 import {
   beginSessionConfigMutation,
   beginSessionConfigRead,
@@ -323,6 +332,9 @@ export interface CreateDaemonSessionActionsArgs {
   hasSessionActivePrompt: () => boolean;
   resetCurrentSessionActivePrompt: () => void;
   restartEventStream: (sessionId: string) => void;
+  isEventStreamLive: (sessionId: string) => boolean;
+  getCapabilities: () => DaemonCapabilities | undefined;
+  acceptedPermissions: AcceptedPermissionTracker;
   addNotice: AddDaemonSessionNotice;
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>;
   setPromptStatus: Dispatch<SetStateAction<DaemonPromptStatus>>;
@@ -362,20 +374,6 @@ export interface CreateDaemonSessionActionsArgs {
     // *current* session, not the prompt's owner).
     sessionId?: string,
   ) => void;
-}
-
-export function getWorkspaceModelsAfterSessionClear(
-  current: DaemonConnectionState,
-): DaemonConnectionState['models'] {
-  if (
-    current.sessionContext !== undefined &&
-    current.sessionContext.kind !== 'workspace'
-  ) {
-    return undefined;
-  }
-  return current.providers
-    ? mapProviderStatus(current.providers).models
-    : current.models;
 }
 
 export function withPersistedReasoningPreview(
@@ -421,84 +419,6 @@ export function withPersistedReasoningPreview(
   return changed ? { ...providers, providers: nextProviders } : providers;
 }
 
-export function getConnectionAfterSessionClear(
-  current: DaemonConnectionState,
-  clearedSessionId: string | undefined,
-  preserveWorkspaceMetadata = current.sessionContext === undefined ||
-    current.sessionContext.kind === 'workspace',
-  dropSessionContext = false,
-): DaemonConnectionState {
-  const next = { ...current };
-  if (!clearedSessionId || current.sessionId === clearedSessionId) {
-    delete next.sessionId;
-    delete next.runtimeStopped;
-    delete next.runtimeStopPersistenceUnconfirmed;
-    delete next.capacityRecovery;
-    delete next.clientId;
-    delete next.displayName;
-    delete next.titleSource;
-    delete next.tokenUsage;
-    delete next.tokenCount;
-    delete next.goalState;
-    delete next.restoredArtifacts;
-    delete next.restoredArtifactsSessionId;
-    delete next.artifactCountHint;
-    delete next.artifactCountHintSessionId;
-    delete next.backgroundTurn;
-    delete next.finishedBackgroundTurnId;
-    delete next.backgroundTurnObservedAt;
-    delete next.standaloneSession;
-    // Drop the session-scoped raw snapshots (both carry the cleared
-    // sessionId), which also makes the effect's canReuseSessionMetadata
-    // check refetch fresh data for the next session.
-    delete next.supportedCommands;
-    delete next.context;
-    delete next.reasoning;
-    delete next.workflowMode;
-    delete next.workflowModePending;
-    next.workflowModeStatus = 'unbound';
-    if (dropSessionContext) {
-      // Leaving a context (Live, in practice) has to be a real state change.
-      // An undefined pending session context means "inherit from the
-      // connection" downstream, so a cleared connection that still advertises
-      // the old context sends the next prompt straight back into it —
-      // `createSession` then rejects a live context (#12620).
-      delete next.sessionContext;
-    }
-    if (preserveWorkspaceMetadata) {
-      // Keep `commands`/`skills`: they are workspace-scoped (skills, custom,
-      // MCP-prompt and workflow slash commands all live at the workspace/config
-      // level, not the session), so they stay valid after the session is
-      // cleared. Clearing starts a fresh deferred session that is not created
-      // until the first prompt (#6066); preserving these keeps skill-backed
-      // slash commands like /review autocompleting in that window — the same
-      // guarantee #6153 added for the initial deferred connect. The next
-      // session's available_commands_update refreshes them once it lands.
-      next.models = getWorkspaceModelsAfterSessionClear(current);
-    } else {
-      delete next.commands;
-      delete next.skills;
-      delete next.models;
-      delete next.currentModel;
-      delete next.currentMode;
-      delete next.planExecutionMode;
-      delete next.contextWindow;
-      delete next.providers;
-      delete next.gitBranch;
-      delete next.gitStatus;
-    }
-  }
-  return {
-    ...next,
-    status: 'connected',
-    loadingTranscript: undefined,
-    catchingUp: undefined,
-    error: undefined,
-    errorStatus: undefined,
-    missingSession: false,
-  };
-}
-
 export function advanceSessionRecoveryGeneration(
   generations: WeakMap<DaemonSessionClient, number>,
   session: DaemonSessionClient,
@@ -538,6 +458,9 @@ export function createDaemonSessionActions({
   hasSessionActivePrompt,
   resetCurrentSessionActivePrompt,
   restartEventStream,
+  isEventStreamLive,
+  getCapabilities,
+  acceptedPermissions,
   addNotice,
   setConnection,
   setPromptStatus,
@@ -1345,6 +1268,64 @@ export function createDaemonSessionActions({
       }
       throw error;
     });
+  }
+
+  async function submitPermissionResponse(
+    requestId: string,
+    response: PermissionResponse,
+  ): Promise<boolean> {
+    const session = requireSessionForAction(
+      addNotice,
+      sessionRef.current,
+      'Permission response failed',
+      'submit_permission',
+    );
+    let applied: boolean;
+    try {
+      applied = await withActionTimeout(
+        session.respondToSessionPermission(requestId, response),
+        'Permission response timed out',
+      );
+    } catch (error) {
+      throw dispatchActionError(
+        addNotice,
+        'Permission response failed',
+        error,
+        'submit_permission',
+      );
+    }
+    if (sessionRef.current === session) {
+      const streamLive = isEventStreamLive(session.sessionId);
+      const isCancelled = response.outcome.outcome === 'cancelled';
+      const consensusSelection =
+        !isCancelled && isConsensusPermissionPolicy(getCapabilities());
+      if (applied && !consensusSelection) {
+        flushTranscript();
+        const entry: AcceptedPermissionEntry = {
+          sessionId: session.sessionId,
+          requestId,
+          outcome: formatPermissionResponseOutcome(response),
+          ...(session.clientId ? { voterClientId: session.clientId } : {}),
+        };
+        if (!streamLive) {
+          if (
+            isCancelled ||
+            !acceptedPermissions.isPartialVote(session.sessionId, requestId)
+          ) {
+            if (isCancelled) {
+              acceptedPermissions.clearRequest(session.sessionId, requestId);
+            }
+            resolvePendingPermissionInStore(store, entry);
+          }
+        } else if (hasPendingPermissionInStore(store, requestId)) {
+          acceptedPermissions.record(entry);
+        }
+      }
+      if (!streamLive && !getSessionAdapter?.()) {
+        restartEventStream(session.sessionId);
+      }
+    }
+    return applied;
   }
 
   return {
@@ -2938,35 +2919,11 @@ export function createDaemonSessionActions({
     },
 
     async respondToPermission(requestId, response) {
-      const session = requireSessionForAction(
-        addNotice,
-        sessionRef.current,
-        'Permission response failed',
-        'submit_permission',
-      );
-      try {
-        return await withActionTimeout(
-          session.respondToSessionPermission(requestId, response),
-          'Permission response timed out',
-        );
-      } catch (error) {
-        throw dispatchActionError(
-          addNotice,
-          'Permission response failed',
-          error,
-          'submit_permission',
-        );
-      }
+      return submitPermissionResponse(requestId, response);
     },
 
     async submitPermission(requestId, optionId, answers) {
-      const session = requireSessionForAction(
-        addNotice,
-        sessionRef.current,
-        'Permission response failed',
-        'submit_permission',
-      );
-      const response =
+      const response: PermissionResponse =
         optionId !== undefined && optionId.length > 0
           ? {
               outcome: { outcome: 'selected' as const, optionId },
@@ -2976,19 +2933,7 @@ export function createDaemonSessionActions({
               outcome: { outcome: 'cancelled' as const },
               ...(answers ? { answers } : {}),
             };
-      try {
-        return await withActionTimeout(
-          session.respondToSessionPermission(requestId, response),
-          'Permission response timed out',
-        );
-      } catch (error) {
-        throw dispatchActionError(
-          addNotice,
-          'Permission response failed',
-          error,
-          'submit_permission',
-        );
-      }
+      return submitPermissionResponse(requestId, response);
     },
 
     async heartbeat() {

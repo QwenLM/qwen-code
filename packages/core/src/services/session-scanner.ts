@@ -13,7 +13,10 @@ import { fileURLToPath } from 'node:url';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { parseLineTolerantWithIntegrity } from '../utils/jsonl-utils.js';
-import { resolveNativePlatformBinary } from '../utils/native-platform-package.js';
+import {
+  nativePlatformPackageName,
+  resolveNativePlatformBinary,
+} from '../utils/native-platform-package.js';
 import {
   LITE_READ_BUF_SIZE,
   isManagedFirstRecord,
@@ -95,7 +98,37 @@ const SUPPORTED_TARGETS: Record<string, string> = {
   'x64-win32': 'qwen-session-scan.exe',
 };
 
+// Mirrors scripts/release-packages.mjs `requiredTools` for `session-scan`:
+// darwin-x64 and win32-x64 ship ripgrep only, so missing session-scan there is
+// expected rather than a degraded installation.
+const PREBUILT_SESSION_SCAN_TARGETS = new Set([
+  'x64-linux',
+  'arm64-linux',
+  'riscv64-linux',
+  'arm64-darwin',
+]);
+
 const failedBinaryPaths = new Set<string>();
+
+// Memoizes the expensive native-package resolution per target so status polls
+// stay in-memory. Only a candidate that exists is cached: the updater can adopt
+// a missing platform package into the running installation, and a degraded
+// lookup must keep retrying instead of freezing that transition.
+const sessionScannerPathCache = new Map<string, string>();
+
+function cachedSessionScannerPath(
+  platform: NodeJS.Platform,
+  arch: NodeJS.Architecture,
+): string | undefined {
+  const key = `${arch}-${platform}`;
+  const cached = sessionScannerPathCache.get(key);
+  if (cached !== undefined) return cached;
+  const resolved = sessionScannerPath(platform, arch);
+  if (resolved !== undefined && existsSync(resolved)) {
+    sessionScannerPathCache.set(key, resolved);
+  }
+  return resolved;
+}
 
 interface TransientFailureState {
   consecutiveFailures: number;
@@ -240,6 +273,7 @@ export interface RustProjectIdScanOptions {
 export function resetSessionScannerCacheForTesting(): void {
   failedBinaryPaths.clear();
   transientFailureStates.clear();
+  sessionScannerPathCache.clear();
   execFileImpl = execFile;
   spawnImpl = spawn;
 }
@@ -351,6 +385,64 @@ export function resolveSessionScanner(
     }
   }
   return resolved;
+}
+
+export interface SessionScannerHealth {
+  available: boolean;
+  disabled: boolean;
+  /**
+   * Whether this release ships a prebuilt session-scan for the target. False
+   * also covers ripgrep-only targets (darwin-x64, win32-x64) that are fully
+   * supported installs, so it must not be read as "OS/arch unsupported".
+   */
+  sessionScanShipped: boolean;
+  expectedPackage?: string;
+  expectedPath?: string;
+  resolvedPath?: string;
+}
+
+export function inspectSessionScannerHealth(
+  platform = process.platform,
+  arch = process.arch,
+): SessionScannerHealth {
+  const sessionScanShipped = PREBUILT_SESSION_SCAN_TARGETS.has(
+    `${arch}-${platform}`,
+  );
+  const expectedPackage = sessionScanShipped
+    ? nativePlatformPackageName(platform, arch)
+    : undefined;
+  const shipped = {
+    sessionScanShipped,
+    ...(expectedPackage ? { expectedPackage } : {}),
+  };
+  const isCurrentPlatform =
+    platform === process.platform && arch === process.arch;
+  const envOverride = isCurrentPlatform
+    ? process.env['QWEN_SESSION_SCAN_BIN']?.trim() || undefined
+    : undefined;
+  if (isRustSessionScanDisabled()) {
+    return {
+      available: false,
+      disabled: true,
+      ...shipped,
+      ...(envOverride ? { expectedPath: envOverride } : {}),
+    };
+  }
+  const defaultPath = cachedSessionScannerPath(platform, arch);
+  const expectedPath =
+    envOverride ?? (sessionScanShipped ? defaultPath : undefined);
+  // Passing the candidate keeps the no-arg exec-bit heal off this read-only
+  // probe: an operator's deliberately non-executable override must not be
+  // chmod'ed by a status poll.
+  const candidate = envOverride ?? defaultPath;
+  const resolvedPath = candidate ? resolveSessionScanner(candidate) : undefined;
+  return {
+    available: resolvedPath !== undefined,
+    disabled: false,
+    ...shipped,
+    ...(expectedPath ? { expectedPath } : {}),
+    ...(resolvedPath ? { resolvedPath } : {}),
+  };
 }
 
 function isTransientScanFailure(error: ExecFileException): boolean {

@@ -45,8 +45,8 @@ import {
   prWatchOwnerPath,
   buildPrWatchOwnerRecord,
   prWatchFilePath,
-  readPrWatchStateSync,
-  writePrWatchStateSync,
+  readPrWatchState,
+  writePrWatchState,
   PR_WATCH_PENDING_CAP,
 } from './pr-watch-store.js';
 import { readPidfileProcessToken } from '../../commands/channel/pidfile.js';
@@ -1324,7 +1324,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     expect(fetchGitHubPullRequestIssuesMock).not.toHaveBeenCalled();
   });
 
-  it('converges merged bindings when the cwd is not a git repository or gh has no usable remote', async () => {
+  it('keeps a merged binding pending when the named issue lookup itself fails', async () => {
     for (const kind of ['not_a_repo', 'repo_unresolved'] as const) {
       const sessionId = kind === 'not_a_repo' ? SESSION_A : SESSION_B;
       await seedSession(sessionId);
@@ -1342,16 +1342,31 @@ describe('refreshWorkspaceSessionPrStates', () => {
 
       expect(await refreshWorkspaceSessionPrStates(runtime)).toEqual({
         scanned: kind === 'not_a_repo' ? 1 : 2,
-        updated: 1,
-      });
-      expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
-
-      fetchGitHubPullRequestIssuesMock.mockClear();
-      expect(await refreshWorkspaceSessionPrStates(runtime)).toEqual({
-        scanned: kind === 'not_a_repo' ? 1 : 2,
         updated: 0,
+        fallbackRepoConsumed: 1,
+        fallbackRepo: 'github.com/o/r',
+        fallbackRepoFailed: [{ selector: 'github.com/o/r', leg: 'issues' }],
       });
-      expect(fetchGitHubPullRequestIssuesMock).not.toHaveBeenCalled();
+      // Nothing pending, so the listing leg never ran: the structural failure
+      // retries against the repository the binding itself names. That named
+      // lookup failing too is REPORTED, not converged — an empty snapshot here
+      // would be final, certifying "closes no issues" from a query that never
+      // answered.
+      expect(fetchGitHubPullRequestIssuesMock).toHaveBeenNthCalledWith(
+        2,
+        workspaceCwd,
+        { GH_TOKEN: 'x' },
+        // The previous iteration's binding is still pending too — that is the
+        // point of the fix — so this lookup carries both numbers.
+        expect.arrayContaining([kind === 'not_a_repo' ? 42 : 43]),
+        'github.com/o/r',
+      );
+      expect((await readSessionPrs(prPath))?.[0]?.issues).toBeUndefined();
+
+      // Still pending, so the next sweep queries it again.
+      fetchGitHubPullRequestIssuesMock.mockClear();
+      await refreshWorkspaceSessionPrStates(runtime);
+      expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalled();
     }
   });
 
@@ -1426,7 +1441,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     // and never for healthy SESSION_B.
     expect(daemonLog.warn).toHaveBeenCalledTimes(1);
     expect(daemonLog.warn).toHaveBeenCalledWith(
-      'session PR sidecar dropped malformed derived snapshot',
+      'session PR sidecar dropped malformed field',
       { sessionId: SESSION_A, dropped: '#44 (issues)' },
     );
 
@@ -1486,7 +1501,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     ]);
     expect(daemonLog.warn).toHaveBeenCalledTimes(2);
     expect(daemonLog.warn).toHaveBeenLastCalledWith(
-      'session PR sidecar dropped malformed derived snapshot',
+      'session PR sidecar dropped malformed field',
       { sessionId: SESSION_C, dropped: '#46 (issues)' },
     );
 
@@ -2059,7 +2074,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     // The archived half must be reported at all, and labelled as archived.
     expect(daemonLog.warn).toHaveBeenCalledTimes(1);
     expect(daemonLog.warn).toHaveBeenCalledWith(
-      'session PR sidecar dropped malformed derived snapshot',
+      'session PR sidecar dropped malformed field',
       {
         sessionId: SESSION_A,
         dropped: '#44 (issues)',
@@ -2934,18 +2949,18 @@ describe('refreshWorkspaceSessionPrStates', () => {
             'github.com/o/r#44',
           ]),
         );
-        const closed = readPrWatchStateSync(watchDir, identity42);
+        const closed = await readPrWatchState(watchDir, identity42);
         expect(closed.kind).toBe('state');
         if (closed.kind !== 'state') throw new Error('unreachable');
         expect(closed.state.state).toBe('closed');
         expect(closed.state.observedAt).toBe('2026-11-10T00:00:00.000Z');
         // A draft is still open in the watch snapshot.
-        const draft = readPrWatchStateSync(watchDir, {
+        const draft = await readPrWatchState(watchDir, {
           ...identity42,
           number: 43,
         });
         expect(draft.kind === 'state' && draft.state.state).toBe('open');
-        const merged = readPrWatchStateSync(watchDir, {
+        const merged = await readPrWatchState(watchDir, {
           ...identity42,
           number: 44,
         });
@@ -2958,7 +2973,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     it('projects full-detail activity without confusing listing and detail freshness', async () => {
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -3002,7 +3017,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             author: 'octocat',
           },
         });
-        const listed = readPrWatchStateSync(watchDir, identity42);
+        const listed = await readPrWatchState(watchDir, identity42);
         expect(listed.kind).toBe('state');
         if (listed.kind === 'state') {
           expect(listed.state.observedAt).toBe('2026-11-10T00:00:00.000Z');
@@ -3025,7 +3040,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     it('projects watch activity even when the open PR is absent from gh pr list', async () => {
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -3069,7 +3084,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         'active',
       );
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'merged',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -3115,7 +3130,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         state: 'closed',
       });
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, foreignIdentity, {
+        await writePrWatchState(watchDir, foreignIdentity, {
           pr: foreignIdentity,
           state: 'open',
           observedAt: '2026-11-10T00:00:00.000Z',
@@ -3151,7 +3166,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         'active',
       );
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'merged',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -3211,7 +3226,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         state: 'open',
       });
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, foreignIdentity, {
+        await writePrWatchState(watchDir, foreignIdentity, {
           pr: foreignIdentity,
           state: 'open',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -3245,7 +3260,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       const watchDir = await fsp.mkdtemp(
         path.join(os.tmpdir(), 'pr-watch-listing-'),
       );
-      writePrWatchStateSync(watchDir, identity42, {
+      await writePrWatchState(watchDir, identity42, {
         pr: identity42,
         state: 'open',
         headSha: 'b'.repeat(40),
@@ -3267,7 +3282,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         await refreshWorkspaceSessionPrStates(runtime, undefined, {
           prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('closed');
@@ -3324,7 +3339,9 @@ describe('refreshWorkspaceSessionPrStates', () => {
         // The keys are still reported: they describe what the listing saw,
         // not what this daemon was allowed to write.
         expect(result.listedKeys).toEqual(new Set(['github.com/o/r#42']));
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('absent');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'absent',
+        );
       } finally {
         await removeTempTree(watchDir);
       }
@@ -3383,11 +3400,15 @@ describe('refreshWorkspaceSessionPrStates', () => {
         // The identity is the watch file path, not the logical key.
         expect(attempts).toEqual([prWatchFilePath(watchDir, identity42)]);
         // The lock is held by someone else, so the write must still be waiting.
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('absent');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'absent',
+        );
         openGate();
         await held;
         await pending;
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('state');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'state',
+        );
       } finally {
         openGate();
         await held;
@@ -3423,7 +3444,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             log: (m) => logged.push(m),
           },
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('closed');
@@ -3455,11 +3476,14 @@ describe('refreshWorkspaceSessionPrStates', () => {
         expect(result.listedKeys).toEqual(
           new Set(['github.com/o/r#42', 'github.com/o/r#43']),
         );
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('state');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'state',
+        );
         // But the unbound one gets no file: the drain deletes unbound files on
         // a complete scan, so writing it would churn every tick.
         expect(
-          readPrWatchStateSync(watchDir, { ...identity42, number: 43 }).kind,
+          (await readPrWatchState(watchDir, { ...identity42, number: 43 }))
+            .kind,
         ).toBe('absent');
       } finally {
         await removeTempTree(watchDir);
@@ -3495,11 +3519,14 @@ describe('refreshWorkspaceSessionPrStates', () => {
         expect(result.listedKeys).toEqual(
           new Set(['github.com/o/r#42', 'github.com/o/r#43']),
         );
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('state');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'state',
+        );
         // The binder scan the observation and drain share excludes archived
         // sessions, so this PR is unbound to them despite having a sidecar.
         expect(
-          readPrWatchStateSync(watchDir, { ...identity42, number: 43 }).kind,
+          (await readPrWatchState(watchDir, { ...identity42, number: 43 }))
+            .kind,
         ).toBe('absent');
       } finally {
         await removeTempTree(watchDir);
@@ -3509,7 +3536,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     it('fires the state_change the skipped view would have fired', async () => {
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           headSha: 'c'.repeat(40),
@@ -3527,7 +3554,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
           },
           now: () => Date.parse('2026-11-10T00:00:00.000Z'),
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('merged');
@@ -3554,7 +3581,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       // transition it implies.
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           headSha: 'c'.repeat(40),
@@ -3573,7 +3600,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
           },
           now: () => Date.parse('2026-11-10T00:00:00.000Z'),
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('merged');
@@ -3587,7 +3614,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       // transition the first one filtered.
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           headSha: 'c'.repeat(40),
@@ -3607,7 +3634,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
           },
           now: () => Date.parse('2026-11-10T00:00:00.000Z'),
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('merged');
@@ -3620,7 +3647,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       await withWatchDir(async (watchDir) => {
         // Seed a baselined open watch file with headSha so an accidental
         // subscription would actually emit a state_change into `pending`.
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           observedAt: '2026-11-09T00:00:00.000Z',
           state: 'open',
@@ -3640,7 +3667,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
           },
           now: () => Date.parse('2026-11-10T00:00:00.000Z'),
         });
-        const stored = readPrWatchStateSync(watchDir, identity42);
+        const stored = await readPrWatchState(watchDir, identity42);
         expect(stored.kind).toBe('state');
         if (stored.kind === 'state') {
           expect(stored.state.state).toBe('merged');
@@ -3656,7 +3683,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         'active',
       );
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           observedAt: '2026-11-09T00:00:00.000Z',
           state: 'open',
@@ -3711,7 +3738,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         ]),
       );
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           observedAt: '2026-11-10T00:00:00.000Z',
           detailObservedAt: '2026-11-10T00:00:00.000Z',
@@ -3744,7 +3771,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         expect(saved?.[0]?.activity?.latestComment?.id).toBe('IC_newer');
 
         // Contrastive arm: a newer watch snapshot IS projected.
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           observedAt: '2026-11-14T00:00:00.000Z',
           detailObservedAt: '2026-11-14T00:00:00.000Z',
@@ -3773,7 +3800,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       await withWatchDir(async (watchDir) => {
         // A slim file: state and observedAt only, exactly what a previous
         // listing write leaves. The view path initialises silently on it too.
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -3789,7 +3816,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             allowedHosts,
           },
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('closed');
@@ -3800,7 +3827,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     it('does not fire again for a PR already recorded as closed', async () => {
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'closed',
           headSha: 'c'.repeat(40),
@@ -3817,7 +3844,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             allowedHosts,
           },
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.pending).toBeUndefined();
@@ -3854,7 +3881,8 @@ describe('refreshWorkspaceSessionPrStates', () => {
         // The shared scan drops hidden-catalog sessions, so the drain would
         // delete this file on every complete scan.
         expect(
-          readPrWatchStateSync(watchDir, { ...identity42, number: 47 }).kind,
+          (await readPrWatchState(watchDir, { ...identity42, number: 47 }))
+            .kind,
         ).toBe('absent');
       });
     });
@@ -3881,7 +3909,9 @@ describe('refreshWorkspaceSessionPrStates', () => {
         // delivers pending with no host check, so writing here would deliver
         // an event for a host the observation refuses to view.
         expect(result.listedKeys).toEqual(new Set(['github.com/o/r#42']));
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('absent');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'absent',
+        );
       });
     });
 
@@ -3908,7 +3938,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             // Still unreadable: the write goes through temp-file-and-rename,
             // which succeeds over an unreadable target, so without the
             // fail-closed return this file would have been replaced.
-            expect(readPrWatchStateSync(watchDir, identity42).kind).toBe(
+            expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
               'error',
             );
           } finally {
@@ -3927,7 +3957,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
           summary: 'CI failed',
           detectedAt: '2026-11-09T00:00:00.000Z',
         }));
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           headSha: 'c'.repeat(40),
@@ -3947,7 +3977,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             log: (m) => logged.push(m),
           },
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.pending).toHaveLength(PR_WATCH_PENDING_CAP);
@@ -3968,6 +3998,1365 @@ describe('refreshWorkspaceSessionPrStates', () => {
       expect(result).toEqual({ scanned: 1, updated: 1 });
       expect('listedKeys' in result).toBe(false);
     });
+  });
+
+  it('refreshes a workspace that resolves no repository from its bindings own urls', async () => {
+    // An ops or docs directory is not a checkout: gh answers "no git remotes
+    // found" and every binding would stay frozen at its bind-time state.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({
+        kind: 'failed',
+        message: 'no git remotes found',
+        gitRoot: workspaceCwd,
+      })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [pr(42, 'merged')] });
+
+    expect(await refreshWorkspaceSessionPrStates(runtime)).toEqual({
+      scanned: 1,
+      updated: 1,
+      fallbackRepoConsumed: 1,
+      fallbackRepo: 'github.com/o/r',
+      fallbackRepoOk: [
+        { selector: 'github.com/o/r', leg: 'list' },
+        { selector: 'github.com/o/r', leg: 'issues' },
+      ],
+    });
+    expect((await readSessionPrs(prPath))?.[0]?.state).toBe('merged');
+    expect(fetchGitHubPullRequestsMock).toHaveBeenNthCalledWith(
+      2,
+      workspaceCwd,
+      { GH_TOKEN: 'x' },
+      { state: 'all', limit: 500, slim: true, repo: 'github.com/o/r' },
+    );
+  });
+
+  it('derives the repository for every structural resolution failure', async () => {
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const failures: Array<Awaited<ReturnType<typeof fetchGitHubPullRequests>>> =
+      [
+        { kind: 'not_a_repo' },
+        {
+          kind: 'failed',
+          message: 'no git remotes found',
+          gitRoot: workspaceCwd,
+        },
+        {
+          kind: 'failed',
+          message:
+            'none of the git remotes configured for this repository point to a known GitHub host',
+          gitRoot: workspaceCwd,
+        },
+      ];
+    for (const failure of failures) {
+      await upsertSessionPr(prPath, {
+        number: 42,
+        url: 'https://github.com/o/r/pull/42',
+        state: 'open',
+      });
+      fetchGitHubPullRequestsMock.mockClear();
+      fetchGitHubPullRequestsMock
+        .mockResolvedValueOnce(failure)
+        .mockResolvedValueOnce({
+          kind: 'ok',
+          pullRequests: [pr(42, 'merged')],
+        });
+
+      const result = await refreshWorkspaceSessionPrStates(runtime);
+
+      expect(result.fallbackRepoConsumed).toBe(1);
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      expect(fetchGitHubPullRequestsMock.mock.calls[1]?.[2]).toEqual({
+        state: 'all',
+        limit: 500,
+        slim: true,
+        repo: 'github.com/o/r',
+      });
+      expect((await readSessionPrs(prPath))?.[0]?.state).toBe('merged');
+    }
+  });
+
+  it('never derives a repository from a transient list failure', async () => {
+    // A timeout or a platform hiccup must keep the last snapshot and retry
+    // the workspace's own repository, not redirect the query elsewhere.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'failed',
+      message: 'HTTP 502: Bad Gateway',
+      gitRoot: workspaceCwd,
+    });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1);
+    expect(result.fallbackRepoConsumed).toBeUndefined();
+    expect(result.repoUnresolved).toBeUndefined();
+    expect((await readSessionPrs(prPath))?.[0]?.state).toBe('open');
+  });
+
+  it('rotates the fallback repository across the repositories the bindings name', async () => {
+    await seedSession(SESSION_A);
+    await seedSession(SESSION_B);
+    await upsertSessionPr(
+      sessionService.getPrSessionPathForArchiveState(SESSION_A, 'active'),
+      { number: 42, url: 'https://github.com/a/one/pull/42', state: 'open' },
+    );
+    await upsertSessionPr(
+      sessionService.getPrSessionPathForArchiveState(SESSION_B, 'active'),
+      { number: 43, url: 'https://github.com/b/two/pull/43', state: 'open' },
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'failed',
+      message: 'no git remotes found',
+      gitRoot: workspaceCwd,
+    });
+
+    // Sorted window: a/one then b/two. One repository per sweep, and the
+    // offset the timer carries reaches the second instead of starving it.
+    for (const [repoSweepStart, repo] of [
+      [0, 'github.com/a/one'],
+      [1, 'github.com/b/two'],
+      [2, 'github.com/a/one'],
+    ] as const) {
+      fetchGitHubPullRequestsMock.mockClear();
+      const result = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+        repoSweepStart,
+      });
+      expect(result.fallbackRepoConsumed).toBe(1);
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      expect(fetchGitHubPullRequestsMock.mock.calls[1]?.[2]).toEqual({
+        state: 'all',
+        limit: 500,
+        slim: true,
+        repo,
+      });
+    }
+  });
+
+  it('derives the repository for the issue lookup when no list query ran', async () => {
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock
+      .mockResolvedValueOnce({ kind: 'repo_unresolved' })
+      .mockResolvedValueOnce(prIssues([[42, [closingIssue(7)]]]));
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(result.fallbackRepoConsumed).toBe(1);
+    expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenNthCalledWith(
+      2,
+      workspaceCwd,
+      { GH_TOKEN: 'x' },
+      [42],
+      'github.com/o/r',
+    );
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([
+      closingIssue(7),
+    ]);
+  });
+
+  it('retires a merged binding without clearing its observed activity', async () => {
+    // The retirement write carries only `issues: []`, while the badge's
+    // attention signals live in `activity`. Neither direction may leak: an
+    // activity-bearing binding must still retire, and retiring it must not
+    // drop the activity the watch observed.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const url = 'https://github.com/o/r/pull/42';
+    await upsertSessionPr(prPath, { number: 42, url, state: 'merged' });
+    const activity = {
+      observedAt: '2026-11-09T00:00:00.000Z',
+      checks: 'failing' as const,
+      failingChecks: ['CI / build'],
+      latestComment: {
+        id: 'PRRC_1',
+        createdAt: '2026-11-09T01:00:00.000Z',
+        author: 'reviewer',
+      },
+    };
+    await updateSessionPrStates(prPath, new Map([[42, { url, activity }]]));
+    fetchGitHubPullRequestIssuesMock
+      .mockResolvedValueOnce({ kind: 'repo_unresolved' })
+      .mockResolvedValueOnce(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    const saved = (await readSessionPrs(prPath))?.[0];
+    expect(saved?.issues).toEqual([]);
+    expect(saved?.activity).toEqual(activity);
+  });
+
+  it('reports a workspace whose bindings name no repository at all', async () => {
+    // The bind url gate only requires http(s): a non-PR url persists, and
+    // pullRequestKey cannot derive a repository from it. Nothing can refresh
+    // this binding, and the timer must be able to say so once.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://example.com/o/r/issues/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({ kind: 'not_a_repo' });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(result.repoUnresolved).toBe(true);
+    expect(result.fallbackRepoConsumed).toBeUndefined();
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('never addresses a host gh does not serve, however the binding spells it', async () => {
+    // A binding URL is stored text and gh sends the credential it holds for
+    // whatever host a selector names. A host outside github.com / GH_HOST /
+    // gh's own configuration contributes no selector at all — not a retry,
+    // not a credential.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://gitea.internal/o/r/pull/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({ kind: 'not_a_repo' });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1);
+    expect(result.repoUnresolved).toBe(true);
+    expect(result.fallbackRepoConsumed).toBeUndefined();
+    expect((await readSessionPrs(prPath))?.[0]?.state).toBe('open');
+  });
+
+  it('does not trust the workspace remote host when deriving a repository', async () => {
+    // A checkout whose remote names a non-GitHub host resolves no GitHub
+    // repository. The sweep acts on stored text with no request in flight, so
+    // it must not present gh's enterprise credential to that host every tick
+    // — the resolve route's live-request trust source is dropped here.
+    execSync('git init -q', { cwd: workspaceCwd, stdio: 'pipe' });
+    execSync('git remote add origin git@gitlab.example.com:o/r.git', {
+      cwd: workspaceCwd,
+      stdio: 'pipe',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://gitlab.example.com/o/r/pull/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'failed',
+      message: 'no git remotes found',
+      gitRoot: workspaceCwd,
+    });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1);
+    expect(result.repoUnresolved).toBe(true);
+    expect(result.fallbackRepoConsumed).toBeUndefined();
+    expect((await readSessionPrs(prPath))?.[0]?.state).toBe('open');
+  });
+
+  it('queries the www host the binding named when that exact www host is configured', async () => {
+    // Both the trust gate and the query use the endpoint spelling, so
+    // `www.ghe.corp.example` passes when GH_HOST names `www.ghe.corp.example`
+    // and is queried under that exact host rather than its apex.
+    const enterpriseRuntime = {
+      ...runtime,
+      env: {
+        ...runtime.env,
+        effectiveEnv: {
+          GH_TOKEN: 'x',
+          GH_HOST: 'www.ghe.corp.example',
+          GH_ENTERPRISE_TOKEN: 'secret',
+        },
+      },
+    } as unknown as WorkspaceRuntime;
+    await seedSession(SESSION_A);
+    await upsertSessionPr(
+      sessionService.getPrSessionPathForArchiveState(SESSION_A, 'active'),
+      {
+        number: 42,
+        url: 'https://www.ghe.corp.example/o/r/pull/42',
+        state: 'open',
+      },
+    );
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [] });
+
+    const result = await refreshWorkspaceSessionPrStates(enterpriseRuntime);
+
+    expect(result.fallbackRepo).toBe('www.ghe.corp.example/o/r');
+    expect(result.ignoredHosts).toBeUndefined();
+    expect(fetchGitHubPullRequestsMock).toHaveBeenNthCalledWith(
+      2,
+      enterpriseRuntime.workspaceCwd,
+      enterpriseRuntime.env.effectiveEnv,
+      expect.objectContaining({ repo: 'www.ghe.corp.example/o/r' }),
+    );
+  });
+
+  it('refuses a www-spelled enterprise binding when only the apex is trusted (GH_HOST and hosts.yml)', async () => {
+    // Without endpoint-level matching in the gate, configuring the apex
+    // `ghe.corp.example` would authorise a stored `www.ghe.corp.example` URL,
+    // and the closing-issue leg (`gh api --hostname www.ghe.corp.example`,
+    // which gh does NOT fold) would present GH_ENTERPRISE_TOKEN to an endpoint
+    // no trust source named.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 1,
+      url: 'https://www.ghe.corp.example/o/r/pull/1',
+      state: 'open',
+    });
+    await upsertSessionPr(prPath, {
+      number: 2,
+      url: 'https://www.ghe.corp.example/o/r/pull/2',
+      state: 'merged',
+    });
+
+    const ghConfigDir = path.join(workspaceCwd, 'gh-apex-only');
+    await fsp.mkdir(ghConfigDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(ghConfigDir, 'hosts.yml'),
+      'ghe.corp.example:\n  oauth_token: secret-token\n',
+      'utf-8',
+    );
+
+    for (const effectiveEnv of [
+      {
+        GH_TOKEN: 'x',
+        GH_HOST: 'ghe.corp.example',
+        GH_ENTERPRISE_TOKEN: 'secret',
+      },
+      {
+        GH_TOKEN: 'x',
+        GH_CONFIG_DIR: ghConfigDir,
+        GH_ENTERPRISE_TOKEN: 'secret',
+      },
+    ]) {
+      fetchGitHubPullRequestsMock.mockReset();
+      fetchGitHubPullRequestIssuesMock.mockReset();
+      fetchGitHubPullRequestsMock.mockResolvedValue({ kind: 'not_a_repo' });
+      fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+        kind: 'not_a_repo',
+      });
+      const apexRuntime = {
+        ...runtime,
+        env: { ...runtime.env, effectiveEnv },
+      } as unknown as WorkspaceRuntime;
+
+      const result = await refreshWorkspaceSessionPrStates(apexRuntime);
+
+      expect(result.fallbackRepo).toBeUndefined();
+      expect(result.repoUnresolved).toBe(true);
+      expect(result.ignoredHosts).toEqual(['www.ghe.corp.example']);
+      // Only the initial bare calls ran; no fallback call ever carried the
+      // unconfigured www. enterprise selector.
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1);
+      expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalledTimes(1);
+      expect(fetchGitHubPullRequestIssuesMock.mock.calls[0]).toHaveLength(3);
+    }
+  });
+
+  it('refuses an apex enterprise binding when only the www. host is trusted', async () => {
+    const wwwRuntime = {
+      ...runtime,
+      env: {
+        ...runtime.env,
+        effectiveEnv: {
+          GH_TOKEN: 'x',
+          GH_HOST: 'www.ghe.corp.example',
+          GH_ENTERPRISE_TOKEN: 'secret',
+        },
+      },
+    } as unknown as WorkspaceRuntime;
+    await seedSession(SESSION_A);
+    await upsertSessionPr(
+      sessionService.getPrSessionPathForArchiveState(SESSION_A, 'active'),
+      {
+        number: 1,
+        url: 'https://ghe.corp.example/o/r/pull/1',
+        state: 'open',
+      },
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({ kind: 'not_a_repo' });
+
+    const result = await refreshWorkspaceSessionPrStates(wwwRuntime);
+
+    expect(result.fallbackRepo).toBeUndefined();
+    expect(result.repoUnresolved).toBe(true);
+    expect(result.ignoredHosts).toEqual(['ghe.corp.example']);
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards options.signal to the fallback listing and bails cleanly on abort', async () => {
+    // On shutdown/drain, a fallback listing for a no-repo workspace must
+    // receive the abort signal and must not record fallbackRepoFailed,
+    // advance the rotation, or start a closing-issue fetch after abort.
+    await seedSession(SESSION_A);
+    await upsertSessionPr(
+      sessionService.getPrSessionPathForArchiveState(SESSION_A, 'active'),
+      {
+        number: 42,
+        url: 'https://github.com/o/r/pull/42',
+        state: 'open',
+      },
+    );
+    const controller = new AbortController();
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockImplementationOnce(async (_cwd, _env, opts) => {
+        expect(opts?.signal).toBe(controller.signal);
+        controller.abort();
+        return { kind: 'failed', message: 'aborted', gitRoot: workspaceCwd };
+      });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      signal: controller.signal,
+    });
+
+    expect(result).toEqual({ scanned: 1, updated: 0 });
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+    expect(fetchGitHubPullRequestIssuesMock).not.toHaveBeenCalled();
+  });
+
+  it('bails cleanly without recording fallbackRepoFailed when the fallback issues lookup aborts', async () => {
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'merged',
+    });
+    const controller = new AbortController();
+    fetchGitHubPullRequestIssuesMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockImplementationOnce(async (_cwd, _env, _numbers, repo, opts) => {
+        expect(repo).toBe('github.com/o/r');
+        expect(opts?.signal).toBe(controller.signal);
+        controller.abort();
+        return { kind: 'failed', message: 'aborted', gitRoot: workspaceCwd };
+      });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      signal: controller.signal,
+    });
+
+    expect(result).toEqual({ scanned: 1, updated: 0 });
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toBeUndefined();
+  });
+
+  it('bails cleanly without recording fallbackRepoFailed when the known-repo closing-issue call aborts', async () => {
+    // When the fallback listing already named `knownRepo`, an abort during the
+    // known-repo closing-issue call must bail before recording
+    // `fallbackRepoFailed` or `fallbackRepoConsumed`.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open',
+    });
+    const controller = new AbortController();
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        pullRequests: [pr(42, 'merged')],
+      });
+    fetchGitHubPullRequestIssuesMock.mockImplementationOnce(
+      async (_cwd, _env, _numbers, repo, opts) => {
+        expect(repo).toBe('github.com/o/r');
+        expect(opts?.signal).toBe(controller.signal);
+        controller.abort();
+        return { kind: 'failed', message: 'aborted', gitRoot: workspaceCwd };
+      },
+    );
+
+    const result = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      signal: controller.signal,
+    });
+
+    expect(result).toEqual({ scanned: 1, updated: 0 });
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalledTimes(1);
+    const saved = (await readSessionPrs(prPath))?.[0];
+    expect(saved?.state).toBe('open');
+    expect(saved?.issues).toBeUndefined();
+  });
+
+  it('skips merged-only fallback recovery when the initial bare issues call aborts', async () => {
+    // If the initial bare issues lookup aborts with a structural-looking error,
+    // the sweep must bail immediately — before even deriving the repo window
+    // (reading hosts.yml / asserting generation) or spawning a fallback call.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'merged',
+    });
+    const assertOpen = vi.fn();
+    const guardedRuntime = {
+      ...runtime,
+      generationGuard: { assertOpen },
+    } as unknown as WorkspaceRuntime;
+    const controller = new AbortController();
+    let assertOpenBeforeAbort = 0;
+    fetchGitHubPullRequestIssuesMock.mockImplementationOnce(
+      async (_cwd, _env, _numbers, repo, opts) => {
+        expect(repo).toBeUndefined();
+        expect(opts?.signal).toBe(controller.signal);
+        assertOpenBeforeAbort = assertOpen.mock.calls.length;
+        controller.abort();
+        return { kind: 'not_a_repo' };
+      },
+    );
+
+    const result = await refreshWorkspaceSessionPrStates(
+      guardedRuntime,
+      undefined,
+      { signal: controller.signal },
+    );
+
+    expect(result).toEqual({ scanned: 1, updated: 0 });
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalledTimes(1);
+    expect(assertOpen).toHaveBeenCalledTimes(assertOpenBeforeAbort);
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toBeUndefined();
+  });
+
+  it('retires an issuesDropped merged binding on the fallback path in a no-repo workspace without touching workspace attribution', async () => {
+    // In a no-repo workspace `fetchAttributionRepoKeys` returns `{}`. Without
+    // selector-based attestation, a merged+issuesDropped binding whose PR is
+    // absent from an authoritative `kind: 'ok'` fallback lookup would stay
+    // pending and re-query forever. Multi-repo isolation must still hold.
+    attributionMocks.fetchAttributionRepoKeys.mockReset();
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({});
+    await seedSession(SESSION_A);
+    await seedSession(SESSION_B);
+    const pathA = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const pathB = sessionService.getPrSessionPathForArchiveState(
+      SESSION_B,
+      'active',
+    );
+    await fsp.mkdir(path.dirname(pathA), { recursive: true });
+    const oversizedIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, i) => closingIssue(i + 1),
+    );
+    await fsp.writeFile(
+      pathA,
+      JSON.stringify({
+        prs: [
+          {
+            number: 42,
+            url: 'https://github.com/a/one/pull/42',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: oversizedIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    await fsp.writeFile(
+      pathB,
+      JSON.stringify({
+        prs: [
+          {
+            number: 43,
+            url: 'https://github.com/b/two/pull/43',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: oversizedIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+
+    // Sweep 1 addresses a/one and returns an authoritative empty map (deleted PR).
+    fetchGitHubPullRequestIssuesMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: new Map() });
+    const first = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      repoSweepStart: 0,
+    });
+
+    expect(first.fallbackRepo).toBe('github.com/a/one');
+    expect(first.updated).toBe(1);
+    expect(attributionMocks.fetchAttributionRepoKeys).not.toHaveBeenCalled();
+    // a/one#42 retired and cleared its dropped marker; b/two#43 was not
+    // addressed and must keep its dropped marker pending.
+    const savedA = (await readSessionPrs(pathA))?.[0];
+    expect(savedA?.issues).toEqual([]);
+    const rawA = JSON.parse(await fsp.readFile(pathA, 'utf-8')) as {
+      prs: Array<{ issuesDropped?: unknown }>;
+    };
+    expect(rawA.prs[0]?.issuesDropped).toBeUndefined();
+    const savedB = (await readSessionPrs(pathB))?.[0];
+    expect(savedB?.issues).toBeUndefined();
+
+    // Sweep 2 addresses b/two, but the lookup FAILS: b/two#43 must NOT retire.
+    fetchGitHubPullRequestIssuesMock.mockReset();
+    fetchGitHubPullRequestIssuesMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({
+        kind: 'failed',
+        message: 'HTTP 502',
+        gitRoot: workspaceCwd,
+      });
+    const second = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      repoSweepStart: 1,
+    });
+    expect(second.fallbackRepo).toBe('github.com/b/two');
+    expect(second.updated).toBe(0);
+    expect((await readSessionPrs(pathB))?.[0]?.issues).toBeUndefined();
+
+    // Sweep 3 addresses b/two and returns an authoritative empty map: now it
+    // retires, and a fourth sweep issues zero lookups.
+    fetchGitHubPullRequestIssuesMock.mockReset();
+    fetchGitHubPullRequestIssuesMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: new Map() });
+    const third = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      repoSweepStart: 0,
+    });
+    expect(third.fallbackRepo).toBe('github.com/b/two');
+    expect(third.updated).toBe(1);
+    expect((await readSessionPrs(pathB))?.[0]?.issues).toEqual([]);
+    expect(attributionMocks.fetchAttributionRepoKeys).not.toHaveBeenCalled();
+
+    fetchGitHubPullRequestIssuesMock.mockClear();
+    const fourth = await refreshWorkspaceSessionPrStates(runtime);
+    expect(fourth.updated).toBe(0);
+    expect(fetchGitHubPullRequestIssuesMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps a non-default port on the listing selector and leaves the issue leg unaddressed', async () => {
+    // gh api takes no --repo and --hostname rejects a port, so the issue leg
+    // cannot serve this host; the listing leg still refreshes its state.
+    const enterpriseRuntime = {
+      ...runtime,
+      env: {
+        ...runtime.env,
+        effectiveEnv: { GH_TOKEN: 'x', GH_HOST: 'ghe.corp.example:8443' },
+      },
+    } as unknown as WorkspaceRuntime;
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://ghe.corp.example:8443/o/r/pull/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        // gh answers with the host it was addressed on, port included.
+        pullRequests: [
+          {
+            ...pr(42, 'merged'),
+            url: 'https://ghe.corp.example:8443/o/r/pull/42',
+          },
+        ],
+      });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'repo_unresolved',
+    });
+
+    const result = await refreshWorkspaceSessionPrStates(enterpriseRuntime);
+
+    expect(fetchGitHubPullRequestsMock).toHaveBeenNthCalledWith(
+      2,
+      workspaceCwd,
+      { GH_TOKEN: 'x', GH_HOST: 'ghe.corp.example:8443' },
+      {
+        state: 'all',
+        limit: 500,
+        slim: true,
+        repo: 'ghe.corp.example:8443/o/r',
+      },
+    );
+    // The placeholder call is skipped as well: this workspace resolves no
+    // repository, so `{owner}`/`{repo}` would fail exactly as the port-bearing
+    // selector does. Spending a spawn on it every tick buys nothing.
+    expect(fetchGitHubPullRequestIssuesMock).not.toHaveBeenCalled();
+    // A port-bearing window is not "unresolvable": the listing serves it.
+    expect(result.repoUnresolved).toBeUndefined();
+    expect(result.fallbackRepoConsumed).toBe(1);
+    expect((await readSessionPrs(prPath))?.[0]?.state).toBe('merged');
+  });
+
+  it('reports a derived repository that could not be queried', async () => {
+    // Renamed, deleted or access-revoked: otherwise indistinguishable from a
+    // rate limit — nothing written, nothing logged, rotation slot spent.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({
+        kind: 'failed',
+        message: "Could not resolve to a Repository with the name 'o/r'.",
+        gitRoot: workspaceCwd,
+      });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(result.fallbackRepoFailed).toEqual([
+      { selector: 'github.com/o/r', leg: 'list' },
+    ]);
+    // The issue leg answered on the same selector: a separate fact, carried
+    // separately, and it must not re-arm the listing leg's latch.
+    expect(result.fallbackRepoOk).toEqual([
+      { selector: 'github.com/o/r', leg: 'issues' },
+    ]);
+    expect(result.fallbackRepoConsumed).toBe(1);
+    expect((await readSessionPrs(prPath))?.[0]?.state).toBe('open');
+  });
+
+  it('never converges a merged binding of a repository this sweep did not address', async () => {
+    // An empty snapshot is FINAL: the entry leaves issueEntries and the window
+    // for good. Writing it for a repository the rotation has not reached yet
+    // would record "closes no issues" forever and never fetch the real one.
+    const issuesFor = (repo: string, pr: number, issue: number) => ({
+      kind: 'ok' as const,
+      pullRequests: new Map([
+        [
+          pr,
+          {
+            url: `https://github.com/${repo}/pull/${pr}`,
+            issues: [
+              {
+                number: issue,
+                url: `https://github.com/${repo}/issues/${issue}`,
+                state: 'open' as const,
+              },
+            ],
+          },
+        ],
+      ]),
+    });
+    await seedSession(SESSION_A);
+    await seedSession(SESSION_B);
+    const pathA = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const pathB = sessionService.getPrSessionPathForArchiveState(
+      SESSION_B,
+      'active',
+    );
+    await upsertSessionPr(pathA, {
+      number: 42,
+      url: 'https://github.com/a/one/pull/42',
+      state: 'merged',
+    });
+    await upsertSessionPr(pathB, {
+      number: 43,
+      url: 'https://github.com/b/two/pull/43',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockImplementation(
+      async (_cwd, _env, _numbers, repo) => {
+        if (repo === undefined) return { kind: 'repo_unresolved' as const };
+        return repo === 'github.com/a/one'
+          ? issuesFor('a/one', 42, 7)
+          : issuesFor('b/two', 43, 8);
+      },
+    );
+
+    const first = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      repoSweepStart: 0,
+    });
+
+    expect(first.fallbackRepo).toBe('github.com/a/one');
+    expect((await readSessionPrs(pathA))?.[0]?.issues).toEqual([
+      { number: 7, url: 'https://github.com/a/one/issues/7', state: 'open' },
+    ]);
+    // b/two was not addressed this sweep: no snapshot at all, so its turn
+    // still reaches it.
+    expect((await readSessionPrs(pathB))?.[0]?.issues).toBeUndefined();
+
+    const second = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      repoSweepStart: 1,
+    });
+
+    expect(second.fallbackRepo).toBe('github.com/b/two');
+    expect((await readSessionPrs(pathB))?.[0]?.issues).toEqual([
+      { number: 8, url: 'https://github.com/b/two/issues/8', state: 'open' },
+    ]);
+  });
+
+  it('advances the merged-only rotation offset when the first repository keeps failing', async () => {
+    // The case above cannot pin the offset: once a/one is snapshotted its
+    // merged binding leaves `issueEntries`, so the second window has length 1
+    // and `1 % 1` equals a hardcoded 0. Keep a/one pending by failing its
+    // lookup, so the second window still has both repositories and only a
+    // real offset reaches b/two.
+    await seedSession(SESSION_A);
+    await seedSession(SESSION_B);
+    const pathA = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const pathB = sessionService.getPrSessionPathForArchiveState(
+      SESSION_B,
+      'active',
+    );
+    await upsertSessionPr(pathA, {
+      number: 42,
+      url: 'https://github.com/a/one/pull/42',
+      state: 'merged',
+    });
+    await upsertSessionPr(pathB, {
+      number: 43,
+      url: 'https://github.com/b/two/pull/43',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockImplementation(
+      async (_cwd, _env, _numbers, repo) => {
+        if (repo === undefined) return { kind: 'repo_unresolved' as const };
+        return repo === 'github.com/a/one'
+          ? {
+              kind: 'failed' as const,
+              message: 'HTTP 502',
+              gitRoot: workspaceCwd,
+            }
+          : {
+              kind: 'ok' as const,
+              pullRequests: new Map([
+                [
+                  43,
+                  {
+                    url: 'https://github.com/b/two/pull/43',
+                    issues: [
+                      {
+                        number: 8,
+                        url: 'https://github.com/b/two/issues/8',
+                        state: 'open' as const,
+                      },
+                    ],
+                  },
+                ],
+              ]),
+            };
+      },
+    );
+
+    const first = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      repoSweepStart: 0,
+    });
+    expect(first.fallbackRepo).toBe('github.com/a/one');
+    // a/one failed, so nothing was written and it stays pending.
+    expect((await readSessionPrs(pathA))?.[0]?.issues).toBeUndefined();
+
+    const second = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      repoSweepStart: 1,
+    });
+    // `consumed` counts slots SCANNED, not the absolute index: the entry at
+    // (1 + 0) % 2 is usable, so one slot was consumed. The offset is pinned by
+    // `fallbackRepo` — a hardcoded 0 would pick a/one here.
+    expect(second.fallbackRepo).toBe('github.com/b/two');
+    expect(second.fallbackRepoConsumed).toBe(1);
+    expect((await readSessionPrs(pathB))?.[0]?.issues).toEqual([
+      { number: 8, url: 'https://github.com/b/two/issues/8', state: 'open' },
+    ]);
+  });
+
+  it('reports a refused host even when another binding yields a selector', async () => {
+    // Otherwise the refused binding freezes for the daemon's lifetime with no
+    // query and no log line — the silent freeze this fallback exists to remove.
+    await seedSession(SESSION_A);
+    await seedSession(SESSION_B);
+    const allowedPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const refusedPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_B,
+      'active',
+    );
+    await upsertSessionPr(allowedPath, {
+      number: 7,
+      url: 'https://github.com/o/r/pull/7',
+      state: 'open',
+    });
+    await upsertSessionPr(refusedPath, {
+      number: 9,
+      url: 'https://gitea.internal/x/y/pull/9',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [pr(7, 'merged')] });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(result.fallbackRepo).toBe('github.com/o/r');
+    expect(result.ignoredHosts).toEqual(['gitea.internal']);
+    // "nothing to address" would be a false statement here: the fallback ran.
+    expect(result.repoUnresolved).toBeUndefined();
+    expect((await readSessionPrs(allowedPath))?.[0]?.state).toBe('merged');
+    expect((await readSessionPrs(refusedPath))?.[0]?.state).toBe('open');
+  });
+
+  it('skips a port-bearing slot on the issue leg and counts it as consumed', async () => {
+    // gh api --hostname rejects a port, so this leg cannot address that entry.
+    // Picking it forever would starve every repository later in the window.
+    const enterpriseRuntime = {
+      ...runtime,
+      env: {
+        ...runtime.env,
+        effectiveEnv: { GH_TOKEN: 'x', GH_HOST: 'ghe.corp.example:8443' },
+      },
+    } as unknown as WorkspaceRuntime;
+    await seedSession(SESSION_A);
+    await seedSession(SESSION_B);
+    const portPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const plainPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_B,
+      'active',
+    );
+    await upsertSessionPr(portPath, {
+      number: 42,
+      url: 'https://ghe.corp.example:8443/o/r/pull/42',
+      state: 'merged',
+    });
+    await upsertSessionPr(plainPath, {
+      number: 43,
+      url: 'https://github.com/a/one/pull/43',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockImplementation(
+      async (_cwd, _env, _numbers, repo) =>
+        repo === undefined
+          ? { kind: 'repo_unresolved' as const }
+          : {
+              kind: 'ok' as const,
+              pullRequests: new Map([
+                [
+                  43,
+                  {
+                    url: 'https://github.com/a/one/pull/43',
+                    issues: [
+                      {
+                        number: 8,
+                        url: 'https://github.com/a/one/issues/8',
+                        state: 'open' as const,
+                      },
+                    ],
+                  },
+                ],
+              ]),
+            },
+    );
+
+    const result = await refreshWorkspaceSessionPrStates(
+      enterpriseRuntime,
+      undefined,
+      { repoSweepStart: 0 },
+    );
+
+    expect(result.fallbackRepo).toBe('github.com/a/one');
+    // The skipped port slot counts, so the next sweep moves past it.
+    expect(result.fallbackRepoConsumed).toBe(2);
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenLastCalledWith(
+      workspaceCwd,
+      { GH_TOKEN: 'x', GH_HOST: 'ghe.corp.example:8443' },
+      [43],
+      'github.com/a/one',
+    );
+    expect((await readSessionPrs(plainPath))?.[0]?.issues).toEqual([
+      { number: 8, url: 'https://github.com/a/one/issues/8', state: 'open' },
+    ]);
+    // The port-bearing repository was not addressed: no false empty snapshot.
+    expect((await readSessionPrs(portPath))?.[0]?.issues).toBeUndefined();
+  });
+
+  it('does not converge a port-bearing repository the listing served but no issue lookup reached', async () => {
+    // The listing can address host:port; gh api --hostname cannot. An empty
+    // snapshot is final, so a merged binding of that repository must keep
+    // `issues` undefined rather than record "closes no issues" forever.
+    const enterpriseRuntime = {
+      ...runtime,
+      env: {
+        ...runtime.env,
+        effectiveEnv: { GH_TOKEN: 'x', GH_HOST: 'ghe.corp.example:8443' },
+      },
+    } as unknown as WorkspaceRuntime;
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://ghe.corp.example:8443/o/r/pull/42',
+      state: 'merged',
+    });
+    // An open binding on the same repository makes the listing leg run.
+    await upsertSessionPr(prPath, {
+      number: 43,
+      url: 'https://ghe.corp.example:8443/o/r/pull/43',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        // #42 is deliberately absent from the listing (as one outside gh's
+        // limit window would be): a fetched entry would take the write loop's
+        // first branch and never reach the convergence guard under test.
+        pullRequests: [
+          {
+            ...pr(43, 'open'),
+            url: 'https://ghe.corp.example:8443/o/r/pull/43',
+          },
+        ],
+      });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'repo_unresolved',
+    });
+
+    const result = await refreshWorkspaceSessionPrStates(enterpriseRuntime);
+
+    expect(result.fallbackRepo).toBe('ghe.corp.example:8443/o/r');
+    const entries = (await readSessionPrs(prPath)) ?? [];
+    const merged = entries.find((entry) => entry.number === 42);
+    expect(merged?.state).toBe('merged');
+    expect(merged?.issues).toBeUndefined();
+    // Not even the placeholder call: this workspace resolves no repository, so
+    // `{owner}`/`{repo}` would fail exactly as the port-bearing selector does,
+    // and the recovery block cannot re-pick a slot the list leg consumed.
+    expect(fetchGitHubPullRequestIssuesMock).not.toHaveBeenCalled();
+  });
+
+  it('never stamps a final empty snapshot from a named lookup that failed', async () => {
+    // `convergeMerged` is also set for repo_unresolved / cli_unavailable. The
+    // empty write is FINAL (issueEntries drops a merged entry once issues is
+    // defined), so a repository that was merely ADDRESSED must not be certified
+    // as closing no issues — a renamed or briefly unreadable repo would stay
+    // wrong forever while the timer reports the snapshot as kept.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({ kind: 'not_a_repo' });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'repo_unresolved',
+    });
+
+    const first = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(first.fallbackRepoFailed).toEqual([
+      { selector: 'github.com/o/r', leg: 'issues' },
+    ]);
+    expect(first.updated).toBe(0);
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toBeUndefined();
+
+    // The repository becomes readable again: the binding must still be queried
+    // and must receive its real snapshot, not the retired empty one.
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(
+      prIssues([[42, [closingIssue(7)]]]),
+    );
+    const callsAfterFirst = fetchGitHubPullRequestIssuesMock.mock.calls.length;
+    const second = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(second.updated).toBe(1);
+    expect(fetchGitHubPullRequestIssuesMock.mock.calls.length).toBeGreaterThan(
+      callsAfterFirst,
+    );
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([
+      closingIssue(7),
+    ]);
+  });
+
+  it('reports an unresolvable workspace on the merged-only issue path', async () => {
+    // No pending state, so the listing leg never runs and never sets the flag:
+    // the issues leg must report it, or this workspace loses its only
+    // diagnostic.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://example.com/o/r/issues/42',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'repo_unresolved',
+    });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(result.repoUnresolved).toBe(true);
+    expect(result.fallbackRepoConsumed).toBeUndefined();
+    expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    for (const call of fetchGitHubPullRequestIssuesMock.mock.calls) {
+      expect(call).toHaveLength(3);
+    }
+    // A URL that names no repository can never be addressed by any window
+    // slot, so the terminal empty snapshot must still retire it — otherwise
+    // every later tick pays another doomed lookup for a binding no future
+    // event can make addressable.
+    expect(result.updated).toBe(1);
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+
+    // Second sweep: retired, so nothing is pending and nothing is queried.
+    fetchGitHubPullRequestIssuesMock.mockClear();
+    const second = await refreshWorkspaceSessionPrStates(runtime);
+    expect(second.updated).toBe(0);
+    expect(fetchGitHubPullRequestIssuesMock).not.toHaveBeenCalled();
+  });
+
+  it('never converges a merged binding when the window yielded nothing addressable', async () => {
+    // Every host refused: no lookup answered for any repository, so writing a
+    // final empty snapshot would retire the binding and contradict the
+    // ignoredHosts line saying it stays at its last snapshot.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://gitea.internal/o/r/pull/42',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({ kind: 'not_a_repo' });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(result.repoUnresolved).toBe(true);
+    expect(result.ignoredHosts).toEqual(['gitea.internal']);
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toBeUndefined();
+  });
+
+  it('never converges a merged-only window made only of port-bearing selectors', async () => {
+    // The listing leg never ran here, so nothing justified the silence: the
+    // issue leg cannot address a port, and no lookup answered.
+    const enterpriseRuntime = {
+      ...runtime,
+      env: {
+        ...runtime.env,
+        effectiveEnv: { GH_TOKEN: 'x', GH_HOST: 'ghe.corp.example:8443' },
+      },
+    } as unknown as WorkspaceRuntime;
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://ghe.corp.example:8443/o/r/pull/42',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'repo_unresolved',
+    });
+
+    const result = await refreshWorkspaceSessionPrStates(enterpriseRuntime);
+
+    // No listing leg ran and none ever will for an all-merged workspace, so
+    // this window is permanently unaddressable by the issue leg. It must be
+    // reported, or the doomed placeholder lookup repeats every tick in
+    // silence. No slot is consumed and nothing is converged.
+    expect(result.repoUnresolved).toBe(true);
+    expect(result.fallbackRepoConsumed).toBeUndefined();
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toBeUndefined();
+  });
+
+  it('never lets one endpoint retire a merged binding naming another port of the same host', async () => {
+    // `host/o/r` and `host:8443/o/r` are one repository for identity but two
+    // endpoints for a query. The port-stripped key would let the 443 answer
+    // write a FINAL empty snapshot for the :8443 binding nobody looked up.
+    const ghConfig = await fsp.mkdtemp(path.join(os.tmpdir(), 'pr-gh-hosts-'));
+    await fsp.writeFile(
+      path.join(ghConfig, 'hosts.yml'),
+      '"ghe.corp.example":\n    oauth_token: x\n"ghe.corp.example:8443":\n    oauth_token: x\n',
+      'utf8',
+    );
+    const mixedRuntime = {
+      ...runtime,
+      env: {
+        ...runtime.env,
+        effectiveEnv: { GH_TOKEN: 'x', GH_CONFIG_DIR: ghConfig },
+      },
+    } as unknown as WorkspaceRuntime;
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 7,
+      url: 'https://ghe.corp.example/o/r/pull/7',
+      state: 'merged',
+    });
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://ghe.corp.example:8443/o/r/pull/42',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockImplementation(
+      async (_cwd, _env, numbers, repo) => {
+        if (repo === undefined) return { kind: 'repo_unresolved' as const };
+        // The addressed endpoint must only be asked about its own numbers.
+        expect(numbers).toEqual([7]);
+        expect(repo).toBe('ghe.corp.example/o/r');
+        return {
+          kind: 'ok' as const,
+          pullRequests: new Map([
+            [
+              7,
+              {
+                url: 'https://ghe.corp.example/o/r/pull/7',
+                issues: [
+                  {
+                    number: 9,
+                    url: 'https://ghe.corp.example/o/r/issues/9',
+                    state: 'open' as const,
+                  },
+                ],
+              },
+            ],
+          ]),
+        };
+      },
+    );
+
+    const result = await refreshWorkspaceSessionPrStates(mixedRuntime);
+
+    expect(result.fallbackRepo).toBe('ghe.corp.example/o/r');
+    const entries = (await readSessionPrs(prPath)) ?? [];
+    expect(entries.find((e) => e.number === 7)?.issues).toEqual([
+      {
+        number: 9,
+        url: 'https://ghe.corp.example/o/r/issues/9',
+        state: 'open',
+      },
+    ]);
+    // The :8443 endpoint was never queried: no final snapshot for it.
+    expect(entries.find((e) => e.number === 42)?.issues).toBeUndefined();
+    await fsp.rm(ghConfig, { recursive: true, force: true });
+  });
+
+  it('addresses the issue lookup once when the listing already named the repository', async () => {
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [pr(42, 'merged')] });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(
+      prIssues([[42, [closingIssue(7)]]]),
+    );
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalledTimes(1);
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalledWith(
+      workspaceCwd,
+      { GH_TOKEN: 'x' },
+      [42],
+      'github.com/o/r',
+    );
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([
+      closingIssue(7),
+    ]);
   });
 });
 
@@ -4081,7 +5470,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     // workspace, so every other workspace's bindings are absent from the rows:
     // declaring the coverage complete would delete this file as unbound.
     const orphan = { host: 'github.com', repo: 'other/repo', number: 99 };
-    writePrWatchStateSync(watchDir, orphan, {
+    await writePrWatchState(watchDir, orphan, {
       pr: orphan,
       state: 'open',
       headSha: 'a'.repeat(40),
@@ -4113,7 +5502,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     });
     try {
       await handle?.drainNow(trustedCwd);
-      expect(readPrWatchStateSync(watchDir, orphan).kind).toBe('state');
+      expect((await readPrWatchState(watchDir, orphan)).kind).toBe('state');
     } finally {
       handle?.dispose();
       await removeTempTree(watchDir);
@@ -4132,8 +5521,8 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     // entry would have to claim and write, and this would redden.
     const getPrDrainDeps = vi.fn(() => undefined);
     const store = await import('./pr-watch-store.js');
-    const claim = vi.spyOn(store, 'claimPrWatchOwnershipSync');
-    const write = vi.spyOn(store, 'writePrWatchStateSync');
+    const claim = vi.spyOn(store, 'claimPrWatchOwnership');
+    const write = vi.spyOn(store, 'writePrWatchState');
     const handle = startSessionPrRefreshTimer({
       workspaceRegistry: registry,
       env: {},
@@ -4336,7 +5725,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     );
     const clock = Date.parse('2026-11-08T00:00:00.000Z');
     const identity = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDir, identity, {
+    await writePrWatchState(watchDir, identity, {
       pr: identity,
       observedAt: new Date(clock).toISOString(),
       state: 'open',
@@ -4433,7 +5822,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     const clock = Date.parse('2026-11-08T00:00:00.000Z');
     const identity = { host: 'github.com', repo: 'o/r', number: 42 };
     const key = 'k-leader-other-workspace';
-    writePrWatchStateSync(watchDir, identity, {
+    await writePrWatchState(watchDir, identity, {
       pr: identity,
       observedAt: new Date(clock).toISOString(),
       state: 'open',
@@ -4503,19 +5892,18 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     });
     try {
       await handle?.drainNow(cwdA);
-      for (let i = 0; i < 20; i++) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
       // The transition goes to the leader, not to the live local binder. With
       // a one-workspace row set the leader is invisible and this admission
       // would name S_alt instead, consuming what the leader is owed.
-      expect(wakeSession).toHaveBeenCalledWith('S_leader', cwdB);
-      expect(admitPrompt).toHaveBeenCalledTimes(1);
-      expect(admitPrompt.mock.calls[0]?.[1]).toBe('S_leader');
-      const after = readPrWatchStateSync(watchDir, identity);
-      expect(after.kind).toBe('state');
-      if (after.kind !== 'state') throw new Error('unreachable');
-      expect(after.state.delivered ?? []).toContain(key);
+      await vi.waitFor(async () => {
+        expect(wakeSession).toHaveBeenCalledWith('S_leader', cwdB);
+        expect(admitPrompt).toHaveBeenCalledTimes(1);
+        expect(admitPrompt.mock.calls[0]?.[1]).toBe('S_leader');
+        const after = await readPrWatchState(watchDir, identity);
+        expect(after.kind).toBe('state');
+        if (after.kind !== 'state') throw new Error('unreachable');
+        expect(after.state.delivered ?? []).toContain(key);
+      });
     } finally {
       handle?.dispose();
       await removeTempTree(watchDir);
@@ -4538,7 +5926,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     );
     const identity = { host: 'github.com', repo: 'o/r', number: 42 };
     const now = () => Date.parse('2026-11-08T00:00:00.000Z');
-    writePrWatchStateSync(watchDir, identity, {
+    await writePrWatchState(watchDir, identity, {
       pr: identity,
       state: 'open',
       headSha: 'a'.repeat(40),
@@ -4667,8 +6055,8 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     });
     const getPrWatchDeps = vi.fn(() => undefined);
     const store = await import('./pr-watch-store.js');
-    const claim = vi.spyOn(store, 'claimPrWatchOwnershipSync');
-    const write = vi.spyOn(store, 'writePrWatchStateSync');
+    const claim = vi.spyOn(store, 'claimPrWatchOwnership');
+    const write = vi.spyOn(store, 'writePrWatchState');
     vi.useFakeTimers();
 
     const handle = startSessionPrRefreshTimer({
@@ -4715,7 +6103,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       getPrWatchDeps.mockClear();
       getPrDrainDeps.mockClear();
       const store = await import('./pr-watch-store.js');
-      const release = vi.spyOn(store, 'releaseOwnedPrWatchSync');
+      const release = vi.spyOn(store, 'releaseOwnedPrWatch');
       await handle?.stopWatch();
       // Shutdown must not read a seam the off state never reads, nor even
       // attempt to release an owner record this daemon never claimed.
@@ -4798,13 +6186,15 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     try {
       await vi.advanceTimersByTimeAsync(60_000);
       // The observation claimed the watch; shutdown must hand it back.
-      await vi.waitFor(() => {
+      await vi.waitFor(async () => {
         expect(
-          readPrWatchStateSync(watchDir, {
-            host: 'github.com',
-            repo: 'o/r',
-            number: 42,
-          }).kind,
+          (
+            await readPrWatchState(watchDir, {
+              host: 'github.com',
+              repo: 'o/r',
+              number: 42,
+            })
+          ).kind,
         ).toBe('state');
       });
       await handle?.stopWatch();
@@ -4915,7 +6305,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     const clock = Date.parse('2026-11-08T00:00:00.000Z');
     const now = () => clock;
     const identity = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDir, identity, {
+    await writePrWatchState(watchDir, identity, {
       pr: identity,
       observedAt: new Date(clock).toISOString(),
       state: 'open',
@@ -5079,7 +6469,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     const identity = { host: 'github.com', repo: 'o/r', number: 42 };
     // The transition the observation queues; the view below reports the same
     // head, so the observation preserves it and the drain delivers it.
-    writePrWatchStateSync(watchDir, identity, {
+    await writePrWatchState(watchDir, identity, {
       pr: identity,
       observedAt: new Date(clock).toISOString(),
       state: 'open',
@@ -5164,6 +6554,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await vi.waitFor(() => {
         expect(admitPrompt).toHaveBeenCalledTimes(1);
       });
+      await handle?.whenIdle();
       expect(admitPrompt.mock.calls[0][3]).toBe('k-timer-drain');
       // The drain sees the covered list (trusted plus primary), never the
       // untrusted non-primary workspace the timer filters out.
@@ -5171,7 +6562,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       expect(scannedCwds).toContain(trustedCwd);
       expect(scannedCwds).toContain(untrustedCwd);
       expect(scannedCwds).not.toContain(unCwd);
-      const stored = readPrWatchStateSync(watchDir, identity);
+      const stored = await readPrWatchState(watchDir, identity);
       expect(stored.kind).toBe('state');
       if (stored.kind === 'state') {
         expect(stored.state.pending).toBeUndefined();
@@ -5405,7 +6796,12 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     expect(fetchGitHubPullRequestsMock).toHaveBeenCalledWith(
       trustedCwd,
       undefined,
-      { state: 'all', limit: 500, slim: true },
+      {
+        state: 'all',
+        limit: 500,
+        slim: true,
+        signal: expect.any(AbortSignal),
+      },
     );
     await vi.waitFor(async () => {
       expect((await readSessionPrs(trustedPrPath))?.[0]?.state).toBe('merged');
@@ -5453,7 +6849,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     await vi.advanceTimersByTimeAsync(60_000);
     await vi.waitFor(() => {
       expect(daemonLog.warn).toHaveBeenCalledWith(
-        'session PR sidecar dropped malformed derived snapshot',
+        'session PR sidecar dropped malformed field',
         { sessionId: SESSION_A, dropped: '#42 (issues)' },
       );
     });
@@ -5928,7 +7324,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     // because registry coverage is partial (draining entry), an
     // observation-only tick must NOT prune it.
     const watchIdentity = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDirA, watchIdentity, {
+    await writePrWatchState(watchDirA, watchIdentity, {
       pr: watchIdentity,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -5968,7 +7364,9 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await handle?.whenIdle();
       expect(existsSync(path.join(watchDirA, 'owner.pid'))).toBe(true);
       // Coverage is partial (only because of the draining entry) -> watch file preserved (R3-3 & R4-3).
-      expect(readPrWatchStateSync(watchDirA, watchIdentity).kind).toBe('state');
+      expect((await readPrWatchState(watchDirA, watchIdentity)).kind).toBe(
+        'state',
+      );
 
       // Contrastive check: once the draining entry finishes (full coverage),
       // the very next tick prunes the unbound watch file in watchDirA.
@@ -5981,7 +7379,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         { timeout: SETTLE_WAIT_MS },
       );
       await handle?.whenIdle();
-      expect(readPrWatchStateSync(watchDirA, watchIdentity).kind).toBe(
+      expect((await readPrWatchState(watchDirA, watchIdentity)).kind).toBe(
         'absent',
       );
 
@@ -6027,7 +7425,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     );
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
     // Seed a frozen baselined file in watchDirA (open, head 'a', passing).
-    writePrWatchStateSync(watchDirA, pr42, {
+    await writePrWatchState(watchDirA, pr42, {
       pr: pr42,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -6102,7 +7500,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         { timeout: SETTLE_WAIT_MS },
       );
       await handle?.whenIdle();
-      const afterSwitchBack = readPrWatchStateSync(watchDirA, pr42);
+      const afterSwitchBack = await readPrWatchState(watchDirA, pr42);
       expect(afterSwitchBack.kind).toBe('state');
       if (afterSwitchBack.kind === 'state') {
         expect(afterSwitchBack.state.headSha).toBe('b'.repeat(40));
@@ -6121,7 +7519,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         { timeout: SETTLE_WAIT_MS },
       );
       await handle?.whenIdle();
-      const afterNextTick = readPrWatchStateSync(watchDirA, pr42);
+      const afterNextTick = await readPrWatchState(watchDirA, pr42);
       expect(afterNextTick.kind).toBe('state');
       if (afterNextTick.kind === 'state') {
         expect(afterNextTick.state.headSha).toBe('c'.repeat(40));
@@ -6194,7 +7592,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // then a live foreign record appears before shutdown, so stopWatch DOES
       // attempt a release and DOES log the refusal. Without this arm the
       // negative assertion below would silently disarm if the log line were
-      // ever reworded, because `releaseOwnedPrWatchSync` refuses to remove a
+      // ever reworded, because `releaseOwnedPrWatch` refuses to remove a
       // live foreign record either way.
       const owning = makeHandle();
       await owning?.drainNow(trustedCwd);
@@ -6254,7 +7652,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       path.join(os.tmpdir(), 'qwen-pr-watch-r51-b-'),
     );
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDirA, pr42, {
+    await writePrWatchState(watchDirA, pr42, {
       pr: pr42,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -6338,7 +7736,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       );
       await handle?.whenIdle();
 
-      const afterSwitchBack = readPrWatchStateSync(watchDirA, pr42);
+      const afterSwitchBack = await readPrWatchState(watchDirA, pr42);
       expect(afterSwitchBack.kind).toBe('state');
       if (afterSwitchBack.kind === 'state') {
         expect(afterSwitchBack.state.state).toBe('closed');
@@ -6377,7 +7775,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
     const pr43 = { host: 'github.com', repo: 'o/r', number: 43 };
     for (const identity of [pr42, pr43]) {
-      writePrWatchStateSync(watchDirA, identity, {
+      await writePrWatchState(watchDirA, identity, {
         pr: identity,
         observedAt: '2026-11-10T00:00:00.000Z',
         state: 'open',
@@ -6460,13 +7858,13 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       currentDir = watchDirA;
       failViewFor43 = true;
       await advanceTick(3);
-      const refreshed42 = readPrWatchStateSync(watchDirA, pr42);
+      const refreshed42 = await readPrWatchState(watchDirA, pr42);
       expect(refreshed42.kind).toBe('state');
       if (refreshed42.kind === 'state') {
         expect(refreshed42.state.headSha).toBe('b'.repeat(40));
         expect(refreshed42.state.pending ?? []).toEqual([]);
       }
-      const stillFrozen43 = readPrWatchStateSync(watchDirA, pr43);
+      const stillFrozen43 = await readPrWatchState(watchDirA, pr43);
       expect(stillFrozen43.kind).toBe('state');
       if (stillFrozen43.kind === 'state') {
         expect(stillFrozen43.state.headSha).toBe('a'.repeat(40));
@@ -6476,7 +7874,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // still be silent — a one-tick flag would replay the gap's head_change.
       failViewFor43 = false;
       await advanceTick(4);
-      const lateRefresh43 = readPrWatchStateSync(watchDirA, pr43);
+      const lateRefresh43 = await readPrWatchState(watchDirA, pr43);
       expect(lateRefresh43.kind).toBe('state');
       if (lateRefresh43.kind === 'state') {
         expect(lateRefresh43.state.headSha).toBe('b'.repeat(40));
@@ -6487,7 +7885,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // so suppression ended with that key's own refresh rather than never.
       currentHead = 'c'.repeat(40);
       await advanceTick(5);
-      const afterNewChange = readPrWatchStateSync(watchDirA, pr43);
+      const afterNewChange = await readPrWatchState(watchDirA, pr43);
       expect(afterNewChange.kind).toBe('state');
       if (afterNewChange.kind === 'state') {
         expect(afterNewChange.state.headSha).toBe('c'.repeat(40));
@@ -6527,12 +7925,12 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     await fsp.mkdir(watchDirA, { recursive: true });
     await fsp.mkdir(watchDirB, { recursive: true });
     // A regular file in the parent path makes readdirSync throw ENOTDIR, which
-    // `listPrWatchStateFilesSync` rethrows (only ENOENT is swallowed).
+    // `listPrWatchStateFiles` rethrows (only ENOENT is swallowed).
     const blocker = path.join(root, 'blocker');
     await fsp.writeFile(blocker, 'not a directory', 'utf8');
     const unlistableDir = path.join(blocker, 'sub');
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDirA, pr42, {
+    await writePrWatchState(watchDirA, pr42, {
       pr: pr42,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -6605,7 +8003,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await advanceTick(3);
       const logged = stderrSpy.mock.calls.map((c) => String(c[0])).join('');
       expect(logged).toContain('failed to list');
-      const untouched = readPrWatchStateSync(watchDirA, pr42);
+      const untouched = await readPrWatchState(watchDirA, pr42);
       expect(untouched.kind).toBe('state');
       if (untouched.kind === 'state') {
         expect(untouched.state.headSha).toBe('a'.repeat(40));
@@ -6616,7 +8014,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // gap's head change is absorbed silently rather than replayed.
       currentDir = watchDirA;
       await advanceTick(4);
-      const recovered = readPrWatchStateSync(watchDirA, pr42);
+      const recovered = await readPrWatchState(watchDirA, pr42);
       expect(recovered.kind).toBe('state');
       if (recovered.kind === 'state') {
         expect(recovered.state.headSha).toBe('b'.repeat(40));
@@ -6626,7 +8024,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // Contrastive arm: a later genuine change is detected normally.
       currentHead = 'c'.repeat(40);
       await advanceTick(5);
-      const afterNewChange = readPrWatchStateSync(watchDirA, pr42);
+      const afterNewChange = await readPrWatchState(watchDirA, pr42);
       expect(afterNewChange.kind).toBe('state');
       if (afterNewChange.kind === 'state') {
         expect(
@@ -6665,7 +8063,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       path.join(os.tmpdir(), 'qwen-pr-watch-r51-b-'),
     );
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDirA, pr42, {
+    await writePrWatchState(watchDirA, pr42, {
       pr: pr42,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -6742,7 +8140,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       currentDir = watchDirA;
       failView = true;
       await advanceTick(3);
-      const carried = readPrWatchStateSync(watchDirA, pr42);
+      const carried = await readPrWatchState(watchDirA, pr42);
       expect(carried.kind).toBe('state');
       if (carried.kind === 'state') {
         expect(carried.state.headSha).toBe('a'.repeat(40));
@@ -6752,7 +8150,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // The first successful view after the switch must still be silent.
       failView = false;
       await advanceTick(4);
-      const refreshed = readPrWatchStateSync(watchDirA, pr42);
+      const refreshed = await readPrWatchState(watchDirA, pr42);
       expect(refreshed.kind).toBe('state');
       if (refreshed.kind === 'state') {
         expect(refreshed.state.headSha).toBe('b'.repeat(40));
@@ -6762,7 +8160,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // Contrastive arm: a later genuine change is detected normally.
       currentHead = 'c'.repeat(40);
       await advanceTick(5);
-      const afterNewChange = readPrWatchStateSync(watchDirA, pr42);
+      const afterNewChange = await readPrWatchState(watchDirA, pr42);
       expect(afterNewChange.kind).toBe('state');
       if (afterNewChange.kind === 'state') {
         expect(
@@ -6800,7 +8198,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     await fsp.writeFile(blocker, 'not a directory', 'utf8');
     const unlistableDir = path.join(blocker, 'sub');
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDirA, pr42, {
+    await writePrWatchState(watchDirA, pr42, {
       pr: pr42,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -6868,7 +8266,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // Tick 3 switches BACK to A. The wildcard must not survive into A.
       currentDir = watchDirA;
       await advanceTick(3);
-      const refreshed = readPrWatchStateSync(watchDirA, pr42);
+      const refreshed = await readPrWatchState(watchDirA, pr42);
       expect(refreshed.kind).toBe('state');
       if (refreshed.kind === 'state') {
         expect(refreshed.state.headSha).toBe('b'.repeat(40));
@@ -6879,7 +8277,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // unscoped wildcard used to swallow every one of them forever.
       currentHead = 'c'.repeat(40);
       await advanceTick(4);
-      const after = readPrWatchStateSync(watchDirA, pr42);
+      const after = await readPrWatchState(watchDirA, pr42);
       expect(after.kind).toBe('state');
       if (after.kind === 'state') {
         expect(after.state.headSha).toBe('c'.repeat(40));
@@ -6891,6 +8289,1182 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await handle?.stopWatch();
       handle?.dispose();
       await removeTempTree(root);
+    }
+  });
+
+  it('advances the fallback-repository window so the next tick reaches the other repository', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    await upsertSessionPr(prPath, {
+      number: 43,
+      url: 'https://github.com/b/two/pull/43',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'failed',
+      message: 'no git remotes found',
+      gitRoot: trustedCwd,
+    });
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      expect(fetchGitHubPullRequestsMock.mock.calls[1]?.[2]).toEqual({
+        state: 'all',
+        limit: 500,
+        slim: true,
+        repo: 'github.com/b/two',
+        signal: expect.any(AbortSignal),
+      });
+
+      fetchGitHubPullRequestsMock.mockClear();
+      await vi.advanceTimersByTimeAsync(300_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      // A fixed prefix would query b/two forever and starve o/r.
+      expect(fetchGitHubPullRequestsMock.mock.calls[1]?.[2]).toEqual({
+        state: 'all',
+        limit: 500,
+        slim: true,
+        repo: 'github.com/o/r',
+        signal: expect.any(AbortSignal),
+      });
+    } finally {
+      handle?.dispose();
+    }
+  });
+
+  it('warns once about a workspace no repository can be derived for', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://example.com/o/r/issues/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({ kind: 'not_a_repo' });
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalled();
+      });
+      await vi.advanceTimersByTimeAsync(300_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('PR state refresh'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(trustedCwd);
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('prunes the fallback-repository offset of a workspace removed from the registry', async () => {
+    // A surviving offset would resume the rotation mid-window on re-add, so
+    // the re-added workspace's first bound repository waits an extra rotation.
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const prPath = await seedPendingBinding(runtime, SESSION_A, 42);
+    await upsertSessionPr(prPath, {
+      number: 43,
+      url: 'https://github.com/b/two/pull/43',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'failed',
+      message: 'no git remotes found',
+      gitRoot: trustedCwd,
+    });
+    const runtimes: WorkspaceRuntime[] = [runtime];
+    const registry = {
+      listAll: () => runtimes,
+    } as unknown as WorkspaceRegistry;
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      expect(fetchGitHubPullRequestsMock.mock.calls[1]?.[2]).toEqual({
+        state: 'all',
+        limit: 500,
+        slim: true,
+        repo: 'github.com/b/two',
+        signal: expect.any(AbortSignal),
+      });
+
+      fetchGitHubPullRequestsMock.mockClear();
+      runtimes.length = 0;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.advanceTimersByTimeAsync(10);
+
+      runtimes.push(runtime);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      // Pruned → offset 0 → the first window entry again, not the second.
+      expect(fetchGitHubPullRequestsMock.mock.calls[1]?.[2]).toEqual({
+        state: 'all',
+        limit: 500,
+        slim: true,
+        repo: 'github.com/b/two',
+        signal: expect.any(AbortSignal),
+      });
+    } finally {
+      handle?.dispose();
+    }
+  });
+
+  it('re-arms the unresolvable warning when a workspace regains and loses its repository', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    const prPath = await seedPendingBinding(runtime, SESSION_A, 42);
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://example.com/o/r/issues/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({ kind: 'not_a_repo' });
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1);
+      });
+      // A sweep that resolves a repository clears the warn-once latch.
+      fetchGitHubPullRequestsMock.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [],
+      });
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      fetchGitHubPullRequestsMock.mockResolvedValue({ kind: 'not_a_repo' });
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(3);
+      });
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('resolves no GitHub repository'));
+      expect(warnings).toHaveLength(2);
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('warns once when the derived repository itself could not be queried', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    await seedPendingBinding(runtime, SESSION_A, 42);
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : {
+            kind: 'failed' as const,
+            message: "Could not resolve to a Repository with the name 'o/r'.",
+            gitRoot: trustedCwd,
+          },
+    );
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(4);
+      });
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('could not be queried'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(trustedCwd);
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('does not re-log a dead repository when the rotation succeeds elsewhere', async () => {
+    // The latch is per selector: a sweep that queried a DIFFERENT repository
+    // of the window says nothing about this one, so it must not re-arm it.
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    const prPath = await seedPendingBinding(runtime, SESSION_A, 42);
+    await upsertSessionPr(prPath, {
+      number: 43,
+      url: 'https://github.com/b/two/pull/43',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) => {
+      if (opts?.repo === undefined) return { kind: 'not_a_repo' as const };
+      if (opts.repo === 'github.com/b/two') {
+        return {
+          kind: 'failed' as const,
+          message: "Could not resolve to a Repository with the name 'b/two'.",
+          gitRoot: trustedCwd,
+        };
+      }
+      return {
+        kind: 'ok' as const,
+        pullRequests: [
+          { ...pr(42, 'open'), url: 'https://github.com/a/one/pull/42' },
+        ],
+      };
+    });
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      // Three more ticks: b/two dead, a/one ok, b/two dead again.
+      for (let tick = 0; tick < 3; tick++) {
+        fetchGitHubPullRequestsMock.mockClear();
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await vi.waitFor(() => {
+          expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+        });
+      }
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('could not be queried'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('github.com/b/two');
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('re-arms the dead-repository warning when that repository recovers and dies again', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    await seedPendingBinding(runtime, SESSION_A, 42);
+    let healthy = false;
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) => {
+      if (opts?.repo === undefined) return { kind: 'not_a_repo' as const };
+      return healthy
+        ? { kind: 'ok' as const, pullRequests: [pr(42, 'open')] }
+        : {
+            kind: 'failed' as const,
+            message: "Could not resolve to a Repository with the name 'o/r'.",
+            gitRoot: trustedCwd,
+          };
+    });
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      healthy = true;
+      fetchGitHubPullRequestsMock.mockClear();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      healthy = false;
+      fetchGitHubPullRequestsMock.mockClear();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('could not be queried'));
+      expect(warnings).toHaveLength(2);
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('names a refused host once while another binding keeps refreshing', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    const prPath = await seedPendingBinding(runtime, SESSION_A, 42);
+    await upsertSessionPr(prPath, {
+      number: 9,
+      url: 'https://gitea.internal/x/y/pull/9',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : { kind: 'ok' as const, pullRequests: [pr(42, 'open')] },
+    );
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      fetchGitHubPullRequestsMock.mockClear();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('not configured to serve'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('gitea.internal');
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('re-arms the refused-host warning when the refused set changes and reverts', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    const prPath = await seedPendingBinding(runtime, SESSION_A, 42);
+    const setRefused = (url: string) =>
+      upsertSessionPr(prPath, { number: 9, url, state: 'open' });
+    await setRefused('https://gitea.internal/x/y/pull/9');
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : { kind: 'ok' as const, pullRequests: [pr(42, 'open')] },
+    );
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      const tick = async () => {
+        fetchGitHubPullRequestsMock.mockClear();
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await vi.waitFor(() => {
+          expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+        });
+      };
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      await setRefused('https://another.internal/x/y/pull/9');
+      await tick();
+      await setRefused('https://gitea.internal/x/y/pull/9');
+      await tick();
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('not configured to serve'));
+      // Each change of set is a new fact, including a revert to a set already
+      // warned about: the stale key must have been dropped.
+      expect(warnings).toHaveLength(3);
+      expect(warnings[0]).toContain('gitea.internal');
+      expect(warnings[1]).toContain('another.internal');
+      expect(warnings[2]).toContain('gitea.internal');
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('does not let an issue-leg success re-arm the listing leg latch on one selector', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    await seedPendingBinding(runtime, SESSION_A, 42);
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : {
+            kind: 'failed' as const,
+            message: "Could not resolve to a Repository with the name 'o/r'.",
+            gitRoot: trustedCwd,
+          },
+    );
+    // The issue leg answers on the very selector whose listing keeps failing.
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      for (let tick = 0; tick < 3; tick++) {
+        fetchGitHubPullRequestsMock.mockClear();
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await vi.waitFor(() => {
+          expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+        });
+      }
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('could not be queried'));
+      expect(warnings).toHaveLength(1);
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('names the closing-issue snapshot, not the PR states, when only the issue leg failed', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    await seedPendingBinding(runtime, SESSION_A, 42);
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : { kind: 'ok' as const, pullRequests: [pr(42, 'merged')] },
+    );
+    fetchGitHubPullRequestIssuesMock.mockImplementation(
+      async (_cwd, _env, _numbers, repo) =>
+        repo === undefined
+          ? { kind: 'repo_unresolved' as const }
+          : {
+              kind: 'failed' as const,
+              message: 'HTTP 502: Bad Gateway',
+              gitRoot: trustedCwd,
+            },
+    );
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      const lines = stderr.mock.calls.map((call) => String(call[0]));
+      const issueLines = lines.filter((line) =>
+        line.includes('closing-issue snapshot'),
+      );
+      expect(issueLines).toHaveLength(1);
+      expect(issueLines[0]).toContain('github.com/o/r');
+      // The listing succeeded, so no line may claim the states are stale.
+      expect(lines.filter((l) => l.includes('could not be queried'))).toEqual(
+        [],
+      );
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('prunes the diagnostic latches of a workspace removed from the registry', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const prPath = await seedPendingBinding(runtime, SESSION_A, 42);
+    await upsertSessionPr(prPath, {
+      number: 9,
+      url: 'https://gitea.internal/x/y/pull/9',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : {
+            kind: 'failed' as const,
+            message: "Could not resolve to a Repository with the name 'o/r'.",
+            gitRoot: trustedCwd,
+          },
+    );
+    const runtimes: WorkspaceRuntime[] = [runtime];
+    const registry = {
+      listAll: () => runtimes,
+    } as unknown as WorkspaceRegistry;
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      const count = (needle: string) =>
+        stderr.mock.calls
+          .map((call) => String(call[0]))
+          .filter((line) => line.includes(needle)).length;
+      expect(count('could not be queried')).toBe(1);
+      expect(count('not configured to serve')).toBe(1);
+
+      // A tick with the workspace still registered must NOT drop the latch:
+      // a composite key matched as a whole cwd would be pruned every tick.
+      fetchGitHubPullRequestsMock.mockClear();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      expect(count('could not be queried')).toBe(1);
+      expect(count('not configured to serve')).toBe(1);
+
+      // Remove the workspace for a tick so the prune runs, then re-add it: an
+      // unpruned latch would stay silent for a condition that never changed.
+      runtimes.length = 0;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.advanceTimersByTimeAsync(10);
+      runtimes.push(runtime);
+      fetchGitHubPullRequestsMock.mockClear();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      expect(count('could not be queried')).toBe(2);
+      expect(count('not configured to serve')).toBe(2);
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('stopWatch waits for an in-flight drainNow claim via isBusy and releases owner.pid (R1-8)', async () => {
+    const store = await import('./pr-watch-store.js');
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-isbusy-'),
+    );
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    let releaseClaimGate: (() => void) | undefined;
+    let enteredClaim: (() => void) | undefined;
+    const claimEntered = new Promise<void>((resolve) => {
+      enteredClaim = resolve;
+    });
+    const claimGate = new Promise<void>((resolve) => {
+      releaseClaimGate = resolve;
+    });
+    const realClaim = store.claimPrWatchOwnership;
+    const claimSpy = vi
+      .spyOn(store, 'claimPrWatchOwnership')
+      .mockImplementationOnce(async (dir, log) => {
+        enteredClaim?.();
+        await claimGate;
+        return realClaim(dir, log);
+      });
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({ bindings: [], partial: false }),
+        actionTemplatesForHost: () => undefined,
+        resolveRuntime: (cwd: string) => registry.getByWorkspaceCwd(cwd),
+        isSessionLive: () => false,
+        wakeSession: async () => ({ kind: 'unavailable' as const }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+      }),
+    });
+    try {
+      // Start drainNow and pause it inside the async claim before onClaimed
+      // has set activeWatchDir. `running` is false, so `isBusy` is the only
+      // signal stopping stopWatch from returning early without releasing.
+      const drainPromise = handle!.drainNow(trustedCwd);
+      await claimEntered;
+      const stopPromise = handle!.stopWatch();
+      releaseClaimGate?.();
+      await Promise.all([drainPromise, stopPromise]);
+      expect(existsSync(path.join(watchDir, 'owner.pid'))).toBe(false);
+    } finally {
+      claimSpy.mockRestore();
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('tracks pr-refresh-tick and pr-watch-drain mid-flight and releases after completion (R1-9)', async () => {
+    const store = await import('./pr-watch-store.js');
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-track-'),
+    );
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const active = new Map<string, number>();
+    const started: string[] = [];
+    const released: string[] = [];
+    const trackBackgroundTask = vi.fn((name: string) => {
+      started.push(name);
+      active.set(name, (active.get(name) ?? 0) + 1);
+      return () => {
+        released.push(name);
+        const next = (active.get(name) ?? 1) - 1;
+        if (next <= 0) active.delete(name);
+        else active.set(name, next);
+      };
+    });
+
+    // Gate both the periodic tick's claim and drainNow's claim so we assert
+    // mid-flight visibility (not just post-completion cleanup).
+    const makeGate = () => {
+      let entered!: () => void;
+      let release!: () => void;
+      const enteredPromise = new Promise<void>((r) => {
+        entered = r;
+      });
+      const gatePromise = new Promise<void>((r) => {
+        release = r;
+      });
+      return { entered, release, enteredPromise, gatePromise };
+    };
+    const drainGate = makeGate();
+    const tickGate = makeGate();
+    const realClaim = store.claimPrWatchOwnership;
+    const claimSpy = vi
+      .spyOn(store, 'claimPrWatchOwnership')
+      .mockImplementationOnce(async (dir, log) => {
+        drainGate.entered();
+        await drainGate.gatePromise;
+        return realClaim(dir, log);
+      })
+      .mockImplementationOnce(async (dir, log) => {
+        tickGate.entered();
+        await tickGate.gatePromise;
+        return realClaim(dir, log);
+      });
+
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      trackBackgroundTask,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        drainEnabled: false,
+      }),
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({ bindings: [], partial: false }),
+        actionTemplatesForHost: () => undefined,
+        resolveRuntime: (cwd: string) => registry.getByWorkspaceCwd(cwd),
+        isSessionLive: () => false,
+        wakeSession: async () => ({ kind: 'unavailable' as const }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+      }),
+    });
+    try {
+      // 1. Mid-flight visibility for pr-watch-drain.
+      const drainPromise = handle!.drainNow(trustedCwd);
+      await drainGate.enteredPromise;
+      expect(active.get('pr-watch-drain')).toBe(1);
+      expect(released).not.toContain('pr-watch-drain');
+      drainGate.release();
+      await drainPromise;
+      expect(started).toContain('pr-watch-drain');
+      expect(released).toContain('pr-watch-drain');
+      expect(active.size).toBe(0);
+
+      // 2. Mid-flight visibility for pr-refresh-tick.
+      const tickAdvance = vi.advanceTimersByTimeAsync(60_000);
+      await tickGate.enteredPromise;
+      expect(active.get('pr-refresh-tick')).toBe(1);
+      expect(released).not.toContain('pr-refresh-tick');
+      tickGate.release();
+      await tickAdvance;
+      await handle?.whenIdle();
+      expect(started).toContain('pr-refresh-tick');
+      expect(released).toContain('pr-refresh-tick');
+      expect(active.size).toBe(0);
+    } finally {
+      claimSpy.mockRestore();
+      vi.useRealTimers();
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('aborts dir-switch release when getPrWatchDeps switches back to the directory mid-release', async () => {
+    const store = await import('./pr-watch-store.js');
+    const dirA = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-switch-a-'));
+    const dirB = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-switch-b-'));
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    let selectedDir = dirA;
+    const makeWatchDeps = (dir: string) => ({
+      watchDir: dir,
+      locks: new PathMutexRegistry(),
+      allowedHosts: new Set(['github.com']),
+      drainEnabled: false,
+    });
+
+    const realRelease = store.releaseOwnedPrWatch;
+    let releaseCalls = 0;
+    const releaseSpy = vi
+      .spyOn(store, 'releaseOwnedPrWatch')
+      .mockImplementation(async (dir, shouldRelease) => {
+        releaseCalls += 1;
+        // Simulate the user/settings switching back to dirA while the tick is
+        // releasing dirA: the guard passed by session-pr-refresh must abort.
+        selectedDir = dirA;
+        return realRelease(dir, shouldRelease);
+      });
+
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => makeWatchDeps(selectedDir),
+    });
+    try {
+      // Tick 1: claims dirA.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await handle?.whenIdle();
+      expect(existsSync(path.join(dirA, 'owner.pid'))).toBe(true);
+
+      // Tick 2: starts with dirB selected (triggering dir-switch release of
+      // dirA), then selectedDir flips back to dirA during releaseOwnedPrWatch.
+      selectedDir = dirB;
+      await vi.advanceTimersByTimeAsync(300_000);
+      await handle?.whenIdle();
+      expect(releaseCalls).toBeGreaterThanOrEqual(1);
+      expect(existsSync(path.join(dirA, 'owner.pid'))).toBe(true);
+    } finally {
+      releaseSpy.mockRestore();
+      vi.useRealTimers();
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(dirA);
+      await removeTempTree(dirB);
+    }
+  });
+
+  it('aborts dir-switch release when a concurrent drainNow retains activeWatchDir while getPrWatchDeps stays on dirB (R1-1)', async () => {
+    const store = await import('./pr-watch-store.js');
+    const dirA = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-drain-a-'));
+    const dirB = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-drain-b-'));
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    let selectedWatchDir = dirA;
+    const makeWatchDeps = (dir: string) => ({
+      watchDir: dir,
+      locks: new PathMutexRegistry(),
+      allowedHosts: new Set(['github.com']),
+      drainEnabled: false,
+    });
+
+    let drainDepsEnabled = false;
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => makeWatchDeps(selectedWatchDir),
+      getPrDrainDeps: () =>
+        drainDepsEnabled
+          ? {
+              watchDir: dirA,
+              locks: new PathMutexRegistry(),
+              scanBindings: async () => ({ bindings: [], partial: false }),
+              actionTemplatesForHost: () => undefined,
+              resolveRuntime: (cwd: string) => registry.getByWorkspaceCwd(cwd),
+              isSessionLive: () => false,
+              wakeSession: async () => ({ kind: 'unavailable' as const }),
+              admitPrompt: async () => ({ deduplicated: false }),
+              readPushedHeads: async () => undefined,
+            }
+          : undefined,
+    });
+    const realRelease = store.releaseOwnedPrWatch;
+    let releaseCalls = 0;
+    let releaseOutcome: Awaited<ReturnType<typeof realRelease>> | undefined;
+    let existsRightAfterRelease: boolean | undefined;
+    const releaseSpy = vi
+      .spyOn(store, 'releaseOwnedPrWatch')
+      .mockImplementation(async (dir, shouldRelease) => {
+        releaseCalls += 1;
+        // getPrWatchDeps still returns dirB; a concurrent drainNow re-claims
+        // dirA (retain-claim, keeping the same owner record) and sets
+        // activeWatchDir = dirA via onClaimed before the release proceeds.
+        drainDepsEnabled = true;
+        await handle!.drainNow(trustedCwd);
+        drainDepsEnabled = false;
+        releaseOutcome = await realRelease(dir, shouldRelease);
+        existsRightAfterRelease = existsSync(path.join(dirA, 'owner.pid'));
+        return releaseOutcome;
+      });
+    try {
+      // Tick 1: claims dirA.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await handle?.whenIdle();
+      expect(existsSync(path.join(dirA, 'owner.pid'))).toBe(true);
+
+      // Tick 2: getPrWatchDeps switches to dirB and stays on dirB, while
+      // drainNow retains dirA during releaseOwnedPrWatch(dirA). Only the
+      // `activeWatchDir !== dirToRelease` conjunct protects dirA/owner.pid.
+      selectedWatchDir = dirB;
+      await vi.advanceTimersByTimeAsync(300_000);
+      await handle?.whenIdle();
+      expect(releaseCalls).toBeGreaterThanOrEqual(1);
+      expect(releaseOutcome).toBe('absent');
+      expect(existsRightAfterRelease).toBe(true);
+      expect(existsSync(path.join(dirA, 'owner.pid'))).toBe(true);
+    } finally {
+      releaseSpy.mockRestore();
+      vi.useRealTimers();
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(dirA);
+      await removeTempTree(dirB);
+    }
+  });
+
+  it('stopWatch aborts and awaits an in-flight refresh tick even when no PR watch was claimed', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+
+    let capturedSignal: AbortSignal | undefined;
+    let releaseFetch!: () => void;
+    const fetchStarted = new Promise<void>((resolve) => {
+      fetchGitHubPullRequestsMock.mockImplementation(
+        async (_cwd, _env, opts) => {
+          capturedSignal = opts?.signal;
+          resolve();
+          await new Promise<void>((done) => {
+            releaseFetch = done;
+          });
+          return { kind: 'failed', message: 'aborted', gitRoot: trustedCwd };
+        },
+      );
+    });
+
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      observationEnabled: false,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await fetchStarted;
+      expect(capturedSignal).toBeDefined();
+      expect(capturedSignal?.aborted).toBe(false);
+
+      let stopSettled = false;
+      const stopping = handle!.stopWatch().then(() => {
+        stopSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(stopSettled).toBe(false);
+
+      releaseFetch();
+      await stopping;
+      expect(stopSettled).toBe(true);
+    } finally {
+      handle?.dispose();
+    }
+  });
+
+  it('stopWatch aborts an in-flight Aone MR sweep mid-view with no further views and no sidecar writes', async () => {
+    const runtime = timerRuntime('aone', trustedCwd, true);
+    await seedAoneTimerWorkspace(runtime, 3);
+    const chatsDir = path.join(
+      new Storage(runtime.workspaceCwd).getProjectDir(),
+      'chats',
+    );
+    const sidecarsBefore = new Map<string, string>();
+    for (const file of (await fsp.readdir(chatsDir)).filter((f) =>
+      f.endsWith('.pr.json'),
+    )) {
+      sidecarsBefore.set(
+        file,
+        await fsp.readFile(path.join(chatsDir, file), 'utf8'),
+      );
+    }
+
+    let viewEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      viewEntered = resolve;
+    });
+    let releaseView!: () => void;
+    const viewGate = new Promise<void>((resolve) => {
+      releaseView = resolve;
+    });
+    const view = vi.fn(async (_repoPath: string, id: number) => {
+      viewEntered();
+      await viewGate;
+      return {
+        number: id,
+        url: `https://code.alibaba-inc.com/jspt/agentic_coding/codereview/${id}`,
+        state: 'merged' as const,
+      };
+    });
+    const backend: AoneMrBackend = { view };
+    const registry = createWorkspaceRegistry([runtime]);
+
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      aoneBackend: backend,
+      observationEnabled: false,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await entered;
+      expect(view).toHaveBeenCalledTimes(1);
+
+      const stopping = handle!.stopWatch();
+      await vi.advanceTimersByTimeAsync(0);
+      releaseView();
+      await stopping;
+
+      expect(view).toHaveBeenCalledTimes(1);
+      for (const [file, before] of sidecarsBefore) {
+        const after = await fsp.readFile(path.join(chatsDir, file), 'utf8');
+        expect(after).toBe(before);
+      }
+    } finally {
+      handle?.dispose();
+    }
+  });
+
+  it('stopWatch aborts an in-flight watch observation after its shutdown wait times out', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-stop-timeout-'),
+    );
+    const now = () => Date.parse('2026-11-08T00:00:00.000Z');
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+
+    let capturedSignal: AbortSignal | undefined;
+    let viewStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      viewStarted = resolve;
+    });
+    let releaseView!: () => void;
+    const viewGate = new Promise<void>((resolve) => {
+      releaseView = resolve;
+    });
+
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      now,
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: async (_url, _cwd, _env, options) => {
+          capturedSignal = options?.signal;
+          viewStarted();
+          await viewGate;
+          return {
+            kind: 'failed' as const,
+            reason: 'gh_failed' as const,
+            message: 'aborted',
+          };
+        },
+        now,
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await started;
+      expect(capturedSignal).toBeDefined();
+      expect(capturedSignal?.aborted).toBe(false);
+
+      const stopping = handle!.stopWatch();
+      // Still within the graceful PR_WATCH_SHUTDOWN_WAIT_MS window: not aborted yet.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      // Once the graceful shutdown window expires, the signal aborts and no
+      // subsequent refresh sweep runs.
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(capturedSignal?.aborted).toBe(true);
+
+      releaseView();
+      await stopping;
+      expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('keeps the graceful stopPrWatch window when dispose() runs before stopWatch() and deduplicates concurrent stopWatch()', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-dispose-before-stop-'),
+    );
+    const now = () => Date.parse('2026-11-08T00:00:00.000Z');
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+
+    let capturedSignal: AbortSignal | undefined;
+    let viewStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      viewStarted = resolve;
+    });
+    let releaseView!: () => void;
+    const viewGate = new Promise<void>((resolve) => {
+      releaseView = resolve;
+    });
+
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      now,
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: async (_url, _cwd, _env, options) => {
+          capturedSignal = options?.signal;
+          viewStarted();
+          await viewGate;
+          return {
+            kind: 'ok' as const,
+            view: {
+              number: 42,
+              url: 'https://github.com/acme/repo/pull/42',
+              title: 'PR 42',
+              state: 'open' as const,
+              headSha: 'a'.repeat(40),
+              mergeable: 'mergeable' as const,
+              checks: 'passing' as const,
+              failingChecks: [],
+            },
+          };
+        },
+        now,
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await started;
+      expect(capturedSignal?.aborted).toBe(false);
+
+      // Mirrors run-qwen-serve.ts where hostDrain invokes dispose() before
+      // appDrains invokes stopWatch().
+      handle!.dispose();
+      expect(capturedSignal?.aborted).toBe(false);
+
+      const p1 = handle!.stopWatch();
+      const p2 = handle!.stopWatch();
+      expect(p1).toBe(p2);
+
+      // Still inside the graceful shutdown window — observation may complete cleanly.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      releaseView();
+      await p1;
+      expect(capturedSignal?.aborted).toBe(true);
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
     }
   });
 });

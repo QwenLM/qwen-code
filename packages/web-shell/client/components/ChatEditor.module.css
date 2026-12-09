@@ -1467,69 +1467,6 @@
   min-height: 44px;
 }
 
-.followupChips {
-  flex-shrink: 0;
-  padding: 8px 0 2px;
-}
-
-.editorShell[data-web-shell-composer-variant='simple'] .followupChips {
-  padding: 4px 6px 6px;
-}
-
-.followupChipList {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.followupChip {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  padding: 4px 12px;
-  border: 1px solid var(--chat-editor-border-color);
-  border-radius: 999px;
-  background: var(--chat-editor-bg-tertiary);
-  color: var(--chat-editor-text-primary);
-  font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 13px;
-  line-height: 1.4;
-  text-align: start;
-  cursor: pointer;
-  transition:
-    background 0.12s ease,
-    border-color 0.12s ease;
-}
-
-.followupChip:not(:disabled):hover {
-  background: var(--chat-editor-bg-primary);
-  border-color: var(--chat-editor-text-dimmed, #666);
-}
-
-.followupChip:focus-visible {
-  outline: 2px solid var(--chat-editor-accent-color, #4a9eff);
-  outline-offset: 2px;
-}
-
-.followupChip:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-@media (pointer: coarse) {
-  .followupChip {
-    min-height: 44px;
-    padding: 8px 14px;
-  }
-}
-
-.followupChipText {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
 /* Chip styling so the bar reads as a tappable button on touch (no hover to
    discover it): the suggestion content is the label, the insert icon and
    container carry the affordance. */
