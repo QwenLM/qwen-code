@@ -245,6 +245,21 @@ describe('managed loop skill parity', () => {
     expect(asset('union').body).toContain(fixed);
     expect(asset('cron').body).toContain(fixed);
     expect(asset('wakeup').body).not.toContain(fixed);
+    // The fixed-interval stop step also tears down the loop's monitor and
+    // makes later notifications stale, but the cron profile has no monitor.
+    const fixedStop =
+      fixed + '; if none or more than one matches, say so and cancel nothing. ';
+    const teardown =
+      'Also call TaskStop on any Monitor or background agent this loop started.';
+    const stale = 'a `<task-notification>` from its monitor or agent, is stale';
+    for (const profile of ['union'] as const) {
+      const b = asset(profile).body;
+      expect(b).toContain(fixedStop + teardown);
+      expect(b).toContain(stale);
+    }
+    expect(asset('cron').body).not.toContain(teardown);
+    expect(asset('cron').body).not.toContain('<task-notification>');
+    expect(asset('cron').body).not.toContain('TaskStop');
   });
 
   it('no body claims the workspace project loop.md file', () => {

@@ -102,7 +102,10 @@ function splitSections(body: string): {
 }
 
 /** Managed wording applied to the fixed-interval Action section (from source). */
-function managedFixedInterval(section: string): string {
+function managedFixedInterval(
+  section: string,
+  profile: ManagedLoopProfile,
+): string {
   let out = sub(
     section,
     '`durable`: `true` if the user\'s language implies persistence ("keep doing this", "set this up permanently", "every day even after restart"). Otherwise omit (defaults to session-only).',
@@ -123,6 +126,21 @@ function managedFixedInterval(section: string): string {
     '| `Nd`               | `0 0 */N * *`          | midnight local on days 1, 1+N, … of each month |',
     "| `Nd`               | `0 0 */N * *`          | midnight UTC on days 1, 1+N, … of each month (pass the user's IANA `timezone` for local midnight) |",
   );
+  // The Managed cron profile has no Monitor/background-agent lane, so the
+  // fixed-interval stop step drops the teardown and stale-notification clauses
+  // there (the cron body must also not name LoopWakeup or TaskStop).
+  if (profile === 'cron') {
+    out = sub(
+      out,
+      'Also call TaskStop on any Monitor or background agent this loop started. ',
+      '',
+    );
+    out = sub(
+      out,
+      ' After a processed stop, any later tick of this loop, including a `<task-notification>` from its monitor or agent, is stale: do not resume the task, restart the monitor, or re-arm; say the loop is stopped.',
+      '',
+    );
+  }
   return out;
 }
 
@@ -323,7 +341,7 @@ export function buildManagedLoopSkill(
         '- `check every PR` → no interval; ask for one ("every" is not followed by a time expression)\n' +
         '- `5m` → fixed-interval autonomous loop (interval `5m`)\n',
     );
-    parts.push(managedFixedInterval(get(FIXED_INTERVAL)));
+    parts.push(managedFixedInterval(get(FIXED_INTERVAL), profile));
     // Cron fires do not expand sentinels and the model cannot open the home
     // file, so there is no loop.md task-file mode here; the autonomous loop is a
     // natural-language steward instruction the model executes each fire.
@@ -385,7 +403,7 @@ export function buildManagedLoopSkill(
         '- `5m` → fixed-interval autonomous loop (interval `5m`, natural-language steward prompt)\n',
     );
     parts.push(get(SELF_PACED));
-    parts.push(managedFixedInterval(get(FIXED_INTERVAL)));
+    parts.push(managedFixedInterval(get(FIXED_INTERVAL), profile));
     // loop.md task-file mode is self-paced only on Managed: the wakeup fire
     // resolves the sentinel, while a cron fire neither expands it nor lets the
     // model open the home file, so the cron half carries no loop.md mode.

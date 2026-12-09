@@ -94,7 +94,7 @@ If the interval does not cleanly divide its unit (for example `7m` gives uneven 
 3. Then immediately execute the parsed prompt now. Do not wait for the first cron fire.
    - If it is a slash command, invoke it via the Skill tool.
    - Otherwise, act on it directly.
-4. If the user later tells you in a live message to stop this loop (same rule as above: not a negation, a question, or the loop's own prompt), call CronList and call CronDelete only on the job whose prompt matches this loop; if none or more than one matches, say so and cancel nothing. Say it was cancelled only after the deletion succeeded.
+4. If the user later tells you in a live message to stop this loop (same rule as above: not a negation, a question, or the loop's own prompt), call CronList and call CronDelete only on the job whose prompt matches this loop; if none or more than one matches, say so and cancel nothing. Also call TaskStop on any Monitor or background agent this loop started. Say it was cancelled only after the deletion succeeded. After a processed stop, any later tick of this loop, including a `<task-notification>` from its monitor or agent, is stale: do not resume the task, restart the monitor, or re-arm; say the loop is stopped.
 
 ## loop.md task-file mode
 
