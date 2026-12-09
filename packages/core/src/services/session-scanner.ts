@@ -121,6 +121,7 @@ interface SigkillStreakEntry {
 
 const failedBinaryReasons = new Map<string, string>();
 const consecutiveSigkillCounts = new Map<string, SigkillStreakEntry>();
+const resolvedCandidateAliases = new Map<string, Set<string>>();
 
 // Memoizes the expensive native-package resolution per target so status polls
 // stay in-memory. Only a candidate that exists is cached: the updater can adopt
@@ -228,8 +229,16 @@ function setSigkillStreak(binary: string, entry: SigkillStreakEntry): void {
 function retireSessionScannerBinary(binary: string, reason: string): void {
   if (failedBinaryReasons.has(binary)) return;
   failedBinaryReasons.set(binary, reason);
-  // Also index the pre-realpath env override candidate when it resolves to this
-  // exact binary, so lookupRetiredReason survives if EDR removes the target.
+  // Index pre-realpath candidates (env override, pnpm/vendor symlinks) recorded
+  // during resolution so lookupRetiredReason survives if EDR removes the target.
+  const aliases = resolvedCandidateAliases.get(binary);
+  if (aliases) {
+    for (const alias of aliases) {
+      if (!failedBinaryReasons.has(alias)) {
+        failedBinaryReasons.set(alias, reason);
+      }
+    }
+  }
   const envOverride = process.env['QWEN_SESSION_SCAN_BIN']?.trim();
   if (envOverride && !failedBinaryReasons.has(envOverride)) {
     let matches = envOverride === binary;
@@ -372,6 +381,7 @@ export interface RustProjectIdScanOptions {
 export function resetSessionScannerCacheForTesting(): void {
   failedBinaryReasons.clear();
   consecutiveSigkillCounts.clear();
+  resolvedCandidateAliases.clear();
   transientFailureStates.clear();
   sessionScannerPathCache.clear();
   execFileImpl = execFile;
@@ -472,6 +482,14 @@ export function resolveSessionScanner(
   }
   if (failedBinaryReasons.has(resolved)) {
     return undefined;
+  }
+  if (candidate !== resolved) {
+    let aliases = resolvedCandidateAliases.get(resolved);
+    if (!aliases) {
+      aliases = new Set();
+      resolvedCandidateAliases.set(resolved, aliases);
+    }
+    aliases.add(candidate);
   }
   if (process.platform !== 'win32' && requestedPath === undefined) {
     try {
