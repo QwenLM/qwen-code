@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
@@ -11,7 +12,11 @@ import type { ExtensionInstallMetadata } from '../config/config.js';
 import { QWEN_DIR } from '../utils/paths.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { realPathWithin } from './gemini-converter.js';
-import { canonicalizeWorkspacePath } from './extension-store.js';
+import {
+  canonicalizeWorkspacePath,
+  type ExtensionActivation,
+  type ExtensionActivationResult,
+} from './extension-store.js';
 
 export const WORKSPACE_EXTENSIONS_FILENAME = 'extensions.json';
 export const WORKSPACE_EXTENSIONS_SCHEMA_VERSION = 1;
@@ -615,4 +620,157 @@ export function resolveWorkspaceCommitDeclaration(
         }
       : { scope: 'user' as const };
   return { declaration, commitActivation };
+}
+
+export function resolveWorkspaceManifestActivation(
+  manifest: WorkspaceExtensionsManifest | null,
+  manifestError: string | undefined,
+  identity: { id: string; name: string },
+  baseActivation: ExtensionActivationResult,
+  resolveId: (
+    name: string,
+    declaration: WorkspaceExtensionDeclaration,
+  ) => string,
+  cliOverride?: boolean,
+): ExtensionActivationResult {
+  const declared = findWorkspaceExtensionDeclaration(manifest, identity.name);
+  if (declared) {
+    const declaredId = resolveId(declared.name, declared.declaration);
+    if (identity.id !== declaredId) {
+      return {
+        ...baseActivation,
+        workspace: 'disabled',
+        effective: 'disabled',
+        source: 'workspace_override',
+      };
+    }
+    if (cliOverride !== undefined) {
+      return {
+        ...baseActivation,
+        effective: cliOverride ? 'enabled' : 'disabled',
+        source: 'cli_override',
+      };
+    }
+    const effective: ExtensionActivation =
+      declared.declaration.enabled !== false ? 'enabled' : 'disabled';
+    return {
+      ...baseActivation,
+      workspace: effective,
+      effective,
+      source: 'workspace_override',
+    };
+  }
+  if (cliOverride !== undefined) {
+    return {
+      ...baseActivation,
+      effective: cliOverride ? 'enabled' : 'disabled',
+      source: 'cli_override',
+    };
+  }
+  if (manifestError) {
+    return {
+      ...baseActivation,
+      workspace: 'disabled',
+      effective: 'disabled',
+      source: 'workspace_override',
+    };
+  }
+  return baseActivation;
+}
+
+export function resolveWorkspaceManifestActivationForName(
+  manifest: WorkspaceExtensionsManifest | null,
+  manifestError: string | undefined,
+  name: string,
+  resolveId: (
+    declaredName: string,
+    declaration: WorkspaceExtensionDeclaration,
+  ) => string,
+  getByIdentity: (identity: {
+    id: string;
+    name: string;
+  }) => ExtensionActivationResult,
+  cliOverride?: boolean,
+): ExtensionActivationResult | null {
+  const declared = findWorkspaceExtensionDeclaration(manifest, name);
+  if (declared) {
+    return getByIdentity({
+      id: resolveId(declared.name, declared.declaration),
+      name: declared.name,
+    });
+  }
+  if (!manifestError) return null;
+  return {
+    default: 'enabled',
+    workspace: 'disabled',
+    effective: cliOverride ? 'enabled' : 'disabled',
+    source: cliOverride !== undefined ? 'cli_override' : 'workspace_override',
+  };
+}
+
+export function getWorkspaceManifestRevision(
+  workspaceDir: string,
+  trusted: boolean,
+): string | null {
+  if (!trusted) return null;
+  const filePath = getWorkspaceExtensionsManifestPath(workspaceDir);
+  try {
+    fs.lstatSync(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+  }
+  try {
+    assertWorkspacePathConfined(workspaceDir, filePath);
+    const raw = fs.readFileSync(filePath);
+    return createHash('sha256').update(raw).digest('hex').slice(0, 16);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    return createHash('sha256')
+      .update(`invalid:${msg}`)
+      .digest('hex')
+      .slice(0, 16);
+  }
+}
+
+export async function syncDeclaredWorkspaceExtensions<
+  TExtension extends { id: string },
+>(params: {
+  manifest: WorkspaceExtensionsManifest | null;
+  manifestError: string | undefined;
+  diagnostics: readonly WorkspaceExtensionDiagnostic[];
+  workspaceDir: string;
+  install: (metadata: ExtensionInstallMetadata) => Promise<TExtension>;
+}): Promise<{ installed: TExtension[]; alreadyPresent: string[] }> {
+  if (params.manifestError) throw new Error(params.manifestError);
+  if (!params.manifest) return { installed: [], alreadyPresent: [] };
+  const missingByName = new Map(
+    params.diagnostics
+      .filter((item) => item.kind === 'missing' && item.name)
+      .map((item) => [item.name!.toLowerCase(), item]),
+  );
+  const installed: TExtension[] = [];
+  const alreadyPresent: string[] = [];
+  for (const [name, declaration] of Object.entries(
+    params.manifest.extensions,
+  )) {
+    if (declaration.enabled === false) continue;
+    const missing = missingByName.get(name.toLowerCase());
+    if (!missing) {
+      alreadyPresent.push(name);
+      continue;
+    }
+    const metadata = resolveDeclaredInstallMetadata(
+      name,
+      declaration,
+      params.workspaceDir,
+    );
+    const ext = await params.install({ ...metadata, versionKey: undefined });
+    if (missing.expectedExtensionId && ext.id !== missing.expectedExtensionId) {
+      throw new Error(
+        `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
+      );
+    }
+    installed.push(ext);
+  }
+  return { installed, alreadyPresent };
 }

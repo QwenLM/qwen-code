@@ -48,6 +48,7 @@ export interface ExtensionPolicy {
   versionSlot?: string;
   artifactGeneration?: number;
   declarationOnly?: true;
+  declarationOwned?: true;
   preserveActivationOnNextInstall?: true;
   defaultActivation: ExtensionActivation;
   workspaceOverrides: Record<string, WorkspaceActivation>;
@@ -697,6 +698,8 @@ function parseState(
           parsed.artifactGeneration >= 0)) &&
       (parsed.declarationOnly === undefined ||
         parsed.declarationOnly === true) &&
+      (parsed.declarationOwned === undefined ||
+        parsed.declarationOwned === true) &&
       (parsed.preserveActivationOnNextInstall === undefined ||
         parsed.preserveActivationOnNextInstall === true) &&
       (parsed.defaultActivation === 'enabled' ||
@@ -1443,10 +1446,22 @@ export class ExtensionStore {
   async commitArtifact(
     input: CommitExtensionArtifactInput,
   ): Promise<ExtensionStoreSnapshot> {
-    return await this.withWritableLock(this.artifactCommitOperation(input));
+    const lockWorkspace =
+      input.operation === 'install' &&
+      input.versionSlot !== undefined &&
+      input.initialActivation?.scope === 'workspace'
+        ? canonicalizeWorkspacePath(input.initialActivation.workspacePath)
+        : undefined;
+    return await this.withWritableLock(
+      this.artifactCommitOperation(input, lockWorkspace),
+      lockWorkspace,
+    );
   }
 
-  private artifactCommitOperation(input: CommitExtensionArtifactInput) {
+  private artifactCommitOperation(
+    input: CommitExtensionArtifactInput,
+    lockWorkspace?: string,
+  ) {
     assertIdentity(input.identity);
     if (
       input.versionSlot !== undefined &&
@@ -1520,7 +1535,12 @@ export class ExtensionStore {
       if (isIdempotentReuse) {
         const initial = input.initialActivation!;
         if (initial.scope === 'workspace' && initial.declarationOwned) {
-          return snapshot;
+          if (currentPolicy.declarationOwned) return snapshot;
+          const targetSnapshot = structuredClone(snapshot);
+          targetSnapshot.extensions[input.identity.id]!.declarationOwned = true;
+          targetSnapshot.generation = snapshot.generation + 1;
+          await this.writeSnapshotUnlocked(targetSnapshot, lockWorkspace);
+          return targetSnapshot;
         }
         const targetSnapshot = structuredClone(snapshot);
         const policy = targetSnapshot.extensions[input.identity.id]!;
@@ -1537,7 +1557,7 @@ export class ExtensionStore {
           policy.defaultActivation = 'enabled';
         }
         targetSnapshot.generation = snapshot.generation + 1;
-        await this.writeSnapshotUnlocked(targetSnapshot);
+        await this.writeSnapshotUnlocked(targetSnapshot, lockWorkspace);
         return targetSnapshot;
       }
       const sameNamePolicies = Object.entries(snapshot.extensions).filter(
@@ -1649,7 +1669,9 @@ export class ExtensionStore {
             policy.versionSlot = versionSlot;
             const initial = input.initialActivation!;
             if (initial.scope === 'workspace') {
-              if (!initial.declarationOwned) {
+              if (initial.declarationOwned) {
+                policy.declarationOwned = true;
+              } else {
                 this.setWorkspacePolicyActivation(
                   targetSnapshot,
                   policy,
@@ -1673,6 +1695,9 @@ export class ExtensionStore {
           targetSnapshot.extensions[input.identity.id] = {
             name: input.identity.name,
             ...(versionSlot ? { versionSlot } : {}),
+            ...(initial.scope === 'workspace' && initial.declarationOwned
+              ? { declarationOwned: true as const }
+              : {}),
             artifactGeneration: targetSnapshot.generation + 1,
             defaultActivation:
               initial.scope === 'user' ? 'enabled' : 'disabled',
@@ -1824,7 +1849,7 @@ export class ExtensionStore {
         journal.phase = 'artifact_swapped';
         await this.writeJournalUnlocked(journalPath, journal);
 
-        await this.writeSnapshotUnlocked(targetSnapshot);
+        await this.writeSnapshotUnlocked(targetSnapshot, lockWorkspace);
         stateCommitted = true;
         journal.phase = 'state_committed';
         try {
@@ -2088,7 +2113,12 @@ export class ExtensionStore {
       const pruned: PrunedExtensionVersion[] = [];
       for (const [id, policy] of Object.entries(targetSnapshot.extensions)) {
         if (uninstall) continue;
-        if (!policy.versionSlot || policy.declarationOnly) continue;
+        if (
+          !policy.versionSlot ||
+          policy.declarationOnly ||
+          policy.declarationOwned
+        )
+          continue;
         if (options.protectedIds?.has(id)) continue;
         const hasWorkspaceRefs =
           Object.keys(policy.workspaceOverrides).length > 0;

@@ -571,11 +571,10 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       (await mgr.getExtensionStoreSnapshot()).extensions[installed.id],
     ).toBeDefined();
 
-    // Once removed from .qwen/extensions.json, explicit prune reclaims the unused slot.
+    // Reference-based pruning of declaration-owned slots is retired because
+    // another workspace's manifest may still reference the shared artifact.
     const pruneReclaimed = await mgr.pruneUnusedVersions();
-    expect(pruneReclaimed.pruned.map((item) => item.id)).toEqual([
-      installed.id,
-    ]);
+    expect(pruneReclaimed.pruned).toEqual([]);
   });
 
   it('syncWorkspaceExtensions installs missing declarations with integrity verification and rejects untrusted workspaces', async () => {
@@ -583,8 +582,8 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       await setupHarness();
     const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
 
-    // Compute exact versionKey by installing once in wsMain, then pruning so the
-    // shared store no longer has the artifact before wsWorktree runs sync.
+    // Compute exact versionKey via a local-only install in wsMain, then prune
+    // so the shared store no longer has the artifact before wsWorktree syncs.
     const mgrMain = await makeManager(wsMain, true);
     const installed = await mgrMain.installExtension(
       { type: 'local', source: srcV2 },
@@ -596,7 +595,6 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
         scope: 'workspace',
         workspacePath: wsMain,
         versioned: true,
-        declarationOwned: true,
       },
     );
     const versionKey = installed.installMetadata!.versionKey!;
@@ -629,15 +627,14 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(mgrWorktree.getLoadedExtensions()[0]!.id).toBe(installed.id);
 
     // Tampering with source content causes integrity mismatch on sync.
-    await mgrWorktree.uninstallExtension('foo', false, wsWorktree);
-    await mgrWorktree.pruneUnusedVersions();
-    await fs.writeFile(path.join(srcV2, 'tampered.txt'), 'changed');
+    const srcTamper = await createLocalSource(sourcesDir, 'bar', '1.0.0');
+    await fs.writeFile(path.join(srcTamper, 'tampered.txt'), 'changed');
     await writeWorkspaceExtensionsManifest(wsWorktree, {
       version: 1,
       extensions: {
-        foo: {
-          source: { type: 'local', source: srcV2 },
-          versionKey,
+        bar: {
+          source: { type: 'local', source: srcTamper },
+          versionKey: 'local:1.0.0:000000000000',
           enabled: true,
         },
       },
@@ -741,5 +738,192 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(env['MODE']).toBe('host-workspace-override');
     // Sensitive key declared in .qwen/extensions.json is never applied.
     expect(env['API_TOKEN']).not.toBe('leaked-in-repo');
+  });
+
+  it('reports and mutates manifest-backed workspace activation consistently across catalog and store reads', async () => {
+    const { sourcesDir, wsMain, wsWorktree, makeManager } =
+      await setupHarness();
+    const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+    const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
+
+    const mgrA = await makeManager(wsMain, true);
+    const v1 = await mgrA.installExtension(
+      { type: 'local', source: srcV1 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+    const mgrB = await makeManager(wsWorktree, true);
+    const v2 = await mgrB.installExtension(
+      { type: 'local', source: srcV2 },
+      undefined,
+      undefined,
+      wsWorktree,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsWorktree,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+
+    const catalogB = await mgrB.refreshCatalogSnapshot();
+    expect(catalogB.extensions.map((ext) => ext.id)).toEqual([v2.id]);
+    const actBefore = mgrB.getExtensionActivationForIdentityFromSnapshot(
+      { id: v2.id, name: 'foo' },
+      catalogB.snapshot,
+      wsWorktree,
+    );
+    expect(actBefore.default).toBe('disabled');
+    expect(actBefore.workspace).toBe('enabled');
+    expect(actBefore.effective).toBe('enabled');
+    expect(actBefore.source).toBe('workspace_override');
+
+    await mgrB.setExtensionWorkspaceActivation(v2.id, wsWorktree, 'disabled');
+    expect(
+      readWorkspaceExtensionsManifest(wsWorktree).manifest?.extensions['foo']
+        ?.enabled,
+    ).toBe(false);
+    const catalogBAfter = await mgrB.refreshCatalogSnapshot();
+    const actAfter = mgrB.getExtensionActivationForIdentityFromSnapshot(
+      { id: v2.id, name: 'foo' },
+      catalogBAfter.snapshot,
+      wsWorktree,
+    );
+    expect(actAfter.effective).toBe('disabled');
+
+    // Workspace A remains untouched on v1.
+    await mgrA.refreshCache();
+    expect(mgrA.getLoadedExtensions().map((ext) => ext.id)).toEqual([v1.id]);
+    expect(mgrA.getLoadedExtensions()[0]!.isActive).toBe(true);
+  });
+
+  it('allows workspace B to bind cached v2 and install uncached v3 while workspace A holds a turn lease, preserves binding on prepare failure, and protects declaration-owned slots from cross-workspace prune', async () => {
+    const { sourcesDir, wsMain, wsWorktree, makeManager } =
+      await setupHarness();
+    const root = path.dirname(wsMain);
+    const wsThird = path.join(root, 'ws-third');
+    await fs.mkdir(wsThird, { recursive: true });
+    const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+    const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
+    const srcV3 = await createLocalSource(sourcesDir, 'foo', '3.0.0');
+
+    const mgrA = await makeManager(wsMain, true);
+    const v1 = await mgrA.installExtension(
+      { type: 'local', source: srcV1 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+    // Pre-cache v2 in the shared store via wsThird before A begins its turn.
+    const mgrThird = await makeManager(wsThird, true);
+    const v2 = await mgrThird.installExtension(
+      { type: 'local', source: srcV2 },
+      undefined,
+      undefined,
+      wsThird,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsThird,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+
+    const mgrALive = await makeManager(wsMain, true);
+    const snapshotA = await mgrALive.getExtensionStoreSnapshot();
+    const releaseA = await mgrALive.acquireTurnExtensionLease(
+      snapshotA.generation,
+    );
+    try {
+      const mgrB = await makeManager(wsWorktree, true);
+      // 1. Workspace B binds already-cached v2 while A holds a turn lease.
+      const boundV2 = await mgrB.installExtension(
+        { type: 'local', source: srcV2 },
+        undefined,
+        undefined,
+        wsWorktree,
+        undefined,
+        {
+          scope: 'workspace',
+          workspacePath: wsWorktree,
+          versioned: true,
+          declarationOwned: true,
+        },
+      );
+      expect(boundV2.id).toBe(v2.id);
+      expect(mgrB.getLoadedExtensions()[0]!.isActive).toBe(true);
+
+      // 2. Workspace B installs brand-new uncached v3 while A still holds its lease.
+      const installedV3 = await mgrB.installExtension(
+        { type: 'local', source: srcV3 },
+        undefined,
+        undefined,
+        wsWorktree,
+        undefined,
+        {
+          scope: 'workspace',
+          workspacePath: wsWorktree,
+          versioned: true,
+          declarationOwned: true,
+        },
+      );
+      expect(installedV3.version).toBe('3.0.0');
+      expect(mgrB.getLoadedExtensions().map((ext) => ext.id)).toEqual([
+        installedV3.id,
+      ]);
+
+      // 3. A failed prepare preserves workspace B's existing valid v3 binding.
+      await expect(
+        mgrB.prepareExtensionInstall({
+          installMetadata: {
+            type: 'local',
+            source: path.join(sourcesDir, 'does-not-exist'),
+          },
+          cwd: wsWorktree,
+          initialActivation: {
+            scope: 'workspace',
+            workspacePath: wsWorktree,
+            versioned: true,
+            declarationOwned: true,
+          },
+        }),
+      ).rejects.toThrow();
+      expect(
+        readWorkspaceExtensionsManifest(wsWorktree).manifest?.extensions['foo']
+          ?.versionKey,
+      ).toBe(installedV3.installMetadata!.versionKey);
+
+      // Workspace A still runs v1 untouched during its turn.
+      expect(mgrALive.getLoadedExtensions().map((ext) => ext.id)).toEqual([
+        v1.id,
+      ]);
+      expect(mgrALive.getLoadedExtensions()[0]!.isActive).toBe(true);
+    } finally {
+      await releaseA();
+    }
+
+    // 4. Pruning from an unrelated empty workspace must not delete declaration-owned slots.
+    const wsEmpty = path.join(root, 'ws-empty');
+    await fs.mkdir(wsEmpty, { recursive: true });
+    const mgrEmpty = await makeManager(wsEmpty, true);
+    const pruneResult = await mgrEmpty.pruneUnusedVersions();
+    expect(pruneResult.pruned).toEqual([]);
   });
 });

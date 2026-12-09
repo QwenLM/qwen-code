@@ -3320,4 +3320,143 @@ describe('extension management v2 REST', () => {
       await fsp.rm(h.scratch, { recursive: true, force: true });
     }
   });
+
+  it('supports versioned workspace install via POST /extensions/install, refreshes only the target workspace, and tracks manifest readiness in GET /workspaces/:workspace/extensions', async () => {
+    const h = await makeHarness();
+    mockExtensionManager();
+    const source = path.join(h.scratch, 'local-versioned-ext');
+    await fsp.mkdir(source);
+    const prepareInstall = vi
+      .spyOn(ExtensionManager.prototype, 'prepareExtensionInstall')
+      .mockResolvedValue({} as never);
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'commitPreparedExtension',
+    ).mockResolvedValue({
+      identity: { id: extensionId, name: 'local-versioned-ext' },
+      version: '2.0.0',
+      versionKey: 'local:2.0.0:abc123',
+      versionSlot: '2.0.0-abc123',
+      generation: 9,
+    } as never);
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'disposePreparedExtension',
+    ).mockResolvedValue();
+    try {
+      const started = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source,
+            consent: true,
+            activation: {
+              scope: 'workspace',
+              workspaceId: h.secondary.workspaceId,
+              versioned: true,
+            },
+          }),
+      );
+      expect(started.status).toBe(202);
+      await expect(
+        pollOperation(h.app, started.body.operationId),
+      ).resolves.toMatchObject({
+        status: 'succeeded',
+        result: {
+          status: 'installed',
+          extensionId,
+          name: 'local-versioned-ext',
+          version: '2.0.0',
+          versionKey: 'local:2.0.0:abc123',
+          versionSlot: '2.0.0-abc123',
+        },
+      });
+      expect(prepareInstall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cwd: h.secondary.workspaceCwd,
+          initialActivation: {
+            scope: 'workspace',
+            workspacePath: h.secondary.workspaceCwd,
+            versioned: true,
+            declarationOwned: true,
+          },
+        }),
+      );
+      // Only the target workspace runtime is refreshed; primary is untouched.
+      expect(
+        h.secondary.bridge.refreshExtensionsForAllSessions,
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        h.primary.bridge.refreshExtensionsForAllSessions,
+      ).not.toHaveBeenCalled();
+
+      // Editing secondary's .qwen/extensions.json advances desiredGeneration
+      // and desiredManifestRevision until secondary refreshes.
+      const beforeEdit = await auth(
+        request(h.app).get(
+          `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`,
+        ),
+      );
+      expect(beforeEdit.status).toBe(200);
+      expect(beforeEdit.body.appliedManifestRevision).toBeNull();
+
+      await fsp.mkdir(path.join(h.secondary.workspaceCwd, '.qwen'), {
+        recursive: true,
+      });
+      await fsp.writeFile(
+        path.join(h.secondary.workspaceCwd, '.qwen', 'extensions.json'),
+        JSON.stringify({
+          version: 1,
+          extensions: {
+            'local-versioned-ext': {
+              source: { type: 'local', source: './ext' },
+              versionKey: 'local:2.0.0:abc123',
+              enabled: true,
+            },
+          },
+        }),
+      );
+
+      const afterEdit = await auth(
+        request(h.app).get(
+          `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`,
+        ),
+      );
+      expect(afterEdit.status).toBe(200);
+      expect(afterEdit.body.desiredManifestRevision).toBeTypeOf('string');
+      expect(afterEdit.body.desiredManifestRevision).not.toBe(
+        afterEdit.body.appliedManifestRevision,
+      );
+      expect(afterEdit.body.desiredGeneration).toBeGreaterThan(
+        beforeEdit.body.desiredGeneration,
+      );
+
+      const refreshOp = await auth(
+        request(h.app)
+          .post(
+            `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions/refresh`,
+          )
+          .send({}),
+      );
+      expect(refreshOp.status).toBe(202);
+      await expect(
+        pollOperation(h.app, refreshOp.body.operationId),
+      ).resolves.toMatchObject({ status: 'succeeded' });
+
+      const afterRefresh = await auth(
+        request(h.app).get(
+          `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`,
+        ),
+      );
+      expect(afterRefresh.status).toBe(200);
+      expect(afterRefresh.body.appliedGeneration).toBe(
+        afterRefresh.body.desiredGeneration,
+      );
+      expect(afterRefresh.body.appliedManifestRevision).toBe(
+        afterRefresh.body.desiredManifestRevision,
+      );
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
 });
