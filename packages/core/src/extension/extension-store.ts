@@ -2031,6 +2031,19 @@ export class ExtensionStore {
   }
 
   /**
+   * Marks an installed slot as owned by a workspace `.qwen/extensions.json`
+   * declaration so `pruneUnusedVersions` never reclaims it from reference
+   * counting. Used when a declaration adopts an already-cached artifact.
+   */
+  async markDeclarationOwned(
+    identity: ExtensionIdentity,
+  ): Promise<ExtensionStoreSnapshot> {
+    return await this.mutate(identity, (policy) => {
+      policy.declarationOwned = true;
+    });
+  }
+
+  /**
    * Reclaims unreferenced versioned slots under `versionsDir`.
    * An uninstall only detaches the current workspace and keeps the artifact.
    * Never removes primary non-versioned extensions under `extensionsDir`.

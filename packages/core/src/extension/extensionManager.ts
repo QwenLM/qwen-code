@@ -4374,37 +4374,48 @@ export class ExtensionManager {
     try {
       const currentDir = cwd ?? this.workspaceDir;
       if (!isUpdate && this.isWorkspaceTrusted) {
-        const removed = await removeWorkspaceExtensionDeclaration(
-          currentDir,
-          extensionIdentifier,
-        );
-        if (removed.removed && removed.declaration && removed.name) {
-          const declaredId = resolveDeclaredExtensionId(
-            removed.name,
-            removed.declaration,
+        const currentManifest = this.readTrustedWorkspaceManifest();
+        const declared = currentManifest.error
+          ? undefined
+          : findWorkspaceExtensionDeclaration(
+              currentManifest.manifest,
+              extensionIdentifier,
+            );
+        if (declared) {
+          const removed = await removeWorkspaceExtensionDeclaration(
             currentDir,
+            extensionIdentifier,
           );
-          const envPath = this.extensionStore.workspaceEnvFilePath(
-            declaredId,
-            currentDir,
-          );
-          await fs.promises.rm(envPath, { force: true }).catch(() => undefined);
-          await clearWorkspaceExtensionSettings(removed.name, declaredId, {
-            workspaceDir: currentDir,
-            workspaceEnvFilePath: envPath,
-          }).catch(() => undefined);
-          if (
-            canonicalizeWorkspacePath(currentDir) ===
-            canonicalizeWorkspacePath(this.workspaceDir)
-          ) {
-            this.workspaceManifest = removed.manifest;
+          if (removed.removed && removed.declaration && removed.name) {
+            const declaredId = resolveDeclaredExtensionId(
+              removed.name,
+              removed.declaration,
+              currentDir,
+            );
+            const envPath = this.extensionStore.workspaceEnvFilePath(
+              declaredId,
+              currentDir,
+            );
+            await fs.promises
+              .rm(envPath, { force: true })
+              .catch(() => undefined);
+            await clearWorkspaceExtensionSettings(removed.name, declaredId, {
+              workspaceDir: currentDir,
+              workspaceEnvFilePath: envPath,
+            }).catch(() => undefined);
+            if (
+              canonicalizeWorkspacePath(currentDir) ===
+              canonicalizeWorkspacePath(this.workspaceDir)
+            ) {
+              this.workspaceManifest = removed.manifest;
+            }
+            const snapshot = await this.extensionStore.readSnapshot();
+            onCommitted?.(snapshot.generation);
+            this.applyStoreActivation(snapshot);
+            const warning =
+              await this.refreshToolsAfterActivation(extensionIdentifier);
+            return warning ? { ...snapshot, warnings: [warning] } : snapshot;
           }
-          const snapshot = await this.extensionStore.readSnapshot();
-          onCommitted?.(snapshot.generation);
-          this.applyStoreActivation(snapshot);
-          const warning =
-            await this.refreshToolsAfterActivation(extensionIdentifier);
-          return warning ? { ...snapshot, warnings: [warning] } : snapshot;
         }
       }
       const extension = isUpdate
@@ -4472,6 +4483,20 @@ export class ExtensionManager {
       const missing = missingByName.get(name.toLowerCase());
       if (!missing) {
         alreadyPresent.push(name);
+        const declaredId = resolveDeclaredExtensionId(
+          name,
+          declaration,
+          this.workspaceDir,
+        );
+        const loaded = this.getAllLoadedExtensions().find(
+          (extension) => extension.id === declaredId,
+        );
+        if (loaded) {
+          await this.extensionStore.markDeclarationOwned({
+            id: declaredId,
+            name: loaded.name,
+          });
+        }
         continue;
       }
       const metadata = resolveDeclaredInstallMetadata(
