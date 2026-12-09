@@ -28,6 +28,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicWorkspace;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.SessionCapabilities;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.UserShellCommandResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellContentPart;
@@ -799,6 +800,24 @@ public class ManagedAgentService implements UserMessagePolicy {
                 throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
             }
             extensionSelection = extensionPackages.authorizeSelection(tenantId, actorId, selectedWorkspace.workspaceId(), extensionPins);
+            if (!harness.supportsSkillAllowedTools()
+                    && extensionPackages.requiresSkillAllowedToolsCapability(
+                            tenantId, selectedWorkspace.workspaceId(), extensionPins)) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "The Hosted Harness does not support Skill allowedTools.");
+            }
+            if (!harness.supportsMcpTrust()
+                    && extensionPackages.requiresMcpTrustCapability(
+                            tenantId, selectedWorkspace.workspaceId(), extensionPins)) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "The Hosted Harness does not support extension MCP trust.");
+            }
+            if (!harness.supportsSubagentApprovalMode()
+                    && extensionPackages.requiresSubagentApprovalModeCapability(
+                            tenantId, selectedWorkspace.workspaceId(), extensionPins)) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "The Hosted Harness does not support extension subagent approvalMode.");
+            }
         }
         boolean approvalSelectionSupported = harness.supportsApprovalSelection()
                 && ("qwen-code".equals(agentId) || harness.supportsAgentDefinitionApprovalSelection());
@@ -2195,6 +2214,25 @@ public class ManagedAgentService implements UserMessagePolicy {
                     "The Session does not admit a terminal.");
         }
         return session;
+    }
+
+    public String requireIdleForUserShell(String tenantId, String sessionId, String executionId) {
+        return store.requireIdleForUserShell(tenantId, sessionId, executionId);
+    }
+
+    /** Records a completed user-initiated shell command into the Session public event stream. */
+    public void recordUserShellCompleted(String tenantId, String sessionId,
+            UserShellCommandResult result) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("id", result.executionId());
+        data.put("command", result.command());
+        data.put("output", result.output());
+        data.put("exitCode", result.exitCode());
+        data.put("truncated", result.truncated());
+        data.put("timedOut", result.timedOut());
+        data.put("aborted", result.aborted());
+        store.appendPublicEventIfAbsent(tenantId, sessionId, null,
+                "user_shell.completed", data, false, result.executionId());
     }
 
     /**

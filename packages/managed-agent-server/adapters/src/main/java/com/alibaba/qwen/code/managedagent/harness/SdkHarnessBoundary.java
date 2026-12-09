@@ -10,6 +10,7 @@ import java.io.InputStream;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /** Converts SDK failures at the adapter boundary, including deferred stream reads. */
@@ -191,6 +192,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public void observeTerminal(String tenantId, String sessionId, String bootId, String promptId) {
+        delegate.observeTerminal(tenantId, sessionId, bootId, promptId);
+    }
+
+    @Override
     public String pullHolderBoot(String tenantId, String sessionId) {
         return call(() -> delegate.pullHolderBoot(tenantId, sessionId));
     }
@@ -277,6 +283,21 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean supportsSessionExtensions() {
         return call(delegate::supportsSessionExtensions);
+    }
+
+    @Override
+    public boolean supportsSkillAllowedTools() {
+        return call(delegate::supportsSkillAllowedTools);
+    }
+
+    @Override
+    public boolean supportsMcpTrust() {
+        return call(delegate::supportsMcpTrust);
+    }
+
+    @Override
+    public boolean supportsSubagentApprovalMode() {
+        return call(delegate::supportsSubagentApprovalMode);
     }
 
     @Override
@@ -456,8 +477,10 @@ public final class SdkHarnessBoundary implements HarnessConnector {
 
     @Override
     public Admission submit(String tenantId, String sessionId, String promptId,
-            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
-        return call(() -> delegate.submit(tenantId, sessionId, promptId, input, payloadDigest, ingestTurnId));
+            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId,
+            BooleanSupplier dispatchLeased) {
+        return call(() -> delegate.submit(tenantId, sessionId, promptId, input, payloadDigest, ingestTurnId,
+                dispatchLeased));
     }
 
     @Override

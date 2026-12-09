@@ -11,10 +11,12 @@ export interface ManagedMcpRecipe {
   timeout?: number;
   discoveryTimeoutMs?: number;
   description?: string;
+  includeTools?: string[];
   url?: string;
   httpUrl?: string;
   headers?: Record<string, string>;
   type?: 'stdio' | 'sse' | 'http';
+  trust?: boolean;
 }
 
 export const MANAGED_MCP_MIN_DISCOVERY_TIMEOUT_MS = 100;
@@ -35,14 +37,22 @@ const fields = new Set([
   'timeout',
   'discoveryTimeoutMs',
   'description',
+  'includeTools',
   'url',
   'httpUrl',
   'headers',
   'type',
+  'trust',
 ]);
 
 function text(value: unknown): value is string {
   return typeof value === 'string' && !value.includes('\0');
+}
+
+export function isManagedMcpToolList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((name) => text(name) && name.length > 0)
+  );
 }
 
 function strings(value: unknown): value is Record<string, string> {
@@ -67,6 +77,8 @@ export function parseManagedMcpRecipe(
   const recipe = value as Record<string, unknown>;
   if (
     Object.keys(recipe).some((key) => !fields.has(key)) ||
+    (recipe['includeTools'] !== undefined &&
+      !isManagedMcpToolList(recipe['includeTools'])) ||
     (recipe['timeout'] !== undefined &&
       (!Number.isSafeInteger(recipe['timeout']) ||
         Number(recipe['timeout']) < 1 ||
@@ -83,7 +95,8 @@ export function parseManagedMcpRecipe(
           MANAGED_MCP_MAX_DESCRIPTION_BYTES)) ||
     (recipe['type'] !== undefined &&
       (typeof recipe['type'] !== 'string' ||
-        !['stdio', 'sse', 'http'].includes(recipe['type'])))
+        !['stdio', 'sse', 'http'].includes(recipe['type']))) ||
+    (recipe['trust'] !== undefined && typeof recipe['trust'] !== 'boolean')
   )
     invalid();
   if (recipe['command'] !== undefined) {

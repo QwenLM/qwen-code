@@ -31,11 +31,12 @@
   - `HostedMcpSession.tools()` 在存在服务器 `description` 时将其附加到暴露给模型的 MCP 工具描述中。
   - Managed Agent 服务端在会话资源诊断（`ManagedDiagnosticMcpServer`，同时支持从扩展贡献清单与已发布目录读取）及公开 MCP 目录（`PublicMcpServerCatalog`）中透出可选 `description`，并同步更新 OpenAPI 规范与 WebShell 生成类型。
   - WebShell `ManagedDiagnosticsPanel` 在存在 `server.description` 时渲染该说明信息。
+- `includeTools` 按 MCP 服务公布的工具名精确选择。托管运行时将所选工具写入会话目录，并在调用时校验目录。空列表选择零个工具。省略该字段时使用服务发现的全部工具。
 
 ### 不在本期范围
 
 - 每服务器 `trust` 自动批准依赖工作空间权限策略授权与拒绝诊断，已拆分至堆叠在共享扩展权限策略底座（#19169）之上的独立 PR。
-- 其他仅限本地 daemon 的传输或过滤字段（如 `cwd`、`tcp`、`includeTools`、`excludeTools`、`oauth`、`alwaysLoadTools` 等）仍保持不支持。
+- `cwd`、`tcp`、`excludeTools`、`oauth`、`alwaysLoadTools` 等选项仅适用于本地 daemon。
 
 ## 验证与验收标准
 

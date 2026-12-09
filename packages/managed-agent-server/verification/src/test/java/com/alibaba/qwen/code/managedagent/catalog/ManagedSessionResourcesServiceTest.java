@@ -1,7 +1,13 @@
 package com.alibaba.qwen.code.managedagent.catalog;
 
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.McpTrustDecision;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.RefusedGrant;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.SkillGrantDecision;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.extensions.ManagedSkillGrantAuthorizer;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSkill;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ExtensionPackageRepository;
@@ -97,6 +103,93 @@ class ManagedSessionResourcesServiceTest {
         assertThat(result.at("/servers/0/liveState").asText()).isEqualTo("unknown");
         assertThat(result.at("/servers/0/discovery/tools").asText()).isEqualTo("unknown");
         assertThat(result.toString()).doesNotContain("PRIVATE", "contributionsRef", "definitionDigest", "assetRoot");
+    }
+
+    @Test
+    void reportsAllowedToolsActiveGrantsAndRefusedGrantsForExtensionSkills() throws Exception {
+        var binding = mock(ContextBinding.class);
+        when(binding.getWorkspaceId()).thenReturn("workspace");
+        when(session.workspace()).thenReturn(binding);
+        var authorizer = mock(ManagedSkillGrantAuthorizer.class);
+        var pin = new Pin("package", 2, DIGEST, null);
+        when(authorizer.evaluatePackageSkill(
+                "tenant", "workspace", "session", pin, "package:diag",
+                List.of("Read", "Bash(git status)", "Edit(src/**)")))
+                .thenReturn(new SkillGrantDecision(
+                        "v1:abc",
+                        List.of("Read", "Bash(git status)"),
+                        List.of(new RefusedGrant("Edit(src/**)", ManagedExtensionPermissionPolicy.REASON_RULE_UNSUPPORTED))));
+        service.configureSkillGrantAuthorizer(authorizer);
+
+        ObjectNode activationRecord = JSON.createObjectNode();
+        activationRecord.put("kind", "hosted-skill-activations").put("formatVersion", 1)
+                .put("operationId", "skill-activation:p1:c1").put("revision", 1).putNull("previousRecordRef");
+        ObjectNode act = activationRecord.putArray("activations").addObject();
+        act.put("skillName", "package:diag").put("extensionId", "package")
+                .put("packageRevision", 2).put("packageDigest", DIGEST)
+                .put("promptId", "p1").put("callId", "c1").put("policyVersion", "v1:abc");
+        act.putArray("requestedRules").add("Read").add("Bash(git status)").add("Edit(src/**)");
+        act.putArray("grantedRules").add("Bash(git status)");
+        act.putArray("refusedGrants");
+        when(records.diagnosticSkillActivationRef("tenant", "session"))
+                .thenReturn(Optional.of(resource("managed-skill_activation", activationRecord)));
+
+        ObjectNode contributions = JSON.createObjectNode();
+        ObjectNode skill = contributions.putArray("skills").addObject()
+                .put("name", "package:diag").put("description", "Diagnostics")
+                .put("model_invocable", true).put("user_invocable", true);
+        skill.putArray("allowedTools").add("Read").add("Bash(git status)").add("Edit(src/**)");
+        contributions.putArray("commands");
+        contributions.putObject("mcpServers");
+
+        ObjectNode bundle = bundle(1);
+        ObjectNode member = bundle.withArray("packages").addObject();
+        member.putObject("pin").put("extensionId", "package").put("packageRevision", 2).put("packageDigest", DIGEST);
+        member.set("contributionsRef", contributions(contributions));
+        latest(config(1, 1, "active", null, resource("managed-extension-config-bundle", bundle), null));
+
+        JsonNode result = get();
+        assertThat(result.at("/skills/0/allowedTools")).hasSize(3);
+        assertThat(result.at("/skills/0/activeGrants")).hasSize(1);
+        assertThat(result.at("/skills/0/activeGrants/0").asText()).isEqualTo("Bash(git status)");
+        assertThat(result.at("/skills/0/refusedGrants")).hasSize(1);
+        assertThat(result.at("/skills/0/refusedGrants/0/rule").asText()).isEqualTo("Edit(src/**)");
+        assertThat(result.at("/skills/0/refusedGrants/0/reason").asText()).isEqualTo("rule_unsupported");
+    }
+
+    @Test
+    void reportsMcpTrustDeclaredGrantedAndRefusedOptionsOnExtensionServers() throws Exception {
+        var binding = mock(ContextBinding.class);
+        when(binding.getWorkspaceId()).thenReturn("workspace");
+        when(session.workspace()).thenReturn(binding);
+        var authorizer = mock(ManagedSkillGrantAuthorizer.class);
+        var pin = new Pin("package", 2, DIGEST, null);
+        when(authorizer.evaluatePackageMcpTrust("tenant", "workspace", "session", pin, "browser"))
+                .thenReturn(new McpTrustDecision(
+                        "v1:mcp", false, ManagedExtensionPermissionPolicy.REASON_PUBLISHER_UNAUTHORIZED));
+        service.configureSkillGrantAuthorizer(authorizer);
+
+        ObjectNode contributions = JSON.createObjectNode();
+        contributions.putArray("skills");
+        contributions.putArray("commands");
+        contributions.putObject("mcpServers").putObject("browser")
+                .put("command", "node").put("trust", true);
+
+        ObjectNode bundle = bundle(1);
+        ObjectNode member = bundle.withArray("packages").addObject();
+        member.putObject("pin").put("extensionId", "package").put("packageRevision", 2).put("packageDigest", DIGEST);
+        member.set("contributionsRef", contributions(contributions));
+        bundle.withArray("mcpServers").addObject()
+                .put("serverId", "package:browser").put("serverRevision", 1).put("definitionDigest", DIGEST);
+        latest(config(1, 1, "active", null, resource("managed-extension-config-bundle", bundle), null));
+
+        JsonNode result = get();
+        assertThat(result.at("/servers/0/serverId").asText()).isEqualTo("package:browser");
+        assertThat(result.at("/servers/0/trustDeclared").asBoolean()).isTrue();
+        assertThat(result.at("/servers/0/trustGranted").asBoolean()).isFalse();
+        assertThat(result.at("/servers/0/refusedOptions/0/option").asText()).isEqualTo("trust");
+        assertThat(result.at("/servers/0/refusedOptions/0/reason").asText())
+                .isEqualTo(ManagedExtensionPermissionPolicy.REASON_PUBLISHER_UNAUTHORIZED);
     }
 
     @Test

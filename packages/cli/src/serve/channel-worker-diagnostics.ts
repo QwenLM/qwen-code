@@ -7,7 +7,7 @@
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
 import { sanitizeLogText } from '@qwen-code/channel-base';
 import stripAnsi from 'strip-ansi';
-import { isCredentialName } from '../utils/credential-names.js';
+import { isCredentialName } from '@qwen-code/serve/support/utils/credential-names.js';
 
 const WORKER_LOG_INVISIBLE_RE = /[\p{Cf}\u2028\u2029]|\p{Variation_Selector}/gu;
 // eslint-disable-next-line no-control-regex

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as path from 'node:path';
 import type { NewSessionRequest } from '@agentclientprotocol/sdk';
 import {
   ShellExecutionService,
@@ -11,7 +12,9 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { createHarnessConnection } from './channel-connection.js';
 import {
+  SESSION_INITIAL_CWD_META_KEY,
   WORKTREE_MCP_DEFER_META_KEY,
+  type BridgeSpawnRequest,
   type ChangeSessionCwdRequest,
   type AcpSessionBridge,
 } from './bridgeTypes.js';
@@ -115,20 +118,24 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
   async function killChannelWithLog(
     ci: HarnessChannel,
     context?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     ci.isDying = true;
     options.onChannelTerminationStart?.(ci);
     cancelIdleTimer(ci);
     ci.channelLiveness?.stop();
-    await terminateChannel(
-      ci.channel,
-      initTimeoutMs,
-      context ?? 'channel kill',
-    ).catch((err) => {
+    try {
+      await terminateChannel(
+        ci.channel,
+        initTimeoutMs,
+        context ?? 'channel kill',
+      );
+      return true;
+    } catch (err) {
       writeStderrLine(
         `qwen serve: channel kill failed${context ? ` (${context})` : ''}: ${String(err)}`,
       );
-    });
+      return false;
+    }
   }
 
   async function retireChannelAfterSessionsDrain(
@@ -385,6 +392,15 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
       }
       decrementRuntimeOperationReservation();
       if (
+        options?.signal?.aborted &&
+        channel &&
+        !channel.isDying &&
+        channelLifecycle.has(channel) &&
+        hasNoChannelWork(channel) &&
+        resolvedChannelIdleTimeoutMs(channel.executionEngine) === 0
+      ) {
+        await killChannelWithLog(channel, 'aborted channel preheat');
+      } else if (
         channel &&
         channelLifecycle.has(channel) &&
         resolvedChannelIdleTimeoutMs() > 0
@@ -398,7 +414,9 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
   const channelStartup = createChannelStartup({
     ...options,
     channelLifecycle,
-    killChannelWithLog,
+    killChannelWithLog: async (info, context) => {
+      await killChannelWithLog(info, context);
+    },
     handleChannelExit(info, exitInfo) {
       info.channelLiveness?.stop();
       options.handleChannelTransportUnavailable(info);
@@ -435,16 +453,68 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     withWorktreeInitialization(
       request: NewSessionRequest,
       worktree: boolean,
+      initialCwd?: BridgeSpawnRequest['initialCwd'],
     ): NewSessionRequest {
-      return worktree
-        ? {
-            ...request,
-            _meta: {
-              ...(isRecord(request._meta) ? request._meta : {}),
-              [WORKTREE_MCP_DEFER_META_KEY]: true,
-            },
-          }
-        : request;
+      if (!worktree && !initialCwd) return request;
+      return {
+        ...request,
+        _meta: {
+          ...(isRecord(request._meta) ? request._meta : {}),
+          ...(worktree ? { [WORKTREE_MCP_DEFER_META_KEY]: true } : {}),
+          ...(initialCwd
+            ? {
+                [SESSION_INITIAL_CWD_META_KEY]: {
+                  path: initialCwd.path,
+                  ...(initialCwd.allowedRoots
+                    ? { allowedRoots: initialCwd.allowedRoots }
+                    : {}),
+                },
+              }
+            : {}),
+        },
+      };
+    },
+    extractAppliedInitialCwd(
+      response: { _meta?: Record<string, unknown> | null } | undefined,
+      requested?: BridgeSpawnRequest['initialCwd'],
+    ): string | undefined {
+      if (!requested) return undefined;
+      const applied = isRecord(response?._meta)
+        ? response._meta[SESSION_INITIAL_CWD_META_KEY]
+        : undefined;
+      return typeof applied === 'string' &&
+        applied.length > 0 &&
+        !applied.includes('\0') &&
+        path.isAbsolute(applied)
+        ? applied
+        : undefined;
+    },
+    notifyTeardown(
+      cb: BridgeSpawnRequest['onFailedSpawnTeardown'],
+      promise: Promise<unknown>,
+    ): void {
+      cb?.(
+        promise.then(
+          () => true,
+          () => false,
+        ),
+      );
+    },
+    createAbandonedSettlement(
+      set: Set<Promise<void>>,
+      onAbandoned: ((settlement: Promise<void>) => void) | undefined,
+      onFailedTeardown: BridgeSpawnRequest['onFailedSpawnTeardown'],
+    ): (closed: boolean) => void {
+      let resolveClosed!: (closed: boolean) => void;
+      const closedSettlement = new Promise<boolean>((r) => {
+        resolveClosed = r;
+      });
+      const settlement = closedSettlement.then(() => undefined);
+      set.add(settlement);
+      void settlement.finally(() => set.delete(settlement));
+      onAbandoned?.(settlement);
+      onFailedTeardown?.(closedSettlement);
+      return resolveClosed;
     },
     changeSessionCwd(
       channel: HarnessChannel,

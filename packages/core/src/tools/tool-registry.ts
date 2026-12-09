@@ -53,6 +53,7 @@ export type ToolFactory = () => Promise<AnyDeclarativeTool>;
 export interface DeferredToolSummary {
   name: string;
   description: string;
+  alwaysListsWhenToUse?: boolean;
   serverName?: string;
 }
 
@@ -1382,6 +1383,7 @@ export class ToolRegistry {
         summary.push({
           name: tool.name,
           description: tool.description,
+          ...(tool.alwaysListsWhenToUse ? { alwaysListsWhenToUse: true } : {}),
           ...(tool instanceof DiscoveredMCPTool
             ? { serverName: tool.serverName }
             : {}),
