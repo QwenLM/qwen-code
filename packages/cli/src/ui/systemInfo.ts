@@ -8,8 +8,8 @@ import { formatExecutionSandbox } from './utils/execution-sandbox-display.js';
 import process from 'node:process';
 import os from 'node:os';
 import {
-  getGitVersion,
-  getNpmVersion,
+  getGitVersion as getGitVersionFromServe,
+  getNpmVersion as getNpmVersionFromServe,
 } from '@qwen-code/serve/support/utils/version-probes.js';
 import type { CommandContext } from './commands/types.js';
 import { getCliVersion } from '../utils/version.js';
@@ -78,7 +78,17 @@ export interface ExtendedSystemInfo extends SystemInfo {
   agentLoop?: string;
 }
 
-export { getGitVersion, getNpmVersion };
+// Local delegating wrappers (not `export { … } from …`) so that
+// `vi.mock('../systemInfo.js')` still auto-mocks these bindings: a re-export
+// is not a local definition, so the existing `doctorChecks` mock would stop
+// intercepting the version probes.
+export async function getGitVersion(): Promise<string> {
+  return getGitVersionFromServe();
+}
+
+export async function getNpmVersion(): Promise<string> {
+  return getNpmVersionFromServe();
+}
 
 /**
  * Gets the IDE client name if IDE mode is enabled.
