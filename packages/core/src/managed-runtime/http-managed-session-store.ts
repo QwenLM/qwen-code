@@ -22,6 +22,7 @@ import {
   type ManagedSessionSkillGrantAuthorization,
 } from './managed-skill-activation.js';
 import type { ManagedExtensionPin } from './managed-extension-package.js';
+import { getInternalTracePropagationHeaders } from '../telemetry/trace-context.js';
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isIPv4 } from 'node:net';
@@ -117,6 +118,8 @@ export const HTTP_MANAGED_SESSION_STORE_CONTRACT = {
 
 const MAX_ATTACHMENT_INPUT_BYTES = 8 * 1024 * 1024;
 const MAX_NATIVE_SNAPSHOT_PAGE_BYTES = 16 * 1024 * 1024;
+// A restore reads its pages one after another; the store also cuts each at 8 MiB.
+const RESTORE_PAGE_LIMIT = 1_000;
 
 export function managedSessionInlineResourceBytes(kind: string): number {
   if (kind === 'managed-checkpoint')
@@ -1878,8 +1881,8 @@ class ManagedSessionStoreHttpClient {
     while (afterRevision < head.journalRevision) {
       await this.ensureWriter();
       const limit = usesSnapshot
-        ? Math.min(100, head.journalRevision - afterRevision)
-        : 100;
+        ? Math.min(RESTORE_PAGE_LIMIT, head.journalRevision - afterRevision)
+        : RESTORE_PAGE_LIMIT;
       const page = asRecord(
         await this.json(
           `/transactions?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}&afterRevision=${afterRevision}&limit=${limit}`,
@@ -3090,6 +3093,7 @@ class ManagedSessionStoreHttpClient {
             'X-Qwen-Managed-Writer-Generation': String(
               this.requireGrant().writerGeneration,
             ),
+            ...getInternalTracePropagationHeaders(),
             ...(token ? { 'X-Qwen-Tool-Publication-Token': token } : {}),
           },
           ...(readOnly ? {} : { body: JSON.stringify(body) }),
@@ -4061,6 +4065,7 @@ class ManagedSessionStoreHttpClient {
               }
             : {}),
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          ...getInternalTracePropagationHeaders(),
           ...(extraHeaders ?? {}),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
