@@ -321,6 +321,35 @@ describe('non-JSON-RPC 200 response error surface', () => {
     ).rejects.toThrow(/code=401/);
   });
 
+  it('readResource surfaces the captured gateway metadata in-session', async () => {
+    // Connect against a spec-legal initialize response, then let the gateway
+    // reject the next POST (resources/read) with HTTP 200 + a non-JSON-RPC
+    // body. The in-session carrier must surface the safe capture, not the
+    // SDK's opaque Zod dump.
+    mode = 'jsonrpc-ok';
+    const workspaceContext = {
+      getDirectories: () => [],
+      onDirectoriesChanged: () => () => {},
+    } as unknown as WorkspaceContext;
+    const client = new McpClient(
+      serverName,
+      config(),
+      {} as ToolRegistry,
+      {} as PromptRegistry,
+      workspaceContext,
+      false,
+    );
+    await client.connect();
+    try {
+      mode = 'auth200';
+      await expect(client.readResource('test://mock/resource')).rejects.toThrow(
+        /non-JSON-RPC response \(HTTP 200, application\/json, code=401\)/,
+      );
+    } finally {
+      await client.disconnect();
+    }
+  });
+
   it('never exposes upstream secrets in errors, status, or debug logs', async () => {
     mode = 'secret200';
     const workspaceContext = {
