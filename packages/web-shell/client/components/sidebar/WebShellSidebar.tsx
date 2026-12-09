@@ -210,6 +210,7 @@ import {
 import {
   SESSION_ARCHIVE_BATCH_SIZE,
   SESSION_LIST_PAGE_SIZE,
+  SESSION_LIVE_STATE_BATCH_FEATURE,
   SESSION_ORGANIZATION_FEATURE,
   SIDEBAR_SESSION_EXPAND_STEP,
   SIDEBAR_SESSION_PREVIEW_LIMIT,
@@ -1936,6 +1937,11 @@ export function WebShellSidebar({
       ) &&
       typeof workspace.client.getWorkspaceSessionLiveState === 'function',
   );
+  const workspaceSessionLiveStateBatchSupported = Boolean(
+    connection.capabilities?.features?.includes(
+      SESSION_LIVE_STATE_BATCH_FEATURE,
+    ) && typeof workspace.client.getSessionsLiveState === 'function',
+  );
   const sessionCatalogRequestsEnabled =
     sessionContent === undefined && connection.capabilities !== undefined;
   const workspaceSessionMetadataEnabled = Boolean(
@@ -2953,6 +2959,7 @@ export function WebShellSidebar({
     workspace.client,
     {
       enabled: workspaceSessionLiveStateEnabled,
+      batchEnabled: workspaceSessionLiveStateBatchSupported,
       pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
       workspaceCwds: liveStateWorkspaceCwds,
       groupWorkspaceCwds: liveStateGroupWorkspaceCwds,

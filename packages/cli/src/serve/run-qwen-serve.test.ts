@@ -123,7 +123,7 @@ import {
   ChannelDeliveryError,
   MAX_CHANNEL_DELIVERIES_IN_FLIGHT,
   type ChannelDeliveryRequest,
-} from '../runtime/channel-delivery-ipc.js';
+} from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
 import { comparableBridgeOptions } from '../test-utils/bridge-options.js';
 import { sessionAttachmentsRoots } from './session-attachments-root.js';
 import {
@@ -919,6 +919,56 @@ it('restores the Conversations runtime for a persisted scheduled task', async ()
     await handle?.close();
     fs.rmSync(tempRoot, { recursive: true, force: true });
     vi.restoreAllMocks();
+  }
+});
+
+it('logs exactly one startup warning when the native session-scan helper is missing', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'serve-scan-warn-'));
+  const workspace = path.join(root, 'ws');
+  fs.mkdirSync(workspace, { recursive: true });
+  vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+  vi.stubEnv('QWEN_SESSION_SCAN_BIN', path.join(root, 'absent-helper'));
+  let handle: RunHandle | undefined;
+  try {
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace,
+        serveWebShell: false,
+      },
+      {
+        bridge: makeRuntimeBridge(),
+        preheatBridge: false,
+        trustedWorkspace: true,
+        resolveOnListen: true,
+        daemonLogBaseDir: path.join(root, 'debug'),
+        liveDiscoveryStableBaseDir: path.join(root, 'stable'),
+      },
+    );
+    await handle.runtimeReady;
+    const logDir = path.join(root, 'debug');
+    const readWarnings = () => {
+      const files = fs
+        .readdirSync(logDir, { recursive: true })
+        .map((entry) => path.join(logDir, String(entry)))
+        .filter((file) => path.basename(file) === 'daemon.log');
+      return files
+        .flatMap((file) => fs.readFileSync(file, 'utf8').split('\n'))
+        .filter((line) =>
+          line.includes('native session-scan helper unavailable'),
+        );
+    };
+    await vi.waitFor(() => {
+      expect(readWarnings()).toHaveLength(1);
+    });
+    expect(readWarnings()[0]).toContain('absent-helper');
+  } finally {
+    await handle?.close();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -2570,6 +2620,74 @@ describe('workspace skill settings persistence', () => {
     await persistDisabledTools!(workspace, 'guarded-tool', false, toolGuard);
     expect(setValue.mock.calls).toHaveLength(1);
     expect(setValue.mock.calls[0]?.[3]).toBe(toolGuard);
+  });
+
+  it('skips writes and session refreshes when a live Skill batch is repeated', async () => {
+    // Workspace settings can disable Skills by name before they are installed.
+    const skillNames = ['review', 'deploy'];
+    writeSkillSettings([]);
+    const bridge = makeRuntimeBridge();
+    vi.mocked(bridge.invokeWorkspaceCommand).mockResolvedValue({
+      sessionsRefreshed: 2,
+      sessionsFailed: 0,
+    });
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace,
+        serveWebShell: false,
+      },
+      { bridge, trustedWorkspace: true },
+    );
+    await handle.runtimeReady;
+    const setValues = vi.spyOn(
+      settingsRuntime.LoadedSettings.prototype,
+      'setValues',
+    );
+
+    const url = `${handle.url}/workspace/skills/enable`;
+    const disableSkills = () =>
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ skillNames, enabled: false }),
+      });
+
+    const first = await disableSkills();
+    expect(first.status).toBe(200);
+    expect(await first.json()).toMatchObject({
+      activation: 'applied',
+      sessionsRefreshed: 2,
+      results: skillNames.map((skillName) => ({ skillName, changed: true })),
+    });
+    expect(setValues).toHaveBeenCalledOnce();
+    expect(
+      JSON.parse(
+        fs.readFileSync(path.join(workspace, '.qwen', 'settings.json'), 'utf8'),
+      ).skills.disabled,
+    ).toEqual(skillNames);
+    expect(vi.mocked(bridge.invokeWorkspaceCommand).mock.calls[0]?.[0]).toBe(
+      'qwen/control/workspace/skills/refresh',
+    );
+
+    const response = await disableSkills();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      enabled: false,
+      activation: 'applied',
+      sessionsRefreshed: 0,
+      sessionsFailed: 0,
+      results: skillNames.map((skillName) => ({
+        skillName,
+        enabled: false,
+        changed: false,
+      })),
+      errors: [],
+    });
+    expect(setValues).toHaveBeenCalledOnce();
+    expect(bridge.invokeWorkspaceCommand).toHaveBeenCalledOnce();
   });
 
   it('persists a Skill batch with one settings write across settings scopes', async () => {
