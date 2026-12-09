@@ -31,11 +31,12 @@ In Managed Agent today:
   - `HostedMcpSession.tools()` appends the server description to exposed MCP tool descriptions when present.
   - Managed Agent Server projects optional `description` onto `ManagedDiagnosticMcpServer` (Session resources, reading from extension contributions and published catalogs) and `PublicMcpServerCatalog` (MCP catalog API), with OpenAPI schema and regenerated WebShell API types updated.
   - WebShell `ManagedDiagnosticsPanel` renders `server.description` when present.
+- `includeTools` selects exact tool names advertised by the MCP server. The managed runtime publishes the selected tools in each session catalog and checks that catalog on invocation. An empty list selects zero tools. Omitting the field exposes the server's discovered tools.
 
 ### Out of scope
 
 - Per-server `trust` auto-approval requires Workspace permission policy authorization and diagnostics; it is implemented in a separate PR stacked on the shared extension permission policy foundation (#19169).
-- Daemon-only transport or filtering options (`cwd`, `tcp`, `includeTools`, `excludeTools`, `oauth`, `alwaysLoadTools`, etc.) remain unsupported.
+- Daemon-only options include `cwd`, `tcp`, `excludeTools`, `oauth`, and `alwaysLoadTools`.
 
 ## Verification and acceptance criteria
 

@@ -26,6 +26,7 @@ import {
   openNoFollow,
   openSyncNoFollow,
   openSyncNoFollowWrite,
+  readRangeAsync,
   UNVERIFIABLE_IDENTITY_CODE,
 } from './no-follow-open.js';
 
@@ -601,5 +602,76 @@ describe('openSyncNoFollowWrite', () => {
       vi.doUnmock('node:fs');
       vi.resetModules();
     }
+  });
+});
+
+describe('readRangeAsync', () => {
+  it('loops across POSIX short reads and stops on EOF', async () => {
+    const source = Buffer.from('0123456789abcdef', 'utf8');
+    const calls: Array<{ offset: number; length: number; position: number }> =
+      [];
+    const handle = {
+      read: vi.fn(
+        async (
+          buffer: Buffer,
+          offset: number,
+          length: number,
+          position: number,
+        ) => {
+          calls.push({ offset, length, position });
+          if (position >= source.length) {
+            return { bytesRead: 0, buffer };
+          }
+          const sliceLen = Math.min(3, length, source.length - position);
+          source.copy(buffer, offset, position, position + sliceLen);
+          return { bytesRead: sliceLen, buffer };
+        },
+      ),
+    } as unknown as FileHandle;
+
+    const fullBuf = Buffer.alloc(10);
+    const fullRead = await readRangeAsync(handle, fullBuf, 10, 4);
+    expect(fullRead).toBe(10);
+    expect(fullBuf.toString('utf8')).toBe('456789abcd');
+    expect(calls).toEqual([
+      { offset: 0, length: 10, position: 4 },
+      { offset: 3, length: 7, position: 7 },
+      { offset: 6, length: 4, position: 10 },
+      { offset: 9, length: 1, position: 13 },
+    ]);
+
+    // Early EOF: asking for 10 bytes starting at offset 12 only returns 4.
+    const eofBuf = Buffer.alloc(10);
+    const eofRead = await readRangeAsync(handle, eofBuf, 10, 12);
+    expect(eofRead).toBe(4);
+    expect(eofBuf.subarray(0, eofRead).toString('utf8')).toBe('cdef');
+  });
+
+  it('returns 0 without reading when length is 0 and honors pre-aborted and mid-read signals', async () => {
+    const readSpy = vi.fn();
+    const handle = { read: readSpy } as unknown as FileHandle;
+
+    expect(await readRangeAsync(handle, Buffer.alloc(0), 0, 0)).toBe(0);
+    expect(readSpy).not.toHaveBeenCalled();
+
+    const preAborted = new AbortController();
+    const preReason = new Error('pre-aborted');
+    preAborted.abort(preReason);
+    await expect(
+      readRangeAsync(handle, Buffer.alloc(8), 8, 0, preAborted.signal),
+    ).rejects.toBe(preReason);
+    expect(readSpy).not.toHaveBeenCalled();
+
+    const midController = new AbortController();
+    const midReason = new Error('mid-aborted');
+    readSpy.mockImplementationOnce(async (buffer: Buffer, offset: number) => {
+      buffer.write('abc', offset, 'utf8');
+      midController.abort(midReason);
+      return { bytesRead: 3, buffer };
+    });
+    await expect(
+      readRangeAsync(handle, Buffer.alloc(8), 8, 0, midController.signal),
+    ).rejects.toBe(midReason);
+    expect(readSpy).toHaveBeenCalledTimes(1);
   });
 });

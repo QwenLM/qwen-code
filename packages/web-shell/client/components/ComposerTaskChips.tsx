@@ -93,8 +93,11 @@ function taskLabel(task: ComposerChipTask): string {
       return task.command;
     case 'monitor':
       return task.description;
-    case 'agent':
     case 'session':
+      return task.daemonLink
+        ? `${task.daemonLink} · ${task.label}`
+        : task.label;
+    case 'agent':
     case 'remote-run':
     case 'workflow':
       return task.label;

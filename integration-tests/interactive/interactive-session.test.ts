@@ -172,19 +172,22 @@ setTimeout(() => process.exit(3), 500);`,
     expect(Date.now() - startedAt).toBeLessThan(5_000);
   });
 
-  it('forwards only the loop switches into the isolated child env', async () => {
+  it('forwards only the loop switches and TMPDIR into the isolated child env', async () => {
     // The nightly loop arms export the two switches; an inheritEnv:false suite
     // must still receive them, but not the rest of the operator environment.
-    // Removing the pass-through reds the two switch assertions.
+    // Removing the pass-through reds the two switch assertions. TMPDIR keeps
+    // the child's temp files and compile cache in the run's own temp dir.
     vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '1');
     vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', '1');
     vi.stubEnv('QWEN_LOOP_PROBE_OPERATOR_VAR', 'should-not-leak');
     const dir = mkdtempSync(join(tmpdir(), 'qwen-interactive-session-'));
+    vi.stubEnv('TMPDIR', dir);
     const envFile = join(dir, 'env.json');
     const stub = `require('node:fs').writeFileSync(${JSON.stringify(envFile)}, JSON.stringify({
   unified: process.env.QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP ?? null,
   kernel: process.env.QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP ?? null,
   operator: process.env.QWEN_LOOP_PROBE_OPERATOR_VAR ?? null,
+  tmpdir: process.env.TMPDIR ?? null,
 }));
 console.log('Type your message');
 setTimeout(() => {}, 120_000);`;
@@ -197,6 +200,7 @@ setTimeout(() => {}, 120_000);`;
       expect(captured.unified).toBe('1');
       expect(captured.kernel).toBe('1');
       expect(captured.operator).toBeNull();
+      expect(captured.tmpdir).toBe(dir);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

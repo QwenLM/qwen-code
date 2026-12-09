@@ -44,6 +44,8 @@ import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -108,6 +110,13 @@ class HttpRuntimeTransportTest {
                 .toFile());
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
+            String method = exchange.getRequestMethod();
+            if (!"POST".equals(method) && !"PUT".equals(method)) {
+                exchange.getResponseHeaders().set("Allow", "POST, PUT");
+                exchange.sendResponseHeaders(405, -1);
+                exchange.close();
+                return;
+            }
             requested.countDown();
             captured.set(exchange.getRequestBody().readAllBytes());
             capturedAuthorization.set(exchange.getRequestHeaders()
@@ -613,12 +622,22 @@ class HttpRuntimeTransportTest {
             assertFalse(failure.isRetryable());
             assertFalse(failure.getMessage().contains("private detail"));
         }
+        var livenessProbe = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
+                + server.getAddress().getPort() + "/actuator/health/liveness"))
+                .timeout(Duration.ofSeconds(2))
+                .GET()
+                .build();
+        var probeClient = HttpClient.newHttpClient();
         for (int status : List.of(404, 405)) {
             reply.set(json(status, "{}".getBytes(StandardCharsets.UTF_8)));
             ExecutionException error = assertThrows(ExecutionException.class, () -> transport
                     .attest(lease, request, seed).toCompletableFuture().get(2, TimeUnit.SECONDS));
             assertEquals("managed_runtime_incompatible", ((RuntimeBrokerException) error.getCause()).getCode());
+            int attestRequests = requestCount.get();
+            var probeResponse = probeClient.send(livenessProbe, HttpResponse.BodyHandlers.discarding());
             assertEquals(ManagedContextProtocol.ATTEST_PATH, capturedPath.get());
+            assertEquals(405, probeResponse.statusCode());
+            assertEquals(attestRequests, requestCount.get());
         }
         reply.set(json(200, new byte[HttpRuntimeTransport.BODY_LIMIT_BYTES + 1]));
         ExecutionException error = assertThrows(ExecutionException.class, () -> transport.installContext(

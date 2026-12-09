@@ -1014,11 +1014,11 @@ it('retracts only the original streamed message after replacement, once', async 
   const f = await fixture();
   const prior = new HostedTextDeltaStream(f.session, f.promptId);
   await prior.delta('committed earlier round');
-  const priorId = prior.takeMessageId();
+  const priorId = await prior.takeMessageId();
   const orphan = new HostedTextDeltaStream(f.session, f.promptId);
   await orphan.delta('orphan one');
   await orphan.delta('orphan two');
-  const id = orphan.takeMessageId()!;
+  const id = (await orphan.takeMessageId())!;
   const source = {
     sourceActivation: f.session.activation,
     sourceBootId: 'old-boot',
