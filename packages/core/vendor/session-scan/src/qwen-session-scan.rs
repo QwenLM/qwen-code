@@ -5453,8 +5453,9 @@ fn find_line_break(b: &[u8], mut i: usize) -> usize {
 
 /// One JSON string token located without allocating. `token_start` is the index
 /// of the opening quote, `str_end` the closing quote, `next` the index just past
-/// it. Shared by the depth-1 key walks so the escape and closing-quote rules
-/// cannot drift between them.
+/// it. Shared by `verify_disqualified_tail` and `line_fork_check` so their
+/// escape and closing-quote rules cannot drift; `scan_usage_line_fast` keeps
+/// its own scan because it also rejects raw U+2028/U+2029.
 struct StringToken {
     token_start: usize,
     str_end: usize,
@@ -14009,6 +14010,26 @@ mod tests {
                 row_ts_differs: false,
             })
         );
+    }
+
+    #[test]
+    fn shared_scan_callers_pin_none_mapping_and_key_consumption() {
+        // The two callers of the shared scan each wire two things the helper
+        // cannot pin for them: what an unterminated string maps to, and the
+        // key-consumption reset. Without these a `None => Forked` / `None =>
+        // true` mapping, or a dropped reset, keeps the whole suite green.
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"p","x":"y}"#),
+            ForkCheck::Fallback
+        ));
+        assert!(!verify_disqualified_tail(br#""subtype":"x","x":"y}"#, 13));
+        // A value that spells a key must not be read as one: the reset is what
+        // disarms key position after the preceding key was consumed.
+        assert!(matches!(
+            line_fork_check(br#"{"text":"forkedFrom","forkedFrom":"p"}"#),
+            ForkCheck::Forked
+        ));
+        assert!(verify_disqualified_tail(br#""subtype":"x","k":"type"}"#, 13));
     }
 
     #[test]
