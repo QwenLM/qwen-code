@@ -27,7 +27,7 @@ export type HookRequestAttribution = {
   requestId?: string;
   requestSetId?: string;
   readonly businessId?: string;
-  readonly turnTiming?: import('../utils/turnTiming.js').TurnTimingSnapshot;
+  readonly turnTiming?: import('../model-request/turn-timing.js').TurnTimingSnapshot;
 };
 
 // Re-export for convenience
@@ -71,6 +71,8 @@ export enum HookEventName {
   SessionEnd = 'SessionEnd',
   PreCompact = 'PreCompact',
   PostCompact = 'PostCompact',
+  PreModelSwitch = 'PreModelSwitch',
+  PostModelSwitch = 'PostModelSwitch',
   Stop = 'Stop',
   QueryEnd = 'QueryEnd',
   UserPromptSubmit = 'UserPromptSubmit',
@@ -475,7 +477,7 @@ export function getHookDisplayText(config: HookConfig): string {
 /**
  * Get the identity string for a hook execution context.
  * Format: `{eventName}:{matcher}` when matcher exists, otherwise just `{eventName}`.
- * Used for event keying, attachment routing, and UI state tracking.
+ * Used for event keying, telemetry, and UI state tracking.
  */
 export function getHookIdentity(eventName: string, matcher?: string): string {
   return matcher ? `${eventName}:${matcher}` : eventName;
@@ -515,6 +517,11 @@ export interface HookInput {
   agent_type?: string;
   /** Current session workspace directories (target dir + added dirs). */
   workspace_dirs?: readonly string[];
+}
+
+export interface ModelSwitchFields {
+  from_model: string;
+  to_model: string;
 }
 
 /**

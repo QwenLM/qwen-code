@@ -56,6 +56,7 @@ import type {
   SubagentProgress,
 } from './types.js';
 import { AgentTerminateMode, formatMaxTurnsReachedNotice } from './types.js';
+
 import { createAgentId } from '../utils/agentId.js';
 import { sanitizeErrorMessage } from '../utils/agent-sanitization-utils.js';
 import {
@@ -1888,6 +1889,7 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
     enqueuePendingNotification({
       prompt: buildTaskNotificationXml({
         taskId: outcome.taskId,
+        agentId: outcome.agentId,
         outputPath: outcome.outputPath ?? '',
         status,
         summary,
@@ -1909,7 +1911,7 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
         ? { customContext: snapshotCustomContext(this._customContext) }
         : {}),
     });
-    this.context.taskRegistry?.markNotified(`a-${outcome.agentId}`);
+    this.context.taskRegistry?.markNotified(`a-${outcome.agentId}`, executionId);
 
     ExecutionLifecycleService.completeExecution(executionId, {
       exitCode: status === 'completed' ? 0 : 1,
@@ -1936,7 +1938,7 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
     const isCooperativeShutdown =
       isAbort && abortReason === 'shutdown-approved';
     const registryTask = this.context.taskRegistry?.get(`a-${agentId}`);
-    const alreadyStopped = registryTask?.status === 'killed';
+    const alreadyStopped = registryTask?.executionId === executionId && registryTask.status === 'killed';
 
     const label = this.buildBackgroundExecutionLabel();
     const summary = isAbort
@@ -1957,12 +1959,15 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
     let queued = false;
     try {
       if (!alreadyStopped) {
-        this.context.taskRegistry?.update(`a-${agentId}`, {
-          status: terminalStatus,
-          endTime,
-          notified: isCooperativeShutdown,
-          ...(!isCooperativeShutdown ? { error: errorMessage } : {}),
-        } as Partial<AgentUnifiedTask>);
+        // A failed output flush can reach here after SendMessage started a successor.
+        if (registryTask?.executionId === executionId) {
+          this.context.taskRegistry?.update(`a-${agentId}`, {
+            status: terminalStatus,
+            endTime,
+            notified: isCooperativeShutdown,
+            ...(!isCooperativeShutdown ? { error: errorMessage } : {}),
+          } as Partial<AgentUnifiedTask>);
+        }
         this.enqueueBackgroundTasksChanged();
         enqueueSubagentSdkEvent(
           this.context.config.getSessionId(),
@@ -1981,6 +1986,7 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
         enqueuePendingNotification({
           prompt: buildTaskNotificationXml({
             taskId,
+            agentId,
             outputPath,
             status: 'failed',
             summary,
@@ -1999,7 +2005,7 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
         });
       }
       queued = !isAbort;
-      this.context.taskRegistry?.markNotified(`a-${agentId}`);
+      this.context.taskRegistry?.markNotified(`a-${agentId}`, executionId);
 
       this.appendBackgroundExecutionOutput(
         executionId,

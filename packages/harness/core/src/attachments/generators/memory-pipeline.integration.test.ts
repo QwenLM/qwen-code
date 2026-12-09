@@ -60,7 +60,8 @@ import {
   getRelevantMemoriesAttachments,
 } from './memory-generators.js';
 import { createFileStateCacheWithSizeLimit } from '../../utils/fileStateCache.js';
-import type { Config } from '../../config/config.js';
+import { Config } from '../../config/config.js';
+import { createEmptyLoadedSettings } from '../../test-utils/config.js';
 import { CONFIG_DIR } from '../../utils/paths.js';
 import type {
   AttachmentToolUseContext,
@@ -73,7 +74,7 @@ function makeCtx(): AttachmentToolUseContext {
     readFileState: createFileStateCacheWithSizeLimit(10),
     cwd: '/',
     loadedNestedMemoryPaths: new Set(),
-    sentSkillNames: new Map(),
+    sentSkillFingerprints: new Map(),
     pendingHookOutputs: [],
     pendingHookAttachments: [],
     postCompactCandidates: null,
@@ -95,7 +96,7 @@ function makeConfig(workingDir: string): Config {
     getWorkspaceContext: vi.fn().mockReturnValue({
       getDirectories: vi.fn().mockReturnValue([workingDir]),
     }),
-    getMcpClientManager: vi.fn().mockReturnValue({
+    getSessionMcpManager: vi.fn().mockReturnValue({
       getMcpInstructions: vi.fn().mockReturnValue(''),
     }),
     isTrustedFolder: vi.fn().mockReturnValue(true),
@@ -345,6 +346,53 @@ describe('memory → attachment pipeline (integration)', () => {
 
     const dynamic = await getRelevantMemoriesAttachments(ctx, ext);
     expect(dynamic).toEqual([]);
+  });
+
+  it('preserves the model prefix across MCP refresh and appends a memory index edit', async () => {
+    const memoryDir = path.join(tmpDir, '.memory');
+    const index = path.join(memoryDir, 'MEMORY.md');
+    await fs.mkdir(memoryDir);
+    await fs.writeFile(index, '- Previous memory entry');
+    Object.assign(config, {
+      isAutoMemoryConsumptionEnabled: () => true,
+      isAutoMemoryProjectScopeEnabled: () => true,
+      isAutoMemoryUserScopeEnabled: () => false,
+      storage: { getProjectMemoryTempDir: () => memoryDir },
+    });
+    await mgr.refresh();
+
+    const runtime = new Config({
+      loadedSettings: createEmptyLoadedSettings(),
+      sessionId: 'memory-pipeline-test',
+      targetDir: tmpDir,
+      cwd: tmpDir,
+      debugMode: false,
+      model: 'test-model',
+    });
+    Object.assign(runtime, { memoryContextManager: mgr });
+    const ctx = makeCtx();
+    ctx.cwd = tmpDir;
+    seedStaticMemoryPaths(ctx, { ...ext, memoryContextManager: mgr });
+    const prefix = () =>
+      normalizeMessagesForAPI(
+        buildStartupMemoryPrefix(createStartupMemoryContext(runtime)),
+      );
+    const before = prefix();
+    expect(JSON.stringify(before)).toContain('Previous memory entry');
+
+    const { mtimeMs } = await fs.stat(index);
+    await fs.writeFile(index, '- Updated memory entry');
+    await fs.utimes(index, new Date(), new Date(mtimeMs + 1000));
+    await runtime.refreshMcpContext();
+
+    expect(prefix()).toEqual(before);
+    expect(await getChangedFiles(ctx)).toEqual([
+      expect.objectContaining({
+        type: 'edited_text_file',
+        filename: index,
+        snippet: expect.stringContaining('Updated memory entry'),
+      }),
+    ]);
   });
 
   it('post-compact: refreshes the prefix and reseeds changes without repeating imports', async () => {

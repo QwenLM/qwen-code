@@ -62,10 +62,21 @@ afterEach(() => {
 function permissionInMode(mode: PermissionMode): TestPermissionManager {
   return {
     getPermissionMode: () => mode,
+    getSessionId: () => 'session-1',
   } as unknown as TestPermissionManager;
 }
 
 describe('getAttachmentMessages', () => {
+  it('轮内真正用户输入清零 Goal 空闲额度，任务通知不清零', async () => {
+    const noteGoalHumanInput = vi.fn();
+    const config = { noteGoalHumanInput, getGoalManager: () => ({ getGoal: () => null }) } as unknown as Config;
+    const ctx = createAttachmentContext('/workspace', 'session', { config });
+    await getAttachmentMessages('', ctx, [{ prompt: 'Continue', commandMode: 'prompt' }], null, { skipSkillDiscovery: true });
+    expect(noteGoalHumanInput).toHaveBeenCalledOnce();
+    noteGoalHumanInput.mockClear();
+    await getAttachmentMessages('', ctx, [{ prompt: 'Check background work', commandMode: 'task-notification', isMeta: true }], null, { skipSkillDiscovery: true });
+    expect(noteGoalHumanInput).not.toHaveBeenCalled();
+  });
   it('reads MCP resources alongside files while preserving attachment order', async () => {
     const tempDir = mkdtempSync(path.join(tmpdir(), 'test-mention-parallel-'));
     try {

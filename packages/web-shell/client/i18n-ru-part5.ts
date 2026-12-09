@@ -628,8 +628,20 @@ export const RU_PART5: Record<
   'status.disconnected': 'Нет соединения',
   'stream.cancel': 'esc — отмена',
   'stream.cancelArmed': 'Нажмите Esc ещё раз, чтобы остановить',
+  'stream.duration': (v) => {
+    const hours = Number(v?.hours ?? 0);
+    const minutes = Number(v?.minutes ?? 0);
+    const seconds = Number(v?.seconds ?? 0);
+    const parts: string[] = [];
+    if (hours > 0) parts.push(`${hours} ч`);
+    if (minutes > 0) parts.push(`${minutes} мин`);
+    if (seconds > 0) parts.push(`${seconds} с`);
+    return parts.length > 0 ? parts.join(' ') : '0 с';
+  },
   'stream.tokens': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'токен', 'токена', 'токенов')}`,
+  'stream.tokensEstimate':
+    'Приблизительная оценка выходных токенов по символам потока; включает аргументы инструментов и расход субагентов.',
   'waitingGame.title': 'Juust Relax',
   'waitingGame.activityTitle': 'Активность вопросов и ответов',
   'waitingGame.usageTitle': 'Расход токенов',

@@ -1,5 +1,4 @@
 import type { CSSProperties, ReactNode } from 'react';
-import { GitForkIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
@@ -32,7 +31,15 @@ export function ManagedSessionNavigationRow({
     : t('sidebar.noWorkspace');
   return (
     <SessionDetailsTooltip
-      session={{ sessionId: session.sessionId, workspaceCwd: folder }}
+      // Mirror the row's own dot predicate verbatim so the hover popover
+      // agrees with the row for every phase (including admitted/cancelling,
+      // which the row also paints green); the phase label below carries the
+      // precise state, so the dot only repeats the row's live cue.
+      session={{
+        sessionId: session.sessionId,
+        workspaceCwd: folder,
+        hasActivePrompt: running,
+      }}
       label={label}
       time={formatDateTime(
         new Date(session.updatedAt || session.createdAt).toISOString(),
@@ -84,17 +91,13 @@ export function ManagedSessionNavigationRow({
             } as CSSProperties
           }
         >
-          {running ? (
+          {running && (
             <span
               className={styles.sessionLoading}
               role="status"
               aria-label={t('sidebar.running')}
             />
-          ) : session.worktree ? (
-            <span className={styles.sessionGitIcon}>
-              <GitForkIcon aria-label={t('sidebar.newWorktreeTask')} />
-            </span>
-          ) : null}
+          )}
           {actions && (
             <div
               className={styles.sessionActions}

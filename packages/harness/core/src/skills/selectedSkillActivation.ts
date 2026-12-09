@@ -13,17 +13,13 @@ import {
   createUserMessage,
 } from '../protocol/transcript/conversions.js';
 import { isWorkflowSkill } from '../workflows/workflow-skills.js';
-import { activateInlineSkill } from './inlineSkillActivation.js';
+import {
+  buildSkillTelemetryData,
+  activateInlineSkill,
+} from './inlineSkillActivation.js';
+import type { DirectSkillActivation } from './skillActivationTelemetry.js';
 import { SkillCallLifecycle } from './skillCallLifecycle.js';
-
-export type DirectSkillActivationSource =
-  | 'slash_command'
-  | 'selected_skills';
-
-export interface DirectSkillActivation {
-  skillName: string;
-  activationSource: DirectSkillActivationSource;
-}
+import { waitForSkillActivationState } from './skillActivationState.js';
 
 const MAX_SELECTED_SKILLS = 20;
 const MAX_SKILL_NAME_LENGTH = 256;
@@ -59,6 +55,9 @@ export async function activateSelectedSkills(
 ): Promise<SelectedSkillActivationResult> {
   const selections = normalizeSelections(selectedSkills);
   if (selections.length === 0) return { messages: [], skillActivations: [] };
+  await Promise.all(
+    selections.map(({ name }) => waitForSkillActivationState(config, name)),
+  );
   if (!config.isSkillsSupportEnabled()) {
     throw new SelectedSkillActivationError('Skills are disabled for this session.');
   }
@@ -101,11 +100,10 @@ export async function activateSelectedSkills(
     let outcome: Awaited<ReturnType<typeof activateInlineSkill>>;
     try {
       await call.pre();
+      await waitForSkillActivationState(config, String(call.input['skill']));
       const effective = skillManager.getSkill(String(call.input['skill']));
       if (
         !effective ||
-        effective.disabled ||
-        effective.userInvocable === false ||
         effective.context === 'fork' ||
         isWorkflowSkill(effective)
       )
@@ -113,12 +111,19 @@ export async function activateSelectedSkills(
           'Selected skill is unavailable or cannot be combined with prompt input.',
         );
       skill = effective;
+      const activationContext = {
+        source: 'user' as const,
+        userRequestedSkill: originalSkill.name,
+      };
       call.stage = 'preparation';
       outcome = await activateInlineSkill(
         config,
         skill.name,
         call.input['args'] as string | undefined,
         {
+          activationContext,
+          deferCommit: true,
+          preparedSkill: skill,
           skipDisableModelInvocationCheck: true,
           isSlashCommand: true,
         },
@@ -151,6 +156,11 @@ export async function activateSelectedSkills(
     skillActivations.push({
       skillName: skill.name,
       activationSource: 'selected_skills',
+      commit: outcome.result.commit,
+      telemetryData: {
+        ...buildSkillTelemetryData(skill),
+        ...outcome.result.dedupTelemetry,
+      },
     });
     for (const tool of skill.allowedTools ?? []) allowedTools.add(tool);
     if (skill.model) model = skill.model;

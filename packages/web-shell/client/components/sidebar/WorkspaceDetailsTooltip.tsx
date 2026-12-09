@@ -193,7 +193,7 @@ export function WorkspaceDetailsTooltip({
   manageableItems,
   children,
 }: WorkspaceDetailsTooltipProps) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const hoverSuppressed = useContext(SidebarHoverSuppressionContext);
   const [open, setOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -214,6 +214,7 @@ export function WorkspaceDetailsTooltip({
   // from anywhere into the picker fires an enter. The row button and the
   // picker content are siblings in that tree, so its own leave does fire.
   const rowHoverRef = useRef(false);
+  const lastPointerDownTypeRef = useRef<string | null>(null);
   const collisionBoundary = open
     ? resolveSessionDetailsCollisionBoundary(
         anchorRef.current?.closest<HTMLElement>('aside') ?? null,
@@ -242,7 +243,9 @@ export function WorkspaceDetailsTooltip({
     <>
       <GitBranchIcon aria-hidden="true" />
       <span className={sidebarStyles.sessionDetailsBranch}>
-        <span title={branch ?? undefined}>{branch}</span>
+        <span title={branch ?? undefined} dir="ltr">
+          {branch}
+        </span>
         {gitDotTone && (
           <span
             className={sidebarStyles.sessionDetailsGitDot}
@@ -375,6 +378,7 @@ export function WorkspaceDetailsTooltip({
         ref={anchorRef}
         asChild
         onPointerEnter={(event) => {
+          if (event.pointerType === 'touch') return;
           if (event.currentTarget.contains(event.target as Node)) {
             openAfterDelay();
           }
@@ -387,23 +391,33 @@ export function WorkspaceDetailsTooltip({
         // Keyboard parity with hover: focusing the header button opens the
         // details after the same delay; moving focus out closes them.
         onFocus={(event) => {
+          const pointerType = lastPointerDownTypeRef.current;
+          lastPointerDownTypeRef.current = null;
+          if (pointerType === 'touch') return;
           if (event.currentTarget.contains(event.target as Node)) {
             openAfterDelay();
           }
         }}
         onBlur={(event) => {
           if (!containsFocusTarget(event.relatedTarget)) {
+            lastPointerDownTypeRef.current = null;
             closeAfterDelay();
           }
         }}
-        onPointerDownCapture={() => close()}
+        onKeyDownCapture={() => {
+          lastPointerDownTypeRef.current = null;
+        }}
+        onPointerDownCapture={(event) => {
+          lastPointerDownTypeRef.current = event.pointerType || null;
+          close();
+        }}
         onClick={() => close()}
       >
         {children}
       </PopoverAnchor>
       <PopoverContent
         ref={contentRef}
-        side="right"
+        side={isRtl ? 'left' : 'right'}
         align="start"
         sideOffset={0}
         collisionBoundary={collisionBoundary ?? undefined}
@@ -450,6 +464,7 @@ export function WorkspaceDetailsTooltip({
               className={sidebarStyles.sessionDetailsPath}
               title={cwd}
               data-web-shell-workspace-path
+              dir="ltr"
             >
               {cwd}
             </span>
@@ -487,7 +502,7 @@ export function WorkspaceDetailsTooltip({
               open={pickerOpen}
               onOpenChange={handlePickerOpenChange}
               workspaceCwd={gitActions.workspaceCwd}
-              side="right"
+              side={isRtl ? 'left' : 'right'}
               status={gitStatus}
               onBranchChanged={gitActions.onBranchChanged}
               onStatusRefreshed={gitActions.onStatusRefreshed}
@@ -510,7 +525,10 @@ export function WorkspaceDetailsTooltip({
                 }}
               >
                 {branchRowContent}
-                <ChevronRightIcon aria-hidden="true" />
+                <ChevronRightIcon
+                  className="rtl:-scale-x-100"
+                  aria-hidden="true"
+                />
               </button>
             </BranchPickerPopover>
           ) : (

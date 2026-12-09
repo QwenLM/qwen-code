@@ -71,7 +71,7 @@ export const createMockCommandContext = (
       stats: {
         sessionStartTime: new Date(),
         lastPromptTokenCount: 0,
-        stats: {
+        metrics: {
           models: {},
           tools: {
             totalCalls: 0,

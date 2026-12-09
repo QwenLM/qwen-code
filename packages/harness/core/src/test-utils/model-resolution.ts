@@ -85,6 +85,7 @@ export function testRequestConfig(
   | 'getRetryFetchErrors'
   | 'getWorkspaceContext'
   | 'getBuiltinSessionContext'
+  | 'getProjectRoot'
 > {
   const getModelRequestIdentity = () => 'test-account';
   const access = new CustomProviderAccess({
@@ -98,6 +99,8 @@ export function testRequestConfig(
   >;
   return {
     getBuiltinSessionContext: () => builtinSessionContext,
+    // Request telemetry records the workdir on every model request.
+    getProjectRoot: () => process.cwd(),
     getModelRequestIdentity,
     getEffectiveContextWindow: (model) => model?.limits.maxContextTokens ?? 1_000_000,
     getCronManager: () => cronManager,

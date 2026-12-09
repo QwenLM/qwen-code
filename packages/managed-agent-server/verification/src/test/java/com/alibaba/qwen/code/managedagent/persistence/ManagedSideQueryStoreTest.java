@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.*;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
@@ -10,6 +12,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -75,6 +78,50 @@ class ManagedSideQueryStoreTest {
         String id = tx(() -> queries.admit(tenant, actor, session, btw("key", "question"), true)).query().queryId();
         Claim claim = tx(() -> queries.claim(tenant, session, id, "instance", "boot"));
         assertThat(tx(() -> queries.frozen(tenant, session, id, claim)).workspaceId()).isEqualTo("ws");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aBindingKeyDerivesTheClaimTokenAndTheTableKeepsOnlyItsKey() {
+        var settings = new ManagedAgentProperties();
+        settings.getSessionStore().setBindingKey("binding-key-".repeat(4));
+        queries.setSessionResources(settings, mock(ObjectProvider.class));
+        String id = tx(() -> queries.admit(tenant, actor, session, btw("key", "question"), true)).query().queryId();
+        Claim claim = tx(() -> queries.claim(tenant, session, id, "instance", "boot"));
+        assertThat(claim.token()).isEqualTo(new WriterCredentialPolicy(settings)
+                .sideQueryClaim(tenant, id, "instance", "boot", claim.generation()));
+        assertThat(jdbc.queryForObject("SELECT claim_token_hash FROM ma_side_query WHERE query_id=?", String.class, id))
+                .isNotEqualTo(claim.token()).hasSize(64);
+        assertThat(tx(() -> queries.frozen(tenant, session, id, claim)).queryId()).isEqualTo(id);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void claimOfReconstructsBoundClaimAcrossCancellationAndReturnsNullWhenUnboundOrMismatched() {
+        String unboundId = tx(() -> queries.admit(tenant, actor, session, btw("unbound", "q"), true)).query().queryId();
+        tx(() -> queries.claim(tenant, session, unboundId, "instance", "boot"));
+        assertThat(tx(() -> queries.claimOf(tenant, session, unboundId))).isNull();
+        tx(() -> queries.cancel(tenant, actor, session, unboundId));
+
+        var settings = new ManagedAgentProperties();
+        settings.getSessionStore().setBindingKey("binding-key-".repeat(4));
+        queries.setSessionResources(settings, mock(ObjectProvider.class));
+
+        String id = tx(() -> queries.admit(tenant, actor, session, btw("bound", "q"), true)).query().queryId();
+        assertThat(tx(() -> queries.claimOf(tenant, session, id))).isNull();
+
+        Claim claimed = tx(() -> queries.claim(tenant, session, id, "instance-a", "boot-a"));
+        assertThat(tx(() -> queries.claimOf(tenant, session, id))).isEqualTo(claimed);
+
+        Query cancelled = tx(() -> queries.cancel(tenant, actor, session, id));
+        assertThat(cancelled.status()).isEqualTo("cancelled");
+        assertThat(tx(() -> queries.claimOf(tenant, session, id))).isEqualTo(claimed);
+        assertThat(tx(() -> queries.claimOf(tenant, session, "missing"))).isNull();
+
+        var rotated = new ManagedAgentProperties();
+        rotated.getSessionStore().setBindingKey("rotated-key-".repeat(4));
+        queries.setSessionResources(rotated, mock(ObjectProvider.class));
+        assertThat(tx(() -> queries.claimOf(tenant, session, id))).isNull();
     }
 
     @Test

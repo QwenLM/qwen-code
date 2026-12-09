@@ -273,6 +273,8 @@ export interface BackgroundActivity {
   description: string;
   /** Emission timestamp (ms). */
   at: number;
+  /** Present for a timeout notice that should disappear when the call settles. */
+  pendingToolCallId?: string;
 }
 
 /**
@@ -1249,6 +1251,18 @@ export class BackgroundTaskRegistry {
     this.emitActivityChange(entry);
   }
 
+  clearPendingToolActivity(agentId: string, callId: string): void {
+    const entry = this.agents.get(agentId);
+    const activities = entry?.recentActivities;
+    if (!entry || !activities) return;
+    const next = activities.filter(
+      (activity) => activity.pendingToolCallId !== callId,
+    );
+    if (next.length === activities.length) return;
+    entry.recentActivities = next;
+    this.emitActivityChange(entry);
+  }
+
   /**
    * Park a tool call awaiting user approval ("permission bubbling").
    * Returns a discriminated result — mirroring the workflow registry's
@@ -2137,6 +2151,11 @@ export class BackgroundTaskRegistry {
   }
 
   private emitStatusChange(entry?: AgentTask): void {
+    if (entry && entry.status !== 'running' && entry.recentActivities) {
+      entry.recentActivities = entry.recentActivities.filter(
+        (activity) => activity.pendingToolCallId === undefined,
+      );
+    }
     this.pruneTerminalEntries();
     if (!this.statusChangeCallback) return;
     try {

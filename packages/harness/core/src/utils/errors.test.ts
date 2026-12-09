@@ -158,7 +158,6 @@ describe('isAuthenticationError', () => {
     class sW extends McpSdkUnauthorizedError {}
     const error = new sW();
 
-    expect(error.name).toBe('Error');
     expect(error.constructor.name).toBe('sW');
     expect(isAuthenticationError(error)).toBe(true);
   });

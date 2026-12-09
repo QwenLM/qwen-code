@@ -2919,6 +2919,10 @@ class AutomationScannerTest {
                     }
                 };
         ThreadPoolTaskExecutor rows = rowPool(1);
+        Logger log = (Logger) LoggerFactory.getLogger(AutomationScanner.class);
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.start();
+        log.addAppender(logged);
         try {
             AutomationScanner broken = new AutomationScanner(
                     downAtFirstClaim, connector, settings, clock::get,
@@ -2929,7 +2933,11 @@ class AutomationScannerTest {
                     .hasMessageContaining("claim store down");
             assertThat(secondDone).isTrue();
             assertThat(claims.get()).isEqualTo(2);
+            assertThat(logged.list).extracting(ILoggingEvent::getFormattedMessage)
+                    .noneMatch(message -> message.contains("additionalObservedTaskFailures="));
         } finally {
+            log.detachAppender(logged);
+            logged.stop();
             rows.destroy();
         }
     }

@@ -6,7 +6,7 @@
  */
 
 import {
-  BRAND_EVENT_NAMESPACE,
+  BUSINESS_ENV_CLI_VERSION_FIELD,
   ENV_BUSINESS_SUB_TASK,
 } from '../config/brand.js';
 
@@ -15,9 +15,23 @@ import {
 // ---------------------------------------------------------------------------
 
 /** 一级子产品 */
-export type BusinessProduct =
-  | 'cli' // 独立 CLI
-  | string; // 预留扩展
+export enum BusinessProduct {
+  IDE = 'ide',
+  CLI = 'cli', // 独立 CLI
+  JB_PLUGIN = 'jb_plugin',
+  WEB = 'web',
+  QODER_WORK = 'qoder_work',
+  QODER_WAKE = 'qoder_wake',
+  QODER_WEB = 'qoder_web',
+  QODER_MOBILE = 'qoder_mobile',
+  CLOUD_AGENTS = 'cloud_agents',
+  QMIND = 'qmind',
+  APP = 'app',
+  VSC_PLUGIN = 'vsc_plugin',
+  VSC = 'vsc',
+  QCODE = 'qcode',
+  QODER_AGENR_SDK = 'qoder_agent_sdk',
+}
 
 /** 二级业务类型 */
 export type BusinessType =
@@ -35,7 +49,7 @@ export type BusinessStage =
   | string; // 预留扩展
 
 /** 产品常量 */
-export const BusinessProductCLI: BusinessProduct = 'cli';
+export const BusinessProductCLI = BusinessProduct.CLI;
 
 /** 类型常量 */
 export const BusinessTypeAgent: BusinessType = 'agent';
@@ -58,9 +72,9 @@ export const BusinessStageError: BusinessStage = 'error';
 export interface BusinessInfo {
   session_id?: string;
   /** 一级子产品 */
-  product?: BusinessProduct;
+  product?: `${BusinessProduct}`;
   /** 版本号 */
-  version: string;
+  version?: string;
   /** 二级业务类型 */
   type?: BusinessType;
   /** 业务明细 id，需要在业务子项下唯一或全局唯一 */
@@ -147,8 +161,7 @@ export interface ErrorInfo {
   errorMessage?: string;
 }
 
-export const BUSINESS_ENV_CLI_VERSION_FIELD =
-  `${BRAND_EVENT_NAMESPACE}_version` as const;
+export { BUSINESS_ENV_CLI_VERSION_FIELD };
 
 export interface EnvInfo {
   [BUSINESS_ENV_CLI_VERSION_FIELD]: string;

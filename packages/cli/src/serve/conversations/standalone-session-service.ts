@@ -62,7 +62,7 @@ import {
   parseCallerSuppliedSessionId,
   normalizeSessionIdForLookup,
   type CallerSuppliedSessionIdParseResult,
-} from '../../config/session-id.js';
+} from '@qwen-code/serve/support/config/session-id.js';
 import {
   readLoadableConversationSession,
   type LoadableConversationSession,
@@ -71,7 +71,7 @@ import {
   ConversationDirectoryIdentityError,
   isSameConversationPath,
   type ConversationDirectoryIdentity,
-} from '../../utils/conversation-directory-identity.js';
+} from '@qwen-code/serve/support/utils/conversation-directory-identity.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import type { SessionArchiveCoordinator } from '../server/session-archive.js';
 import {
@@ -80,6 +80,7 @@ import {
   type SessionExportResult,
 } from '../server/session-export.js';
 import { listWorkspaceSessionsForResponse } from '../server/session-list.js';
+import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
@@ -737,6 +738,8 @@ export class StandaloneSessionService {
         },
         {
           runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+          worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
+          ...(runtime.trusted === false ? { allowSidecarWrite: false } : {}),
           ...(options.signal !== undefined ? { signal: options.signal } : {}),
         },
       );

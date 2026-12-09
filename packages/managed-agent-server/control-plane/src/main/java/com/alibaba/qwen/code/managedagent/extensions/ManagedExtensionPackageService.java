@@ -60,12 +60,18 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
     private final ExtensionArchives archives;
     private final ObjectMapper json;
     private HarnessConnector harness;
+    private ManagedSkillGrantAuthorizer skillGrantAuthorizer;
     private Map<String, ManagedExtensionSource> sources = Map.of();
     private List<ManagedSkillCatalogSource> skillSources = List.of();
     private final Semaphore sourceStaging = new Semaphore(4);
 
     @Autowired
     public void configurePreparation(@Lazy HarnessConnector value) { harness = value; }
+
+    @Autowired(required = false)
+    public void configureSkillGrantAuthorizer(@Lazy ManagedSkillGrantAuthorizer value) {
+        skillGrantAuthorizer = value;
+    }
 
     @Autowired(required = false)
     public void configureSources(List<ManagedExtensionSource> providers) {
@@ -83,6 +89,36 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
 
     @Override
     public boolean hasSkillCatalog() { return !skillSources.isEmpty(); }
+
+    @Override
+    public boolean requiresSkillAllowedToolsCapability(String tenant, String workspace, List<Pin> pins) {
+        return skillGrantAuthorizer != null
+                && skillGrantAuthorizer.isPolicyEnabled()
+                && skillGrantAuthorizer.hasDeclaredSkillAllowedTools(tenant, workspace, pins);
+    }
+
+    @Override
+    public boolean requiresMcpTrustCapability(String tenant, String workspace, List<Pin> pins) {
+        return skillGrantAuthorizer != null
+                && skillGrantAuthorizer.isMcpTrustEnabled()
+                && skillGrantAuthorizer.hasDeclaredMcpTrust(tenant, workspace, pins);
+    }
+
+    @Override
+    public boolean requiresSubagentApprovalModeCapability(String tenant, String workspace, List<Pin> pins) {
+        return skillGrantAuthorizer != null
+                && skillGrantAuthorizer.hasDeclaredSubagentApprovalMode(tenant, workspace, pins);
+    }
+
+    @Override
+    public String resolveSubagentMaxApprovalMode(
+            String tenant, String workspace, String sessionId, Pin pin, String agentName, String declaredMode) {
+        if (skillGrantAuthorizer == null) {
+            return "default";
+        }
+        return skillGrantAuthorizer.evaluatePackageSubagentApprovalMode(
+                tenant, workspace, sessionId, pin, agentName, declaredMode).maxApprovalMode();
+    }
 
     @Override
     public boolean defaultImportsSupported(String tenant, String actor, String workspace) {
@@ -145,7 +181,7 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
             for (var entry : defaults) {
                 context.checkDeadline();
                 var command = new ManagedExtensionPackages.SourceImport(entry.reference(), entry.target());
-                pins.add(importSource(tenant, actor, workspace, DigestUtils.sha256Hex(encode(command)), command, context, true).pin());
+                pins.add(importSource(tenant, actor, workspace, DigestUtils.sha256Hex(encode(command)), command, context, true, null).pin());
             }
             context.checkDeadline();
         } catch (IOException error) {
@@ -203,6 +239,11 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
     }
 
     private ManagedExtensionSource.Resolved resolveSource(ManagedExtensionSource.Context context, ManagedExtensionSource.Reference reference) {
+        return resolveSource(context, reference, null);
+    }
+
+    private ManagedExtensionSource.Resolved resolveSource(ManagedExtensionSource.Context context,
+            ManagedExtensionSource.Reference reference, Instant callerDeadline) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("Business extension sources must be resolved outside Managed SQL transactions");
         }
@@ -211,8 +252,10 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
             throw new ManagedAgentException(503, "extension_source_unavailable", "The extension source provider is unavailable.");
         }
         try {
+            checkImportDeadline(callerDeadline);
             context.checkDeadline();
             var result = provider.resolve(context, reference);
+            checkImportDeadline(callerDeadline);
             context.checkDeadline();
             if (result == null || result.reference() == null || result.archiveId() == null || result.archiveId().isBlank()
                     || !reference.providerId().equals(result.reference().providerId())
@@ -227,6 +270,7 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
         } catch (ManagedExtensionSource.Failure error) {
             throw sourceFailure(error);
         } catch (IOException error) {
+            checkImportDeadline(callerDeadline);
             throw new ManagedAgentException(503, "extension_source_unavailable", "The extension source is unavailable.", error);
         }
     }
@@ -241,13 +285,23 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
 
     public ManagedExtensionPackages.SourceImportResult importSource(String tenant, String actor, String workspace,
             String key, ManagedExtensionPackages.SourceImport command) throws IOException {
+        return importSource(tenant, actor, workspace, key, command, null);
+    }
+
+    public ManagedExtensionPackages.SourceImportResult importSource(String tenant, String actor, String workspace,
+            String key, ManagedExtensionPackages.SourceImport command, Instant deadline) throws IOException {
         ManagedAgentService.validateIdempotencyKey(key);
+        Instant defaultDeadline = Instant.now().plusSeconds(120);
+        Instant sourceDeadline = deadline != null && deadline.isBefore(defaultDeadline) ? deadline : defaultDeadline;
         return importSource(tenant, actor, workspace, key, command,
-                context(tenant, actor, workspace, operationId(tenant, actor, workspace, "source-import", key)), false);
+                new ManagedExtensionSource.Context(tenant, actor, workspace,
+                        operationId(tenant, actor, workspace, "source-import", key), sourceDeadline),
+                false, deadline);
     }
 
     private ManagedExtensionPackages.SourceImportResult importSource(String tenant, String actor, String workspace,
-            String key, ManagedExtensionPackages.SourceImport command, ManagedExtensionSource.Context context, boolean sessionDefault) throws IOException {
+            String key, ManagedExtensionPackages.SourceImport command, ManagedExtensionSource.Context context,
+            boolean sessionDefault, Instant deadline) throws IOException {
         requireExecutionAccess(tenant, actor, workspace);
         if (command == null || command.reference() == null || command.target() == null) {
             throw invalid();
@@ -263,7 +317,8 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
             return sourceResult(tenant, workspace, recorded);
         }
         requireSelfService();
-        var resolved = resolveSource(context, command.reference());
+        checkImportDeadline(deadline);
+        var resolved = resolveSource(context, command.reference(), deadline);
         if (!sourceStaging.tryAcquire()) {
             throw new ManagedAgentException(503, "extension_staging_busy", "Extension source staging is busy.");
         }
@@ -277,6 +332,7 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
                 byte[] buffer = new byte[64 * 1024];
                 int count;
                 while ((count = source.read(buffer)) != -1) {
+                    checkImportDeadline(deadline);
                     context.checkDeadline();
                     length += count;
                     if (length > ManagedExtensionPackages.MAX_ARCHIVE_BYTES) {
@@ -285,8 +341,10 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
                     hash.update(buffer, 0, count);
                     output.write(buffer, 0, count);
                 }
+                checkImportDeadline(deadline);
                 context.checkDeadline();
             } catch (IOException error) {
+                checkImportDeadline(deadline);
                 throw new ManagedAgentException(503, "extension_source_unavailable", "The extension source archive cannot be read.", error);
             }
             String sourceDigest = Hex.encodeHexString(hash.digest());
@@ -295,8 +353,11 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
             }
             var input = decodeImportMetadata(encode(new ManagedExtensionPackages.ImportMetadata(
                     resolved.reference().kind(), command.target(), sourceDigest, 1, null)));
+            checkImportDeadline(deadline);
             try (var source = Files.newInputStream(temporary);
-                    var prepared = prepareCall(() -> harness.preparePackage(envelope(tenant, actor, workspace, input), source))) {
+                    var prepared = prepareCall(() -> deadline == null
+                            ? harness.preparePackage(envelope(tenant, actor, workspace, input), source)
+                            : harness.preparePackage(envelope(tenant, actor, workspace, input), source, deadline))) {
                 JsonNode descriptor = json.valueToTree(prepared.descriptor());
                 String digest = descriptor.path("packageDigest").asText();
                 requireDigest(digest);
@@ -317,8 +378,11 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
                 if (sessionDefault && skill == null) {
                     throw new ManagedAgentException(409, "extension_skill_unavailable", "The Harness must provide compiled default Skill metadata.");
                 }
+                String permissionDeclarationsJson = skillGrantAuthorizer == null
+                        ? null : skillGrantAuthorizer.extractPermissionDeclarationsJson(descriptor);
                 var operation = repository.preparePublish(tenant, actor, workspace, previous.isPresent() ? id : null, id,
                         digest, operationId, requestDigest, encode(manifest), origin, skill, sessionDefault,
+                        permissionDeclarationsJson,
                         write -> requireAccess(tenant, actor, workspace, write));
                 if (!"settled".equals(operation.state())) {
                     long bytes = archives.put(tenant, workspace, operation.packageDigest(), prepared.archive());
@@ -447,8 +511,10 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
             if (!input.target().equals(manifest.target())) {
                 throw new ManagedAgentException(409, "package_target_mismatch", "Prepared package target differs.");
             }
+            String permissionDeclarationsJson = skillGrantAuthorizer == null
+                    ? null : skillGrantAuthorizer.extractPermissionDeclarationsJson(descriptor);
             return publish(tenant, actor, workspace, extensionId, digest, key, manifest, prepared.archive(),
-                    standaloneSkill(descriptor, input.sourceKind(), manifest));
+                    standaloneSkill(descriptor, input.sourceKind(), manifest), permissionDeclarationsJson);
         }
     }
 
@@ -466,7 +532,9 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
                     || !result.path("skills").isArray() || !result.path("mcpServers").isArray() || !result.path("settings").isArray()) {
                 throw new ManagedAgentException(409, "extension_inspection_invalid", "Package inspection could not be verified.");
             }
-            return result;
+            return skillGrantAuthorizer == null ? result
+                    : skillGrantAuthorizer.annotateInspection(tenant, workspace, pin,
+                            skillGrantAuthorizer.publisherForPin(tenant, workspace, pin), result);
         }
     }
 
@@ -484,7 +552,9 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
                 || !result.path("skills").isArray() || !result.path("mcpServers").isArray() || !result.path("settings").isArray()) {
             throw new ManagedAgentException(409, "extension_inspection_invalid", "Package preview could not be verified.");
         }
-        return result;
+        return skillGrantAuthorizer == null ? result
+                : skillGrantAuthorizer.annotateInspection(tenant, workspace, null,
+                        skillGrantAuthorizer.publisherForPreview(tenant, actor, workspace), result);
     }
 
     private Map<String, Object> envelope(String tenant, String actor, String workspace, ManagedExtensionPackages.ImportMetadata input) {
@@ -598,12 +668,12 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
 
     public Operation publish(String tenant, String actor, String workspace, String extensionId,
             String digest, String idempotencyKey, Manifest manifest, InputStream archive) throws IOException {
-        return publish(tenant, actor, workspace, extensionId, digest, idempotencyKey, manifest, archive, null);
+        return publish(tenant, actor, workspace, extensionId, digest, idempotencyKey, manifest, archive, null, null);
     }
 
     private Operation publish(String tenant, String actor, String workspace, String extensionId,
             String digest, String idempotencyKey, Manifest manifest, InputStream archive,
-            ManagedExtensionPackages.StandaloneSkill skill) throws IOException {
+            ManagedExtensionPackages.StandaloneSkill skill, String permissionDeclarationsJson) throws IOException {
         ManagedAgentService.validateIdempotencyKey(idempotencyKey);
         requireDigest(digest);
         if (extensionId != null) {
@@ -623,7 +693,8 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
         String encodedManifest = encode(manifest);
         String requestDigest = DigestUtils.sha256Hex(encode(List.of(id, digest, manifest)));
         Operation operation = repository.preparePublish(tenant, actor, workspace, extensionId, id, digest,
-                operationId, requestDigest, encodedManifest, null, skill, false, write -> requireAccess(tenant, actor, workspace, write));
+                operationId, requestDigest, encodedManifest, null, skill, false, permissionDeclarationsJson,
+                write -> requireAccess(tenant, actor, workspace, write));
         if ("settled".equals(operation.state())) {
             return operation;
         }
@@ -745,5 +816,12 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
 
     private static ManagedAgentException missing() {
         return new ManagedAgentException(404, "extension_package_not_found", "Extension package was not found.");
+    }
+
+    private static void checkImportDeadline(Instant deadline) {
+        if (deadline != null && !Instant.now().isBefore(deadline)) {
+            throw new ManagedAgentException(504, "extension_import_deadline_exceeded",
+                    "Extension source import exceeded the caller deadline.");
+        }
     }
 }

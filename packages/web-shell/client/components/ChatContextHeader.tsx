@@ -11,7 +11,6 @@ import {
 import { useI18n } from '../i18n';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { formatCountdown } from './dialogs/scheduledTasksSchedule';
-import { LocalControlQrButton } from './LocalControlQrButton';
 import styles from './ChatContextHeader.module.css';
 import {
   Tooltip,
@@ -70,8 +69,8 @@ interface ChatContextHeaderProps {
   scheduledTaskNextRunAt?: number | null;
   /** Opens the environment panel's scheduled-tasks section; hidden when omitted. */
   onOpenScheduledTasks?: () => void;
-  /** Shows the Local Control QR entry; hidden when omitted. */
-  onOpenLocalControlSettings?: () => void;
+  /** Renders an optional leading action button ahead of header actions. */
+  renderLeadingAction?: (actionClassName: string) => ReactNode;
 }
 
 export function ChatContextHeader({
@@ -97,7 +96,7 @@ export function ChatContextHeader({
   scheduledTaskActiveCount,
   scheduledTaskNextRunAt,
   onOpenScheduledTasks,
-  onOpenLocalControlSettings,
+  renderLeadingAction,
 }: ChatContextHeaderProps) {
   const { t } = useI18n();
   const hasActiveScheduledCountdown =
@@ -166,17 +165,12 @@ export function ChatContextHeader({
       )}
       <div className={styles.content}>{content}</div>
       {location && (
-        <div className="mr-2 flex min-w-0 max-w-[40%] shrink items-center">
+        <div className="me-2 flex min-w-0 max-w-[40%] shrink items-center">
           {location}
         </div>
       )}
       <div className={styles.actions}>
-        {onOpenLocalControlSettings && (
-          <LocalControlQrButton
-            onOpenSettings={onOpenLocalControlSettings}
-            className={styles.action}
-          />
-        )}
+        {renderLeadingAction?.(styles.action)}
         {environmentAvailable && (
           <button
             type="button"
@@ -228,7 +222,7 @@ export function ChatContextHeader({
             title={t('chatHeader.toggleRightPanel')}
             onClick={onToggleRightPanel}
           >
-            <PanelRightIcon />
+            <PanelRightIcon className="rtl:-scale-x-100" />
           </button>
         )}
         {onOpenScheduledTasks &&

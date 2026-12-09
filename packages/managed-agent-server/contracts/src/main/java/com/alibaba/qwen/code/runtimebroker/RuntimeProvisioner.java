@@ -43,6 +43,11 @@ public interface RuntimeProvisioner extends AutoCloseable {
     public default void reserveResource(RuntimeBindingRecord binding) {
     }
 
+    /** Returns the startup provider for replay of the saved seed under the Broker's drain fence and claim. */
+    default RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+        return null;
+    }
+
     /**
      * Provisions with credentials the Broker created and persisted, so a
      * later Broker process can prove the same identity. The default ignores
@@ -153,6 +158,13 @@ public interface RuntimeProvisioner extends AutoCloseable {
     public default CompletionStage<Void> release(RuntimeProvisionRequest request,
             RuntimeLease lease) {
         return CompletableFuture.completedFuture(null);
+    }
+
+    /**
+     * Releases process-local placement state for a durably terminal binding;
+     * never stops a worker or modifies durable state.
+     */
+    public default void forgetPlacement(RuntimeBindingRecord binding) {
     }
 
     /**

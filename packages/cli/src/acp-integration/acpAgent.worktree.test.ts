@@ -202,6 +202,9 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
     JSON: 'json',
     STREAM_JSON: 'stream-json',
   },
+  ToolNames: (
+    await importOriginal<typeof import('@qwen-code/qwen-code-core')>()
+  ).ToolNames,
   Kind: {
     Read: 'read',
     Edit: 'edit',
@@ -437,6 +440,7 @@ describe('QwenAgent loadSession — Phase C worktree context restore', () => {
         addDirectory: vi.fn(),
       }),
       getDebugMode: vi.fn().mockReturnValue(false),
+      storage: { getProjectRoot: vi.fn().mockReturnValue('/fake/project') },
       getMcpServers: vi.fn().mockReturnValue({}),
       setMcpBudgetEventCallback: vi.fn(),
     };
@@ -448,6 +452,7 @@ describe('QwenAgent loadSession — Phase C worktree context restore', () => {
       // session through a config this suite does not stage. The suite is
       // about worktree restore, so it turns the switch off.
       merged: { mcpServers: {}, agents: { crossSessionMessaging: false } },
+      user: { path: '/home/test/.qwen/settings.json' },
       getSystemHooks: vi.fn().mockReturnValue(undefined),
       getUserHooks: vi.fn().mockReturnValue({}),
       getProjectHooks: vi.fn().mockReturnValue({}),
@@ -485,6 +490,8 @@ describe('QwenAgent loadSession — Phase C worktree context restore', () => {
         addDirectory: vi.fn(),
       }),
       getDebugMode: vi.fn().mockReturnValue(false),
+      getTargetDir: vi.fn().mockReturnValue('/tmp'),
+      storage: { getProjectRoot: vi.fn().mockReturnValue('/tmp') },
       getMcpServers: vi.fn().mockReturnValue({}),
       setMcpBudgetEventCallback: vi.fn(),
     } as unknown as Config;

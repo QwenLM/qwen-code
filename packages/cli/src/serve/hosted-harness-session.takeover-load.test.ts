@@ -441,7 +441,11 @@ describe('Hosted Harness Runtime turn takeover', () => {
 
   it('keeps a bare cold load of a parked Turn inert', async () => {
     await parkToolTurn();
-    const execute = vi.spyOn(HostedWorkspaceBroker.prototype, 'execute');
+    const broker = HostedWorkspaceBroker.prototype;
+    vi.mocked(broker.warm).mockClear();
+    acquireSpy.mockClear();
+    vi.mocked(broker.execute).mockClear();
+    vi.mocked(broker.fileHistory).mockClear();
     const log = vi
       .spyOn(stdio, 'writeStderrLineSafe')
       .mockImplementation(() => {});
@@ -458,7 +462,9 @@ describe('Hosted Harness Runtime turn takeover', () => {
     expect(log.mock.calls.map(([line]) => line)).toContain(
       `qwen serve: Hosted Session ${SESSION_ID} load refused (file_history_pending): {"pendingTurn":"${PROMPT_ID}","pendingUndo":null,"unsettled":"${PROMPT_ID}","takeover":false,"ground":"phase_await_runtime","groundDetail":null}`,
     );
-    expect(execute).not.toHaveBeenCalled();
+    expect(broker.warm).not.toHaveBeenCalled();
+    expect(broker.execute).not.toHaveBeenCalled();
+    expect(broker.fileHistory).not.toHaveBeenCalled();
     expect(acquireSpy).not.toHaveBeenCalled();
   });
 

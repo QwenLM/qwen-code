@@ -6,6 +6,7 @@
  */
 
 import { Option } from '@commander-js/extra-typings';
+import { SettingScope } from '@qwen-code/resource';
 
 /**
  * Scope values accepted on the `skills` command line.
@@ -28,8 +29,7 @@ export function normalizeSkillScope(scope?: string): SkillScope {
 }
 
 /**
- * Builds the shared `-s, --scope` option so every `skills` subcommand exposes
- * the same short flag and the same set of accepted values.
+ * Builds the shared `-s, --scope` option for skill source commands.
  */
 export function createSkillScopeOption(
   description: string,
@@ -38,4 +38,20 @@ export function createSkillScopeOption(
   return new Option('-s, --scope <scope>', description)
     .choices(SKILL_SCOPE_CHOICES)
     .default(defaultScope);
+}
+
+export function createSkillStateScopeOption() {
+  return new Option(
+    '-s, --scope <scope>',
+    'Settings scope for the change (default: local).',
+  )
+    .choices(['local', ...SKILL_SCOPE_CHOICES])
+    .default('local');
+}
+
+export function resolveSkillStateScope(scope: string): SettingScope {
+  if (scope === 'local') return SettingScope.Local;
+  return normalizeSkillScope(scope) === 'workspace'
+    ? SettingScope.Project
+    : SettingScope.User;
 }

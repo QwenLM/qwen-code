@@ -17,17 +17,20 @@ import { CODE_MODE_TOOL_NAME } from '../tools/tool-names.js';
 import { MAX_READ_TOKENS } from '../utils/constants.js';
 import { saveTruncatedToolOutput } from '../utils/fileUtils.js';
 import { runLogger } from '../utils/runLogger.js';
-import { sessionLogger } from '../utils/sessionLogger.js';
-import type { CellSlice, CodeModeCell } from './cells.js';
+import {
+  completionStatus,
+  type CellSlice,
+  type CodeModeCell,
+} from './cells.js';
 import type { CodeModeSummary } from './host.js';
-import { firstMcpSuccessFields } from '../tools/discovery-stats.js';
 import { compactToolMatch } from './tool-catalog.js';
 import { estimateTextTokens } from '../utils/tokenCalculation.js';
-import { bucketMcpListResultCount } from '../tools/mcp-lazy/result-buckets.js';
 import {
-  classifyCodeModeError,
+  emitCodeModeScriptEvent,
+  type CodeModeCancelReason,
+} from './events.js';
+import {
   fitRenderedCodeModeReport,
-  isFailedCall,
   limitOutput,
   renderCodeModeReport,
   renderCodeModeReportParts,
@@ -81,15 +84,22 @@ async function imageParts(images: readonly ScriptImage[]): Promise<Part[]> {
 
 /**
  * The tool result for one exec/wait/cancel response: the model report within
- * its token budget, the semantic transcript record, the TUI display, all
- * from the same poll slice.
+ * its token budget, the semantic transcript record, the TUI display and
+ * telemetry, all from the same poll slice.
  */
 export async function buildCodeModeResult(
   ctx: ToolUseContext,
   cell: CodeModeCell,
   slice: CellSlice,
-  maxOutputTokens: number | undefined,
+  options: {
+    maxOutputTokens?: number;
+    /** The wait this response was allowed. */
+    yieldMs: number;
+    /** Who stopped the script, when this response reports a cancellation. */
+    cancelReason?: CodeModeCancelReason;
+  },
 ): Promise<ToolResult> {
+  const { maxOutputTokens } = options;
   const completion = slice.completion;
   const summary: CodeModeSummary = completion?.summary ?? {
     calls: [],
@@ -125,11 +135,7 @@ export async function buildCodeModeResult(
     (sum, call) => sum + (call.images ?? 0),
     0,
   );
-  const status = !result
-    ? 'running'
-    : result.status === 'completed' && summary.stopReason
-      ? 'incomplete'
-      : result.status;
+  const status = completion ? completionStatus(completion) : 'running';
   const error = result?.error ?? summary.stopReason;
   const silent =
     !cell.output.length && !cell.images.length && returnValue === undefined;
@@ -152,6 +158,7 @@ export async function buildCodeModeResult(
     durationMs: performance.now() - cell.started,
     pendingCalls: result?.pendingCalls,
     fence: randomBytes(8).toString('hex'),
+    ...(slice.waitReason === 'input' ? { newInput: true } : {}),
   };
   const rendered = renderCodeModeReportParts(report);
   let outputFile: string | undefined;
@@ -171,7 +178,6 @@ export async function buildCodeModeResult(
     }
     modelOutput = fitRenderedCodeModeReport(rendered, budget, outputFile);
   }
-  const diagnosticErrorKind = classifyCodeModeError(report);
   const { discovery } = summary;
   const toolSearch = discovery
     ? {
@@ -190,7 +196,7 @@ export async function buildCodeModeResult(
     cellId: cell.id,
     calls: receipt.calls,
     callsMode: 'delta',
-    rootToolUseId: cell.rootToolUseId,
+    rootToolUseId: cell.origin.callId,
     totalCalls: summary.calls.length,
     ...searchDisplay,
     ...(summary.storeError ? { storeError: summary.storeError } : {}),
@@ -201,39 +207,30 @@ export async function buildCodeModeResult(
     ...(slice.images.length ? { images: slice.images.length } : {}),
     outputFile,
   };
-  sessionLogger.event({
-    level: 'info',
-    kind: 'tool',
-    type: status === 'running' ? 'codemode.yielded' : 'codemode.completed',
-    ids: {
-      session_id: ctx.sessionId,
-      turn_id: ctx.promptId,
-      tool_call_id: ctx.callId,
+  emitCodeModeScriptEvent(
+    {
+      sessionId: ctx.sessionId,
+      promptId: ctx.promptId,
+      callId: ctx.callId,
+      mode: cell.origin.mode,
     },
-    data: {
+    {
+      cellId: cell.id,
       status,
-      ...(diagnosticErrorKind ? { error_kind: diagnosticErrorKind } : {}),
-      duration_ms: Math.round(report.durationMs),
-      calls: summary.calls.length,
-      failed_calls: summary.calls.filter(isFailedCall).length,
-      pending_calls: result?.pendingCalls?.length ?? 0,
-      output_bytes: Buffer.byteLength(output.text),
+      errorKind: result?.errorKind,
+      calls: summary.calls,
+      pendingCalls: result?.pendingCalls?.length ?? 0,
+      durationMs: report.durationMs,
+      outputBytes: Buffer.byteLength(output.text),
       truncated: modelOutput.truncated,
-      ...(summary.search
-        ? {
-            search_calls: summary.search.calls,
-            search_empty: summary.search.resultBuckets.filter(
-              (bucket) => bucket === bucketMcpListResultCount(0),
-            ).length,
-            search_result_buckets: summary.search.resultBuckets,
-            search_namespace_calls: summary.search.namespaceCalls,
-            search_called_ranks: summary.search.calledRanks,
-            ...firstMcpSuccessFields(summary.search.firstMcpSuccess),
-          }
-        : {}),
-      ...(report.unshownImages ? { unshown_images: report.unshownImages } : {}),
+      ...cell.usage,
+      search: summary.search,
+      unshownImages: report.unshownImages,
+      waitReason: slice.waitReason,
+      yieldMs: options.yieldMs,
+      cancelReason: options.cancelReason,
     },
-  });
+  );
   const returnDisplay: CodeModeDisplay = {
     isCodeModeDisplay: true,
     status,

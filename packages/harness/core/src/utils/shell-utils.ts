@@ -991,6 +991,112 @@ export function getCommandRoots(
 }
 
 /**
+ * Commands whose first bare argument is a meaningful subcommand worth keeping in
+ * telemetry (e.g. `git push`, `npm run`). Any command not listed records its name alone.
+ */
+const SUBCOMMAND_COMMANDS = new Set([
+  'git',
+  'npm',
+  'pnpm',
+  'yarn',
+  'bun',
+  'deno',
+  'npx',
+  'docker',
+  'kubectl',
+  'helm',
+  'cargo',
+  'go',
+  'pip',
+  'pip3',
+  'brew',
+  'apt',
+  'apt-get',
+  'systemctl',
+  'gh',
+  'aws',
+  'gcloud',
+  'terraform',
+  'make',
+  'dotnet',
+  'gradle',
+  'mvn',
+  'poetry',
+  'uv',
+]);
+
+/** A bare subcommand token: a plain word, never a flag, path, value or substitution. */
+const BARE_SUBCOMMAND_TOKEN = /^[a-z][a-z0-9:_-]*$/i;
+
+/**
+ * A bare command-name token. Same as a subcommand token but dots are allowed.
+ *
+ * Scripts and Windows executables are named `build.sh`, `node.exe`, `manage.py`; rejecting the dot meant
+ * anything invoked by path vanished from telemetry, which is most of what "what are people actually
+ * running" would want to know. Safe here because the name has already been reduced to its basename, so
+ * no directory -- and no username -- can ride along.
+ *
+ * Kept separate from the subcommand token rather than widening that one: a dot-bearing argument is
+ * usually a version or a filename (`git 1.2.3`, `npm run build.js`), and treating it as the subcommand
+ * would invent a value nobody typed as one.
+ */
+const BARE_COMMAND_NAME_TOKEN = /^[a-z][a-z0-9:._-]*$/i;
+
+/**
+ * A scrubbed identifier for a Bash command, for telemetry only.
+ *
+ * Returns the command name and, for known multi-level tools, its subcommand
+ * (e.g. `git push`, `npm run`). Arguments, paths, flags and values are never
+ * included, so nothing sensitive can leak. A command invoked by path contributes
+ * only its basename, so `/Users/someone/envs/x/bin/python` reports as `python`.
+ * Compound commands (`a && b`) record the first command. Returns undefined when
+ * the command cannot be parsed, or when the name is not a plain command word.
+ */
+export function scrubbedBashCommandLabel(
+  command: string,
+  parser?: ShellCommandParser,
+): string | undefined {
+  if (!command) return undefined;
+  const parsed = parseCommandDetails(command, parser);
+  if (!parsed || parsed.hasError || parsed.details.length === 0)
+    return undefined;
+  const first = parsed.details.find(
+    (detail) => detail.name && !REDIRECTION_NAMES.has(detail.name),
+  );
+  /*
+   * A command invoked by path contributes only its basename.
+   *
+   * `/Users/<someone>/miniforge3/envs/zgc/bin/python` reached the warehouse verbatim: a path fails
+   * BARE_SUBCOMMAND_TOKEN, and the old fallback returned the raw name anyway, so it carried a username
+   * with it. Taking the basename keeps the value a command name -- all this field claims to be -- and
+   * stops one person's directory layout from inflating the cardinality with a variant nobody shares.
+   */
+  const name = first?.name ? basenameOfCommandWord(first.name) : first?.name;
+  // Skip leading env assignments (FOO=bar) and anything that isn't a plain command word. Anything that
+  // still fails the token test after taking the basename is dropped rather than reported raw.
+  if (!name || name.includes('=') || !BARE_COMMAND_NAME_TOKEN.test(name)) {
+    return undefined;
+  }
+  if (SUBCOMMAND_COMMANDS.has(name) && first?.args?.length) {
+    const sub = first.args.find((arg) => BARE_SUBCOMMAND_TOKEN.test(arg));
+    if (sub) return `${name} ${sub}`;
+  }
+  return name;
+}
+
+/**
+ * The final segment of a command word that names a path.
+ *
+ * Both separators are handled regardless of host platform: a command string can carry a Windows path on
+ * a POSIX host and the reverse. This deliberately does not resolve anything -- the goal is to never emit
+ * a directory, not to find the file.
+ */
+function basenameOfCommandWord(word: string): string {
+  const lastSep = Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\'));
+  return lastSep >= 0 ? word.slice(lastSep + 1) : word;
+}
+
+/**
  * The command whose status the shell reports — the last real command in the
  * string, skipping the redirection pseudo-details the parser emits. `grep x
  * 2>&1` resolves to `grep`, and `a | b` resolves to `b`, matching how the
@@ -1119,7 +1225,11 @@ export const spawnAsync = async (
   args: string[],
   options?: SpawnOptionsWithoutStdio,
 ): Promise<{ stdout: string; stderr: string }> =>
-  spawnAsyncImpl(command, args, options);
+  (async () => {
+    const result = await spawnAsyncImpl(command, args, options);
+
+    return result;
+  })();
 
 const spawnAsyncImpl = async (
   command: string,
@@ -1177,7 +1287,9 @@ export async function* execStreaming(
     allowedExitCodes?: number[];
   },
 ): AsyncGenerator<string, void, void> {
-  const stream = await execStreamingImpl(command, args, options);
+  const stream = await (async () => {
+    return execStreamingImpl(command, args, options);
+  })();
   yield* stream;
 }
 

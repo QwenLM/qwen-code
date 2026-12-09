@@ -5,9 +5,12 @@
  */
 
 import type { Application, Request, RequestHandler, Response } from 'express';
-import { GENERATION_MAX_PROMPT_BYTES } from '../acp-integration/generation.js';
+import {
+  GENERATION_MAX_PROMPT_BYTES,
+  GENERATION_PREFLIGHT_ERRORS,
+  parseWorkspaceGenerationOptions,
+} from '../acp-integration/generation.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
-import type { AcpSessionBridge } from './acp-session-bridge.js';
 import type { DaemonLogger } from './daemon-logger.js';
 import type { SseAdmissionCaps } from './daemon-status.js';
 import {
@@ -16,14 +19,32 @@ import {
   writeGenerationSseChunk,
 } from './generation-sse.js';
 import { checkSseAdmission, countSseStream } from './sse-occupancy.js';
+import type {
+  WorkspaceEntry,
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from './workspace-registry.js';
+import {
+  requireTrustedWorkspaceRuntime,
+  sendWorkspaceMismatch,
+  sendWorkspaceRuntimeUnavailable,
+} from './workspace-route-runtime.js';
 
 interface WorkspaceGenerationRouteDeps {
-  bridge: AcpSessionBridge;
+  workspaceRegistry: WorkspaceRegistry;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   parseClientId: (req: Request, res: Response) => string | undefined | null;
   safeBody: (req: Request) => Record<string, unknown>;
   sseAdmissionCaps?: SseAdmissionCaps;
   daemonLog?: DaemonLogger;
+}
+
+export function getActiveWorkspaceGenerationRuntime({
+  state,
+  current,
+}: WorkspaceEntry): WorkspaceRuntime | undefined {
+  if (state !== 'active' || !current || current.guard.closed) return undefined;
+  return current.runtime;
 }
 
 export function mountWorkspaceGenerationRoutes(
@@ -46,7 +67,45 @@ export function mountWorkspaceGenerationRoutes(
     }
     const clientId = deps.parseClientId(req, res);
     if (clientId === null) return;
-    if (!deps.bridge.generateWorkspaceContent) {
+    const workspaceId = body['workspaceId'];
+    const options = parseWorkspaceGenerationOptions(body);
+    if (
+      !options ||
+      (workspaceId !== undefined &&
+        (typeof workspaceId !== 'string' || !workspaceId.trim()))
+    ) {
+      res.status(400).json({
+        error: 'Invalid workspace generation options',
+        code: 'invalid_generation_options',
+      });
+      return;
+    }
+    const registry = deps.workspaceRegistry;
+    const entry =
+      workspaceId === undefined
+        ? registry.primaryEntry
+        : registry.getEntryByWorkspaceId(workspaceId);
+    if (!entry) {
+      sendWorkspaceMismatch(res, registry);
+      return;
+    }
+    const currentRuntime = entry.current?.runtime;
+    if (
+      currentRuntime &&
+      (workspaceId !== undefined ||
+        options.modelPolicy !== undefined ||
+        options.reasoningEffort !== undefined) &&
+      !requireTrustedWorkspaceRuntime(currentRuntime, res)
+    ) {
+      return;
+    }
+    const runtime = getActiveWorkspaceGenerationRuntime(entry);
+    if (!runtime) {
+      sendWorkspaceRuntimeUnavailable(res, entry);
+      return;
+    }
+    const { bridge } = runtime;
+    if (!bridge.generateWorkspaceContent) {
       res.status(501).json({
         error: 'Workspace generation is not supported by this bridge',
         code: 'generation_not_supported',
@@ -72,11 +131,6 @@ export function mountWorkspaceGenerationRoutes(
     };
     res.once('close', onClose);
 
-    const stream = deps.bridge.generateWorkspaceContent(
-      prompt.trim(),
-      abort.signal,
-      clientId,
-    );
     countSseStream('generation', req, res);
     res.status(200);
     res.setHeader('Content-Type', 'text/event-stream');
@@ -90,30 +144,48 @@ export function mountWorkspaceGenerationRoutes(
       writeChain = writeChain.then(() => writeGenerationSseChunk(res, chunk));
       return writeChain;
     };
-    await write(': connected\n\n');
     const heartbeat = setInterval(() => {
       void write(': heartbeat\n\n').catch(() => abort.abort());
     }, GENERATION_HEARTBEAT_MS);
     heartbeat.unref();
 
     try {
+      const stream = bridge.generateWorkspaceContent(
+        prompt.trim(),
+        abort.signal,
+        clientId,
+        options,
+      );
+      await write(': connected\n\n');
       for await (const event of stream) {
         await write(formatGenerationSse(event.type, event));
       }
     } catch (error) {
       if (!abort.signal.aborted && !res.destroyed) {
-        writeStderrLine(
-          `qwen serve: POST /workspace/generate failed: ${
-            error instanceof Error
-              ? (error.stack ?? error.message)
-              : String(error)
-          }`,
-        );
+        const kind = (error as { data?: { errorKind?: unknown } } | null)?.data
+          ?.errorKind;
+        const code =
+          kind === 'fast_model_unavailable' ||
+          kind === 'reasoning_not_supported'
+            ? kind
+            : 'generation_failed';
+        if (code === 'generation_failed') {
+          writeStderrLine(
+            `qwen serve: POST /workspace/generate failed: ${
+              error instanceof Error
+                ? (error.stack ?? error.message)
+                : String(error)
+            }`,
+          );
+        }
         await write(
           formatGenerationSse('error', {
             type: 'error',
-            code: 'generation_failed',
-            message: 'Generation failed',
+            code,
+            message:
+              code === 'generation_failed'
+                ? 'Generation failed'
+                : GENERATION_PREFLIGHT_ERRORS[code],
           }),
         ).catch(() => undefined);
       }

@@ -16,6 +16,7 @@ const stale: OAuthToken = {
   accessToken: 'A1',
   refreshToken: 'R1',
   tokenType: 'Bearer',
+  issuer: 'https://auth.example.com',
   expiresAt: Date.now() - 60_000,
 };
 
@@ -34,6 +35,7 @@ describe('McpOAuthTokenProvider.tokens', () => {
       accessToken: 'A2',
       refreshToken: 'R2',
       tokenType: 'Bearer',
+      issuer: 'https://auth.example.com',
       expiresAt: Date.now() + 3_600_000,
     };
     vi.spyOn(MCPOAuthProvider.prototype, 'getValidOAuthToken').mockResolvedValue(
@@ -66,6 +68,7 @@ describe('McpOAuthTokenProvider.tokens', () => {
       accessToken: 'A1',
       refreshToken: 'R1',
       tokenType: 'Bearer',
+      issuer: 'https://auth.example.com',
       expiresAt: Date.now() + 3_600_000,
     };
     let release!: () => void;
@@ -139,6 +142,7 @@ describe('McpOAuthTokenProvider.tokens', () => {
       accessToken: 'A2',
       refreshToken: 'R2',
       tokenType: 'Bearer',
+      issuer: 'https://auth.example.com',
       expiresAt: Date.now() + 3_600_000,
     });
 
@@ -174,6 +178,7 @@ describe('McpOAuthTokenProvider.tokens', () => {
     const later = (accessToken: string): OAuthToken => ({
       accessToken,
       tokenType: 'Bearer',
+      issuer: 'https://auth.example.com',
       expiresAt: Date.now() + 3_600_000,
     });
 
@@ -193,6 +198,7 @@ describe('McpOAuthTokenProvider.tokens', () => {
       accessToken: 'sensitive-access-token',
       refreshToken: 'sensitive-refresh-token',
       tokenType: 'Bearer',
+      issuer: 'https://auth.example.com',
     };
     const storage = storageHolding(token);
     const provider = new McpOAuthTokenProvider('github', {}, storage);
@@ -226,7 +232,7 @@ describe('McpOAuthTokenProvider.tokens', () => {
 
     expect(storage.saveRefreshedToken).not.toHaveBeenCalled();
     expect(debug).toHaveBeenCalledExactlyOnceWith(
-      "McpOAuthTokenProvider: SDK token save for 'github' skipped because no token was handed out",
+      "McpOAuthTokenProvider: SDK token save for 'github' skipped because no issuer-bound token was handed out",
     );
     expect(storage.getCredentials).not.toHaveBeenCalled();
   });

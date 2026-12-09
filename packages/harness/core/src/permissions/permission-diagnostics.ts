@@ -65,7 +65,7 @@ export function logPermissionResolved(params: {
   context: PermissionDiagnosticContext | undefined;
   source: PermissionDecisionSource;
   decision: PermissionDecision<ToolPermissionReason>;
-  /** Who answered the prompt, when one was shown (ask facts winnerParty). */
+  /** Who answered the prompt, when one was shown (metrics winnerParty). */
   outcome?: string;
   updatedInput?: Record<string, unknown>;
   durationMs?: number;

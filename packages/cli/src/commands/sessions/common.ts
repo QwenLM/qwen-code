@@ -13,5 +13,8 @@ export function initSessionService(): SessionService {
     settings.merged.advanced?.runtimeOutputDir,
     process.cwd(),
   );
-  return new SessionService(process.cwd());
+  const worktreeRoot = settings.merged.worktree?.root;
+  return worktreeRoot !== undefined
+    ? new SessionService(process.cwd(), { worktreeRoot })
+    : new SessionService(process.cwd());
 }

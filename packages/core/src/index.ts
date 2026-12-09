@@ -261,6 +261,21 @@ export {
   toCanonicalWorkspaceArtifactPath,
 } from './utils/workspace-artifact-path.js';
 export {
+  DEFAULT_WORKTREE_ROOT,
+  DEFAULT_WORKTREE_ROOT_SEGMENTS,
+  WORKTREE_ROOT_MAX_LENGTH,
+  InvalidWorktreeRootError,
+  assertWorktreeRootContainment,
+  assertWorktreeRootContainmentSync,
+  extractWorktreeFromPath,
+  getWorktreeRootPrefixes,
+  isPathInsideWorktreeRoot,
+  parseWorktreeRoot,
+  resolveWorktreeRootPath,
+  validateWorktreeRoot,
+  type ParsedWorktreeRoot,
+} from './utils/worktree-root.js';
+export {
   MAX_DIRECTORY_ARTIFACT_DEPTH,
   MAX_DIRECTORY_ARTIFACT_FILES,
   OFFICE_DOCUMENT_EXTENSIONS,
@@ -394,6 +409,10 @@ export {
   MAX_TASK_RUNS,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
   isValidCronTaskRoutingId,
+  cronTaskDeliveryFields,
+  getCronTaskDeliveries,
+  isValidCronTaskDeliveries,
+  MAX_SCHEDULED_TASK_DELIVERIES,
   MAX_CHANNEL_DELIVERY_NAME_LENGTH,
   MAX_CHANNEL_DELIVERY_TARGET_ID_LENGTH,
 } from './services/cronTasksFile.js';

@@ -209,7 +209,7 @@ export function createModelPolicyCallback(
         // resolveModel 的原始回包标签，默认级别。与 [business-info] 那条配对读：
         // 本条记宿主**回了什么**，那条记请求**最终带了什么**；两者不一致即说明
         // 中间某一环（querySource 常量覆盖、子代理默认合并）改写了标签。
-        // sub_task 只存在于 resolveModel 回包与请求体里；
+        // sub_task 只存在于 OTel 属性（telemetry 门禁默认关）与请求体里；
         // 值截断 64 字符：标签是宿主可控字符串。
         runLogger.log('[model-policy] resolveModel 回包标签', {
           sessionId,

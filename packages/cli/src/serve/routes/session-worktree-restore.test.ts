@@ -162,6 +162,11 @@ function makeFixture(
     sessionRuntimeBaseDir: runtimeBaseDir,
     primary: options.primary !== false,
     trusted: true,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
     bridge,
     routeFileSystemFactory: options.ssh ? { sshWorkspace: {} } : {},
     ...(options.internal ? { provenance: 'live-conversation' } : {}),

@@ -21,7 +21,7 @@ import {
 } from './config.js';
 import type { LoadedSettings} from './settings.js';
 import { SettingScope, type Settings } from './settings.js';
-import { clearProjectMcpJsonCache } from './mcp/projectMcpJson.js';
+import { clearProjectMcpJsonCache } from '@qwen-code/core';
 
 const loadCliConfig = (
   settings: Parameters<typeof baseLoadCliConfig>[0],
@@ -124,6 +124,35 @@ vi.mock('@qwen-code/core', async () => {
   );
   return {
     ...actualServer,
+    // The CLI used to own project `.mcp.json` reading, so the per-path fs
+    // mock applied naturally. Read through the same mock here: importActual
+    // loads Core's module before this test's fs mock is initialized.
+    loadProjectMcpJson: (
+      projectDir: string,
+      validator?: { validateServerConfig(config: unknown): void },
+    ) => {
+      try {
+        const parsed = JSON.parse(
+          readFileSyncMock(path.join(projectDir, '.mcp.json')) as string,
+        ) as { mcpServers?: Record<string, unknown> };
+        const servers = parsed.mcpServers ?? {};
+        if (!validator) return servers;
+        return Object.fromEntries(
+          Object.entries(servers).filter(([, config]) => {
+            try {
+              validator.validateServerConfig(config);
+              return true;
+            } catch {
+              return false;
+            }
+          }),
+        );
+      } catch {
+        return {};
+      }
+    },
+    writeProjectMcpJson: vi.fn(),
+    clearProjectMcpJsonCache: vi.fn(),
     loadEnvironment: vi.fn(),
     DEFAULT_MEMORY_FILE_FILTERING_OPTIONS: {
       respectGitIgnore: false,
@@ -628,6 +657,7 @@ describe('--mcp-config and --strict-mcp-config', () => {
         if (server.description === 'reject')
           throw new Error('invalid product endpoint');
       }),
+      flushInitTelemetry: vi.fn(),
     } as unknown as ServerConfig.McpManager;
     const ordinary = { command: 'ordinary' };
     const invalid = { command: 'never-run', description: 'reject' };

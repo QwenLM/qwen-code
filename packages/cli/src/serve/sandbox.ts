@@ -30,9 +30,9 @@ import {
 import { BWRAP_MIGRATION_MESSAGE } from '../config/execution-sandbox-settings.js';
 import { randomBytes } from 'node:crypto';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
-import { parseSandboxImageName } from '../utils/sandboxImageName.js';
-import { isContainerPathWithinWorkdir } from '../utils/sandbox-path.js';
-import { parseSandboxMountSpec } from '../utils/sandboxMounts.js';
+import { parseSandboxImageName } from '@qwen-code/serve/support/utils/sandboxImageName.js';
+import { isContainerPathWithinWorkdir } from '@qwen-code/serve/support/utils/sandbox-path.js';
+import { parseSandboxMountSpec } from '@qwen-code/serve/support/utils/sandboxMounts.js';
 import {
   CUSTOM_SANDBOX_IMAGE_ENV_VAR,
   HOST_UPDATE_RELAUNCH_ENV_VAR,
@@ -771,6 +771,12 @@ export async function start_sandbox(
   }
   if (process.env['OPENAI_MODEL']) {
     args.push('--env', `OPENAI_MODEL=${process.env['OPENAI_MODEL']}`);
+  }
+  if (process.env['OPENAI_WIRE_API']) {
+    args.push('--env', `OPENAI_WIRE_API=${process.env['OPENAI_WIRE_API']}`);
+  }
+  if (process.env['QWEN_MODEL']) {
+    args.push('--env', `QWEN_MODEL=${process.env['QWEN_MODEL']}`);
   }
 
   // copy GOOGLE_GENAI_USE_VERTEXAI

@@ -11,10 +11,11 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { extractArchiveFile, extractFile } from './github.js';
 import {
+  ManagedSkillCompatibilityError,
   managedSkillCatalogEntry,
   MANAGED_SKILL_BODY_MAX_BYTES,
+  parseManagedSkillContent,
 } from './managed-skill-content.js';
-import { parseSkillContent } from '../skills/skill-load.js';
 import {
   compileManagedExtensionPackage,
   listManagedPackageFiles,
@@ -25,6 +26,7 @@ import {
   type ManagedPackageManifest,
   type ManagedPackageSkill,
   type ManagedPackageTarget,
+  type ManagedSubagentApprovalMode,
 } from './managed-package.js';
 import {
   parseManagedMcpRecipe,
@@ -44,7 +46,11 @@ export interface ManagedPackageInspection {
   fileCount: number;
   files: string[];
   truncated: boolean;
-  skills: Array<{ name: string; description: string }>;
+  skills: Array<{
+    name: string;
+    description: string;
+    allowedTools?: string[];
+  }>;
   mcpServers: Array<{
     name: string;
     recipe: ManagedMcpRecipe;
@@ -136,9 +142,10 @@ async function inspectDirectory(root: string, target: ManagedPackageTarget) {
     fileCount: files.length,
     files: files.slice(0, 256),
     truncated: files.length > 256,
-    skills: contributions.skills.map(({ name, description }) => ({
+    skills: contributions.skills.map(({ name, description, allowedTools }) => ({
       name,
       description,
+      ...(allowedTools?.length ? { allowedTools: [...allowedTools] } : {}),
     })),
     mcpServers: Object.entries(contributions.mcpServers).map(
       ([name, value]) => {
@@ -165,7 +172,19 @@ async function inspectDirectory(root: string, target: ManagedPackageTarget) {
   };
   if (Buffer.byteLength(JSON.stringify(inspection)) > 2 * 1024 * 1024)
     invalid('package inspection exceeds its size limit');
-  return { inspection, skills: contributions.skills };
+  const subagentApprovalModes: Record<string, ManagedSubagentApprovalMode> = {};
+  for (const agent of contributions.agents) {
+    if (agent.approvalMode !== undefined) {
+      subagentApprovalModes[agent.name] = agent.approvalMode;
+    }
+  }
+  return {
+    inspection,
+    skills: contributions.skills,
+    ...(Object.keys(subagentApprovalModes).length > 0
+      ? { subagentApprovalModes }
+      : {}),
+  };
 }
 
 export async function inspectManagedPackageArchive(
@@ -236,6 +255,7 @@ export async function prepareManagedPackageImport(
     userInvocable: boolean;
     catalogEntryBytes: number;
   };
+  subagentApprovalModes?: Record<string, ManagedSubagentApprovalMode>;
   byteLength: number;
 }> {
   parseManagedPackageImportMetadata(metadata);
@@ -366,10 +386,17 @@ export async function prepareManagedPackageImport(
         const skillFile = path.join(source, 'SKILL.md');
         if ((await fs.stat(skillFile)).size > 1024 * 1024)
           invalid('Skill manifest exceeds its size limit');
-        const skill = parseSkillContent(
-          await fs.readFile(skillFile, 'utf8'),
-          skillFile,
-        );
+        let skill: ReturnType<typeof parseManagedSkillContent>;
+        try {
+          skill = parseManagedSkillContent(
+            await fs.readFile(skillFile, 'utf8'),
+            skillFile,
+          );
+        } catch (error) {
+          if (error instanceof ManagedSkillCompatibilityError)
+            throw new ManagedPackageCompatibilityError([error.message]);
+          throw error;
+        }
         const wrapper = path.join(temporary, 'wrapper');
         await fs.mkdir(path.join(wrapper, 'skills'), { recursive: true });
         await fs.rename(source, path.join(wrapper, 'skills', skill.name));
@@ -396,7 +423,7 @@ export async function prepareManagedPackageImport(
         signal: options.signal,
       },
     );
-    const { inspection, skills } = await inspectArchive(
+    const { inspection, skills, subagentApprovalModes } = await inspectArchive(
       prepared.archivePath,
       {
         ...metadata,
@@ -413,6 +440,7 @@ export async function prepareManagedPackageImport(
       ...(metadata.sourceKind === 'skill'
         ? { standaloneSkill: standaloneSkillMetadata(skills[0]) }
         : {}),
+      ...(subagentApprovalModes ? { subagentApprovalModes } : {}),
       byteLength: (await fs.stat(prepared.archivePath)).size,
     };
   } finally {

@@ -101,6 +101,7 @@ vi.mock(
         claimUserMessages: async () => [],
         authorizeOrdinary: async () => undefined,
         approvalSelection: async () => ({ mode: 'yolo', revision: 0 }),
+        skillGrants: async () => undefined,
         publication: {
           owner: async () => ({ writerId: BOOT_ID, writerGeneration: 1 }),
           request: (route: string, body: unknown, token?: string) =>

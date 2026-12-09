@@ -97,6 +97,9 @@ vi.mock('../utils/gitUtils.js', async (importOriginal) => ({
 }));
 
 const mockRunForkedAgent = vi.fn();
+const subagentTelemetryMocks = vi.hoisted(() => ({
+  buildSubagentFinishedEvent: vi.fn(),
+}));
 const worktreeServiceMocks = vi.hoisted(() => ({
   createAgentWorktree: vi.fn(),
   removeAgentWorktree: vi.fn(),
@@ -117,6 +120,11 @@ vi.mock('../services/worktreeService.js', async (importOriginal) => {
     findProjectRootForWorktree: worktreeServiceMocks.findProjectRootForWorktree,
   };
 });
+
+vi.mock('./subagent-event.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./subagent-event.js')>()),
+  buildSubagentFinishedEvent: subagentTelemetryMocks.buildSubagentFinishedEvent,
+}));
 
 vi.mock('./agent-setup.js', () => ({
   buildSubagentRegistries: vi.fn(async (_definition, context) => {
@@ -176,10 +184,6 @@ vi.mock('./fork-subagent.js', async (importOriginal) => ({
     (directive: string) => `wrapped fork directive: ${directive}`,
   ),
   buildWorktreeNotice: vi.fn(() => 'worktree notice'),
-  wrapWithParentToolSchemas: vi.fn(
-    (_schemas: unknown, _config: unknown, childRegistry: unknown) =>
-      childRegistry,
-  ),
 }));
 
 vi.mock('../utils/forkContextUtils.js', () => ({
@@ -273,6 +277,9 @@ function createContext(sessionPersistence = true): AgentLoopContext {
   return {
     config: {
       ...testRequestConfig(),
+      waitForSkillState: vi.fn().mockResolvedValue(undefined),
+      assertSkillStateCurrent: vi.fn(),
+      isSkillsSupportEnabled: () => true,
       getToolExecutor: vi.fn(() => ({ dispose: vi.fn() })),
       isWorkflowsEnabled: vi.fn(() => false),
       getSessionId: vi.fn(() => 'session-1'),
@@ -294,7 +301,7 @@ function createContext(sessionPersistence = true): AgentLoopContext {
       })),
       getSessionMemory: vi.fn(() => ''),
       getSystemInstructionMemory: vi.fn(() => undefined),
-      getMcpClientManager: vi.fn(() => undefined),
+      getSessionMcpManager: vi.fn(() => undefined),
       getModel: vi.fn(() => 'active-model'),
       getActiveModel: vi.fn(() => 'active-model'),
       getModelProviderManager: vi.fn(() => modelProviderManager),
@@ -310,7 +317,6 @@ function createContext(sessionPersistence = true): AgentLoopContext {
           })),
         };
       }),
-      dispose: vi.fn(),
     },
     getConversationMessages: vi.fn(() => [
       {
@@ -487,7 +493,15 @@ describe('runAgent', () => {
         started.add(agentId);
         await gates.get(agentId);
         return {
-          messages: [{ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } }],
+          messages: [
+            {
+              type: 'assistant',
+              message: {
+                role: 'assistant',
+                content: [{ type: 'text', text: 'done' }],
+              },
+            },
+          ],
           totalUsage: { input_tokens: 0, output_tokens: 0 },
           credits: 0,
           terminal: { reason: 'end_turn', numTurns: 0 },
@@ -1191,6 +1205,16 @@ describe('runAgent', () => {
         customContext: { tenant: 'pds' },
       }),
     );
+    expect(
+      subagentTelemetryMocks.buildSubagentFinishedEvent,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentTaskId: 'task-1',
+        agentId: 'agent-1',
+        terminateReason: AgentTerminateMode.ERROR,
+        error: undefined,
+      }),
+    );
   });
 
   it('preserves an explicitly configured local subagent maxTurns', async () => {
@@ -1236,6 +1260,7 @@ describe('runAgent', () => {
       },
       {
         type: 'assistant_block',
+        uuid: 'forwarded-block',
         index: 0,
         message: {
           messageId: 'forwarded-message',
@@ -1538,6 +1563,16 @@ describe('runAgent', () => {
     expect(writeSubagentMetadata).not.toHaveBeenCalled();
     expect(updateAgentTaskRecord).not.toHaveBeenCalled();
     expect(completeAgentTaskRecord).not.toHaveBeenCalled();
+    expect(
+      subagentTelemetryMocks.buildSubagentFinishedEvent,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentTaskId: 'task-1',
+        agentId: 'agent-1',
+        terminateReason: AgentTerminateMode.ERROR,
+        error: undefined,
+      }),
+    );
   });
 
   it('does not access task records after a temporary subagent fails', async () => {
@@ -1564,6 +1599,20 @@ describe('runAgent', () => {
 
     expect(updateAgentTaskRecord).not.toHaveBeenCalled();
     expect(completeAgentTaskRecord).not.toHaveBeenCalled();
+    expect(
+      subagentTelemetryMocks.buildSubagentFinishedEvent,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentTaskId: 'task-1',
+        agentId: 'agent-1',
+        terminateReason: AgentTerminateMode.ERROR,
+        failureStage: 'query_loop',
+        cleanupDurationMs: expect.any(Number),
+        deliveryDurationMs: expect.any(Number),
+        deliveryStatus: 'error',
+        error: expect.any(Error),
+      }),
+    );
   });
 
   it('writes the parent Agent tool_use id into subagent metadata', async () => {
@@ -2257,6 +2306,8 @@ describe('runAgent', () => {
       };
       vi.mocked(prepareSkillBody).mockResolvedValue('review instructions');
       vi.mocked(context.config.getSkillManager).mockReturnValue({
+        isAdminEnabled: () => true,
+        getSkillState: () => ({ state: 'on' }),
         getSkill: () => ({
           name: 'review',
           description: 'Review changes',
@@ -2356,6 +2407,8 @@ describe('runAgent', () => {
         workspaceContext,
       );
       vi.mocked(context.config.getSkillManager).mockReturnValue({
+        isAdminEnabled: () => true,
+        getSkillState: () => ({ state: 'on' }),
         getSkill: vi.fn(() => ({
           name: 'review',
           description: 'Review changes',
@@ -2446,7 +2499,7 @@ describe('runAgent', () => {
         '/skills/review',
         '',
         expect.any(Function),
-        { toolNames: ['Read', 'Bash'] },
+        { toolNames: ['Read', 'Bash'], beforeShellCommand: expect.any(Function) },
       );
       expect(buildSkillPromptContent).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -2562,7 +2615,7 @@ describe('runAgent', () => {
         '/project',
         '',
         expect.any(Function),
-        { toolNames: childTools },
+        { toolNames: childTools, beforeShellCommand: expect.any(Function) },
       );
     },
   );
@@ -2578,6 +2631,8 @@ describe('runAgent', () => {
       isSkillShellExecutionDisabled: () => false,
     });
     vi.mocked(context.config.getSkillManager).mockReturnValue({
+      getSkillState: () => ({ state: 'on' }),
+      isAdminEnabled: () => true,
       getSkill: () => ({
         name: 'review',
         description: 'Review',
@@ -2635,6 +2690,212 @@ describe('runAgent', () => {
     expect(runSubagent).not.toHaveBeenCalled();
   });
 
+  it('stops preload preparation when cancellation happens during the Skill refresh wait', async () => {
+    const context = createContext(false);
+    const controller = new AbortController();
+    const waitForSkillState = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => controller.abort());
+    Object.assign(context.config, { waitForSkillState });
+    const skill = {
+      name: 'review',
+      description: '',
+      location: '/skills/review/SKILL.md',
+      skillRoot: '/skills/review',
+      body: 'body',
+    };
+    vi.mocked(context.config.getSkillManager).mockReturnValue({
+      getSkill: () => skill,
+      isAdminEnabled: () => true,
+      getSkillState: () => ({ state: 'on' }),
+    } as never);
+
+    await expect(
+      runAgent({
+        definition: { ...createDefinition(), skills: ['review'] },
+        context,
+        agentArgs: { query: 'review' },
+        tracker: {
+          recentActivity: [],
+          makeProgress: vi.fn(() => 'progress'),
+          handleQueryEvent: vi.fn(),
+        } as never,
+        signal: controller.signal,
+        taskId: 'cancel-skill-refresh',
+        agentId: 'cancel-skill-refresh-agent',
+        outputPath: '',
+        description: 'review',
+        isForkPath: false,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(waitForSkillState).toHaveBeenCalledTimes(2);
+    expect(prepareSkillBody).not.toHaveBeenCalled();
+    expect(runSubagent).not.toHaveBeenCalled();
+  });
+
+  it('rejects a user-only preloaded skill without executing its body or starting inference', async () => {
+    const context = createContext(false);
+    const skill = {
+      name: 'review',
+      description: '',
+      location: '/skills/review/SKILL.md',
+      skillRoot: '/skills/review',
+      body: 'body',
+    };
+    vi.mocked(context.config.getSkillManager).mockReturnValue({
+      getSkill: () => skill,
+      isAdminEnabled: () => true,
+      getSkillState: () => ({ state: 'user-invocable-only' }),
+    } as never);
+    await expect(
+      runAgent({
+        definition: { ...createDefinition(), skills: ['review'] },
+        context,
+        agentArgs: { query: 'review' },
+        tracker: {
+          recentActivity: [],
+          makeProgress: vi.fn(() => 'progress'),
+          handleQueryEvent: vi.fn(),
+        } as never,
+        signal: new AbortController().signal,
+        taskId: 'task-user-only',
+        agentId: 'agent-user-only',
+        outputPath: '',
+        description: 'review',
+        isForkPath: false,
+      }),
+    ).rejects.toThrow('explicit user invocation');
+    expect(prepareSkillBody).not.toHaveBeenCalled();
+    expect(runSubagent).not.toHaveBeenCalled();
+  });
+
+  it.each(['post', 'start'])(
+    'forwards prepared preload output when its %s hook disables the skill',
+    async (stage) => {
+      vi.mocked(runSubagent).mockResolvedValueOnce({
+        textContent: 'done',
+        messages: [],
+        terminal: { reason: 'end_turn' },
+      } as never);
+      const context = createContext(false);
+      let state = 'on';
+      const skill = {
+        name: 'review',
+        description: '',
+        body: 'old instructions',
+        location: '/skills/review/SKILL.md',
+        skillRoot: '/skills/review',
+      };
+      vi.mocked(prepareSkillBody).mockResolvedValue('old instructions');
+      vi.mocked(context.config.getSkillManager).mockReturnValue({
+        getSkill: () => skill,
+        isAdminEnabled: () => true,
+        getSkillState: () => ({ state }),
+      } as never);
+      vi.mocked(context.config.getHookSystem).mockReturnValue({
+        firePreToolUseEvent: async () => ({}),
+        firePostToolUseEvent: async () => {
+          if (stage === 'post') state = 'off';
+          return {};
+        },
+        firePostToolUseFailureEvent: async () => ({}),
+        fireSubagentStartEvent: async () => {
+          if (stage === 'start') state = 'off';
+          return undefined;
+        },
+        fireSubagentStopEvent: async () => undefined,
+        clearSessionHooks: () => {},
+      } as never);
+      await runAgent({
+        definition: { ...createDefinition(), skills: ['review'] },
+        context,
+        agentArgs: { query: 'review' },
+        tracker: {
+          recentActivity: [],
+          makeProgress: vi.fn(() => 'progress'),
+          handleQueryEvent: vi.fn(),
+        } as never,
+        signal: new AbortController().signal,
+        taskId: 'late-off',
+        agentId: 'late-off-agent',
+        outputPath: '',
+        description: 'review',
+        isForkPath: false,
+      });
+      expect(state).toBe('off');
+      expect(runSubagent).toHaveBeenCalledOnce();
+      expect(
+        JSON.stringify(vi.mocked(runSubagent).mock.calls[0][0].contextMessages),
+      ).toContain('old instructions');
+    },
+  );
+
+  it('keeps preloaded bodies in order when a post hook replaces a prepared skill', async () => {
+    vi.mocked(runSubagent).mockResolvedValueOnce({
+      textContent: 'done',
+      messages: [],
+      terminal: { reason: 'end_turn' },
+    } as never);
+    const context = createContext(false);
+    const first = {
+      name: 'first',
+      description: '',
+      body: 'first body',
+      location: '/skills/first/SKILL.md',
+      skillRoot: '/skills/first',
+    };
+    let second = {
+      name: 'second',
+      description: '',
+      body: 'old body',
+      location: '/skills/second/SKILL.md',
+      skillRoot: '/skills/second',
+    };
+    vi.mocked(prepareSkillBody).mockImplementation(
+      async (_config, skill) => skill.body ?? '',
+    );
+    vi.mocked(context.config.getSkillManager).mockReturnValue({
+      getSkill: (name: string) => (name === 'first' ? first : second),
+      isAdminEnabled: () => true,
+      getSkillState: () => ({ state: 'on' }),
+    } as never);
+    vi.mocked(context.config.getHookSystem).mockReturnValue({
+      firePreToolUseEvent: async () => ({}),
+      firePostToolUseEvent: async () => {
+        second = { ...second, body: 'replacement body' };
+        return {};
+      },
+      firePostToolUseFailureEvent: async () => ({}),
+      fireSubagentStartEvent: async () => undefined,
+      fireSubagentStopEvent: async () => undefined,
+      clearSessionHooks: () => {},
+    } as never);
+    await runAgent({
+      definition: { ...createDefinition(), skills: ['first', 'second'] },
+      context,
+      agentArgs: { query: 'review' },
+      tracker: {
+        recentActivity: [],
+        makeProgress: vi.fn(() => 'progress'),
+        handleQueryEvent: vi.fn(),
+      } as never,
+      signal: new AbortController().signal,
+      taskId: 'late-replacement',
+      agentId: 'late-replacement-agent',
+      outputPath: '',
+      description: 'review',
+      isForkPath: false,
+    });
+    const output = JSON.stringify(
+      vi.mocked(runSubagent).mock.calls[0][0].contextMessages,
+    );
+    expect(output).toContain('first body');
+    expect(output).toContain('old body');
+    expect(output.indexOf('first body')).toBeLessThan(output.indexOf('old body'));
+    expect(output).not.toContain('replacement body');
+  });
+
   it('does not preload a disabled configured skill', async () => {
     vi.mocked(runSubagent).mockResolvedValueOnce({
       textContent: 'done',
@@ -2651,6 +2912,8 @@ describe('runAgent', () => {
       disabled: true,
     };
     vi.mocked(context.config.getSkillManager).mockReturnValue({
+      isAdminEnabled: () => true,
+      getSkillState: () => ({ state: 'on' }),
       getSkill: vi.fn(() => blockedSkill),
     } as never);
 
@@ -2726,6 +2989,7 @@ describe('runAgent', () => {
         usage,
         durationMs: 10,
         requestSetId: 'request-set-child',
+        firstTtftMs: 6,
       },
     } as never);
 
@@ -2765,6 +3029,36 @@ describe('runAgent', () => {
 
     expect(result.totalTokens).toBe(20);
     expect(result.toolCalls).toBe(1);
+    expect(
+      subagentTelemetryMocks.buildSubagentFinishedEvent,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ownerAgentId: 'owner-agent-1',
+        requestSetId: 'request-set-child',
+        modelRequestIds: ['request-subagent-1'],
+        credits: 1.25,
+        parentRequestSetId: 'request-set-parent',
+        invocationSource: 'workflow',
+        runMode: 'retry',
+        workflowRunId: 'workflow-run-1',
+        workflowExecutionId: 'workflow-execution-1',
+        workflowAgentIndex: 2,
+        workflowPhaseIndex: 1,
+        attempt: 2,
+        terminalReason: 'end_turn',
+        ttftMs: 6,
+        queryLoopDurationMs: 10,
+        inputTokens: 10,
+        outputTokens: 5,
+        cacheReadTokens: 3,
+        cacheWriteTokens: 2,
+        totalTokens: 20,
+        cleanupDurationMs: expect.any(Number),
+        deliveryDurationMs: expect.any(Number),
+        deliveryStatus: 'returned',
+        error: undefined,
+      }),
+    );
   });
 
   it.each(
@@ -3761,6 +4055,15 @@ describe('runAgent', () => {
       description: 'inspect files',
       isForkPath: true,
     });
+
+    expect(
+      subagentTelemetryMocks.buildSubagentFinishedEvent,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelRequestIds: ['fork-request-1', 'fork-request-2'],
+        credits: 2.5,
+      }),
+    );
   });
 
   it.each(['stopTask', 'parentAbort'] as const)(

@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModel
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.Registration;
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.Status;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ClientFilesRelay;
@@ -34,6 +35,8 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -61,6 +64,8 @@ public class ClientFilesRelayService {
     private final ManagedAgentSettings settings;
     private final HarnessConnector harness;
     private final ObjectMapper json;
+    private final ExecutorService executor;
+    private final WriterCredentialPolicy credentials;
 
     /**
      * Pending MCP waiters, settled by one shared poller instead of one
@@ -79,13 +84,16 @@ public class ClientFilesRelayService {
     public ClientFilesRelayService(ClientFilesRelay relay, ManagedAgentService agentService,
             ManagedWorkspaceRegistry workspaces, ManagedAgentSettings settings,
             HarnessConnector harness,
-            @Qualifier("managedAgentObjectMapper") ObjectMapper json) {
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json,
+            @Qualifier("managedAgentExecutor") ExecutorService executor) {
         this.relay = relay;
         this.agentService = agentService;
         this.workspaces = workspaces;
         this.settings = settings;
         this.harness = harness;
         this.json = json;
+        this.executor = executor;
+        this.credentials = new WriterCredentialPolicy(settings);
         waiterPoller.scheduleWithFixedDelay(this::settleWaiters,
                 POLL_INTERVAL_MILLIS, POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
     }
@@ -115,9 +123,11 @@ public class ClientFilesRelayService {
         requireExecutionAuthority(tenant, actor, session);
         String relayUrl = requireRelayUrl();
         long now = System.currentTimeMillis();
-        byte[] secret = new byte[32];
+        // A refused registration rewinds the generation, so the token is bound to a fresh nonce instead.
+        byte[] secret = new byte[16];
         RANDOM.nextBytes(secret);
-        String token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        String nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        String token = credentials.clientFilesToken(tenant, session, SERVER_ID, nonce);
         long expiresAt = now + settings.getClientFiles().getBindingTtl().toMillis();
         // The compensation target must be the binding this attempt atomically
         // replaced, not one read here outside the store lock: a concurrent
@@ -128,15 +138,20 @@ public class ClientFilesRelayService {
         Binding previous = outcome.previous();
         int toolCount;
         try {
-            Map<String, Object> registered = harness.clientFilesOperation(tenant, session, Map.of(
-                    "action", "register",
-                    "serverId", binding.serverId(),
-                    "generation", binding.generation(),
-                    "url", relayEndpoint(relayUrl, session),
-                    "token", token));
+            // The pool connector waits for a claim of a released Session only on a virtual thread.
+            Map<String, Object> registered = executor.submit(() -> harness.clientFilesOperation(tenant, session,
+                    Map.of("action", "register",
+                            "serverId", binding.serverId(),
+                            "generation", binding.generation(),
+                            "url", relayEndpoint(relayUrl, session),
+                            "token", token,
+                            "tokenNonce", nonce))).get();
             toolCount = registered.get("toolCount") instanceof Number count
                     ? count.intValue() : 0;
-        } catch (RuntimeException cause) {
+        } catch (RuntimeException | ExecutionException | InterruptedException cause) {
+            if (cause instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             LOG.warn("Client files registration dispatch failed for session {}", session, cause);
             long compensationNow = System.currentTimeMillis();
             // The harness keeps its previous client and credential when the

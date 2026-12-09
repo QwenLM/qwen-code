@@ -114,7 +114,7 @@ export const EXCLUDED_TOOLS_FOR_SUBAGENTS: ReadonlySet<string> = new Set([
  *
  * The `exec` arm also holds when a `tools.eager` allowlist demotes `skill`:
  * `prepareTools()` keeps eager-demoted tools in the code-mode allowlist
- * (#12898), where they stay callable and discoverable through `tool_search`,
+ * (#12898), where they stay callable and discoverable through `ALL_TOOLS`,
  * so the pointer this answer leads to can be followed (#12809).
  *
  * Matching is exact, as `prepareTools()`'s is: `SubagentManager` resolves
