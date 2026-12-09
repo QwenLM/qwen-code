@@ -3740,8 +3740,11 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
   it('switches a single-directory workspace to native discovery once cachedCountForRoot meets the default 32 threshold', async () => {
     delete process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS'];
     const proj = path.join(tmpHome, 'single-large-proj');
+    const chatsDir = path.join(new Storage(proj).getProjectDir(), 'chats');
     const ts = '2026-12-08T10:00:00.000Z';
-    for (let i = 0; i < 34; i++) {
+    // Exactly 32 cached entries pins the `>= minDirs` boundary: a `>` or
+    // `>= minDirs + 2` regression must drop the warm flip below.
+    for (let i = 0; i < 32; i++) {
       const sid = `19604000-0000-4000-8000-${String(i).padStart(12, '0')}`;
       writeSessionTranscript(proj, sid, [
         makeTranscriptHeader(sid, proj, ts),
@@ -3767,15 +3770,80 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
 
     // Cold load: only 1 project directory (< 32) and 0 cached entries -> Node discovery + --files-stdin
     const coldRecs = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
-    expect(coldRecs).toHaveLength(34);
+    expect(coldRecs).toHaveLength(32);
     expect(spawnSpy).toHaveBeenCalledTimes(1);
     expect(spawnSpy.mock.calls[0]?.[1]).toContain('--files-stdin');
     expect(spawnSpy.mock.calls[0]?.[1]).not.toContain('--projects-dir');
 
-    // Warm load: still 1 project directory (< 32), but cachedCountForRoot = 34 (>= 32) -> auto-switches to --projects-dir
+    // Warm load: still 1 project directory (< 32), but cachedCountForRoot = 32 (>= 32) -> native --projects-dir.
+    // Spy the Node fallback I/O so a native pass that spawns but then fails
+    // (returns null) cannot masquerade as a successful native contribution:
+    // the replay cache would serve every transcript with the same two-spawn
+    // total and identical records, but only the broken arm re-stats the chats.
+    const statSpy = vi.spyOn(fs.promises, 'stat');
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir');
     const warmRecs = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+    const warmChatsStats = statSpy.mock.calls.filter(([p]) =>
+      String(p).startsWith(chatsDir),
+    ).length;
+    const warmChatsReaddirs = readdirSpy.mock.calls.filter(
+      ([p]) => String(p) === chatsDir,
+    ).length;
+    statSpy.mockRestore();
+    readdirSpy.mockRestore();
+
     expect(spawnSpy).toHaveBeenCalledTimes(2);
     expect(spawnSpy.mock.calls[1]?.[1]).toContain('--projects-dir');
+    expect(warmRecs).toEqual(coldRecs);
+    // Native discovery served every cached transcript: no JS fallback stat or
+    // readdir over the chats dir. A null native pass re-stats all 32 here.
+    expect(warmChatsStats).toBe(0);
+    expect(warmChatsReaddirs).toBe(0);
+  });
+
+  it('keeps a single-directory workspace on Node discovery when cachedCountForRoot is below the default 32 threshold', async () => {
+    delete process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS'];
+    const proj = path.join(tmpHome, 'single-small-proj');
+    const ts = '2026-12-08T10:00:00.000Z';
+    // 31 cached entries is one below the default 32: the warm load must NOT
+    // flip to native discovery. Pins the lower side of the exact boundary.
+    for (let i = 0; i < 31; i++) {
+      const sid = `19604000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+      writeSessionTranscript(proj, sid, [
+        makeTranscriptHeader(sid, proj, ts),
+        makeApiResponseLine({
+          sessionId: sid,
+          cwd: proj,
+          timestamp: ts,
+          model: 'qwen3-coder',
+          durationMs: 10,
+          input: 10,
+          output: 5,
+          cached: 0,
+          thoughts: 0,
+          total: 15,
+          executionId: `ex-${i}`,
+        }),
+      ]);
+    }
+
+    const spawnSpy = vi.fn(spawn);
+    setUsageScannerSpawnForTesting(spawnSpy as unknown as typeof spawn);
+    const readAt = Date.parse('2026-12-09T00:00:00.000Z');
+
+    const coldRecs = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+    expect(coldRecs).toHaveLength(31);
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    expect(spawnSpy.mock.calls[0]?.[1]).toContain('--files-stdin');
+
+    // Warm: cachedCountForRoot = 31 (< 32) and 1 dir (< 32) -> still ineligible.
+    // The replay cache serves every transcript, so no second spawn at all and
+    // never a --projects-dir flip. Lowering the threshold to 31 would flip it.
+    const warmRecs = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    expect(
+      spawnSpy.mock.calls.every((c) => !c[1]?.includes('--projects-dir')),
+    ).toBe(true);
     expect(warmRecs).toEqual(coldRecs);
   });
 
