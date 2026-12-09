@@ -9025,6 +9025,67 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('loads env when a fork copy targets the daemon own workspace', async () => {
+    // The companion branch of the foreign case above: when the copy target
+    // IS the daemon's own root, the read must stay a one-argument loadSettings
+    // call so the workspace's .env still loads. An unconditional
+    // skipLoadEnvironment guard would silently stop that, and the foreign
+    // assertion alone cannot see it.
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    const targetSessionId = '22222222-2222-4222-8222-222222222222';
+    const own = '/tmp';
+    const { innerConfig } = await setupSourceMocks(sessionId);
+    vi.mocked(innerConfig.storage.getProjectRoot).mockReturnValue(own);
+    innerConfig.getSessionService.mockReturnValue({
+      loadSession: vi.fn().mockResolvedValue({
+        conversation: { messages: [{ forkedFrom: { sessionId } }] },
+      }),
+    } as unknown as SessionService);
+    const { agent, agentPromise } = await bootInitializedAcpAgent(
+      makeSessionSettings(),
+      'trusted-capability',
+    );
+    const internals = agent as unknown as {
+      newSessionConfig: (...args: unknown[]) => Promise<Config>;
+      cleanupUnstoredConfig: (config: Config) => Promise<void>;
+    };
+    try {
+      await agent.newSession({ cwd: own, mcpServers: [] });
+      innerConfig.getSessionSourceService.mockReturnValue({
+        list: vi.fn().mockResolvedValue({ sources: [{ title: 'Docs' }] }),
+      });
+      const targetConfig = {
+        getSessionSourceService: () => ({
+          copyFrom: vi.fn().mockResolvedValue({ warnings: [] }),
+        }),
+      } as unknown as Config;
+      const bootstrap = vi
+        .spyOn(internals, 'newSessionConfig')
+        .mockResolvedValue(targetConfig);
+      vi.spyOn(internals, 'cleanupUnstoredConfig').mockResolvedValue(undefined);
+      vi.mocked(loadSettings).mockClear();
+
+      await expect(
+        agent.extMethod('qwen/session/sources/copy', {
+          sessionId,
+          targetSessionId,
+          targetCwd: own,
+          attachmentIds: [],
+        }),
+      ).resolves.toEqual({ warnings: [] });
+
+      expect(bootstrap).toHaveBeenCalledOnce();
+      expect(loadSettings).toHaveBeenCalledWith(own);
+      expect(loadSettings).not.toHaveBeenCalledWith(
+        own,
+        expect.objectContaining({ skipLoadEnvironment: true }),
+      );
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('uses the pool status for the top-level MCP server status', async () => {
     const manager = {
       getDiscoveryState: vi.fn().mockReturnValue(MCPDiscoveryState.COMPLETED),
