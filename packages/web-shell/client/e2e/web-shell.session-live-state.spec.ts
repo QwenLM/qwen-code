@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSummary,
+  DaemonWorkspaceSessionLiveState,
+} from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -118,35 +121,27 @@ test('scopes live-state sessions to the requested workspace', async ({
   });
   const baseURL = String(testInfo.project.use.baseURL);
 
-  const primaryState = await page.evaluate(
-    async ({ baseURL, cwd }) => {
-      const response = await fetch(
-        `${baseURL}/workspaces/${encodeURIComponent(cwd)}/sessions/live-state`,
-      );
-      return response.json();
-    },
-    { baseURL, cwd: primaryCwd },
-  );
-  const secondaryState = await page.evaluate(
-    async ({ baseURL, cwd }) => {
-      const response = await fetch(
-        `${baseURL}/workspaces/${encodeURIComponent(cwd)}/sessions/live-state`,
-      );
-      return response.json();
-    },
-    { baseURL, cwd: secondaryCwd },
-  );
+  const fetchLiveState = (
+    cwd: string,
+  ): Promise<DaemonWorkspaceSessionLiveState> =>
+    page.evaluate(
+      async ({ baseURL, cwd }) => {
+        const response = await fetch(
+          `${baseURL}/workspaces/${encodeURIComponent(cwd)}/sessions/live-state`,
+        );
+        return (await response.json()) as DaemonWorkspaceSessionLiveState;
+      },
+      { baseURL, cwd },
+    );
+  const primaryState = await fetchLiveState(primaryCwd);
+  const secondaryState = await fetchLiveState(secondaryCwd);
 
-  expect(
-    primaryState.sessions.map(
-      (session: { sessionId: string }) => session.sessionId,
-    ),
-  ).toEqual(['primary-live']);
-  expect(
-    secondaryState.sessions.map(
-      (session: { sessionId: string }) => session.sessionId,
-    ),
-  ).toEqual(['secondary-live']);
+  expect(primaryState.sessions.map((session) => session.sessionId)).toEqual([
+    'primary-live',
+  ]);
+  expect(secondaryState.sessions.map((session) => session.sessionId)).toEqual([
+    'secondary-live',
+  ]);
 });
 
 test('scopes full and pinned sessions to the requested workspace', async ({

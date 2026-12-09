@@ -1205,6 +1205,7 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
             sheetTransition: sheetStyle.transitionDuration,
             overlayAnimation: overlayStyle?.animationName ?? null,
             overlayDuration: overlayStyle?.animationDuration ?? null,
+            overlayTransition: overlayStyle?.transitionDuration ?? null,
           };
         }),
       ).toEqual({
@@ -1213,6 +1214,7 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
         sheetTransition: '0s',
         overlayAnimation: 'none',
         overlayDuration: '0s',
+        overlayTransition: '0s',
       });
       await closeMenuWithEscape(sheet);
       await expect(sheet).toHaveCount(0);
