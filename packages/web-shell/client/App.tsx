@@ -11672,8 +11672,8 @@ export function App({
     waitForSubagentPanelAnimation &&
     artifactPanelOpen &&
     !artifactPanelFullscreen &&
-    (useFloatingArtifactPanel ||
-      (!prefersReducedMotion && !suppressArtifactDockOpenAnimation));
+    !prefersReducedMotion &&
+    (useFloatingArtifactPanel || !suppressArtifactDockOpenAnimation);
   useLayoutEffect(() => {
     if (waitForSubagentPanelAnimation && !deferSubagentMount) {
       setWaitForSubagentPanelAnimation(false);
@@ -14948,7 +14948,7 @@ export function App({
           opts?.onSessionAllocated,
           opts?.suppressSessionTitle
             ? undefined
-            : titleFromPrompt(preparedPrompt),
+            : titleFromPrompt(preparedPrompt, preparedInputAnnotations),
         );
         allocatedSessionId = allocation?.sessionId;
         detachedSession = allocation?.detachedSession;

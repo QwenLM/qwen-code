@@ -565,11 +565,45 @@ describe('HTTP Managed Session store', () => {
         expect(
           new Headers(init?.headers).get('X-Qwen-Managed-Writer-Token'),
         ).toBe(TOKEN_A);
+        expect(server.renewCount).toBe(0);
       } finally {
         await stores.stopLocal();
       }
     },
   );
+
+  it('renews a writer lease that is about to lapse before claiming user messages', async () => {
+    const server = new FakeManagedSessionStore();
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) =>
+      requestUrl(input).endsWith('/user-messages:claim')
+        ? jsonResponse([])
+        : server.fetch(input, init),
+    );
+    const stores = createHttpManagedSessionStores({
+      baseUrl: 'http://127.0.0.1:8080',
+      sessionKey: SESSION_KEY,
+      writerId: 'harness-a',
+      writerToken: TOKEN_A,
+      fetchFn,
+    });
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const openedAt = Date.now();
+      now.mockReturnValue(openedAt);
+      await stores.journalStore.open({ sessionKey: SESSION_KEY });
+      // The fake store grants 300 s.
+      now.mockReturnValue(openedAt + 290_000);
+      await expect(stores.claimUserMessages('prompt-a')).resolves.toEqual([]);
+      expect(
+        fetchFn.mock.calls
+          .slice(-2)
+          .map(([input]) => requestUrl(input).replace(/^.*\//u, '')),
+      ).toEqual(['writers:renew', 'user-messages:claim']);
+    } finally {
+      now.mockRestore();
+      await stores.stopLocal();
+    }
+  });
 
   it('keeps old stores compatible without hiding a fenced queue refusal', async () => {
     const server = new FakeManagedSessionStore();

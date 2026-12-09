@@ -361,6 +361,37 @@ describe('loadSettingsCached', () => {
     expect(loadSettingsCached(otherWorkspace)).toBe(other);
   });
 
+  it('skipLoadEnvironment caches reads without mutating process.env and stays isolated from env-loading reads', () => {
+    const envKey = `${TEST_ENV_PREFIX}FOREIGN_WORKTREE`;
+    const worktreeDir = path.join(tmpRoot, 'project', 'worktree-a');
+    fs.mkdirSync(worktreeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(worktreeDir, '.env'),
+      `${envKey}=from-worktree\n`,
+    );
+    writeJson(
+      workspaceSettingsPath(worktreeDir),
+      versioned({ model: { name: 'wt-model' } }),
+    );
+
+    const skippedFirst = loadSettingsCached(worktreeDir, {
+      skipLoadEnvironment: true,
+    });
+    const skippedSecond = loadSettingsCached(worktreeDir, {
+      skipLoadEnvironment: true,
+    });
+
+    expect(skippedSecond).toBe(skippedFirst);
+    expect(skippedFirst.merged.model?.name).toBe('wt-model');
+    expect(process.env[envKey]).toBeUndefined();
+
+    // A later env-loading read on the same directory must not reuse the
+    // skipLoadEnvironment cache entry.
+    const envLoaded = loadSettingsCached(worktreeDir);
+    expect(envLoaded).not.toBe(skippedFirst);
+    expect(process.env[envKey]).toBe('from-worktree');
+  });
+
   it('evicts the least recently used entry beyond the cache limit', () => {
     const first = loadSettingsCached(workspaceDir);
 
