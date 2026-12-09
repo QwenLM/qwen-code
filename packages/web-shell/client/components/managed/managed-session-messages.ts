@@ -147,10 +147,19 @@ function createManagedMessageProjectionState(): ManagedMessageProjectionState {
   };
 }
 
+export interface UserShellTranscriptLabels {
+  timedOut: string;
+  exitCode: (code: number) => string;
+}
+
+const FALLBACK_TIMED_OUT_LABEL = 'Timed out';
+const FALLBACK_EXIT_CODE_LABEL = (code: number) => `Exit code: ${code}`;
+
 function appendManagedEvents(
   state: ManagedMessageProjectionState,
   events: readonly ManagedAgentSessionEvent[],
   truncatedLabel: string,
+  userShellLabels?: UserShellTranscriptLabels,
 ): void {
   const { messages, tools, runtimeFailed } = state;
   let { textMessage, currentTurnId } = state;
@@ -180,6 +189,32 @@ function appendManagedEvents(
     }
     const data = record(event.data);
     const id = `managed:${event.sessionId}:${event.turnId}:${event.id}`;
+    if (event.type === 'user_shell') {
+      if (
+        typeof data['command'] === 'string' &&
+        typeof data['output'] === 'string' &&
+        typeof data['exitCode'] === 'number'
+      ) {
+        messages.push({
+          id,
+          role: 'user_shell',
+          command: data['command'],
+          output: [
+            data['timedOut']
+              ? (userShellLabels?.timedOut ?? FALLBACK_TIMED_OUT_LABEL)
+              : undefined,
+            (userShellLabels?.exitCode ?? FALLBACK_EXIT_CODE_LABEL)(
+              data['exitCode'],
+            ),
+            data['truncated'] ? truncatedLabel : undefined,
+            data['output'],
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        });
+      }
+      continue;
+    }
     if (event.type === 'accepted') {
       const prompt = Array.isArray(data['prompt']) ? data['prompt'] : [];
       const images = prompt.flatMap((value: unknown) => {
@@ -470,42 +505,49 @@ function snapshotManagedMessages(messages: readonly Message[]): Message[] {
 export function managedEventsToMessages(
   events: readonly ManagedAgentSessionEvent[],
   truncatedLabel: string,
+  userShellLabels?: UserShellTranscriptLabels,
 ): Message[] {
   const state = createManagedMessageProjectionState();
-  appendManagedEvents(state, events, truncatedLabel);
+  appendManagedEvents(state, events, truncatedLabel, userShellLabels);
   return snapshotManagedMessages(state.messages);
 }
 
 export function createManagedMessageProjector(): (
   events: readonly ManagedAgentSessionEvent[],
   truncatedLabel: string,
+  userShellLabels?: UserShellTranscriptLabels,
 ) => Message[] {
   let epoch: ManagedEventEpoch | undefined;
   let processedLength = 0;
   let label: string | undefined;
+  let userShellLabelsCache: UserShellTranscriptLabels | undefined;
   let state: ManagedMessageProjectionState | undefined;
   let snapshot: Message[] = [];
 
-  return (events, truncatedLabel) => {
+  return (events, truncatedLabel, userShellLabels) => {
     const nextEpoch = managedEventEpochs.get(events);
     const canAppend =
       state !== undefined &&
       nextEpoch !== undefined &&
       nextEpoch === epoch &&
       events.length >= processedLength &&
-      truncatedLabel === label;
+      truncatedLabel === label &&
+      userShellLabels?.timedOut === userShellLabelsCache?.timedOut &&
+      userShellLabels?.exitCode === userShellLabelsCache?.exitCode;
     if (!canAppend) {
       state = createManagedMessageProjectionState();
-      appendManagedEvents(state, events, truncatedLabel);
+      appendManagedEvents(state, events, truncatedLabel, userShellLabels);
       epoch = nextEpoch;
       processedLength = events.length;
       label = truncatedLabel;
+      userShellLabelsCache = userShellLabels;
       snapshot = snapshotManagedMessages(state.messages);
     } else if (events.length > processedLength) {
       appendManagedEvents(
         state!,
         events.slice(processedLength),
         truncatedLabel,
+        userShellLabels,
       );
       processedLength = events.length;
       snapshot = snapshotManagedMessages(state!.messages);
