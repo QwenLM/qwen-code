@@ -20,6 +20,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -30,11 +33,15 @@ import java.util.concurrent.CountDownLatch;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+
+import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 
 class WorkspaceUserShellServiceTest {
     private static final int LIMIT = 128 * 1024;
@@ -134,7 +141,7 @@ class WorkspaceUserShellServiceTest {
                     .thenReturn("/workspace");
 
             WorkspaceTerminalRelayService terminal = mock(WorkspaceTerminalRelayService.class);
-            when(terminal.admit(eq("tenant"), eq("actor"), eq("session-a"))).thenReturn(binding);
+            when(terminal.admitUserShell(eq("tenant"), eq("actor"), eq("session-a"))).thenReturn(binding);
 
             WorkspaceUserShellService service =
                     new WorkspaceUserShellService(sessions, broker, terminal, json);
@@ -148,6 +155,65 @@ class WorkspaceUserShellServiceTest {
         } finally {
             worker.stop(0);
         }
+    }
+
+    @Test
+    void injectedHttpClientIsUsedInsteadOfTheDefault() throws Exception {
+        ObjectMapper json = new ObjectMapper();
+        RuntimeBindingRecord binding = binding(URI.create("http://127.0.0.1:43190"));
+        ToolExecutionRecord hold = new ToolExecutionRecord("terminal-attach:term-1:process",
+                "idem-1", "binding-1", 1, "session-a", "terminal-term-1", "turn-1", "tool-1",
+                "digest-1",
+                Map.of("sessionId", "terminal-term-1", "promptId", "turn-1",
+                        "callId", "tool-1", "argsDigest", "digest-1"),
+                ToolExecutionRecord.State.PREPARED, null, null, 0, false, null, null, 0, 1, null);
+
+        ArgumentCaptor<String> executionId = ArgumentCaptor.forClass(String.class);
+        RuntimeBrokerOperations broker = mock(RuntimeBrokerOperations.class);
+        when(broker.admitTerminalHold(eq("session-a"), executionId.capture()))
+                .thenReturn(CompletableFuture.completedFuture(new TerminalHoldAdmission(hold, true)));
+        when(broker.observeBackgroundProcess(eq("session-a"), eq("terminal-term-1"), anyString()))
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("settle failed")));
+
+        ManagedAgentService sessions = mock(ManagedAgentService.class);
+        when(sessions.requireIdleForUserShell(eq("tenant"), eq("session-a"), anyString()))
+                .thenReturn("/workspace");
+
+        WorkspaceTerminalRelayService terminal = mock(WorkspaceTerminalRelayService.class);
+        when(terminal.admitUserShell(eq("tenant"), eq("actor"), eq("session-a"))).thenReturn(binding);
+
+        HttpClient http = mock(HttpClient.class);
+        when(http.send(any(HttpRequest.class),
+                ArgumentMatchers.<HttpResponse.BodyHandler<InputStream>>any()))
+                .thenAnswer(invocation -> userShellResponse(json, executionId.getValue()));
+
+        WorkspaceUserShellService service =
+                new WorkspaceUserShellService(sessions, broker, terminal, json, http);
+
+        UserShellCommandResult result = service.execute("tenant", "actor", "session-a", "!pwd");
+
+        assertThat(result.output()).isEqualTo("ok");
+        assertThat(result.exitCode()).isZero();
+        verify(http).send(any(HttpRequest.class),
+                ArgumentMatchers.<HttpResponse.BodyHandler<InputStream>>any());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static HttpResponse<InputStream> userShellResponse(ObjectMapper json, String executionId)
+            throws IOException {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("protocolVersion", 1);
+        body.put("sessionId", "session-a");
+        body.put("executionId", executionId);
+        body.put("output", "ok");
+        body.put("exitCode", 0);
+        body.put("timedOut", false);
+        body.put("aborted", false);
+        body.put("truncated", false);
+        HttpResponse<InputStream> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(200);
+        when(response.body()).thenReturn(new ByteArrayInputStream(json.writeValueAsBytes(body)));
+        return response;
     }
 
     private static RuntimeBindingRecord binding(URI endpoint) {
