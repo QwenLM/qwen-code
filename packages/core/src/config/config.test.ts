@@ -57,6 +57,7 @@ const KERNEL_BY_DEFAULT: ReadonlySet<AgentLoopSurface> = new Set([
   'headless',
   'acp',
   'ink',
+  'opentui',
   'agent-core',
 ]);
 
@@ -7986,7 +7987,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to on for headless, ACP, the Ink TUI and AgentCore and off for every other surface', () => {
+      it('defaults to on for headless, ACP, both TUIs and AgentCore and off for every other surface', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().isEventBusAgentLoopEnabled(surface)).toBe(
             KERNEL_BY_DEFAULT.has(surface),
@@ -8237,7 +8238,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to the kernel for headless, ACP, the Ink TUI and AgentCore, shared for OpenTUI, and legacy elsewhere', () => {
+      it('defaults to the kernel for headless, ACP, both TUIs and AgentCore, and legacy elsewhere', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().getAgentLoopPath(surface)).toBe(
             KERNEL_BY_DEFAULT.has(surface)
