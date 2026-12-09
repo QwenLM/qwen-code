@@ -127,6 +127,7 @@ const { mockExtensionManagerState } = vi.hoisted(() => ({
   mockExtensionManagerState: {
     extensions: [] as Array<Record<string, unknown>>,
     refreshCache: vi.fn().mockResolvedValue(undefined),
+    getExtensionSettingsPathOptions: vi.fn(),
   },
 }));
 
@@ -738,6 +739,8 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
   ExtensionManager: vi.fn().mockImplementation(() => ({
     refreshCache: mockExtensionManagerState.refreshCache,
     getLoadedExtensions: vi.fn(() => mockExtensionManagerState.extensions),
+    getExtensionSettingsPathOptions:
+      mockExtensionManagerState.getExtensionSettingsPathOptions,
   })),
   ExtensionSettingScope: {
     USER: 'user',
@@ -1290,6 +1293,8 @@ import {
   BranchPointInvalidError,
   SessionForkSourceUnavailableError,
   ExtensionManager,
+  getScopedEnvContents,
+  updateSetting,
   SessionEndReason,
   MCPServerConfig,
   SessionService,
@@ -6873,6 +6878,29 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       });
       expect(options.ownsSessionId('hosted-a')).toBe(true);
       expect(options.ownsSessionId('someone-else')).toBe(false);
+
+      mockConnectionState.resolve();
+      await agentPromise;
+    });
+
+    it('publishes storage.getProjectRoot() as projectRoot when distinct from cwd', async () => {
+      const innerConfig = await setupSessionMocks('hosted-anchor');
+      innerConfig.storage.getProjectRoot.mockReturnValue(
+        '/tmp/main-repo-anchor',
+      );
+      vi.mocked(loadSettings).mockReturnValue(messagingOn());
+      const { agent, agentPromise } =
+        await bootInitializedAcpAgent(messagingOn());
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      await vi.waitFor(() =>
+        expect(mockRegisterSession).toHaveBeenCalledWith(
+          expect.objectContaining({
+            sessionId: 'hosted-anchor',
+            cwd: '/tmp',
+            projectRoot: '/tmp/main-repo-anchor',
+          }),
+        ),
+      );
 
       mockConnectionState.resolve();
       await agentPromise;
@@ -25723,6 +25751,83 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
     mockConnectionState.resolve();
     await agentPromise;
+  });
+
+  it('qwen/settings/setExtensionSetting persists workspace settings in the selected version slot', async () => {
+    const actual = await vi.importActual<
+      typeof import('@qwen-code/qwen-code-core')
+    >('@qwen-code/qwen-code-core');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'acp-extension-env-'));
+    const pathOptions = {
+      userSettingsDir: path.join(root, 'user-settings', 'demo'),
+      workspaceEnvFilePath: path.join(root, 'workspace-env', 'slot', 'ws.env'),
+    };
+    const setting = { name: 'Mode', description: 'Mode', envVar: 'MODE' };
+    const config = {
+      name: path.basename(root),
+      version: '2.0.0',
+      settings: [setting],
+    };
+    mockExtensionManagerState.extensions = [
+      {
+        id: 'slot',
+        name: config.name,
+        versionSlot: 'v2',
+        config,
+        settings: [setting],
+      },
+    ];
+    mockExtensionManagerState.getExtensionSettingsPathOptions
+      .mockReturnValueOnce(pathOptions)
+      .mockReturnValueOnce(pathOptions);
+    vi.mocked(updateSetting).mockImplementationOnce(actual.updateSetting);
+    vi.mocked(getScopedEnvContents)
+      .mockImplementationOnce(actual.getScopedEnvContents)
+      .mockImplementationOnce(actual.getScopedEnvContents);
+
+    const { agent, agentPromise } =
+      await bootCoreSettingsAgent(makeCoreSettings());
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+    try {
+      await fs.mkdir(pathOptions.userSettingsDir, { recursive: true });
+      await fs.writeFile(
+        path.join(pathOptions.userSettingsDir, '.env'),
+        'MODE=user\n',
+      );
+      await expect(
+        agent.extMethod('qwen/settings/setExtensionSetting', {
+          extensionId: 'slot',
+          settingKey: 'MODE',
+          value: 'workspace',
+          scope: 'workspace',
+          cwd: root,
+        }),
+      ).resolves.toMatchObject({
+        extensions: [
+          {
+            id: 'slot',
+            settings: [{ userValue: 'user', workspaceValue: 'workspace' }],
+          },
+        ],
+      });
+      await expect(
+        actual.getScopedEnvContents(
+          config,
+          'slot',
+          actual.ExtensionSettingScope.WORKSPACE,
+          pathOptions,
+        ),
+      ).resolves.toEqual({ MODE: 'workspace' });
+      await expect(fs.stat(path.join(root, '.env'))).rejects.toHaveProperty(
+        'code',
+        'ENOENT',
+      );
+    } finally {
+      cwd.mockRestore();
+      mockConnectionState.resolve();
+      await agentPromise;
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 
   it('qwen/permissions/setRules validates scope and ruleType', async () => {

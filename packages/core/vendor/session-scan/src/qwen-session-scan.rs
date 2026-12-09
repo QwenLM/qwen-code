@@ -12293,8 +12293,10 @@ const PROMPT_TIME_READ_BUF_SIZE: usize = 64 * 1024;
 const PROMPT_TIME_SHA_READ_BUF_SIZE: usize = 256 * 1024;
 #[cfg(unix)]
 const PROMPT_TIME_SINGLE_FILE_MT_MIN_BYTES: u64 = 4 * 1024 * 1024;
-// Exact byte constants matching packages/core/src/services/session-transcript-reader.ts:
+// Exact byte constants matching packages/core/src/services/session-prompt-time-scanner.ts:
 // INDEX_ENTRY_BASE_BYTES (256) + INDEX_CONTAINER_BASE_BYTES * 2 (128) = 384.
+// Kept in lockstep by the cross-language estimatedBytes assertion in
+// session-prompt-time-scanner.test.ts (compareDualTrack).
 const PROMPT_TIME_BASE_ESTIMATE_OVERHEAD: usize = 256 + 64 * 2;
 // INDEX_ENTRY_BASE_BYTES (256) + INDEX_HINT_BASE_BYTES * 2 (128) + INDEX_MAP_ENTRY_BYTES (48) = 432.
 const PROMPT_TIME_NODE_ESTIMATE_OVERHEAD: usize = 256 + 64 * 2 + 48;

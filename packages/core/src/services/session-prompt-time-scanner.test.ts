@@ -14,6 +14,7 @@ import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ARTIFACT_RECORD_SUBTYPES,
+  isTranscriptConversationRecord,
   NON_CONVERSATION_RECORD_SUBTYPES,
 } from '../utils/transcript-records.js';
 import type { ChatRecord } from './chatRecordingService.js';
@@ -34,7 +35,9 @@ import {
   getRustPromptTimeScanMinBytes,
   getRustPromptTimeScanMinFiles,
   hasRustPromptTimeScanHelper,
+  isMetadataReanchorRecord,
   isRustPromptTimeScanDisabled,
+  parsePromptScanEnvelope,
   resetSessionPromptTimeScannerCacheForTesting,
   runWithPromptTimeScanBatch,
   scanSessionPromptTimesBatchWithRust,
@@ -42,6 +45,7 @@ import {
   startPromptTimeScanBatch,
   tryScanPromptTimeWithRust,
   verifyAndExtendPromptPrefixSha256,
+  type PromptScanNode,
   type SessionPromptTimeScanSpawn,
 } from './session-prompt-time-scanner.js';
 import {
@@ -655,9 +659,46 @@ describeRealHelper(
             maxIndexBytes: options.heapBudget ?? 512 * 1024 * 1024,
           },
         );
-        expect(wire?.get(rustSetup.filePath)?.status).toBe(
-          options.expectRustStatus,
-        );
+        const frame = wire?.get(rustSetup.filePath);
+        expect(frame?.status).toBe(options.expectRustStatus);
+
+        // Cross-language budget parity: the native frame's estimatedBytes must
+        // equal the JS memory model summed over the same fixture's first-wins
+        // nodes. Both sides re-encode the model independently, so a unilateral
+        // constant edit on either side has to break this assertion.
+        if (
+          frame &&
+          (frame.status === 'ok' ||
+            frame.status === 'managed' ||
+            frame.status === 'empty' ||
+            frame.status === 'session_mismatch')
+        ) {
+          const jsNodes = new Map<string, PromptScanNode>();
+          for (const line of content.toString('utf8').split('\n')) {
+            const text = line.trim();
+            if (text.length === 0) continue;
+            const envelope = parsePromptScanEnvelope(JSON.parse(text));
+            if (!envelope || jsNodes.has(envelope.uuid)) continue;
+            jsNodes.set(envelope.uuid, {
+              parentUuid: envelope.parentUuid,
+              conversation: isTranscriptConversationRecord(envelope),
+              ...(isMetadataReanchorRecord(envelope)
+                ? { metadataReanchor: true }
+                : {}),
+              ...(envelope.lastUserPromptAt !== undefined
+                ? { lastUserPromptAt: envelope.lastUserPromptAt }
+                : {}),
+            });
+          }
+          let expectedBytes =
+            INDEX_ENTRY_BASE_BYTES +
+            INDEX_CONTAINER_BASE_BYTES * 2 +
+            estimateStringBytes(rustSetup.filePath);
+          for (const [uuid, node] of jsNodes) {
+            expectedBytes += estimatePromptScanNodeBytes(uuid, node);
+          }
+          expect(frame.estimatedBytes).toBe(expectedBytes);
+        }
       }
 
       const runArm = async (qwenHome: string, useRust: boolean) => {

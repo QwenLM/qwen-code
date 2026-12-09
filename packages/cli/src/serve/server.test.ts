@@ -26442,7 +26442,7 @@ describe('createServeApp', () => {
       }
     });
 
-    it('invalidates a warm catalog on metadata update while keeping persistence asynchronous', async () => {
+    it('reconciles a warm catalog on metadata update while keeping persistence asynchronous', async () => {
       const sessionId = '550e8400-e29b-41d4-a716-446655440015';
       const createdAt = '2026-05-17T12:00:00.000Z';
       await writeStoredSession({
@@ -26472,6 +26472,10 @@ describe('createServeApp', () => {
       const listSessionsSpy = vi.spyOn(
         SessionService.prototype,
         'listSessions',
+      );
+      const readCatalogItemSpy = vi.spyOn(
+        SessionService.prototype,
+        'readCatalogSessionItem',
       );
       const app = createServeApp(
         { ...baseOpts, workspace: WS_BOUND, token: 'secret' },
@@ -26509,14 +26513,29 @@ describe('createServeApp', () => {
           { mergeLive: false, runtimeBaseDir: runtimeDir },
         );
         expect(persistedOnly.sessions[0]?.displayName).toBe('persisted title');
-        expect(listSessionsSpy).toHaveBeenCalledTimes(2);
+        if (process.platform === 'darwin') {
+          expect(listSessionsSpy).toHaveBeenCalledTimes(2);
+        } else {
+          // On watched platforms, metadata updates reconcile the affected
+          // session incrementally without wiping the warm catalog for a full
+          // listSessions rescan.
+          expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+          expect(readCatalogItemSpy).toHaveBeenCalledWith(
+            sessionId,
+            'active',
+            expect.anything(),
+          );
+        }
 
         expect((await list()).body.sessions).toEqual([
           expect.objectContaining({ sessionId, displayName: 'live title' }),
         ]);
-        expect(listSessionsSpy).toHaveBeenCalledTimes(2);
+        expect(listSessionsSpy).toHaveBeenCalledTimes(
+          process.platform === 'darwin' ? 2 : 1,
+        );
       } finally {
         listSessionsSpy.mockRestore();
+        readCatalogItemSpy.mockRestore();
       }
     });
 
