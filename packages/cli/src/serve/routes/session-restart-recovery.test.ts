@@ -1395,6 +1395,8 @@ describe('POST /sessions/recovery', () => {
       makeRt('ws-c', false, false),
       makeRt('ws-d', false, true),
       makeRt('ws-e', false, true),
+      makeRt('ws-f', false, true),
+      makeRt('ws-g', false, true),
     ];
     // Seed ws-d with an interrupted session.
     const wsDService = new SessionService(runtimes[3]!.workspaceCwd, {
@@ -1459,7 +1461,18 @@ describe('POST /sessions/recovery', () => {
       }
     });
 
-    const selectors = ['ws-e', 'ws-c', 'missing-ws', 'ws-d', 'ws-a', 'ws-b'];
+    // Six healthy members (ws-c is untrusted and missing-ws unknown, so both
+    // short-circuit before any enumeration): the cap of 4 is now observable.
+    const selectors = [
+      'ws-e',
+      'ws-c',
+      'missing-ws',
+      'ws-d',
+      'ws-a',
+      'ws-b',
+      'ws-f',
+      'ws-g',
+    ];
     const response = await request(app)
       .post('/sessions/recovery')
       .send({ workspaces: selectors });
@@ -1485,6 +1498,132 @@ describe('POST /sessions/recovery', () => {
     ).toEqual([interruptedId]);
     expect(maxActiveMembers).toBeGreaterThan(1);
     expect(maxActiveMembers).toBeLessThanOrEqual(4);
+  });
+
+  it('stops starting batch members after the client disconnects mid-batch', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'qwen-recovery-batch-abort-'));
+    roots.push(root);
+    const runtimeBaseDir = path.join(root, 'runtime');
+    const runtimes = Array.from({ length: 6 }, (_, index) => {
+      const name = `abort-ws-${index}`;
+      const cwd = path.join(root, name);
+      mkdirSync(cwd, { recursive: true });
+      return {
+        workspaceId: name,
+        workspaceCwd: cwd,
+        sessionRuntimeBaseDir: runtimeBaseDir,
+        primary: index === 0,
+        trusted: true,
+        env: { mode: 'parent-process' as const, overlayKeys: [] },
+        bridge: {
+          getSessionSummary: (id: string) => {
+            throw new SessionNotFoundError(id);
+          },
+        } as unknown as AcpSessionBridge,
+        workspaceService: {} as WorkspaceRuntime['workspaceService'],
+        routeFileSystemFactory: {} as WorkspaceFileSystemFactory,
+        clientMcpSenderRegistry:
+          {} as WorkspaceRuntime['clientMcpSenderRegistry'],
+      };
+    });
+
+    const registry = createWorkspaceRegistry(runtimes);
+    const app = express();
+    app.use(express.json());
+    registerSessionRoutes(app, {
+      boundWorkspace: runtimes[0]!.workspaceCwd,
+      bridge: runtimes[0]!.bridge,
+      workspaceRegistry: registry,
+      archiveCoordinator: {} as Parameters<
+        typeof registerSessionRoutes
+      >[1]['archiveCoordinator'],
+      mutate: () => (_req: Request, _res: Response, next) => next(),
+      sendBridgeError: (res: Response, error: unknown) => {
+        res.status(500).json({ error: String(error) });
+      },
+      languageCodes: [],
+      promptDeadlineMs: 1000,
+      sessionShellCommandEnabled: false,
+    });
+    // Rethrowing the disconnect AbortError would reach this handler.
+    let routeErrors = 0;
+    app.use(
+      (
+        _error: unknown,
+        _req: Request,
+        _res: Response,
+        _next: (error?: unknown) => void,
+      ) => {
+        routeErrors += 1;
+      },
+    );
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const origList = SessionService.prototype.listPromptLedgerSessionIds;
+    const listSpy = vi
+      .spyOn(SessionService.prototype, 'listPromptLedgerSessionIds')
+      .mockImplementation(async function (this: SessionService, state, signal) {
+        await gate;
+        return origList.call(this, state, signal);
+      });
+
+    const server = app.listen(0);
+    let writesAfterClose = 0;
+    let closedFlag = false;
+    const closed = new Promise<void>((resolve) => {
+      server.once('request', (_req: Request, res: Response) => {
+        const json = res.json.bind(res);
+        const send = res.send.bind(res);
+        res.json = ((...args: Parameters<typeof json>) => {
+          if (closedFlag) writesAfterClose += 1;
+          return json(...args);
+        }) as typeof res.json;
+        res.send = ((...args: Parameters<typeof send>) => {
+          if (closedFlag) writesAfterClose += 1;
+          return send(...args);
+        }) as typeof res.send;
+        res.once('close', () => {
+          closedFlag = true;
+          resolve();
+        });
+      });
+    });
+    // Selector resolution is the first thing a member does, before any abort
+    // check, so it counts members the scheduler actually started.
+    const origResolve = registry.getEntryByWorkspaceId.bind(registry);
+    const startedSelectors = new Set<string>();
+    vi.spyOn(registry, 'getEntryByWorkspaceId').mockImplementation(
+      (selector) => {
+        startedSelectors.add(selector);
+        return origResolve(selector);
+      },
+    );
+
+    const pending = request(server)
+      .post('/sessions/recovery')
+      .send({ workspaces: runtimes.map((runtime) => runtime.workspaceId) });
+    pending.end(() => {});
+    try {
+      // The scheduler admits four members; the remaining two must never start.
+      await vi.waitFor(() => expect(listSpy).toHaveBeenCalledTimes(4));
+      pending.abort();
+      await closed;
+      release();
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      expect(listSpy).toHaveBeenCalledTimes(4);
+      expect(startedSelectors.size).toBe(4);
+      expect(writesAfterClose).toBe(0);
+      expect(routeErrors).toBe(0);
+    } finally {
+      release();
+      pending.abort();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
   });
 
   it('keeps the ledger cache warm across a persistence-only organization PATCH', async () => {

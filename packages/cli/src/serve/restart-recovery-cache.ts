@@ -1137,9 +1137,14 @@ export class RestartRecoveryCache {
             }
           }
 
+          // Drain both sets at the same synchronous point: a notification that
+          // arrived before this batch (e.g. during the readdir await) is covered
+          // by it, so only post-drain notifications may re-dirty the slot.
           for (const id of slot.dirtySessionIds) toRefresh.add(id);
+          for (const id of load.dirtySessionIds) toRefresh.add(id);
           for (const id of slot.hotSessionIds) toRefresh.add(id);
           slot.dirtySessionIds.clear();
+          load.dirtySessionIds.clear();
 
           if (toRefresh.size > RESTART_RECOVERY_MAX_INCREMENTAL_DIRTY) {
             escalatedToFullScan = true;

@@ -1486,4 +1486,69 @@ describe('RestartRecoveryCache', () => {
       openSpy.mock.calls.some(([target]) => String(target).includes(fifoId)),
     ).toBe(false);
   });
+
+  it('covers a notification that arrived before the drain without re-dirtying the session', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    const virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const id = randomUUID();
+    const ledgerPath = ws.seedLedger(
+      id,
+      settled('p1', realNow - 60_000),
+      realNow - 60_000,
+    );
+
+    const { watchDirectory } = createFakeWatcherRegistry();
+    const cache = makeCache({ watchDirectory, now: () => virtualNow });
+    expect(
+      await cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - day,
+      }),
+    ).toEqual([]);
+
+    // A non-ledger file changes the directory timestamps, so the next scan
+    // reconciles by listing it.
+    fs.writeFileSync(path.join(ws.chatsDir, 'noise.txt'), 'noise');
+
+    let releaseReaddir!: () => void;
+    let signalEnteredReaddir!: () => void;
+    const readdirGate = new Promise<void>((resolve) => {
+      releaseReaddir = resolve;
+    });
+    const enteredReaddir = new Promise<void>((resolve) => {
+      signalEnteredReaddir = resolve;
+    });
+    const origReaddir = fs.promises.readdir.bind(fs.promises);
+    vi.spyOn(fs.promises, 'readdir').mockImplementation((async (
+      target: fs.PathLike,
+    ) => {
+      if (String(target) === ws.chatsDir) {
+        // Pre-drain notification: this batch is about to cover the session.
+        appendPromptLedgerRecord(ledgerPath, inFlight('p2', realNow));
+        notifyRestartRecoveryLedgerChanged(ledgerPath);
+        signalEnteredReaddir();
+        await readdirGate;
+      }
+      return origReaddir(target);
+    }) as unknown as typeof fs.promises.readdir);
+
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    const leader = cache.scan({
+      sessionService: ws.sessionService,
+      sinceMs: virtualNow - day,
+    });
+    await enteredReaddir;
+    const joiner = cache.scan({
+      sessionService: ws.sessionService,
+      sinceMs: virtualNow - day,
+    });
+    releaseReaddir();
+
+    expect((await leader).map((item) => item.sessionId)).toEqual([id]);
+    // The joiner reuses the covered load: no second tail read.
+    expect((await joiner).map((item) => item.sessionId)).toEqual([id]);
+    expect(openSpy).toHaveBeenCalledTimes(1);
+  });
 });
