@@ -31,7 +31,7 @@
  *
  * Opacity still matters on its own: at 92% a glyph beneath any overlay bleeds
  * through it, which reads as broken text rather than as a chip. `.chatTip` and
- * `.copyButton` sit over content too (`.chatActions` pulls itself up by -24px)
+ * `.copyButton` sit over content too (`.chatActions` pulls itself up by -22px)
  * and carry the same fix. So does `.toolTimeTip` in SubAgentPanel.module.css,
  * which mirrors this chip over a sub-tool line and had no `background` at all
  * -- but only its background: that row cannot wrap and is about as tall as the
@@ -97,7 +97,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-top: -24px;
+  margin-top: -22px;
   margin-inline-end: 4px;
   z-index: 5;
   opacity: 0;
