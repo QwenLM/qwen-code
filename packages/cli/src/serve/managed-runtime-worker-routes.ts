@@ -36,6 +36,7 @@ import {
   resolveManagedShellPublisherMode,
 } from './managed-workspace-activation.js';
 import { MANAGED_TERMINAL_WORKER_ROUTE } from './managed-terminal-routes.js';
+import { MANAGED_USER_SHELL_WORKER_ROUTE } from './managed-user-shell-routes.js';
 
 export interface ManagedRuntimeWorkerRouteInput {
   readonly bootVersion: 1 | 2;
@@ -82,7 +83,7 @@ export function resolveManagedRuntimeWorkerRoutePlan(
   }
   const terminalControlRoutes =
     input.capabilityDigest === MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST
-      ? [MANAGED_TERMINAL_WORKER_ROUTE]
+      ? [MANAGED_TERMINAL_WORKER_ROUTE, MANAGED_USER_SHELL_WORKER_ROUTE]
       : [];
   if (input.bootVersion === 1) {
     return {

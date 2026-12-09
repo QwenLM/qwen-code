@@ -1665,7 +1665,7 @@ describe('ScheduledTasksDialog run now', () => {
     await flush();
     expect(onRunPrompt).toHaveBeenCalledTimes(1);
     // The literal the daemon-side copy is pinned to in
-    // packages/cli/src/runtime/scheduled-task-run.test.ts: the two copies
+    // packages/serve/src/support/runtime/scheduled-task-run.test.ts: the two copies
     // must not drift apart.
     expect(onRunPrompt).toHaveBeenCalledWith(
       'Manual run of a gated scheduled task. The scheduler runs its gate command before each scheduled fire; for this manual run, run that command yourself first, exactly as written, as a shell command:\n' +

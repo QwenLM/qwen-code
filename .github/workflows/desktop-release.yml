@@ -950,6 +950,74 @@ jobs:
           set -euo pipefail
           find "$RUNNER_TEMP/desktop-artifacts" -maxdepth 1 -type f -print
 
+  verify_rpm_install:
+    name: 'Verify RPM installation (${{ matrix.target }})'
+    if: "${{ github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.already_published != 'true' }}"
+    needs:
+      - 'prepare'
+      - 'build'
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 20
+    env:
+      EPEL_RPM_URL: 'https://dl.fedoraproject.org/pub/epel/10/Everything/x86_64/Packages/e/epel-release-10-9.el10_3.noarch.rpm'
+      EPEL_RPM_SHA256: 'f567aa5c3cde55f579ba5c41c79df97da692a391efddd14b123a4eec0824fbc0'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: 'Fedora 45'
+            artifact: 'desktop-linux-x64-rpm-fedora44'
+            image: 'docker.io/library/fedora@sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88'
+            enable_crb: 'false'
+            enable_epel: 'false'
+          - target: 'CentOS Stream 10'
+            artifact: 'desktop-linux-x64-rpm-rhel10'
+            image: 'quay.io/centos/centos@sha256:7425e78c14220527a40d90423349b45de4eeec3edfa42e02c96b2aabbd71f37e'
+            enable_crb: 'true'
+            enable_epel: 'true'
+    steps:
+      - uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: '${{ matrix.artifact }}'
+          path: 'rpm'
+
+      - name: 'Install the published RPM in a clean ${{ matrix.target }} container'
+        shell: 'bash'
+        run: |
+          set -euo pipefail
+          mapfile -t rpms < <(find rpm -maxdepth 1 -type f -name '*.rpm' -print)
+          if [ "${#rpms[@]}" -ne 1 ]; then
+            echo "::error::Expected one RPM in the ${{ matrix.artifact }} artifact, found ${#rpms[@]}."
+            exit 1
+          fi
+          docker run --rm \
+            --env ENABLE_CRB='${{ matrix.enable_crb }}' \
+            --env ENABLE_EPEL='${{ matrix.enable_epel }}' \
+            --env EPEL_RPM_URL="$EPEL_RPM_URL" \
+            --env EPEL_RPM_SHA256="$EPEL_RPM_SHA256" \
+            --volume "$PWD/rpm:/rpms:ro" \
+            '${{ matrix.image }}' \
+            bash -euxo pipefail -c '
+              if [ "$ENABLE_EPEL" = "true" ]; then
+                dnf install -y --setopt=install_weak_deps=False ca-certificates curl
+                curl -fsSL --connect-timeout 15 --max-time 120 -o /tmp/epel-release.rpm "$EPEL_RPM_URL"
+                echo "$EPEL_RPM_SHA256  /tmp/epel-release.rpm" | sha256sum -c -
+                dnf install -y /tmp/epel-release.rpm
+              fi
+              if [ "$ENABLE_CRB" = "true" ]; then
+                dnf install -y --setopt=install_weak_deps=False dnf-plugins-core
+                dnf config-manager --set-enabled crb
+              fi
+              dnf install -y --setopt=install_weak_deps=False /rpms/*.rpm
+              rpm -q qwen-code-desktop
+              test -x /usr/bin/qwen-code-desktop
+              ldd_output="$(ldd /usr/bin/qwen-code-desktop 2>&1)" || { echo "::error::$ldd_output"; exit 1; }
+              if echo "$ldd_output" | grep -q "not found"; then
+                echo "::error::qwen-code-desktop links a shared library missing from its RPM dependencies"
+                exit 1
+              fi
+            '
+
   publish:
     name: 'Publish GitHub release'
     if: "${{ (github.event_name == 'release' || inputs.dry_run == false) && github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.already_published != 'true' }}"
@@ -957,6 +1025,7 @@ jobs:
       - 'prepare'
       - 'desktop_shell'
       - 'build'
+      - 'verify_rpm_install'
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.ECS_RELEASE_HOST_RUNNER_ENABLED == ''true'') && fromJSON(''["self-hosted", "linux", "ecs-qwen-release-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 20
     # The feed move below overwrites desktop-latest.json with --clobber, so it
@@ -1166,11 +1235,9 @@ jobs:
     permissions:
       actions: 'read'
       contents: 'read'
+      id-token: 'write'
     uses: './.github/workflows/sync-desktop-to-oss.yml'
     with:
       version: '${{ needs.prepare.outputs.version }}'
       source: 'artifact'
       follows_release: "${{ github.event_name == 'release' }}"
-    secrets:
-      ALIYUN_OSS_ACCESS_KEY_ID: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}'
-      ALIYUN_OSS_ACCESS_KEY_SECRET: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}'

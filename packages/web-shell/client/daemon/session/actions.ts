@@ -68,6 +68,14 @@ import {
   selectGoalStateFromRead,
 } from './mappers.js';
 import {
+  formatPermissionResponseOutcome,
+  hasPendingPermissionInStore,
+  isConsensusPermissionPolicy,
+  resolvePendingPermissionInStore,
+  type AcceptedPermissionEntry,
+  type AcceptedPermissionTracker,
+} from './accepted-permissions.js';
+import {
   beginSessionConfigMutation,
   beginSessionConfigRead,
   getSessionConfigSync,
@@ -79,6 +87,9 @@ import {
 import {
   attachmentUriForName,
   daemonPromptImageToBlob,
+  imageAttachmentMimeType,
+  imageAttachmentName,
+  normalizePromptImages,
   toDaemonPromptContent,
   withAttachmentTokens,
 } from './promptContent.js';
@@ -114,6 +125,7 @@ import type {
   DaemonProductSessionContext,
 } from './types.js';
 import type { WebShellSessionAdapter } from './session-adapter.js';
+import { takePastedImageAttachment } from '../../hooks/pasted-image-uploads.js';
 
 interface RefBox<T> {
   current: T;
@@ -141,17 +153,6 @@ function normalizePromptFiles(
     mimeType:
       file.mimeType || file.mediaType || file.media_type || 'text/plain',
   }));
-}
-
-function imageAttachmentMimeType(mimeType: string): string {
-  return mimeType.split(';', 1)[0]?.trim().toLowerCase() || mimeType;
-}
-
-function imageAttachmentName(mimeType: string): string {
-  const extension = imageAttachmentMimeType(mimeType)
-    .slice('image/'.length)
-    .split('+', 1)[0];
-  return `image.${extension === 'jpg' ? 'jpeg' : extension || 'img'}`;
 }
 
 function promptFilesForTranscript(
@@ -322,6 +323,9 @@ export interface CreateDaemonSessionActionsArgs {
   hasSessionActivePrompt: () => boolean;
   resetCurrentSessionActivePrompt: () => void;
   restartEventStream: (sessionId: string) => void;
+  isEventStreamLive: (sessionId: string) => boolean;
+  getCapabilities: () => DaemonCapabilities | undefined;
+  acceptedPermissions: AcceptedPermissionTracker;
   addNotice: AddDaemonSessionNotice;
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>;
   setPromptStatus: Dispatch<SetStateAction<DaemonPromptStatus>>;
@@ -536,6 +540,9 @@ export function createDaemonSessionActions({
   hasSessionActivePrompt,
   resetCurrentSessionActivePrompt,
   restartEventStream,
+  isEventStreamLive,
+  getCapabilities,
+  acceptedPermissions,
   addNotice,
   setConnection,
   setPromptStatus,
@@ -789,7 +796,7 @@ export function createDaemonSessionActions({
   async function promptContentWithUploadedAttachments(
     session: DaemonSessionClient,
     text: string,
-    images: ReadonlyArray<{ data: string; mimeType: string }>,
+    images: ReturnType<typeof normalizePromptImages>,
     files: ReadonlyArray<{
       name: string;
       data: Blob;
@@ -804,6 +811,13 @@ export function createDaemonSessionActions({
     fileReferences: DaemonSessionAttachmentReference[];
   }> {
     if (discardAttachments) {
+      await removeUploadedAttachments(
+        session,
+        images.flatMap(({ image }) => {
+          const attachment = takePastedImageAttachment(image, session);
+          return attachment ? [attachment] : [];
+        }),
+      );
       return {
         content: toDaemonPromptContent(text),
         references: [],
@@ -834,15 +848,17 @@ export function createDaemonSessionActions({
         fileReferences: [],
       };
     }
+    signal?.throwIfAborted();
     const results = await Promise.allSettled([
       ...uploadableImages.map(
         async (image) =>
-          await session.uploadAttachment(
+          takePastedImageAttachment(image.image, session) ??
+          (await session.uploadAttachment(
             daemonPromptImageToBlob(image),
             imageAttachmentName(image.mimeType),
             imageAttachmentMimeType(image.mimeType),
             signal,
-          ),
+          )),
       ),
       ...uploadableFiles.map(
         async (file) =>
@@ -1345,6 +1361,64 @@ export function createDaemonSessionActions({
     });
   }
 
+  async function submitPermissionResponse(
+    requestId: string,
+    response: PermissionResponse,
+  ): Promise<boolean> {
+    const session = requireSessionForAction(
+      addNotice,
+      sessionRef.current,
+      'Permission response failed',
+      'submit_permission',
+    );
+    let applied: boolean;
+    try {
+      applied = await withActionTimeout(
+        session.respondToSessionPermission(requestId, response),
+        'Permission response timed out',
+      );
+    } catch (error) {
+      throw dispatchActionError(
+        addNotice,
+        'Permission response failed',
+        error,
+        'submit_permission',
+      );
+    }
+    if (sessionRef.current === session) {
+      const streamLive = isEventStreamLive(session.sessionId);
+      const isCancelled = response.outcome.outcome === 'cancelled';
+      const consensusSelection =
+        !isCancelled && isConsensusPermissionPolicy(getCapabilities());
+      if (applied && !consensusSelection) {
+        flushTranscript();
+        const entry: AcceptedPermissionEntry = {
+          sessionId: session.sessionId,
+          requestId,
+          outcome: formatPermissionResponseOutcome(response),
+          ...(session.clientId ? { voterClientId: session.clientId } : {}),
+        };
+        if (!streamLive) {
+          if (
+            isCancelled ||
+            !acceptedPermissions.isPartialVote(session.sessionId, requestId)
+          ) {
+            if (isCancelled) {
+              acceptedPermissions.clearRequest(session.sessionId, requestId);
+            }
+            resolvePendingPermissionInStore(store, entry);
+          }
+        } else if (hasPendingPermissionInStore(store, requestId)) {
+          acceptedPermissions.record(entry);
+        }
+      }
+      if (!streamLive && !getSessionAdapter?.()) {
+        restartEventStream(session.sessionId);
+      }
+    }
+    return applied;
+  }
+
   return {
     setDaemonActivePrompt(
       active,
@@ -1525,14 +1599,7 @@ export function createDaemonSessionActions({
       let admissionError = false;
       let beforeDispatchFailed = false;
       try {
-        // Normalize images once and pass the same array to both calls
-        const normalizedImages: Array<{ data: string; mimeType: string }> = (
-          options?.images ?? []
-        ).map((img) => ({
-          data: img.data,
-          mimeType:
-            img.mimeType || img.mediaType || img.media_type || 'image/*',
-        }));
+        const normalizedImages = normalizePromptImages(options?.images);
         const normalizedFiles = normalizePromptFiles(options?.files);
         const classification = discardsSlashCommandAttachments(
           session,
@@ -1554,7 +1621,9 @@ export function createDaemonSessionActions({
             throw new Error('Session changed before prompt submission');
           }
         }
-        const displayedImages = discardAttachments ? [] : normalizedImages;
+        const displayedImages = discardAttachments
+          ? []
+          : normalizedImages.map(({ data, mimeType }) => ({ data, mimeType }));
         const displayedFiles = discardAttachments ? [] : normalizedFiles;
         const inputAnnotations =
           options?.inputAnnotations && options.inputAnnotations.length > 0
@@ -2022,12 +2091,7 @@ export function createDaemonSessionActions({
       if (options?.sessionId && session.sessionId !== options.sessionId) {
         throw new Error('Session changed before prompt submission');
       }
-      const normalizedImages: Array<{ data: string; mimeType: string }> = (
-        options?.images ?? []
-      ).map((img) => ({
-        data: img.data,
-        mimeType: img.mimeType || img.mediaType || img.media_type || 'image/*',
-      }));
+      const normalizedImages = normalizePromptImages(options?.images);
       const normalizedFiles = normalizePromptFiles(options?.files);
       const classification = discardsSlashCommandAttachments(
         session,
@@ -2050,7 +2114,9 @@ export function createDaemonSessionActions({
           throw new Error('Session changed before prompt submission');
         }
       }
-      const displayedImages = discardAttachments ? [] : normalizedImages;
+      const displayedImages = discardAttachments
+        ? []
+        : normalizedImages.map(({ data, mimeType }) => ({ data, mimeType }));
       const displayedFiles = discardAttachments ? [] : normalizedFiles;
       const inputAnnotations =
         options?.inputAnnotations && options.inputAnnotations.length > 0
@@ -2265,13 +2331,7 @@ export function createDaemonSessionActions({
       // session the user navigated to. The daemon keeps the session and runs
       // the turn after this client detaches.
       try {
-        const normalizedImages: Array<{ data: string; mimeType: string }> = (
-          options?.images ?? []
-        ).map((img) => ({
-          data: img.data,
-          mimeType:
-            img.mimeType || img.mediaType || img.media_type || 'image/*',
-        }));
+        const normalizedImages = normalizePromptImages(options?.images);
         const normalizedFiles = normalizePromptFiles(options?.files);
         const classification = discardsSlashCommandAttachments(
           session,
@@ -2936,35 +2996,11 @@ export function createDaemonSessionActions({
     },
 
     async respondToPermission(requestId, response) {
-      const session = requireSessionForAction(
-        addNotice,
-        sessionRef.current,
-        'Permission response failed',
-        'submit_permission',
-      );
-      try {
-        return await withActionTimeout(
-          session.respondToSessionPermission(requestId, response),
-          'Permission response timed out',
-        );
-      } catch (error) {
-        throw dispatchActionError(
-          addNotice,
-          'Permission response failed',
-          error,
-          'submit_permission',
-        );
-      }
+      return submitPermissionResponse(requestId, response);
     },
 
     async submitPermission(requestId, optionId, answers) {
-      const session = requireSessionForAction(
-        addNotice,
-        sessionRef.current,
-        'Permission response failed',
-        'submit_permission',
-      );
-      const response =
+      const response: PermissionResponse =
         optionId !== undefined && optionId.length > 0
           ? {
               outcome: { outcome: 'selected' as const, optionId },
@@ -2974,19 +3010,7 @@ export function createDaemonSessionActions({
               outcome: { outcome: 'cancelled' as const },
               ...(answers ? { answers } : {}),
             };
-      try {
-        return await withActionTimeout(
-          session.respondToSessionPermission(requestId, response),
-          'Permission response timed out',
-        );
-      } catch (error) {
-        throw dispatchActionError(
-          addNotice,
-          'Permission response failed',
-          error,
-          'submit_permission',
-        );
-      }
+      return submitPermissionResponse(requestId, response);
     },
 
     async heartbeat() {
@@ -3871,6 +3895,45 @@ export function createDaemonSessionActions({
       }
     },
 
+    async preparePastedImage(image, { sessionId, signal, onProgress }) {
+      const session = sessionRef.current;
+      if (!session || session.sessionId !== sessionId)
+        throw new DOMException('Attachment session changed', 'AbortError');
+      if (
+        typeof session.uploadAttachment !== 'function' ||
+        !getConnection().capabilities?.features.includes('session_attachments')
+      ) {
+        return undefined;
+      }
+      const mimeType = image.media_type || image.mimeType || image.mediaType;
+      if (!mimeType || mimeType === 'image/*') return undefined;
+      const data = daemonPromptImageToBlob(image);
+      let reference: DaemonSessionAttachmentReference;
+      try {
+        reference = await session.uploadAttachment(
+          data,
+          imageAttachmentName(mimeType),
+          imageAttachmentMimeType(mimeType),
+          signal,
+          (bytes) => onProgress(bytes / data.size),
+        );
+      } catch (error) {
+        if (
+          !signal.aborted &&
+          sessionRef.current === session &&
+          extractHttpStatus(error) === 404
+        ) {
+          return undefined;
+        }
+        throw error;
+      }
+      if (sessionRef.current !== session) {
+        await removeUploadedAttachments(session, [reference]);
+        throw new DOMException('Attachment session changed', 'AbortError');
+      }
+      return { session, reference };
+    },
+
     async uploadAttachment(attachment, opts) {
       const session = requireSessionForAction(
         addNotice,
@@ -3898,6 +3961,9 @@ export function createDaemonSessionActions({
           opts?.signal,
         );
       }
+      opts?.signal?.throwIfAborted();
+      const prepared = takePastedImageAttachment(attachment, session);
+      if (prepared) return prepared;
       return await session.uploadAttachment(
         daemonPromptImageToBlob(attachment),
         imageAttachmentName(mimeType),
@@ -4122,7 +4188,14 @@ export function createDaemonSessionActions({
       try {
         return await withActionTimeout(
           session.tasks(
-            opts?.includeSubSessions ? { includeSubSessions: true } : {},
+            opts?.includeSubSessions
+              ? {
+                  includeSubSessions: true,
+                  ...(opts.includeRemoteSubSessions
+                    ? { includeRemoteSubSessions: true }
+                    : {}),
+                }
+              : {},
           ),
           'Get tasks timed out',
         );

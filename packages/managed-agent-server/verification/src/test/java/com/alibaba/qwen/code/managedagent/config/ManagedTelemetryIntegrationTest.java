@@ -1,0 +1,357 @@
+package com.alibaba.qwen.code.managedagent.config;
+
+import com.alibaba.qwen.code.managedagent.api.RequestIdFilter;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
+import io.micrometer.tracing.Tracer;
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.data.SpanData;
+import io.opentelemetry.sdk.trace.export.SpanExporter;
+import jakarta.servlet.FilterChain;
+import org.junit.jupiter.api.Test;
+import org.slf4j.MDC;
+import org.springframework.boot.actuate.autoconfigure.observation.ObservationAutoConfiguration;
+import org.springframework.boot.actuate.autoconfigure.opentelemetry.OpenTelemetryAutoConfiguration;
+import org.springframework.boot.actuate.autoconfigure.tracing.MicrometerTracingAutoConfiguration;
+import org.springframework.boot.actuate.autoconfigure.tracing.OpenTelemetryTracingAutoConfiguration;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+
+class ManagedTelemetryIntegrationTest {
+    private static final String TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
+    private static final String SPAN_ID = "00f067aa0ba902b7";
+
+    @Test
+    void traceContextValidatesW3cTraceparentAndTracestate() {
+        TraceContext valid = TraceContext.parse(
+                "00-" + TRACE_ID.toUpperCase() + "-" + SPAN_ID.toUpperCase() + "-01",
+                "  vendor=val1,foo=bar  ");
+        assertThat(valid).isNotNull();
+        assertThat(valid.traceId()).isEqualTo(TRACE_ID);
+        assertThat(valid.spanId()).isEqualTo(SPAN_ID);
+        assertThat(valid.isSampled()).isTrue();
+        assertThat(valid.traceparent()).isEqualTo("00-" + TRACE_ID + "-" + SPAN_ID + "-01");
+        assertThat(valid.tracestate()).isEqualTo("vendor=val1,foo=bar");
+
+        TraceContext unsampled = TraceContext.parse("00-" + TRACE_ID + "-" + SPAN_ID + "-00", null);
+        assertThat(unsampled).isNotNull();
+        assertThat(unsampled.isSampled()).isFalse();
+        assertThat(unsampled.forceSampled().isSampled()).isTrue();
+        assertThat(unsampled.forceSampled().traceparent()).endsWith("-01");
+
+        TraceContext futureVersion = TraceContext.parse("01-" + TRACE_ID + "-" + SPAN_ID + "-01-extra", null);
+        assertThat(futureVersion).isNotNull();
+        assertThat(futureVersion.traceId()).isEqualTo(TRACE_ID);
+
+        assertThat(TraceContext.parse("ff-" + TRACE_ID + "-" + SPAN_ID + "-01", null)).isNull();
+        assertThat(TraceContext.parse("00-00000000000000000000000000000000-" + SPAN_ID + "-01", null)).isNull();
+        assertThat(TraceContext.parse("00-" + TRACE_ID + "-0000000000000000-01", null)).isNull();
+        assertThat(TraceContext.parse("not-a-traceparent", null)).isNull();
+
+        TraceContext badState = TraceContext.parse("00-" + TRACE_ID + "-" + SPAN_ID + "-01", "a=1\nb=2");
+        assertThat(badState).isNotNull();
+        assertThat(badState.tracestate()).isNull();
+
+        String future = "01-" + TRACE_ID + "-" + SPAN_ID + "-01-";
+        String longest = future + "x".repeat(TraceContext.MAX_TRACEPARENT_LENGTH - future.length());
+        assertThat(TraceContext.parse(longest, null)).isNotNull();
+        assertThat(TraceContext.parse(longest + "x", null)).isNull();
+        String state = "a=" + "x".repeat(TraceContext.MAX_TRACESTATE_BYTES - 2);
+        assertThat(TraceContext.parse(longest, state).tracestate()).isEqualTo(state);
+        assertThat(TraceContext.parse(longest, state + "x").tracestate()).isNull();
+    }
+
+    @Test
+    void telemetryPropertiesValidateProtocolRatioAndEndpoints() {
+        ManagedAgentProperties.Telemetry telemetry = new ManagedAgentProperties.Telemetry();
+        assertThat(telemetry.isEnabled()).isFalse();
+        assertThat(telemetry.normalizedProtocol()).isEqualTo("http/protobuf");
+        assertThat(telemetry.getSamplingRatio()).isEqualTo(1.0);
+        assertThat(telemetry.isInboundForceSampled()).isTrue();
+
+        telemetry.setEnabled(true);
+        telemetry.setOtlpProtocol("http");
+        assertThat(telemetry.normalizedProtocol()).isEqualTo("http/protobuf");
+        telemetry.validate();
+
+        telemetry.setOtlpProtocol("grpc");
+        telemetry.validate();
+
+        telemetry.setOtlpProtocol("http/json");
+        assertThatThrownBy(telemetry::validate)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("otlp-protocol");
+
+        telemetry.setOtlpProtocol("http/protobuf");
+        for (double invalid : new double[] {1.5, -0.1, Double.NaN, Double.POSITIVE_INFINITY}) {
+            telemetry.setSamplingRatio(invalid);
+            assertThatThrownBy(telemetry::validate)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("sampling-ratio");
+        }
+        for (double valid : new double[] {0.0, 1.0, 0.5}) {
+            telemetry.setSamplingRatio(valid);
+            telemetry.validate();
+        }
+        telemetry.setOtlpTracesEndpoint("not a uri");
+        assertThatThrownBy(telemetry::validate)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("URI");
+    }
+
+    @Test
+    void resolvesVerbatimAgentLoopEndpointAndStandardOtlpPaths() {
+        ManagedAgentProperties.Telemetry telemetry = new ManagedAgentProperties.Telemetry();
+        telemetry.setOtlpEndpoint("http://127.0.0.1:4318");
+        assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "http/protobuf"))
+                .isEqualTo("http://127.0.0.1:4318/v1/traces");
+        assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "grpc"))
+                .isEqualTo("http://127.0.0.1:4318");
+
+        telemetry.setOtlpEndpoint("http://127.0.0.1:4318/v1/traces");
+        assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "http/protobuf"))
+                .isEqualTo("http://127.0.0.1:4318/v1/traces");
+
+        for (String signalPath : List.of("/v1/traces/", "/adapt_token_123/api/otlp/traces/")) {
+            telemetry.setOtlpEndpoint("http://127.0.0.1:4318" + signalPath);
+            assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "http/protobuf"))
+                    .isEqualTo("http://127.0.0.1:4318" + signalPath);
+        }
+        telemetry.setOtlpEndpoint("http://127.0.0.1:4318/base/");
+        assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "http/protobuf"))
+                .isEqualTo("http://127.0.0.1:4318/base/v1/traces");
+
+        String agentLoopUrl = "https://tracing-analysis-dc-hz.aliyuncs.com/adapt_token_123/api/otlp/traces";
+        telemetry.setOtlpTracesEndpoint(agentLoopUrl);
+        assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "http/protobuf"))
+                .isEqualTo(agentLoopUrl);
+    }
+
+    @Test
+    void parsesOtelHeadersAndFiltersNoisyPaths() {
+        Map<String, String> parsed = new LinkedHashMap<>();
+        ManagedTelemetryConfiguration.parseKeyValueList(
+                "Authorization=Bearer%20tok%3D%3D, X-Custom = a=b , X-Raw=Basic a+b/c%2B==, X-Bad=1+%zz, invalid, =empty",
+                parsed);
+        assertThat(parsed)
+                .containsEntry("Authorization", "Bearer tok==")
+                .containsEntry("X-Custom", "a=b")
+                .containsEntry("X-Raw", "Basic a+b/c+==")
+                .containsEntry("X-Bad", "1+%zz")
+                .hasSize(4);
+
+        assertThat(ManagedTelemetryConfiguration.isNoisyPath("/actuator/health")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyPath("/actuator/health/readiness")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyPath("/internal/managed-harness-work/v1/poll")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyPath("/session/s1/heartbeat")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyPath("/v1/sessions/s1/turns")).isFalse();
+        assertThat(ManagedTelemetryConfiguration.isNoisyPath("/internal/runtime-broker/v1/executions")).isFalse();
+    }
+
+    @Test
+    void disabledTelemetryDefaultsToNoopWithoutOpenTelemetryBeans() {
+        new ApplicationContextRunner()
+                .withUserConfiguration(PropertiesConfiguration.class, ManagedTelemetryConfiguration.class)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    ManagedTracer tracer = context.getBean(ManagedTracer.class);
+                    assertThat(tracer).isSameAs(ManagedTracer.NOOP);
+                    assertThat(tracer.isEnabled()).isFalse();
+                    assertThat(tracer.extract(name -> "00-" + TRACE_ID + "-" + SPAN_ID + "-01")).isNull();
+                    assertThat(context).doesNotHaveBean(OpenTelemetry.class);
+                });
+    }
+
+    @Test
+    void enabledTelemetryBacksOffForAHostSuppliedTracer() {
+        ManagedTracer supplied = mock(ManagedTracer.class);
+        new ApplicationContextRunner()
+                .withBean(ManagedTracer.class, () -> supplied)
+                .withUserConfiguration(PropertiesConfiguration.class, ManagedTelemetryConfiguration.class)
+                .withPropertyValues(
+                        "qwen.managed-agent.telemetry.enabled=true",
+                        "qwen.managed-agent.telemetry.otlp-endpoint=")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBean(ManagedTracer.class)).isSameAs(supplied);
+                });
+    }
+
+    @Test
+    void enabledTelemetryExportsSpansHonorsInboundForceSampledLinksAndWrapsVirtualThreads() {
+        InMemorySpanExporter exporter = InMemorySpanExporter.create();
+        new ApplicationContextRunner()
+                .withUserConfiguration(PropertiesConfiguration.class, ManagedTelemetryConfiguration.class)
+                .withBean("testSpanExporter", SpanExporter.class, () -> exporter)
+                .withPropertyValues(
+                        "qwen.managed-agent.telemetry.enabled=true",
+                        "qwen.managed-agent.telemetry.service-name=managed-agent-test",
+                        "qwen.managed-agent.telemetry.otlp-endpoint=",
+                        "qwen.managed-agent.telemetry.sampling-ratio=1.0",
+                        "qwen.managed-agent.telemetry.inbound-force-sampled=true",
+                        "qwen.managed-agent.telemetry.resource-attributes.deployment.environment=test")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    ManagedTracer tracer = context.getBean(ManagedTracer.class);
+                    assertThat(tracer.isEnabled()).isTrue();
+
+                    TraceContext unsampledInbound = TraceContext.parse(
+                            "00-" + TRACE_ID + "-" + SPAN_ID + "-00", "vendor=1");
+                    ExecutorService raw = Executors.newVirtualThreadPerTaskExecutor();
+                    ExecutorService wrapped = tracer.wrap(raw);
+                    AtomicReference<String> virtualThreadMdcTraceId = new AtomicReference<>();
+                    AtomicReference<String> virtualThreadMdcSpanId = new AtomicReference<>();
+                    MDC.clear();
+                    try (ManagedTracer.SpanScope parent = tracer.spanBuilder("managed_agent.turn.admit")
+                            .parent(unsampledInbound)
+                            .attribute("session.id", "sess-1")
+                            .start()) {
+                        TraceContext parentCtx = parent.traceContext().orElseThrow();
+                        assertThat(parentCtx.traceId()).isEqualTo(TRACE_ID);
+                        assertThat(parentCtx.isSampled()).isTrue();
+                        assertThat(MDC.get("traceId")).isEqualTo(TRACE_ID);
+                        assertThat(MDC.get("spanId")).isEqualTo(parentCtx.spanId());
+
+                        wrapped.submit(() -> {
+                            try (ManagedTracer.SpanScope child = tracer.spanBuilder("managed_agent.harness.exchange")
+                                    .kind(ManagedTracer.SpanKind.CLIENT)
+                                    .attribute("http.route", "/session/:id/prompt")
+                                    .start()) {
+                                virtualThreadMdcTraceId.set(MDC.get("traceId"));
+                                virtualThreadMdcSpanId.set(MDC.get("spanId"));
+                                child.setAttribute("http.response.status_code", 202L);
+                            }
+                        }).get(5, TimeUnit.SECONDS);
+
+                        try (ManagedTracer.SpanScope retry = tracer.spanBuilder("managed_agent.turn.dispatch")
+                                .root()
+                                .link(parentCtx)
+                                .attribute("managed_agent.attempt", 2L)
+                                .start()) {
+                            assertThat(retry.traceContext().orElseThrow().traceId()).isNotEqualTo(TRACE_ID);
+                        }
+                    } finally {
+                        wrapped.shutdownNow();
+                    }
+                    assertThat(MDC.get("traceId")).isNull();
+                    assertThat(MDC.get("spanId")).isNull();
+
+                    context.getBean(SdkTracerProvider.class).forceFlush().join(5, TimeUnit.SECONDS);
+                    List<SpanData> spans = exporter.getFinishedSpanItems();
+                    assertThat(spans).hasSize(3);
+
+                    SpanData admit = spans.stream()
+                            .filter(s -> "managed_agent.turn.admit".equals(s.getName()))
+                            .findFirst().orElseThrow();
+                    SpanData exchange = spans.stream()
+                            .filter(s -> "managed_agent.harness.exchange".equals(s.getName()))
+                            .findFirst().orElseThrow();
+                    SpanData retry = spans.stream()
+                            .filter(s -> "managed_agent.turn.dispatch".equals(s.getName()))
+                            .findFirst().orElseThrow();
+
+                    assertThat(virtualThreadMdcTraceId.get()).isEqualTo(TRACE_ID);
+                    assertThat(virtualThreadMdcSpanId.get()).isEqualTo(exchange.getSpanId());
+
+                    assertThat(admit.getTraceId()).isEqualTo(TRACE_ID);
+                    assertThat(admit.getParentSpanId()).isEqualTo(SPAN_ID);
+                    assertThat(admit.getResource().getAttribute(AttributeKey.stringKey("service.name")))
+                            .isEqualTo("managed-agent-test");
+                    assertThat(admit.getResource().getAttribute(AttributeKey.stringKey("deployment.environment")))
+                            .isEqualTo("test");
+
+                    assertThat(exchange.getTraceId()).isEqualTo(TRACE_ID);
+                    assertThat(exchange.getParentSpanId()).isEqualTo(admit.getSpanId());
+                    assertThat(exchange.getKind()).isEqualTo(SpanKind.CLIENT);
+                    assertThat(exchange.getAttributes().get(AttributeKey.longKey("http.response.status_code")))
+                            .isEqualTo(202L);
+
+                    assertThat(retry.getTraceId()).isNotEqualTo(TRACE_ID);
+                    assertThat(retry.getLinks()).hasSize(1);
+                    assertThat(retry.getLinks().getFirst().getSpanContext().getTraceId()).isEqualTo(TRACE_ID);
+                    assertThat(retry.getLinks().getFirst().getSpanContext().getSpanId()).isEqualTo(admit.getSpanId());
+                });
+    }
+
+    @Test
+    void requestIdFilterCapturesInboundTraceIdIntoMdcAndCleansUp() throws Exception {
+        RequestIdFilter filter = new RequestIdFilter();
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/v1/sessions/s1/turns");
+        request.addHeader(TraceContext.TRACEPARENT, "00-" + TRACE_ID + "-" + SPAN_ID + "-01");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicReference<String> observedTraceId = new AtomicReference<>();
+        FilterChain chain = (req, res) -> observedTraceId.set(MDC.get("traceId"));
+
+        MDC.clear();
+        filter.doFilter(request, response, chain);
+        assertThat(observedTraceId.get()).isEqualTo(TRACE_ID);
+        assertThat(MDC.get("traceId")).isNull();
+    }
+
+    @Test
+    void coexistsCleanlyWithSpringBootOpenTelemetryAndMicrometerTracingAutoConfiguration() {
+        InMemorySpanExporter exporter = InMemorySpanExporter.create();
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(
+                        ObservationAutoConfiguration.class,
+                        OpenTelemetryAutoConfiguration.class,
+                        MicrometerTracingAutoConfiguration.class,
+                        OpenTelemetryTracingAutoConfiguration.class))
+                .withUserConfiguration(PropertiesConfiguration.class, ManagedTelemetryConfiguration.class)
+                .withBean("testSpanExporter", SpanExporter.class, () -> exporter)
+                .withPropertyValues(
+                        "qwen.managed-agent.telemetry.enabled=true",
+                        "qwen.managed-agent.telemetry.otlp-endpoint=",
+                        "management.tracing.enabled=true",
+                        "management.otlp.tracing.export.enabled=false")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(OpenTelemetry.class);
+                    assertThat(context).hasSingleBean(SdkTracerProvider.class);
+                    assertThat(context).hasSingleBean(Tracer.class);
+                    assertThat(context.getBean(ManagedTracer.class).isEnabled()).isTrue();
+
+                    Tracer micrometerTracer = context.getBean(Tracer.class);
+                    ManagedTracer managedTracer = context.getBean(ManagedTracer.class);
+                    io.micrometer.tracing.Span httpSpan = micrometerTracer.nextSpan().name("http.server.request").start();
+                    try (Tracer.SpanInScope ignored = micrometerTracer.withSpan(httpSpan)) {
+                        try (ManagedTracer.SpanScope admit = managedTracer.spanBuilder("managed_agent.turn.admit").start()) {
+                            assertThat(admit.traceContext()).isPresent();
+                            assertThat(admit.traceContext().orElseThrow().traceId())
+                                    .isEqualTo(httpSpan.context().traceId());
+                        }
+                    } finally {
+                        httpSpan.end();
+                    }
+                    context.getBean(SdkTracerProvider.class).forceFlush().join(5, TimeUnit.SECONDS);
+                    List<SpanData> spans = exporter.getFinishedSpanItems();
+                    assertThat(spans).extracting(SpanData::getName)
+                            .contains("http.server.request", "managed_agent.turn.admit");
+                });
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @EnableConfigurationProperties(ManagedAgentProperties.class)
+    static class PropertiesConfiguration {
+    }
+}

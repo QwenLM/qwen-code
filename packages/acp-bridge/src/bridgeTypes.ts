@@ -406,6 +406,21 @@ export interface BridgeSpawnRequest {
     baseCommit?: string;
     baseBranch?: string;
   };
+  /**
+   * Optional initial working directory when a fresh session starts directly in
+   * a directory other than `workspaceCwd` (e.g. a daemon-created worktree).
+   */
+  initialCwd?: {
+    path: string;
+    allowedRoots?: string[];
+  };
+  /**
+   * Optional observer invoked when a failed spawn leaves an in-flight or
+   * abandoned child session/channel whose teardown settles asynchronously
+   * (or could not be confirmed). Resolves to `true` only once the child
+   * session/channel is definitely gone.
+   */
+  onFailedSpawnTeardown?: (settlement: Promise<boolean>) => void;
   /** Branch metadata, set by the daemon route before spawn. */
   branch?: { name: string; baseBranch: string; baseCommit?: string };
   /**
@@ -719,6 +734,7 @@ export const ACTIVE_WORK_MAX_SNAPSHOT_SESSIONS = 1024;
  *  oversized close refusals retain the Session without replacing its cache. */
 export const ACTIVE_WORK_MAX_SESSION_HOLDS = 1024;
 export const WORKTREE_MCP_DEFER_META_KEY = 'qwen.session.deferMcpDiscovery';
+export const SESSION_INITIAL_CWD_META_KEY = 'qwen.session.initialCwd';
 
 /**
  * Work categories a child reports holds for. The category travels on every
@@ -1164,7 +1180,11 @@ export interface BridgePendingUserQuestion {
   answerKey: string;
   header?: string;
   question?: string;
-  options?: Array<{ label?: string; description?: string }>;
+  options?: Array<{
+    label?: string;
+    description?: string;
+    recommended?: boolean;
+  }>;
   multiSelect?: boolean;
   [key: string]: unknown;
 }
@@ -1435,16 +1455,30 @@ export type SessionPrReviewDecisionInfo =
   | 'changes_requested'
   | 'review_required';
 
+export type SessionPrMergeStateStatusInfo =
+  | 'behind'
+  | 'blocked'
+  | 'clean'
+  | 'dirty'
+  | 'draft'
+  | 'has_hooks'
+  | 'unknown'
+  | 'unstable';
+
 export interface SessionPrActivityInfo {
   observedAt: string;
   commentsObservedAt?: string;
   headSha?: string;
+  isDraft?: boolean;
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  mergeStateStatus?: SessionPrMergeStateStatusInfo;
   checks?: 'none' | 'passing' | 'failing' | 'pending';
   failingChecks?: string[];
   failingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecisionInfo;
   latestComment?: SessionPrCommentActivityInfo;
+  unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: true;
 }
 
 export interface SessionPrInfo {
@@ -3758,7 +3792,10 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * cold-start latency. Fire-and-forget; failures are logged and the
    * first session falls back to lazy spawn.
    */
-  preheat(options?: { keepAliveMs?: number }): Promise<void>;
+  preheat(options?: {
+    keepAliveMs?: number;
+    signal?: AbortSignal;
+  }): Promise<void>;
 }
 
 export interface BridgeShutdownOptions {

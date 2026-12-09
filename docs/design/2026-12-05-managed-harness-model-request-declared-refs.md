@@ -4,6 +4,8 @@
 
 Status: implemented with this design, 2026-12-05. Current-state claims are checked against `main` at `72f4dcc410`, after A0 (#19250), B1 (#19233), A2 (#19251) and A1 (#19270) landed. This is item C1 of #19232: the first hotspot in the Hosted Harness CPU and allocation profile posted on that issue (issuecomment-7450470966). It changes how the HTTP Managed Session store lists the resources of a transaction that commits a `hosted-model-request/1` resource, the per-round recovery snapshot introduced by [Hosted G3 Step 3](2026-10-09-hosted-g3-step3-recovery.md).
 
+Revised 2026-12-06 to cover the second commit of the same request, the attempt's terminal event (§4.4). #19274 landed the rest of this design. The terminal commit is implemented with this revision, and claims about it are checked against `main` at `8935a1af20`.
+
 ## 1. Problem and current state
 
 ### 1.1 Measurement
@@ -26,6 +28,8 @@ Every model round of a Hosted Turn does the following before the request is sent
 
 The model call starts only after this append completes. So the parse sits on every round's path between the Harness receiving the prompt and the model receiving the request. It also runs on the event loop that every resident Session shares.
 
+The attempt commits the same `recoveryRef` a second time when it ends: `beginAttempt` commits `output_committed` or `abandoned` with it (`managed-hook-activation.ts:308`), or the final output with it (L365). That commit runs in the next round's prepared-request hook, before that round publishes its own snapshot (`hosted-harness-model.ts:1342-1346`), or when the Turn's last round ends (L1650). By then the first append has released the staged entry (`http-managed-session-store.ts:2623`), so the walk takes the persisted arm (L1062-1069): it reads the resource back from the store, an HTTP GET of up to 32 MiB, and passes the bytes to the same `collectNestedResourceRefs`. The profiled stack is the same for both arms, and the profile does not split them.
+
 ### 1.3 Who validates the resource
 
 The Harness-side parse only finds which resources the transaction must list. The Java store validates the resource on its own at commit (`JournalCommit`). For every Hosted recovery resource in the transaction it:
@@ -42,7 +46,7 @@ The bytes of a model request are `JSON.stringify` of a value the same process bu
 
 ### Goals
 
-- Committing a `hosted-model-request` that this process built does not decode or parse its bytes on the Harness.
+- Committing a `hosted-model-request` that this process built does not decode or parse its bytes on the Harness, and committing it again for the attempt's terminal event does not read it back from the store.
 - The transaction's resource census, the commit body and everything the store validates stay exactly as they are today.
 
 ### Non-goals
@@ -56,14 +60,15 @@ The bytes of a model request are `JSON.stringify` of a value the same process bu
 
 ## 3. Design decisions
 
-| Decision                  | Choice                                                                                                                                            | Rationale                                                                                                                                                                                                  |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Source of the references  | The publisher passes the references it wrote into the bytes, as an optional fourth argument `nestedRefs` of `ManagedSessionResourceStore.publish` | The publisher holds the value. Recovering its fields from up to 32 MiB of text it has just written is where the profile puts most of the cost of `commitResources`.                                        |
-| Interface shape           | An optional trailing parameter. Leaving it out means the store derives the references from the bytes                                              | The existing `publish` call sites, the local store, the read-only snapshot store and the test fakes need no change. An implementation that ignores the parameter stays correct.                            |
-| Which stores use it       | Only `HttpManagedSessionResourceStore`, and only for an entry still staged in memory                                                              | Only a staged entry holds bytes that this process produced. A persisted resource, a resource read back, or one supplied from outside is still parsed.                                                      |
-| Which publisher passes it | Only `publishHostedModelRequest`, with `hostedRecoveryReferences(request)`                                                                        | It is the same function the commit applies to the parsed value today, applied to the value before `JSON.stringify`. The model request is the only per-round resource of up to 32 MiB on the profiled path. |
-| Shape check               | The store checks each declared reference with `assertManagedSessionDurableRef` and keeps a copy                                                   | The check is cheap. A malformed declaration then fails at publish, close to its cause, instead of inside a journal append.                                                                                 |
-| Correctness authority     | Unchanged. The Java store validates the resource and its closure at commit                                                                        | A declaration that misses a reference makes the commit fail closed, so nothing invalid is stored.                                                                                                          |
+| Decision                            | Choice                                                                                                                                            | Rationale                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Source of the references            | The publisher passes the references it wrote into the bytes, as an optional fourth argument `nestedRefs` of `ManagedSessionResourceStore.publish` | The publisher holds the value. Recovering its fields from up to 32 MiB of text it has just written is where the profile puts most of the cost of `commitResources`.                                                                                                                                                |
+| Interface shape                     | An optional trailing parameter. Leaving it out means the store derives the references from the bytes                                              | The existing `publish` call sites, the local store, the read-only snapshot store and the test fakes need no change. An implementation that ignores the parameter stays correct.                                                                                                                                    |
+| Which stores use it                 | Only `HttpManagedSessionResourceStore`, for an entry it staged: while the entry is staged, and when a later transaction commits it again (§4.4)   | Only an entry this store staged holds bytes that this process produced. Any other persisted resource, a resource read back, or one supplied from outside is still parsed.                                                                                                                                          |
+| What the store keeps after a commit | The declared references of the last declared resource a commit released, in one field that the next one replaces                                  | A Session has one model attempt open at a time: the next round's hook ends the previous attempt before it publishes its own snapshot. One entry per Session store therefore covers the terminal commit and bounds memory without an eviction rule. A resource that does not match it is read and parsed as before. |
+| Which publisher passes it           | Only `publishHostedModelRequest`, with `hostedRecoveryReferences(request)`                                                                        | It is the same function the commit applies to the parsed value today, applied to the value before `JSON.stringify`. The model request is the only per-round resource of up to 32 MiB on the profiled path.                                                                                                         |
+| Shape check                         | The store checks each declared reference with `assertManagedSessionDurableRef` and keeps a copy                                                   | The check is cheap. A malformed declaration then fails at publish, close to its cause, instead of inside a journal append.                                                                                                                                                                                         |
+| Correctness authority               | Unchanged. The Java store validates the resource and its closure at commit                                                                        | A declaration that misses a reference makes the commit fail closed, so nothing invalid is stored.                                                                                                                                                                                                                  |
 
 ## 4. Design
 
@@ -79,7 +84,7 @@ In `commitResources`, the staged arm becomes `const nested = staged.nested ?? co
 
 - the `managed-checkpoint-history` filter and the legacy extension tolerance;
 - `requireSameRef` and the transaction's resource bound;
-- the persisted arm, which still reads and parses a persisted reference container such as `managed-definition`.
+- the persisted arm, which still reads and parses a persisted reference container such as `managed-definition`, except the kept declaration of §4.4.
 
 The commit body does not change, so the store sees the same census and the same bytes.
 
@@ -98,14 +103,22 @@ return session.resources.publish(
 
 `request` is a plain JSON value (`HostedModelRequest`), and its reference fields are durable refs taken from the Session header. So `JSON.parse(JSON.stringify(request))` has the same reference fields, and `hostedRecoveryReferences` returns the same list for both. A unit test pins that equality for the published request (§8).
 
+### 4.4 The terminal commit
+
+`releaseCommitted` runs for the transaction's census after an append lands. Before it drops a staged entry that carries declared references, it keeps `{ ref, nested }` of that entry, replacing the entry it kept before. `clear()` resets it together with the staged map.
+
+In the persisted arm of `commitResources`, a reference container whose `resourceId` matches the kept entry is checked with `requireSameRef`, as the staged arm checks a staged entry, and its children are the kept references. They then go through the same legacy extension tolerance and the same walk. Every other persisted container is still read and parsed.
+
+So the attempt's terminal commit lists the same census as before, and its body does not change: the resource is no longer staged, so the body carries no bytes for it in either case. The Java store still checks that the resource exists and validates it, with its closure, at this commit too.
+
 ## 5. Changes
 
-| Area                                                             | Change                                                                                          |
-| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `ManagedSessionResourceStore` (`managed-session-storage.ts`)     | `publish` gains the optional `nestedRefs` parameter, and its doc comment states the contract    |
-| `HttpManagedSessionResourceStore`                                | `publish` checks and stages declared references; `commitResources` uses them for staged entries |
-| `publishHostedModelRequest` (`hosted-model-recovery.ts`, cli)    | Passes `hostedRecoveryReferences(request)`                                                      |
-| Local and snapshot stores, the authority, Java, protocol, schema | None                                                                                            |
+| Area                                                             | Change                                                                                                                                                                                 |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ManagedSessionResourceStore` (`managed-session-storage.ts`)     | `publish` gains the optional `nestedRefs` parameter, and its doc comment states the contract                                                                                           |
+| `HttpManagedSessionResourceStore`                                | `publish` checks and stages declared references; `commitResources` uses them for staged entries and for the kept declaration of §4.4, which `releaseCommitted` sets and `clear` resets |
+| `publishHostedModelRequest` (`hosted-model-recovery.ts`, cli)    | Passes `hostedRecoveryReferences(request)`                                                                                                                                             |
+| Local and snapshot stores, the authority, Java, protocol, schema | None                                                                                                                                                                                   |
 
 ## 6. Failure semantics
 
@@ -118,6 +131,9 @@ return session.resources.publish(
 | The request is deeper than 64 JSON levels                                     | Today the Harness parse refuses it inside the journal append. After this change the store refuses the same commit under the same limit (409 `managed_hosted_recovery_record_rejected`). In both cases the append fails and the authority latches the Session's write failure (`managed-session-authority.ts:4147`). This edge exists today, and its outcome does not change. |
 | The request is larger than 32 MiB                                             | Unchanged. `publishHostedModelRequest` returns `undefined`, and the round runs without a recovery snapshot.                                                                                                                                                                                                                                                                  |
 | A store or wrapper ignores `nestedRefs`                                       | It falls back to parsing. The result is correct, only slower.                                                                                                                                                                                                                                                                                                                |
+| The attempt's terminal commit names the kept request                          | The census and the commit body are the same as today, and the request is not fetched. The store still checks that the request exists and validates it with its closure.                                                                                                                                                                                                      |
+| Another declared resource is released before that terminal commit             | The kept entry now names the other resource, so the terminal commit reads and parses the request as today. Correct, only slower. The hook order of §1.2 does not produce this case.                                                                                                                                                                                          |
+| The kept entry and the walked reference have the same `resourceId` but differ | `requireSameRef` throws, the same check the staged arm applies to a staged entry.                                                                                                                                                                                                                                                                                            |
 | Recovery reads the request back                                               | Unchanged. `readHostedModelRequest` parses and validates the stored bytes.                                                                                                                                                                                                                                                                                                   |
 
 ## 7. Compatibility and rollout
@@ -130,11 +146,12 @@ return session.resources.publish(
 
 - Store (`http-managed-session-store.test.ts`):
   - `publish` refuses a malformed declared reference;
-  - a staged `hosted-model-request` whose bytes are not JSON, so that parsing them would throw, commits with declared references. Its census is exactly the attempt's direct references plus the declared ones, which shows the commit uses the declaration and does not parse the bytes.
+  - a staged `hosted-model-request` whose bytes are not JSON, so that parsing them would throw, commits with declared references. Its census is exactly the attempt's direct references plus the declared ones, which shows the commit uses the declaration and does not parse the bytes;
+  - the same request, committed again by the attempt's `output_committed` event after the first append released it, gets the same census and carries no bytes for it, and the store is never asked for it. The fake store would return the unparsable bytes, so a read and parse would fail this commit.
 - Publisher (`hosted-recovery.test.ts`): for a request built by `createHostedModelRequest`, the references passed to `publish` are the Session header's `definitionRef` and `rootSnapshotRef`, and they equal `collectNestedResourceRefs(ref, bytes)` of the published bytes. Together with the unchanged fallback, this makes the census the same with and without the declaration.
 - Existing suites that commit or recover model requests: the HTTP store tests (the definition-closure cases still commit a model request through the parse fallback) and the hosted recovery record tests in core, and the hosted recovery tests in cli. Also run the core and cli typecheck.
 - CI: the Hosted process fault and failover gates, which commit model requests against a real Java store and so would catch a census mismatch end to end.
-- Benchmark. Use the #19230 setup with the profiler off. Run the same build without and with this change (`main` at the base commit, then the branch), at 15/s and 32/s, with a 180 s window each. Compare:
+- Benchmark. Use the #19230 setup with the profiler off. Run the same build without and with this design (`main` at `72f4dcc410`, before #19274, then a build that includes §4.4), at 15/s and 32/s, with a 180 s window each. Compare:
   - P95 from the Harness receiving the delivery to the model receiving the request;
   - model first-chunk P95 from `POST /events`;
   - public successful completions per second;
@@ -144,14 +161,16 @@ return session.resources.publish(
 
 Run locally on this change: core `http-managed-session-store.test.ts`, `http-managed-session-store-history.test.ts` and `hosted-recovery-records.test.ts` (275 cases); the new store case fails with "record is not valid JSON." when the commit ignores the declaration. cli `hosted-recovery.test.ts` (46 cases), `npm run typecheck`, and ESLint, oxlint and Prettier on the changed files. The Hosted fault and failover gates and the benchmark are pending.
 
+Run locally on the §4.4 revision: the same three core suites (275 cases), with the extended store case failing with "record is not valid JSON." when the persisted arm ignores the kept declaration; the core typecheck; and ESLint and Prettier on the changed files. The revision changes no cli code, so the cli suite is left to CI.
+
 ## 9. Acceptance criteria
 
-- At 32/s on the change, the allocation profile no longer shows `parseHostedRecoveryResource` under `commitResources`.
+- At 32/s on the change, the allocation profile no longer shows `parseHostedRecoveryResource` under `commitResources`. This needs §4.4: with #19274 alone, the terminal commit still reads and parses the request in the persisted arm.
 - With the profiler off and the same build pair, the delivery-to-model-receipt P95 and the model first-chunk P95 do not rise at 15/s or 32/s, and public successful completions per second at 32/s do not fall. Every submitted Turn completes by drain at both rates.
 - The commit census is unchanged: the store tests above pass, and so do the Hosted fault and failover gates.
 
 ## 10. Risks, open questions and follow-ups
 
-- **Trust in the declaration.** A future publisher could pass references that do not match its bytes. A missing one fails the commit closed at the store. An extra one either adds an existing resource to the census or fails the commit. The interface contract and the publisher's equality test cover the one publisher this change adds.
-- **The `managed-definition` read on the same path.** The closure walk still fetches the Session's `managed-definition`, a persisted reference container, over HTTP from the store and parses it on every model round (`http-managed-session-store.ts:1049-1056`). This is observed in code; the profile does not attribute it, because an async read shows up under Undici and not under `commitResources`. Count `GET /resources/` per model round in the benchmark before deciding. Remembering the references of a persisted, digest-checked resource would be a separate item.
+- **Trust in the declaration.** A future publisher could pass references that do not match its bytes. A missing one fails the commit closed at the store. An extra one either adds an existing resource to the census or fails the commit. The interface contract and the publisher's equality test cover the one publisher this change adds. The kept entry of §4.4 reuses the same declaration for the second commit of the same resource and for no other resource.
+- **The `managed-definition` read on the same path.** The closure walk still fetches the Session's `managed-definition`, a persisted reference container, over HTTP from the store and parses it on every model round (`http-managed-session-store.ts:1049-1056`), once in each of the attempt's two commits. This is observed in code; the profile does not attribute it, because an async read shows up under Undici and not under `commitResources`. Count `GET /resources/` per model round in the benchmark before deciding. Remembering the references of a persisted, digest-checked resource would be a separate item.
 - **Next hotspot.** Undici `Pool` and `PoolBase` together took about 11% of self time at 32/s and need their own look. After this change lands, profile again to choose C2.
