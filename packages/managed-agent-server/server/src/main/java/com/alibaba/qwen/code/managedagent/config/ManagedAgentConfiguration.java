@@ -56,6 +56,7 @@ import java.util.ArrayList;
 @ImportAutoConfiguration(ExtensionArchiveStorageAutoConfiguration.class)
 @Import({
     ManagedAgentConfiguration.PersistenceImport.class,
+    ManagedTelemetryConfiguration.class,
     ExecutionConfiguration.class,
     HarnessConfiguration.class,
     RuntimeBrokerConfiguration.class,

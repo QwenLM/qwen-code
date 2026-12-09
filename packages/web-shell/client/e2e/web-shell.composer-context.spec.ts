@@ -13,7 +13,7 @@ test('connected composer context background', async ({ page }, testInfo) => {
   const scenario = createGitWorkspaceScenario({
     gitStatus: { v: 2, workspaceCwd: '/tmp/qwen-web-shell-e2e', branch },
   });
-  scenario.capabilities.workspaces.push({
+  (scenario.capabilities.workspaces ??= []).push({
     id: 'secondary',
     cwd: '/tmp/another-project',
     trusted: true,
