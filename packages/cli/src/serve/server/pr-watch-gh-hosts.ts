@@ -7,6 +7,7 @@
 import * as path from 'node:path';
 import { parseDocument } from 'yaml';
 import {
+  canonicalGhRepoHost,
   fetchRemoteWebUrl,
   ghEnv,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
@@ -40,11 +41,12 @@ export function ghConfigDir(
  * watch's allowed-host comparison. Only the mapping's KEYS are read: the
  * values carry oauth tokens and must never be returned or logged.
  *
- * By default a port is dropped because the watch identity comes from
- * `pullRequestKey`, which drops it too — keeping it here would make an
- * enterprise host with a port never match. Pass `{ keepPort: true }` when a
- * caller matches exact `host` (hostname plus non-default port, with `:443`
- * normalized away) such as `/github/prs/resolve` allowlisting. An absent file
+ * By default a port is dropped and `www.` is stripped because the watch
+ * identity comes from `pullRequestKey`, which does both — keeping a port here
+ * would make an enterprise host with a port never match. Pass `{ keepPort: true }`
+ * when a caller matches exact endpoint `host` (hostname plus non-default port,
+ * `:443` elided, `www.` folded only for `www.github.com`) such as
+ * `isAllowedPrSelectorHost` allowlisting. An absent file
  * yields an empty set silently (gh is simply not logged in anywhere); an
  * unreadable, non-regular or unparseable one yields an empty set with a log
  * line. A YAML warning still yields the host names, with a sanitized log line.
@@ -124,11 +126,7 @@ export function readGhConfiguredHosts(
   for (const key of Object.keys(parsed)) {
     if (!HOSTNAME_RE.test(key)) continue;
     if (options?.keepPort) {
-      try {
-        hosts.add(normalizeWatchHost(new URL(`https://${key}`).host));
-      } catch {
-        hosts.add(normalizeWatchHost(key));
-      }
+      hosts.add(canonicalGhRepoHost(key));
     } else {
       const withoutPort = key.replace(/:\d+$/, '');
       hosts.add(normalizeWatchHost(withoutPort));
@@ -144,7 +142,9 @@ function normalizeConfiguredHost(raw: string): string | undefined {
     const withScheme = /^https?:\/\//i.test(trimmed)
       ? trimmed
       : `https://${trimmed}`;
-    return normalizeWatchHost(new URL(withScheme).host);
+    const parsed = new URL(withScheme);
+    if (parsed.username || parsed.password) return undefined;
+    return canonicalGhRepoHost(parsed.host);
   } catch {
     return undefined;
   }
@@ -159,9 +159,13 @@ function normalizeConfiguredHost(raw: string): string | undefined {
  * configuration lists, or the workspace's own remote. Everything else is
  * refused, fail-closed.
  *
- * `host` is `normalizeWatchHost(new URL(url).host)`: lowercased, `www.`
- * stripped, a non-default port kept. Shared by the PR resolve route and the
- * refresh sweep's binding-derived repository so the two cannot drift.
+ * Compared in endpoint spelling (`canonicalGhRepoHost`): lowercased, default
+ * `:443` elided, non-default port kept, and `www.` folded ONLY for
+ * `www.github.com`. Keeping `www.` distinct on enterprise hosts prevents a
+ * configured apex (`ghe.corp.example`) from authorising `www.ghe.corp.example`
+ * — where `gh api --hostname` does not fold `www.` and would dial an endpoint
+ * no trust source named. Shared by the PR resolve route, the PR files route,
+ * and the refresh sweep's binding-derived repository so they cannot drift.
  *
  * `allowWorkspaceRemote: false` drops the workspace's own remote as a trust
  * source. The resolve route serves a live request and keeps it; the refresh
@@ -177,22 +181,28 @@ export async function isAllowedPrSelectorHost(
   env: Readonly<Record<string, string | undefined>> | undefined,
   options?: { allowWorkspaceRemote?: boolean },
 ): Promise<boolean> {
-  if (host === 'github.com') return true;
+  const endpointHost = canonicalGhRepoHost(host);
+  if (!endpointHost) return false;
+  if (endpointHost === 'github.com') return true;
   const source = ghEnv(env);
   const ghHost =
     typeof source['GH_HOST'] === 'string'
       ? normalizeConfiguredHost(source['GH_HOST'])
       : undefined;
-  if (ghHost && ghHost === host) return true;
-  if (readGhConfiguredHosts(source, undefined, { keepPort: true }).has(host)) {
+  if (ghHost && ghHost === endpointHost) return true;
+  if (
+    readGhConfiguredHosts(source, undefined, { keepPort: true }).has(
+      endpointHost,
+    )
+  ) {
     return true;
   }
   if (options?.allowWorkspaceRemote === false) return false;
   try {
     const remoteWebUrl = await fetchRemoteWebUrl(cwd, env);
     if (remoteWebUrl) {
-      const remoteHost = normalizeWatchHost(new URL(remoteWebUrl).host);
-      if (remoteHost === host) return true;
+      const remoteHost = canonicalGhRepoHost(new URL(remoteWebUrl).host);
+      if (remoteHost === endpointHost) return true;
     }
   } catch {
     // Unparseable or missing remote falls through to fail-closed refusal.
