@@ -123,7 +123,6 @@ export type GetHookPermissionContext = () =>
         | 'getToolRegistry'
       >;
       getWorkspaceSearchDirectories?: () => readonly string[] | undefined;
-      getResolvedReadApprovalPath?: () => string | undefined;
     })
   | undefined;
 

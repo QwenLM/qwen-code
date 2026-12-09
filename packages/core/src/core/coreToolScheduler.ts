@@ -6634,13 +6634,10 @@ export class CoreToolScheduler {
   ): GetHookPermissionContext {
     const getWorkspaceSearchDirectories =
       invocation.getWorkspaceSearchDirectories?.bind(invocation);
-    const getResolvedReadApprovalPath =
-      invocation.getResolvedReadApprovalPath?.bind(invocation);
     const getPermissionContext = () => ({
       ...context,
       config: this.config,
       getWorkspaceSearchDirectories,
-      getResolvedReadApprovalPath,
     });
     this.hookPermissionContexts.set(invocation, getPermissionContext);
     return getPermissionContext;

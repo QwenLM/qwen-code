@@ -1209,8 +1209,9 @@ describe('HookEventHandler', () => {
       });
     });
 
-    const simulatePermissionDecisions = async (
-      command: string,
+    const simulateToolPermissionDecisions = async (
+      toolName: string,
+      toolInput: Record<string, unknown>,
       decisions: Array<[HookConfig, Partial<PermissionRequestDecision>]>,
     ) => {
       const hooks = decisions.map(([hookConfig]) => hookConfig);
@@ -1231,8 +1232,8 @@ describe('HookEventHandler', () => {
       );
 
       const result = await hookEventHandler.firePermissionRequestEvent(
-        'run_shell_command',
-        { command },
+        toolName,
+        toolInput,
         PermissionMode.Default,
       );
 
@@ -1241,6 +1242,33 @@ describe('HookEventHandler', () => {
         result.finalOutput ?? {},
       ).getPermissionDecision();
     };
+
+    const simulatePermissionDecisions = (
+      command: string,
+      decisions: Array<[HookConfig, Partial<PermissionRequestDecision>]>,
+    ) =>
+      simulateToolPermissionDecisions(
+        'run_shell_command',
+        { command },
+        decisions,
+      );
+
+    it('runs a hook with a file path condition and accepts only its denial', async () => {
+      const hook = guard('Read(notes/**)');
+      const toolInput = { file_path: '/test/cwd/notes/overview.md' };
+      const deny = { behavior: 'deny', message: 'Review this file' } as const;
+
+      expect(
+        await simulateToolPermissionDecisions('read_file', toolInput, [
+          [hook, { behavior: 'allow' }],
+        ]),
+      ).toBeUndefined();
+      expect(
+        await simulateToolPermissionDecisions('read_file', toolInput, [
+          [hook, deny],
+        ]),
+      ).toEqual(deny);
+    });
 
     it('accepts a conditional approval only when every shell segment matches', async () => {
       const hook = guard('Bash(git *)');

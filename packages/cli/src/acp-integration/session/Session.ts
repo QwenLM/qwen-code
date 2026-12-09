@@ -19171,8 +19171,6 @@ export class Session implements SessionContext {
                   ...pmCtx,
                   config: this.config,
                   getWorkspaceSearchDirectories,
-                  getResolvedReadApprovalPath: () =>
-                    invocation.getResolvedReadApprovalPath?.(),
                 }),
               );
               const permissionHookCancellation =

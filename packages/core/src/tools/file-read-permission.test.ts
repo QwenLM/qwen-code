@@ -19,16 +19,13 @@ import {
 } from 'vitest';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
-import * as turnSkillSnapshot from '../skills/turn-skill-snapshot.js';
+import { runWithTurnSkillSnapshot } from '../skills/turn-skill-snapshot.js';
 import {
   clearAutoMemoryRootCache,
   getAutoMemoryRoot,
 } from '../memory/paths.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
-import {
-  getFileReadDefaultPermission,
-  resolveFileReadApprovalPaths,
-} from './file-read-permission.js';
+import { getFileReadDefaultPermission } from './file-read-permission.js';
 
 const skipOnWindows = process.platform === 'win32';
 
@@ -83,7 +80,7 @@ it('uses the original Skill file policy only inside the captured turn', () => {
   fs.writeFileSync(staged, 'Fixture');
   expect(permissionFor(staged)).toBe('ask');
 
-  turnSkillSnapshot.runWithTurnSkillSnapshot(
+  runWithTurnSkillSnapshot(
     {
       version: 1,
       id: 'test',
@@ -176,54 +173,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-});
-
-describe('resolveFileReadApprovalPaths', () => {
-  it('returns the locally resolved destination', () => {
-    const requested = path.join(layout.workspace, 'reference.md');
-    const destination = path.join(layout.workspace, 'overview.md');
-    const realpath = vi
-      .spyOn(fs.realpathSync, 'native')
-      .mockReturnValue(destination);
-
-    expect(resolveFileReadApprovalPaths(requested)).toEqual({
-      openPath: destination,
-      policyPath: destination,
-    });
-    expect(realpath).toHaveBeenCalledWith(requested);
-  });
-
-  it('returns the resolved source of a staged skill file', () => {
-    const staged = path.join(layout.projectTempDir, 'SKILL.md');
-    const source = path.join(layout.workspace, 'fixture', 'SKILL.md');
-    const destination = path.join(layout.workspace, 'skills', 'SKILL.md');
-    const realpath = vi
-      .spyOn(fs.realpathSync, 'native')
-      .mockReturnValueOnce(staged)
-      .mockReturnValueOnce(destination);
-    vi.spyOn(turnSkillSnapshot, 'getTurnSkillSourcePath').mockReturnValue(
-      source,
-    );
-
-    expect(resolveFileReadApprovalPaths(staged)).toEqual({
-      openPath: staged,
-      policyPath: destination,
-    });
-    expect(realpath).toHaveBeenNthCalledWith(1, staged);
-    expect(realpath).toHaveBeenNthCalledWith(2, source);
-  });
-
-  it('returns undefined when the destination cannot be resolved', () => {
-    const realpath = vi
-      .spyOn(fs.realpathSync, 'native')
-      .mockImplementation(() => {
-        throw new Error('Unable to resolve path');
-      });
-    const requested = path.join(layout.workspace, 'reference.md');
-
-    expect(resolveFileReadApprovalPaths(requested)).toBeUndefined();
-    expect(realpath).toHaveBeenCalledWith(requested);
-  });
 });
 
 describe('getFileReadDefaultPermission', () => {

@@ -166,7 +166,7 @@ describe('hookIfMatches', () => {
   );
 
   it.each(['glob', 'grep_search'])(
-    'checks the workspace search scope for %s',
+    'matches a workspace search for dispatch without approving %s by path',
     (toolName) => {
       const getWorkspaceSearchDirectories = () => [root, '/repo/notes'];
       const matches = (
@@ -185,57 +185,51 @@ describe('hookIfMatches', () => {
 
       for (const toolInput of [{}, { path: '' }]) {
         expect(matches('Read(//repo/notes)', toolInput, 'dispatch')).toBe(true);
-        expect(matches('Read(//repo)', toolInput, 'approval')).toBe(false);
-        expect(matches('Read(//repo/**)', toolInput, 'approval')).toBe(true);
+        expect(matches('Read(//repo/**)', toolInput, 'approval')).toBe(false);
       }
       expect(
         matches('Read(//repo/notes)', { path: '/repo/notes' }, 'approval'),
+      ).toBe(false);
+    },
+  );
+
+  it.each([
+    ['Read', 'read_file', { file_path: '/repo/notes/overview.md' }],
+    ['Read', 'zoom_image', { file_path: '/repo/notes/diagram.png' }],
+    ['Read', 'list_directory', { path: '/repo/notes/drafts' }],
+    ['Edit', 'write_file', { file_path: '/repo/notes/overview.md' }],
+    ['Edit', 'notebook_edit', { notebook_path: '/repo/notes/index.ipynb' }],
+  ])(
+    'keeps %s path conditions for %s in the normal permission flow',
+    (rule, toolName, toolInput) => {
+      const input = { cwd: root, tool_name: toolName, tool_input: toolInput };
+      const event = HookEventName.PermissionRequest;
+      const condition = `${rule}(notes/**)`;
+
+      expect(hookIfMatches(condition, event, input, root)).toBe(true);
+      expect(
+        hookIfMatches(condition, event, input, root, undefined, 'approval'),
+      ).toBe(false);
+      expect(
+        hookIfMatches(rule, event, input, root, undefined, 'approval'),
       ).toBe(true);
     },
   );
 
-  it('requires search directories bound to the invocation for approval', () => {
-    expect(
-      hookIfMatches(
-        'Read(//repo)',
-        HookEventName.PermissionRequest,
-        { cwd: root, tool_name: 'grep_search', tool_input: { path: '' } },
-        root,
-        { getWorkspaceDirectories: () => [root] },
-        'approval',
-      ),
-    ).toBe(false);
-  });
+  it('keeps explicit file path parameter conditions in the normal permission flow', () => {
+    const file = '/repo/notes/overview.html';
+    const input = {
+      cwd: root,
+      tool_name: 'artifact',
+      tool_input: { file_path: file, title: 'overview' },
+    };
+    const event = HookEventName.PermissionRequest;
+    const matches = (condition: string, mode: 'dispatch' | 'approval') =>
+      hookIfMatches(condition, event, input, root, undefined, mode);
 
-  it('uses the resolved file for a scoped native Read approval', () => {
-    const requested = '/repo/notes/overview.md';
-    const getResolvedReadApprovalPath = vi.fn<() => string | undefined>(
-      () => '/repo/archive/overview.md',
-    );
-    const match = (condition: string, nativeRead = true) =>
-      hookIfMatches(
-        condition,
-        HookEventName.PermissionRequest,
-        {
-          cwd: root,
-          tool_name: 'read_file',
-          tool_input: { file_path: requested },
-        },
-        root,
-        nativeRead ? { getResolvedReadApprovalPath } : undefined,
-        'approval',
-      );
-
-    expect(match('Read(notes/**)')).toBe(false);
-    expect(match('Read(archive/**)')).toBe(true);
-    expect(getResolvedReadApprovalPath).toHaveBeenCalled();
-
-    getResolvedReadApprovalPath.mockClear();
-    expect(match('Read(notes/**)', false)).toBe(false);
-    expect(getResolvedReadApprovalPath).not.toHaveBeenCalled();
-
-    getResolvedReadApprovalPath.mockReturnValue(undefined);
-    expect(match('Read(notes/**)')).toBe(false);
+    expect(matches(`Artifact(file_path:${file})`, 'dispatch')).toBe(true);
+    expect(matches(`Artifact(file_path:${file})`, 'approval')).toBe(false);
+    expect(matches('Artifact(title:overview)', 'approval')).toBe(true);
   });
 
   it('does not match another tool', () => {

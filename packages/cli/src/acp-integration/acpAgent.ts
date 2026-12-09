@@ -2677,18 +2677,18 @@ function prepareHookDefinitionForSave(
   const priorHooks = Array.isArray(prior['hooks'])
     ? (prior['hooks'] as unknown[])
     : [];
-  const hasMalformedCondition = priorHooks.some((value) => {
+  const hasStoredCondition = priorHooks.some((value) => {
     const config = toRecord(value);
-    return Object.hasOwn(config, 'if') && typeof config['if'] !== 'string';
+    return Object.hasOwn(config, 'if') && config['if'] !== '';
   });
   // A group edit can reorder or replace handlers, which have no stable IDs.
   if (
-    hasMalformedCondition &&
+    hasStoredCondition &&
     hook.hooks.some(({ if: condition }) => condition === undefined)
   ) {
     throw RequestError.invalidParams(
       undefined,
-      'An existing hook has a non-string "if". Set a string for each hook in this group. Use "" to clear a condition.',
+      'An existing hook has an "if" condition. Set a string for each hook in this group. Use "" to clear a condition.',
     );
   }
   return {
