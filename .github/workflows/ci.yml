@@ -926,7 +926,12 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2]
-    timeout-minutes: 60
+    # The outer backstop grows with the test step's cap below: the main lane
+    # (CLI then core) measured 41.1min on a healthy post-merge run, which the
+    # old 45-minute step cap cleared by under four minutes. Raising only the
+    # step would let this cap cancel the job first, and a cancelled job skips
+    # the failure-gated collectors this job exists to run.
+    timeout-minutes: 75
     outputs:
       ci_profile: '${{ steps.ci_profile.outputs.ci_profile }}'
     permissions:
@@ -1412,7 +1417,28 @@ jobs:
         # still firing before this job's 60-minute cap, which this step enters
         # around minute 10 — a step timeout keeps the diagnostic steps below
         # alive, a job timeout does not.
-        timeout-minutes: 45
+        #
+        # That pricing predates the coverage switch and the current suite
+        # size. The main lane runs the CLI and core suites one after the other,
+        # and the post-merge run collects v8 coverage over both
+        # (QWEN_CI_COVERAGE below). Measured on shard 2/2 on 2026-12-09:
+        # pull_request de66bf803a8 CLI 1653s + core 416s = 34.5min; push
+        # fd77fae7a92 CLI 1818s + core 649s = 41.1min, which passed with under
+        # four minutes to spare; push 2efb2f55276 reached CLI 2082s alone and
+        # the step was killed at 45 with core still running and every test
+        # that had reported having passed. A flat 45 therefore priced the
+        # cheaper event and left the coverage run single-digit headroom, so
+        # ordinary contention on the shared pool read as a timeout.
+        #
+        # 55 restores roughly the headroom the old cap had over the honest
+        # pull-request lane, and stays a fixed number rather than an event
+        # expression: `.ci-budget` counts an expression as an unbounded job,
+        # which would hide this ceiling from the budget ratchet. The cost is
+        # that a genuine pull-request hang now burns ten more minutes before
+        # it is called — still well above that lane's measured 34.5min, and
+        # still inside the job cap above, which is what keeps the diagnostic
+        # steps below alive.
+        timeout-minutes: 55
         env:
           NO_COLOR: true
           # Every attempt of a contended shard is a fresh roll: the same

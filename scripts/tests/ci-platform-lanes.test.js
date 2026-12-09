@@ -359,13 +359,33 @@ const runnerOn = (job, runner) => {
 it('gives the shared Linux test lane one ceiling on both pools', () => {
   // The unsharded suite outgrew 60 minutes on hosted runners: on 2026-10-17,
   // 17 of the 30 hosted runs that ended on their own were cancelled at 60.
-  // Each shard runs half of it, beside one build of the tree.
+  // Each shard runs half of it, beside one build of the tree. 75 is the
+  // backstop for the raised test step below, not a return to the unsharded
+  // ceiling: the shard's own step cap still fires first.
   for (const runner of [ECS_RUNNER, HOSTED_RUNNER, '']) {
     expect(timeoutMinutesOn('test_build', runner)).toBe(45);
-    expect(timeoutMinutesOn('test', runner)).toBe(60);
+    expect(timeoutMinutesOn('test', runner)).toBe(75);
   }
   expect(ci.jobs.test.strategy['fail-fast']).toBe(false);
   expect(ci.jobs.test.strategy.matrix.shard).toEqual([1, 2]);
+});
+
+it('prices the test step above the coverage-bearing main lane', () => {
+  // Measured on shard 2/2, 2026-12-09: the main lane (CLI then core) ran
+  // 34.5min on pull_request de66bf803a8 without coverage and 41.1min on push
+  // fd77fae7a92 with it; push 2efb2f55276 was killed at the old flat 45 with
+  // the CLI leg alone at 34.7min and every reported test passing. The cap has
+  // to clear the coverage run's honest cost with headroom for contention,
+  // and stay a fixed number: `.ci-budget` counts an expression as an
+  // unbounded job, which would hide this ceiling from the budget ratchet.
+  const step = ci.jobs.test.steps.find(
+    (s) => s.name === 'Run tests and generate reports',
+  );
+  expect(step['timeout-minutes']).toBe(55);
+  expect(typeof step['timeout-minutes']).toBe('number');
+  // 41.1min measured honest cost, so the cap must leave real headroom over
+  // it rather than the sub-four-minute margin that timed out.
+  expect(step['timeout-minutes']).toBeGreaterThanOrEqual(41 + 10);
 });
 
 it('skips every build-consuming shard step when test_build failed', () => {
