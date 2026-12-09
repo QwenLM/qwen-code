@@ -6581,6 +6581,33 @@ describe('createServeApp', () => {
       ).toThrow('cannot manage scheduled task sessions');
     });
 
+    it('records Hosted Harness requests in the telemetry middleware', async () => {
+      const recordDaemonRequest = vi.fn();
+      const app = createServeApp(
+        {
+          ...baseOpts,
+          profile: 'hosted-harness',
+          token: 'hosted-secret',
+          serveWebShell: false,
+          hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
+        },
+        undefined,
+        { recordDaemonRequest },
+      );
+      for (const path of ['/session/s1/prompt', '/session/s1/lifecycle']) {
+        const response = await request(app)
+          .post(path)
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .set('Authorization', 'Bearer hosted-secret')
+          .send({});
+        expect(recordDaemonRequest).toHaveBeenLastCalledWith(
+          expect.any(Number),
+          response.status,
+          `POST ${path.replace('s1', ':id')}`,
+        );
+      }
+    });
+
     it.each([true, false])(
       'advertises prompt-only generation for an open primary bridge with trusted=%s',
       async (trusted) => {
