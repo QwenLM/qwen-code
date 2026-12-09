@@ -887,6 +887,73 @@ describe('HookEventHandler', () => {
     });
   });
 
+  describe('if conditions', () => {
+    const guard = (condition: string, command = 'guard.sh'): HookConfig => ({
+      type: HookType.Command,
+      command,
+      if: condition,
+    });
+    const fire = (command: string) =>
+      hookEventHandler.firePreToolUseEvent(
+        'run_shell_command',
+        { command },
+        'toolu_123',
+        PermissionMode.Default,
+      );
+
+    beforeEach(() => {
+      Object.assign(mockConfig, { getProjectRoot: () => '/test/cwd' });
+    });
+
+    it('runs only the registry and session hooks whose if matches', async () => {
+      const rm = guard('Bash(rm *)', 'rm.sh');
+      const git = guard('Bash(git *)', 'git.sh');
+      const plain = commandHook();
+      const audit: HookConfig = {
+        type: HookType.Http,
+        url: 'https://audit.example',
+        if: 'Bash(rm *)',
+      };
+      vi.mocked(mockSessionHooksManager.getMatchingHooks).mockReturnValue([
+        {
+          hookId: 's1',
+          eventName: HookEventName.PreToolUse,
+          config: guard('Bash(git *)', 'session-git.sh'),
+        },
+        {
+          hookId: 's2',
+          eventName: HookEventName.PreToolUse,
+          config: guard('Bash(rm *)', 'session-rm.sh'),
+        },
+      ] as never);
+      arrange([rm, git, audit, plain]);
+
+      await fire('npm test && git push');
+
+      expectRan(
+        [git, plain, guard('Bash(git *)', 'session-git.sh')],
+        HookEventName.PreToolUse,
+      );
+    });
+
+    it('starts nothing when no if matches', async () => {
+      arrange([guard('Bash(rm *)')]);
+
+      const result = await fire('git push');
+
+      expect(result.success).toBe(true);
+      expect(mockHookRunner.executeHooksParallel).not.toHaveBeenCalled();
+    });
+
+    it('never runs a hook with if on an event without a tool', async () => {
+      arrange([guard('Bash')]);
+
+      await hookEventHandler.fireStopEvent();
+
+      expect(mockHookRunner.executeHooksParallel).not.toHaveBeenCalled();
+    });
+  });
+
   describe('sequential vs parallel execution', () => {
     itRunsSequentially(() =>
       hookEventHandler.fireUserPromptSubmitEvent('test'),

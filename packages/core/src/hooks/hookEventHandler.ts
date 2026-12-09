@@ -14,6 +14,7 @@ import { blockOnFailure, blocksOnFailure } from './hook-on-failure.js';
 import type { HookAggregator, AggregatedHookResult } from './hookAggregator.js';
 import type { SessionHooksManager } from './sessionHooksManager.js';
 import { getSkillHookConfigKey } from './registerSkillHooks.js';
+import { hookRunsForIf } from './hook-if-condition.js';
 import { formatCommandHook, HookEventName, HookType } from './types.js';
 import type {
   HookConfig,
@@ -1019,11 +1020,23 @@ export class HookEventHandler {
         this.runtimeId,
         this.config.getSessionId(),
       );
-      const plan = this.hookPlanner.createExecutionPlan(
+      const runsForIf = (config: HookConfig) =>
+        hookRunsForIf(config, eventName, input, () =>
+          this.config.getProjectRoot(),
+        );
+      const plannedHooks = this.hookPlanner.createExecutionPlan(
         eventName,
         context,
         owner,
       );
+      const plannedRuns = plannedHooks?.hookConfigs.map(runsForIf);
+      const plan = plannedHooks && {
+        ...plannedHooks,
+        hookConfigs: plannedHooks.hookConfigs.filter((_, i) => plannedRuns![i]),
+        hookSources: plannedHooks.hookSources?.filter(
+          (_, i) => plannedRuns![i],
+        ),
+      };
 
       // Get session hooks and merge with registry hooks
       const sessionId = input.session_id;
@@ -1069,6 +1082,7 @@ export class HookEventHandler {
           : undefined;
       for (const entry of sessionHooks) {
         const { config } = entry;
+        if (!runsForIf(config)) continue;
         if (
           skillFailureModes &&
           entry.skillRoot !== undefined &&
