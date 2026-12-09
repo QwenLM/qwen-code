@@ -588,5 +588,105 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
     expect(frame).toContain('Review your answers:');
     expect(frame).toContain('You have not answered all questions');
     expect(frame).not.toContain('constructor');
+    // The tab marker reads the same record: an unanswered question must stay ☐.
+    expect(frame).toContain('☐ DB');
   });
+
+  it('stores an answer for a question named __proto__', async () => {
+    // Plain assignment goes through the __proto__ setter, which drops
+    // primitives, so the answer would never become an own key.
+    const questions: Question[] = [
+      {
+        question: '__proto__',
+        header: 'DB',
+        options: [
+          { label: 'PostgreSQL', description: 'Relational', recommended: true },
+          { label: 'SQLite', description: 'Embedded' },
+        ],
+        multiSelect: false,
+      },
+      cacheQuestion(),
+    ];
+    const onSubmit = vi.fn();
+    const result = await renderWithProviders(
+      <AskUserDialog
+        questions={questions}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+        width={100}
+      />,
+      { width: 100 },
+    );
+    await result.waitUntilReady();
+
+    writeKey(result.stdin, '\r'); // Q1: PostgreSQL
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\r'); // Q2: Redis
+    await result.waitUntilReady();
+
+    const frame = result.lastFrame() ?? '';
+    expect(frame).toContain('Review your answers:');
+    expect(frame).toContain('PostgreSQL (Recommended)');
+    expect(frame).not.toContain('You have not answered all questions');
+
+    writeKey(result.stdin, '\r');
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith({
+        ['__proto__']: 'PostgreSQL',
+        'Pick a cache?': 'Redis',
+      }),
+    );
+  });
+
+  it('stores a preview annotation for a question named __proto__', async () => {
+    // The annotation write assigns an object, which the __proto__ setter uses
+    // to reparent the record instead of storing an own key.
+    const questions: Question[] = [
+      {
+        question: '__proto__',
+        header: 'Layout',
+        options: [
+          {
+            label: 'Compact',
+            description: 'Dense rows',
+            preview: 'compact preview',
+            recommended: true,
+          },
+          {
+            label: 'Roomy',
+            description: 'Spaced rows',
+            preview: 'roomy preview',
+          },
+        ],
+        multiSelect: false,
+      },
+      cacheQuestion(),
+    ];
+    const onSubmit = vi.fn();
+    const result = await renderWithProviders(
+      <AskUserDialog
+        questions={questions}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+        width={100}
+      />,
+      { width: 100 },
+    );
+    await result.waitUntilReady();
+
+    writeKey(result.stdin, '\r');
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\r');
+    await result.waitUntilReady();
+    expect(result.lastFrame() ?? '').toContain('Compact (Recommended)');
+
+    writeKey(result.stdin, '\r');
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith(
+        { ['__proto__']: 'Compact', 'Pick a cache?': 'Redis' },
+        { ['__proto__']: { preview: 'compact preview' } },
+      ),
+    );
+  });
+
 });
