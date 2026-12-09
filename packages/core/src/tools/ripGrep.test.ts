@@ -856,21 +856,25 @@ describe('RipGrepTool', () => {
 
   describe('multi-directory workspace', () => {
     it.each(['first-read', 'provided', 'execution'])(
-      'searches the workspace directories captured on first use (scope source: %s)',
+      'searches checked workspace directories that are still present (scope source: %s)',
       async (scopeSource) => {
-        const workspaceContext = createMockWorkspaceContext(tempRootDir);
+        const removedDirectory = path.join(tempRootDir, 'drafts');
+        const checkedDirectories = [tempRootDir, removedDirectory];
+        const workspaceContext = createMockWorkspaceContext(tempRootDir, [
+          removedDirectory,
+        ]);
         const tool = new RipGrepTool({
           ...mockConfig,
           getWorkspaceContext: () => workspaceContext,
         } as unknown as Config);
         const invocation = tool.build({ pattern: 'notes' });
         if (scopeSource === 'first-read') {
-          expect(invocation.getWorkspaceSearchDirectories?.()).toEqual([
-            tempRootDir,
-          ]);
+          expect(invocation.getWorkspaceSearchDirectories?.()).toEqual(
+            checkedDirectories,
+          );
         }
         if (scopeSource === 'provided') {
-          invocation.setWorkspaceSearchDirectories?.([tempRootDir]);
+          invocation.setWorkspaceSearchDirectories?.(checkedDirectories);
         }
         const additionalDirectory = path.join(tempRootDir, 'notes');
         vi.mocked(workspaceContext.getDirectories).mockReturnValue([
@@ -888,10 +892,22 @@ describe('RipGrepTool', () => {
             : [tempRootDir],
         );
         expect(workspaceContext.getDirectories).toHaveBeenCalledTimes(
-          scopeSource === 'provided' ? 0 : 1,
+          scopeSource === 'first-read' ? 2 : 1,
         );
       },
     );
+
+    it('does not search when no checked directories remain in the workspace', async () => {
+      const invocation = grepTool.build({ pattern: 'notes' });
+      invocation.setWorkspaceSearchDirectories?.([
+        path.join(tempRootDir, 'drafts'),
+      ]);
+
+      expect(await invocation.execute(abortSignal)).toMatchObject({
+        error: { type: ToolErrorType.PATH_NOT_IN_WORKSPACE },
+      });
+      expect(runRipgrep).not.toHaveBeenCalled();
+    });
 
     it('should search across all workspace directories when no path is specified', async () => {
       const secondDir = await makeSecondDir();

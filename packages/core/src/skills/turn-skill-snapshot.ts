@@ -11,7 +11,10 @@ import * as fs from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { realpathNearestExisting } from '../utils/paths.js';
+import {
+  pathHasRedirectorHop,
+  realpathNearestExisting,
+} from '../utils/paths.js';
 import { parseAgentPluginSkill } from '../extension/agent-plugins-v1/skills.js';
 import { parseSkillContent } from './skill-load.js';
 import { SkillActivationRegistry } from './skill-activation.js';
@@ -83,7 +86,10 @@ export function getSkillSource(skill: SkillConfig): SkillConfig {
 }
 
 /** Treat a staged copy as an alias of its source in file permission rules. */
-export function getTurnSkillSourcePath(filePath: string): string | undefined {
+export function getTurnSkillSourcePath(
+  filePath: string,
+  localOnly = false,
+): string | undefined {
   const snapshot = getTurnSkillSnapshot();
   for (const skill of snapshot?.skills ?? []) {
     const relative = path.relative(path.dirname(skill.filePath), filePath);
@@ -95,6 +101,7 @@ export function getTurnSkillSourcePath(filePath: string): string | undefined {
       // Staging creates regular files under a canonical root. If the actual
       // destination changed, evaluate it under the usual file policy instead
       // of transferring the original Skill's access to a different file.
+      if (localOnly && pathHasRedirectorHop(filePath)) return undefined;
       if (realpathNearestExisting(filePath) !== filePath) return undefined;
       return path.join(path.dirname(skill.sourceFilePath), relative);
     }

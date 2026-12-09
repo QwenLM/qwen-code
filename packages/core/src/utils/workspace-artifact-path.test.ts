@@ -4,8 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as paths from './paths.js';
 import {
   resolveBoundWorkspaceRoot,
   toCanonicalWorkspaceArtifactPath,
@@ -13,6 +15,11 @@ import {
 
 const agent = '/mnt/workspace/w/agent';
 const myWorktree = `${agent}/.qwen/worktrees/my-feature`;
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>();
+  return { ...actual, lstatSync: vi.fn(actual.lstatSync) };
+});
 
 describe('resolveBoundWorkspaceRoot', () => {
   it('returns the directory unchanged for an ordinary session cwd', () => {
@@ -74,6 +81,36 @@ describe('resolveBoundWorkspaceRoot', () => {
       ),
     ).toBe('sub/.qwen/worktrees/my-feature/report.csv');
   });
+
+  it.each(['worktree', 'base'])(
+    'does not probe custom worktree metadata when the %s route is unknown',
+    (root) => {
+      const customWorktree = path.resolve(agent, '.worktrees', 'notes');
+      const metadata = path.join(
+        root === 'worktree' ? customWorktree : path.resolve(agent),
+        '.git',
+      );
+      const checkRoute = vi
+        .spyOn(paths, 'pathHasRedirectorHop')
+        .mockImplementation((candidate) => candidate === metadata);
+      const stat = vi.mocked(fs.lstatSync).mockClear();
+
+      try {
+        expect(
+          resolveBoundWorkspaceRoot(
+            customWorktree,
+            '.worktrees',
+            undefined,
+            true,
+          ),
+        ).toBe(customWorktree);
+        expect(checkRoute).toHaveBeenCalledWith(metadata);
+        expect(stat).not.toHaveBeenCalled();
+      } finally {
+        checkRoute.mockRestore();
+      }
+    },
+  );
 
   it('does not strip a custom prefix when worktreeRoot is invalid', () => {
     const customWorktree = `${agent}/.worktrees/my-feature`;

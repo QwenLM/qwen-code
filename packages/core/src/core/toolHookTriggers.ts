@@ -6,10 +6,7 @@
 
 import type { HookExecutionOwner } from '../hooks/hook-execution-context.js';
 
-import {
-  agentWorkingDirForMatching,
-  canonicalExternalWorktreePath,
-} from '../agents/worktree-path.js';
+import { agentWorkingDirForMatching } from '../agents/worktree-path.js';
 import type { MessageBus } from '../confirmation-bus/message-bus.js';
 import { MessageBusType } from '../confirmation-bus/types.js';
 import type {
@@ -161,12 +158,9 @@ export async function firePreToolUseHook(
     ? () => ({
         ...getPermissionContext?.(),
         toolName,
-        resolvePreToolUseWorktree(workingDir, absolutePath) {
+        resolvePreToolUseWorktree(workingDir, lookupLocalWorktree) {
           if (!worktrees.has(workingDir)) {
-            worktrees.set(
-              workingDir,
-              canonicalExternalWorktreePath(absolutePath),
-            );
+            worktrees.set(workingDir, lookupLocalWorktree());
           }
           return worktrees.get(workingDir);
         },

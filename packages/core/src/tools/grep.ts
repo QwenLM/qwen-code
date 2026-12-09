@@ -30,6 +30,10 @@ import { ToolErrorType } from './tool-error.js';
 import { isCommandAvailable } from '../utils/shell-utils.js';
 import { recordGrepResultFileReads } from './grepReadTracking.js';
 import {
+  getWorkspaceSearchDirectoriesForExecution,
+  noWorkspaceSearchDirectoriesError,
+} from './workspace-search-directories.js';
+import {
   type CodeModeMatch,
   getCurrentToolCallSource,
 } from '../code-mode/tool-call-runtime.js';
@@ -306,7 +310,12 @@ class GrepToolInvocation extends BaseToolInvocation<
         searchDirs.push(searchDirAbs);
         searchLocationDescription = `in path "${this.params.path}"`;
       } else {
-        const workspaceDirs = this.getWorkspaceSearchDirectories();
+        const workspaceDirs = getWorkspaceSearchDirectoriesForExecution(
+          this.workspaceSearchDirectories,
+          this.config.getWorkspaceContext().getDirectories(),
+        );
+        if (workspaceDirs.length === 0)
+          return noWorkspaceSearchDirectoriesError();
         searchDirs.push(...workspaceDirs);
         searchLocationDescription =
           workspaceDirs.length > 1

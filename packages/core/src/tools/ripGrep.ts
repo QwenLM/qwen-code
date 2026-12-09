@@ -29,6 +29,10 @@ import {
   QwenIgnoreParser,
 } from '../utils/qwenIgnoreParser.js';
 import { recordGrepResultFileReads } from './grepReadTracking.js';
+import {
+  getWorkspaceSearchDirectoriesForExecution,
+  noWorkspaceSearchDirectoriesError,
+} from './workspace-search-directories.js';
 import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { logRipgrepRuntimeRecovery } from '../telemetry/loggers.js';
 import { RipgrepRuntimeRecoveryEvent } from '../telemetry/types.js';
@@ -217,7 +221,13 @@ class GrepToolInvocation extends BaseToolInvocation<
         searchPaths.push(searchDirAbs);
         searchDirDisplay = this.params.path;
       } else {
-        searchPaths.push(...this.getWorkspaceSearchDirectories());
+        const workspaceDirs = getWorkspaceSearchDirectoriesForExecution(
+          this.workspaceSearchDirectories,
+          this.config.getWorkspaceContext().getDirectories(),
+        );
+        if (workspaceDirs.length === 0)
+          return noWorkspaceSearchDirectoriesError();
+        searchPaths.push(...workspaceDirs);
         searchDirDisplay = '.';
       }
 
@@ -516,7 +526,10 @@ class GrepToolInvocation extends BaseToolInvocation<
         searchPaths,
         resolvedPathCache,
       );
-      const ignoreRoot = this.getIgnoreRootForSearchPath(absolutePath);
+      const ignoreRoot = this.getIgnoreRootForSearchPath(
+        absolutePath,
+        searchPaths,
+      );
       if (ignoreRoot === undefined) {
         return true;
       }
@@ -564,7 +577,7 @@ class GrepToolInvocation extends BaseToolInvocation<
         filteringOptions.customIgnoreFiles,
       );
       for (const searchPath of paths) {
-        const ignoreRoot = this.getIgnoreRootForSearchPath(searchPath);
+        const ignoreRoot = this.getIgnoreRootForSearchPath(searchPath, paths);
         if (ignoreRoot === undefined) {
           continue;
         }
@@ -663,11 +676,14 @@ class GrepToolInvocation extends BaseToolInvocation<
     );
   }
 
-  private getIgnoreRootForSearchPath(searchPath: string): string | undefined {
+  private getIgnoreRootForSearchPath(
+    searchPath: string,
+    searchPaths: readonly string[],
+  ): string | undefined {
     const resolvedSearchPath = path.resolve(searchPath);
     const workspaceDirectories = this.params.path
       ? this.config.getWorkspaceContext().getDirectories()
-      : this.getWorkspaceSearchDirectories();
+      : searchPaths;
     for (const workspaceDir of workspaceDirectories) {
       const resolvedWorkspaceDir = path.resolve(workspaceDir);
       const relative = path.relative(resolvedWorkspaceDir, resolvedSearchPath);

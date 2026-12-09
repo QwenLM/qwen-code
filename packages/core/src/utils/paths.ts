@@ -556,56 +556,67 @@ export function isRedirectorRoutedPath(value: string): boolean {
   return /^\\\\\?\\/.test(slashes) && !/^\\\\\?\\[A-Za-z]:\\/.test(slashes);
 }
 
-const REDIRECTOR_HOP_LIMIT = 8;
+const REDIRECTOR_HOP_LIMIT = 40;
 
+/** Whether a path may leave the machine or its route cannot be inspected. */
 export function pathHasRedirectorHop(absolutePath: string): boolean {
+  return checkPathForRedirector(absolutePath, REDIRECTOR_HOP_LIMIT);
+}
+
+function checkPathForRedirector(
+  absolutePath: string,
+  remainingHops: number,
+): boolean {
   if (isRedirectorRoutedPath(absolutePath)) {
     return true;
   }
-  const resolved = path.resolve(absolutePath);
-  const root = path.parse(resolved).root;
-  const relative = path.relative(root, resolved);
-  if (!relative || relative.startsWith('..')) {
-    return symlinkChainHitsRedirector(resolved);
-  }
-  let acc = root;
-  for (const segment of relative.split(path.sep).filter(Boolean)) {
-    acc = path.join(acc, segment);
-    if (isRedirectorRoutedPath(acc) || symlinkChainHitsRedirector(acc)) {
-      return true;
-    }
-  }
-  return false;
-}
+  const absolute = path.isAbsolute(absolutePath)
+    ? absolutePath
+    : path.resolve(absolutePath);
+  if (absolute !== absolutePath && isRedirectorRoutedPath(absolute))
+    return true;
 
-function symlinkChainHitsRedirector(absolutePath: string): boolean {
-  let current = absolutePath;
-  for (let hop = 0; hop < REDIRECTOR_HOP_LIMIT; hop++) {
-    let lst;
+  let current = path.parse(absolute).root;
+  const windows = process.platform === 'win32';
+  const segments = absolute
+    .slice(current.length)
+    .split(windows ? /[\\/]/ : /\//)
+    .filter(Boolean);
+  // Windows can normalize traversal or ambiguous names differently from
+  // the component-by-component walk.
+  if (
+    windows &&
+    segments.some((segment) => segment !== '.' && /:|[. ]$/.test(segment))
+  ) {
+    return true;
+  }
+
+  for (const [index, segment] of segments.entries()) {
+    current = path.join(current, segment);
+    if (segment === '.' || segment === '..') continue;
+
     try {
-      lst = fs.lstatSync(current);
-    } catch {
-      return false;
+      if (!fs.lstatSync(current).isSymbolicLink()) continue;
+      if (remainingHops === 0) return true;
+
+      const target = fs.readlinkSync(current);
+      if (isRedirectorRoutedPath(target)) return true;
+      const destination = path.isAbsolute(target)
+        ? target
+        : `${path.dirname(current)}${path.sep}${target}`;
+      // Inspect the link target's ancestors before following the link.
+      return checkPathForRedirector(
+        [destination, ...segments.slice(index + 1)].join(path.sep),
+        remainingHops - 1,
+      );
+    } catch (error) {
+      // A missing component has no target to follow. Other failures leave
+      // the path's route unknown.
+      return (
+        !isNodeError(error) ||
+        (error.code !== 'ENOENT' && error.code !== 'ENOTDIR')
+      );
     }
-    if (!lst.isSymbolicLink()) {
-      return false;
-    }
-    let target: string;
-    try {
-      target = fs.readlinkSync(current);
-    } catch {
-      return false;
-    }
-    if (isRedirectorRoutedPath(target)) {
-      return true;
-    }
-    const next = path.isAbsolute(target)
-      ? target
-      : path.resolve(path.dirname(current), target);
-    if (isRedirectorRoutedPath(next)) {
-      return true;
-    }
-    current = next;
   }
   return false;
 }

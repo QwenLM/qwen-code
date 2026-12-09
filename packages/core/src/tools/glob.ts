@@ -36,6 +36,10 @@ import {
   type GlobDirectoryReply,
   type GlobPath,
 } from './glob-search.js';
+import {
+  getWorkspaceSearchDirectoriesForExecution,
+  noWorkspaceSearchDirectoriesError,
+} from './workspace-search-directories.js';
 export type { GlobPath } from './glob-search.js';
 
 const debugLogger = createDebugLogger('GLOB');
@@ -259,7 +263,12 @@ class GlobToolInvocation extends BaseToolInvocation<
         searchDirs.push(searchDirAbs);
         searchLocationDescription = `within ${searchDirAbs}`;
       } else {
-        const workspaceDirs = this.getWorkspaceSearchDirectories();
+        const workspaceDirs = getWorkspaceSearchDirectoriesForExecution(
+          this.workspaceSearchDirectories,
+          this.config.getWorkspaceContext().getDirectories(),
+        );
+        if (workspaceDirs.length === 0)
+          return noWorkspaceSearchDirectoriesError();
         searchDirs.push(...workspaceDirs);
         searchLocationDescription =
           workspaceDirs.length > 1

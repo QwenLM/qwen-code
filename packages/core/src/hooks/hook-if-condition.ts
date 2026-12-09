@@ -263,6 +263,7 @@ export function hookIfMatches(
     getPermissionsDeny: () => [condition],
     getProjectRoot: () => projectRoot,
     getCwd: () => projectRoot,
+    localPathMatchingOnly: eventName === HookEventName.PreToolUse,
   });
   const ctx = buildPermissionCheckContext(
     input.tool_name,

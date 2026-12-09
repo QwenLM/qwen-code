@@ -15,6 +15,7 @@ import {
   normalizeMcpToolName,
 } from '../utils/tool-name-utils.js';
 import { isNodeError } from '../utils/errors.js';
+import { pathHasRedirectorHop } from '../utils/paths.js';
 
 const debugLogger = createDebugLogger('PERMISSIONS');
 
@@ -1540,15 +1541,18 @@ function neutralizeLineTerminators(value: string): string {
   return value.replace(/[\r\n\u2028\u2029]/g, LINE_TERMINATOR_PLACEHOLDER);
 }
 
+type PathMatchMode = 'lexical' | 'canonical' | 'local-canonical';
+
 /**
  * Match a file path against a gitignore-style path pattern.
  *
  * Uses picomatch for the actual glob matching, following gitignore semantics:
  *   - `*` matches files in a single directory (does not cross `/`)
  *   - `**` matches recursively across directories
- * When `matchMode` is `'canonical'`, both the lexical absolute path and its
- * canonical filesystem destination are considered. For new files, the closest
- * existing ancestor is canonicalized.
+ * Canonical modes consider both the lexical absolute path and its canonical
+ * filesystem destination. For new files, the closest existing ancestor is
+ * canonicalized. The local-only mode keeps a restrictive match eligible when
+ * either path cannot be resolved locally.
  *
  * @param specifier - The raw specifier from the rule (e.g. "./secrets/**")
  * @param filePath - The absolute path of the file being accessed
@@ -1562,13 +1566,15 @@ export function matchesPathPattern(
   filePath: string,
   projectRoot: string,
   cwd: string,
-  matchMode: 'lexical' | 'canonical' = 'lexical',
+  matchMode: PathMatchMode = 'lexical',
 ): boolean {
   const resolvedPattern = resolvePathPattern(specifier, projectRoot, cwd);
+  const localOnly = matchMode === 'local-canonical';
   const patterns =
-    matchMode === 'canonical'
-      ? getCanonicalPatternCandidates(resolvedPattern)
-      : [resolvedPattern];
+    matchMode === 'lexical'
+      ? [resolvedPattern]
+      : getCanonicalPatternCandidates(resolvedPattern, localOnly);
+  if (patterns === undefined) return true;
   const matchers = patterns.map((pattern) =>
     picomatch(neutralizeLineTerminators(pattern), {
       dot: true,
@@ -1576,19 +1582,24 @@ export function matchesPathPattern(
     }),
   );
   const paths =
-    matchMode === 'canonical'
-      ? getCanonicalPathMatchCandidates(filePath, cwd)
-      : [toPosixPath(filePath)];
+    matchMode === 'lexical'
+      ? [toPosixPath(filePath)]
+      : getCanonicalPathMatchCandidates(filePath, cwd, localOnly);
+  if (paths === undefined) return true;
 
   return paths.some((candidate) =>
     matchers.some((isMatch) => isMatch(neutralizeLineTerminators(candidate))),
   );
 }
 
-function getCanonicalPatternCandidates(resolvedPattern: string): string[] {
+function getCanonicalPatternCandidates(
+  resolvedPattern: string,
+  localOnly: boolean,
+): string[] | undefined {
   const candidates = new Set([resolvedPattern]);
   const { base } = picomatch.scan(resolvedPattern);
-  const canonicalBase = realpathNearestExisting(base);
+  const canonicalBase = realpathNearestExisting(base, localOnly);
+  if (localOnly && canonicalBase === undefined) return undefined;
   if (canonicalBase !== undefined) {
     candidates.add(
       `${toPosixPath(canonicalBase)}${resolvedPattern.slice(base.length)}`,
@@ -1600,10 +1611,12 @@ function getCanonicalPatternCandidates(resolvedPattern: string): string[] {
 function getCanonicalPathMatchCandidates(
   filePath: string,
   cwd: string,
-): string[] {
+  localOnly: boolean,
+): string[] | undefined {
   const candidates = new Set([toPosixPath(filePath)]);
   const absolutePath = resolveWithoutNormalizing(cwd, filePath);
-  const canonicalPath = realpathNearestExisting(absolutePath);
+  const canonicalPath = realpathNearestExisting(absolutePath, localOnly);
+  if (localOnly && canonicalPath === undefined) return undefined;
   if (canonicalPath !== undefined) {
     candidates.add(toPosixPath(canonicalPath));
   }
@@ -1617,13 +1630,17 @@ function resolveWithoutNormalizing(base: string, filePath: string): string {
     : `${base}${/[\\/]$/.test(base) ? '' : path.sep}${filePath}`;
 }
 
-function realpathNearestExisting(filePath: string): string | undefined {
+function realpathNearestExisting(
+  filePath: string,
+  localOnly: boolean,
+): string | undefined {
   let current = filePath;
   const missingSegments: string[] = [];
   let symlinkHops = 0;
   const maxSymlinkHops = 40;
 
   while (true) {
+    if (localOnly && pathHasRedirectorHop(current)) return undefined;
     try {
       // Joining deliberately normalizes traversal in the unresolved suffix.
       return path.join(fs.realpathSync.native(current), ...missingSegments);
@@ -1642,7 +1659,9 @@ function realpathNearestExisting(filePath: string): string | undefined {
           return undefined;
         }
         const target = fs.readlinkSync(current);
-        const parent = fs.realpathSync.native(path.dirname(current));
+        const parentPath = path.dirname(current);
+        if (localOnly && pathHasRedirectorHop(parentPath)) return undefined;
+        const parent = fs.realpathSync.native(parentPath);
         current = resolveWithoutNormalizing(parent, target);
         continue;
       }
@@ -2087,7 +2106,7 @@ export function matchesRule(
   specifier?: string,
   toolParams?: Record<string, unknown>,
   toolAliases?: readonly string[],
-  pathMatchMode: 'lexical' | 'canonical' = 'lexical',
+  pathMatchMode: PathMatchMode = 'lexical',
   mcpIdentity?: McpToolIdentity,
   restrictive = false,
 ): boolean {

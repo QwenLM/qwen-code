@@ -102,7 +102,13 @@ export function getRecordArtifactPathsForMatching(
   const workspacePath = rawPath.trim();
   if (!workspacePath) return [];
   const cwd = tryResolveForContainment(targetDir) ?? path.resolve(targetDir);
-  const boundRoot = resolveBoundWorkspaceRoot(cwd, worktreeRoot);
+  const localOnly = true;
+  const boundRoot = resolveBoundWorkspaceRoot(
+    cwd,
+    worktreeRoot,
+    undefined,
+    localOnly,
+  );
   const root = tryResolveForContainment(boundRoot) ?? boundRoot;
   const paths = [workspacePath];
   const includePath = (candidate: string): boolean => {
@@ -119,6 +125,8 @@ export function getRecordArtifactPathsForMatching(
           resolved,
           cwd,
           worktreeRoot,
+          undefined,
+          localOnly,
         );
         if (recorded) paths.push(recorded);
       }

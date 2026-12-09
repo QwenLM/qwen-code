@@ -292,6 +292,29 @@ describe('turn skill snapshot', () => {
     });
   });
 
+  it('does not resolve a companion path locally when its route is unknown', async () => {
+    const skill = await publish('sample text');
+    const snapshot = await capture(skill);
+    const staged = path.join(
+      path.dirname(snapshot.skills[0]!.filePath),
+      'script.cjs',
+    );
+    const checkRoute = vi
+      .spyOn(paths, 'pathHasRedirectorHop')
+      .mockReturnValue(true);
+    const resolve = vi.spyOn(paths, 'realpathNearestExisting');
+    try {
+      runWithTurnSkillSnapshot(snapshot, () => {
+        expect(getTurnSkillSourcePath(staged, true)).toBeUndefined();
+        expect(checkRoute).toHaveBeenCalledWith(staged);
+        expect(resolve).not.toHaveBeenCalled();
+      });
+    } finally {
+      checkRoute.mockRestore();
+      resolve.mockRestore();
+    }
+  });
+
   it('rejects a digest if an empty companion directory was removed', async () => {
     const skill = await publish('body 1');
     const companion = path.join(skillDirectory, 'assets');

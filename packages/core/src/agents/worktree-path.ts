@@ -5,7 +5,11 @@
  */
 
 import path from 'node:path';
-import { tryRealpath } from '../utils/paths.js';
+import {
+  isRedirectorRoutedPath,
+  pathHasRedirectorHop,
+  tryRealpath,
+} from '../utils/paths.js';
 
 export { tryRealpath as canonicalExternalWorktreePath };
 
@@ -14,7 +18,7 @@ export const WORKTREE_CHANGED_AFTER_PRE_TOOL_USE =
 
 export type ResolvePreToolUseWorktree = (
   workingDir: string,
-  absolutePath: string,
+  lookupLocalWorktree: () => string | undefined,
 ) => string | undefined;
 
 export function agentWorkingDirForMatching(
@@ -33,10 +37,14 @@ export function getExternalWorktreePathsForMatching(
   targetDir: string,
   resolveWorktree?: ResolvePreToolUseWorktree,
 ): readonly string[] | undefined {
+  if (isRedirectorRoutedPath(workingDir)) return undefined;
+
   const absolutePath = path.resolve(targetDir, workingDir);
+  const lookupLocalWorktree = () =>
+    pathHasRedirectorHop(absolutePath) ? undefined : tryRealpath(absolutePath);
   const canonicalPath = resolveWorktree
-    ? resolveWorktree(workingDir, absolutePath)
-    : tryRealpath(absolutePath);
+    ? resolveWorktree(workingDir, lookupLocalWorktree)
+    : lookupLocalWorktree();
   if (canonicalPath === undefined) return undefined;
 
   const paths = [

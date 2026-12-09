@@ -30,6 +30,7 @@ import {
   getProjectHash,
   getProjectKey,
   sanitizeCwd,
+  pathHasRedirectorHop,
   realpathNearestExisting,
   realpathNearestExistingAsync,
   _resetValidatePathCacheForTest,
@@ -650,6 +651,34 @@ function useRealRoot(prefix: string) {
 }
 
 const absent = path.resolve(sep, 'no', 'such', 'ancestor', 'x');
+
+describe('pathHasRedirectorHop', () => {
+  it('inspects a local link target parent before probing its descendants', () => {
+    const root = path.resolve(sep, 'sample');
+    const alias = path.join(root, 'notes');
+    const inaccessible = path.join(root, 'private');
+    const destination = path.join(inaccessible, 'drafts');
+    const stat = vi.spyOn(fs, 'lstatSync').mockImplementation((candidate) => {
+      if (candidate === inaccessible) {
+        throw Object.assign(new Error('unreadable directory'), {
+          code: 'EACCES',
+        });
+      }
+      return { isSymbolicLink: () => candidate === alias } as fs.Stats;
+    });
+    const readlink = vi.spyOn(fs, 'readlinkSync').mockReturnValue(destination);
+
+    try {
+      expect(pathHasRedirectorHop(path.join(alias, 'index.md'))).toBe(true);
+      expect(readlink).toHaveBeenCalledWith(alias);
+      expect(stat).toHaveBeenCalledWith(inaccessible);
+      expect(stat).not.toHaveBeenCalledWith(destination);
+    } finally {
+      stat.mockRestore();
+      readlink.mockRestore();
+    }
+  });
+});
 
 describe('realpathNearestExisting', () => {
   const { at, real, link } = useRealRoot('realpath-nearest-');

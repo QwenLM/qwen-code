@@ -200,6 +200,8 @@ export interface PermissionManagerConfig {
   getProjectRoot?(): string;
   /** Current working directory (for resolving path patterns). */
   getCwd?(): string;
+  /** Limit restrictive condition matching to local filesystem lookups. */
+  localPathMatchingOnly?: boolean;
   /**
    * Live folder trust. Read on every permission decision for the session
    * allow rules a project skill granted (`trustGated`): those apply only
@@ -677,10 +679,14 @@ export class PermissionManager {
       toolAliases,
       mcpIdentity,
     } = ctx;
+    const restrictivePathMode = this.config.localPathMatchingOnly
+      ? 'local-canonical'
+      : 'canonical';
     const sourcePath =
       filePath &&
       getTurnSkillSourcePath(
         path.resolve(pathCtx?.cwd ?? process.cwd(), filePath),
+        this.config.localPathMatchingOnly,
       );
     const filePaths = sourcePath ? [filePath, sourcePath] : [filePath];
     return (rule, restrictive = false) =>
@@ -695,7 +701,7 @@ export class PermissionManager {
           specifier,
           toolParams,
           toolAliases,
-          restrictive ? 'canonical' : 'lexical',
+          restrictive ? restrictivePathMode : 'lexical',
           mcpIdentity,
           restrictive,
         ),

@@ -411,22 +411,24 @@ describe('GlobTool', () => {
     };
 
     it.each(['first-read', 'provided', 'execution'])(
-      'searches the workspace directories captured on first use (scope source: %s)',
+      'searches checked workspace directories that are still present (scope source: %s)',
       async (scopeSource) => {
-        const additionalDirectories: string[] = [];
+        const removedDirectory = path.join(tempRootDir, 'drafts');
+        const checkedDirectories = [tempRootDir, removedDirectory];
+        const additionalDirectories = [removedDirectory];
         const invocation = workspaceTool(additionalDirectories).build({
           pattern: '*.txt',
         });
         if (scopeSource === 'first-read') {
-          expect(invocation.getWorkspaceSearchDirectories?.()).toEqual([
-            tempRootDir,
-          ]);
+          expect(invocation.getWorkspaceSearchDirectories?.()).toEqual(
+            checkedDirectories,
+          );
         }
         if (scopeSource === 'provided') {
-          invocation.setWorkspaceSearchDirectories?.([tempRootDir]);
+          invocation.setWorkspaceSearchDirectories?.(checkedDirectories);
         }
         const additionalDirectory = path.join(tempRootDir, 'notes');
-        additionalDirectories.push(additionalDirectory);
+        additionalDirectories.splice(0, 1, additionalDirectory);
 
         const search = vi.spyOn(globSearch, 'searchGlobDirectory');
         try {

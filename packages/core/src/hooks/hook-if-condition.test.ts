@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PermissionManager } from '../permissions/permission-manager.js';
 import * as webFetchUrl from '../tools/web-fetch-url.js';
+import * as paths from '../utils/paths.js';
 import * as shellUtils from '../utils/shell-utils.js';
 import {
   hookIfMatches,
@@ -96,6 +97,37 @@ describe('hookIfMatches', () => {
       false,
     );
   });
+
+  it.each([
+    ['tool input', 'notes/draft.md'],
+    ['pattern base', 'reports'],
+  ])(
+    'leaves a file condition eligible when the %s cannot be resolved locally',
+    (_label, unresolved) => {
+      const unavailable = path.resolve(root, unresolved);
+      const localCheck = vi
+        .spyOn(paths, 'pathHasRedirectorHop')
+        .mockImplementation(
+          (candidate) => path.resolve(candidate) === unavailable,
+        );
+      const resolveNative = vi
+        .spyOn(realpathSync, 'native')
+        .mockImplementation((candidate) => path.resolve(String(candidate)));
+      const input = { file_path: path.join(root, 'notes/draft.md') };
+
+      expect(runs('Read(reports/**)', 'read_file', input)).toBe(true);
+      expect(runs('Edit(reports/**)', 'read_file', input)).toBe(false);
+      expect(localCheck).toHaveBeenCalled();
+      expect(
+        resolveNative.mock.calls.map(([candidate]) =>
+          path.resolve(String(candidate)),
+        ),
+      ).not.toContain(unavailable);
+
+      localCheck.mockReturnValue(false);
+      expect(runs('Read(reports/**)', 'read_file', input)).toBe(false);
+    },
+  );
 
   it.each([
     ['read_file', 'file_path', 'Read(notes/**)'],
