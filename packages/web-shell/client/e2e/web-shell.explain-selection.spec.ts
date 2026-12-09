@@ -1368,6 +1368,139 @@ test('keeps a generating Explain tab and its Stop control across a same-session 
   await expect(stop).toHaveCount(0);
 });
 
+test('closing a generating Explain tab aborts its side stream', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      userTextEvent(oldUser, { id: 1 }),
+      assistantTextEvent(`${oldSurrounding} **${oldSelection}** here.`, {
+        id: 2,
+      }),
+      turnCompleteEvent('earlier-prompt', { id: 3 }),
+    ],
+  });
+  scenario.capabilities.features.push('session_generation');
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  const generation = await installSideStream(page, 'generate');
+  await page.goto(`/session/${scenario.sessionId}?theme=light&lang=en`);
+  await completeReplay(daemon, scenario.sessionId, scenario.events.length);
+
+  const selection = page
+    .locator('[data-web-shell-message-list] strong')
+    .filter({ hasText: oldSelection });
+  await dragSelection(page, selection, oldSelection);
+  await selectionActions(page).explainWithoutContext.click();
+  await selectionDraft(page, independent).send.click();
+  await expect.poll(generation.requests).toHaveLength(1);
+
+  const panel = page.getByRole('complementary', { name: 'Right panel' });
+  const explainTab = panel.getByRole('tab', { name: 'Explain', exact: true });
+  await expect(explainTab).toBeVisible();
+  await explainTab.getByRole('button', { name: 'Close Explain' }).click();
+  await expect(explainTab).toHaveCount(0);
+  await expect
+    .poll(async () => (await generation.requests())[0]?.aborted)
+    .toBe(true);
+});
+
+test('session switch strips Explain-only panel state and keeps Artifacts active', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      userTextEvent(oldUser, { id: 1 }),
+      assistantTextEvent(`${oldSurrounding} **${oldSelection}** here.`, {
+        id: 2,
+      }),
+      turnCompleteEvent('earlier-prompt', { id: 3 }),
+    ],
+    sessions: [
+      {
+        sessionId: 'other-chat',
+        workspaceCwd: '/tmp/qwen-web-shell-e2e',
+        displayName: 'other-chat',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:01:00.000Z',
+        clientCount: 0,
+        hasActivePrompt: false,
+      },
+    ],
+  });
+  scenario.capabilities.features.push(
+    'session_generation',
+    'session_artifacts',
+  );
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  const generation = await installSideStream(page, 'generate');
+  await page.goto(`/session/${scenario.sessionId}?theme=light&lang=en`);
+  await completeReplay(daemon, scenario.sessionId, scenario.events.length);
+
+  const selection = page
+    .locator('[data-web-shell-message-list] strong')
+    .filter({ hasText: oldSelection });
+  await dragSelection(page, selection, oldSelection);
+  await selectionActions(page).explainWithoutContext.click();
+  await selectionDraft(page, independent).send.click();
+  await expect.poll(generation.requests).toHaveLength(1);
+  await generation.write(0, {
+    v: 1,
+    type: 'delta',
+    requestId: 'explain-0',
+    seq: 1,
+    text: 'Settled answer.',
+  });
+  await generation.write(0, {
+    v: 1,
+    type: 'done',
+    requestId: 'explain-0',
+    model: 'qwen-test',
+    modelSource: 'main',
+  });
+
+  const panel = page.getByRole('complementary', { name: 'Right panel' });
+  const explainTab = panel.getByRole('tab', { name: 'Explain', exact: true });
+  await expect(explainTab).toBeVisible();
+  const sidebar = page.getByRole('complementary', {
+    name: 'Workspace sidebar',
+  });
+
+  // Explain-only round trip: returning must not reopen an empty panel.
+  await sidebar.getByText('other-chat').first().click();
+  await completeReplay(daemon, 'other-chat', 0);
+  await expect(explainTab).toHaveCount(0);
+  await sidebar.getByText('E2E Harness Session').first().click();
+  await completeReplay(daemon, scenario.sessionId, scenario.events.length);
+  await expect(panel).toHaveCount(0);
+
+  // Mixed round trip: Artifacts survives the switch and stays active.
+  await page
+    .getByRole('button', { name: /Artifacts/ })
+    .first()
+    .click();
+  const artifactsTab = panel.getByRole('tab', {
+    name: 'Artifacts',
+    exact: true,
+  });
+  await expect(artifactsTab).toBeVisible();
+  await dragSelection(page, selection, oldSelection);
+  await selectionActions(page).explainWithoutContext.click();
+  await selectionDraft(page, independent).send.click();
+  await expect.poll(generation.requests).toHaveLength(2);
+  await expect(explainTab).toBeVisible();
+  await sidebar.getByText('other-chat').first().click();
+  await completeReplay(daemon, 'other-chat', 0);
+  await sidebar.getByText('E2E Harness Session').first().click();
+  await completeReplay(daemon, scenario.sessionId, scenario.events.length);
+  await expect(artifactsTab).toBeVisible();
+  await expect(artifactsTab).toHaveAttribute('aria-selected', 'true');
+  await expect(explainTab).toHaveCount(0);
+});
+
 test('branches at the selected historical checkpoint with an unsent child draft', async ({
   page,
 }, testInfo) => {

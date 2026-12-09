@@ -272,4 +272,30 @@ describe('useSelectionExplanation', () => {
     expect(generate.mock.calls[0][1]?.signal?.aborted).toBe(true);
     expect(result.current.chats).toEqual({});
   });
+
+  it('close aborts the in-flight request and drops the chat', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const generate = vi.fn(async function* (
+      _prompt: string,
+      _options?: { signal?: AbortSignal },
+    ) {
+      yield delta('Partial.');
+      await gate;
+      yield done;
+    });
+    const { result } = renderHook(() =>
+      useSelectionExplanation('owner', generate),
+    );
+    act(() => {
+      expect(result.current.open('tab', 'idempotent', 'en')).toBe(true);
+    });
+    await waitFor(() => expect(result.current.chats.tab.running).toBe(true));
+    act(() => result.current.close('tab'));
+    expect(generate.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(result.current.chats.tab).toBeUndefined();
+    release();
+  });
 });
