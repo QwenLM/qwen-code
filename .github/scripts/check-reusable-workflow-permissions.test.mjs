@@ -254,11 +254,12 @@ function parseWorkflowPermissions(source, file) {
         }
         currentJob.uses = unquote(rawUses);
       } else {
-        // `with`, `env`, `secrets` and `outputs` map arbitrary child names, so
-        // a bare `uses`/`permissions` key at the next indentation is a legit
-        // input or variable name, not a shifted structural key.
+        // `with`, `env`, `secrets`, `outputs` and `services` map arbitrary
+        // child names, so a bare `uses`/`permissions` key at the next
+        // indentation is a legit input, variable or service identifier, not a
+        // shifted structural key.
         inJobNestedBlock =
-          /^ {4}(['"]?)(?:with|env|secrets|outputs)\1\s*:/.test(line);
+          /^ {4}(['"]?)(?:with|env|secrets|outputs|services)\1\s*:/.test(line);
       }
     }
     if (/:\s*[|>][+-]?\d*\s*(?:#.*)?$/.test(line)) {
@@ -964,6 +965,30 @@ describe('reusable workflow permissions contract', () => {
     assert.deepEqual(errors, []);
     assert.deepEqual(checked, []);
     assert.deepEqual(skipped, ['caller.yml:build->callee.yml']);
+  });
+
+  it('ignores job-level service identifiers that reuse structural key names', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-service-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-latest',
+        '    services:',
+        '      uses:',
+        '        image: postgres:16',
+        '      permissions:',
+        '        image: redis:7',
+      ].join('\n') + '\n',
+    );
+    const { checked, skipped, errors } = checkReusableWorkflowPermissions(dir);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(checked, []);
+    assert.deepEqual(skipped, []);
   });
 
   it('enforces read-all and write-all callee requirements, including transitive aggregation', (t) => {
