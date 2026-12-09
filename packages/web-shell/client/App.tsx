@@ -265,6 +265,11 @@ import {
   type EditorHandle,
 } from './hooks/useComposerCore';
 import type { PromptFile, PromptImage } from './adapters/promptTypes';
+import {
+  discardSubmittedPastedImages,
+  markPastedImagesSubmitted,
+  usePreparePastedImage,
+} from './hooks/pasted-image-uploads';
 import type { AttachmentPreviewRequest } from './adapters/messageTypes';
 import {
   ComposerTaskChips,
@@ -701,9 +706,11 @@ import {
 } from './utils/composerInputState';
 import {
   createPromptIdempotencyKey,
+  getRetryableTurnError,
   isDefinitelyRejectedPromptAdmission,
   isMcpAppPromptAdmissionRejected,
   PromptDispatchCancelledError,
+  resolvePreparedSubmit,
 } from './utils/promptAdmission';
 import { base64ToBlob } from './utils/base64';
 import type {
@@ -792,7 +799,10 @@ import {
   type WebShellSessionArtifactsChange,
 } from './customization';
 import { useAssistantTurnSettlementProjection } from './assistant-turn-settlement';
-import type { CommandDisplayCategoryOrder } from './utils/commandDisplay';
+import {
+  getCommandDisplayCategory,
+  type CommandDisplayCategoryOrder,
+} from './utils/commandDisplay';
 import { WebShellPortalRootContext } from './portalRoot';
 import {
   ArrowKeyHistoryProvider,
@@ -1011,20 +1021,6 @@ const MODE_TITLE_KEY: Record<ModelDialogMode, string> = {
 
 function normalizeHiddenCommand(command: string): string {
   return command.trim().replace(/^\/+/, '').toLowerCase();
-}
-
-function resolvePreparedSubmit(
-  prompt: string,
-  inputAnnotations: readonly DaemonInputAnnotation[],
-  prepared: void | WebShellPreparedSubmit,
-): WebShellPreparedSubmit {
-  if (!prepared || typeof prepared.prompt !== 'string') {
-    return { prompt, inputAnnotations };
-  }
-  return {
-    prompt: prepared.prompt,
-    inputAnnotations: prepared.inputAnnotations ?? inputAnnotations,
-  };
 }
 
 interface SendPromptOptionsWithRetry {
@@ -1323,23 +1319,6 @@ function getLogicalSessionKey(
   return sessionId ? `${workspaceCwd ?? ''}\0${sessionId}` : undefined;
 }
 
-function getRetryableTurnError(
-  blocks: readonly DaemonTranscriptBlock[],
-): DaemonTranscriptBlock | undefined {
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const block = blocks[i];
-    if (block?.kind === 'user') {
-      if (block.meta?.['source'] === 'background_notification') continue;
-      break;
-    }
-    if (block?.kind === 'error' && block.source === 'turn_error') {
-      return block;
-    }
-    if (block?.kind !== 'debug') break;
-  }
-  return undefined;
-}
-
 function matchesTurnErrorIdentity(
   block: DaemonTranscriptBlock | undefined,
   identity: TranscriptTurnErrorIdentity,
@@ -1476,14 +1455,6 @@ const LiveMessageList = memo(
     );
   }),
 );
-
-interface ModelSwitchSummary {
-  authType: string;
-  modelId: string;
-  baseUrl: string;
-  apiKey: string;
-  isRuntime?: boolean;
-}
 
 export interface BugReportInfo {
   title: string;
@@ -3350,46 +3321,6 @@ function toastToneFromNotice(notice: DaemonSessionNotice): ToastTone {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
-}
-
-function getModelSwitchSummary(result: unknown): ModelSwitchSummary | null {
-  if (!isRecord(result)) return null;
-  const meta = result._meta;
-  if (!isRecord(meta)) return null;
-  const summary = meta.qwenModelSwitch;
-  if (!isRecord(summary)) return null;
-  const authType = summary.authType;
-  const modelId = summary.modelId;
-  const baseUrl = summary.baseUrl;
-  const apiKey = summary.apiKey;
-  if (
-    typeof authType !== 'string' ||
-    typeof modelId !== 'string' ||
-    typeof baseUrl !== 'string' ||
-    typeof apiKey !== 'string'
-  ) {
-    return null;
-  }
-  return {
-    authType,
-    modelId,
-    baseUrl,
-    apiKey,
-    ...(typeof summary.isRuntime === 'boolean'
-      ? { isRuntime: summary.isRuntime }
-      : {}),
-  };
-}
-
-function serializeModelSwitchSummary(
-  summary: ModelSwitchSummary,
-  displayName: string,
-  t: (key: string, vars?: Record<string, string | number>) => string,
-): string {
-  return t('model.usingModel', {
-    isRuntime: summary.isRuntime ? 1 : 0,
-    modelId: displayName,
-  });
 }
 
 function isEditToolPermission(request: PermissionRequest): boolean {
@@ -11672,8 +11603,8 @@ export function App({
     waitForSubagentPanelAnimation &&
     artifactPanelOpen &&
     !artifactPanelFullscreen &&
-    (useFloatingArtifactPanel ||
-      (!prefersReducedMotion && !suppressArtifactDockOpenAnimation));
+    !prefersReducedMotion &&
+    (useFloatingArtifactPanel || !suppressArtifactDockOpenAnimation);
   useLayoutEffect(() => {
     if (waitForSubagentPanelAnimation && !deferSubagentMount) {
       setWaitForSubagentPanelAnimation(false);
@@ -14410,6 +14341,11 @@ export function App({
       throw new DOMException('The composer changed', 'AbortError');
     return sessionId;
   };
+  const preparePastedImage = usePreparePastedImage(
+    sessionActions,
+    connectionRef,
+    ensureComposerSessionRef,
+  );
   const onSubmitBeforeRef = useRef(onSubmitBefore);
   onSubmitBeforeRef.current = onSubmitBefore;
   const prepareSubmitRef = useRef(prepareSubmit);
@@ -15144,6 +15080,9 @@ export function App({
       if (opts?.ownerRef) opts.ownerRef.current = sessionOwnerGuard.capture();
       if (!preserveComposer) {
         clearFollowup();
+        if (opts?.commitComposerAccepted || opts?.clearComposerOnPromptStart) {
+          markPastedImagesSubmitted(images);
+        }
         if (opts?.commitComposerAccepted) {
           opts.commitComposerAccepted();
         } else if (opts?.clearComposerOnPromptStart) {
@@ -16067,6 +16006,7 @@ export function App({
         );
         if (result !== false) {
           clearFollowup();
+          markPastedImagesSubmitted(images);
           if (commitComposerAccepted) {
             commitComposerAccepted();
           } else {
@@ -22751,6 +22691,8 @@ export function App({
         let admitted = false;
         let admissionStarted = false;
         const submissionIdempotencyKey = createPromptIdempotencyKey();
+        const releaseUnusedImages = () =>
+          discardSubmittedPastedImages(promptImages);
         const attempt = (
           recovering = false,
           onSessionAllocated?: (sessionId: string) => void,
@@ -22826,7 +22768,10 @@ export function App({
                 resume: () => {
                   const retry = (
                     onSessionAllocated?: (sessionId: string) => void,
-                  ) => attempt(true, onSessionAllocated);
+                  ) =>
+                    attempt(true, onSessionAllocated).finally(
+                      releaseUnusedImages,
+                    );
                   return metadata.retainDraftDuringSessionCreation
                     ? metadata.retainDraftDuringSessionCreation(retry)
                     : retry();
@@ -22890,7 +22835,9 @@ export function App({
             }
             reportError(error, errorMessage);
           });
-        void attempt();
+        if (!clearComposerOnPromptStart)
+          markPastedImagesSubmitted(promptImages);
+        void attempt().finally(releaseUnusedImages);
         return clearComposerOnPromptStart ? false : true;
       };
       if (text.startsWith('/')) {
@@ -25230,23 +25177,9 @@ export function App({
       setModelActionBusy(true);
       sessionActions
         .setModel(modelId)
-        .then((result) => {
+        .then(() => {
           if (!owner.isCurrent()) return;
-          const summary = getModelSwitchSummary(result);
           setPendingModel(modelId);
-          if (summary) {
-            const displayName = getModelDisplayName(
-              connectionRef.current.models?.find(
-                (model) => model.id === modelId,
-              )?.label || summary.modelId,
-            );
-            store.dispatch({
-              type: 'debug',
-              text: serializeModelSwitchSummary(summary, displayName, t),
-              source: 'model_switch_summary',
-              data: summary,
-            });
-          }
         })
         .catch((error: unknown) => {
           if (!owner.isCurrent()) return;
@@ -25265,7 +25198,6 @@ export function App({
       sessionOwnerGuard,
       setPendingModel,
       selectWelcomeModel,
-      store,
       t,
     ],
   );
@@ -25953,11 +25885,11 @@ export function App({
             )),
       )
       .map((command) => {
+        if (getCommandDisplayCategory(command) !== 'skill') return command;
         const skillKey = skillDescriptionKey(command.name);
         if (!skillKey) return command;
         return {
           ...command,
-          displayCategory: 'skill' as const,
           description: t(skillKey),
         };
       });
@@ -30731,6 +30663,10 @@ export function App({
                             Boolean(connection.sessionId) &&
                             !hiddenCommands.has('btw'),
                           onImageIngestionNotice: pushToast,
+                          preparePastedImage:
+                            canInjectMidTurnMedia && !sessionWriteBlocked
+                              ? preparePastedImage
+                              : undefined,
                           onImagePreview: openImagePanel,
                           onAttachmentPreview: openAttachmentPanel,
                           onCycleMode: handleCycleMode,

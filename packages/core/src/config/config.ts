@@ -944,6 +944,8 @@ export interface ExtensionInstallMetadata {
     | 'archive-url'
     | 'snapshot';
   installId?: string;
+  /** Deterministic version locator key for multi-version store entries. */
+  versionKey?: string;
   credentialPersistence?: 'stored';
   originSource?: ExtensionOriginSource;
   releaseTag?: string; // Only present for github-release and npm installs.
@@ -7257,11 +7259,10 @@ export class Config {
         // folder this session left. Unlike the /clear path, `name`
         // follows: it is derived from the directory's basename, which is
         // exactly what changed here.
+        const projectRoot = this.storage.getProjectRoot();
+        const name = deriveSessionName(workDir, sessionId);
         await patchSessionRecord(
-          {
-            cwd: workDir,
-            name: deriveSessionName(workDir, sessionId),
-          },
+          { cwd: workDir, projectRoot, name },
           this.sessionRegistrySlot,
         );
       });
@@ -9450,20 +9451,20 @@ export class Config {
     const mcpServers = { ...(this.mcpServers || {}) };
     const extensions = this.getActiveExtensions();
     for (const extension of extensions) {
-      Object.entries(extension.config.mcpServers || {}).forEach(
-        ([key, server]) => {
-          if (mcpServers[key]) return;
-          mcpServers[key] = {
-            ...server,
-            extensionName: extension.config.name,
-            ...(extension.artifactGeneration !== undefined
-              ? {
-                  extensionArtifactRevision: `${extension.id}:${extension.artifactGeneration}`,
-                }
-              : {}),
-          };
-        },
-      );
+      Object.entries(
+        this.extensionManager.getRuntimeMcpServers(extension) ?? {},
+      ).forEach(([key, server]) => {
+        if (mcpServers[key]) return;
+        mcpServers[key] = {
+          ...server,
+          extensionName: extension.config.name,
+          ...(extension.artifactGeneration !== undefined
+            ? {
+                extensionArtifactRevision: `${extension.id}:${extension.artifactGeneration}`,
+              }
+            : {}),
+        };
+      });
     }
 
     // T2.8 — runtime layer wins over settings + extensions (shadow semantics)

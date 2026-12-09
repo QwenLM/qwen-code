@@ -45,15 +45,27 @@ import {
   completionStatus,
   moveCompletionSelection,
   startCompletion,
-  type Completion,
 } from '@codemirror/autocomplete';
 import { minimalSetup } from 'codemirror';
 import {
   isCoarsePointerDevice,
   useIsTouchComposer,
 } from './useIsTouchComposer';
+import {
+  clearCompletionHoverInfo,
+  hasCommandHoverInfo,
+  renderCompletionHoverInfo,
+} from './completion-hover-info.js';
 import type { CommandInfo } from '../adapters/types';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
+import {
+  discardPastedImage,
+  markPastedImagesSubmitted,
+  pastedImageUploadsBlockSubmit,
+  startPastedImageUploads,
+  usePastedImageUploadUpdates,
+  type PreparePastedImage,
+} from './pasted-image-uploads';
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useOptionalComposerWorkspace } from './useComposerWorkspace.js';
 import {
@@ -142,6 +154,7 @@ import type {
 } from '../customization';
 import { useWebShellPortalRoot } from '../portalRoot';
 import {
+  createImageIngestionLane,
   dedupeAttachmentName,
   extractFiles,
   extractFileTransfer,
@@ -200,120 +213,6 @@ function nextSlashSelectionIndex(
   if (count <= 0) return null;
   const delta = direction === 'up' ? -1 : 1;
   return (((selectedIndex + delta) % count) + count) % count;
-}
-
-function isSlashCommandCompletion(completion: Completion): boolean {
-  return (
-    typeof completion.apply === 'string' &&
-    completion.apply.trim().startsWith('/')
-  );
-}
-
-function hasCommandHoverInfo(completion: Completion): boolean {
-  return isSlashCommandCompletion(completion);
-}
-
-function getCompletionInfoTitle(completion: Completion): string {
-  if (typeof completion.apply === 'string') {
-    return completion.apply.trim();
-  }
-  return completion.displayLabel?.trim() || completion.label;
-}
-
-function clearCompletionHoverInfo(portal: Element) {
-  portal.querySelectorAll('.cm-completionInfo-hover').forEach((node) => {
-    node.remove();
-  });
-}
-
-function showCompletionHoverInfo(
-  anchor: HTMLElement,
-  completion: Completion,
-  event: MouseEvent,
-) {
-  if (!completion.detail || !hasCommandHoverInfo(completion)) return;
-  const portal = anchor.closest('[data-web-shell-tooltip-portal]');
-  if (!portal) return;
-
-  let info = portal.querySelector<HTMLElement>('.cm-completionInfo-hover');
-  if (!info) {
-    info = document.createElement('div');
-    info.className =
-      'cm-tooltip cm-completionInfo cm-completionInfo-hover cm-completionInfo-right-narrow';
-    portal.appendChild(info);
-  }
-  info.textContent = `${getCompletionInfoTitle(completion)}\n\n${completion.detail}`;
-  const hideTimerId = info.dataset['hideTimerId'];
-  if (hideTimerId) {
-    window.clearTimeout(Number(hideTimerId));
-    delete info.dataset['hideTimerId'];
-  }
-
-  const infoRect = info.getBoundingClientRect();
-  const offsetX = 18;
-  const offsetY = 12;
-  const padding = 12;
-  const viewportWidth = window.innerWidth;
-  const viewportHeight = window.innerHeight;
-  const preferredLeft = event.clientX + offsetX;
-  const left =
-    preferredLeft + infoRect.width + padding > viewportWidth
-      ? Math.max(padding, event.clientX - infoRect.width - offsetX)
-      : preferredLeft;
-  const top = Math.min(
-    Math.max(padding, event.clientY + offsetY),
-    Math.max(padding, viewportHeight - infoRect.height - padding),
-  );
-
-  info.style.position = 'fixed';
-  info.style.left = `${left}px`;
-  info.style.top = `${top}px`;
-  info.style.right = 'auto';
-  info.style.bottom = 'auto';
-}
-
-function scheduleClearCompletionHoverInfo(portal: Element) {
-  const info = portal.querySelector<HTMLElement>('.cm-completionInfo-hover');
-  if (!info) return;
-  const timerId = window.setTimeout(() => {
-    info.remove();
-  }, 180);
-  info.dataset['hideTimerId'] = String(timerId);
-  info.addEventListener(
-    'mouseenter',
-    () => {
-      window.clearTimeout(timerId);
-      delete info.dataset['hideTimerId'];
-    },
-    { once: true },
-  );
-  info.addEventListener(
-    'mouseleave',
-    () => {
-      info.remove();
-    },
-    { once: true },
-  );
-}
-
-function renderCompletionHoverInfo(completion: Completion): HTMLElement | null {
-  if (!completion.detail || !hasCommandHoverInfo(completion)) return null;
-  const anchor = document.createElement('span');
-  anchor.className = 'cm-command-hover-info-anchor';
-  anchor.setAttribute('aria-hidden', 'true');
-  queueMicrotask(() => {
-    const option = anchor.closest('li');
-    if (!option || option.hasAttribute('data-web-shell-hover-info')) return;
-    option.setAttribute('data-web-shell-hover-info', 'true');
-    option.addEventListener('mouseenter', (event) => {
-      showCompletionHoverInfo(anchor, completion, event);
-    });
-    option.addEventListener('mouseleave', () => {
-      const portal = anchor.closest('[data-web-shell-tooltip-portal]');
-      if (portal) scheduleClearCompletionHoverInfo(portal);
-    });
-  });
-  return anchor;
 }
 
 // ---- Tag serialization (shared) ----
@@ -1121,6 +1020,7 @@ export interface UseComposerCoreOptions {
   composerScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   attachmentsEnabled?: boolean;
   workspaceFeaturesEnabled?: boolean;
   fileReferenceActions?: AtMentionWorkspaceActions;
@@ -1132,6 +1032,7 @@ export interface UseComposerCoreOptions {
   onComposerTagClick?: ComposerTagClickHandler;
   onFileTagClick?: ComposerTagClickHandler;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
+  preparePastedImage?: PreparePastedImage;
   /**
    * Invoked when the user selects the @ panel's "Upload file" item, with the
    * directory currently being browsed and a callback that re-inserts the
@@ -1531,22 +1432,6 @@ export interface ComposerImageTransferHandlers {
   onDropCapture: DragEventHandler<HTMLDivElement>;
 }
 
-interface ImageIngestionLane {
-  generation: number;
-  tail: Promise<void>;
-  pendingBatches: number;
-  activeReaders: Set<FileReader>;
-}
-
-function createImageIngestionLane(generation: number): ImageIngestionLane {
-  return {
-    generation,
-    tail: Promise.resolve(),
-    pendingBatches: 0,
-    activeReaders: new Set(),
-  };
-}
-
 function createComposerMirrorRef(
   textareaRef: React.MutableRefObject<HTMLTextAreaElement | null>,
   hosts: React.MutableRefObject<Set<HTMLTextAreaElement>>,
@@ -1686,6 +1571,7 @@ export function useComposerCore(
     composerScopeKey,
     disableLegacyHistoryFallback = false,
     shellModeEnabled = true,
+    oneShotShellMode = false,
     attachmentsEnabled = true,
     workspaceFeaturesEnabled = true,
     fileReferenceActions,
@@ -1697,6 +1583,7 @@ export function useComposerCore(
     onComposerTagClick,
     onFileTagClick,
     onImageIngestionNotice,
+    preparePastedImage,
     onFileUploadRequest,
     workspaceUploadBusy = false,
     editorTheme,
@@ -2085,6 +1972,8 @@ export function useComposerCore(
   const [shellMode, setShellModeState] = useState(false);
   const shellModeEnabledRef = useRef(shellModeEnabled);
   shellModeEnabledRef.current = shellModeEnabled;
+  const oneShotShellModeRef = useRef(oneShotShellMode);
+  oneShotShellModeRef.current = oneShotShellMode;
   const setShellMode = useCallback<
     React.Dispatch<React.SetStateAction<boolean>>
   >((value) => {
@@ -2228,6 +2117,15 @@ export function useComposerCore(
     setShellMode((value) => !value);
     viewRef.current?.focus();
   }, [setShellMode]);
+  const enterShellModeFromBang = useCallback(() => {
+    if (!oneShotShellModeRef.current) {
+      toggleShellMode();
+      return;
+    }
+    onDismissFollowupRef.current?.();
+    setShellMode(true);
+    viewRef.current?.focus();
+  }, [setShellMode, toggleShellMode]);
   const [searchMode, setSearchMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchMatches, setSearchMatches] = useState<string[]>([]);
@@ -2241,6 +2139,9 @@ export function useComposerCore(
   const searchDraftRef = useRef('');
   const [pastedImages, setPastedImages] = useState<PromptImage[]>([]);
   const pastedImagesRef = useRef<PromptImage[]>([]);
+  const preparePastedImageRef = useRef(preparePastedImage);
+  preparePastedImageRef.current = preparePastedImage;
+  usePastedImageUploadUpdates();
   const [pastedFiles, setPastedFiles] = useState<PromptFile[]>([]);
   const pastedFilesRef = useRef<PromptFile[]>([]);
   // The text draft lives in localStorage; attachments need the roomier origin
@@ -2299,33 +2200,30 @@ export function useComposerCore(
   const [pendingImageBatchCount, setPendingImageBatchCount] = useState(0);
   const [imageDragActive, setImageDragActive] = useState(false);
   const imageDragDepthRef = useRef(0);
-  const imageIngestionLaneRef = useRef<ImageIngestionLane>(
-    createImageIngestionLane(0),
-  );
+  const imageIngestionLaneRef = useRef(createImageIngestionLane());
   const clearImageDragState = useCallback(() => {
     imageDragDepthRef.current = 0;
     setImageDragActive(false);
   }, []);
-  const resetImageIngestion = useCallback((updateState = true) => {
-    const previousLane = imageIngestionLaneRef.current;
-    imageIngestionLaneRef.current = createImageIngestionLane(
-      previousLane.generation + 1,
-    );
-    pastedImagesRef.current = [];
-    pastedFilesRef.current = [];
-    for (const reader of previousLane.activeReaders) {
-      reader.abort();
-    }
-    previousLane.activeReaders.clear();
-    imageDragDepthRef.current = 0;
-    if (updateState) {
-      setPastedImages([]);
-      setPastedFiles([]);
-      setPendingImageBatchCount(0);
-      setImageDragActive(false);
-    }
-    publishDraftIngestionRef.current();
-  }, []);
+  const resetImageIngestion = useCallback(
+    (updateState = true, keepUploads = false) => {
+      const previousLane = imageIngestionLaneRef.current;
+      imageIngestionLaneRef.current = createImageIngestionLane();
+      if (!keepUploads) pastedImagesRef.current.forEach(discardPastedImage);
+      pastedImagesRef.current = [];
+      pastedFilesRef.current = [];
+      previousLane.abortReaders();
+      imageDragDepthRef.current = 0;
+      if (updateState) {
+        setPastedImages([]);
+        setPastedFiles([]);
+        setPendingImageBatchCount(0);
+        setImageDragActive(false);
+      }
+      publishDraftIngestionRef.current();
+    },
+    [],
+  );
   const restoreDraftAttachments = useCallback(
     (
       key: string | undefined,
@@ -2548,7 +2446,7 @@ export function useComposerCore(
     t,
   ]);
   const enqueueExtractedTransfer = useCallback(
-    (transfer: ExtractedFileTransfer) => {
+    (transfer: ExtractedFileTransfer, pasted = false) => {
       if (!transfer.claimed) return false;
       if (!attachmentsEnabledRef.current) {
         emitImageIngestionNotice(
@@ -2567,17 +2465,12 @@ export function useComposerCore(
       lane.tail = lane.tail
         .then(async () => {
           if (imageIngestionLaneRef.current !== lane) return;
-          const readerLifecycle = {
-            onReaderCreated: (reader: FileReader) =>
-              lane.activeReaders.add(reader),
-            onReaderSettled: (reader: FileReader) =>
-              lane.activeReaders.delete(reader),
-            isCancelled: () => imageIngestionLaneRef.current !== lane,
-          };
           const imageResult = await readImageTransfer(
             transfer.imageCandidates,
             {
-              ...readerLifecycle,
+              onReaderCreated: lane.onReaderCreated,
+              onReaderSettled: lane.onReaderSettled,
+              isCancelled: () => imageIngestionLaneRef.current !== lane,
               maxBytes: MAX_IMAGE_ATTACHMENT_DATA_BYTES,
             },
           );
@@ -2589,6 +2482,11 @@ export function useComposerCore(
           if (imageResult.accepted.length > 0) {
             const next = [...pastedImagesRef.current, ...imageResult.accepted];
             pastedImagesRef.current = next;
+            if (pasted)
+              startPastedImageUploads(
+                imageResult.accepted,
+                preparePastedImageRef.current,
+              );
             setPastedImages(next);
           }
           if (fileResult.accepted.length > 0) {
@@ -2666,7 +2564,10 @@ export function useComposerCore(
   );
   const enqueueImageTransfer = useCallback(
     (dataTransfer: DataTransfer, source: 'paste' | 'drop') =>
-      enqueueExtractedTransfer(extractFileTransfer(dataTransfer, source)),
+      enqueueExtractedTransfer(
+        extractFileTransfer(dataTransfer, source),
+        source === 'paste',
+      ),
     [enqueueExtractedTransfer],
   );
   const ingestFiles = useCallback(
@@ -2756,7 +2657,7 @@ export function useComposerCore(
               transfer.imageCandidates.length === 1 &&
               transfer.fileCandidates.length === 0 &&
               transfer.rejected.length === 0 &&
-              enqueueExtractedTransfer(transfer)
+              enqueueExtractedTransfer(transfer, true)
             ) {
               event.preventDefault();
               event.stopPropagation();
@@ -2872,10 +2773,11 @@ export function useComposerCore(
     return () => {
       composerMountedRef.current = false;
       saveCurrentDraftRef.current();
+      const keepUploads = sharedDraftRef.current?.session.isShared;
       sharedDraftRef.current?.unsubscribe();
       sharedDraftRef.current = null;
       activeDraftAttachmentRestoreRef.current = null;
-      resetImageIngestion(false);
+      resetImageIngestion(false, keepUploads);
     };
   }, [resetImageIngestion]);
   function referenceDraft(
@@ -3111,6 +3013,7 @@ export function useComposerCore(
       activeDraftAttachmentRestoreRef.current !== null ||
       (sharedDraftRef.current?.session.pendingBatches ??
         imageIngestionLaneRef.current.pendingBatches) > 0 ||
+      pastedImageUploadsBlockSubmit(pastedImagesRef.current) ||
       workspaceUploadBusyRef.current,
     [],
   );
@@ -3744,7 +3647,8 @@ export function useComposerCore(
         applyingSharedDraftRef.current = false;
       }
     } else if (attachmentsEnabledRef.current) {
-      if (change === 'clear') resetImageIngestion();
+      // The old draft can clear after its images moved to a new session.
+      if (change === 'clear') resetImageIngestion(true, true);
       const attachments = session.attachments;
       pastedImagesRef.current = attachments.images;
       pastedFilesRef.current = attachments.files;
@@ -4573,6 +4477,7 @@ export function useComposerCore(
           (loadComposerDraft(key) ?? '') === draftTextAtSubmit &&
           composerDraftEdits.get(key) === draftAssignment.editsAtSubmit
         ) {
+          for (const image of pastedImagesAtSubmit) discardPastedImage(image);
           clearComposerDraftIfMatches(key, draftTextAtSubmit);
           forgetDraftAttachments(key);
         }
@@ -4600,10 +4505,12 @@ export function useComposerCore(
         return;
       }
       historyBrowseActiveRef.current = false;
+      if (isShellMode && oneShotShellModeRef.current) setShellMode(false);
 
       saveComposerDraft(submissionIdentity.draftStorageKey, '');
       if (draftAssignment.assignedSessionId)
         saveComposerDraft(currentIdentity.draftStorageKey, '');
+      for (const image of pastedImagesAtSubmit) discardPastedImage(image);
       forgetDraftAttachments(submissionIdentity.draftStorageKey);
       if (draftAssignment.assignedSessionId)
         forgetDraftAttachments(currentIdentity.draftStorageKey);
@@ -4764,6 +4671,7 @@ export function useComposerCore(
         return true;
       }
       if (pastedImagesRef.current.length > 0) {
+        discardPastedImage(pastedImagesRef.current.at(-1)!);
         const next = pastedImagesRef.current.slice(0, -1);
         pastedImagesRef.current = next;
         setPastedImages(next);
@@ -5380,7 +5288,7 @@ export function useComposerCore(
             view.state.doc.toString() === '' &&
             completionStatus(view.state) !== 'active'
           ) {
-            toggleShellMode();
+            enterShellModeFromBang();
             return true;
           }
           if (
@@ -5495,6 +5403,7 @@ export function useComposerCore(
 
     if (!sessionChanged && !workspaceChanged) return;
     const previousReferences = referenceDraft(view);
+    const keepUploads = sharedDraftRef.current?.session.isShared;
     if (draftStorageChanged) {
       cancelDeferredDraftReferences();
       sharedDraftRef.current?.unsubscribe();
@@ -5591,7 +5500,7 @@ export function useComposerCore(
       return;
     }
 
-    if (draftStorageChanged) resetImageIngestion();
+    if (draftStorageChanged) resetImageIngestion(true, keepUploads);
     endBrowseAndSearch();
 
     const currentText = view
@@ -5963,7 +5872,7 @@ export function useComposerCore(
         shellModeEnabledRef.current &&
         view.state.doc.toString() === ''
       ) {
-        toggleShellMode();
+        enterShellModeFromBang();
         return;
       }
       const selection = view.state.selection.main;
@@ -5996,7 +5905,7 @@ export function useComposerCore(
     searchMode,
     dialogOpen,
     refreshSlashMenuForView,
-    toggleShellMode,
+    enterShellModeFromBang,
   ]);
 
   // ---- Imperative methods ----
@@ -6715,29 +6624,21 @@ export function useComposerCore(
   );
 
   const retryLast = useCallback(() => {
-    if (
-      disabledRef.current ||
-      submitDisabledRef.current ||
-      activeDraftAttachmentRestoreRef.current !== null ||
-      (sharedDraftRef.current?.session.pendingBatches ??
-        imageIngestionLaneRef.current.pendingBatches) > 0 ||
-      workspaceUploadBusyRef.current
-    ) {
-      return;
-    }
+    if (submitGuardsBlock()) return;
     const last = historyActionsRef.current.getLastEntry(
       (e) => !e.startsWith('/') && !e.startsWith('!'),
     );
     if (!last) return;
     const accepted = onSubmitRef.current(last);
     if (accepted === false) return;
+    for (const image of pastedImagesRef.current) discardPastedImage(image);
     pastedImagesRef.current = [];
     pastedFilesRef.current = [];
     restoredInputAnnotationsRef.current = [];
     setPastedImages([]);
     setPastedFiles([]);
     forgetDraftAttachments(draftIdentityRef.current.storageKey);
-  }, [forgetDraftAttachments]);
+  }, [forgetDraftAttachments, submitGuardsBlock]);
 
   const replaceEditorText = useCallback(
     (text: string) => {
@@ -6784,6 +6685,7 @@ export function useComposerCore(
     };
 
     if (input.clearAttachments) {
+      for (const image of pastedImagesRef.current) discardPastedImage(image);
       pastedImagesRef.current = [];
       pastedFilesRef.current = [];
       restoredInputAnnotationsRef.current = [];
@@ -6928,16 +6830,7 @@ export function useComposerCore(
 
   const submitSearchMatch = useCallback(
     (match: string) => {
-      if (
-        disabledRef.current ||
-        submitDisabledRef.current ||
-        activeDraftAttachmentRestoreRef.current !== null ||
-        (sharedDraftRef.current?.session.pendingBatches ??
-          imageIngestionLaneRef.current.pendingBatches) > 0 ||
-        workspaceUploadBusyRef.current
-      ) {
-        return;
-      }
+      if (submitGuardsBlock()) return;
       const view = viewRef.current;
       if (!view && !isTouchComposer) return;
       closeSearch(false);
@@ -6950,10 +6843,50 @@ export function useComposerCore(
       if (!text) return;
       const images = pastedImagesRef.current;
       const files = pastedFilesRef.current;
+      // Managed shell admission is asynchronous, so the selected match stays
+      // in the editor as the live draft until the host accepts; a refused
+      // admission never calls this and leaves the draft intact. Capture the
+      // submitted draft identity and revision so a late acceptance never
+      // clears newer edits the user typed while admission was pending.
+      const draftStorageKey = draftIdentityRef.current.storageKey;
+      let editsAtSubmit: number | undefined;
+      let armed = false;
+      let committed = false;
+      const commitAccepted = () => {
+        if (committed) return;
+        committed = true;
+        onDismissFollowupRef.current?.();
+        shellHistoryActionsRef.current.push(text);
+        shellHistoryActionsRef.current.reset();
+        historyDraftComposerTagsRef.current.shell = null;
+        const currentView = viewRef.current;
+        const editorText = currentView
+          ? currentView.state.doc.toString()
+          : mobileTextRef.current;
+        if (
+          armed &&
+          (draftIdentityRef.current.storageKey !== draftStorageKey ||
+            editorText !== match ||
+            (draftStorageKey !== undefined &&
+              composerDraftEdits.get(draftStorageKey) !== editsAtSubmit))
+        ) {
+          return;
+        }
+        if (oneShotShellModeRef.current) setShellMode(false);
+        for (const image of images) discardPastedImage(image);
+        pastedImagesRef.current = [];
+        pastedFilesRef.current = [];
+        restoredInputAnnotationsRef.current = [];
+        setPastedImages([]);
+        setPastedFiles([]);
+        forgetDraftAttachments(draftStorageKey);
+        replaceEditorText('');
+      };
       const accepted = onSubmitRef.current(
         `!${text}`,
         images.length > 0 ? [...images] : undefined,
         files.length > 0 ? [...files] : undefined,
+        commitAccepted,
       );
       if (accepted === false) {
         restoreSelectedHistoryMatch(match);
@@ -6962,19 +6895,13 @@ export function useComposerCore(
         // re-arm persistence and schedule the save explicitly.
         historyBrowseActiveRef.current = false;
         scheduleDraftSaveRef.current();
+        armed = true;
+        editsAtSubmit = draftStorageKey
+          ? composerDraftEdits.get(draftStorageKey)
+          : undefined;
         return;
       }
-      onDismissFollowupRef.current?.();
-      shellHistoryActionsRef.current.push(text);
-      shellHistoryActionsRef.current.reset();
-      historyDraftComposerTagsRef.current.shell = null;
-      pastedImagesRef.current = [];
-      pastedFilesRef.current = [];
-      restoredInputAnnotationsRef.current = [];
-      setPastedImages([]);
-      setPastedFiles([]);
-      forgetDraftAttachments(draftIdentityRef.current.storageKey);
-      replaceEditorText('');
+      commitAccepted();
     },
     [
       closeSearch,
@@ -6982,6 +6909,8 @@ export function useComposerCore(
       isTouchComposer,
       replaceEditorText,
       restoreSelectedHistoryMatch,
+      setShellMode,
+      submitGuardsBlock,
     ],
   );
 
@@ -7041,6 +6970,8 @@ export function useComposerCore(
 
   const removeImage = useCallback(
     (index: number) => {
+      const image = pastedImagesRef.current[index];
+      if (image) discardPastedImage(image);
       const next = pastedImagesRef.current.filter((_, idx) => idx !== index);
       pastedImagesRef.current = next;
       setPastedImages(next);
@@ -7096,6 +7027,7 @@ export function useComposerCore(
     submitDisabled ||
     draftAttachmentsRestoring ||
     pendingImageBatchCount > 0 ||
+    pastedImageUploadsBlockSubmit(pastedImages) ||
     workspaceUploadBusy;
   const canSubmit = !submitBlocked && hasContent;
   const showShortcutHints =
@@ -7109,6 +7041,7 @@ export function useComposerCore(
 
   const restoreImages = useCallback(
     (images: readonly PromptImage[]) => {
+      markPastedImagesSubmitted(images, false);
       const next = [...pastedImagesRef.current, ...images];
       pastedImagesRef.current = next;
       setPastedImages(next);

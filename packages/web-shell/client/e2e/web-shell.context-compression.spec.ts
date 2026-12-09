@@ -512,8 +512,8 @@ test('@smoke a compression outcome replaces the daemon sentence and refreshes th
     meta: Record<string, unknown>,
   ) => ({
     id,
-    v: 1,
-    type: 'session_update',
+    v: 1 as const,
+    type: 'session_update' as const,
     data: {
       update: {
         sessionUpdate: 'agent_message_chunk',
