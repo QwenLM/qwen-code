@@ -803,7 +803,7 @@ describe('SessionPrBadge', () => {
     }
   });
 
-  it('shows a static muted CI running indicator and matching legend entry while checks are pending, including alongside approved', () => {
+  it('shows a static muted Checks pending indicator and matching legend entry while checks are pending, including alongside approved', () => {
     const { container, root } = mountRoot();
     const renderWith = (entry: DaemonSessionPrInfo) => {
       act(() => {
@@ -867,7 +867,7 @@ describe('SessionPrBadge', () => {
         container.querySelector('[data-pr-signal="approved"]'),
       ).not.toBeNull();
       expect(container.querySelector('[data-pr-signal="ci"]')).toBeNull();
-      expect(anchor.getAttribute('aria-label')).toContain('CI running');
+      expect(anchor.getAttribute('aria-label')).toContain('Checks pending');
       expect(anchor.getAttribute('aria-label')).toContain('Approved');
 
       // Legend tooltip mirrors the exact icon and tone.
@@ -881,7 +881,7 @@ describe('SessionPrBadge', () => {
       const tooltipPendingRow = tooltip?.querySelector<HTMLElement>(
         '[data-pr-signal="ci_pending"]',
       );
-      expect(tooltipPendingRow?.textContent).toContain('CI running');
+      expect(tooltipPendingRow?.textContent).toContain('Checks pending');
       expect(
         tooltipPendingRow
           ?.querySelector('svg')
@@ -994,7 +994,7 @@ describe('SessionPrBadge', () => {
     ).toContain('Merge conflict');
     expect(
       tooltip?.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
-    ).toContain('CI running');
+    ).toContain('Checks pending');
     expect(
       tooltip?.querySelector('[data-pr-signal="changes_requested"]')
         ?.textContent,
