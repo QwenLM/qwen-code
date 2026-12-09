@@ -2020,11 +2020,14 @@ export function useComposerCore(
   const shellModeRef = useRef(shellMode);
   shellModeRef.current = shellMode;
   const [composerTags, setComposerTagsState] = useState<WebShellComposerTag[]>(
-    () =>
-      persistFileReferences
-        ? (loadComposerDraftData(composerDraftStorageKey, isTouchComposer)
-            ?.tags ?? [])
-        : [],
+    () => {
+      // Without persistFileReferences only quote chips round-trip: file
+      // references are never stored in the draft.
+      const stored =
+        loadComposerDraftData(composerDraftStorageKey, isTouchComposer)?.tags ??
+        [];
+      return persistFileReferences ? stored : stored.filter(isQuoteComposerTag);
+    },
   );
   const composerTagsRef = useRef<WebShellComposerTag[]>([]);
   composerTagsRef.current = composerTags;
@@ -2792,26 +2795,6 @@ export function useComposerCore(
       resetImageIngestion(false, keepUploads);
     };
   }, [resetImageIngestion]);
-  const [composerTags, setComposerTagsState] = useState<WebShellComposerTag[]>(
-    () => {
-      // Without persistFileReferences only quote chips round-trip: file
-      // references are never stored in the draft.
-      const stored =
-        loadComposerDraftData(composerDraftStorageKey, isTouchComposer)?.tags ??
-        [];
-      return persistFileReferences ? stored : stored.filter(isQuoteComposerTag);
-    },
-  );
-  const composerTagsRef = useRef<WebShellComposerTag[]>([]);
-  composerTagsRef.current = composerTags;
-  const setComposerTags = useCallback<typeof setComposerTagsState>((update) => {
-    markComposerDraftEdited(draftIdentityRef.current.storageKey);
-    const next =
-      typeof update === 'function' ? update(composerTagsRef.current) : update;
-    composerTagsRef.current = next;
-    setComposerTagsState(next);
-    publishDraftContentRef.current();
-  }, []);
   // A quote chip shows its fragment but carries the `<quoted-message>` fence,
   // which a shell reads as redirections and comments. A draft holding one
   // must not become a shell command line, so shell mode waits for its removal.
