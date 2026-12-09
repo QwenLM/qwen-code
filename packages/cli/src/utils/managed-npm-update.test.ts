@@ -1104,6 +1104,45 @@ describe('managed npm update', () => {
   );
 
   it.skipIf(!currentNativePkg)(
+    'discloses the host-wide scope and prefers a single-install override in the remedy',
+    async () => {
+      const root = makeTemporaryDirectory();
+      const bootstrap = writeBaseInstallation(root);
+      const spawnFn = vi.fn(
+        (
+          _command: string,
+          args: readonly string[],
+        ): ReturnType<typeof spawn> => {
+          const stagingDir = args[args.indexOf('--prefix') + 1]!;
+          writeInstallation(stagingDir, '2.0.0', {
+            declareNativeVersion: '2.0.0',
+          });
+          const child = new EventEmitter();
+          queueMicrotask(() => child.emit('close', 0));
+          return child as ReturnType<typeof spawn>;
+        },
+      );
+
+      const message = await stageManagedNpmUpdate(
+        '2.0.0',
+        bootstrap,
+        path.join(root, 'updates'),
+        spawnFn as unknown as typeof spawn,
+      ).then(
+        () => '',
+        (error: unknown) =>
+          error instanceof Error ? error.message : String(error),
+      );
+      // The option this file refuses to pass must not be recommended as a
+      // persistent user setting without saying it applies to every package.
+      expect(message).toContain('host-wide');
+      expect(message).toContain('not just @qwen-code');
+      expect(message).toContain('npm_config_replace_registry_host=never');
+      expect(message).toContain('over persisting it in ~/.npmrc');
+    },
+  );
+
+  it.skipIf(!currentNativePkg)(
     'rejects direct activation when a staged payload omits its declared native package',
     async () => {
       const root = makeTemporaryDirectory();

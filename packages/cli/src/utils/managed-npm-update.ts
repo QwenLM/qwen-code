@@ -152,9 +152,11 @@ function resolveNpmGlobalConfigPath(): string {
 }
 
 // Both mirror-lag paths (a failed explicit retry, and npm silently skipping an
-// unsynced optional dependency) must name the same remedy.
+// unsynced optional dependency) must name the same remedy. The remedy must not
+// recommend persisting a host-wide option: this file refuses to pass that same
+// option to its own install because pacote applies it to every package.
 const NATIVE_MIRROR_GUIDANCE =
-  'your npm registry mirror may not have synced it yet; wait for the mirror to sync, or point the scope at a registry that has it by setting `@qwen-code:registry=https://registry.npmjs.org` and `replace-registry-host=never` in ~/.npmrc';
+  'your npm registry mirror may not have synced it yet; wait for the mirror to sync, or point the scope at a registry that has it (`@qwen-code:registry=https://registry.npmjs.org`). If its packuments still name public tarball hosts, `replace-registry-host=never` is host-wide — it reroutes every package you install, not just @qwen-code — so prefer a single-install `npm_config_replace_registry_host=never` over persisting it in ~/.npmrc';
 
 function readBaseInstallation(bootstrapPath: string): {
   version: string;

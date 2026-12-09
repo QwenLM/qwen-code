@@ -2883,6 +2883,15 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
       message:
         'Native session-scan helper (@qwen-code/native-linux-x64) is unavailable; falling back to JavaScript scanners.',
     });
+
+    // The rollup is pushed above the detail=full branch, so it must also fire
+    // on the expensive detail — summary-only coverage would miss a section.
+    const full = await buildDaemonStatusResponse('full', {
+      ...makeOptions(),
+      getNativeScannerHealth: getHealth,
+    });
+    expect(full.status).toBe('warning');
+    expect(full.issues).toContainEqual(degraded.issues[0]);
   });
 
   it('omits native_scanner_unavailable when healthy, disabled, or not shipped for the target', async () => {
