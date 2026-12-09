@@ -4,11 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawn as nodeSpawn } from 'node:child_process';
 import fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  resetSessionPromptTimeScannerCacheForTesting,
+  setSessionPromptTimeScanSpawnForTesting,
+  type SessionPromptTimeScanSpawn,
+} from '@qwen-code/qwen-code-core/services/session-prompt-time-scanner.js';
+import { resolveSessionScanner } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import {
   SessionOrganizationService,
   GROUP_COLOR_OPTIONS,
@@ -3462,6 +3469,141 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       expect(res.sessions.map((s) => s.sessionId)).toEqual([sidPage2]);
     } finally {
       listSpy.mockRestore();
+    }
+  });
+
+  it('batches cold sortBy=lastUserPromptAt enrichment into a single Rust helper spawn and matches JS order', async () => {
+    const hasHelper = Boolean(resolveSessionScanner());
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    const fixtures = [
+      {
+        sid: '00000000-0000-4000-8000-000000000961',
+        ts: '2026-06-01T01:00:00.000Z',
+        mtime: new Date('2026-06-01T05:00:00.000Z'),
+      },
+      {
+        sid: '00000000-0000-4000-8000-000000000962',
+        ts: '2026-06-01T03:00:00.000Z',
+        mtime: new Date('2026-06-01T04:00:00.000Z'),
+      },
+      {
+        sid: '00000000-0000-4000-8000-000000000963',
+        ts: '2026-06-01T02:00:00.000Z',
+        mtime: new Date('2026-06-01T06:00:00.000Z'),
+      },
+    ];
+    for (const f of fixtures) {
+      const fp = path.join(chats, `${f.sid}.jsonl`);
+      await fs.writeFile(
+        fp,
+        `${JSON.stringify({
+          uuid: `u-${f.sid}`,
+          parentUuid: null,
+          sessionId: f.sid,
+          timestamp: f.ts,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `Prompt ${f.sid}` }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      await fs.utimes(fp, f.mtime, f.mtime);
+    }
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+
+    const prevMinFiles = process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'];
+    const prevMinBytes = process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+    const prevDisable = process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+    let spawnCount = 0;
+    try {
+      // JS baseline (without persisting sidecars so the Rust arm runs cold)
+      process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = '1';
+      const jsRes = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { sortBy: 'lastUserPromptAt', size: 20 },
+        { runtimeBaseDir, allowSidecarWrite: false },
+      );
+
+      // Rust batched fast track (single spawn for all 3 cold sessions)
+      delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+      process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = '2';
+      process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+      resetSessionTranscriptIndexCacheForTest();
+      clearPersistedSessionListCacheForTest();
+      resetSessionPromptTimeScannerCacheForTesting();
+      setSessionPromptTimeScanSpawnForTesting(((
+        ...args: Parameters<typeof nodeSpawn>
+      ) => {
+        spawnCount += 1;
+        return nodeSpawn(...args);
+      }) as SessionPromptTimeScanSpawn);
+
+      const rustRes = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { sortBy: 'lastUserPromptAt', size: 20 },
+        { runtimeBaseDir },
+      );
+
+      expect(rustRes.sessions.map((s) => s.sessionId)).toEqual([
+        fixtures[1]!.sid,
+        fixtures[2]!.sid,
+        fixtures[0]!.sid,
+      ]);
+      expect(
+        rustRes.sessions.map((s) => ({
+          id: s.sessionId,
+          ts: s.lastUserPromptAt,
+        })),
+      ).toEqual(
+        jsRes.sessions.map((s) => ({
+          id: s.sessionId,
+          ts: s.lastUserPromptAt,
+        })),
+      );
+      if (hasHelper) {
+        expect(spawnCount).toBe(1);
+      }
+
+      // Repeat call after sidecars are written must NOT spawn Rust again.
+      resetSessionTranscriptIndexCacheForTest();
+      clearPersistedSessionListCacheForTest();
+      const repeatRes = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { sortBy: 'lastUserPromptAt', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(repeatRes.sessions.map((s) => s.sessionId)).toEqual(
+        rustRes.sessions.map((s) => s.sessionId),
+      );
+      if (hasHelper) {
+        expect(spawnCount).toBe(1);
+      }
+    } finally {
+      resetSessionPromptTimeScannerCacheForTesting();
+      if (prevMinFiles === undefined) {
+        delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'];
+      } else {
+        process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = prevMinFiles;
+      }
+      if (prevMinBytes === undefined) {
+        delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+      } else {
+        process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = prevMinBytes;
+      }
+      if (prevDisable === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = prevDisable;
+      }
     }
   });
 });

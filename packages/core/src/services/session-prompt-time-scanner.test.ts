@@ -1,0 +1,1430 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync } from 'node:child_process';
+import * as crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  ARTIFACT_RECORD_SUBTYPES,
+  NON_CONVERSATION_RECORD_SUBTYPES,
+} from '../utils/transcript-records.js';
+import type { ChatRecord } from './chatRecordingService.js';
+import { USER_PROMPT_ALLOWED_SUBTYPES } from './last-user-prompt-time.js';
+import {
+  RUST_PROMPT_TIME_SCAN_DEFAULT_MIN_BYTES,
+  RUST_PROMPT_TIME_SCAN_DEFAULT_MIN_FILES,
+  SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+  collectPromptTimeScanBatchCandidates,
+  getActivePromptTimeScanBatchLookup,
+  getRustPromptTimeScanMinBytes,
+  getRustPromptTimeScanMinFiles,
+  hasRustPromptTimeScanHelper,
+  isRustPromptTimeScanDisabled,
+  resetSessionPromptTimeScannerCacheForTesting,
+  runWithPromptTimeScanBatch,
+  scanSessionPromptTimesBatchWithRust,
+  setSessionPromptTimeScanSpawnForTesting,
+  startPromptTimeScanBatch,
+  tryScanPromptTimeWithRust,
+  verifyAndExtendPromptPrefixSha256,
+  type SessionPromptTimeScanSpawn,
+} from './session-prompt-time-scanner.js';
+import {
+  buildPromptUuidBloom,
+  readSessionPromptTimeSidecarAsync,
+  sessionPromptTimeSidecarPath,
+} from './session-prompt-time-sidecar.js';
+import {
+  resetSessionScannerCacheForTesting,
+  resolveSessionScanner,
+} from './session-scanner.js';
+import {
+  SessionTranscriptPageTooLargeError,
+  SessionTranscriptReader,
+  SessionTranscriptTooLargeError,
+  resetSessionTranscriptIndexCacheForTest,
+  setSessionTranscriptAvailableHeapBudgetForTest,
+  setSessionTranscriptMaxLineBytesForTest,
+  setSessionTranscriptPromptTimeScanModeHookForTest,
+  setSessionTranscriptReadStreamBytesHookForTest,
+  type PromptTimeScanModeEvent,
+} from './session-transcript-reader.js';
+import { Storage } from '../config/storage.js';
+
+function createFakeChild() {
+  const child = new EventEmitter() as EventEmitter & {
+    stdin: PassThrough;
+    stdout: PassThrough;
+    kill: ReturnType<typeof vi.fn>;
+  };
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.kill = vi.fn(() => true);
+  return child;
+}
+
+describe('session-prompt-time-scanner protocol and guards', () => {
+  let fakeBinDir: string;
+  const savedEnv: Record<string, string | undefined> = {};
+  const envKeys = [
+    'QWEN_DISABLE_RUST_SESSION_SCAN',
+    'QWEN_DISABLE_RUST_PROMPT_TIME_SCAN',
+    'QWEN_PROMPT_TIME_SCAN_MIN_BYTES',
+    'QWEN_PROMPT_TIME_SCAN_MIN_FILES',
+    'QWEN_DISABLE_RUST_TRANSCRIPT_INDEX',
+    'QWEN_HOME',
+  ];
+
+  async function makeFakeBinary(name: string): Promise<string> {
+    const p = path.join(fakeBinDir, name);
+    await fs.writeFile(p, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    return p;
+  }
+
+  beforeEach(async () => {
+    for (const k of envKeys) {
+      savedEnv[k] = process.env[k];
+      delete process.env[k];
+    }
+    resetSessionPromptTimeScannerCacheForTesting();
+    resetSessionScannerCacheForTesting();
+    fakeBinDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-prompt-time-fakebin-'),
+    );
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    for (const k of envKeys) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+    resetSessionPromptTimeScannerCacheForTesting();
+    resetSessionScannerCacheForTesting();
+    resetSessionTranscriptIndexCacheForTest();
+    setSessionTranscriptMaxLineBytesForTest(undefined);
+    setSessionTranscriptAvailableHeapBudgetForTest(undefined);
+    setSessionTranscriptPromptTimeScanModeHookForTest(undefined);
+    setSessionTranscriptReadStreamBytesHookForTest(undefined);
+    await fs.rm(fakeBinDir, { recursive: true, force: true });
+  });
+
+  it('honors env switches and validates threshold bounds', () => {
+    expect(isRustPromptTimeScanDisabled()).toBe(false);
+    expect(getRustPromptTimeScanMinBytes()).toBe(
+      RUST_PROMPT_TIME_SCAN_DEFAULT_MIN_BYTES,
+    );
+    expect(getRustPromptTimeScanMinFiles()).toBe(
+      RUST_PROMPT_TIME_SCAN_DEFAULT_MIN_FILES,
+    );
+
+    process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = '1';
+    expect(isRustPromptTimeScanDisabled()).toBe(true);
+    process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = 'true';
+    expect(isRustPromptTimeScanDisabled()).toBe(true);
+    delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+    process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = '1';
+    expect(isRustPromptTimeScanDisabled()).toBe(true);
+    delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = '1';
+    expect(getRustPromptTimeScanMinBytes()).toBe(0);
+    expect(getRustPromptTimeScanMinFiles()).toBe(1);
+
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '-5';
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = 'NaN';
+    expect(getRustPromptTimeScanMinBytes()).toBe(
+      RUST_PROMPT_TIME_SCAN_DEFAULT_MIN_BYTES,
+    );
+    expect(getRustPromptTimeScanMinFiles()).toBe(
+      RUST_PROMPT_TIME_SCAN_DEFAULT_MIN_FILES,
+    );
+  });
+
+  it('short-circuits lone UTF-16 surrogates to fallback without spawning', async () => {
+    const fakeBin = await makeFakeBinary('bin-surrogate');
+    const spawnSpy = vi.fn();
+    setSessionPromptTimeScanSpawnForTesting(
+      spawnSpy as unknown as SessionPromptTimeScanSpawn,
+    );
+    const result = await scanSessionPromptTimesBatchWithRust(
+      [
+        {
+          key: 'bad\uD800key',
+          filePath: '/tmp/a.jsonl',
+          expectedSessionId: 's1',
+          expectedSize: 10,
+        },
+        {
+          key: 'k2',
+          filePath: '/tmp/\uDC00bad.jsonl',
+          expectedSessionId: 's2',
+          expectedSize: 10,
+        },
+      ],
+      {
+        maxLineBytes: 1024,
+        maxIndexBytes: 1024 * 1024,
+        binaryPath: fakeBin,
+      },
+    );
+    expect(spawnSpy).not.toHaveBeenCalled();
+    expect(result?.get('bad\uD800key')).toEqual({
+      key: 'bad\uD800key',
+      status: 'fallback',
+    });
+    expect(result?.get('k2')).toEqual({ key: 'k2', status: 'fallback' });
+  });
+
+  it('retires helper permanently on exit code 2/126/127 and ENOENT, but NOT on exit 1 or malformed protocol', async () => {
+    const binTransient = await makeFakeBinary('bin-transient');
+    const binExit2 = await makeFakeBinary('bin-exit2');
+    const binEnoent = await makeFakeBinary('bin-enoent');
+    // 1. Exit code 1 (transient) does NOT retire.
+    let spawnCount = 0;
+    setSessionPromptTimeScanSpawnForTesting((() => {
+      spawnCount += 1;
+      const child = createFakeChild();
+      queueMicrotask(() => {
+        child.stdout.end();
+        child.emit('close', 1, null);
+      });
+      return child;
+    }) as unknown as SessionPromptTimeScanSpawn);
+
+    const req = [
+      {
+        key: 'k1',
+        filePath: '/tmp/a.jsonl',
+        expectedSessionId: 's1',
+        expectedSize: 100,
+      },
+    ];
+    const opts = {
+      maxLineBytes: 1024,
+      maxIndexBytes: 1024 * 1024,
+      binaryPath: binTransient,
+    };
+    expect(
+      await scanSessionPromptTimesBatchWithRust(req, opts),
+    ).toBeUndefined();
+    expect(
+      await scanSessionPromptTimesBatchWithRust(req, opts),
+    ).toBeUndefined();
+    expect(spawnCount).toBe(2);
+
+    // 2. Exit code 2 (permanent usage/version mismatch) DOES retire.
+    spawnCount = 0;
+    setSessionPromptTimeScanSpawnForTesting((() => {
+      spawnCount += 1;
+      const child = createFakeChild();
+      queueMicrotask(() => {
+        child.stdout.end();
+        child.emit('close', 2, null);
+      });
+      return child;
+    }) as unknown as SessionPromptTimeScanSpawn);
+    const permOpts = { ...opts, binaryPath: binExit2 };
+    expect(
+      await scanSessionPromptTimesBatchWithRust(req, permOpts),
+    ).toBeUndefined();
+    expect(
+      await scanSessionPromptTimesBatchWithRust(req, permOpts),
+    ).toBeUndefined();
+    expect(spawnCount).toBe(1);
+    expect(hasRustPromptTimeScanHelper(binExit2)).toBe(false);
+
+    // 3. ENOENT spawn error retires.
+    spawnCount = 0;
+    setSessionPromptTimeScanSpawnForTesting((() => {
+      spawnCount += 1;
+      const child = createFakeChild();
+      queueMicrotask(() => {
+        const err = Object.assign(new Error('missing'), { code: 'ENOENT' });
+        child.emit('error', err);
+      });
+      return child;
+    }) as unknown as SessionPromptTimeScanSpawn);
+    const enoentOpts = { ...opts, binaryPath: binEnoent };
+    expect(
+      await scanSessionPromptTimesBatchWithRust(req, enoentOpts),
+    ).toBeUndefined();
+    expect(
+      await scanSessionPromptTimesBatchWithRust(req, enoentOpts),
+    ).toBeUndefined();
+    expect(spawnCount).toBe(1);
+  });
+
+  it('rejects malformed frames, invalid SHA-256, invalid Bloom, duplicate keys, and missing done', async () => {
+    const binProto = await makeFakeBinary('bin-proto');
+    const validSha = 'a'.repeat(64);
+    const validBloom = buildPromptUuidBloom(['u1'], 1)!;
+    const badStreams = [
+      // Missing header
+      `{"type":"result","key":"k1","status":"empty","estimatedBytes":400}\n{"type":"done"}\n`,
+      // Missing done
+      `{"version":1,"type":"header"}\n{"type":"result","key":"k1","status":"empty","estimatedBytes":400}\n`,
+      // Duplicate done
+      `{"version":1,"type":"header"}\n{"type":"result","key":"k1","status":"empty","estimatedBytes":400}\n{"type":"done"}\n{"type":"done"}\n`,
+      // Duplicate key
+      `{"version":1,"type":"header"}\n{"type":"result","key":"k1","status":"empty","estimatedBytes":400}\n{"type":"result","key":"k1","status":"empty","estimatedBytes":400}\n{"type":"done"}\n`,
+      // Unknown key
+      `{"version":1,"type":"header"}\n{"type":"result","key":"unknown","status":"empty","estimatedBytes":400}\n{"type":"done"}\n`,
+      // Bad SHA-256
+      `{"version":1,"type":"header"}\n${JSON.stringify({ type: 'result', key: 'k1', status: 'ok', lastUserPromptAt: null, leafUuid: 'u1', firstRecordOwner: { sessionId: 's1' }, prefixSha256: 'not-hex', estimatedBytes: 400 })}\n{"type":"done"}\n`,
+      // Bad Bloom
+      `{"version":1,"type":"header"}\n${JSON.stringify({ type: 'result', key: 'k1', status: 'ok', lastUserPromptAt: null, leafUuid: 'u1', firstRecordOwner: { sessionId: 's1' }, prefixSha256: validSha, prefixUuidBloom: { bits: '!!!', hashes: 7, count: 1 }, estimatedBytes: 400 })}\n{"type":"done"}\n`,
+      // Missing estimatedBytes on ok
+      `{"version":1,"type":"header"}\n${JSON.stringify({ type: 'result', key: 'k1', status: 'ok', lastUserPromptAt: null, leafUuid: 'u1', firstRecordOwner: { sessionId: 's1' }, prefixSha256: validSha, prefixUuidBloom: validBloom })}\n{"type":"done"}\n`,
+    ];
+
+    for (const stream of badStreams) {
+      let spawned = false;
+      setSessionPromptTimeScanSpawnForTesting((() => {
+        spawned = true;
+        const child = createFakeChild();
+        queueMicrotask(() => {
+          child.stdout.end(stream);
+          child.emit('close', 0, null);
+        });
+        return child;
+      }) as unknown as SessionPromptTimeScanSpawn);
+
+      const res = await scanSessionPromptTimesBatchWithRust(
+        [
+          {
+            key: 'k1',
+            filePath: '/tmp/a.jsonl',
+            expectedSessionId: 's1',
+            expectedSize: 100,
+          },
+        ],
+        {
+          maxLineBytes: 1024,
+          maxIndexBytes: 1024 * 1024,
+          binaryPath: binProto,
+        },
+      );
+      expect(spawned).toBe(true);
+      expect(res).toBeUndefined();
+    }
+    // Protocol errors must not retire the binary.
+    expect(hasRustPromptTimeScanHelper(binProto)).toBe(true);
+  });
+
+  it('kills stalled helper via inactivity watchdog and honors AbortSignal without retiring binary', async () => {
+    const binStall = await makeFakeBinary('bin-stall');
+    const binAbort = await makeFakeBinary('bin-abort');
+    vi.useFakeTimers();
+    const stalledChild = createFakeChild();
+    setSessionPromptTimeScanSpawnForTesting(
+      (() => stalledChild) as unknown as SessionPromptTimeScanSpawn,
+    );
+    const pendingTimeout = scanSessionPromptTimesBatchWithRust(
+      [
+        {
+          key: 'k1',
+          filePath: '/tmp/a.jsonl',
+          expectedSessionId: 's1',
+          expectedSize: 100,
+        },
+      ],
+      {
+        maxLineBytes: 1024,
+        maxIndexBytes: 1024 * 1024,
+        binaryPath: binStall,
+      },
+    );
+    await vi.advanceTimersByTimeAsync(SESSION_SCAN_INACTIVITY_TIMEOUT_MS + 50);
+    expect(await pendingTimeout).toBeUndefined();
+    expect(stalledChild.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(hasRustPromptTimeScanHelper(binStall)).toBe(true);
+
+    vi.useRealTimers();
+    const abortChild = createFakeChild();
+    setSessionPromptTimeScanSpawnForTesting(
+      (() => abortChild) as unknown as SessionPromptTimeScanSpawn,
+    );
+    const ac = new AbortController();
+    const pendingAbort = scanSessionPromptTimesBatchWithRust(
+      [
+        {
+          key: 'k1',
+          filePath: '/tmp/a.jsonl',
+          expectedSessionId: 's1',
+          expectedSize: 100,
+        },
+      ],
+      {
+        maxLineBytes: 1024,
+        maxIndexBytes: 1024 * 1024,
+        binaryPath: binAbort,
+        signal: ac.signal,
+      },
+    );
+    ac.abort(new DOMException('cancelled', 'AbortError'));
+    expect(await pendingAbort).toBeUndefined();
+    expect(abortChild.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(hasRustPromptTimeScanHelper(binAbort)).toBe(true);
+  });
+
+  it('batch lookup validates monotonic estimatedBytes across live-heap drift and disposes cleanly', async () => {
+    const binBatch = await makeFakeBinary('bin-batch');
+    const validSha = 'b'.repeat(64);
+    const validBloom = buildPromptUuidBloom(['u1'], 1)!;
+    const child = createFakeChild();
+    setSessionPromptTimeScanSpawnForTesting(
+      (() => child) as unknown as SessionPromptTimeScanSpawn,
+    );
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = '1';
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+
+    const id1 = {
+      filePath: '/tmp/s1.jsonl',
+      expectedSessionId: 's1',
+      size: 512,
+      dev: 1,
+      ino: 101,
+      lastUpdated: '2026-12-09T00:00:00.000Z',
+    };
+    const id2 = {
+      filePath: '/tmp/s2.jsonl',
+      expectedSessionId: 's2',
+      size: 512,
+      dev: 1,
+      ino: 102,
+      lastUpdated: '2026-12-09T00:00:00.000Z',
+    };
+    const batch = startPromptTimeScanBatch([id1, id2], {
+      maxLineBytes: 32 * 1024 * 1024,
+      maxIndexBuildBytes: 100_000,
+      binaryPath: binBatch,
+    });
+    expect(batch).toBeDefined();
+    expect(batch!.lookup.wasIncluded('/tmp/s1.jsonl')).toBe(true);
+    expect(batch!.lookup.wasIncluded('/tmp/not-in-batch.jsonl')).toBe(false);
+
+    queueMicrotask(() => {
+      child.stdout.write('{"version":1,"type":"header"}\n');
+      child.stdout.write(
+        JSON.stringify({
+          type: 'result',
+          key: id1.filePath,
+          status: 'ok',
+          lastUserPromptAt: '2026-12-09T01:00:00.000Z',
+          leafUuid: 'u1',
+          firstRecordOwner: { sessionId: 's1', cwd: '/ws' },
+          prefixSha256: validSha,
+          prefixUuidBloom: validBloom,
+          estimatedBytes: 1200,
+        }) + '\n',
+      );
+      child.stdout.write(
+        JSON.stringify({
+          type: 'result',
+          key: id2.filePath,
+          status: 'ok',
+          lastUserPromptAt: '2026-12-09T02:00:00.000Z',
+          leafUuid: 'u2',
+          firstRecordOwner: { sessionId: 's2', cwd: '/ws' },
+          prefixSha256: validSha,
+          prefixUuidBloom: validBloom,
+          estimatedBytes: 80_000,
+        }) + '\n',
+      );
+      child.stdout.end('{"type":"done"}\n');
+      child.emit('close', 0, null);
+    });
+
+    await runWithPromptTimeScanBatch(batch!.lookup, async () => {
+      expect(getActivePromptTimeScanBatchLookup()).toBe(batch!.lookup);
+      // Slight live-heap drop (100_000 -> 90_000) still accepts estimatedBytes=1200.
+      const hit = await batch!.lookup.get(id1, {
+        maxLineBytes: 32 * 1024 * 1024,
+        maxIndexBuildBytes: 90_000,
+      });
+      expect(hit?.status).toBe('ok');
+      // Tightened budget (50_000 < estimatedBytes=80_000) must fail closed.
+      const rejected = await batch!.lookup.get(id2, {
+        maxLineBytes: 32 * 1024 * 1024,
+        maxIndexBuildBytes: 50_000,
+      });
+      expect(rejected).toBeUndefined();
+    });
+    batch!.dispose();
+  });
+
+  it('unblocks tryScanPromptTimeWithRust immediately when caller signal aborts during a pending batch', async () => {
+    const binStall = await makeFakeBinary('bin-batch-abort');
+    const stalledChild = createFakeChild();
+    setSessionPromptTimeScanSpawnForTesting(
+      (() => stalledChild) as unknown as SessionPromptTimeScanSpawn,
+    );
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = '1';
+    process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+
+    const identity = {
+      filePath: '/tmp/stalled.jsonl',
+      expectedSessionId: 's-stalled',
+      size: 512,
+      dev: 1,
+      ino: 201,
+      lastUpdated: '2026-12-09T00:00:00.000Z',
+    };
+    const batch = startPromptTimeScanBatch([identity], {
+      maxLineBytes: 32 * 1024 * 1024,
+      maxIndexBuildBytes: 100_000,
+      binaryPath: binStall,
+    });
+    expect(batch).toBeDefined();
+
+    const callerAbort = new AbortController();
+    try {
+      await runWithPromptTimeScanBatch(batch!.lookup, async () => {
+        const pending = tryScanPromptTimeWithRust({
+          filePath: identity.filePath,
+          expectedSessionId: identity.expectedSessionId,
+          snapshotSize: identity.size,
+          dev: identity.dev,
+          ino: identity.ino,
+          lastUpdated: identity.lastUpdated,
+          maxLineBytes: 32 * 1024 * 1024,
+          maxIndexBuildBytes: 100_000,
+          signal: callerAbort.signal,
+        });
+        queueMicrotask(() =>
+          callerAbort.abort(new DOMException('caller gone', 'AbortError')),
+        );
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      });
+    } finally {
+      batch!.dispose();
+    }
+  });
+
+  it('collectPromptTimeScanBatchCandidates respects AbortSignal and skips failures', async () => {
+    const ac = new AbortController();
+    const result = await collectPromptTimeScanBatchCandidates(
+      ['a', 'b'],
+      async () => undefined,
+      { signal: ac.signal },
+    );
+    expect(result).toEqual([]);
+    ac.abort();
+    expect(
+      await collectPromptTimeScanBatchCandidates(
+        ['a'],
+        async () => {
+          throw new Error('should not run');
+        },
+        { signal: ac.signal },
+      ),
+    ).toEqual([]);
+  });
+});
+
+const realBinary = resolveSessionScanner();
+const describeRealHelper = realBinary ? describe : describe.skip;
+
+describeRealHelper(
+  'session-prompt-time-scanner real-helper dual-track parity',
+  () => {
+    let tmpRoot: string;
+    let workspaceDir: string;
+    let homeRust: string;
+    let homeJs: string;
+    const savedEnv: Record<string, string | undefined> = {};
+    const envKeys = [
+      'QWEN_HOME',
+      'QWEN_DISABLE_RUST_SESSION_SCAN',
+      'QWEN_DISABLE_RUST_PROMPT_TIME_SCAN',
+      'QWEN_PROMPT_TIME_SCAN_MIN_BYTES',
+      'QWEN_PROMPT_TIME_SCAN_MIN_FILES',
+      'QWEN_DISABLE_RUST_TRANSCRIPT_INDEX',
+    ];
+
+    beforeEach(async () => {
+      for (const k of envKeys) {
+        savedEnv[k] = process.env[k];
+        delete process.env[k];
+      }
+      resetSessionPromptTimeScannerCacheForTesting();
+      resetSessionScannerCacheForTesting();
+      resetSessionTranscriptIndexCacheForTest();
+      tmpRoot = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-prompt-time-parity-'),
+      );
+      workspaceDir = path.join(tmpRoot, 'ws');
+      homeRust = path.join(tmpRoot, 'home-rust');
+      homeJs = path.join(tmpRoot, 'home-js');
+      await fs.mkdir(workspaceDir, { recursive: true });
+      await fs.mkdir(homeRust, { recursive: true });
+      await fs.mkdir(homeJs, { recursive: true });
+    });
+
+    afterEach(async () => {
+      for (const k of envKeys) {
+        if (savedEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = savedEnv[k];
+      }
+      resetSessionPromptTimeScannerCacheForTesting();
+      resetSessionScannerCacheForTesting();
+      resetSessionTranscriptIndexCacheForTest();
+      setSessionTranscriptMaxLineBytesForTest(undefined);
+      setSessionTranscriptAvailableHeapBudgetForTest(undefined);
+      setSessionTranscriptPromptTimeScanModeHookForTest(undefined);
+      setSessionTranscriptReadStreamBytesHookForTest(undefined);
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    });
+
+    async function writeTranscript(
+      qwenHome: string,
+      sessionId: string,
+      content: string | Buffer,
+    ): Promise<{ filePath: string; chatsDir: string }> {
+      process.env['QWEN_HOME'] = qwenHome;
+      const storage = new Storage(workspaceDir);
+      const chatsDir = path.join(storage.getProjectDir(), 'chats');
+      await fs.mkdir(chatsDir, { recursive: true });
+      const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+      await fs.writeFile(filePath, content);
+      return { filePath, chatsDir };
+    }
+
+    async function compareDualTrack(
+      sessionId: string,
+      content: string | Buffer,
+      options: {
+        expectRustStatus?: string;
+        maxLineBytes?: number;
+        heapBudget?: number;
+      } = {},
+    ) {
+      const rustSetup = await writeTranscript(homeRust, sessionId, content);
+      const jsSetup = await writeTranscript(homeJs, sessionId, content);
+
+      if (options.expectRustStatus) {
+        const st = await fs.stat(rustSetup.filePath);
+        const wire = await scanSessionPromptTimesBatchWithRust(
+          [
+            {
+              key: rustSetup.filePath,
+              filePath: rustSetup.filePath,
+              expectedSessionId: sessionId,
+              expectedSize: st.size,
+              expectedDev: st.dev,
+              expectedIno: st.ino,
+            },
+          ],
+          {
+            maxLineBytes: options.maxLineBytes ?? 32 * 1024 * 1024,
+            maxIndexBytes: options.heapBudget ?? 512 * 1024 * 1024,
+          },
+        );
+        expect(wire?.get(rustSetup.filePath)?.status).toBe(
+          options.expectRustStatus,
+        );
+      }
+
+      const runArm = async (qwenHome: string, useRust: boolean) => {
+        process.env['QWEN_HOME'] = qwenHome;
+        if (useRust) {
+          delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+          process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+        } else {
+          process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = '1';
+          delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+        }
+        setSessionTranscriptMaxLineBytesForTest(options.maxLineBytes);
+        setSessionTranscriptAvailableHeapBudgetForTest(options.heapBudget);
+        resetSessionTranscriptIndexCacheForTest();
+        const modes: PromptTimeScanModeEvent[] = [];
+        setSessionTranscriptPromptTimeScanModeHookForTest((e) => modes.push(e));
+        const reader = new SessionTranscriptReader(workspaceDir);
+        let ts: string | undefined;
+        let err: unknown;
+        try {
+          ts = await reader.getLastUserPromptAt(sessionId, 'active', {
+            validateFirstRecord: () => true,
+          });
+        } catch (e) {
+          err = e;
+        }
+        const chatsDir = useRust ? rustSetup.chatsDir : jsSetup.chatsDir;
+        const sidecar = await readSessionPromptTimeSidecarAsync(
+          sessionPromptTimeSidecarPath(chatsDir, sessionId),
+        );
+        return { ts, err, sidecar, modes };
+      };
+
+      const js = await runArm(homeJs, false);
+      const rust = await runArm(homeRust, true);
+
+      if (js.err) {
+        expect(rust.err).toBeDefined();
+        expect((rust.err as Error).name).toBe((js.err as Error).name);
+      } else {
+        expect(rust.err).toBeUndefined();
+        expect(rust.ts).toBe(js.ts);
+      }
+      expect(rust.modes.map((m) => m.mode)).toEqual(
+        js.modes.map((m) => m.mode),
+      );
+      if (js.sidecar) {
+        expect(rust.sidecar).toBeDefined();
+        expect({
+          lastUserPromptAt: rust.sidecar!.lastUserPromptAt,
+          leafUuid: rust.sidecar!.leafUuid,
+          anchorLeafUuid: rust.sidecar!.anchorLeafUuid,
+          firstRecordOwner: rust.sidecar!.firstRecordOwner,
+          prefixSha256: rust.sidecar!.prefixSha256,
+          prefixUuidBloom: rust.sidecar!.prefixUuidBloom,
+          managed: rust.sidecar!.managed,
+        }).toEqual({
+          lastUserPromptAt: js.sidecar.lastUserPromptAt,
+          leafUuid: js.sidecar.leafUuid,
+          anchorLeafUuid: js.sidecar.anchorLeafUuid,
+          firstRecordOwner: js.sidecar.firstRecordOwner,
+          prefixSha256: js.sidecar.prefixSha256,
+          prefixUuidBloom: js.sidecar.prefixUuidBloom,
+          managed: js.sidecar.managed,
+        });
+      } else {
+        expect(rust.sidecar).toBeUndefined();
+      }
+      return { js, rust };
+    }
+
+    it('matches JS byte-for-byte on active chain, rewind, duplicate UUID first-wins, emoji UUID Bloom, and metadata re-anchor', async () => {
+      const sid = '11111111-1111-4111-8111-111111111101';
+      const content =
+        [
+          {
+            uuid: 'u-root-🚀',
+            parentUuid: null,
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: 'user',
+            timestamp: '2026-12-09T10:00:00+08:00',
+          },
+          {
+            uuid: 'a-1',
+            parentUuid: 'u-root-🚀',
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: 'assistant',
+            timestamp: '2026-12-09T02:00:05.000Z',
+          },
+          // Abandoned branch with newer user prompt.
+          {
+            uuid: 'u-abandoned',
+            parentUuid: 'a-1',
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: 'user',
+            timestamp: '2026-12-09T05:00:00.000Z',
+          },
+          // Duplicate UUID must preserve first-wins timestamp (02:00:00.000Z, not 09:00:00.000Z).
+          {
+            uuid: 'u-root-🚀',
+            parentUuid: null,
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: 'user',
+            timestamp: '2026-12-09T09:00:00.000Z',
+          },
+          // Rewind branch anchored on a-1, followed by chained custom_title + session_source.
+          {
+            uuid: 'a-active',
+            parentUuid: 'a-1',
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: 'assistant',
+            timestamp: '2026-12-09T02:01:00.000Z',
+          },
+          {
+            uuid: 'meta-title',
+            parentUuid: 'a-active',
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: 'system',
+            subtype: 'custom_title',
+            timestamp: '2026-12-09T02:02:00.000Z',
+          },
+          {
+            uuid: 'meta-source',
+            parentUuid: 'meta-title',
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: 'system',
+            subtype: 'session_source',
+            timestamp: '2026-12-09T02:03:00.000Z',
+          },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join('\n') + '\n';
+
+      const { rust } = await compareDualTrack(sid, content, {
+        expectRustStatus: 'ok',
+      });
+      expect(rust.ts).toBe('2026-12-09T02:00:00.000Z');
+      expect(rust.sidecar?.leafUuid).toBe('a-active');
+      expect(rust.sidecar?.anchorLeafUuid).toBe('meta-source');
+      expect(rust.sidecar?.prefixSha256).toBe(
+        crypto.createHash('sha256').update(content).digest('hex'),
+      );
+    });
+
+    it('matches JS across all USER_PROMPT_ALLOWED_SUBTYPES, excluded subtypes, provenance/forkedFrom/agentId/isSidechain, and NON_CONVERSATION/ARTIFACT subtypes', async () => {
+      // 1. Every allowed user subtype must be recognized natively in Rust.
+      for (const [idx, allowedSubtype] of [
+        ...USER_PROMPT_ALLOWED_SUBTYPES,
+      ].entries()) {
+        const sid = `22222222-2222-4222-8222-22222222000${idx}`;
+        const ts = `2026-12-09T03:0${idx}:00.000Z`;
+        const content =
+          JSON.stringify({
+            uuid: `u-${idx}`,
+            parentUuid: null,
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: 'user',
+            subtype: allowedSubtype,
+            provenance: 'real_user',
+            isSidechain: false,
+            timestamp: ts,
+          }) + '\n';
+        const { rust } = await compareDualTrack(sid, content, {
+          expectRustStatus: 'ok',
+        });
+        expect(rust.ts).toBe(ts);
+      }
+
+      // 2. Excluded user markers (even null forkedFrom/agentId, cron/notification subtypes, non-real_user provenance, isSidechain=true).
+      const sidEx = '22222222-2222-4222-8222-222222220099';
+      const records: Array<Record<string, unknown>> = [
+        {
+          uuid: 'u-base',
+          parentUuid: null,
+          sessionId: sidEx,
+          cwd: workspaceDir,
+          type: 'user',
+          timestamp: '2026-12-09T01:00:00.000Z',
+        },
+        {
+          uuid: 'u-fork-null',
+          parentUuid: 'u-base',
+          sessionId: sidEx,
+          type: 'user',
+          forkedFrom: null,
+          timestamp: '2026-12-09T02:00:00.000Z',
+        },
+        {
+          uuid: 'u-agent-null',
+          parentUuid: 'u-fork-null',
+          sessionId: sidEx,
+          type: 'user',
+          agentId: null,
+          timestamp: '2026-12-09T03:00:00.000Z',
+        },
+        {
+          uuid: 'u-sidechain',
+          parentUuid: 'u-agent-null',
+          sessionId: sidEx,
+          type: 'user',
+          isSidechain: true,
+          timestamp: '2026-12-09T04:00:00.000Z',
+        },
+        {
+          uuid: 'u-prov-cron',
+          parentUuid: 'u-sidechain',
+          sessionId: sidEx,
+          type: 'user',
+          provenance: 'cron',
+          timestamp: '2026-12-09T05:00:00.000Z',
+        },
+        {
+          uuid: 'u-sub-notif',
+          parentUuid: 'u-prov-cron',
+          sessionId: sidEx,
+          type: 'user',
+          subtype: 'notification',
+          timestamp: '2026-12-09T06:00:00.000Z',
+        },
+      ];
+      // Append every non-conversation & artifact system subtype (except managed_session_header_v1)
+      // and ensure none replaces the active conversation leaf.
+      let prev = 'u-sub-notif';
+      for (const nonConvSub of [
+        ...ARTIFACT_RECORD_SUBTYPES,
+        ...NON_CONVERSATION_RECORD_SUBTYPES,
+      ]) {
+        if (nonConvSub === 'managed_session_header_v1') continue;
+        const uuid = `sys-${nonConvSub}`;
+        records.push({
+          uuid,
+          parentUuid: prev,
+          sessionId: sidEx,
+          type: 'system',
+          subtype: nonConvSub,
+          timestamp: '2026-12-09T07:00:00.000Z',
+        });
+        prev = uuid;
+      }
+      const { rust } = await compareDualTrack(
+        sidEx,
+        records.map((r) => JSON.stringify(r)).join('\n') + '\n',
+        { expectRustStatus: 'ok' },
+      );
+      expect(rust.ts).toBe('2026-12-09T01:00:00.000Z');
+      expect(rust.sidecar?.leafUuid).toBe('u-sub-notif');
+    });
+
+    it('matches JS on empty, non-conversation-only, session_mismatch, and managed header files', async () => {
+      // Empty & non-conversation-only -> EmptySessionTranscriptError (memoized as undefined by getLastUserPromptAt)
+      const sidEmpty = '33333333-3333-4333-8333-333333330001';
+      await compareDualTrack(
+        sidEmpty,
+        JSON.stringify({
+          uuid: 'art-1',
+          parentUuid: null,
+          sessionId: sidEmpty,
+          cwd: workspaceDir,
+          type: 'system',
+          subtype: 'session_artifact_event',
+        }) + '\n',
+        { expectRustStatus: 'empty' },
+      );
+
+      // Foreign sessionId -> SessionTranscriptSnapshotUnavailableError
+      const sidMismatch = '33333333-3333-4333-8333-333333330002';
+      const { rust: mis } = await compareDualTrack(
+        sidMismatch,
+        JSON.stringify({
+          uuid: 'u1',
+          parentUuid: null,
+          sessionId: 'other-session-id',
+          cwd: workspaceDir,
+          type: 'user',
+          timestamp: '2026-12-09T01:00:00.000Z',
+        }) + '\n',
+        { expectRustStatus: 'session_mismatch' },
+      );
+      expect(mis.err).toBeDefined();
+
+      // Managed session header -> status='managed' -> TS readManagedPromptTime & mode='managed_scan'
+      const sidManaged = '33333333-3333-4333-8333-333333330003';
+      const managedContent =
+        [
+          {
+            uuid: 'hdr-1',
+            parentUuid: null,
+            sessionId: sidManaged,
+            cwd: workspaceDir,
+            type: 'system',
+            subtype: 'managed_session_header_v1',
+            timestamp: '2026-12-09T01:00:00.000Z',
+            systemPayload: { version: 1, sessionId: sidManaged },
+          },
+          {
+            uuid: 'u1',
+            parentUuid: 'hdr-1',
+            sessionId: sidManaged,
+            cwd: workspaceDir,
+            type: 'user',
+            timestamp: '2026-12-09T01:01:00.000Z',
+          },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join('\n') + '\n';
+      await compareDualTrack(sidManaged, managedContent, {
+        expectRustStatus: 'managed',
+      });
+    });
+
+    it('fails closed to JS fallback on glued JSON, duplicate/escaped keys, lone surrogates, non-strict timestamps, non-UTF-8, symlinks, and FIFOs', async () => {
+      const sid = '44444444-4444-4444-8444-444444440001';
+      const fallbackCases: Array<{ name: string; content: string | Buffer }> = [
+        {
+          name: 'glued-objects',
+          content: `{"uuid":"u1","parentUuid":null,"sessionId":"${sid}","cwd":"${workspaceDir}","type":"user","timestamp":"2026-12-09T01:00:00.000Z"}{"uuid":"u2","parentUuid":"u1","sessionId":"${sid}","type":"user","timestamp":"2026-12-09T02:00:00.000Z"}\n`,
+        },
+        {
+          name: 'duplicate-key',
+          content: `{"uuid":"u1","parentUuid":null,"sessionId":"${sid}","cwd":"${workspaceDir}","type":"assistant","type":"user","timestamp":"2026-12-09T01:00:00.000Z"}\n`,
+        },
+        {
+          name: 'escaped-key',
+          content: `{"uuid":"u1","parentUuid":null,"sessionId":"${sid}","cwd":"${workspaceDir}","typ\\u0065":"user","timestamp":"2026-12-09T01:00:00.000Z"}\n`,
+        },
+        {
+          name: 'microsecond-timestamp',
+          content: `{"uuid":"u1","parentUuid":null,"sessionId":"${sid}","cwd":"${workspaceDir}","type":"user","timestamp":"2026-12-09T01:00:00.123456Z"}\n`,
+        },
+        {
+          name: 'invalid-timestamp',
+          content: `{"uuid":"u1","parentUuid":null,"sessionId":"${sid}","cwd":"${workspaceDir}","type":"user","timestamp":"not-a-date"}\n`,
+        },
+        {
+          name: 'empty-parent-uuid',
+          content: `{"uuid":"u1","parentUuid":"","sessionId":"${sid}","cwd":"${workspaceDir}","type":"user","timestamp":"2026-12-09T01:00:00.000Z"}\n`,
+        },
+        {
+          name: 'lone-surrogate',
+          content: `{"uuid":"u1","parentUuid":null,"sessionId":"${sid}","cwd":"\\uD800","type":"user","timestamp":"2026-12-09T01:00:00.000Z"}\n`,
+        },
+        {
+          name: 'non-utf8',
+          content: Buffer.concat([
+            Buffer.from(
+              `{"uuid":"u1","parentUuid":null,"sessionId":"${sid}","cwd":"${workspaceDir}","type":"user","timestamp":"2026-12-09T01:00:00.000Z","extra":"`,
+            ),
+            Buffer.from([0xff, 0xfe]),
+            Buffer.from('"}\n'),
+          ]),
+        },
+      ];
+
+      for (const tc of fallbackCases) {
+        await compareDualTrack(sid, tc.content, {
+          expectRustStatus: 'fallback',
+        });
+      }
+
+      // Symlink and FIFO must return fallback directly without hanging or following.
+      if (process.platform !== 'win32') {
+        const target = path.join(tmpRoot, 'real.jsonl');
+        await fs.writeFile(
+          target,
+          JSON.stringify({
+            uuid: 'u1',
+            parentUuid: null,
+            sessionId: sid,
+            type: 'user',
+            timestamp: '2026-12-09T01:00:00.000Z',
+          }) + '\n',
+        );
+        const sym = path.join(tmpRoot, 'sym.jsonl');
+        await fs.symlink(target, sym);
+        const fifo = path.join(tmpRoot, 'pipe.jsonl');
+        execFileSync('mkfifo', [fifo]);
+        const st = await fs.stat(target);
+        const wire = await scanSessionPromptTimesBatchWithRust(
+          [
+            {
+              key: 'sym',
+              filePath: sym,
+              expectedSessionId: sid,
+              expectedSize: st.size,
+            },
+            {
+              key: 'fifo',
+              filePath: fifo,
+              expectedSessionId: sid,
+              expectedSize: 10,
+            },
+          ],
+          { maxLineBytes: 1024 * 1024, maxIndexBytes: 16 * 1024 * 1024 },
+        );
+        expect(wire?.get('sym')?.status).toBe('fallback');
+        expect(wire?.get('fifo')?.status).toBe('fallback');
+      }
+    });
+
+    it('matches JS exact measuredBytes on --max-line-bytes (including cross-chunk unterminated) and --max-index-bytes', async () => {
+      const sidLine = '55555555-5555-4555-8555-555555550001';
+      const longUnterminated = JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: sidLine,
+        cwd: workspaceDir,
+        type: 'user',
+        timestamp: '2026-12-09T01:00:00.000Z',
+        pad: 'x'.repeat(80 * 1024),
+      }); // no trailing newline, spans >64 KiB read chunk
+      const { filePath: lineFile } = await writeTranscript(
+        homeRust,
+        sidLine,
+        longUnterminated,
+      );
+      const lineStat = await fs.stat(lineFile);
+      const wireLine = await scanSessionPromptTimesBatchWithRust(
+        [
+          {
+            key: lineFile,
+            filePath: lineFile,
+            expectedSessionId: sidLine,
+            expectedSize: lineStat.size,
+            expectedDev: lineStat.dev,
+            expectedIno: lineStat.ino,
+          },
+        ],
+        { maxLineBytes: 70 * 1024, maxIndexBytes: 16 * 1024 * 1024 },
+      );
+      expect(wireLine?.get(lineFile)).toMatchObject({
+        status: 'line_too_large',
+        measuredBytes: lineStat.size,
+      });
+
+      // Dense file exceeding index budget must match exact measuredBytes.
+      const sidDense = '55555555-5555-4555-8555-555555550002';
+      const denseLines: string[] = [];
+      for (let i = 0; i < 300; i += 1) {
+        denseLines.push(
+          JSON.stringify({
+            uuid: `u-${String(i).padStart(4, '0')}`,
+            parentUuid: i === 0 ? null : `u-${String(i - 1).padStart(4, '0')}`,
+            sessionId: sidDense,
+            cwd: workspaceDir,
+            type: i === 0 ? 'user' : 'assistant',
+            timestamp: '2026-12-09T01:00:00.000Z',
+          }),
+        );
+      }
+      const denseContent = denseLines.join('\n') + '\n';
+      const { filePath: denseRust } = await writeTranscript(
+        homeRust,
+        sidDense,
+        denseContent,
+      );
+      const { filePath: denseJs } = await writeTranscript(
+        homeJs,
+        sidDense,
+        denseContent,
+      );
+
+      const runBudgetError = async (
+        qwenHome: string,
+        useRust: boolean,
+        targetFile: string,
+      ) => {
+        process.env['QWEN_HOME'] = qwenHome;
+        if (useRust) {
+          delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+          process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+        } else {
+          process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = '1';
+        }
+        resetSessionTranscriptIndexCacheForTest();
+        setSessionTranscriptAvailableHeapBudgetForTest(64 * 1024);
+        const st = await fs.stat(targetFile);
+        const wire = useRust
+          ? await scanSessionPromptTimesBatchWithRust(
+              [
+                {
+                  key: targetFile,
+                  filePath: targetFile,
+                  expectedSessionId: sidDense,
+                  expectedSize: st.size,
+                },
+              ],
+              { maxLineBytes: 32 * 1024 * 1024, maxIndexBytes: 64 * 1024 },
+            )
+          : undefined;
+        let caught: unknown;
+        try {
+          // Call readPage/getLastUserPromptAt; getLastUserPromptAt rethrows retryable TooLargeError.
+          await new SessionTranscriptReader(workspaceDir).getLastUserPromptAt(
+            sidDense,
+            'active',
+            { validateFirstRecord: () => true },
+          );
+        } catch (e) {
+          caught = e;
+        }
+        return { wire: wire?.get(targetFile), caught };
+      };
+
+      const rRes = await runBudgetError(homeRust, true, denseRust);
+      const jRes = await runBudgetError(homeJs, false, denseJs);
+      expect(rRes.wire?.status).toBe('index_too_large');
+      expect(rRes.caught).toBeInstanceOf(SessionTranscriptTooLargeError);
+      expect(jRes.caught).toBeInstanceOf(SessionTranscriptTooLargeError);
+      // Account for homeRust vs homeJs path length difference (2 chars = 4 UTF-16 bytes).
+      const pathLenDelta = (denseRust.length - denseJs.length) * 2;
+      expect(
+        (rRes.caught as SessionTranscriptTooLargeError).measuredBytes! -
+          pathLenDelta,
+      ).toBe((jRes.caught as SessionTranscriptTooLargeError).measuredBytes);
+      expect((rRes.caught as SessionTranscriptTooLargeError).retryable).toBe(
+        (jRes.caught as SessionTranscriptTooLargeError).retryable,
+      );
+    });
+
+    it('produces identical results across --threads 1, --threads 4, and JS on a >= 4 MiB multi-partition transcript', async () => {
+      const sid = '66666666-6666-4666-8666-666666660001';
+      const pad = 'p'.repeat(8 * 1024);
+      const lines: string[] = ['', '   ']; // leading blank lines across partition 0
+      for (let i = 0; i < 600; i += 1) {
+        lines.push(
+          JSON.stringify({
+            uuid: `rec-${String(i).padStart(4, '0')}`,
+            parentUuid:
+              i === 0 ? null : `rec-${String(i - 1).padStart(4, '0')}`,
+            sessionId: sid,
+            cwd: workspaceDir,
+            type: i % 100 === 0 ? 'user' : 'assistant',
+            timestamp: `2026-12-09T01:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}.000Z`,
+            message: { role: 'assistant', parts: [{ text: pad }] },
+          }),
+        );
+      }
+      const content = lines.join('\n') + '\n';
+      expect(Buffer.byteLength(content)).toBeGreaterThan(4.5 * 1024 * 1024);
+
+      const { filePath } = await writeTranscript(homeRust, sid, content);
+      const st = await fs.stat(filePath);
+      const target = [
+        {
+          key: filePath,
+          filePath,
+          expectedSessionId: sid,
+          expectedSize: st.size,
+          expectedDev: st.dev,
+          expectedIno: st.ino,
+        },
+      ];
+      const r1 = await scanSessionPromptTimesBatchWithRust(target, {
+        maxLineBytes: 32 * 1024 * 1024,
+        maxIndexBytes: 512 * 1024 * 1024,
+        threads: 1,
+      });
+      const r4 = await scanSessionPromptTimesBatchWithRust(target, {
+        maxLineBytes: 32 * 1024 * 1024,
+        maxIndexBytes: 512 * 1024 * 1024,
+        threads: 4,
+      });
+      expect(r4?.get(filePath)).toEqual(r1?.get(filePath));
+      expect(r4?.get(filePath)?.status).toBe('ok');
+
+      // Early shared-budget truncation across partitions must fall back to
+      // sequential scan and produce the exact same measuredBytes as --threads 1.
+      const t1Budget = await scanSessionPromptTimesBatchWithRust(target, {
+        maxLineBytes: 32 * 1024 * 1024,
+        maxIndexBytes: 64 * 1024,
+        threads: 1,
+      });
+      const t4Budget = await scanSessionPromptTimesBatchWithRust(target, {
+        maxLineBytes: 32 * 1024 * 1024,
+        maxIndexBytes: 64 * 1024,
+        threads: 4,
+      });
+      expect(t4Budget?.get(filePath)).toEqual(t1Budget?.get(filePath));
+      expect(t4Budget?.get(filePath)?.status).toBe('index_too_large');
+
+      // Full JS vs Rust end-to-end check on the same >= 4.5 MiB transcript.
+      await compareDualTrack(sid, content, { expectRustStatus: 'ok' });
+    });
+
+    it('verifyAndExtendPromptPrefixSha256 matches JS, rejects tampered prefix, and rejects non-newline prefix', async () => {
+      const file = path.join(tmpRoot, 'tail-verify.jsonl');
+      const prefix = Buffer.from('{"uuid":"u1"}\n{"uuid":"a1"}\n', 'utf8');
+      const tail = Buffer.from('{"uuid":"u2"}\n', 'utf8');
+      await fs.writeFile(file, Buffer.concat([prefix, tail]));
+      const prefixSha = crypto
+        .createHash('sha256')
+        .update(prefix)
+        .digest('hex');
+      const fullSha = crypto
+        .createHash('sha256')
+        .update(Buffer.concat([prefix, tail]))
+        .digest('hex');
+
+      process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+      const rustOk = await verifyAndExtendPromptPrefixSha256({
+        filePath: file,
+        prefixSize: prefix.length,
+        snapshotSize: prefix.length + tail.length,
+        expectedSha256: prefixSha,
+        tailChunks: [tail],
+        tailBufferedBytes: tail.length,
+      });
+      expect(rustOk).toEqual({ matched: true, nextPrefixSha256: fullSha });
+
+      // Tampered expectedSha256 must return matched: false.
+      const rustBad = await verifyAndExtendPromptPrefixSha256({
+        filePath: file,
+        prefixSize: prefix.length,
+        snapshotSize: prefix.length + tail.length,
+        expectedSha256: '0'.repeat(64),
+        tailChunks: [tail],
+        tailBufferedBytes: tail.length,
+      });
+      expect(rustBad).toEqual({ matched: false });
+
+      // Non-newline prefix boundary must return matched: false.
+      const rustNoNl = await verifyAndExtendPromptPrefixSha256({
+        filePath: file,
+        prefixSize: prefix.length - 1,
+        snapshotSize: prefix.length + tail.length,
+        expectedSha256: crypto
+          .createHash('sha256')
+          .update(prefix.subarray(0, prefix.length - 1))
+          .digest('hex'),
+        tailChunks: [tail],
+        tailBufferedBytes: tail.length,
+      });
+      expect(rustNoNl).toEqual({ matched: false });
+
+      // Disabled Rust falls back cleanly to JS and returns identical digest.
+      process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = '1';
+      const jsOk = await verifyAndExtendPromptPrefixSha256({
+        filePath: file,
+        prefixSize: prefix.length,
+        snapshotSize: prefix.length + tail.length,
+        expectedSha256: prefixSha,
+        tailChunks: [tail],
+        tailBufferedBytes: tail.length,
+      });
+      expect(jsOk).toEqual({ matched: true, nextPrefixSha256: fullSha });
+    });
+
+    it('rejects oversized line via SessionTranscriptPageTooLargeError on Rust fast track', async () => {
+      const sid = '77777777-7777-4777-8777-777777770001';
+      const content =
+        JSON.stringify({
+          uuid: 'u1',
+          parentUuid: null,
+          sessionId: sid,
+          cwd: workspaceDir,
+          type: 'user',
+          timestamp: '2026-12-09T01:00:00.000Z',
+          pad: 'z'.repeat(12 * 1024),
+        }) + '\n';
+      await writeTranscript(homeRust, sid, content);
+      process.env['QWEN_HOME'] = homeRust;
+      process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+      setSessionTranscriptMaxLineBytesForTest(4 * 1024);
+      const reader = new SessionTranscriptReader(workspaceDir);
+      // getLastUserPromptAt memoizes terminal PageTooLargeError as undefined;
+      // verify the direct wire error and reader parity.
+      expect(
+        await reader.getLastUserPromptAt(sid, 'active', {
+          validateFirstRecord: () => true,
+        }),
+      ).toBeUndefined();
+      const st = await fs.stat(reader.getSessionFilePath(sid));
+      const wire = await scanSessionPromptTimesBatchWithRust(
+        [
+          {
+            key: 'k',
+            filePath: reader.getSessionFilePath(sid),
+            expectedSessionId: sid,
+            expectedSize: st.size,
+          },
+        ],
+        { maxLineBytes: 4 * 1024, maxIndexBytes: 16 * 1024 * 1024 },
+      );
+      expect(wire?.get('k')).toMatchObject({
+        status: 'line_too_large',
+        measuredBytes: Buffer.byteLength(content) - 1,
+      });
+      expect(new SessionTranscriptPageTooLargeError(sid, 10, 4).name).toBe(
+        'SessionTranscriptPageTooLargeError',
+      );
+    });
+
+    it('serves a multi-session cold batch from a single Rust helper spawn via AsyncLocalStorage', async () => {
+      const sids = [
+        '88888888-8888-4888-8888-888888880001',
+        '88888888-8888-4888-8888-888888880002',
+        '88888888-8888-4888-8888-888888880003',
+      ];
+      for (const [i, sid] of sids.entries()) {
+        // Third session uses glued JSON so Rust returns status='fallback';
+        // wasIncluded must drop straight to JS without spawning a 2nd helper.
+        const content =
+          i === 2
+            ? `${JSON.stringify({
+                uuid: 'u-2a',
+                parentUuid: null,
+                sessionId: sid,
+                cwd: workspaceDir,
+                type: 'user',
+                timestamp: '2026-12-09T04:00:30.000Z',
+              })}${JSON.stringify({
+                uuid: 'u-2b',
+                parentUuid: 'u-2a',
+                sessionId: sid,
+                cwd: workspaceDir,
+                type: 'user',
+                timestamp: '2026-12-09T04:02:00.000Z',
+              })}\n`
+            : JSON.stringify({
+                uuid: `u-${i}`,
+                parentUuid: null,
+                sessionId: sid,
+                cwd: workspaceDir,
+                type: 'user',
+                timestamp: `2026-12-09T04:0${i}:00.000Z`,
+              } as Partial<ChatRecord>) + '\n';
+        await writeTranscript(homeRust, sid, content);
+      }
+
+      process.env['QWEN_HOME'] = homeRust;
+      process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = '2';
+      process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+
+      // Count actual spawns by wrapping real child_process.spawn.
+      const { spawn: realSpawn } = await import('node:child_process');
+      let spawnCount = 0;
+      setSessionPromptTimeScanSpawnForTesting(((
+        ...args: Parameters<typeof realSpawn>
+      ) => {
+        spawnCount += 1;
+        return realSpawn(...args);
+      }) as SessionPromptTimeScanSpawn);
+
+      const reader = new SessionTranscriptReader(workspaceDir);
+      const candidates = await collectPromptTimeScanBatchCandidates(
+        sids,
+        (id) => reader.resolveColdPromptTimeScanCandidate(id),
+      );
+      expect(candidates).toHaveLength(3);
+      const batch = startPromptTimeScanBatch(
+        candidates,
+        reader.getPromptTimeScanLimits(),
+      );
+      expect(batch).toBeDefined();
+
+      const resolved: Array<string | undefined> = [];
+      try {
+        await runWithPromptTimeScanBatch(batch!.lookup, async () => {
+          for (const sid of sids) {
+            resolved.push(
+              await reader.getLastUserPromptAt(sid, 'active', {
+                validateFirstRecord: () => true,
+              }),
+            );
+          }
+        });
+      } finally {
+        batch!.dispose();
+      }
+
+      expect(spawnCount).toBe(1);
+      expect(resolved).toEqual([
+        '2026-12-09T04:00:00.000Z',
+        '2026-12-09T04:01:00.000Z',
+        '2026-12-09T04:02:00.000Z',
+      ]);
+
+      // After sidecars are written, resolveColdPromptTimeScanCandidate skips all 3!
+      resetSessionTranscriptIndexCacheForTest();
+      const afterCandidates = await collectPromptTimeScanBatchCandidates(
+        sids,
+        (id) => reader.resolveColdPromptTimeScanCandidate(id),
+      );
+      expect(afterCandidates).toEqual([]);
+    });
+  },
+);
