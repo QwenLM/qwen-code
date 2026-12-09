@@ -2611,7 +2611,7 @@ describe('package scripts', () => {
       'test',
     );
     const step = getWorkflowStep(job, 'Run tests and generate reports');
-    expect(step).toContain('timeout-minutes: 45');
+    expect(step).toContain('timeout-minutes: 55');
     // The step cap is the one that must fire: it fails the step and leaves
     // the job alive for the diagnostic steps below it, while a job timeout
     // cancels the job and skips them.

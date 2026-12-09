@@ -926,7 +926,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2]
-    timeout-minutes: 60
+    timeout-minutes: 75
     outputs:
       ci_profile: '${{ steps.ci_profile.outputs.ci_profile }}'
     permissions:
@@ -1408,11 +1408,11 @@ jobs:
         # an idle host and ~36 on a contended one (#10490). A 1/2 slice does
         # more file work but the slowest leg is still bounded by single test
         # files, and cutting the shard count to two cuts the burst concurrency
-        # that produced the contended tail. 45 leaves room for retries while
-        # still firing before this job's 60-minute cap, which this step enters
-        # around minute 10 — a step timeout keeps the diagnostic steps below
-        # alive, a job timeout does not.
-        timeout-minutes: 45
+        # that produced the contended tail. Even with two shards, main runs
+        # 48267801289 and 48271296421 hit the 45-minute cap before completing
+        # all workspace suites. Allow 55 minutes while keeping the diagnostic
+        # steps below alive under the outer job ceiling.
+        timeout-minutes: 55
         env:
           NO_COLOR: true
           # Every attempt of a contended shard is a fresh roll: the same
