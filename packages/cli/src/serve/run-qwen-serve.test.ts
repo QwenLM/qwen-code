@@ -122,7 +122,7 @@ import {
   ChannelDeliveryError,
   MAX_CHANNEL_DELIVERIES_IN_FLIGHT,
   type ChannelDeliveryRequest,
-} from '../runtime/channel-delivery-ipc.js';
+} from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
 import { comparableBridgeOptions } from '../test-utils/bridge-options.js';
 import { sessionAttachmentsRoots } from './session-attachments-root.js';
 import {
