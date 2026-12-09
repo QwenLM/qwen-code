@@ -86,6 +86,7 @@ import {
   type SessionConfigSync,
 } from './session-config-sync.js';
 import {
+  createCreateTracker,
   detachOutgoingSession,
   rejectIfPageHidden,
   type DetachableDaemonSession,
@@ -3136,35 +3137,9 @@ export function createDaemonSessionActions({
       getCurrentSourceVersion?: () => number;
     }) {
       let targetSessionContext: DaemonProductSessionContext | undefined;
-      let rawCreateStarted = false;
-      let rawCreateSettled = false;
-      let retireLateResult = false;
       let publishStandaloneRecovery = false;
-      const trackCreate = <T extends DetachableDaemonSession>(
-        request: Promise<T>,
-        retire: (created: T) => Promise<unknown>,
-      ) => {
-        rawCreateStarted = true;
-        const bindCreatingEndpoint = beginSessionCreate();
-        void request.then(
-          (created) => {
-            rawCreateSettled = true;
-            bindCreatingEndpoint(created);
-            if (retireLateResult) {
-              void retire(created).catch((error: unknown) => {
-                console.warn(
-                  '[DaemonSessionActions] detach after timed-out create failed:',
-                  error,
-                );
-              });
-            }
-          },
-          () => {
-            rawCreateSettled = true;
-          },
-        );
-        return request;
-      };
+      const { trackCreate, armLateRetire } =
+        createCreateTracker(beginSessionCreate);
       try {
         const pageHideErr = checkPageHidden();
         if (pageHideErr) throw pageHideErr;
@@ -3383,7 +3358,7 @@ export function createDaemonSessionActions({
         });
         return nextSession;
       } catch (error) {
-        if (rawCreateStarted && !rawCreateSettled) retireLateResult = true;
+        armLateRetire();
         if (
           publishStandaloneRecovery &&
           error instanceof DaemonStandaloneCreationOutcomeUnknownError

@@ -464,3 +464,46 @@ export function useSessionPageHideRelease(opts: {
   }, [opts.teardownRef, opts.endpoint.baseUrl, opts.endpoint.token]);
   useEffect(() => registerSessionPageHideRelease(optsRef.current), []);
 }
+
+/**
+ * Owns the create-lifecycle flags so a create that outlives its caller can
+ * still be retired, and binds each created session to the endpoint that was
+ * current when the create started.
+ */
+export function createCreateTracker(
+  beginSessionCreate: () => (session: DetachableDaemonSession) => void,
+) {
+  let started = false;
+  let settled = false;
+  let retireLate = false;
+  return {
+    trackCreate<T extends DetachableDaemonSession>(
+      request: Promise<T>,
+      retire: (created: T) => Promise<unknown>,
+    ): Promise<T> {
+      started = true;
+      const bindCreatingEndpoint = beginSessionCreate();
+      void request.then(
+        (created) => {
+          settled = true;
+          bindCreatingEndpoint(created);
+          if (retireLate) {
+            void retire(created).catch((error: unknown) => {
+              console.warn(
+                '[DaemonSessionActions] detach after timed-out create failed:',
+                error,
+              );
+            });
+          }
+        },
+        () => {
+          settled = true;
+        },
+      );
+      return request;
+    },
+    armLateRetire(): void {
+      if (started && !settled) retireLate = true;
+    },
+  };
+}
