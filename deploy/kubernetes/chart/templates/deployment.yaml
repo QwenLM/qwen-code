@@ -1,5 +1,17 @@
-{{- $internalOrigin := "http://127.0.0.1:8081" -}}
-{{- $harnesses := list (dict "name" "harness" "port" "4170") (dict "name" "harness-b" "port" "4172") -}}
+{{- $internalTlsEnabled := include "managed-agent.internalTlsEnabled" . -}}
+{{- $internalOrigin := include "managed-agent.internalOrigin" . -}}
+{{- $secret := include "managed-agent.secret" . -}}
+{{- $rawReplicas := .Values.server.replicas -}}
+{{- if not (or (kindIs "int" $rawReplicas) (kindIs "int64" $rawReplicas) (kindIs "float64" $rawReplicas)) -}}
+{{- fail "Set server.replicas to an integer between 1 and 1000." -}}
+{{- end -}}
+{{- $replicas := int $rawReplicas -}}
+{{- if or (ne (float64 $replicas) (float64 $rawReplicas)) (lt $replicas 1) (gt $replicas 1000) -}}
+{{- fail "Set server.replicas to an integer between 1 and 1000." -}}
+{{- end -}}
+{{- if and .Values.runtime.enabled (ne $replicas 1) -}}
+{{- fail "runtime.enabled requires server.replicas=1 (LOCAL Runtime is pinned to one node and RWO PVCs)." -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,9 +19,16 @@ metadata:
   labels:
     {{- include "managed-agent.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ $replicas }}
   strategy:
+    {{- if .Values.runtime.enabled }}
     type: Recreate
+    {{- else }}
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name }}
@@ -19,8 +38,10 @@ spec:
       labels:
         {{- include "managed-agent.labels" . | nindent 8 }}
         app.kubernetes.io/component: application
+      {{- if .Values.web.enabled }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+      {{- end }}
     spec:
       automountServiceAccountToken: false
       {{- if .Values.runtime.enabled }}
@@ -61,12 +82,13 @@ spec:
           ports:
             - name: api
               containerPort: 8080
+            - name: internal
+              containerPort: 8081
           env:
             - name: SPRING_DATASOURCE_URL
               value: {{ printf "jdbc:mysql://%s-mysql:3306/qwen_managed_agent" .Release.Name | quote }}
             - name: SPRING_DATASOURCE_USERNAME
               value: qwen
-            {{- $secret := include "managed-agent.secret" . }}
             {{- range $env, $key := dict "SPRING_DATASOURCE_PASSWORD" "mysql-password" "QWEN_MANAGED_AGENT_AUTH_SIGNING_KEY" "auth-signing-key" "QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY" "session-store-binding-key" "QWEN_MANAGED_AGENT_HARNESS_TOKEN" "harness-token" "QWEN_MANAGED_AGENT_CAPABILITY_DIGEST" "capability-digest" }}
             - name: {{ $env }}
               valueFrom:
@@ -79,9 +101,22 @@ spec:
             - name: QWEN_MANAGED_AGENT_AUTH_MODE
               value: signed
             - name: QWEN_MANAGED_AGENT_INTERNAL_SERVER_ADDRESS
-              value: '127.0.0.1'
+              value: '0.0.0.0'
             - name: QWEN_MANAGED_AGENT_INTERNAL_SERVER_PORT
               value: '8081'
+            {{- if $internalTlsEnabled }}
+            - name: QWEN_MANAGED_AGENT_INTERNAL_SERVER_SSL_BUNDLE
+              value: internal
+            - name: SPRING_SSL_BUNDLE_PEM_INTERNAL_KEYSTORE_CERTIFICATE
+              value: file:/run/qwen-internal-tls/tls.crt
+            - name: SPRING_SSL_BUNDLE_PEM_INTERNAL_KEYSTORE_PRIVATE_KEY
+              value: file:/run/qwen-internal-tls/tls.key
+            - name: SPRING_SSL_BUNDLE_PEM_INTERNAL_RELOAD_ON_UPDATE
+              value: 'true'
+            {{- else }}
+            - name: QWEN_MANAGED_AGENT_SESSION_STORE_ALLOW_INSECURE_HTTP
+              value: 'true'
+            {{- end }}
             - name: QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL
               value: {{ $internalOrigin | quote }}
             - name: QWEN_MANAGED_AGENT_WORKSPACE_ID
@@ -89,14 +124,6 @@ spec:
             - name: QWEN_MANAGED_AGENT_WORKSPACE_CWD
               value: /workspace
             - name: QWEN_MANAGED_AGENT_HARNESS_ENABLED
-              value: 'true'
-            - name: SPRING_APPLICATION_JSON
-              value: {{ dict "qwen" (dict "managed-agent" (dict "harness" (dict "pool" (dict "enabled" true)))) | toJson | quote }}
-            - name: QWEN_MANAGED_AGENT_HARNESS_PULL_ENABLED
-              value: 'true'
-            - name: QWEN_MANAGED_AGENT_HARNESS_PULL_FIRST_PLACEMENT_ENABLED
-              value: 'true'
-            - name: QWEN_MANAGED_AGENT_EVENT_INGEST_ENABLED
               value: 'true'
             - name: QWEN_MANAGED_AGENT_WAKE_DISPATCH_ENABLED
               value: 'true'
@@ -172,6 +199,11 @@ spec:
               mountPath: /workspace
             - name: server-tmp
               mountPath: /tmp
+            {{- if $internalTlsEnabled }}
+            - name: internal-tls
+              mountPath: /run/qwen-internal-tls
+              readOnly: true
+            {{- end }}
             {{- if .Values.runtime.enabled }}
             - name: workspaces
               mountPath: /workspaces
@@ -181,77 +213,6 @@ spec:
               mountPath: /etc/machine-id
               readOnly: true
             {{- end }}
-        {{- range $member := $harnesses }}
-        - name: {{ $member.name }}
-          image: {{ required "Set harness.image to the matching built Qwen CLI image." $.Values.harness.image | quote }}
-          imagePullPolicy: {{ $.Values.imagePullPolicy }}
-          command: [qwen]
-          args: [serve, --profile, hosted-harness, --hostname, '127.0.0.1', --port, {{ $member.port | quote }}, --no-web]
-          workingDir: /workspace
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            readOnlyRootFilesystem: true
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: [ALL]
-          env:
-            - name: QWEN_HOSTED_HARNESS_INSTANCE_ID
-              value: {{ $member.name | quote }}
-            - name: QWEN_MANAGED_HARNESS_WORK_URL
-              value: {{ $internalOrigin | quote }}
-            - name: QWEN_HOME
-              value: /home/node/.qwen
-            - name: QWEN_RUNTIME_DIR
-              value: /home/node/.qwen/runtime
-            {{- if $.Values.runtime.enabled }}
-            - name: QWEN_MANAGED_RUNTIME_BROKER_URL
-              value: {{ $internalOrigin | quote }}
-            - name: QWEN_MANAGED_RUNTIME_BROKER_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $secret }}
-                  key: runtime-broker-token
-            {{- end }}
-            {{- range $env, $key := dict "QWEN_SERVER_TOKEN" "harness-token" "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST" "capability-digest" "OPENAI_API_KEY" "model-api-key" }}
-            - name: {{ $env }}
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $secret }}
-                  key: {{ $key }}
-            {{- end }}
-          startupProbe:
-            exec:
-              command: &{{ $member.name }}-health
-                - node
-                - -e
-                - {{ printf "fetch('http://127.0.0.1:%s/health',{headers:{authorization:'Bearer '+process.env.QWEN_SERVER_TOKEN},signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" $member.port | quote }}
-            periodSeconds: 5
-            timeoutSeconds: 3
-            failureThreshold: 60
-          livenessProbe:
-            exec:
-              command: *{{ $member.name }}-health
-            timeoutSeconds: 3
-          readinessProbe:
-            exec:
-              command: *{{ $member.name }}-health
-            timeoutSeconds: 3
-          resources:
-            {{- toYaml $.Values.harness.resources | nindent 12 }}
-          volumeMounts:
-            - name: {{ $member.name }}-home
-              mountPath: /home/node/.qwen
-            - name: config
-              mountPath: /home/node/.qwen/settings.json
-              subPath: settings.json
-              readOnly: true
-            - name: workspace
-              mountPath: /workspace
-            - name: {{ $member.name }}-tmp
-              mountPath: /tmp
-        {{- end }}
         {{- if .Values.web.enabled }}
         - name: web
           image: {{ default .Values.harness.image .Values.web.image | quote }}
@@ -324,18 +285,20 @@ spec:
               readOnly: true
         {{- end }}
       volumes:
-        - name: config
-          configMap:
-            name: {{ .Release.Name }}-config
         - name: workspace
           emptyDir: {}
         - name: server-tmp
           emptyDir: {}
-        {{- range $member := $harnesses }}
-        - name: {{ $member.name }}-home
-          emptyDir: {}
-        - name: {{ $member.name }}-tmp
-          emptyDir: {}
+        {{- if $internalTlsEnabled }}
+        - name: internal-tls
+          secret:
+            secretName: {{ include "managed-agent.internalTlsSecret" . }}
+            defaultMode: 288 # 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
         {{- end }}
         {{- if .Values.runtime.enabled }}
         - name: workspaces
@@ -350,6 +313,9 @@ spec:
             type: File
         {{- end }}
         {{- if .Values.web.enabled }}
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}-config
         - name: web-home
           emptyDir: {}
         - name: web-tmp

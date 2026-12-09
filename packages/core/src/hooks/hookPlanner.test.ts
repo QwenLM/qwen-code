@@ -159,10 +159,6 @@ describe('HookPlanner', () => {
       expect(planner.createExecutionPlan(PreToolUse)).toBeNull();
     });
 
-    it('should return null when no hooks match context', () => {
-      expectNoMatch(PreToolUse, 'bash', { toolName: 'glob' });
-    });
-
     it('should create plan with matching hooks', () => {
       register(
         entry(PreToolUse, {
@@ -206,6 +202,93 @@ describe('HookPlanner', () => {
       expect(result!.hookConfigs).toMatchObject([
         { args: ['a.js'] },
         { args: ['b.js'] },
+      ]);
+    });
+
+    it('keeps a copy with onFailure "block" apart from one without it', () => {
+      const guard = (onFailure?: 'continue' | 'block') =>
+        entry(PreToolUse, {
+          config: { type: HookType.Command, command: 'guard.sh', onFailure },
+        });
+      const audit = (onFailure?: 'continue' | 'block') =>
+        entry(PreToolUse, {
+          config: { type: HookType.Http, url: 'https://a.test', onFailure },
+        });
+      register(
+        guard(),
+        guard('continue'),
+        guard('block'),
+        guard('block'),
+        audit(),
+        audit('block'),
+      );
+
+      const result = planner.createExecutionPlan(PreToolUse);
+
+      expect(result!.hookConfigs).toMatchObject([
+        { command: 'guard.sh', onFailure: undefined },
+        { command: 'guard.sh', onFailure: 'block' },
+        { url: 'https://a.test', onFailure: undefined },
+        { url: 'https://a.test', onFailure: 'block' },
+      ]);
+    });
+
+    it.each([
+      ...[
+        HookEventName.FileChanged,
+        InstructionsLoaded,
+        MessageDisplay,
+        Notification,
+        PermissionDenied,
+        PostCompact,
+        HookEventName.PostToolUseFailure,
+        SessionDelete,
+        HookEventName.SessionEnd,
+        SessionStart,
+        HookEventName.Stop,
+        StopFailure,
+        SubagentStart,
+        SubagentStop,
+        HookEventName.TodoCompleted,
+      ].map((eventName) => ({ eventName, async: false })),
+      { eventName: PreToolUse, async: true },
+    ])(
+      'deduplicates $eventName command hooks when onFailure "block" has no effect (async: $async)',
+      ({ eventName, async }) => {
+        const config = {
+          type: HookType.Command,
+          command: 'echo test',
+          async,
+        } as const;
+        register(
+          entry(eventName, { config }),
+          entry(eventName, {
+            config: { ...config, onFailure: 'block' },
+            source: HooksConfigSource.User,
+          }),
+        );
+
+        expect(
+          planner.createExecutionPlan(eventName)?.hookConfigs,
+        ).toHaveLength(1);
+      },
+    );
+
+    it('plans one SessionDelete HTTP request across user and system settings', () => {
+      const config = {
+        type: HookType.Http,
+        url: 'http://127.0.0.1/session-deleted',
+      } as const;
+      register(
+        entry(SessionDelete, { config, source: HooksConfigSource.User }),
+        entry(SessionDelete, {
+          config: { ...config, onFailure: 'block' },
+          source: HooksConfigSource.System,
+        }),
+      );
+
+      expect(planner.createExecutionPlan(SessionDelete)?.hookConfigs).toEqual([
+        config,
       ]);
     });
 

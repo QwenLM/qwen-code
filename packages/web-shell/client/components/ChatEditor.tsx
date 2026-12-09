@@ -78,6 +78,7 @@ import {
   getComposerTagValue,
   getFollowupCompletion,
 } from '../hooks/useComposerCore';
+import type { PreparePastedImage } from '../hooks/pasted-image-uploads';
 import { AtMentionPanel } from './AtMentionPanel';
 import {
   useFileUpload,
@@ -86,6 +87,7 @@ import {
 } from '../hooks/useFileUpload';
 import { fileReferenceInsertText } from '../hooks/useAtMentionMenu';
 import { AddMenu } from './composer/AddMenu';
+import { PastedImageUploadStatus } from './composer/PastedImageUploadStatus';
 import { computePrependSkillTransaction } from './composer/prependSkillInvocation';
 import { cssUrlVar } from '../utils/cssUrlVar';
 import { getShadowAwareActiveElement } from '../utils/dom';
@@ -133,6 +135,7 @@ import {
   ArrowDownIcon,
   ArrowRightIcon,
   ArrowUpIcon,
+  AtSignIcon,
   BlocksIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -403,6 +406,7 @@ interface ChatEditorProps {
   addMenuScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   workspaceFeaturesEnabled?: boolean;
   fileReferenceActions?: AtMentionWorkspaceActions;
   fileUploadTarget?: UseFileUploadOptions & {
@@ -412,6 +416,8 @@ interface ChatEditorProps {
   attachmentsEnabled?: boolean;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
   onFocusFooter?: () => boolean;
+  /** Notifies the host when the composer's content-independent submit gate changes. */
+  onSubmitBlockedChange?: (blocked: boolean) => void;
   dialogOpen?: boolean;
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
@@ -427,6 +433,7 @@ interface ChatEditorProps {
   voiceStatusRevision?: VoiceStatusRevision;
   composerIntegrations?: ComposerIntegrations;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
+  preparePastedImage?: PreparePastedImage;
   /** Click a pasted image in the composer to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
@@ -1622,9 +1629,8 @@ function resolveSlashItemDisplay(
     };
   }
   const name = item.type === 'skill' ? item.label : item.id;
-  const skill = skillsByName.get(name);
-  const isSkill =
-    Boolean(skill) || item.type === 'skill' || item.category === 'skill';
+  const isSkill = item.type === 'skill' || item.category === 'skill';
+  const skill = isSkill ? skillsByName.get(name) : undefined;
   const rawExtensionName =
     skill?.extensionName ??
     (isSkill &&
@@ -1705,6 +1711,7 @@ function SlashCommandPanel({
   const [viewportMaxHeight, setViewportMaxHeight] = useState<
     number | undefined
   >(undefined);
+  const [mobileOverlap, setMobileOverlap] = useState(0);
   const [hoverDetail, setHoverDetail] = useState<{
     label: string;
     extensionName?: string;
@@ -1772,11 +1779,22 @@ function SlashCommandPanel({
       setViewportMaxHeight(undefined);
       return;
     }
+    // The editing-keys row sits between the composer's top edge and the
+    // textarea and is unreachable while the menu is open (any tap outside
+    // the panel closes it), so the panel covers that row instead of leaving
+    // it as dead space above the input.
+    const textarea = anchor.querySelector<HTMLElement>(
+      'textarea[data-web-shell-composer-editor]',
+    );
+    const overlap = textarea
+      ? Math.max(0, textarea.getBoundingClientRect().top - rect.top - 4)
+      : 0;
+    setMobileOverlap((prev) => (prev === overlap ? prev : overlap));
     // On iOS Safari the virtual keyboard overlays the layout viewport and
     // shifts visualViewport.offsetTop; cap the menu to the visible room
-    // above the composer so the top Skills rows stay on screen.
-    const visibleAbove = rect.top - Math.max(0, vv.offsetTop);
-    const next = Math.max(POPOVER_MIN_HEIGHT, Math.floor(visibleAbove - 24));
+    // above its own bottom edge so the top Skills rows stay on screen.
+    const visibleAbove = rect.top + overlap - Math.max(0, vv.offsetTop);
+    const next = Math.max(POPOVER_MIN_HEIGHT, Math.floor(visibleAbove - 4));
     setViewportMaxHeight((prev) => (prev === next ? prev : next));
   }, [anchorRef, mobile]);
 
@@ -1859,9 +1877,9 @@ function SlashCommandPanel({
           side="top"
           align="start"
           alignOffset={stacked ? 0 : 16}
-          sideOffset={stacked ? 6 : 8}
+          sideOffset={mobile ? -mobileOverlap : stacked ? 6 : 8}
           avoidCollisions={compact}
-          collisionPadding={stacked ? 8 : 12}
+          collisionPadding={mobile ? 4 : stacked ? 8 : 12}
           collisionBoundary={collisionBoundary ?? undefined}
           className="duration-0 data-open:animate-none data-closed:animate-none"
           role={menu.items.length > 0 ? 'listbox' : undefined}
@@ -2202,6 +2220,7 @@ export const ChatEditor = memo(
       addMenuScopeKey,
       disableLegacyHistoryFallback,
       shellModeEnabled = true,
+      oneShotShellMode,
       workspaceFeaturesEnabled = true,
       fileReferenceActions,
       fileUploadTarget,
@@ -2209,6 +2228,7 @@ export const ChatEditor = memo(
       attachmentsEnabled = workspaceFeaturesEnabled,
       onChatWidthModeChange,
       onFocusFooter,
+      onSubmitBlockedChange,
       dialogOpen = false,
       followupState,
       onAcceptFollowup,
@@ -2224,6 +2244,7 @@ export const ChatEditor = memo(
       voiceStatusRevision,
       composerIntegrations,
       onImageIngestionNotice,
+      preparePastedImage,
       onImagePreview,
       onAttachmentPreview,
       compactOverlays = false,
@@ -2419,6 +2440,7 @@ export const ChatEditor = memo(
       disableLegacyHistoryFallback:
         disableLegacyHistoryFallback ?? composerScopeKey === 'standalone',
       shellModeEnabled,
+      oneShotShellMode,
       attachmentsEnabled,
       workspaceFeaturesEnabled,
       fileReferenceActions,
@@ -2430,10 +2452,24 @@ export const ChatEditor = memo(
       onComposerTagClick,
       onFileTagClick: handleComposerTagClick,
       onImageIngestionNotice,
+      preparePastedImage,
       onFileUploadRequest: uploadEnabled ? triggerFilePicker : undefined,
       workspaceUploadBusy: fileUpload.isBusy,
       editorTheme: CHAT_EDITOR_THEME,
     });
+
+    const composerSubmitBlocked = core.submitBlocked || core.submitPreparing;
+    const onSubmitBlockedChangeRef = useRef(onSubmitBlockedChange);
+    onSubmitBlockedChangeRef.current = onSubmitBlockedChange;
+    useEffect(() => {
+      onSubmitBlockedChange?.(composerSubmitBlocked);
+    }, [composerSubmitBlocked, onSubmitBlockedChange]);
+    useEffect(
+      () => () => {
+        onSubmitBlockedChangeRef.current?.(false);
+      },
+      [],
+    );
 
     const { t, language } = useI18n();
     const theme = useTheme();
@@ -4006,7 +4042,10 @@ export const ChatEditor = memo(
         <AddMenu
           simpleMode={isSimple}
           onOpenChange={(open) => {
-            if (open) core.closeSlashMenu();
+            if (open) {
+              core.closeSlashMenu();
+              if (isMobile) core.closeAtMenu();
+            }
           }}
           key={JSON.stringify([
             addMenuScopeKey ?? sessionId,
@@ -4046,8 +4085,10 @@ export const ChatEditor = memo(
             ),
             Boolean(core.workspaceActionsRef.current?.loadExtensionsStatus),
             Boolean(core.workspaceActionsRef.current?.loadMcpStatus),
+            Boolean(core.workspaceActionsRef.current?.listSessionReferences),
             Boolean(onSkillsOpenChange) || Boolean(skills?.length),
           ])}
+          workspaceClient={uploadWorkspace?.client}
           addFileAvailable={attachmentsEnabled}
           uploadAvailable={uploadEnabled}
           onAddFiles={handleAddMenuFiles}
@@ -5141,6 +5182,7 @@ export const ChatEditor = memo(
                           onImagePreview ? () => onImagePreview(src) : undefined
                         }
                       />
+                      <PastedImageUploadStatus image={img} />
                       <button
                         type="button"
                         className={styles.imageRemove}
@@ -5396,6 +5438,7 @@ export const ChatEditor = memo(
                 anchorRef={containerRef}
                 panelRef={atPanelRef}
                 compact={compactOverlays}
+                mobile={Boolean(core.mobileComposer)}
                 onSelect={core.selectAtCompletion}
                 onAccept={core.acceptAtCompletion}
                 onBack={() => {
@@ -5486,6 +5529,20 @@ export const ChatEditor = memo(
                   >
                     <SlashIcon />
                   </button>
+                  <button
+                    type="button"
+                    className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
+                    disabled={disabled}
+                    aria-label={t('composerMobile.insertAt')}
+                    aria-haspopup="listbox"
+                    aria-expanded={hasAtMenu}
+                    title={t('composerMobile.insertAt')}
+                    data-web-shell-mobile-insert-at
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => core.pressEditingKey('at')}
+                  >
+                    <AtSignIcon aria-hidden="true" />
+                  </button>
                   {/* Beside the Up/Down recall keys: the Add drawer buries
                       this below every attachment and reference page, which
                       is too deep for the only entry to past prompts. */}
@@ -5539,6 +5596,7 @@ export const ChatEditor = memo(
                         onClick={() => {
                           clearSlashPanelPointerState();
                           core.closeSlashMenu();
+                          core.closeAtMenu();
                           core.mobileComposer?.textareaRef.current?.blur();
                         }}
                       >
@@ -5559,6 +5617,7 @@ export const ChatEditor = memo(
                           textarea?.selectionEnd ?? 0,
                         ];
                         core.closeSlashMenu();
+                        core.closeAtMenu();
                         setExpandedEditor(true);
                       }}
                     >

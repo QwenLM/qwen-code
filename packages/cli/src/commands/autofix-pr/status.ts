@@ -9,8 +9,14 @@
 // `/autofix-pr resume` see every watch, whichever session owns it.
 
 import { existsSync, readdirSync, statSync } from 'node:fs';
+import {
+  access as accessAsync,
+  readdir as readdirAsync,
+  stat as statAsync,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import type { CommandModule } from 'yargs';
+import { statSigAsync } from '../../serve/stat-cache-utils.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import { unsavedWork } from './cleanup.js';
 import {
@@ -25,18 +31,29 @@ import {
   cloneWorktreeRoots,
   currentSessionId,
   isRegularFile,
+  isRegularFileAsync,
   MAX_PUSHES,
   readGateCursor,
+  readGateCursorAsync,
   readState,
+  readStateAsync,
   sameRepository,
   statePaths,
   trustAnchor,
   vouchedScanRoots,
+  vouchedScanRootsAsync,
   type AutofixPrGateCursor,
+  type AutofixPrSavedWatchOptions,
   type AutofixPrWatchOptions,
   type NeedsHumanItem,
 } from './state.js';
-import { fixInFlight, fixSnapshotPath, readFixMarker } from './fix.js';
+import {
+  fixInFlight,
+  fixSnapshotPath,
+  freshAttempt,
+  readFixMarker,
+  readFixMarkerAsync,
+} from './fix.js';
 
 export interface WatchStatus {
   pr: number;
@@ -66,6 +83,9 @@ export interface WatchStatus {
   stopped: 'merged' | 'closed' | null;
   /** The scheduled task `schedule` recorded; null for `--once`. */
   watch: AutofixPrWatchOptions | null;
+  /** Watch settings kept when `cleanup` ended a watch while preserving its
+   * worktree, without the ended `task` id. */
+  lastWatch?: AutofixPrSavedWatchOptions;
   /** A `cleanup` that kept the worktree ended the watch: when and why. */
   ended: { at: string; reason: string } | null;
   needsHuman: NeedsHumanItem[];
@@ -101,8 +121,48 @@ export interface StatusOutcome {
   unreadable?: Array<{ pr: number; error: string }>;
 }
 
+export interface WatchTimeInputs {
+  every: number;
+  lastCheck: string | null;
+  fixMarker: ReturnType<typeof readFixMarker>;
+}
+
+export interface ObservedWatchFileSig {
+  path: string;
+  followSymlinks: boolean;
+  sig: string;
+}
+
+export interface StatusAsyncSnapshot {
+  outcome: StatusOutcome;
+  /** Time inputs 1:1 with `outcome.watches` for cache-hit recomputation. */
+  watchTimeInputs: WatchTimeInputs[];
+  /** Pre-read stat signatures of watch files and worktree paths for cache validation. */
+  observedFileSigs: ObservedWatchFileSig[];
+  /** False when any stat observation encountered an unexpected error. */
+  cacheable: boolean;
+}
+
+export function refreshWatchStatusTime<
+  T extends Pick<WatchStatus, 'checkedRecently' | 'fix'>,
+>(watch: T, inputs: WatchTimeInputs, nowMs: number): T {
+  return {
+    ...watch,
+    checkedRecently:
+      inputs.lastCheck !== null &&
+      nowMs - Date.parse(inputs.lastCheck) < 2 * inputs.every * 60_000,
+    fix:
+      watch.fix === null
+        ? null
+        : {
+            ...watch.fix,
+            fresh: freshAttempt(inputs.fixMarker, nowMs) !== null,
+          },
+  };
+}
+
 // The name `autofixPrPaths` gives it: no leading zero.
-const STATE_FILE_RE = /^autofix-pr-([1-9]\d*)-state\.json$/;
+export const STATE_FILE_RE = /^autofix-pr-([1-9]\d*)-state\.json$/;
 
 /** The gate cursor of this watch, or null. The cursor outlives a watch
  * (`cleanup` keeps it), so it may be another repository's PR of the same
@@ -154,6 +214,55 @@ function modifiedAt(path: string): string | null {
   }
 }
 
+async function existsAsync(filePath: string): Promise<boolean> {
+  try {
+    await accessAsync(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function modifiedAtAsync(filePath: string): Promise<string | null> {
+  try {
+    return (await statAsync(filePath)).mtime.toISOString();
+  } catch {
+    return null;
+  }
+}
+
+async function cursorOfAsync(
+  filePath: string,
+  state: { host: string; owner: string; repo: string; preparedAt?: string },
+): Promise<AutofixPrGateCursor | null> {
+  try {
+    const cursor = (await isRegularFileAsync(filePath))
+      ? await readGateCursorAsync(filePath)
+      : null;
+    if (!cursor || !sameRepository(cursor, state)) return null;
+    if (
+      state.preparedAt !== undefined &&
+      (await statAsync(filePath)).mtimeMs < Date.parse(state.preparedAt)
+    ) {
+      return null;
+    }
+    return cursor;
+  } catch {
+    return null;
+  }
+}
+
+async function observeFileSigAsync(
+  filePath: string,
+  followSymlinks: boolean,
+): Promise<{ sig: string; ok: boolean }> {
+  try {
+    return { sig: await statSigAsync(filePath, followSymlinks), ok: true };
+  } catch {
+    return { sig: '', ok: false };
+  }
+}
+
 export function runStatus(args: {
   pr?: number;
   /** false skips `worktreeWork` (null), a git scan of the worktree. */
@@ -173,6 +282,9 @@ export function runStatus(args: {
   /** Whose watches are `thisSession`: by default, the session this runs in
    * (`QWEN_CODE_SESSION_ID`); null for none. */
   session?: string | null;
+  /** Caller already ran {@link vouchedScanRootsAsync} over `roots`; skip
+   * redundant synchronous re-vouching on the daemon event loop. */
+  preVouched?: boolean;
 }): StatusOutcome {
   if (args.pr !== undefined) assertPositiveInteger(args.pr, 'PR number');
   const roots =
@@ -181,7 +293,8 @@ export function runStatus(args: {
   // Only genuine, non-nested worktrees of this clone are read: a watch
   // worktree's own `.qwen/tmp` or a foreign repository at a stale entry must
   // not forge a watch.
-  const scanRoots = vouchedScanRoots(roots);
+  const scanRoots =
+    args.preVouched && args.roots ? roots : vouchedScanRoots(roots);
   const primary = scanRoots[0];
   // The worktree whose `.qwen/tmp` holds each PR's state. Git forbids one
   // branch in two worktrees, so a PR's watch lives in at most one; a stale
@@ -270,6 +383,7 @@ export function runStatus(args: {
         ),
         stopped: cursor?.stopped ?? null,
         watch: state.watch ?? null,
+        ...(state.lastWatch ? { lastWatch: state.lastWatch } : {}),
         ended: state.ended ?? null,
         needsHuman: state.needsHuman ?? [],
         // The recorded path goes stale when the clone moves; this one does
@@ -316,6 +430,206 @@ export function runStatus(args: {
     }
   }
   return outcome;
+}
+
+/**
+ * Non-blocking async equivalent of `runStatus({ git: false })` for the daemon
+ * HTTP listing path. Reads `.qwen/tmp` directories and watch state/gate/fix
+ * files asynchronously without blocking the Node.js event loop, and returns
+ * pre-read file signatures plus time inputs so the daemon can safely cache
+ * unchanged listings.
+ */
+export async function runStatusAsync(args: {
+  pr?: number;
+  roots: string[];
+  session?: string | null;
+  preVouched?: boolean;
+}): Promise<StatusAsyncSnapshot> {
+  if (args.pr !== undefined) assertPositiveInteger(args.pr, 'PR number');
+  const scanRoots = args.preVouched
+    ? args.roots
+    : await vouchedScanRootsAsync(args.roots);
+  const primary = scanRoots[0];
+
+  const observedMap = new Map<string, ObservedWatchFileSig>();
+  let cacheable = true;
+  const recordSig = async (
+    filePath: string,
+    followSymlinks: boolean,
+  ): Promise<string | null> => {
+    const key = `${followSymlinks ? '1' : '0'}:${filePath}`;
+    const existing = observedMap.get(key);
+    if (existing) return existing.sig;
+    const obs = await observeFileSigAsync(filePath, followSymlinks);
+    if (!obs.ok) {
+      cacheable = false;
+      return null;
+    }
+    observedMap.set(key, { path: filePath, followSymlinks, sig: obs.sig });
+    return obs.sig;
+  };
+
+  const rootByPr = new Map<number, string>();
+  for (const root of scanRoots) {
+    const tmp = join(root, '.qwen', 'tmp');
+    let names: string[];
+    try {
+      names = await readdirAsync(tmp);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'ENOENT') {
+        names = [];
+      } else if (root === primary) {
+        throw err;
+      } else {
+        continue;
+      }
+    }
+    const found = names
+      .map((name) => STATE_FILE_RE.exec(name)?.[1])
+      .filter((n): n is string => n !== undefined)
+      .map(Number)
+      .filter((n) => Number.isSafeInteger(n) && n > 0)
+      .filter((n) => args.pr === undefined || n === args.pr);
+    for (const pr of found) {
+      const prev = rootByPr.get(pr);
+      if (prev === undefined) {
+        rootByPr.set(pr, root);
+        continue;
+      }
+      const prevWtPath = autofixPrPaths(prev, pr).worktreePath;
+      const nextWtPath = autofixPrPaths(root, pr).worktreePath;
+      const [prevSig, nextSig] = await Promise.all([
+        recordSig(prevWtPath, true),
+        recordSig(nextWtPath, true),
+      ]);
+      const prevExists =
+        prevSig !== null
+          ? prevSig !== 'missing'
+          : await existsAsync(prevWtPath);
+      const nextExists =
+        nextSig !== null
+          ? nextSig !== 'missing'
+          : await existsAsync(nextWtPath);
+      if (!prevExists && nextExists) {
+        rootByPr.set(pr, root);
+      }
+    }
+  }
+
+  const numbers = [...rootByPr.keys()].sort((a, b) => a - b);
+  const session =
+    args.session === undefined ? currentSessionId() : args.session;
+  const now = Date.now();
+  const outcome: StatusOutcome = {
+    now: new Date(now).toISOString(),
+    watches: [],
+  };
+  const watchTimeInputs: WatchTimeInputs[] = [];
+
+  for (const pr of numbers) {
+    const root = rootByPr.get(pr)!;
+    const paths = autofixPrPaths(root, pr);
+    const claimedSnapshotPath = fixSnapshotPath(paths, pr);
+    // Capture pre-read stat signatures for every file backing this PR so any
+    // concurrent or subsequent edit invalidates a cached entry.
+    await Promise.all([
+      recordSig(paths.statePath, false),
+      recordSig(paths.gatePath, false),
+      recordSig(paths.checkedPath, false),
+      recordSig(paths.snapshotPath, true),
+      recordSig(claimedSnapshotPath, true),
+      recordSig(paths.fixPath, false),
+    ]);
+    try {
+      if (!(await isRegularFileAsync(paths.statePath))) {
+        throw new Error(`${paths.statePath} is not a regular file`);
+      }
+      const state = await readStateAsync(paths.statePath);
+      if (!state) continue;
+      if (state.prNumber !== pr) {
+        throw new Error(
+          `${paths.statePath} is the state of PR #${state.prNumber}`,
+        );
+      }
+      const watchPaths = statePaths(root, state);
+      const [
+        cursor,
+        checkedIsRegular,
+        snapshotMtime,
+        fixSnapshotMtime,
+        worktreeSig,
+        fixMarker,
+      ] = await Promise.all([
+        cursorOfAsync(paths.gatePath, state),
+        isRegularFileAsync(paths.checkedPath),
+        modifiedAtAsync(paths.snapshotPath),
+        modifiedAtAsync(claimedSnapshotPath),
+        recordSig(watchPaths.worktreePath, true),
+        readFixMarkerAsync(paths),
+      ]);
+      const lastCheck = checkedIsRegular
+        ? await modifiedAtAsync(paths.checkedPath)
+        : null;
+      const worktreeExists =
+        worktreeSig !== null
+          ? worktreeSig !== 'missing'
+          : await existsAsync(watchPaths.worktreePath);
+      const every = state.watch?.every ?? DEFAULT_EVERY;
+      outcome.watches.push({
+        pr,
+        repo: `${state.owner}/${state.repo}`,
+        host: state.host,
+        url: `https://${state.host}/${state.owner}/${state.repo}/pull/${pr}`,
+        headRefName: state.headRefName,
+        pushTarget: state.pushTarget,
+        headSha: state.lastKnownHeadSha,
+        pushes: state.pushCount ?? 0,
+        maxPushes: MAX_PUSHES,
+        session: state.sessionId,
+        preparedAt: state.preparedAt ?? null,
+        thisSession: state.sessionId === session,
+        lastCheck,
+        checkedRecently:
+          lastCheck !== null &&
+          now - Date.parse(lastCheck) < 2 * every * 60_000,
+        lastRound: latest(snapshotMtime, fixSnapshotMtime),
+        stopped: cursor?.stopped ?? null,
+        watch: state.watch ?? null,
+        ...(state.lastWatch ? { lastWatch: state.lastWatch } : {}),
+        ended: state.ended ?? null,
+        needsHuman: state.needsHuman ?? [],
+        worktreePath: watchPaths.worktreePath,
+        worktreeExists,
+        inPlace: state.inPlace === true,
+        gitTrusted: false,
+        worktreeWork: null,
+        fix: fixMarker
+          ? {
+              attempt: fixMarker.attempt?.attempt ?? null,
+              startedAt: fixMarker.attempt?.startedAt ?? null,
+              fresh: freshAttempt(fixMarker, now) !== null,
+            }
+          : null,
+      });
+      watchTimeInputs.push({ every, lastCheck, fixMarker });
+    } catch (err) {
+      const message = (err as Error).message;
+      (outcome.unreadable ??= []).push({
+        pr,
+        error: message.includes('cleanup')
+          ? message
+          : `${paths.statePath}: ${message}; \`qwen autofix-pr cleanup ${pr} --force\` discards it.`,
+      });
+    }
+  }
+
+  return {
+    outcome,
+    watchTimeInputs,
+    observedFileSigs: [...observedMap.values()],
+    cacheable,
+  };
 }
 
 export const statusCommand: CommandModule = {

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
 import {
   parseManagedDeliveryEntry,
   type ManagedDeliveryEntry,
@@ -17,6 +18,7 @@ import type {
   HostedFileHistoryState,
 } from './hosted-file-history-protocol.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { getInternalTracePropagationHeaders } from '@qwen-code/qwen-code-core/telemetry/trace-context.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ManagedSessionKey } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type {
@@ -441,7 +443,8 @@ export class HostedWorkspaceBroker {
         scope['capabilityDigest'] !==
           MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST &&
         !(
-          scope['capabilityDigest'] === EXTERNAL_SHELL_CAPABILITY_DIGEST &&
+          (scope['capabilityDigest'] === PRIVATE_ROOT_CAPABILITY_DIGEST ||
+            scope['capabilityDigest'] === EXTERNAL_SHELL_CAPABILITY_DIGEST) &&
           scope['isolationClass'] === 'session'
         ) &&
         !(
@@ -1130,11 +1133,12 @@ export class HostedWorkspaceBroker {
    */
   async status(
     id: string,
-    options: { reconcile?: boolean } = {},
+    options: { reconcile?: boolean; includeResult?: boolean } = {},
   ): Promise<
     | {
         state: HostedBrokerExecutionState;
         executionStatus?: string;
+        settled?: ManagedToolResultPayload;
       }
     | undefined
   > {
@@ -1173,6 +1177,12 @@ export class HostedWorkspaceBroker {
     )
       throw new Error('Runtime execution outcome is unknown.');
     const result = status['result'];
+    if (state === 'settled' && options.includeResult) {
+      const settled = settledResult({
+        result: this.readToolResult(id, result),
+      });
+      return { state, executionStatus: settled.executionStatus, settled };
+    }
     if (
       state === 'settled' &&
       result &&
@@ -1415,6 +1425,7 @@ export class HostedWorkspaceBroker {
       headers: {
         Authorization: `Bearer ${this.options.token}`,
         'Content-Type': 'application/json',
+        ...getInternalTracePropagationHeaders(),
         ...(authority
           ? {
               'X-Qwen-Lifecycle-Operation-Id': authority.operationId,

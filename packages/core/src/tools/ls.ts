@@ -24,6 +24,7 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { Storage } from '../config/storage.js';
 import { getMemoryBaseDir } from '../memory/paths.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
+import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
 
 const debugLogger = createDebugLogger('LS');
 
@@ -195,11 +196,13 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
 
       const files = await fs.readdir(this.params.path);
       signal.throwIfAborted();
+      const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
       if (files.length === 0) {
         // Changed error message to be more neutral for LLM
         return {
           llmContent: `Directory ${this.params.path} is empty.`,
           returnDisplay: `Directory is empty.`,
+          ...(codeMode && { codeModeData: { entries: [], truncated: false } }),
         };
       }
 
@@ -224,6 +227,7 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
         });
 
       const entries = [];
+      let skippedEntry = false;
       for (const relativePath of filteredPaths) {
         const fullPath = path.resolve(this.config.getTargetDir(), relativePath);
 
@@ -244,6 +248,7 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
         } catch (error) {
           // Log error internally but don't fail the whole listing
           debugLogger.warn(`Error accessing ${fullPath}: ${error}`);
+          skippedEntry = true;
         }
         signal.throwIfAborted();
       }
@@ -298,6 +303,15 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
       return {
         llmContent: resultMessage,
         returnDisplay: displayMessage,
+        ...(codeMode && {
+          codeModeData: {
+            entries: entriesToShow.map(({ name, isDirectory }) => ({
+              name,
+              isDirectory,
+            })),
+            truncated: truncated || skippedEntry,
+          },
+        }),
       };
     } catch (error) {
       signal.throwIfAborted();
@@ -316,6 +330,7 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
  */
 export class LSTool extends BaseDeclarativeTool<LSToolParams, ToolResult> {
   static readonly Name = ToolNames.LS;
+  override readonly codeModeResultKind = 'entries';
 
   constructor(private config: Config) {
     super(

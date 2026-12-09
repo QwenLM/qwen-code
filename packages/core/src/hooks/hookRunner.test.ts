@@ -1086,6 +1086,80 @@ describe('HookRunner', () => {
     });
   });
 
+  describe('onFailure', () => {
+    const allowJson = JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'allow',
+      },
+    });
+
+    it('denies a PreToolUse call when a block hook exits 1, even after printing allow', async () => {
+      scriptSpawn(1, allowJson, 'guard crashed');
+
+      const result = await execute(cmd('guard', { onFailure: 'block' }));
+
+      expect(result.outcome).toBe('blocking');
+      expect(result.exitCode).toBe(1);
+      expect(result.output).toEqual({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason:
+            'Command hook failed; blocking because onFailure is "block"\nguard crashed',
+        },
+      });
+    });
+
+    it('keeps the failure non-blocking without onFailure set to block', async () => {
+      for (const onFailure of [undefined, 'continue'] as const) {
+        scriptSpawn(1, allowJson, 'guard crashed');
+
+        const result = await execute(cmd('guard', { onFailure }));
+
+        expect(result.outcome).toBe('non_blocking_error');
+      }
+    });
+
+    it('blocks when an HTTP hook gets a non-2xx response', async () => {
+      const hook: HookConfig = {
+        type: HookType.Http,
+        url: 'https://hooks.example.com/check',
+        onFailure: 'block',
+      };
+      vi.spyOn(hookRunner['httpRunner'], 'execute').mockResolvedValue({
+        hookConfig: hook,
+        eventName: HookEventName.UserPromptSubmit,
+        success: true,
+        outcome: 'non_blocking_error',
+        error: new Error('HTTP hook returned 503'),
+        output: { continue: true },
+        duration: 5,
+      });
+
+      const result = await execute(hook, HookEventName.UserPromptSubmit);
+
+      expect(result.outcome).toBe('blocking');
+      expect(result.success).toBe(false);
+      expect(result.output).toEqual({
+        decision: 'deny',
+        reason: 'HTTP hook failed; blocking because onFailure is "block"',
+      });
+    });
+
+    it('does not block from an async hook refused by the concurrency limit', async () => {
+      vi.spyOn(hookRunner['asyncRegistry'], 'canAcceptMore').mockReturnValue(
+        false,
+      );
+
+      const result = await execute(
+        cmd('background-job', { async: true, onFailure: 'block' }),
+      );
+
+      expect(result.outcome).toBe('non_blocking_error');
+    });
+  });
+
   describe('convertPlainTextToHookOutput', () => {
     it('should convert plain text to allow output on success', async () => {
       const result = await runHook('echo text', 0, 'plain text response');

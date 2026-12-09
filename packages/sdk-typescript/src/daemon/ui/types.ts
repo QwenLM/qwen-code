@@ -657,7 +657,14 @@ export interface DaemonUiFollowupSuggestionEvent extends DaemonUiEventBase {
   type: 'followup.suggestion';
   sessionId: string;
   suggestion: string;
+  /**
+   * Additive ranked list of clickable follow-up prompts. Present only when the
+   * session opted in (`ui.followupSuggestionCount > 1`); `suggestion` may be
+   * empty when the list is the only hint.
+   */
+  suggestions?: string[];
   promptId: string;
+  daemonPromptId?: string;
 }
 
 /**
@@ -932,6 +939,7 @@ export interface NormalizeDaemonEventOptions {
 export interface DaemonTranscriptQuestionOption {
   label: string;
   description?: string;
+  recommended?: boolean;
   raw: unknown;
 }
 
@@ -1335,11 +1343,14 @@ export interface DaemonTranscriptSidechannelState {
    * so consumers can correlate / suppress stale suggestions after a
    * fresh user prompt. Undefined until the daemon emits one for this
    * session. Self-invalidated by consumers on sendPrompt (no wire
-   * round-trip).
+   * round-trip). `suggestions`, when present, is the additive ranked
+   * chip list (empty `suggestion` means chips-only).
    */
   lastFollowupSuggestion?: {
     suggestion: string;
+    suggestions?: string[];
     promptId: string;
+    daemonPromptId?: string;
   };
   /**
    * Bounded sidechannel for forward-compatibility diagnostics

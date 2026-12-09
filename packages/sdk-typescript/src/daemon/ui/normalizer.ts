@@ -687,7 +687,19 @@ function normalizeFollowupSuggestion(
   const sessionId = getString(event.data, 'sessionId');
   const suggestion = getString(event.data, 'suggestion');
   const promptId = getString(event.data, 'promptId');
-  if (!sessionId || !suggestion || !promptId) {
+  if (!sessionId || !promptId || !isRecord(event.data)) {
+    return fallbackDebug(event, base, 'malformed followup_suggestion payload');
+  }
+  const rawList = event.data['suggestions'];
+  const daemonPromptId = getString(event.data, 'daemonPromptId');
+  const suggestions = Array.isArray(rawList)
+    ? rawList
+        .filter(
+          (item): item is string => typeof item === 'string' && item.length > 0,
+        )
+        .slice(0, 3)
+    : undefined;
+  if (!suggestion && !suggestions?.length) {
     return fallbackDebug(event, base, 'malformed followup_suggestion payload');
   }
   return [
@@ -695,8 +707,10 @@ function normalizeFollowupSuggestion(
       ...base,
       type: 'followup.suggestion',
       sessionId,
-      suggestion,
+      suggestion: suggestion ?? '',
+      ...(suggestions && suggestions.length > 0 ? { suggestions } : {}),
       promptId,
+      ...(daemonPromptId ? { daemonPromptId } : {}),
     },
   ];
 }

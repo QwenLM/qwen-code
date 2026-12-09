@@ -5,7 +5,8 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import * as fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import {
@@ -956,4 +957,719 @@ describe('agent-transcript', () => {
       ).toEqual(['cycle-a', 'cycle-a', 'cycle-a']);
     });
   });
+
+  describe.skipIf(process.platform === 'win32')(
+    'transcript permission and path hardening (POSIX)',
+    () => {
+      let tempDir: string;
+      let jsonlPath: string;
+      let streamPath: string;
+      let metaPath: string;
+      let originalUmask: number;
+
+      const makeOptions = (
+        overrides: Partial<AttachJsonlOptions> = {},
+      ): AttachJsonlOptions => ({
+        agentId: 'agent-sec',
+        sessionId: 'sess-sec',
+        cwd: '/repo',
+        version: '1.0.0',
+        ...overrides,
+      });
+
+      const sampleMeta = (): AgentMeta => ({
+        agentId: 'agent-sec',
+        agentType: 'explore',
+        description: 'security test',
+        parentSessionId: 'sess-sec',
+        parentAgentId: null,
+        createdAt: '2026-12-01T00:00:00.000Z',
+      });
+
+      beforeEach(() => {
+        // Pin the umask the exposure was reproduced under so a runner with a
+        // stricter ambient umask still discriminates explicit 0600 from the
+        // default 0666 masked down.
+        originalUmask = process.umask(0o022);
+        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-perm-'));
+        const dir = path.join(tempDir, 'subagents', 'sess-sec');
+        jsonlPath = path.join(dir, 'agent-agent-sec.jsonl');
+        streamPath = `${jsonlPath}.stream`;
+        metaPath = path.join(dir, 'agent-agent-sec.meta.json');
+      });
+
+      afterEach(() => {
+        process.umask(originalUmask);
+        vi.restoreAllMocks();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      });
+
+      it('creates canonical JSONL, stream, and meta files with 0600 permissions', () => {
+        vi.useFakeTimers();
+        try {
+          writeAgentMeta(metaPath, sampleMeta());
+          expect(fs.statSync(metaPath).mode & 0o777).toBe(0o600);
+
+          const emitter = new AgentEventEmitter();
+          const { cleanup } = attachJsonlTranscriptWriter(
+            emitter,
+            jsonlPath,
+            makeOptions({ initialUserPrompt: 'secret prompt' }),
+          );
+
+          expect(fs.statSync(jsonlPath).mode & 0o777).toBe(0o600);
+
+          emitter.emit(AgentEventType.STREAM_TEXT, {
+            subagentId: 'agent-sec',
+            text: 'live chunk',
+            round: 1,
+            timestamp: Date.now(),
+          });
+          vi.advanceTimersByTime(150);
+
+          expect(fs.statSync(streamPath).mode & 0o777).toBe(0o600);
+          cleanup();
+          expect(fs.existsSync(streamPath)).toBe(false);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('creates the metadata temp file with 0600 before renaming it into place', () => {
+        const observedTempModes: number[] = [];
+        const realRenameSync = fs.renameSync.bind(fs);
+        vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+          observedTempModes.push(fs.statSync(oldPath).mode & 0o777);
+          realRenameSync(oldPath, newPath);
+        });
+
+        writeAgentMeta(metaPath, sampleMeta());
+
+        expect(observedTempModes).toEqual([0o600]);
+        expect(fs.statSync(metaPath).mode & 0o777).toBe(0o600);
+      });
+
+      it('tightens a pre-existing 0644 transcript before appending on resume', () => {
+        fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+        const seedRecord = {
+          uuid: 'seed-uuid-1',
+          parentUuid: null,
+          sessionId: 'sess-sec',
+          timestamp: '2026-12-01T00:00:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'first' }] },
+        };
+        fs.writeFileSync(jsonlPath, `${JSON.stringify(seedRecord)}\n`, {
+          mode: 0o644,
+        });
+        fs.chmodSync(jsonlPath, 0o644);
+        expect(fs.statSync(jsonlPath).mode & 0o777).toBe(0o644);
+
+        // Witness the ordering the exposure depends on: the mode must be 0600
+        // before the first resumed record is written, not only after cleanup.
+        const firstWriteModes: number[] = [];
+        const realWriteSync = fs.writeSync.bind(fs);
+        vi.spyOn(fs, 'writeSync').mockImplementation((fd, ...args) => {
+          firstWriteModes.push(fs.fstatSync(fd).mode & 0o777);
+          return realWriteSync(fd, ...args);
+        });
+
+        const emitter = new AgentEventEmitter();
+        const { cleanup } = attachJsonlTranscriptWriter(
+          emitter,
+          jsonlPath,
+          makeOptions({
+            appendToExisting: true,
+            initialUserPrompt: 'resumed turn',
+          }),
+        );
+        cleanup();
+
+        expect(firstWriteModes).toEqual([0o600]);
+        expect(fs.statSync(jsonlPath).mode & 0o777).toBe(0o600);
+        const lines = fs
+          .readFileSync(jsonlPath, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line) as ChatRecord);
+        expect(lines).toHaveLength(2);
+        expect(lines[0].uuid).toBe('seed-uuid-1');
+        expect(lines[1].parentUuid).toBe('seed-uuid-1');
+      });
+
+      it('preserves owner bits and sticky bit when tightening existing transcripts', () => {
+        fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+        fs.writeFileSync(jsonlPath, '', { mode: 0o755 });
+        fs.chmodSync(jsonlPath, 0o755);
+
+        const emitter1 = new AgentEventEmitter();
+        const w1 = attachJsonlTranscriptWriter(
+          emitter1,
+          jsonlPath,
+          makeOptions({
+            appendToExisting: true,
+            initialUserPrompt: 'keep exec',
+          }),
+        );
+        w1.cleanup();
+        expect(fs.statSync(jsonlPath).mode & 0o777).toBe(0o700);
+
+        // Sticky bit + world-readable: clearing group/other must preserve 0o1000.
+        const stickyPath = path.join(
+          path.dirname(jsonlPath),
+          'agent-sticky.jsonl',
+        );
+        fs.writeFileSync(stickyPath, '', { mode: 0o644 });
+        fs.chmodSync(stickyPath, 0o1644);
+        const stickyBefore = fs.statSync(stickyPath).mode & 0o7777;
+
+        const emitter2 = new AgentEventEmitter();
+        const w2 = attachJsonlTranscriptWriter(
+          emitter2,
+          stickyPath,
+          makeOptions({
+            appendToExisting: true,
+            initialUserPrompt: 'keep sticky',
+          }),
+        );
+        w2.cleanup();
+        expect(fs.statSync(stickyPath).mode & 0o7777).toBe(
+          stickyBefore & ~0o077,
+        );
+      });
+
+      it('refuses a read-only 0444 transcript without widening owner permissions', () => {
+        fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+        fs.writeFileSync(jsonlPath, 'immutable\n');
+        fs.chmodSync(jsonlPath, 0o444);
+
+        try {
+          const emitter = new AgentEventEmitter();
+          const { cleanup } = attachJsonlTranscriptWriter(
+            emitter,
+            jsonlPath,
+            makeOptions({
+              appendToExisting: true,
+              initialUserPrompt: 'should fail',
+            }),
+          );
+          cleanup();
+
+          expect(fs.statSync(jsonlPath).mode & 0o777).toBe(0o444);
+          expect(fs.readFileSync(jsonlPath, 'utf8')).toBe('immutable\n');
+        } finally {
+          fs.chmodSync(jsonlPath, 0o600);
+        }
+      });
+
+      it('refuses symlinks for JSONL, stream, and meta without modifying the target', () => {
+        vi.useFakeTimers();
+        try {
+          fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+          const targetJsonl = path.join(tempDir, 'target-jsonl.txt');
+          const targetStream = path.join(tempDir, 'target-stream.txt');
+          const targetMeta = path.join(tempDir, 'target-meta.txt');
+          fs.writeFileSync(targetJsonl, 'untouched-jsonl');
+          fs.writeFileSync(targetStream, 'untouched-stream');
+          fs.writeFileSync(targetMeta, 'untouched-meta');
+          fs.symlinkSync(targetJsonl, jsonlPath);
+          fs.symlinkSync(targetStream, streamPath);
+          fs.symlinkSync(targetMeta, metaPath);
+
+          writeAgentMeta(metaPath, sampleMeta());
+          const emitter = new AgentEventEmitter();
+          const { cleanup } = attachJsonlTranscriptWriter(
+            emitter,
+            jsonlPath,
+            makeOptions({
+              appendToExisting: true,
+              initialUserPrompt: 'blocked',
+            }),
+          );
+          emitter.emit(AgentEventType.STREAM_TEXT, {
+            subagentId: 'agent-sec',
+            text: 'blocked-stream',
+            round: 1,
+            timestamp: Date.now(),
+          });
+          vi.advanceTimersByTime(150);
+          cleanup();
+
+          expect(fs.lstatSync(jsonlPath).isSymbolicLink()).toBe(true);
+          expect(fs.lstatSync(streamPath).isSymbolicLink()).toBe(true);
+          expect(fs.lstatSync(metaPath).isSymbolicLink()).toBe(true);
+          expect(fs.readFileSync(targetJsonl, 'utf8')).toBe('untouched-jsonl');
+          expect(fs.readFileSync(targetStream, 'utf8')).toBe(
+            'untouched-stream',
+          );
+          expect(fs.readFileSync(targetMeta, 'utf8')).toBe('untouched-meta');
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('refuses hard-linked JSONL, stream, and meta paths without modifying the peer link', () => {
+        vi.useFakeTimers();
+        try {
+          fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+          const peerJsonl = path.join(tempDir, 'peer-jsonl.txt');
+          const peerStream = path.join(tempDir, 'peer-stream.txt');
+          const peerMeta = path.join(tempDir, 'peer-meta.txt');
+          fs.writeFileSync(peerJsonl, 'peer-jsonl');
+          fs.writeFileSync(peerStream, 'peer-stream');
+          fs.writeFileSync(peerMeta, 'peer-meta');
+          fs.linkSync(peerJsonl, jsonlPath);
+          fs.linkSync(peerStream, streamPath);
+          fs.linkSync(peerMeta, metaPath);
+
+          writeAgentMeta(metaPath, sampleMeta());
+          const emitter = new AgentEventEmitter();
+          const { cleanup } = attachJsonlTranscriptWriter(
+            emitter,
+            jsonlPath,
+            makeOptions({
+              appendToExisting: true,
+              initialUserPrompt: 'blocked-hardlink',
+            }),
+          );
+          emitter.emit(AgentEventType.STREAM_TEXT, {
+            subagentId: 'agent-sec',
+            text: 'blocked-stream',
+            round: 1,
+            timestamp: Date.now(),
+          });
+          vi.advanceTimersByTime(150);
+          cleanup();
+
+          expect(fs.readFileSync(peerJsonl, 'utf8')).toBe('peer-jsonl');
+          expect(fs.readFileSync(peerStream, 'utf8')).toBe('peer-stream');
+          expect(fs.readFileSync(peerMeta, 'utf8')).toBe('peer-meta');
+
+          // The stream and meta legs must still name the original peer entry:
+          // unlinking or renaming over the link would drop nlink to 1 while
+          // the peer bytes stayed intact, so the content checks alone do not
+          // witness the nlink guard.
+          for (const [linkPath, peerPath] of [
+            [jsonlPath, peerJsonl],
+            [streamPath, peerStream],
+            [metaPath, peerMeta],
+          ] as const) {
+            const linkStats = fs.lstatSync(linkPath, { bigint: true });
+            const peerStats = fs.lstatSync(peerPath, { bigint: true });
+            expect(linkStats.nlink).toBe(2n);
+            expect(linkStats.ino).toBe(peerStats.ino);
+          }
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('refuses FIFO and directory paths without blocking or modifying them', () => {
+        vi.useFakeTimers();
+        try {
+          fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+          execFileSync('mkfifo', [jsonlPath]);
+          execFileSync('mkfifo', [streamPath]);
+          fs.mkdirSync(metaPath);
+
+          writeAgentMeta(metaPath, sampleMeta());
+          const emitter = new AgentEventEmitter();
+          const { cleanup } = attachJsonlTranscriptWriter(
+            emitter,
+            jsonlPath,
+            makeOptions({
+              appendToExisting: true,
+              initialUserPrompt: 'blocked-fifo',
+            }),
+          );
+          emitter.emit(AgentEventType.STREAM_TEXT, {
+            subagentId: 'agent-sec',
+            text: 'blocked-stream',
+            round: 1,
+            timestamp: Date.now(),
+          });
+          vi.advanceTimersByTime(150);
+          cleanup();
+
+          expect(fs.lstatSync(jsonlPath).isFIFO()).toBe(true);
+          expect(fs.lstatSync(streamPath).isFIFO()).toBe(true);
+          expect(fs.lstatSync(metaPath).isDirectory()).toBe(true);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('refuses unowned and inode-0 paths without modifying them', () => {
+        fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+        fs.writeFileSync(jsonlPath, 'original\n', { mode: 0o644 });
+        const realLstatSync = fs.lstatSync.bind(fs);
+        const uid =
+          typeof process.geteuid === 'function' ? process.geteuid() : 0;
+
+        // Unowned file (different uid)
+        const lstatSpy = vi
+          .spyOn(fs, 'lstatSync')
+          .mockImplementation((target, opts) => {
+            const stats = realLstatSync(target, opts as { bigint: true });
+            if (String(target) === jsonlPath) {
+              return Object.assign(
+                Object.create(Object.getPrototypeOf(stats)),
+                stats,
+                { uid: BigInt(uid + 1) },
+              );
+            }
+            return stats;
+          });
+
+        const emitter1 = new AgentEventEmitter();
+        const w1 = attachJsonlTranscriptWriter(
+          emitter1,
+          jsonlPath,
+          makeOptions({ initialUserPrompt: 'unowned' }),
+        );
+        w1.cleanup();
+        expect(fs.readFileSync(jsonlPath, 'utf8')).toBe('original\n');
+
+        // Unverifiable inode (ino === 0n)
+        lstatSpy.mockImplementation((target, opts) => {
+          const stats = realLstatSync(target, opts as { bigint: true });
+          if (String(target) === jsonlPath) {
+            return Object.assign(
+              Object.create(Object.getPrototypeOf(stats)),
+              stats,
+              { ino: 0n },
+            );
+          }
+          return stats;
+        });
+
+        const emitter2 = new AgentEventEmitter();
+        const w2 = attachJsonlTranscriptWriter(
+          emitter2,
+          jsonlPath,
+          makeOptions({ initialUserPrompt: 'inode-zero' }),
+        );
+        w2.cleanup();
+        expect(fs.readFileSync(jsonlPath, 'utf8')).toBe('original\n');
+      });
+
+      it('removes the entry it created when post-create verification refuses it', () => {
+        fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+        // The refusal (here: the created handle looks hard-linked) leaves the
+        // path identity verifiable, so the cleanup can prove the entry at the
+        // path is the one this call created and must remove it.
+        const realFstatSync = fs.fstatSync.bind(fs);
+        vi.spyOn(fs, 'fstatSync').mockImplementation((fd, opts) => {
+          const stats = realFstatSync(
+            fd,
+            opts as { bigint?: boolean } | undefined,
+          );
+          if (opts && (opts as { bigint?: boolean }).bigint) {
+            return Object.assign(
+              Object.create(Object.getPrototypeOf(stats)),
+              stats,
+              { nlink: 2n },
+            );
+          }
+          return stats;
+        });
+
+        const emitter = new AgentEventEmitter();
+        const { cleanup } = attachJsonlTranscriptWriter(
+          emitter,
+          jsonlPath,
+          makeOptions({ initialUserPrompt: 'hardlinked-create' }),
+        );
+        cleanup();
+
+        expect(fs.existsSync(jsonlPath)).toBe(false);
+      });
+
+      it('leaves a swapped-in own file in place when the created entry inode is unverifiable', () => {
+        fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+        const victimPath = path.join(tempDir, 'victim.jsonl');
+        fs.writeFileSync(victimPath, 'victim-bytes', { mode: 0o600 });
+
+        // Inode-0 volume: neither the created handle nor the entry at the
+        // path can prove identity. The first post-create fstat also swaps an
+        // own regular file onto the path — the open→verify window swap.
+        const realFstatSync = fs.fstatSync.bind(fs);
+        let swapped = false;
+        vi.spyOn(fs, 'fstatSync').mockImplementation((fd, opts) => {
+          const stats = realFstatSync(
+            fd,
+            opts as { bigint?: boolean } | undefined,
+          );
+          if (opts && (opts as { bigint?: boolean }).bigint) {
+            if (!swapped) {
+              swapped = true;
+              fs.renameSync(victimPath, jsonlPath);
+            }
+            return Object.assign(
+              Object.create(Object.getPrototypeOf(stats)),
+              stats,
+              { ino: 0n },
+            );
+          }
+          return stats;
+        });
+
+        // The cleanup lstat observes the swapped-in victim, also with
+        // inode 0. An unlink proceeding on type/dev/nlink/uid alone
+        // (identity unverifiable) deletes the victim; the guarded one
+        // leaves it.
+        const realLstatSync = fs.lstatSync.bind(fs);
+        vi.spyOn(fs, 'lstatSync').mockImplementation((target, opts) => {
+          const stats = realLstatSync(target, opts as { bigint: true });
+          if (String(target) === jsonlPath && swapped) {
+            return Object.assign(
+              Object.create(Object.getPrototypeOf(stats)),
+              stats,
+              { ino: 0n },
+            );
+          }
+          return stats;
+        });
+
+        const emitter = new AgentEventEmitter();
+        const { cleanup } = attachJsonlTranscriptWriter(
+          emitter,
+          jsonlPath,
+          makeOptions({ initialUserPrompt: 'inode-zero-swap' }),
+        );
+        cleanup();
+
+        expect(fs.existsSync(jsonlPath)).toBe(true);
+        expect(fs.readFileSync(jsonlPath, 'utf8')).toBe('victim-bytes');
+      });
+
+      it('retries a transient stream open failure instead of disabling streaming', () => {
+        vi.useFakeTimers();
+        try {
+          fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+          const emitter = new AgentEventEmitter();
+          const { cleanup } = attachJsonlTranscriptWriter(
+            emitter,
+            jsonlPath,
+            makeOptions({}),
+          );
+
+          vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+            throw Object.assign(new Error('too many open files'), {
+              code: 'EMFILE',
+            });
+          });
+
+          emitter.emit(AgentEventType.STREAM_TEXT, {
+            subagentId: 'agent-sec',
+            text: 'first chunk',
+            round: 1,
+            timestamp: Date.now(),
+          });
+          vi.advanceTimersByTime(150);
+
+          emitter.emit(AgentEventType.STREAM_TEXT, {
+            subagentId: 'agent-sec',
+            text: 'second chunk',
+            round: 2,
+            timestamp: Date.now(),
+          });
+          vi.advanceTimersByTime(150);
+
+          const raw = fs.readFileSync(streamPath, 'utf8');
+          expect(raw).toContain('second chunk');
+          expect(raw).not.toContain('first chunk');
+
+          cleanup();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('streams anyway when the stale sidecar removal fails with a transient error', () => {
+        vi.useFakeTimers();
+        try {
+          fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+          fs.writeFileSync(streamPath, 'stale-bytes', { mode: 0o600 });
+          // The attach-time removal fails with a benign errno (directory not
+          // writable, scanner lock, …). That must NOT disable streaming: the
+          // first flush opens and truncates the existing sidecar instead.
+          const unlinkSpy = vi
+            .spyOn(fs, 'unlinkSync')
+            .mockImplementation((target) => {
+              if (String(target) === streamPath) {
+                throw Object.assign(new Error('operation not permitted'), {
+                  code: 'EPERM',
+                });
+              }
+              throw new Error(`unexpected unlinkSync(${String(target)})`);
+            });
+
+          const emitter = new AgentEventEmitter();
+          const { cleanup } = attachJsonlTranscriptWriter(
+            emitter,
+            jsonlPath,
+            makeOptions({}),
+          );
+
+          emitter.emit(AgentEventType.STREAM_TEXT, {
+            subagentId: 'agent-sec',
+            text: 'live chunk',
+            round: 1,
+            timestamp: Date.now(),
+          });
+          vi.advanceTimersByTime(150);
+
+          const raw = fs.readFileSync(streamPath, 'utf8');
+          expect(raw).toContain('live chunk');
+          expect(raw).not.toContain('stale-bytes');
+
+          unlinkSpy.mockRestore();
+          cleanup();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('latches a permanent stream refusal instead of retrying every flush', () => {
+        vi.useFakeTimers();
+        try {
+          fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+          const targetPath = path.join(tempDir, 'stream-target.txt');
+          fs.writeFileSync(targetPath, 'target-bytes');
+          const emitter = new AgentEventEmitter();
+          const { cleanup } = attachJsonlTranscriptWriter(
+            emitter,
+            jsonlPath,
+            makeOptions({}),
+          );
+
+          // Symlink planted AFTER the attach-time removal, before the first
+          // flush: the refusal is permanent, so only the first flush may
+          // attempt the open; retrying every ~100 ms just re-warns.
+          fs.symlinkSync(targetPath, streamPath);
+
+          let streamLstatCalls = 0;
+          const realLstatSync = fs.lstatSync.bind(fs);
+          vi.spyOn(fs, 'lstatSync').mockImplementation((target, opts) => {
+            if (String(target) === streamPath) streamLstatCalls += 1;
+            return realLstatSync(target, opts as { bigint: true });
+          });
+
+          emitter.emit(AgentEventType.STREAM_TEXT, {
+            subagentId: 'agent-sec',
+            text: 'first chunk',
+            round: 1,
+            timestamp: Date.now(),
+          });
+          vi.advanceTimersByTime(150);
+          emitter.emit(AgentEventType.STREAM_TEXT, {
+            subagentId: 'agent-sec',
+            text: 'second chunk',
+            round: 2,
+            timestamp: Date.now(),
+          });
+          vi.advanceTimersByTime(150);
+
+          expect(streamLstatCalls).toBe(1);
+          expect(fs.lstatSync(streamPath).isSymbolicLink()).toBe(true);
+
+          cleanup();
+          expect(fs.lstatSync(streamPath).isSymbolicLink()).toBe(true);
+          expect(fs.readFileSync(targetPath, 'utf8')).toBe('target-bytes');
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('refuses a transcript whose identity changes between pre-open lstat and open', () => {
+        fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+        fs.writeFileSync(jsonlPath, 'original\n', { mode: 0o644 });
+
+        const realFstatSync = fs.fstatSync.bind(fs);
+        vi.spyOn(fs, 'fstatSync').mockImplementation((fd, opts) => {
+          const stats = realFstatSync(
+            fd,
+            opts as { bigint?: boolean } | undefined,
+          );
+          if (opts && (opts as { bigint?: boolean }).bigint) {
+            return Object.assign(
+              Object.create(Object.getPrototypeOf(stats)),
+              stats,
+              { ino: (stats.ino as bigint) + 1n },
+            );
+          }
+          return stats;
+        });
+
+        // Perturb lstatSync from the second call onward as well, so the path
+        // view agrees with the perturbed handle and ONLY the
+        // before-vs-opened comparison can refuse: with fstatSync alone
+        // perturbed, deleting `if (!isSameFile(before, opened))` stays green
+        // because assertPathStillNamesHandle re-lstats the REAL inode and
+        // produces the same refusal. With both perturbed, that deletion lets
+        // the writer append and this test goes red.
+        let jsonlLstatCalls = 0;
+        const realLstatSync = fs.lstatSync.bind(fs);
+        vi.spyOn(fs, 'lstatSync').mockImplementation((target, opts) => {
+          if (String(target) === jsonlPath) jsonlLstatCalls += 1;
+          const stats = realLstatSync(target, opts as { bigint: true });
+          if (String(target) === jsonlPath && jsonlLstatCalls >= 2) {
+            return Object.assign(
+              Object.create(Object.getPrototypeOf(stats)),
+              stats,
+              { ino: (stats.ino as bigint) + 1n },
+            );
+          }
+          return stats;
+        });
+
+        const emitter = new AgentEventEmitter();
+        const { cleanup } = attachJsonlTranscriptWriter(
+          emitter,
+          jsonlPath,
+          makeOptions({
+            appendToExisting: true,
+            initialUserPrompt: 'blocked-swap',
+          }),
+        );
+        cleanup();
+
+        expect(fs.readFileSync(jsonlPath, 'utf8')).toBe('original\n');
+      });
+
+      it('refuses a transcript whose path identity changes after the open', () => {
+        fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+        fs.writeFileSync(jsonlPath, 'original\n', { mode: 0o644 });
+
+        let jsonlLstatCalls = 0;
+        const realLstatSync = fs.lstatSync.bind(fs);
+        vi.spyOn(fs, 'lstatSync').mockImplementation((target, opts) => {
+          if (String(target) === jsonlPath) jsonlLstatCalls += 1;
+          const stats = realLstatSync(target, opts as { bigint: true });
+          if (String(target) === jsonlPath && jsonlLstatCalls >= 2) {
+            return Object.assign(
+              Object.create(Object.getPrototypeOf(stats)),
+              stats,
+              { ino: (stats.ino as bigint) + 1n },
+            );
+          }
+          return stats;
+        });
+
+        const emitter = new AgentEventEmitter();
+        const { cleanup } = attachJsonlTranscriptWriter(
+          emitter,
+          jsonlPath,
+          makeOptions({
+            appendToExisting: true,
+            initialUserPrompt: 'blocked-swap',
+          }),
+        );
+        cleanup();
+
+        expect(fs.readFileSync(jsonlPath, 'utf8')).toBe('original\n');
+      });
+    },
+  );
 });

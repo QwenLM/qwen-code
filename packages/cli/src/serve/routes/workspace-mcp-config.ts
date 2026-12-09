@@ -5,7 +5,7 @@
  */
 
 import type { Application, Request, RequestHandler, Response } from 'express';
-import { redactMcpServersSetting } from '../../config/mcp-server-secrets.js';
+import { redactMcpServersSetting } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
 import {
   planMcpServerEnable,
   type McpExclusion,

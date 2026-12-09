@@ -52,12 +52,18 @@ import {
   fetchGitHubPullRequests,
   fetchGitHubPullRequestView,
   fetchGitHubPullRequestFiles,
+  canonicalGhRepoArg,
+  canonicalGhRepoHost,
+  fetchGitHubPullRequestCommentActivity,
   fetchPullRequestByReference,
   fetchRemoteWebUrl,
+  ghRepoArgHost,
+  isSafeGhRepoArg,
   normalizeRemoteToWebUrl,
   parseGhPrList,
   parseGhPrView,
   parseGhPrFiles,
+  parseGhPrCommentActivity,
   pullRequestViewUrl,
   repoKeyFromWebUrl,
   resolveGhBinary,
@@ -202,7 +208,6 @@ describe('parseGhPrList', () => {
 
   it.each([
     ['failing', [{ __typename: 'CheckRun', conclusion: 'FAILURE' }]],
-    ['failing', [{ __typename: 'CheckRun', conclusion: 'CANCELLED' }]],
     ['failing', [{ __typename: 'StatusContext', state: 'ERROR' }]],
     ['pending', [{ __typename: 'CheckRun', status: 'IN_PROGRESS' }]],
     ['pending', [{ __typename: 'StatusContext', state: 'PENDING' }]],
@@ -218,10 +223,12 @@ describe('parseGhPrList', () => {
       [
         { __typename: 'CheckRun', conclusion: 'SUCCESS' },
         { __typename: 'CheckRun', conclusion: 'SKIPPED' },
+        { __typename: 'CheckRun', conclusion: 'CANCELLED' },
         { __typename: 'StatusContext', state: 'SUCCESS' },
       ],
     ],
     ['passing', [{ __typename: 'CheckRun', conclusion: 'NEUTRAL' }]],
+    ['none', [{ __typename: 'CheckRun', conclusion: 'CANCELLED' }]],
     ['none', []],
   ])('aggregates checks to %s', (expected, rollup) => {
     const result = parse(ghPrEntry({ statusCheckRollup: rollup }));
@@ -490,8 +497,23 @@ describe('aggregateChecks', () => {
     [[{ __typename: 'StatusContext', state: 'PENDING' }], 'pending'],
     [[{ __typename: 'StatusContext', state: 'SUCCESS' }], 'passing'],
     [[{ __typename: 'StatusContext', state: 'ERROR' }], 'failing'],
-    [[{ __typename: 'CheckRun', conclusion: 'cancelled' }], 'failing'],
-    [[{ __typename: 'CheckRun', conclusion: 'STALE' }], 'failing'],
+    [[{ __typename: 'CheckRun', conclusion: 'cancelled' }], 'none'],
+    [[{ __typename: 'CheckRun', conclusion: 'STALE' }], 'none'],
+    [
+      [
+        { __typename: 'CheckRun', name: 'build', conclusion: 'SUCCESS' },
+        { __typename: 'CheckRun', name: 'route', conclusion: 'CANCELLED' },
+        { __typename: 'CheckRun', name: 'old', conclusion: 'STALE' },
+      ],
+      'passing',
+    ],
+    [
+      [
+        { __typename: 'CheckRun', name: 'build', conclusion: null },
+        { __typename: 'CheckRun', name: 'route', conclusion: 'CANCELLED' },
+      ],
+      'pending',
+    ],
     [[{ __typename: 'CheckRun', conclusion: 'ACTION_REQUIRED' }], 'failing'],
     [[{ __typename: 'CheckRun', conclusion: 'STARTUP_FAILURE' }], 'failing'],
     [
@@ -512,24 +534,706 @@ describe('aggregateChecks', () => {
     expect(aggregateChecks(rollup)).toBe(expected);
   });
 
-  it('counts every run, including a failed attempt a rerun superseded', () => {
-    // Attempts of one check are not told from runs of other triggers (gh
-    // exports no trigger, app or workflow id): every run counts.
-    const run = (conclusion: string, extra = {}) => ({
+  it('uses the latest decisive or active run per check and ignores superseded attempts', () => {
+    const run = (
+      conclusion: string | null,
+      extra: Record<string, unknown> = {},
+    ) => ({
       __typename: 'CheckRun',
       name: 'build',
       workflowName: 'CI',
       conclusion,
       ...extra,
     });
+
+    // Rerun turned green (both chronological and reversed rollup order).
     expect(
       aggregateChecks([
         run('FAILURE', { startedAt: '2026-11-07T10:00:00Z' }),
         run('SUCCESS', { startedAt: '2026-11-07T11:00:00Z' }),
       ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        run('SUCCESS', { startedAt: '2026-11-07T11:00:00Z' }),
+        run('FAILURE', { startedAt: '2026-11-07T10:00:00Z' }),
+      ]),
+    ).toBe('passing');
+
+    // Concurrency-cancelled run superseded by a newer passing run.
+    expect(
+      aggregateChecks([
+        run('CANCELLED', {
+          name: 'route',
+          workflowName: 'Qwen Autofix',
+          startedAt: '2026-12-08T08:37:46Z',
+          completedAt: '2026-12-08T08:37:48Z',
+          detailsUrl:
+            'https://github.com/QwenLM/qwen-code/actions/runs/48021396458/job/147323092052',
+        }),
+        run('SUCCESS', {
+          name: 'route',
+          workflowName: 'Qwen Autofix',
+          startedAt: '2026-12-08T08:37:52Z',
+          completedAt: '2026-12-08T08:38:03Z',
+          detailsUrl:
+            'https://github.com/QwenLM/qwen-code/actions/runs/48021401228/job/147323107301',
+        }),
+      ]),
+    ).toBe('passing');
+
+    // Failed attempt currently re-running (in-progress or queued with Go zero-time).
+    expect(
+      aggregateChecks([
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+        run('', {
+          status: 'IN_PROGRESS',
+          startedAt: '2026-11-07T10:06:00Z',
+          completedAt: '0001-01-01T00:00:00Z',
+        }),
+      ]),
+    ).toBe('pending');
+    // Actions queued rerun (Go zero-time startedAt) beats an earlier completed
+    // attempt in either rollup order via Actions job ID, while an older
+    // abandoned queued job does not mask a newer failure.
+    const actionsCompletedFail = run('FAILURE', {
+      startedAt: '2026-11-07T10:00:00Z',
+      completedAt: '2026-11-07T10:05:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+    });
+    const actionsQueuedRerun = run('', {
+      status: 'QUEUED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/200',
+    });
+    const actionsAbandonedQueued = run('', {
+      status: 'QUEUED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/50',
+    });
+    expect(aggregateChecks([actionsCompletedFail, actionsQueuedRerun])).toBe(
+      'pending',
+    );
+    expect(aggregateChecks([actionsQueuedRerun, actionsCompletedFail])).toBe(
+      'pending',
+    );
+    expect(
+      aggregateChecks([actionsCompletedFail, actionsAbandonedQueued]),
     ).toBe('failing');
-    // A later run its `if:` skipped does not hide the failure either.
-    expect(aggregateChecks([run('FAILURE'), run('SKIPPED')])).toBe('failing');
+    expect(
+      aggregateChecks([actionsAbandonedQueued, actionsCompletedFail]),
+    ).toBe('failing');
+
+    // For non-Actions checks without job-ID evidence, an undated/zero-time
+    // QUEUED run does not mask a completed FAILURE with real timestamps in
+    // either rollup order.
+    const extAbandonedQueued = {
+      __typename: 'CheckRun',
+      name: 'ext-check',
+      status: 'QUEUED',
+      conclusion: '',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://ci.example/runs/1',
+    };
+    const extCompletedFailure = {
+      __typename: 'CheckRun',
+      name: 'ext-check',
+      status: 'COMPLETED',
+      conclusion: 'FAILURE',
+      startedAt: '2026-11-07T12:01:00Z',
+      completedAt: '2026-11-07T12:05:00Z',
+      detailsUrl: 'https://ci.example/runs/2',
+    };
+    expect(aggregateChecks([extAbandonedQueued, extCompletedFailure])).toBe(
+      'failing',
+    );
+    expect(aggregateChecks([extCompletedFailure, extAbandonedQueued])).toBe(
+      'failing',
+    );
+    // Undated concluded runs without Actions job IDs follow rollup order only
+    // when appearing after a dated entry (an earlier undated pass never hides a
+    // later dated failure), and undated-only pairs resolve by Actions job ID
+    // regardless of order or fall back to rollup order when unkeyed.
+    expect(
+      aggregateChecks([
+        run('FAILURE', { startedAt: '2026-11-07T10:00:00Z' }),
+        run('SUCCESS'),
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        run('SUCCESS'),
+        run('FAILURE', { startedAt: '2026-11-07T10:00:00Z' }),
+      ]),
+    ).toBe('failing');
+    expect(
+      aggregateChecks([run('FAILURE'), run('', { status: 'QUEUED' })]),
+    ).toBe('pending');
+    // Unkeyed undated pairs fall back to rollup index in BOTH directions: the
+    // dated pending-over-completed tie-break must not leak into this branch.
+    expect(
+      aggregateChecks([run('', { status: 'QUEUED' }), run('FAILURE')]),
+    ).toBe('failing');
+    const undatedJobFail = run('FAILURE', {
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+    });
+    const undatedJobPass = run('SUCCESS', {
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/20/job/200',
+    });
+    expect(aggregateChecks([undatedJobFail, undatedJobPass])).toBe('passing');
+    expect(aggregateChecks([undatedJobPass, undatedJobFail])).toBe('passing');
+    // All-undated pool with no shared repo prefix: the job-ID rule does not
+    // apply, so the rollup-index fallback decides in both directions.
+    const undatedJobPassOtherRepo = run('SUCCESS', {
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/other/repo/actions/runs/20/job/200',
+    });
+    expect(aggregateChecks([undatedJobFail, undatedJobPassOtherRepo])).toBe(
+      'passing',
+    );
+    expect(aggregateChecks([undatedJobPassOtherRepo, undatedJobFail])).toBe(
+      'failing',
+    );
+    // The shared-prefix test runs over the pool left after the non-decisive
+    // partition: a dated CANCELLED attempt from another repo must not defeat
+    // the job-ID rule for an all-undated decisive pool.
+    const datedCancelledOtherRepo = run('CANCELLED', {
+      startedAt: '2026-12-08T11:00:00Z',
+      detailsUrl: 'https://github.com/other/repo/actions/runs/30/job/900',
+    });
+    for (const perm of [
+      [datedCancelledOtherRepo, undatedJobFail, undatedJobPass],
+      [undatedJobFail, undatedJobPass, datedCancelledOtherRepo],
+      [undatedJobPass, datedCancelledOtherRepo, undatedJobFail],
+    ]) {
+      expect(aggregateChecks(perm)).toBe('passing');
+    }
+
+    // Real execution timestamps beat Actions job-creation IDs when creation and
+    // execution order invert (earlier-created job queued, ran later and failed).
+    const invertedFailure = run('FAILURE', {
+      startedAt: '2026-12-08T12:10:00Z',
+      completedAt: '2026-12-08T12:15:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/800',
+    });
+    const invertedSuccess = run('SUCCESS', {
+      startedAt: '2026-12-08T12:00:40Z',
+      completedAt: '2026-12-08T12:03:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/20/job/900',
+    });
+    expect(aggregateChecks([invertedFailure, invertedSuccess])).toBe('failing');
+    expect(aggregateChecks([invertedSuccess, invertedFailure])).toBe('failing');
+
+    // Third-party apps without `workflowName` cannot use a forged Actions job
+    // URL to jump ahead of timestamps (a newer failure wins in either order) or
+    // override rollup order on a timestamp tie (`[forged, failure]` stays failing).
+    const forgedSuccessEarlier = {
+      __typename: 'CheckRun',
+      name: 'ext-check',
+      conclusion: 'SUCCESS',
+      startedAt: '2026-12-08T12:00:00Z',
+      detailsUrl:
+        'https://github.com/o/r/actions/runs/1/job/9999999999999999999999999999999999999999',
+    };
+    const genuineFailureLater = {
+      __typename: 'CheckRun',
+      name: 'ext-check',
+      conclusion: 'FAILURE',
+      startedAt: '2026-12-08T12:05:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/1/job/1',
+    };
+    expect(aggregateChecks([forgedSuccessEarlier, genuineFailureLater])).toBe(
+      'failing',
+    );
+    expect(aggregateChecks([genuineFailureLater, forgedSuccessEarlier])).toBe(
+      'failing',
+    );
+    expect(
+      aggregateChecks([
+        forgedSuccessEarlier,
+        {
+          ...genuineFailureLater,
+          startedAt: '2026-12-08T12:00:00Z',
+        },
+      ]),
+    ).toBe('failing');
+
+    // Actions job ID settles out-of-order attempts when timestamps tie or are absent.
+    expect(
+      aggregateChecks([
+        run('SUCCESS', {
+          startedAt: '2026-11-07T10:00:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/20/job/200',
+        }),
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+        }),
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        run('SUCCESS', {
+          startedAt: '2026-11-07T10:00:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+        }),
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/20/job/200',
+        }),
+      ]),
+    ).toBe('failing');
+
+    // Same start second without job IDs: pending beats completed in either
+    // order; later completedAt beats earlier in either order.
+    expect(
+      aggregateChecks([
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:00:01Z',
+        }),
+        run('', {
+          status: 'IN_PROGRESS',
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '0001-01-01T00:00:00Z',
+        }),
+      ]),
+    ).toBe('pending');
+    expect(
+      aggregateChecks([
+        run('', {
+          status: 'IN_PROGRESS',
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '0001-01-01T00:00:00Z',
+        }),
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:00:01Z',
+        }),
+      ]),
+    ).toBe('pending');
+    expect(
+      aggregateChecks([
+        run('SUCCESS', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:00:10Z',
+        }),
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:00:05Z',
+        }),
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:00:05Z',
+        }),
+        run('SUCCESS', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:00:10Z',
+        }),
+      ]),
+    ).toBe('passing');
+
+    // A later non-decisive run (`SKIPPED`, `CANCELLED`, `STALE`) never hides an
+    // earlier failure or success, even with a later timestamp, higher job ID,
+    // or reversed rollup order (newer non-decisive seen first).
+    for (const nonDecisive of ['SKIPPED', 'CANCELLED', 'STALE']) {
+      const olderFailure = run('FAILURE', {
+        startedAt: '2026-11-07T10:00:00Z',
+        detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+      });
+      const olderSuccess = run('SUCCESS', {
+        startedAt: '2026-11-07T10:00:00Z',
+        detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+      });
+      const newerNonDecisive = run(nonDecisive, {
+        startedAt: '2026-11-07T11:00:00Z',
+        detailsUrl: 'https://github.com/o/r/actions/runs/20/job/200',
+      });
+      expect(aggregateChecks([olderFailure, newerNonDecisive])).toBe('failing');
+      expect(aggregateChecks([newerNonDecisive, olderFailure])).toBe('failing');
+      expect(aggregateChecks([olderSuccess, newerNonDecisive])).toBe('passing');
+      expect(aggregateChecks([newerNonDecisive, olderSuccess])).toBe('passing');
+    }
+
+    // Two non-decisive runs still resolve by recency.
+    expect(
+      aggregateChecks([
+        run('CANCELLED', { startedAt: '2026-11-07T10:00:00Z' }),
+        run('SKIPPED', { startedAt: '2026-11-07T11:00:00Z' }),
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        run('SKIPPED', { startedAt: '2026-11-07T10:00:00Z' }),
+        run('CANCELLED', { startedAt: '2026-11-07T11:00:00Z' }),
+      ]),
+    ).toBe('none');
+
+    // Single-sided startedAt vs completedAt (e.g. Go zero-time startedAt on an
+    // older completed run) still orders by timestamp in either array order.
+    expect(
+      aggregateChecks([
+        run('SUCCESS', { startedAt: '2026-11-07T11:00:00Z' }),
+        run('FAILURE', {
+          startedAt: '0001-01-01T00:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        run('FAILURE', {
+          startedAt: '0001-01-01T00:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+        run('SUCCESS', { startedAt: '2026-11-07T11:00:00Z' }),
+      ]),
+    ).toBe('passing');
+
+    // Tied `completedAt` with a zero-time `startedAt` on one side: the pair the
+    // pairwise reducer used to answer `passing` forward / `failing` reversed.
+    // `effectiveTime = startedAt ?? completedAt` ranks the completion-only
+    // SUCCESS (10:05) above the FAILURE that started at 10:00, so BOTH orders
+    // are `passing` — selecting by rollup position would flip the second one.
+    const tiedDoneFail = run('FAILURE', {
+      startedAt: '2026-11-07T10:00:00Z',
+      completedAt: '2026-11-07T10:05:00Z',
+    });
+    const tiedDonePass = run('SUCCESS', {
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '2026-11-07T10:05:00Z',
+    });
+    expect(aggregateChecks([tiedDoneFail, tiedDonePass])).toBe('passing');
+    expect(aggregateChecks([tiedDonePass, tiedDoneFail])).toBe('passing');
+
+    // Three-entry order-independence across all 6 permutations:
+    // 1) Creation-vs-execution inversion plus a middle-ID zero-time QUEUED run:
+    //    Q (job 850 < max dated job 900) must not supersede F (started 12:10);
+    //    Q2 (job 950 > max dated job 900) supersedes in every permutation.
+    const permute3 = <T>(a: T, b: T, c: T): Array<[T, T, T]> => [
+      [a, b, c],
+      [a, c, b],
+      [b, a, c],
+      [b, c, a],
+      [c, a, b],
+      [c, b, a],
+    ];
+    const triFail = run('FAILURE', {
+      startedAt: '2026-12-08T12:10:00Z',
+      completedAt: '2026-12-08T12:15:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/800',
+    });
+    const triPass = run('SUCCESS', {
+      startedAt: '2026-12-08T12:00:00Z',
+      completedAt: '2026-12-08T12:03:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/20/job/900',
+    });
+    const triQueuedMid = run('', {
+      status: 'QUEUED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/15/job/850',
+    });
+    const triQueuedNewest = run('', {
+      status: 'QUEUED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/25/job/950',
+    });
+    for (const perm of permute3(triFail, triPass, triQueuedMid)) {
+      expect(aggregateChecks(perm)).toBe('failing');
+    }
+    for (const perm of permute3(triFail, triPass, triQueuedNewest)) {
+      expect(aggregateChecks(perm)).toBe('pending');
+    }
+
+    // 1b) An undated entry that already CONCLUDED never out-ranks a dated
+    //     failure, even with a higher same-repo Actions job ID: only undated
+    //     *pending* reruns may supersede. Both orders must stay failing.
+    const undatedConcludedNewerJob = run('SUCCESS', {
+      status: 'COMPLETED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/30/job/900',
+    });
+    expect(aggregateChecks([triFail, undatedConcludedNewerJob])).toBe(
+      'failing',
+    );
+    expect(aggregateChecks([undatedConcludedNewerJob, triFail])).toBe(
+      'failing',
+    );
+    // Control: the same job ID as a *pending* rerun does supersede.
+    expect(
+      aggregateChecks([
+        triFail,
+        run('', {
+          status: 'QUEUED',
+          startedAt: '0001-01-01T00:00:00Z',
+          completedAt: '0001-01-01T00:00:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/30/job/900',
+        }),
+      ]),
+    ).toBe('pending');
+
+    // 1c) A zero-time CONCLUDED same-repo Actions entry with a job ID *below*
+    //     the dated maximum must not win by rollup position either: the
+    //     same-repo skip keeps all 6 permutations failing.
+    const undatedConcludedOlderJob = run('SUCCESS', {
+      status: 'COMPLETED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/5/job/700',
+    });
+    for (const perm of permute3(triFail, triPass, undatedConcludedOlderJob)) {
+      expect(aggregateChecks(perm)).toBe('failing');
+    }
+
+    // 1d) When the dated attempts share no single repo prefix there is no
+    //     "same-repo" classification to apply, so an undated concluded entry
+    //     falls back to the rollup-index rule and wins only when it appears
+    //     after the dated winner. Putting the dated attempts back into one
+    //     repo restores the outright skip in all 6 permutations.
+    const crossRepoPass = run('SUCCESS', {
+      startedAt: '2026-12-08T12:00:00Z',
+      completedAt: '2026-12-08T12:03:00Z',
+      detailsUrl: 'https://github.com/other/repo/actions/runs/20/job/900',
+    });
+    const undatedConcludedCrossPool = run('SUCCESS', {
+      status: 'COMPLETED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/30/job/950',
+    });
+    // All 6 permutations, keyed on the dated winner's position rather than on
+    // `dated[0]`: `triFail` (12:10) wins the dated pool in every order, so the
+    // undated entry supersedes exactly when it sits after that winner.
+    for (const perm of permute3(
+      triFail,
+      crossRepoPass,
+      undatedConcludedCrossPool,
+    )) {
+      expect(aggregateChecks(perm)).toBe(
+        perm.indexOf(undatedConcludedCrossPool) > perm.indexOf(triFail)
+          ? 'passing'
+          : 'failing',
+      );
+    }
+    for (const perm of permute3(
+      triFail,
+      run('SUCCESS', {
+        startedAt: '2026-12-08T12:00:00Z',
+        completedAt: '2026-12-08T12:03:00Z',
+        detailsUrl: 'https://github.com/o/r/actions/runs/20/job/900',
+      }),
+      undatedConcludedCrossPool,
+    )) {
+      expect(aggregateChecks(perm)).toBe('failing');
+    }
+
+    // 1e) Pending mirror of 1d: a cross-repo zero-time QUEUED rerun must not
+    //     supersede a same-repo dated failure even with a higher job ID, in
+    //     either order. The same job ID inside the dated pool's repo does
+    //     supersede, so the repo-prefix conjunct is what blocks it.
+    const crossRepoQueued = run('', {
+      status: 'QUEUED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/other/repo/actions/runs/30/job/950',
+    });
+    expect(aggregateChecks([triFail, crossRepoQueued])).toBe('failing');
+    expect(aggregateChecks([crossRepoQueued, triFail])).toBe('failing');
+    const sameRepoQueued = run('', {
+      status: 'QUEUED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/30/job/950',
+    });
+    expect(aggregateChecks([triFail, sameRepoQueued])).toBe('pending');
+    expect(aggregateChecks([sameRepoQueued, triFail])).toBe('pending');
+
+    // 2) Mixed startedAt + zero-time completedAt across 3 entries resolves
+    //    transitively by `startedAt ?? completedAt` in all 6 permutations.
+    const w2Fail = run('FAILURE', {
+      startedAt: '2026-12-08T10:00:00Z',
+      completedAt: '2026-12-08T10:10:00Z',
+    });
+    const w2Pass = run('SUCCESS', {
+      startedAt: '2026-12-08T10:05:00Z',
+      completedAt: '2026-12-08T10:06:00Z',
+    });
+    const w2DoneOnlyPass = run('SUCCESS', {
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '2026-12-08T10:08:00Z',
+    });
+    for (const perm of permute3(w2Fail, w2Pass, w2DoneOnlyPass)) {
+      expect(aggregateChecks(perm)).toBe('passing');
+    }
+    const w2DoneOnlyFail = run('FAILURE', {
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '2026-12-08T10:08:00Z',
+    });
+    for (const perm of permute3(
+      run('SUCCESS', {
+        startedAt: '2026-12-08T10:00:00Z',
+        completedAt: '2026-12-08T10:10:00Z',
+      }),
+      w2Pass,
+      w2DoneOnlyFail,
+    )) {
+      expect(aggregateChecks(perm)).toBe('failing');
+    }
+
+    // A queued non-Actions retry without `startedAt` preserves an earlier dated
+    // `SUCCESS` in both orders until it emits a real `startedAt`.
+    const extDatedPass = {
+      __typename: 'CheckRun',
+      name: 'ext-check',
+      status: 'COMPLETED',
+      conclusion: 'SUCCESS',
+      startedAt: '2026-11-07T12:01:00Z',
+      completedAt: '2026-11-07T12:05:00Z',
+      detailsUrl: 'https://ci.example/runs/2',
+    };
+    expect(aggregateChecks([extDatedPass, extAbandonedQueued])).toBe('passing');
+    expect(aggregateChecks([extAbandonedQueued, extDatedPass])).toBe('passing');
+
+    // Malformed entries in raw rollups (e.g. from parseGhPrList) do not throw.
+    expect(
+      aggregateChecks([
+        null as unknown as Record<string, unknown>,
+        'junk' as unknown as Record<string, unknown>,
+        {
+          __typename: 'StatusContext',
+          context: 'bad-state',
+          state: 123 as unknown as string,
+        },
+        run('SUCCESS'),
+      ]),
+    ).toBe('pending');
+    expect(
+      aggregateChecks([
+        null as unknown as Record<string, unknown>,
+        [] as unknown as Record<string, unknown>,
+        run('SUCCESS'),
+      ]),
+    ).toBe('passing');
+
+    // Different workflows, different non-Actions apps (by detailsUrl host),
+    // and CheckRun vs StatusContext stay independent; same-host retries still
+    // collapse.
+    expect(
+      aggregateChecks([
+        run('FAILURE', { workflowName: 'CI', name: 'build' }),
+        run('SUCCESS', { workflowName: 'Nightly', name: 'build' }),
+      ]),
+    ).toBe('failing');
+    expect(
+      aggregateChecks([
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T09:00:00Z',
+          detailsUrl: 'https://app-a.example/run/1',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T09:05:00Z',
+          detailsUrl: 'https://app-b.example/run/2',
+        },
+      ]),
+    ).toBe('failing');
+    expect(
+      aggregateChecks([
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T09:00:00Z',
+          detailsUrl: 'https://app-a.example/run/1',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T09:05:00Z',
+          detailsUrl: 'https://APP-A.EXAMPLE/run/2',
+        },
+      ]),
+    ).toBe('passing');
+    // Name-only fallback (`check:\0name`) still folds retries when a third-party
+    // check omits both `workflowName` and `detailsUrl`.
+    const namelessAppFail = {
+      __typename: 'CheckRun',
+      name: 'third-party-lint',
+      conclusion: 'FAILURE',
+      startedAt: '2026-12-08T09:00:00Z',
+    };
+    const namelessAppPass = {
+      __typename: 'CheckRun',
+      name: 'third-party-lint',
+      conclusion: 'SUCCESS',
+      startedAt: '2026-12-08T09:05:00Z',
+    };
+    expect(aggregateChecks([namelessAppFail, namelessAppPass])).toBe('passing');
+    expect(aggregateChecks([namelessAppPass, namelessAppFail])).toBe('passing');
+    expect(
+      aggregateChecks([
+        { __typename: 'CheckRun', name: 'lint', conclusion: 'FAILURE' },
+        { __typename: 'StatusContext', context: 'lint', state: 'SUCCESS' },
+      ]),
+    ).toBe('failing');
+    // StatusContext updates take the latest startedAt (gh JSON) or createdAt
+    // (raw GraphQL), in either rollup order.
+    expect(
+      aggregateChecks([
+        {
+          __typename: 'StatusContext',
+          context: 'Approval gate',
+          state: 'FAILURE',
+          startedAt: '2026-11-07T10:00:00Z',
+        },
+        {
+          __typename: 'StatusContext',
+          context: 'Approval gate',
+          state: 'SUCCESS',
+          startedAt: '2026-11-07T11:00:00Z',
+        },
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        {
+          __typename: 'StatusContext',
+          context: 'Approval gate',
+          state: 'SUCCESS',
+          createdAt: '2026-11-07T11:00:00Z',
+        },
+        {
+          __typename: 'StatusContext',
+          context: 'Approval gate',
+          state: 'FAILURE',
+          createdAt: '2026-11-07T10:00:00Z',
+        },
+      ]),
+    ).toBe('passing');
   });
 });
 
@@ -591,8 +1295,15 @@ describe('parseGhPrView', () => {
           __typename: 'CheckRun',
           name: 'zeta',
           workflowName: 'Nightly',
+          conclusion: 'ACTION_REQUIRED',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'route',
+          workflowName: 'Qwen Autofix',
           conclusion: 'CANCELLED',
         },
+        { __typename: 'CheckRun', name: 'old', conclusion: 'STALE' },
         { __typename: 'CheckRun', name: 'e2e', conclusion: null },
         { __typename: 'CheckRun', conclusion: 'FAILURE' },
         // Failing but nameless: they count towards `checks`, unnamed.
@@ -616,8 +1327,11 @@ describe('parseGhPrView', () => {
       'Nightly / zeta',
       'alpha',
     ]);
+    // Nameless failures still count towards failingChecksTotal even when unnamed.
+    expect(view.failingChecksTotal).toBe(7);
 
-    // Nameless failures alone still fail the head, with nothing to name.
+    // Nameless failures alone still fail the head, with nothing to name, and
+    // a later nameless success cannot overwrite them.
     for (const entry of [
       { __typename: 'CheckRun', name: '', conclusion: 'FAILURE' },
       { __typename: 'StatusContext', context: '', state: 'FAILURE' },
@@ -626,10 +1340,12 @@ describe('parseGhPrView', () => {
         statusCheckRollup: [
           { __typename: 'CheckRun', name: 'lint', conclusion: 'SUCCESS' },
           entry,
+          { __typename: 'CheckRun', name: '', conclusion: 'SUCCESS' },
         ],
       });
       expect(nameless.checks).toBe('failing');
       expect(nameless.failingChecks).toEqual([]);
+      expect(nameless.failingChecksTotal).toBe(1);
     }
 
     // The cap is pinned, not derived from the constant it is checked by.
@@ -649,30 +1365,117 @@ describe('parseGhPrView', () => {
     );
   });
 
-  it('keeps a failed attempt a rerun superseded, and names it', () => {
-    const view = parse({
+  it('drops a failed or cancelled attempt once a newer rerun succeeds or is in progress', () => {
+    const recovered = parse({
       statusCheckRollup: [
         {
           __typename: 'CheckRun',
           name: 'build',
           workflowName: 'CI',
           conclusion: 'FAILURE',
+          startedAt: '2026-12-08T08:00:00Z',
         },
         {
           __typename: 'CheckRun',
           name: 'build',
           workflowName: 'CI',
           conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T08:10:00Z',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'route',
+          workflowName: 'Qwen Autofix',
+          conclusion: 'CANCELLED',
+          startedAt: '2026-12-08T08:37:46Z',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'route',
+          workflowName: 'Qwen Autofix',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T08:37:52Z',
         },
       ],
     });
-    expect(view.checks).toBe('failing');
-    expect(view.failingChecks).toEqual(['CI / build']);
+    expect(recovered.checks).toBe('passing');
+    expect(recovered.failingChecks).toEqual([]);
+    expect(recovered.failingChecksTotal).toBeUndefined();
+
+    const rerunning = parse({
+      statusCheckRollup: [
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          workflowName: 'CI',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T08:00:00Z',
+          completedAt: '2026-12-08T08:05:00Z',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          workflowName: 'CI',
+          status: 'IN_PROGRESS',
+          conclusion: '',
+          startedAt: '2026-12-08T08:06:00Z',
+          completedAt: '0001-01-01T00:00:00Z',
+        },
+      ],
+    });
+    expect(rerunning.checks).toBe('pending');
+    expect(rerunning.failingChecks).toEqual([]);
+
+    const maskedBySkip = parse({
+      statusCheckRollup: [
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          workflowName: 'CI',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T08:00:00Z',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          workflowName: 'CI',
+          conclusion: 'SKIPPED',
+          startedAt: '2026-12-08T08:10:00Z',
+        },
+      ],
+    });
+    expect(maskedBySkip.checks).toBe('failing');
+    expect(maskedBySkip.failingChecks).toEqual(['CI / build']);
+
+    // A superseded failure must not inflate failingChecksTotal past the cap.
+    const cappedAfterRerun = parse({
+      statusCheckRollup: [
+        ...Array.from({ length: 21 }, (_, i) => ({
+          __typename: 'CheckRun',
+          name: `job-${i}`,
+          workflowName: 'CI',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T08:00:00Z',
+        })),
+        {
+          __typename: 'CheckRun',
+          name: 'job-0',
+          workflowName: 'CI',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T08:10:00Z',
+        },
+      ],
+    });
+    expect(cappedAfterRerun.checks).toBe('failing');
+    expect(cappedAfterRerun.failingChecks).toHaveLength(20);
+    expect(cappedAfterRerun.failingChecks).not.toContain('CI / job-0');
+    expect(cappedAfterRerun.failingChecksTotal).toBeUndefined();
   });
 
   it('drops entries gh would never print instead of failing the view', () => {
     const view = parse({
       statusCheckRollup: [
+        [],
         { __typename: 'CheckRun', name: 'odd', conclusion: 7 },
         { __typename: 'StatusContext', context: 'odd', state: false },
         { __typename: 'CheckRun', name: 'lint', conclusion: 'SUCCESS' },
@@ -725,7 +1528,7 @@ describe('fetchGitHubPullRequestView', () => {
         'view',
         url,
         '--json',
-        'url,title,headRefOid,mergeable,state,statusCheckRollup',
+        'url,title,headRefOid,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
       ],
       expect.objectContaining({
         cwd: tmp.dir,
@@ -764,7 +1567,7 @@ describe('fetchGitHubPullRequestView', () => {
       'view',
       expected,
       '--json',
-      'url,title,headRefOid,mergeable,state,statusCheckRollup',
+      'url,title,headRefOid,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
     ]);
   });
 
@@ -1042,6 +1845,43 @@ describe('fetchGitHubPullRequestFiles', () => {
   it('returns not_a_repo outside a git repository', async () => {
     const result = await fetchGitHubPullRequestFiles(tmp.dir, 1);
     expect(result).toEqual({ kind: 'not_a_repo' });
+  });
+
+  it('reads a named repository outside any git repository, as its siblings do', async () => {
+    // The changed-files pane of a workspace that is not a checkout must not
+    // stay empty while the list and issues wrappers with the same repo answer.
+    mockGhSuccess(
+      {
+        files: [{ path: 'a.ts', additions: 3, deletions: 1 }],
+        additions: 3,
+        deletions: 1,
+        headRefOid: 'deadbee',
+      },
+      [
+        'pr',
+        'view',
+        '7',
+        '--json',
+        'files,additions,deletions,headRefOid,changedFiles',
+        '--repo',
+        'o/r',
+      ],
+    );
+
+    const result = await fetchGitHubPullRequestFiles(
+      tmp.dir,
+      7,
+      undefined,
+      'o/r',
+    );
+
+    expect(result).toMatchObject({ kind: 'ok' });
+    expect(mockExecFile).toHaveBeenCalledWith(
+      expect.stringMatching(/(?:^|[/\\])gh$/),
+      expect.arrayContaining(['--repo', 'o/r']),
+      expect.objectContaining({ cwd: tmp.dir }),
+      expect.any(Function),
+    );
   });
 
   it('rejects a non-positive or non-integer number before spawning', async () => {
@@ -2021,5 +2861,606 @@ describe('fetchAttributionRepoKeys', () => {
 
     mockStdout('not json');
     expect(await fetchAttributionRepoKeys(dir)).toEqual({});
+  });
+});
+
+describe('canonicalGhRepoArg', () => {
+  it('elides the default port, which gh would otherwise answer with 422', () => {
+    expect(canonicalGhRepoArg('ghe.corp.example:443/o/r')).toBe(
+      'ghe.corp.example/o/r',
+    );
+    expect(canonicalGhRepoArg('github.com:443/o/r')).toBe('github.com/o/r');
+  });
+
+  it('keeps a non-default port, which is a different endpoint', () => {
+    expect(canonicalGhRepoArg('ghe.corp.example:8443/o/r')).toBe(
+      'ghe.corp.example:8443/o/r',
+    );
+  });
+
+  it('keeps www. on an enterprise host: the apex is not the same endpoint', () => {
+    // gh holds a credential for the host the caller named. Folding www. here
+    // would dial the apex, and with GH_ENTERPRISE_TOKEN set it would present
+    // that token to a host nobody named.
+    expect(canonicalGhRepoArg('www.ghe.corp.example/o/r')).toBe(
+      'www.ghe.corp.example/o/r',
+    );
+    expect(canonicalGhRepoArg('WWW.GHE.Corp.Example:8443/o/r')).toBe(
+      'www.ghe.corp.example:8443/o/r',
+    );
+  });
+
+  it('still folds www.github.com, which is the same site as the apex', () => {
+    expect(canonicalGhRepoArg('WWW.GitHub.com:443/o/r')).toBe('github.com/o/r');
+    expect(canonicalGhRepoArg('www.github.com/o/r')).toBe('github.com/o/r');
+  });
+
+  it('returns undefined for a hostless or malformed slug', () => {
+    expect(canonicalGhRepoArg('o/r')).toBeUndefined();
+    expect(canonicalGhRepoArg('o/r/extra/more')).toBeUndefined();
+  });
+});
+
+describe('ghRepoArgHost & canonicalGhRepoHost', () => {
+  it('uses the same endpoint spelling as canonicalGhRepoArg so gate and spawn cannot diverge', () => {
+    // Enterprise www. stays distinct from its apex so an apex trust entry
+    // never authorises a www. endpoint.
+    expect(ghRepoArgHost('www.ghe.corp.example/o/r')).toBe(
+      'www.ghe.corp.example',
+    );
+    expect(ghRepoArgHost('WWW.GHE.Corp.Example:8443/o/r')).toBe(
+      'www.ghe.corp.example:8443',
+    );
+    expect(ghRepoArgHost('ghe.corp.example:443/o/r')).toBe('ghe.corp.example');
+    expect(ghRepoArgHost('WWW.GitHub.com:443/o/r')).toBe('github.com');
+    expect(ghRepoArgHost('www.github.com:8443/o/r')).toBe(
+      'www.github.com:8443',
+    );
+    expect(ghRepoArgHost('o/r')).toBeUndefined();
+  });
+
+  it('refuses to smuggle github.com through userinfo or path components', () => {
+    expect(canonicalGhRepoHost('evil@github.com')).toBe('evil@github.com');
+    expect(canonicalGhRepoHost('github.com/evil')).toBe('github.com/evil');
+  });
+});
+
+describe('isSafeGhRepoArg', () => {
+  it('accepts the documented gh forms and refuses everything else', () => {
+    for (const repo of [
+      'o/r',
+      'github.com/o/r',
+      'ghe.example.com/o/r',
+      'ghe.example.com:8443/o/r',
+      'o/r.js',
+    ]) {
+      expect(isSafeGhRepoArg(repo)).toBe(true);
+    }
+    for (const repo of [
+      '--repo=evil/repo',
+      '-o/r',
+      'o/r/extra',
+      'https://github.com/o/r',
+      'o /r',
+      'o/r\n--hostname=evil',
+      'o',
+      '',
+      // A bare (undotted, portless) first segment is an owner, not a host:
+      // `owner/repo/extra` must never pass as host-qualified.
+      'owner/repo/extra',
+    ]) {
+      expect(isSafeGhRepoArg(repo)).toBe(false);
+    }
+  });
+});
+
+describe('fetchGitHubPullRequests with an explicit repository', () => {
+  const tmp = useTmpDir('github-prs-repo-');
+
+  it('lists a repository outside any git repository', async () => {
+    // A workspace that is not a checkout resolves no repository; gh resolves
+    // --repo itself, so the child runs in the workspace directory.
+    mockGhSuccess([ghPrEntry()]);
+
+    const result = await fetchGitHubPullRequests(tmp.dir, undefined, {
+      state: 'all',
+      limit: 500,
+      slim: true,
+      repo: 'o/r',
+    });
+
+    expect(result.kind).toBe('ok');
+    expect(mockExecFile).toHaveBeenCalledWith(
+      expect.stringMatching(/(?:^|[/\\])gh$/),
+      [
+        'pr',
+        'list',
+        '--state',
+        'all',
+        '--limit',
+        '500',
+        '--json',
+        expect.any(String),
+        '--repo',
+        'o/r',
+      ],
+      expect.objectContaining({ cwd: tmp.dir }),
+      expect.any(Function),
+    );
+  });
+
+  it('still runs at the git root when the workspace has one', async () => {
+    const dir = tmp.repo();
+    const nested = path.join(dir, 'sub');
+    fs.mkdirSync(nested);
+    mockGhSuccess([ghPrEntry()]);
+
+    await fetchGitHubPullRequests(nested, undefined, { repo: 'o/r' });
+
+    expect(mockExecFile).toHaveBeenCalledWith(
+      expect.stringMatching(/(?:^|[/\\])gh$/),
+      expect.arrayContaining(['--repo', 'o/r']),
+      expect.objectContaining({ cwd: dir }),
+      expect.any(Function),
+    );
+  });
+
+  it('refuses a repository that could introduce flags or name another path', async () => {
+    for (const repo of [
+      '--repo=evil/repo',
+      'o/r/extra',
+      'https://github.com/o/r',
+      'o /r',
+    ]) {
+      mockExecFile.mockClear();
+      expect(
+        await fetchGitHubPullRequests(tmp.dir, undefined, { repo }),
+      ).toEqual({
+        kind: 'failed',
+        message: 'invalid pull request repository',
+        gitRoot: tmp.dir,
+      });
+      expect(mockExecFile).not.toHaveBeenCalled();
+    }
+  });
+
+  it('keeps not_a_repo when no repository is named and none is found', async () => {
+    expect(await fetchGitHubPullRequests(tmp.dir)).toEqual({
+      kind: 'not_a_repo',
+    });
+    expect(mockExecFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('GitHub PR comment activity', () => {
+  const tmp = useTmpDir('qwen-gh-comment-');
+  const comment = (id: string, createdAt: string, login = 'octocat') => ({
+    id,
+    createdAt,
+    author: { login },
+  });
+  const envelope = (
+    comments: unknown[],
+    reviews: unknown[],
+  ): Record<string, unknown> => ({
+    data: {
+      repository: {
+        pullRequest: {
+          comments: { nodes: comments },
+          reviews: { nodes: reviews },
+        },
+      },
+    },
+  });
+
+  it('selects the latest conversation, review-body, or inline comment', () => {
+    const result = parseGhPrCommentActivity(
+      JSON.stringify(
+        envelope(
+          [comment('conversation', '2026-12-01T08:00:00Z')],
+          [
+            {
+              ...comment('review-body', '2026-12-01T09:00:00Z'),
+              submittedAt: '2026-12-01T09:30:00Z',
+              body: 'Please change this',
+              state: 'COMMENTED',
+              comments: {
+                nodes: [comment('inline', '2026-12-01T10:00:00Z', 'reviewer')],
+              },
+            },
+          ],
+        ),
+      ),
+    );
+    expect(result.latestComment).toEqual({
+      id: 'inline',
+      createdAt: '2026-12-01T10:00:00Z',
+      author: 'reviewer',
+    });
+
+    // Review body wins when its submittedAt is newer than conversation and
+    // inline comments, while an empty-body review still surfaces its inline comments.
+    const reviewBodyWins = parseGhPrCommentActivity(
+      JSON.stringify(
+        envelope(
+          [comment('conversation', '2026-12-01T08:00:00Z')],
+          [
+            {
+              ...comment('review-body-latest', '2026-12-01T09:00:00Z', 'lead'),
+              submittedAt: '2026-12-01T11:00:00Z',
+              body: 'Needs another pass',
+              state: 'CHANGES_REQUESTED',
+              comments: {
+                nodes: [comment('older-inline', '2026-12-01T09:30:00Z', 'bot')],
+              },
+            },
+          ],
+        ),
+      ),
+    );
+    expect(reviewBodyWins.latestComment).toEqual({
+      id: 'review-body-latest',
+      createdAt: '2026-12-01T11:00:00Z',
+      author: 'lead',
+    });
+
+    const emptyReviewWithInline = parseGhPrCommentActivity(
+      JSON.stringify(
+        envelope(
+          [],
+          [
+            {
+              id: 'empty-review',
+              state: 'COMMENTED',
+              body: '   ',
+              submittedAt: '2026-12-01T12:00:00Z',
+              comments: {
+                nodes: [comment('inline-only', '2026-12-01T11:45:00Z', 'dev')],
+              },
+            },
+          ],
+        ),
+      ),
+    );
+    expect(emptyReviewWithInline.latestComment).toEqual({
+      id: 'inline-only',
+      createdAt: '2026-12-01T11:45:00Z',
+      author: 'dev',
+    });
+  });
+
+  it('ignores pending reviews, empty approvals, and malformed nodes', () => {
+    const result = parseGhPrCommentActivity(
+      JSON.stringify(
+        envelope(
+          [null, { id: 'missing-time' }],
+          [
+            {
+              id: 'pending',
+              state: 'PENDING',
+              body: 'not public',
+              createdAt: '2026-12-01T12:00:00Z',
+              comments: {
+                nodes: [comment('draft-inline', '2026-12-01T12:00:00Z')],
+              },
+            },
+            {
+              id: 'approval',
+              state: 'APPROVED',
+              body: '',
+              submittedAt: '2026-12-01T11:00:00Z',
+              comments: { nodes: [] },
+            },
+          ],
+        ),
+      ),
+    );
+    expect(result).toEqual({});
+  });
+
+  it('uses node id as the deterministic tie-breaker and parses empty pages', () => {
+    const at = '2026-12-01T10:00:00Z';
+    expect(
+      parseGhPrCommentActivity(
+        JSON.stringify(envelope([comment('b', at), comment('a', at)], [])),
+      ).latestComment?.id,
+    ).toBe('b');
+    expect(parseGhPrCommentActivity(JSON.stringify(envelope([], [])))).toEqual(
+      {},
+    );
+  });
+
+  it('rejects GraphQL errors and missing pull request data', () => {
+    expect(() =>
+      parseGhPrCommentActivity(JSON.stringify({ errors: [{ message: 'x' }] })),
+    ).toThrow('returned errors');
+    expect(() => parseGhPrCommentActivity('{}')).toThrow(
+      'no pull request data',
+    );
+  });
+
+  it('maps mergeable and reviewDecision on gh pr view', () => {
+    const view = parseGhPrView(
+      JSON.stringify({
+        url: 'https://github.com/o/r/pull/1',
+        title: 't',
+        headRefOid: 'a'.repeat(40),
+        state: 'OPEN',
+        mergeable: 'CONFLICTING',
+        reviewDecision: 'CHANGES_REQUESTED',
+        statusCheckRollup: [],
+      }),
+    );
+    expect(view.mergeable).toBe('conflicting');
+    expect(view.reviewDecision).toBe('changes_requested');
+    const approved = parseGhPrView(
+      JSON.stringify({
+        url: 'https://github.com/o/r/pull/1',
+        title: 't',
+        headRefOid: 'a'.repeat(40),
+        state: 'OPEN',
+        reviewDecision: 'APPROVED',
+        statusCheckRollup: [],
+      }),
+    );
+    expect(approved.reviewDecision).toBe('approved');
+  });
+
+  it('forwards the enterprise host and works from a non-git directory', async () => {
+    mockGhSuccess(
+      envelope([comment('conversation', '2026-12-01T08:00:00Z')], []),
+    );
+    const result = await fetchGitHubPullRequestCommentActivity(
+      'https://ghe.example.com:8443/Owner/Repo/pull/42/files',
+      tmp.dir,
+    );
+    expect(result).toEqual({
+      kind: 'ok',
+      latestComment: {
+        id: 'conversation',
+        createdAt: '2026-12-01T08:00:00Z',
+        author: 'octocat',
+      },
+    });
+    const args = mockExecFile.mock.calls[0]?.[1] as string[];
+    const spawnOpts = mockExecFile.mock.calls[0]?.[2] as
+      | { env?: Record<string, string | undefined> }
+      | undefined;
+    // Port-bearing enterprise hosts use GH_HOST rather than `--hostname`
+    // because `gh api --hostname` rejects `host:port` (R3-2).
+    expect(args.slice(0, 2)).toEqual(['api', 'graphql']);
+    expect(args).not.toContain('--hostname');
+    expect(spawnOpts?.env?.['GH_HOST']).toBe('ghe.example.com:8443');
+    // Inherited process.env (e.g. PATH) must survive when `env` was omitted.
+    expect(spawnOpts?.env?.['PATH']).toBe(process.env['PATH']);
+    // owner/repo must use raw `-f` (not typed `-F`), so numeric or boolean-like
+    // repository names like `12345/true` are never coerced to Int/Boolean.
+    const ownerIdx = args.indexOf('owner=Owner');
+    const repoIdx = args.indexOf('repo=Repo');
+    const numberIdx = args.indexOf('number=42');
+    expect(ownerIdx).toBeGreaterThan(0);
+    expect(args[ownerIdx - 1]).toBe('-f');
+    expect(repoIdx).toBeGreaterThan(0);
+    expect(args[repoIdx - 1]).toBe('-f');
+    expect(numberIdx).toBeGreaterThan(0);
+    expect(args[numberIdx - 1]).toBe('-F');
+
+    // Bare enterprise host (no port) continues using `--hostname`.
+    mockGhSuccess(envelope([], []));
+    await fetchGitHubPullRequestCommentActivity(
+      'https://ghe.example.com/Owner/Repo/pull/42',
+      tmp.dir,
+    );
+    const bareArgs = mockExecFile.mock.calls[1]?.[1] as string[];
+    expect(bareArgs.slice(0, 4)).toEqual([
+      'api',
+      'graphql',
+      '--hostname',
+      'ghe.example.com',
+    ]);
+    // Pin bounded GraphQL page sizes so reviews/comments cannot regress to 100x100
+    // while reviewThreads stays bounded at last: 100 with first: 1 review-state probe.
+    const queryArg = args.find((a) => a.startsWith('query=')) ?? '';
+    expect(queryArg).toContain('comments(last: 1)');
+    expect(queryArg).toContain('reviews(last: 20)');
+    expect(queryArg).toContain('comments(last: 10)');
+    expect(queryArg).toContain('reviewThreads(last: 100)');
+    expect(queryArg).toContain('pageInfo { hasPreviousPage }');
+    expect(queryArg).toContain('isResolved');
+    expect(queryArg).toContain('comments(first: 1)');
+    expect(queryArg).toContain('pullRequestReview { state }');
+    expect(queryArg).not.toContain('reviews(last: 100)');
+    expect(queryArg).not.toContain('comments(last: 100)');
+    const overlongParseableTs = `2026-12-01T12:00:00.${'0'.repeat(58)}Z`;
+    expect(overlongParseableTs.length).toBeGreaterThan(64);
+    expect(Number.isFinite(Date.parse(overlongParseableTs))).toBe(true);
+    expect(
+      parseGhPrCommentActivity(
+        JSON.stringify(
+          envelope(
+            [
+              comment('bad\u0007id', '2026-12-01T12:00:00Z'),
+              comment('overlong-ts', overlongParseableTs, 'alice'),
+              comment('x'.repeat(257), '2026-12-01T12:00:00Z', 'bob'),
+              comment('good', '2026-12-01T09:00:00Z', 'bad\nuser'),
+            ],
+            [],
+          ),
+        ),
+      ),
+    ).toEqual({
+      latestComment: { id: 'good', createdAt: '2026-12-01T09:00:00Z' },
+    });
+  });
+
+  it('classifies missing gh, non-zero exit, timeout, and invalid JSON on fetchGitHubPullRequestCommentActivity', async () => {
+    // Missing gh binary -> cli_unavailable
+    mockExecError('spawn gh ENOENT', { code: 'ENOENT' });
+    const unavailable = await fetchGitHubPullRequestCommentActivity(
+      'https://github.com/o/r/pull/42',
+      tmp.dir,
+    );
+    expect(unavailable.kind).toBe('cli_unavailable');
+
+    // Non-zero exit with stderr -> failed carrying stderr message
+    mockExecError('Command failed', {
+      code: 1,
+      stderr: 'HTTP 502: Bad Gateway',
+    });
+    const nonZero = await fetchGitHubPullRequestCommentActivity(
+      'https://github.com/o/r/pull/42',
+      tmp.dir,
+    );
+    expect(nonZero).toEqual({
+      kind: 'failed',
+      message: 'HTTP 502: Bad Gateway',
+    });
+
+    // Killed timeout -> failed naming the timeout
+    mockExecError('killed', { killed: true, signal: 'SIGTERM', code: null });
+    const timedOut = await fetchGitHubPullRequestCommentActivity(
+      'https://github.com/o/r/pull/42',
+      tmp.dir,
+    );
+    expect(timedOut.kind).toBe('failed');
+    if (timedOut.kind === 'failed') {
+      expect(timedOut.message).toContain('timed out');
+    }
+
+    // Invalid JSON -> failed
+    mockStdout('not-json');
+    const badJson = await fetchGitHubPullRequestCommentActivity(
+      'https://github.com/o/r/pull/42',
+      tmp.dir,
+    );
+    expect(badJson.kind).toBe('failed');
+  });
+
+  it('tracks failingChecksTotal beyond the 20-name display cap', () => {
+    const rollup = Array.from({ length: 25 }, (_, index) => ({
+      __typename: 'CheckRun',
+      name: `check-${index + 1}`,
+      conclusion: 'FAILURE',
+    }));
+    const view = parseGhPrView(
+      JSON.stringify({
+        url: 'https://github.com/o/r/pull/1',
+        title: 't',
+        headRefOid: 'a'.repeat(40),
+        state: 'OPEN',
+        mergeable: 'MERGEABLE',
+        statusCheckRollup: rollup,
+      }),
+    );
+    expect(view.failingChecks).toHaveLength(20);
+    expect(view.failingChecksTotal).toBe(25);
+  });
+
+  it('maps mergeStateStatus variants and isDraft on gh pr view', () => {
+    const cases: Array<[string, string]> = [
+      ['BEHIND', 'behind'],
+      ['BLOCKED', 'blocked'],
+      ['CLEAN', 'clean'],
+      ['DIRTY', 'dirty'],
+      ['DRAFT', 'draft'],
+      ['HAS_HOOKS', 'has_hooks'],
+      ['UNKNOWN', 'unknown'],
+      ['UNSTABLE', 'unstable'],
+      ['clean', 'clean'],
+    ];
+    for (const [raw, expected] of cases) {
+      const parsed = parseGhPrView(
+        JSON.stringify({
+          url: 'https://github.com/o/r/pull/1',
+          title: 't',
+          headRefOid: 'a'.repeat(40),
+          state: 'OPEN',
+          isDraft: raw === 'DRAFT',
+          mergeStateStatus: raw,
+          statusCheckRollup: [],
+        }),
+      );
+      expect(parsed.mergeStateStatus).toBe(expected);
+      expect(parsed.isDraft).toBe(raw === 'DRAFT');
+    }
+    const unrecognized = parseGhPrView(
+      JSON.stringify({
+        url: 'https://github.com/o/r/pull/1',
+        title: 't',
+        headRefOid: 'a'.repeat(40),
+        state: 'OPEN',
+        isDraft: 'yes',
+        mergeStateStatus: 'FUTURE_STATE',
+        statusCheckRollup: [],
+      }),
+    );
+    expect(unrecognized.mergeStateStatus).toBeUndefined();
+    expect(unrecognized.isDraft).toBeUndefined();
+  });
+
+  it('counts unresolved submitted reviewThreads, skips PENDING/resolved threads, and flags truncation', () => {
+    const withThreads = (nodes: unknown[], hasPreviousPage = false): string =>
+      JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              comments: { nodes: [] },
+              reviews: { nodes: [] },
+              reviewThreads: {
+                pageInfo: { hasPreviousPage },
+                nodes,
+              },
+            },
+          },
+        },
+      });
+
+    // Mixed resolved, submitted unresolved, pending unresolved, null review, and malformed rows.
+    expect(
+      parseGhPrCommentActivity(
+        withThreads([
+          {
+            isResolved: true,
+            comments: {
+              nodes: [{ pullRequestReview: { state: 'COMMENTED' } }],
+            },
+          },
+          {
+            isResolved: false,
+            comments: {
+              nodes: [{ pullRequestReview: { state: 'COMMENTED' } }],
+            },
+          },
+          {
+            isResolved: false,
+            comments: { nodes: [{ pullRequestReview: { state: 'PENDING' } }] },
+          },
+          {
+            isResolved: false,
+            comments: { nodes: [{ pullRequestReview: null }] },
+          },
+          { isResolved: false },
+          null,
+          'bad',
+        ]),
+      ),
+    ).toEqual({ unresolvedReviewThreads: 3 });
+
+    // All resolved explicitly reports 0 (clears persisted counts upstream).
+    expect(
+      parseGhPrCommentActivity(
+        withThreads([{ isResolved: true }, { isResolved: true }], true),
+      ),
+    ).toEqual({ unresolvedReviewThreads: 0 });
+
+    // Truncation flag is set only when unresolved > 0 and earlier pages exist.
+    expect(
+      parseGhPrCommentActivity(
+        withThreads([{ isResolved: false }, { isResolved: true }], true),
+      ),
+    ).toEqual({
+      unresolvedReviewThreads: 1,
+      unresolvedReviewThreadsTruncated: true,
+    });
   });
 });

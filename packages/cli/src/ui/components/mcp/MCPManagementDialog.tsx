@@ -46,6 +46,7 @@ import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.j
 import { loadSettings, SettingScope } from '../../../config/settings.js';
 import { enableMcpServer } from '../../../config/mcp-server-enable.js';
 import { loadMcpApprovals } from '../../../config/mcpApprovals.js';
+import { getDisplayMcpServerConfig } from '../../../config/mcpServers.js';
 import { isToolValid, getToolInvalidReasons } from './utils.js';
 
 const debugLogger = createDebugLogger('MCP_DIALOG');
@@ -163,6 +164,7 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
         status,
         source,
         config: serverConfig,
+        displayConfig: getDisplayMcpServerConfig(config, name, serverConfig),
         toolCount: serverTools.length,
         invalidToolCount,
         promptCount: serverPrompts.length,

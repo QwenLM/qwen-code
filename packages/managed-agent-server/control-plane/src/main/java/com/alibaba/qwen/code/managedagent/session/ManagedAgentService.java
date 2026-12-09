@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.memory.MemoryRepository;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
@@ -11,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.ReplayCursorExpired;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore.CreationDeadlockException;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.session.UserMessagePolicy;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -27,6 +29,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicWorkspace;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.SessionCapabilities;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.UserShellCommandResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellContentPart;
@@ -101,6 +104,12 @@ import java.util.stream.Stream;
 public class ManagedAgentService implements UserMessagePolicy {
     private final ManagedUserMessagePolicy inputPolicy;
     private final HarnessRules harnessRules;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
 
     private static final Logger LOG = LoggerFactory.getLogger(ManagedAgentService.class);
     private static final String CREATE = "CREATE_SESSION";
@@ -798,6 +807,24 @@ public class ManagedAgentService implements UserMessagePolicy {
                 throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
             }
             extensionSelection = extensionPackages.authorizeSelection(tenantId, actorId, selectedWorkspace.workspaceId(), extensionPins);
+            if (!harness.supportsSkillAllowedTools()
+                    && extensionPackages.requiresSkillAllowedToolsCapability(
+                            tenantId, selectedWorkspace.workspaceId(), extensionPins)) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "The Hosted Harness does not support Skill allowedTools.");
+            }
+            if (!harness.supportsMcpTrust()
+                    && extensionPackages.requiresMcpTrustCapability(
+                            tenantId, selectedWorkspace.workspaceId(), extensionPins)) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "The Hosted Harness does not support extension MCP trust.");
+            }
+            if (!harness.supportsSubagentApprovalMode()
+                    && extensionPackages.requiresSubagentApprovalModeCapability(
+                            tenantId, selectedWorkspace.workspaceId(), extensionPins)) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "The Hosted Harness does not support extension subagent approvalMode.");
+            }
         }
         boolean approvalSelectionSupported = harness.supportsApprovalSelection()
                 && ("qwen-code".equals(agentId) || harness.supportsAgentDefinitionApprovalSelection());
@@ -1000,6 +1027,26 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     public CommandAdmission submitTurn(String tenantId, String actorId,
+            String idempotencyKey, String sessionId,
+            List<InputBlock> blocks) {
+        try (var span = tracer.spanBuilder("managed_agent.turn.admit")
+                .attribute("managed_agent.tenant_id", tenantId)
+                .attribute("session.id", sessionId)
+                .start()) {
+            try {
+                CommandAdmission admitted = submitTurnInner(
+                        tenantId, actorId, idempotencyKey, sessionId, blocks);
+                span.setAttribute("managed_agent.turn_id", admitted.turnId());
+                span.setAttribute("managed_agent.replayed", admitted.replayed());
+                return admitted;
+            } catch (RuntimeException error) {
+                span.recordError(error);
+                throw error;
+            }
+        }
+    }
+
+    private CommandAdmission submitTurnInner(String tenantId, String actorId,
             String idempotencyKey, String sessionId,
             List<InputBlock> blocks) {
         validateIdempotencyKey(idempotencyKey);
@@ -1214,7 +1261,10 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (result.revision() > 0) {
             try {
                 if (harness.supportsFencedTitles()) {
-                    harness.rename(tenantId, sessionId, effectiveTitle, result.revision());
+                    HarnessClaimWait.awaiting(() -> {
+                        harness.rename(tenantId, sessionId, effectiveTitle, result.revision());
+                        return null;
+                    });
                 } else {
                     LOG.debug("Session title journal notification skipped (unsupported) tenant={} session={}",
                             tenantId, sessionId);
@@ -1817,7 +1867,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     && WorkspaceToolProfiles.admitsExternalApprovalMode(
                             session.toolProfile(), session.approvalMode());
         }
-        if (session.workspace() == null || !WorkspaceToolProfiles.isPublicShell(session.toolProfile())) {
+        if (session.workspace() == null || !WorkspaceToolProfiles.hasForegroundShell(session.toolProfile())) {
             return null;
         }
         return session.deletedAt() == null && ready(worktree) && store.workspaceFilesEnabled() && store.workspaceShellEnabled()
@@ -2191,6 +2241,25 @@ public class ManagedAgentService implements UserMessagePolicy {
                     "The Session does not admit a terminal.");
         }
         return session;
+    }
+
+    public String requireIdleForUserShell(String tenantId, String sessionId, String executionId) {
+        return store.requireIdleForUserShell(tenantId, sessionId, executionId);
+    }
+
+    /** Records a completed user-initiated shell command into the Session public event stream. */
+    public void recordUserShellCompleted(String tenantId, String sessionId,
+            UserShellCommandResult result) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("id", result.executionId());
+        data.put("command", result.command());
+        data.put("output", result.output());
+        data.put("exitCode", result.exitCode());
+        data.put("truncated", result.truncated());
+        data.put("timedOut", result.timedOut());
+        data.put("aborted", result.aborted());
+        store.appendPublicEventIfAbsent(tenantId, sessionId, null,
+                "user_shell.completed", data, false, result.executionId());
     }
 
     /**

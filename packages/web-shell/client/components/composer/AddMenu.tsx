@@ -43,6 +43,7 @@ import {
   createExtensionProvider,
   createFileProvider,
   createMcpResourcesProvider,
+  createSessionProvider,
   escapeAtReferenceText,
   EXTENSIONS_PROVIDER_ID,
   FILE_PROVIDER_ID,
@@ -83,6 +84,7 @@ import menuStyles from './AddMenu.module.css';
 export interface AddMenuProps {
   disabled?: boolean;
   availabilityKey: string;
+  workspaceClient?: object;
   addFileAvailable: boolean;
   uploadAvailable: boolean;
   onAddFiles: (files: File[], destination: 'attach' | 'upload') => void;
@@ -125,6 +127,7 @@ export interface AddMenuPlanControl {
 type MobilePage =
   | 'root'
   | 'files'
+  | 'sessions'
   | 'extensions'
   | 'mcp'
   | 'skills'
@@ -371,6 +374,7 @@ function SearchableProviderSubmenu({
 export function AddMenu({
   disabled,
   availabilityKey,
+  workspaceClient,
   addFileAvailable,
   uploadAvailable,
   onAddFiles,
@@ -407,6 +411,7 @@ export function AddMenu({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const filePickerPendingRef = useRef(false);
   const availabilityKeyRef = useRef(availabilityKey);
+  const workspaceClientRef = useRef(workspaceClient);
   const fileDestinationRef = useRef<'attach' | 'upload'>('attach');
   const pendingCloseActionRef = useRef<(() => void) | null>(null);
   const cacheRef = useRef<BuiltinProviderCache>(createBuiltinProviderCache());
@@ -424,8 +429,14 @@ export function AddMenu({
   }, [fileInputGeneration, onFilePickerCancel]);
 
   useEffect(() => {
-    if (availabilityKeyRef.current === availabilityKey) return;
+    if (
+      availabilityKeyRef.current === availabilityKey &&
+      workspaceClientRef.current === workspaceClient
+    ) {
+      return;
+    }
     availabilityKeyRef.current = availabilityKey;
+    workspaceClientRef.current = workspaceClient;
     const restoreFocus = open || filePickerPendingRef.current;
     filePickerPendingRef.current = false;
     cacheRef.current = createBuiltinProviderCache();
@@ -435,7 +446,7 @@ export function AddMenu({
     setReferenceSearchAutoFocus(false);
     setFileInputGeneration((generation) => generation + 1);
     if (restoreFocus) onFilePickerCancel();
-  }, [availabilityKey, onFilePickerCancel, open]);
+  }, [availabilityKey, workspaceClient, onFilePickerCancel, open]);
 
   // Availability is recomputed on every open so the menu reflects the
   // current workspace without subscribing to it.
@@ -443,6 +454,7 @@ export function AddMenu({
     const actions = open ? getWorkspaceActions() : undefined;
     return {
       referenceFile: Boolean(actions?.globWorkspace ?? actions?.listDirectory),
+      sessions: Boolean(actions?.listSessionReferences),
       extensions: Boolean(actions?.loadExtensionsStatus),
       mcp: Boolean(actions?.loadMcpStatus),
       skills: Boolean(onSkillsOpenChange) || skills.length > 0,
@@ -452,6 +464,7 @@ export function AddMenu({
     addFileAvailable ||
     uploadAvailable ||
     availability.referenceFile ||
+    (mobileActions !== undefined && availability.sessions) ||
     availability.extensions ||
     availability.mcp ||
     availability.skills;
@@ -472,6 +485,11 @@ export function AddMenu({
 
   const extensionsProvider = useMemo(
     () => createExtensionProvider(getWorkspaceActions, getCache, '', ''),
+    [getWorkspaceActions, getCache],
+  );
+
+  const sessionsProvider = useMemo(
+    () => createSessionProvider(getWorkspaceActions, getCache, '', ''),
     [getWorkspaceActions, getCache],
   );
 
@@ -609,6 +627,7 @@ export function AddMenu({
   const pageLabels: Record<MobilePage, string> = {
     root: t('composerAdd.trigger'),
     files: t('composerAdd.referenceFile.label'),
+    sessions: t('at.category.sessions'),
     extensions: t('composerAdd.extensions.label'),
     mcp: t('composerAdd.mcp.label'),
     skills: t('composerAdd.skills.label'),
@@ -616,6 +635,7 @@ export function AddMenu({
   };
   const pageDescriptions = {
     files: t('composerAdd.referenceFile.description'),
+    sessions: t('at.category.sessions.description'),
     extensions: t('composerAdd.extensions.description'),
     mcp: t('composerAdd.mcp.description'),
     skills: t('composerAdd.skills.description'),
@@ -749,6 +769,11 @@ export function AddMenu({
                   {(
                     [
                       ['files', availability.referenceFile, FileTextIcon],
+                      [
+                        'sessions',
+                        availability.sessions && !mobileActions.shellMode,
+                        HistoryIcon,
+                      ],
                       ['extensions', availability.extensions, BlocksIcon],
                       ['mcp', availability.mcp, PlugIcon],
                       [
@@ -928,6 +953,7 @@ export function AddMenu({
                 </div>
               )}
               {(page === 'files' ||
+                page === 'sessions' ||
                 page === 'extensions' ||
                 page === 'mcp') && (
                 <SearchableProviderSubmenu
@@ -936,16 +962,20 @@ export function AddMenu({
                   provider={
                     page === 'files'
                       ? referenceFileProvider
-                      : page === 'extensions'
-                        ? extensionsProvider
-                        : mcpProvider
+                      : page === 'sessions'
+                        ? sessionsProvider
+                        : page === 'extensions'
+                          ? extensionsProvider
+                          : mcpProvider
                   }
                   onInsertReference={insertReference}
                   allowDirectories={page === 'files'}
                   placeholder={
                     page === 'files'
                       ? t('composerAdd.referenceFile.searchPlaceholder')
-                      : undefined
+                      : page === 'sessions'
+                        ? t('sidebar.searchPlaceholder')
+                        : undefined
                   }
                   emptyMessage={
                     page === 'extensions'

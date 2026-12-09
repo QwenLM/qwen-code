@@ -453,6 +453,31 @@
   -webkit-line-clamp: 2;
 }
 
+/* The compact popover is capped at 360px, so model IDs that share a long
+   prefix (dated snapshots of one family) all ellipsize to the same visible
+   text. Wrap the label instead so the distinguishing suffix stays readable;
+   the full name remains in the row tooltip and the picker's search text.
+   The reasoning submenu renders those rows in its own portaled popover, which
+   carries `data-web-shell-model-submenu` instead of the compact flag. */
+:global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay])
+  .dropdownItem[data-model-id]
+  .dropdownItemLabel,
+:global([data-web-shell-toolbar-popover][data-web-shell-model-submenu])
+  .dropdownItem[data-model-id]
+  .dropdownItemLabel {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* The submenu's Model trigger shows the current model name in one ellipsized
+   line; wrap it so the suffix stays readable too. */
+:global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay])
+  .dropdownSubmenuTrigger
+  span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 :global(
   [data-web-shell-toolbar-popover][data-web-shell-mode-popover]:not(
       [data-web-shell-compact-overlay]
@@ -695,6 +720,54 @@
 :global([data-web-shell-slash-menu][data-web-shell-compact-overlay])
   .slashSectionCount {
   display: none;
+}
+
+/* Mobile density. The visible room above the soft keyboard is only a few
+   rows tall, so spend it on rows instead of chrome: no inter-row gap, no
+   group divider, a one-line group header and a one-line selected description.
+   The 12px reserve mirrors the compact overlay's 6px padding, which the
+   desktop rule's 20px (p-2.5) would over-charge here. */
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashPanel {
+  max-height: min(
+    460px,
+    calc(var(--radix-popover-content-available-height) - 12px),
+    var(--slash-panel-viewport-max-height, 460px)
+  );
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashList {
+  gap: 0;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashSection {
+  display: none;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashSectionHeader {
+  padding: 2px 8px 0;
+  line-height: 12px;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashDescription {
+  font-size: 11px;
+  line-height: 16px;
+  -webkit-line-clamp: 1;
+}
+
+/* Real catalogs carry long names and argument hints; letting them wrap makes
+   row height unpredictable and spends the scarce keyboard-room on a second
+   line of one row. Ellipsize like desktop so every row stays one 44px target. */
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashCommand {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
 }
 
 .slashItem:hover,
@@ -992,6 +1065,10 @@
   font: inherit;
   font-size: 12px;
   line-height: 18px;
+}
+
+.atPanel[data-web-shell-mobile-at-mention-panel] .atSearchInput {
+  font-size: 16px;
 }
 
 .atSearchInput::placeholder {
@@ -2872,6 +2949,25 @@
   object-fit: cover;
 }
 
+.imageUploadStatus {
+  position: absolute;
+  inset: auto 0 0;
+  display: grid;
+  justify-items: center;
+  padding: 2px;
+  background: var(--chat-editor-bg-primary);
+  color: var(--chat-editor-text-primary);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.imageUploadStatus progress {
+  width: 100%;
+  height: 4px;
+}
+
 .imageRemove,
 .fileChipRemove {
   width: 16px;
@@ -3517,7 +3613,7 @@
   display: block;
 }
 
-/* Keep the 7 editing keys strictly on one row alongside any inline context. */
+/* Keep the editing keys on one row alongside any inline context. */
 .mobileEditingKeys {
   display: flex;
   align-items: center;
@@ -3568,9 +3664,8 @@
 .editorShell[data-web-shell-mobile-composer]
   .mobileEditingActions[data-mobile-layout='medium']
   .mobileEditingActionBtn {
-  width: 36px;
-  min-width: 34px;
-  flex: 0 1 36px;
+  width: 34px;
+  flex-basis: 34px;
 }
 
 .mobileEditingActions > button > svg,
@@ -3638,19 +3733,14 @@
     }
   }
 
-  /* The compact tier has to cover every width where seven 34px keys plus
-     their 2px gaps would not fit the row: that runs up to a 280px container
-     (a 320px phone), not just the 260px the six-key row needed.
-
-     Gaps go to zero here so seven 24px keys leave slack instead of filling
-     the row to the last pixel: at 240px the six 1px gaps plus the tail margin
-     put the content 1px over the row, which Chromium rounded away and WebKit
-     turned into a 1.66px spill past the composer box. */
-  @container (max-width: 280px) {
+  /* Eight 34px keys and their gaps need 286px before composer padding.
+     Use some of the padding and remove the gaps on the narrowest rows. */
+  @container (max-width: 313px) {
     .editorShell[data-web-shell-mobile-composer] .mobileEditingActions {
       gap: 0;
       padding-block: 4px;
       margin-block: -4px;
+      margin-inline: -10px;
     }
 
     .editorShell[data-web-shell-mobile-composer]

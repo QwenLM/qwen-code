@@ -41,6 +41,7 @@ async function activityFixture(
     unavailableCwd?: string;
     extraRows?: number;
     noPreview?: boolean;
+    previewTooLargeFor?: string;
     waitForSecondaryUnread?: boolean;
     secondaryResponseDelayMs?: number;
   } = {},
@@ -230,6 +231,13 @@ async function activityFixture(
       const url = new URL(route.request().url());
       const sessionId = decodeURIComponent(url.pathname.split('/')[4]!);
       previews.push(url.pathname + url.search);
+      if (sessionId === options.previewTooLargeFor) {
+        await route.fulfill({
+          status: 413,
+          json: { code: 'transcript_too_large' },
+        });
+        return;
+      }
       await route.fulfill({
         json: {
           v: 1,
@@ -915,6 +923,52 @@ test('activity shows partial source failure and retries without losing healthy r
     .toBeGreaterThan(0);
   await expect(row(page, 'unread-result', secondary)).toBeVisible();
   await expect(activity.getByRole('alert')).toHaveCount(0);
+});
+
+test('activity stacks a permanent preview notice without a retry button @smoke', async ({
+  page,
+}, testInfo) => {
+  await activityFixture(page, testInfo, {
+    previewTooLargeFor: 'unread-result',
+  });
+  await openActivity(page);
+  const current = row(page, 'unread-result');
+  const notice = current
+    .getByRole('status')
+    .filter({ hasText: 'Preview unavailable: transcript too large' });
+  await expect(notice).toBeVisible();
+  await expect(
+    current.getByRole('button', { name: /Retry preview/ }),
+  ).toHaveCount(0);
+  const geometry = await current.evaluate((element) => {
+    const noticeElement = element.querySelector('[role="status"]');
+    if (!(noticeElement instanceof HTMLElement))
+      throw new Error('Missing preview notice');
+    const rowRects = [...element.children]
+      .filter((child) => child !== noticeElement)
+      .map((child) => child.getBoundingClientRect());
+    const noticeRect = noticeElement.getBoundingClientRect();
+    return {
+      rowTop: Math.min(...rowRects.map((rect) => rect.top)),
+      rowBottom: Math.max(...rowRects.map((rect) => rect.bottom)),
+      rowLeft: Math.min(...rowRects.map((rect) => rect.left)),
+      rowRight: Math.max(...rowRects.map((rect) => rect.right)),
+      notice: {
+        top: noticeRect.top,
+        bottom: noticeRect.bottom,
+        left: noticeRect.left,
+        right: noticeRect.right,
+      },
+    };
+  });
+  // The notice is its own line under the row, not squeezed into the title.
+  expect(geometry.notice.top).toBeGreaterThanOrEqual(geometry.rowBottom - 1);
+  expect(geometry.notice.left).toBeGreaterThanOrEqual(geometry.rowLeft);
+  expect(geometry.notice.right).toBeLessThanOrEqual(geometry.rowRight + 1);
+  await page.screenshot({
+    path: testInfo.outputPath('activity-preview-too-large.png'),
+    animations: 'disabled',
+  });
 });
 
 test('activity uses one ten-row budget and previews only displayed rows', async ({

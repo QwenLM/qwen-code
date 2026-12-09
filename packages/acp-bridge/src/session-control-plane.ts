@@ -71,8 +71,8 @@ import type { ShellCommandResult } from './bridgeTypes.js';
 import type { AcpChannel, AcpChannelExitInfo } from './channel.js';
 import { channelFactoryForwardsChildEnv } from './child-env-forwarding.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
+import type { EventBus } from './eventBus.js';
 import {
-  EventBus,
   DEFAULT_RING_SIZE,
   normalizeMaxRingBytes,
   EVENT_SCHEMA_VERSION,
@@ -85,9 +85,9 @@ import {
   normalizeJournalGrowthPoolBytes,
   normalizeMaxJournalBytes,
   normalizeMaxJournalEvents,
-  TurnBoundaryCompactionEngine,
   type JournalGrowthSessionLimit,
 } from './compactionEngine.js';
+import { buildSessionEventBus } from './session-event-bus.js';
 import { createJournalGrowthPolicy } from './journalGrowthPolicy.js';
 import { summarizeReplay } from './replay-summary.js';
 import {
@@ -115,6 +115,7 @@ import {
   type ServeWorkspaceMcpToolsStatus,
   type ServeWorkspaceSkillsRefreshResult,
 } from './status.js';
+import { SessionStatsCache } from './session-stats-cache.js';
 import {
   BranchWhilePromptActiveError,
   CdWhilePromptActiveError,
@@ -3017,6 +3018,7 @@ export function createSessionControlPlane(
   const boundWorkspace = opts.boundWorkspace;
   const persistApprovalMode = opts.persistApprovalMode;
   const telemetry = opts.telemetry ?? NOOP_BRIDGE_TELEMETRY;
+  const sessionStatsCache = new SessionStatsCache();
 
   // Per-workspace bridge model: the bridge hosts AT MOST one
   // ATTACH-AVAILABLE channel per engine and one default attach-target entry.
@@ -3371,6 +3373,7 @@ export function createSessionControlPlane(
    * grace window has already elapsed the session is closed immediately.
    */
   function rearmPromptSettledClose(entry: SessionEntry): void {
+    if (shuttingDown || isClosingOrAuthorizingClose(entry)) return;
     if (entry.promptSettledAt === null) return;
     if (entry.promptSettledCloseTimer !== undefined) return;
     const elapsed = Date.now() - entry.promptSettledAt;
@@ -3704,6 +3707,7 @@ export function createSessionControlPlane(
           entry.activeWorkCloseFailures = 0;
           entry.activeWorkCloseRetryAt = null;
         }
+        sessionStatsCache.invalidate(entry);
         void maybeCloseIdleSession(
           entry,
           reported.has(sessionId) ? 'child_idle' : 'child_dropped',
@@ -4111,6 +4115,7 @@ export function createSessionControlPlane(
       if (ended) return;
       ended = true;
       entry.sideRequestCount = Math.max(0, entry.sideRequestCount - 1);
+      sessionStatsCache.invalidate(entry);
       drainQuarantinedChannelFor(entry);
       void maybeCloseIdleSession(entry, 'side_request_settled');
     };
@@ -4263,6 +4268,7 @@ export function createSessionControlPlane(
           payload: { scope: params?.['scope'] },
         };
       case SERVE_CONTROL_EXT_METHODS.workspaceReload:
+        if (params?.['generatedUiOnly'] === true) return undefined;
         return {
           kind: 'settings',
           tightening: true,
@@ -5178,6 +5184,7 @@ export function createSessionControlPlane(
       (sessionId) => {
         const entry = byId.get(sessionId);
         if (entry?.channel !== channel) return;
+        sessionStatsCache.invalidate(entry);
         settleMidTurnQueueAfterAutomaticTurn(sessionId);
         drainQuarantinedChannelFor(entry);
       },
@@ -5513,7 +5520,7 @@ export function createSessionControlPlane(
     token: symbol,
     response: NewSessionResponse | undefined,
     requestedSessionId: string | undefined,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const lateSessionId = response?.sessionId;
     telemetry.event('session.new.late_result', {
       'qwen-code.daemon.session_new.result':
@@ -5535,9 +5542,9 @@ export function createSessionControlPlane(
         !isAddressableSessionId(lateSessionId)
       ) {
         await cleanupUnregisteredSession(ci, undefined);
-        return;
+        return true;
       }
-      if (!lateSessionId) return;
+      if (!lateSessionId) return true;
       while (byId.get(lateSessionId)?.channel !== ci.channel) {
         const restoreOwner = inFlightRestores.get(lateSessionId);
         if (restoreOwner) {
@@ -5572,7 +5579,7 @@ export function createSessionControlPlane(
           'qwen-code.daemon.acp_channel.id': ci.id,
           'session.id': lateSessionId,
         });
-        return;
+        return false;
       }
       if (ci.harness.isDying || !harness.has(ci.harness)) {
         await ci.channel.exited;
@@ -5582,7 +5589,7 @@ export function createSessionControlPlane(
           'qwen-code.daemon.acp_channel.id': ci.id,
           'session.id': lateSessionId,
         });
-        return;
+        return true;
       }
       try {
         const closeResult = await raceLongLived(
@@ -5605,6 +5612,7 @@ export function createSessionControlPlane(
           'qwen-code.daemon.acp_channel.id': ci.id,
           'session.id': lateSessionId,
         });
+        return true;
       } catch (error) {
         if (isAcpSessionResourceNotFound(error, lateSessionId)) {
           telemetry.event('session.new.cleanup', {
@@ -5613,7 +5621,7 @@ export function createSessionControlPlane(
             'qwen-code.daemon.acp_channel.id': ci.id,
             'session.id': lateSessionId,
           });
-          return;
+          return true;
         }
         if (ci.harness.isDying || !harness.has(ci.harness)) {
           await ci.channel.exited;
@@ -5623,7 +5631,7 @@ export function createSessionControlPlane(
             'qwen-code.daemon.acp_channel.id': ci.id,
             'session.id': lateSessionId,
           });
-          return;
+          return true;
         }
         ci.newSessionCleanupFailed = true;
         writeStderrLine(
@@ -5643,6 +5651,7 @@ export function createSessionControlPlane(
           );
         }
         await ci.channel.exited;
+        return true;
       } finally {
         ci.client.markSessionClosed(lateSessionId);
       }
@@ -5756,14 +5765,8 @@ export function createSessionControlPlane(
     parentSessionId?: string,
     sourceType?: string,
     sourceId?: string,
-    worktree?: {
-      slug: string;
-      path: string;
-      branch: string;
-      baseCommit?: string;
-      baseBranch?: string;
-    },
-    branch?: { name: string; baseBranch: string; baseCommit?: string },
+    worktree?: BridgeSpawnRequest['worktree'],
+    branch?: BridgeSpawnRequest['branch'],
     baseCommit?: string,
     requestedSessionId?: string,
     daemonOwnedStandaloneCreation = false,
@@ -5772,7 +5775,9 @@ export function createSessionControlPlane(
     selection?: BridgeExecutionSelection,
     startupConfig?: SessionStartupConfig,
     mcpServers?: BridgeSpawnRequest['mcpServers'],
+    worktreeInit?: BridgeSpawnRequest,
   ): Promise<BridgeSession> {
+    const { initialCwd, onFailedSpawnTeardown } = worktreeInit ?? {};
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
     // process / OAuth / file-cache / hierarchy-memory parse.
@@ -5837,6 +5842,7 @@ export function createSessionControlPlane(
     const abandonedToken = Symbol(requestedSessionId ?? 'newSession');
     let newSessionResp: {
       sessionId: string;
+      _meta?: Record<string, unknown> | null;
       models?: { currentModelId?: unknown } | null;
       modes?: { currentModeId?: unknown } | null;
     };
@@ -5893,6 +5899,7 @@ export function createSessionControlPlane(
             const newSessionRequest = harness.withWorktreeInitialization(
               request,
               !!worktree,
+              initialCwd,
             );
             onNewSessionDispatch?.();
             const rawNewSession = raceChannelUnavailable(
@@ -5902,7 +5909,7 @@ export function createSessionControlPlane(
             );
             const lifecycle: {
               phase: 'active' | 'abandoned';
-              resolveSettlement?: () => void;
+              resolveSettlement?: (closed: boolean) => void;
             } = { phase: 'active' };
             const response = await new Promise<Awaited<typeof rawNewSession>>(
               (resolve, reject) => {
@@ -5910,14 +5917,12 @@ export function createSessionControlPlane(
                   if (lifecycle.phase !== 'active') return;
                   lifecycle.phase = 'abandoned';
                   ci.unsettledAbandonedNewSessions.add(abandonedToken);
-                  const settlement = new Promise<void>((resolveSettlement) => {
-                    lifecycle.resolveSettlement = resolveSettlement;
-                  });
-                  abandonedNewSessionSettlements.add(settlement);
-                  void settlement.finally(() => {
-                    abandonedNewSessionSettlements.delete(settlement);
-                  });
-                  onNewSessionAbandoned?.(settlement);
+                  lifecycle.resolveSettlement =
+                    harness.createAbandonedSettlement(
+                      abandonedNewSessionSettlements,
+                      onNewSessionAbandoned,
+                      onFailedSpawnTeardown,
+                    );
                   const channelWasEmpty = recordNewSessionPublicTimeout(
                     ci,
                     requestedSessionId,
@@ -5933,6 +5938,18 @@ export function createSessionControlPlane(
                 }, initTimeoutMs);
                 timer.unref();
 
+                const finishAbandoned = (value?: NewSessionResponse) => {
+                  void settleAbandonedNewSession(
+                    ci,
+                    abandonedToken,
+                    value,
+                    requestedSessionId,
+                  ).then(
+                    (closed) => lifecycle.resolveSettlement?.(closed),
+                    () => lifecycle.resolveSettlement?.(false),
+                  );
+                };
+
                 void rawNewSession.then(
                   (value) => {
                     if (lifecycle.phase === 'active') {
@@ -5940,15 +5957,7 @@ export function createSessionControlPlane(
                       resolve(value);
                       return;
                     }
-                    void settleAbandonedNewSession(
-                      ci,
-                      abandonedToken,
-                      value,
-                      requestedSessionId,
-                    ).then(
-                      () => lifecycle.resolveSettlement?.(),
-                      () => lifecycle.resolveSettlement?.(),
-                    );
+                    finishAbandoned(value);
                   },
                   (error: unknown) => {
                     if (lifecycle.phase === 'active') {
@@ -5966,15 +5975,7 @@ export function createSessionControlPlane(
                       }
                       return;
                     }
-                    void settleAbandonedNewSession(
-                      ci,
-                      abandonedToken,
-                      undefined,
-                      requestedSessionId,
-                    ).then(
-                      () => lifecycle.resolveSettlement?.(),
-                      () => lifecycle.resolveSettlement?.(),
-                    );
+                    finishAbandoned(undefined);
                   },
                 );
               },
@@ -6004,10 +6005,11 @@ export function createSessionControlPlane(
           // stays set until OS reap so `killAllSync` mid-SIGTERM still
           // finds a target (BkUyD invariant).
           emptyFailureTeardownStarted = true;
-          void harness.killChannelWithLog(
+          const emptyFailureKill = harness.killChannelWithLog(
             ci.harness,
             'empty newSession failure',
           );
+          onFailedSpawnTeardown?.(emptyFailureKill);
         } else {
           ci.harness.emptyReapPending = true;
         }
@@ -6019,6 +6021,7 @@ export function createSessionControlPlane(
       // admitted immediately ahead of the fatal frame.
       await Promise.resolve();
       if (ci.harness.isDying) {
+        harness.notifyTeardown(onFailedSpawnTeardown, ci.channel.exited);
         throw new BridgeChannelClosedError('after newSession');
       }
 
@@ -6026,6 +6029,7 @@ export function createSessionControlPlane(
       // while we were in `connection.newSession` (~1s on cold start).
       if (shuttingDown) {
         // Don't kill the channel — see comment above. Just throw.
+        harness.notifyTeardown(onFailedSpawnTeardown, ci.channel.exited);
         throw new Error('AcpSessionBridge is shutting down');
       }
 
@@ -6058,6 +6062,7 @@ export function createSessionControlPlane(
           });
           abandonedNewSessionSettlements.add(settlement);
           onNewSessionAbandoned?.(settlement);
+          harness.notifyTeardown(onFailedSpawnTeardown, settlement);
           throw error;
         }
       }
@@ -6078,6 +6083,10 @@ export function createSessionControlPlane(
         boundWorkspace,
         undefined,
         {
+          effectiveCwd: harness.extractAppliedInitialCwd(
+            newSessionResp,
+            initialCwd,
+          ),
           parentSessionId,
           sourceType,
           sourceId,
@@ -6222,7 +6231,7 @@ export function createSessionControlPlane(
             });
             sessionRemovedDuringInitialization = true;
           } catch {
-            /* preserve the preparation failure */
+            onFailedSpawnTeardown?.(Promise.resolve(false));
           }
           throw error;
         }
@@ -6238,7 +6247,7 @@ export function createSessionControlPlane(
             });
             sessionRemovedDuringInitialization = true;
           } catch {
-            /* best-effort; preserve the approval-mode failure */
+            onFailedSpawnTeardown?.(Promise.resolve(false));
           }
           throw err;
         }
@@ -6267,6 +6276,9 @@ export function createSessionControlPlane(
       return {
         sessionId: entry.sessionId,
         workspaceCwd: entry.workspaceCwd,
+        ...(entry.effectiveCwd !== entry.workspaceCwd
+          ? { currentCwd: entry.effectiveCwd }
+          : {}),
         attached: false,
         clientId,
         createdAt: entry.createdAt,
@@ -6538,29 +6550,20 @@ export function createSessionControlPlane(
           },
           originatorClientId,
         );
-        // DAC controls remain session-scoped; persistence only changes the
-        // workspace default used by future sessions.
-        if (persisted && planMode === undefined) {
-          broadcastWorkspaceEvent(
-            {
-              type: 'approval_mode_changed',
-              data: {
-                sessionId: entry.sessionId,
-                previous: response.previous,
-                next: response.current,
-                persisted,
-              },
-              ...(originatorClientId ? { originatorClientId } : {}),
+        // Approval mode stays session-scoped; persistence only updates the
+        // workspace default used by future sessions. Notify the workspace via
+        // `settings_changed` (mirroring `model.name` above) without mutating
+        // sibling sessions' cached modes or emitting `approval_mode_changed`
+        // onto peer buses.
+        if (persisted) {
+          broadcastWorkspaceEvent({
+            type: 'settings_changed',
+            data: {
+              key: 'tools.approvalMode',
+              value: mode,
             },
-            entry.sessionId,
-          );
-          for (const peer of byId.values()) {
-            if (peer.sessionId === entry.sessionId) {
-              continue;
-            }
-            peer.currentApprovalMode = response.current;
-            peer.planExecutionMode = undefined;
-          }
+            ...(originatorClientId ? { originatorClientId } : {}),
+          });
         }
         succeeded = true;
         return {
@@ -7415,33 +7418,21 @@ export function createSessionControlPlane(
   };
 
   /**
-   * Fan-out an event to every live session bus. Mutation events
-   * (`tool_toggled`, `workspace_initialized`, `mcp_server_restart*`,
-   * persisted `approval_mode_changed` mirror) call this.
+   * Fan-out an event to every live session bus. Workspace-scoped mutation
+   * events (`tool_toggled`, `workspace_initialized`, `mcp_server_restart*`,
+   * `settings_changed`) call this.
    *
    * Kept as a local closure rather than a member method because call
    * sites within the bridge implementation run inside the factory
    * scope where `this` is not yet the proxy.
-   *
-   * Optional `skipSessionId` — when set, that session is excluded
-   * from the broadcast. Used by `setSessionApprovalMode` to avoid
-   * delivering `approval_mode_changed` twice to the requesting
-   * session (which already received the session-scoped publish on
-   * its own bus).
    */
   const broadcastWorkspaceEvent = (
     envelope: Omit<BridgeEvent, 'id' | 'v'>,
-    skipSessionId?: string,
   ): void => {
     const sessions = Array.from(byId.values());
     let successCount = 0;
     let failureCount = 0;
-    let skippedCount = 0;
     for (const entry of sessions) {
-      if (skipSessionId !== undefined && entry.sessionId === skipSessionId) {
-        skippedCount += 1;
-        continue;
-      }
       try {
         const published = entry.events.publish(envelope);
         if (published === undefined) {
@@ -7465,18 +7456,7 @@ export function createSessionControlPlane(
         }
       }
     }
-    // Only elevate when the broadcast had at least one eligible
-    // recipient (excluding the skipped requester) and ALL of them
-    // dropped the event. Single-session workspaces with the requester
-    // skipped naturally produce zero recipients — that's not an
-    // "all dropped" condition, just nobody to deliver to.
-    //
-    // Count the sessions we actually skipped instead of unconditionally
-    // subtracting 1 when `skipSessionId` is set. Counting actual skips
-    // makes the alarm condition self-consistent regardless of whether
-    // the `skipSessionId` matches any live session.
-    const eligible = sessions.length - skippedCount;
-    if (eligible > 0 && successCount === 0 && !shuttingDown) {
+    if (sessions.length > 0 && successCount === 0 && !shuttingDown) {
       writeStderrLine(
         `qwen serve: broadcastWorkspaceEvent type=${envelope.type} dropped on ALL ${failureCount} session bus(es); SSE subscribers will miss this event (GET fallback still authoritative)`,
       );
@@ -7484,78 +7464,30 @@ export function createSessionControlPlane(
   };
 
   const createSessionEventBus = (sessionId: string): EventBus =>
-    new EventBus(
+    buildSessionEventBus({
+      sessionId,
       eventRingSize,
-      undefined,
-      new TurnBoundaryCompactionEngine({
-        maxReplayBytes: compactedReplayMaxBytes,
-        maxJournalEvents,
-        maxJournalBytes,
-        onReplayWindowEviction: (eviction) => {
-          teeServeDebugLine(
-            `replay window evicted ${JSON.stringify(eviction)}`,
-          );
-        },
-        // Adaptive growth: the engine asks before evicting past its caps.
-        // The policy accounts growth across this bridge's live sessions
-        // from every session's CURRENT journal cap (stateless — no ledger
-        // to reconcile when a session is reaped), so granted headroom dies
-        // with its session.
-        ...(journalGrowthPolicy
-          ? {
-              onJournalGrowth: (current: {
-                maxEvents: number;
-                maxBytes: number;
-              }) => {
-                // The daemon-wired aggregator already covers every
-                // sharing bridge's live sessions (this bridge's included);
-                // standalone bridges fall back to their own enumeration.
-                const allSessionLimits = journalGrowthSessionLimits
-                  ? [...journalGrowthSessionLimits()]
-                  : journalSessionLimits();
-                // A requester whose bus lives outside both maps (defensive
-                // — today it is either registered or mid-restore) must
-                // still be charged at its current cap.
-                if (
-                  !byId.has(sessionId) &&
-                  !pendingRestoreEvents.has(sessionId)
-                ) {
-                  allSessionLimits.push({
-                    limitBytes: current.maxBytes,
-                    baselineBytes: maxJournalBytes,
-                  });
-                }
-                const grant = journalGrowthPolicy.grant({
-                  currentMaxEvents: current.maxEvents,
-                  currentMaxBytes: current.maxBytes,
-                  allSessionLimits,
-                });
-                if (grant) {
-                  teeServeDebugLine(
-                    `live journal growth session=${JSON.stringify(sessionId)}: ` +
-                      `${current.maxBytes} -> ${grant.maxBytes} bytes, ` +
-                      `${current.maxEvents} -> ${grant.maxEvents} entries`,
-                  );
-                }
-                return grant;
-              },
-            }
-          : {}),
-      }),
-      {
-        maxRingBytes: eventRingMaxBytes,
-        // Fired once, on the FIRST ingest/seed failure (the bus keeps the
-        // degraded flag set silently afterwards). The bus doesn't know its
-        // session, so the sessionId context is injected here.
-        onCompactionError: (err) => {
-          writeStderrLine(
-            `qwen serve: compaction degraded for session=${JSON.stringify(sessionId)}; replay snapshot may lag behind live events: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-        },
+      eventRingMaxBytes,
+      compactedReplayMaxBytes,
+      maxJournalEvents,
+      maxJournalBytes,
+      journalGrowthPolicy,
+      collectSessionLimits: () =>
+        journalGrowthSessionLimits
+          ? [...journalGrowthSessionLimits()]
+          : journalSessionLimits(),
+      isSessionAccounted: () =>
+        byId.has(sessionId) || pendingRestoreEvents.has(sessionId),
+      teeServeDebugLine,
+      onLastSubscriberRemoved: (bus) => {
+        if (shuttingDown) return;
+        const entry = byId.get(sessionId);
+        if (!entry || entry.events !== bus) return;
+        if (isClosingOrAuthorizingClose(entry)) return;
+        void maybeCloseIdleSession(entry, 'last_subscriber_disconnected');
+        rearmPromptSettledClose(entry);
       },
-    );
+    });
 
   // §2.3 publish helpers — centralise cache + generation + bus publish so
   // every `model_switched` / `approval_mode_changed` site stays atomic.
@@ -7770,17 +7702,12 @@ export function createSessionControlPlane(
     options: {
       drainEarlyEvents?: boolean;
       lifecycleReason?: string;
+      effectiveCwd?: string;
       parentSessionId?: string;
       sourceType?: string;
       sourceId?: string;
-      worktree?: {
-        slug: string;
-        path: string;
-        branch: string;
-        baseCommit?: string;
-        baseBranch?: string;
-      };
-      branch?: { name: string; baseBranch: string; baseCommit?: string };
+      worktree?: BridgeSpawnRequest['worktree'];
+      branch?: BridgeSpawnRequest['branch'];
       baseCommit?: string;
     } = {},
   ): SessionEntry => {
@@ -7789,7 +7716,7 @@ export function createSessionControlPlane(
     const entry: SessionEntry = {
       sessionId,
       workspaceCwd,
-      effectiveCwd: workspaceCwd,
+      effectiveCwd: options.effectiveCwd ?? workspaceCwd,
       createdAt: new Date().toISOString(),
       ...(options.parentSessionId
         ? { parentSessionId: options.parentSessionId }
@@ -10295,6 +10222,13 @@ export function createSessionControlPlane(
       // Resolve permission waits before asking the agent to drain active turns;
       // otherwise a turn blocked in requestPermission can deadlock close.
       if (!requireIdle) {
+        // A permission reply can reach ACP before the native close abort.
+        if (
+          closeOpts?.cause !== 'workspace_runtime_stop' &&
+          closeOpts?.cancelReason === 'user'
+        ) {
+          permissionMediator.cancelForTurnCancel(sessionId);
+        }
         permissionMediator.forgetSession(sessionId);
         entry.pendingPermissionIds.clear();
         entry.pendingInteractions.clear();
@@ -10323,6 +10257,7 @@ export function createSessionControlPlane(
         },
       );
       if (
+        !requireIdle &&
         (forDeletion || closeOpts?.cause === 'workspace_runtime_stop') &&
         !agentSessionClosed
       ) {
@@ -11796,6 +11731,7 @@ export function createSessionControlPlane(
           : undefined,
         startupConfig,
         req.mcpServers,
+        req,
       );
       // Track in-flight spawns regardless of scope. Under `single`
       // this also serves the coalescing path above (a parallel
@@ -11941,6 +11877,7 @@ export function createSessionControlPlane(
         if (promptSlotReleased) return;
         promptSlotReleased = true;
         entry.pendingPromptCount = Math.max(0, entry.pendingPromptCount - 1);
+        sessionStatsCache.invalidate(entry);
       };
       // Track this prompt in the pending queue for observability. Only
       // publish an SSE `pending_prompt_added` event when the prompt is
@@ -14254,7 +14191,8 @@ export function createSessionControlPlane(
                     role: (bound.role ?? known?.role) as SessionPrInfo['role'],
                   }
                 : {}),
-              // The issue snapshot is daemon-derived, never client-bound.
+              // The issue and activity snapshots are daemon-derived, never client-bound.
+              ...(known?.activity ? { activity: known.activity } : {}),
               ...(known?.issues ? { issues: known.issues } : {}),
             },
           ].slice(-SESSION_PR_LIST_LIMIT);
@@ -14309,6 +14247,11 @@ export function createSessionControlPlane(
         right: SessionPrInfo['issues'],
       ): boolean =>
         JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+      const sameActivity = (
+        left: SessionPrInfo['activity'],
+        right: SessionPrInfo['activity'],
+      ): boolean =>
+        JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
       const unchanged =
         current.length === next.length &&
         current.every(
@@ -14316,6 +14259,7 @@ export function createSessionControlPlane(
             p.number === next[index]!.number &&
             p.url === next[index]!.url &&
             p.state === next[index]!.state &&
+            sameActivity(p.activity, next[index]!.activity) &&
             sameIssueList(p.issues, next[index]!.issues),
         );
       entry.prs = next;
@@ -14610,15 +14554,11 @@ export function createSessionControlPlane(
       //     reference (memory / agents).
       //   - the local `broadcastWorkspaceEvent` closure declared above
       //     in this factory body (PR 17 mutation surface) — used by
-      //     `setSessionApprovalMode`
-      //     because its call site runs inside the factory closure
-      //     where `this` isn't yet the proxy. The closure also takes
-      //     an optional `skipSessionId` for the persisted approval-mode
-      //     mirror; this member doesn't.
+      //     call sites inside the factory closure where `this` isn't yet
+      //     the proxy.
       // The duplication is acknowledged debt — addressed in #4297
       // fold-in 11 (#3263954688). A future refactor can extract a
-      // shared `fanOutToSessions(envelope, sessions, opts?)` helper
-      // once the `skipSessionId` semantics stabilize.
+      // shared `fanOutToSessions(envelope, sessions)` helper.
       const sessions = Array.from(byId.values());
       let successCount = 0;
       let failureCount = 0;
@@ -14782,7 +14722,8 @@ export function createSessionControlPlane(
           getChannelClosedReject(info),
         );
         const response = await withTimeout(
-          method === SERVE_CONTROL_EXT_METHODS.workspaceReload
+          method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+            params?.['generatedUiOnly'] !== true
             ? trackApprovalModeReload(info, pending)
             : pending,
           timeout,
@@ -15438,9 +15379,17 @@ export function createSessionControlPlane(
     },
 
     async getSessionStatsStatus(sessionId) {
-      return requestSessionStatus<ServeSessionStatsStatus>(
-        sessionId,
-        SERVE_STATUS_EXT_METHODS.sessionStats,
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      const info = channelInfoForEntry(entry);
+      if (!info || info.harness.isDying) {
+        throw new SessionNotFoundError(sessionId);
+      }
+      return sessionStatsCache.get(entry, () =>
+        requestSessionStatus<ServeSessionStatsStatus>(
+          sessionId,
+          SERVE_STATUS_EXT_METHODS.sessionStats,
+        ),
       );
     },
 
@@ -17157,8 +17106,12 @@ export function createSessionControlPlane(
         return response;
       });
       const settled = result.then(
-        () => undefined,
-        () => undefined,
+        () => {
+          sessionStatsCache.invalidate(entry);
+        },
+        () => {
+          sessionStatsCache.invalidate(entry);
+        },
       );
       entry.promptQueue = settled;
       entry.rewindTail = settled;
@@ -17513,8 +17466,12 @@ export function createSessionControlPlane(
         };
       });
       const rewindSettled = rewindResult.then(
-        () => undefined,
-        () => undefined,
+        () => {
+          sessionStatsCache.invalidate(entry);
+        },
+        () => {
+          sessionStatsCache.invalidate(entry);
+        },
       );
       entry.promptQueue = rewindSettled;
       entry.rewindTail = rewindSettled;
@@ -18165,6 +18122,9 @@ export function createSessionControlPlane(
         if (entry.attachCount > 0) entry.attachCount--;
       }
       unregisterClient(entry, clientId);
+      if (clientId !== undefined && !entry.clientIds.has(clientId)) {
+        entry.events.closeClientSubscribers(clientId);
+      }
       // Last registered client left. Whether that means close, kill, or
       // nothing at all lives in one place now: a pending prompt (active OR
       // queued — `pendingPromptCount` covers the FIFO hand-off gap), an

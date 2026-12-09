@@ -107,6 +107,7 @@ export {
   type RestoreStandaloneSessionRequest,
 } from './standalone-sessions.js';
 export { DaemonStartupConfigError } from './session-startup-config.js';
+export type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 export {
   asKnownDaemonEvent,
   DAEMON_KNOWN_EVENT_TYPE_VALUES,
@@ -641,6 +642,7 @@ export type {
   DaemonArchiveSessionsResult,
   DaemonBrand,
   DaemonCapabilities,
+  DaemonCapabilitiesPolicy,
   DaemonContextCategoryBreakdown,
   DaemonContextFileScope,
   DaemonContextMemoryDetail,
@@ -679,7 +681,11 @@ export type {
   DaemonSessionMoveResult,
   DaemonBranchInfo,
   DaemonSessionIssueInfo,
+  DaemonSessionPrActivity,
+  DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeStateStatus,
+  DaemonSessionPrReviewDecision,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
   DaemonSessionExportFormat,
@@ -791,7 +797,6 @@ export type {
   DaemonSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
   DaemonSessionTasksStatus,
-  DaemonSessionSubSessionTaskStatus,
   DaemonSessionAgentsStatus,
   DaemonAgentTrace,
   DaemonAgentTraceNode,
@@ -826,6 +831,7 @@ export type {
   DaemonStatusReportSection,
   DaemonStatusReportSession,
   DaemonMetricsSeriesBucket,
+  DaemonSlowRouteSummary,
   DaemonUpdateAgentRequest,
   DaemonContentHash,
   DaemonWorkspaceAgentDetail,

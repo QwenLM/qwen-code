@@ -84,3 +84,25 @@ export function isRecoverableAcpCapacityError(error: unknown): boolean {
       payload['retryable'] === true)
   );
 }
+
+function conflictCode(error: unknown): unknown {
+  if (!(error instanceof DaemonHttpError) || error.status !== 409) return;
+  return isRecord(error.body) ? error.body['code'] : undefined;
+}
+
+/**
+ * The daemon answers 409 `{ code: 'session_archived' }` for every active-route
+ * load/resume/attach of an archived session. A plain 409 (for example a
+ * session-writer conflict) stays retriable: that conflict can clear on its own.
+ * An archived session will not, so retrying loops forever on an empty
+ * transcript — treat the error as terminal and park with a visible error
+ * instead of reconnecting.
+ */
+export function isSessionArchivedHttpError(error: unknown): boolean {
+  return conflictCode(error) === 'session_archived';
+}
+
+/** The workspace was registered again; the expected generation never returns. */
+export function isWorkspaceChangedHttpError(error: unknown): boolean {
+  return conflictCode(error) === 'workspace_changed';
+}

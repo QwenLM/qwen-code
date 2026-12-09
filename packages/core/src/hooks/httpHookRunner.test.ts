@@ -45,6 +45,7 @@ const okJson = (body: unknown = { continue: true }) => ({
   ok: true,
   headers: new Headers({ 'content-type': 'application/json' }),
   json: async () => body,
+  text: async () => JSON.stringify(body),
 });
 
 const resolveTo = (address: string) => {
@@ -135,23 +136,26 @@ describe('HttpHookRunner', () => {
   };
 
   describe('managed request evidence', () => {
-    it('proves cancellation during DNS validation did not send a request', async () => {
-      const abort = new AbortController();
-      const pending = httpRunner.execute(
-        createMockConfig(),
-        HookEventName.PreToolUse,
-        createMockInput(),
-        abort.signal,
-        true,
-        new AbortController().signal,
-      );
-      abort.abort();
-      expect(await pending).toMatchObject({
-        outcome: 'cancelled',
-        httpRequestState: 'not_started',
-      });
-      expect(mockFetch).not.toHaveBeenCalled();
-    });
+    it.each([undefined, 'qwen:user-cancel'])(
+      'proves cancellation during DNS validation did not send a request (%s)',
+      async (reason) => {
+        const abort = new AbortController();
+        const pending = httpRunner.execute(
+          createMockConfig(),
+          HookEventName.PreToolUse,
+          createMockInput(),
+          abort.signal,
+          true,
+          new AbortController().signal,
+        );
+        abort.abort(reason);
+        expect(await pending).toMatchObject({
+          outcome: 'cancelled',
+          httpRequestState: 'not_started',
+        });
+        expect(mockFetch).not.toHaveBeenCalled();
+      },
+    );
 
     it.each(['response', 'body-loss', 'timeout', 'shutdown'])(
       'preserves an in-flight managed response after user cancellation (%s)',
@@ -409,6 +413,20 @@ describe('HttpHookRunner', () => {
       expect(mockFetch).toHaveBeenCalledTimes(1); // Still 1
     });
 
+    it('runs each once hook when the same URL has two failure settings', async () => {
+      mockFetch.mockResolvedValue(okJson());
+      const runRegularHook = () => run({ once: true });
+      const runPolicyHook = () => run({ once: true, onFailure: 'block' });
+
+      await runRegularHook();
+      await runPolicyHook();
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+
+      await runRegularHook();
+      await runPolicyHook();
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
     it('should parse JSON response with hook output', async () => {
       mockFetch.mockResolvedValueOnce(
         okJson({
@@ -426,6 +444,22 @@ describe('HttpHookRunner', () => {
       expect(result.success).toBe(true);
       expect(result.output?.decision).toBe('deny');
       expect(result.output?.reason).toBe('Blocked by policy');
+    });
+
+    it('reports a JSON response that does not parse as a failure', async () => {
+      mockFetch.mockResolvedValueOnce(
+        new Response('{', {
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+
+      const result = await run();
+
+      expect(result.outcome).toBe('non_blocking_error');
+      expect(result.error?.message).toBe(
+        'HTTP hook response is not valid JSON',
+      );
+      expect(result.output).toEqual({ continue: true });
     });
 
     it('should handle aborted signal', async () => {
@@ -548,18 +582,95 @@ describe('HttpHookRunner', () => {
       expect(result.error?.message).toContain('20ms');
     });
 
-    it('reports a caller abort during the request as cancelled', async () => {
-      hangUntilAborted();
-      const controller = new AbortController();
+    it.each([undefined, 'qwen:user-cancel'])(
+      'reports a caller abort during the request as cancelled (%s)',
+      async (reason) => {
+        hangUntilAborted();
+        const controller = new AbortController();
 
-      const execution = run({ timeout: 60 }, { signal: controller.signal });
-      await vi.waitFor(() => expect(mockFetch).toHaveBeenCalled());
-      controller.abort();
-      const result = await execution;
+        const execution = httpRunner.execute(
+          createMockConfig({ onFailure: 'block', timeout: 60 }),
+          HookEventName.UserPromptSubmit,
+          createMockInput({ hook_event_name: HookEventName.UserPromptSubmit }),
+          controller.signal,
+        );
+        await vi.waitFor(() => expect(mockFetch).toHaveBeenCalled());
+        controller.abort(reason);
 
-      expect(result.outcome).toBe('cancelled');
-      expect(result.success).toBe(true);
-    });
+        expect(await execution).toMatchObject({
+          outcome: 'cancelled',
+          success: true,
+          output: { continue: true },
+        });
+      },
+    );
+
+    it.each([
+      { cancel: true, outcome: 'cancelled' },
+      { cancel: false, outcome: 'non_blocking_error' },
+    ])(
+      'does not send a request to a refused DNS address (cancel = $cancel)',
+      async ({ cancel, outcome }) => {
+        resolveTo('10.0.0.1');
+        const caller = new AbortController();
+        const execution = httpRunner.execute(
+          createMockConfig({ onFailure: 'block' }),
+          HookEventName.UserPromptSubmit,
+          createMockInput({ hook_event_name: HookEventName.UserPromptSubmit }),
+          caller.signal,
+        );
+        if (cancel) caller.abort('qwen:user-cancel');
+
+        expect(await execution).toMatchObject({ outcome });
+        expect(mockFetch).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['cancelled', 'timeout'] as const)(
+      'reports %s while reading a JSON response body',
+      async (outcome) => {
+        vi.useFakeTimers();
+        const caller = new AbortController();
+        let startedReading!: () => void;
+        const reading = new Promise<void>((resolve) => {
+          startedReading = resolve;
+        });
+        mockFetch.mockImplementationOnce((_url: string, init: RequestInit) => {
+          const body = new ReadableStream<Uint8Array>(
+            {
+              start(controller) {
+                init.signal?.addEventListener('abort', () =>
+                  controller.error(init.signal?.reason),
+                );
+              },
+              pull() {
+                startedReading();
+              },
+            },
+            { highWaterMark: 0 },
+          );
+          return new Response(body, {
+            headers: { 'content-type': 'application/json' },
+          });
+        });
+
+        try {
+          const pending = run(
+            { timeout: 1, onFailure: 'block' },
+            { signal: caller.signal },
+          );
+          await reading;
+          if (outcome === 'cancelled') {
+            caller.abort();
+          } else {
+            await vi.advanceTimersByTimeAsync(1000);
+          }
+          expect(await pending).toMatchObject({ outcome });
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
 
     it('reports a connection failure as a non-blocking error carrying the fetch error', async () => {
       const connectionError = new TypeError('fetch failed');
@@ -591,6 +702,64 @@ describe('HttpHookRunner', () => {
       expect(result.success).toBe(true);
       expect(result.outcome).toBe('success');
     });
+
+    it('decodes a JSON media type with mixed case and a parameter', async () => {
+      const systemMessage = 'Hook completed';
+      mockFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ systemMessage }), {
+          headers: { 'content-type': 'Application/JSON; charset=utf-8' },
+        }),
+      );
+
+      expect(await run({ onFailure: 'block' })).toMatchObject({
+        outcome: 'success',
+        output: { systemMessage },
+      });
+    });
+
+    it('treats an HTTP JSON text sequence as a system message', async () => {
+      const sequence = '\u001e{"status":"ok"}\n';
+      mockFetch.mockResolvedValueOnce(
+        new Response(sequence, {
+          headers: { 'content-type': 'application/json-seq' },
+        }),
+      );
+
+      expect(await run({ onFailure: 'block' })).toMatchObject({
+        outcome: 'success',
+        output: { continue: true, systemMessage: sequence.trim() },
+      });
+    });
+
+    it.each([204, 205])(
+      'accepts a JSON-tagged %s response without content',
+      async (status) => {
+        mockFetch.mockResolvedValueOnce(
+          new Response(null, {
+            status,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+
+        expect(await run({ onFailure: 'block' })).toMatchObject({
+          outcome: 'success',
+          output: { continue: true },
+        });
+      },
+    );
+
+    it.each([null, true, 42, 'text'])(
+      'ignores a valid JSON value without hook output fields (%s)',
+      async (value) => {
+        mockFetch.mockResolvedValueOnce(jsonResponse(value));
+
+        const result = await run({ onFailure: 'block' });
+        expect(result).toMatchObject({ success: true, outcome: 'success' });
+        expect(result.error).toBeUndefined();
+        expect(result.output?.continue).not.toBe(false);
+        expect(result.output?.decision).toBeUndefined();
+      },
+    );
 
     it('lets a PreToolUse permission decision override the generic decision, as progress reporting does', async () => {
       mockFetch.mockResolvedValueOnce(

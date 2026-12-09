@@ -36,7 +36,7 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
-import { isSubpath } from '@qwen-code/qwen-code-core';
+import { isSubpath } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { REVIEW_TMP_DIR } from './paths.js';
 import { readWorkspacePackages } from './workspaces.js';
 

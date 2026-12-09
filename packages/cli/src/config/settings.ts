@@ -663,6 +663,28 @@ function stripWorkspaceLoosenings(
   );
 }
 
+type ToolSettings = NonNullable<Settings['tools']>;
+
+export function resolveToolMode(tools: ToolSettings | undefined) {
+  if (tools?.mode !== undefined) return tools.mode;
+  if (typeof tools?.codeModeOnly !== 'boolean') return undefined;
+  return tools.codeModeOnly ? 'code_mode' : 'direct';
+}
+
+function normalizeLegacyToolMode(settings: Settings): Settings {
+  const tools: ToolSettings | undefined = settings.tools;
+  if (
+    tools &&
+    typeof tools === 'object' &&
+    Object.hasOwn(tools, 'codeModeOnly')
+  ) {
+    const mode = resolveToolMode(tools);
+    if (mode !== undefined) tools.mode = mode;
+    delete tools.codeModeOnly;
+  }
+  return settings;
+}
+
 function mergeSettings(
   system: Settings,
   systemDefaults: Settings,
@@ -879,7 +901,7 @@ export class LoadedSettings {
         },
       );
     }
-    if (typeof key !== 'string' && value === undefined) {
+    if (value === undefined) {
       deleteNestedPropertySafe(settingsFile.settings, key);
       deleteNestedPropertySafe(settingsFile.originalSettings, key);
     } else {
@@ -918,7 +940,12 @@ export class LoadedSettings {
           ? stripRuntimeSnapshotPrefix(write.value)
           : write.value;
       const settingsFile = this.forScope(write.scope);
-      setNestedPropertySafe(settingsFile.settings, write.key, value);
+      if (value === undefined) {
+        deleteNestedPropertySafe(settingsFile.settings, write.key);
+      } else {
+        setNestedPropertySafe(settingsFile.settings, write.key, value);
+      }
+      // The batched disk update needs the explicit undefined to remove the key.
       setNestedPropertySafe(settingsFile.originalSettings, write.key, value);
       scopes.add(write.scope);
     }
@@ -975,8 +1002,9 @@ export class LoadedSettings {
         if (scope !== SettingScope.Workspace) {
           parseExecutionSandboxSettings(parsed.tools?.executionSandbox);
         }
+        const normalized = normalizeLegacyToolMode(parsed as Settings);
         const resolved = resolveEnvVarsInObjectWithHooks(
-          parsed as Settings,
+          normalized,
           getHomeEnvFallbackVars((message) => debugLogger.warn(message)),
         );
         file.settings = resolved;
@@ -1544,7 +1572,7 @@ function readSettingsLayers(
 
         // Attach corruption state propagated from the parent via env vars.
         const result: ReturnType<typeof loadAndMigrate> = {
-          settings: settingsObject as Settings,
+          settings: normalizeLegacyToolMode(settingsObject as Settings),
           rawJson: content,
           migrationWarnings: migrationWarnings ?? [],
         };
@@ -1749,6 +1777,21 @@ export function saveSettings(
       fs.mkdirSync(dirPath, { recursive: true });
     }
 
+    // Retire the on-disk alias when writing or clearing the canonical key.
+    const tools = updates['tools'];
+    if (
+      typeof tools === 'object' &&
+      tools !== null &&
+      Object.hasOwn(tools, 'mode')
+    ) {
+      updates = {
+        ...updates,
+        tools: {
+          ...tools,
+          codeModeOnly: undefined,
+        },
+      };
+    }
     // Use the format-preserving update function
     const written = updateSettingsFilePreservingFormat(
       settingsFile.path,

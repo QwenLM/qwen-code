@@ -560,6 +560,7 @@ export class SendMessageTool extends BaseDeclarativeTool<
   SendMessageParams,
   ToolResult
 > {
+  override readonly alwaysListsWhenToUse = true;
   static readonly Name = ToolNames.SEND_MESSAGE;
 
   constructor(private readonly config: Config) {

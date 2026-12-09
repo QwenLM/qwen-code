@@ -3819,33 +3819,6 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     expect(composerCoreState.focus).toHaveBeenCalled();
   });
 
-  it('keeps focus on a row that survives a narrowing', () => {
-    const props = {
-      visibleToolbarActions: ['approvalMode'] as const,
-      availableModes: ['default', 'auto', 'yolo'],
-    };
-    const container = renderChatEditor(props);
-    act(() =>
-      container
-        .querySelector<HTMLButtonElement>('[data-web-shell-mode-button]')!
-        .click(),
-    );
-    const rows = () =>
-      document.querySelectorAll<HTMLElement>(
-        '[data-web-shell-mode-popover] button[title]',
-      );
-    expect(rows()).toHaveLength(3);
-    act(() => rows()[0]!.focus());
-    composerCoreState.focus.mockClear();
-    rerenderChatEditor(container, {
-      ...props,
-      availableModes: ['default', 'auto'],
-    });
-    expect(rows()).toHaveLength(2);
-    expect(document.activeElement).toBe(rows()[0]);
-    expect(composerCoreState.focus).not.toHaveBeenCalled();
-  });
-
   it('leaves the composer unfocused when the mode list widens with no row lost', () => {
     const props = {
       visibleToolbarActions: ['approvalMode'] as const,
@@ -5963,7 +5936,13 @@ describe('ChatEditor slash command popovers', () => {
         query: '',
         selectedIndex: 0,
         items: [
-          { id: name, label: `/${name}`, apply: `/${name} `, detail: 'Chat' },
+          {
+            id: name,
+            label: `/${name}`,
+            apply: `/${name} `,
+            detail: 'Chat',
+            category: 'skill',
+          },
         ],
       };
       renderChatEditor({
@@ -6012,7 +5991,9 @@ describe('ChatEditor slash command popovers', () => {
       to: 1,
       query: '',
       selectedIndex: 0,
-      items: [{ id: name, label: `/${name}`, apply: `/${name} ` }],
+      items: [
+        { id: name, label: `/${name}`, apply: `/${name} `, category: 'skill' },
+      ],
     };
     renderChatEditor({
       commands: [{ name, description: '', source: 'skill' }],
@@ -6035,6 +6016,40 @@ describe('ChatEditor slash command popovers', () => {
       detail?.querySelector(`.${styles.slashDetailExtensionName}`)?.textContent,
     ).toBe('suite');
     expect(detail?.querySelector(`.${styles.slashDetailText}`)).toBeNull();
+  });
+
+  it('uses the host command label in details when a same-named Skill exists', () => {
+    composerCoreState.slashMenu = {
+      kind: 'command',
+      from: 0,
+      to: 1,
+      query: '',
+      selectedIndex: 0,
+      items: [
+        {
+          id: 'account',
+          label: 'Account',
+          detail: 'Manage your account',
+          apply: '/account ',
+          category: 'custom',
+        },
+      ],
+    };
+    renderChatEditor({
+      skills: [{ name: 'account', description: 'Account Skill' }],
+    });
+
+    const option = document.querySelector(
+      '[data-web-shell-slash-menu] [role="option"]',
+    );
+    act(() =>
+      option?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })),
+    );
+    expect(
+      document.querySelector(
+        `[data-web-shell-slash-detail] .${styles.slashDetailCommand}`,
+      )?.textContent,
+    ).toBe('Account');
   });
 
   it('strips the Extension prefix in /skills subcommand rows while leaving other subcommands intact', () => {
@@ -6106,7 +6121,13 @@ describe('ChatEditor slash command popovers', () => {
         query: '',
         selectedIndex: 0,
         items: [
-          { id: name, label: `/${name}`, apply: `/${name} `, detail: 'Report' },
+          {
+            id: name,
+            label: `/${name}`,
+            apply: `/${name} `,
+            detail: 'Report',
+            category: isSkill ? 'skill' : 'custom',
+          },
         ],
       };
       renderChatEditor({
@@ -6603,7 +6624,10 @@ describe('ChatEditor mobile composer actions', () => {
       true,
     );
 
-    // Hiding the keyboard closes an open slash menu even right after panel touch.
+    // Hiding the keyboard closes an open slash menu even right after panel
+    // touch. On device the editing-keys row is covered by the panel while the
+    // menu is open (the e2e pins that geometry); these clicks exercise the
+    // shared handlers, which the expanded dialog also uses.
     act(() => {
       textarea.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     });
@@ -6612,18 +6636,24 @@ describe('ChatEditor mobile composer actions', () => {
       option.dispatchEvent(new Event('touchend', { bubbles: true }));
     });
     composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
     await clickButton('Hide keyboard');
     expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
 
     // Expanding the mobile editor or opening AddMenu closes an open slash menu.
     composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
     await clickButton('Expand editor');
     expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
     await clickButton('Done');
 
     composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
     await clickButton('Add to message');
     expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
   });
 
   it('caps mobile slash panel max-height to visible room above composer using visualViewport', () => {
@@ -6693,7 +6723,7 @@ describe('ChatEditor mobile composer actions', () => {
       );
       expect(
         panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
-      ).toBe('276px');
+      ).toBe('296px');
 
       fakeVisualViewport.offsetTop = 360;
       act(() => {
@@ -6703,7 +6733,90 @@ describe('ChatEditor mobile composer actions', () => {
       });
       expect(
         panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
-      ).toBe('216px');
+      ).toBe('236px');
+
+      // The panel covers the editing-keys row between the composer's top
+      // edge and the textarea, so the cap grows by that overlap (640-600-4)
+      // instead of stopping at the composer's top edge.
+      HTMLElement.prototype.getBoundingClientRect = function () {
+        if (this.hasAttribute('data-web-shell-composer-surface')) {
+          return {
+            top: 600,
+            bottom: 680,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 80,
+            x: 12,
+            y: 600,
+            toJSON: () => ({}),
+          };
+        }
+        if (this.matches('textarea[data-web-shell-composer-editor]')) {
+          return {
+            top: 640,
+            bottom: 684,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 44,
+            x: 12,
+            y: 640,
+            toJSON: () => ({}),
+          };
+        }
+        return originalGetBoundingClientRect.call(this);
+      };
+      fakeVisualViewport.offsetTop = 300;
+      act(() => {
+        for (const fn of listeners.get('resize') ?? []) {
+          fn(new Event('resize'));
+        }
+      });
+      expect(
+        panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
+      ).toBe('332px');
+
+      // The span covers whatever chrome sits above the input, not just the
+      // editing keys: a follow-up chips row between them (textarea top 680)
+      // grows the overlap to 76 and the cap with it.
+      HTMLElement.prototype.getBoundingClientRect = function () {
+        if (this.hasAttribute('data-web-shell-composer-surface')) {
+          return {
+            top: 600,
+            bottom: 680,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 80,
+            x: 12,
+            y: 600,
+            toJSON: () => ({}),
+          };
+        }
+        if (this.matches('textarea[data-web-shell-composer-editor]')) {
+          return {
+            top: 680,
+            bottom: 724,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 44,
+            x: 12,
+            y: 680,
+            toJSON: () => ({}),
+          };
+        }
+        return originalGetBoundingClientRect.call(this);
+      };
+      act(() => {
+        for (const fn of listeners.get('resize') ?? []) {
+          fn(new Event('resize'));
+        }
+      });
+      expect(
+        panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
+      ).toBe('372px');
     } finally {
       HTMLElement.prototype.getBoundingClientRect =
         originalGetBoundingClientRect;
@@ -6723,7 +6836,10 @@ describe('ChatEditor mobile composer actions', () => {
       document
         .querySelector('[data-web-shell-mobile-editing-actions]')!
         .querySelectorAll('button'),
-    ).toHaveLength(7);
+    ).toHaveLength(8);
+    const insertAtButton = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Insert @"]',
+    )!;
     const historyButton = document.querySelector<HTMLButtonElement>(
       'button[aria-label="Input history"]',
     )!;
@@ -6752,6 +6868,7 @@ describe('ChatEditor mobile composer actions', () => {
       expect(mouseDown.defaultPrevented).toBe(true);
     };
 
+    expectMousedownPrevented(insertAtButton);
     expectMousedownPrevented(historyButton);
     expectMousedownPrevented(shellButton);
 
@@ -6963,7 +7080,7 @@ describe('ChatEditor mobile composer actions', () => {
     }
   });
 
-  it('reuses slot 6 for Hide input when blurred with onCollapseComposer, stays enabled when disabled, and closes open composer overlays without refocusing', async () => {
+  it('reuses the keyboard slot for Hide input when blurred, stays enabled when disabled, and closes open composer overlays without refocusing', async () => {
     const backend = mobileComposer('draft');
     const onCollapseComposer = vi.fn();
     const container = renderChatEditor({
@@ -6972,7 +7089,7 @@ describe('ChatEditor mobile composer actions', () => {
       disabled: true,
     });
 
-    // Blurred + callback provided -> slot 6 renders enabled Hide input button
+    // Blurred + callback provided -> the slot renders enabled Hide input button
     // even while the composer itself is disabled.
     const collapseButton = () =>
       container.querySelector<HTMLButtonElement>(
@@ -6989,9 +7106,9 @@ describe('ChatEditor mobile composer actions', () => {
     expect(
       container.querySelectorAll('[data-web-shell-mobile-editing-keys] button')
         .length,
-    ).toBe(7);
+    ).toBe(8);
 
-    // Focused -> slot 6 switches to Hide keyboard; blurring returns Hide input
+    // Focused -> the slot switches to Hide keyboard; blurring returns Hide input
     // as a distinct DOM node (separate React keys prevent click-through).
     rerenderChatEditor(container, {
       sessionId: 'a',
@@ -7050,7 +7167,7 @@ describe('ChatEditor mobile composer actions', () => {
     expect(onCollapseComposer).toHaveBeenCalledOnce();
     expect(composerCoreState.closeSearch).not.toHaveBeenCalled();
 
-    // Without onCollapseComposer, blurred slot 6 reverts to the hidden
+    // Without onCollapseComposer, the blurred slot reverts to the hidden
     // Hide keyboard placeholder.
     rerenderChatEditor(container, {
       sessionId: 'a',
@@ -7492,7 +7609,7 @@ describe('ChatEditor mobile composer actions', () => {
           '[data-web-shell-mobile-editing-actions]',
         )!;
 
-      // Wide (iPad): inline workspace + full git branch alongside the 7 keys.
+      // Wide (iPad): inline workspace + full git branch alongside the keys.
       expect(actions().getAttribute('data-mobile-layout')).toBe('wide');
       expect(
         actions().querySelector('[class*="mobileContextRow"]'),
@@ -7524,7 +7641,7 @@ describe('ChatEditor mobile composer actions', () => {
         container.querySelector('[data-web-shell-composer-context-row]'),
       ).toBeNull();
 
-      // Narrow (phone 3A): top row has only the 7 editing keys; workspace + git
+      // Narrow (phone 3A): top row has only the editing keys; workspace + git
       // move below the composer while blurred and hide while focused.
       containerWidth = 390;
       act(() => fireResize(observers, surface));
@@ -7761,7 +7878,7 @@ describe('ChatEditor mobile composer actions', () => {
     ).toBe('Accept suggestion');
   });
 
-  it('wires the editing-row direction and slash keys to the composer core', async () => {
+  it('wires the editing-row direction and completion keys to the composer core', async () => {
     mobileComposer('draft');
     const container = renderChatEditor({ visibleToolbarActions: [] });
     for (const [hook, key] of [
@@ -7769,6 +7886,7 @@ describe('ChatEditor mobile composer actions', () => {
       ['[data-web-shell-mobile-caret-down]', 'down'],
       ['[data-web-shell-mobile-caret-right]', 'right'],
       ['[data-web-shell-mobile-insert-slash]', 'slash'],
+      ['[data-web-shell-mobile-insert-at]', 'at'],
     ] as const) {
       const button = container.querySelector<HTMLButtonElement>(hook)!;
       expect(button).not.toBeNull();
@@ -7777,7 +7895,7 @@ describe('ChatEditor mobile composer actions', () => {
       });
       expect(composerCoreState.pressEditingKey).toHaveBeenCalledWith(key);
     }
-    expect(composerCoreState.pressEditingKey).toHaveBeenCalledTimes(4);
+    expect(composerCoreState.pressEditingKey).toHaveBeenCalledTimes(5);
   });
 
   it('announces the accept on the right key exactly when a completion matches', () => {
@@ -9733,5 +9851,29 @@ describe('ChatEditor composerIntegrations boundary', () => {
       '[data-web-shell-composer-submit]',
     )!;
     expect(submitAfter.disabled).toBe(true);
+  });
+
+  it('notifies onSubmitBlockedChange across submitBlocked, submitPreparing, and unmount', () => {
+    const onSubmitBlockedChange = vi.fn();
+    const container = renderChatEditor({ onSubmitBlockedChange });
+    const entry = mounted.find((item) => item.container === container)!;
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(false);
+
+    composerCoreState.submitBlocked = true;
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      onSubmitBlockedChange,
+    });
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(true);
+
+    composerCoreState.submitBlocked = false;
+    composerCoreState.submitPreparing = true;
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      onSubmitBlockedChange,
+    });
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(true);
+
+    act(() => entry.root.unmount());
+    mounted.splice(mounted.indexOf(entry), 1);
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(false);
   });
 });

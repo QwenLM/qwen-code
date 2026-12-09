@@ -165,7 +165,11 @@ export interface DaemonConnectionState {
   goalState?: GoalSnapshotV2;
   backgroundTurn?: DaemonBackgroundTurn;
   /** Browser-owned send, including the gap before an authoritative user echo. */
-  localPrompt?: { sessionId: string; startedAt: number };
+  localPrompt?: {
+    sessionId: string;
+    startedAt: number;
+    previousPromptBlockId?: string;
+  };
   /** Stops a lagging live-state snapshot from reviving the finished execution. */
   finishedBackgroundTurnId?: string;
   /** Local monotonic time; orders background events against live-state requests. */
@@ -251,6 +255,12 @@ export interface DaemonSessionProviderProps {
   sessionAdapter?: import('./session-adapter.js').WebShellSessionAdapter;
   /** Session id to load. Undefined keeps the page empty until a prompt creates one. */
   sessionId?: string;
+  /**
+   * Generation the session's workspace must still have. Every load and
+   * reconnect sends it; the daemon refuses once the workspace was
+   * registered again.
+   */
+  workspaceGeneration?: string;
   /** Stable client identity to reuse for session-scoped daemon requests. */
   clientId?: string;
   /**
@@ -335,6 +345,7 @@ export interface DaemonPromptSettledEvent {
   sessionId: string;
   promptId: string;
   outcome: DaemonPromptSettlementOutcome;
+  replay?: boolean;
   /**
    * The client that submitted the prompt, from the terminal frame's
    * envelope. Lets a submitter recognise its own turn when the admission
@@ -463,6 +474,7 @@ export interface DaemonCommandInfo {
   argumentHint?: string;
   autoSubmit?: boolean;
   source?: string;
+  displayCategory?: 'skill';
   altNames?: string[];
   raw: DaemonAvailableCommand;
 }
@@ -518,8 +530,10 @@ export interface PendingPromptActionOptions {
 
 export interface GetTasksActionOptions {
   silent?: boolean;
-  /** Also list the sends the daemon reports back to this session. */
+  /** Also list this session's launches that the daemon follows. */
   includeSubSessions?: boolean;
+  /** Include the ones on linked daemons. */
+  includeRemoteSubSessions?: boolean;
 }
 
 export interface DaemonPromptImage {
@@ -767,7 +781,7 @@ export interface DaemonSessionActions {
   renameSession(displayName: string): Promise<SessionMetadataResult>;
   /** Manually bind a GitHub PR to the current session (supplementary registration). */
   bindSessionPr(
-    pr: Omit<DaemonSessionPrInfo, 'issues'>,
+    pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>,
   ): Promise<SessionMetadataResult>;
   recapSession(): Promise<DaemonSessionRecapResult>;
   /**
@@ -808,6 +822,20 @@ export interface DaemonSessionActions {
     attachment: DaemonPromptImage | DaemonPromptFile,
     opts?: { signal?: AbortSignal; sessionId?: string },
   ): Promise<DaemonSessionAttachmentReference>;
+  preparePastedImage?(
+    image: DaemonPromptImage,
+    options: {
+      sessionId: string;
+      signal: AbortSignal;
+      onProgress: (fraction: number) => void;
+    },
+  ): Promise<
+    | {
+        session: DaemonSessionClient;
+        reference: DaemonSessionAttachmentReference;
+      }
+    | undefined
+  >;
   readAttachment(attachmentId: string): Promise<DaemonSessionAttachmentData>;
   /** List every attachment currently stored for the session, upload order. */
   listAttachments(): Promise<DaemonSessionAttachmentReference[]>;

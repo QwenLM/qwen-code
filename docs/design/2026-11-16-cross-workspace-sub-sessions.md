@@ -2,7 +2,8 @@
 
 [English](2026-11-16-cross-workspace-sub-sessions.md) | [简体中文](2026-11-16-cross-workspace-sub-sessions.zh-CN.md)
 
-Status: steps 1, 2 and 3 and the approval-flow refinements are implemented.
+Status: steps 1, 2 and 3, the approval-flow refinements, and listing
+`first-turn` launches in the chip are implemented.
 
 ## Problem
 
@@ -364,12 +365,13 @@ caller is not who sent it. The entry is display data that any client of the
 daemon could also put on its own prompt, like the rest of the annotations;
 nothing reads it for authorization.
 
-**The chip's data.** The daemon, not the caller's child, reports these
-launches back, so the child's task list does not know them. The caller's
+**The chip's data.** The daemon, not the caller's child, follows these
+launches, so the child's task list does not know them. The caller's
 launcher keeps a record of every `sent` launch it reports back to a caller,
 a person's send and the model's cross-workspace or follow-up `sent` launches
-alike, from the launch until the target's turn settles (completed, failed, or
-cancelled when the daemon stops). `GET /session/:id/tasks?includeSubSessions=true`
+alike, and of every `first-turn` launch the model makes, from the launch
+until the target's turn settles or the observation limit expires.
+`GET /session/:id/tasks?includeSubSessions=true`
 adds them as `subSessions` beside the child's tasks. A record names the target
 by its title when a person sent to an existing session, and carries
 `waitingForInput`, which the launcher initializes from the target's pending
@@ -378,10 +380,25 @@ question pauses the 30-minute observation budget. When a record
 starts, settles, or starts or stops waiting, the daemon publishes `sub_session_task_changed` with the caller's id
 on the caller's workspace, and Web Shell re-reads the list; a slow poll backs
 the event up while one runs. So a send made through the API, or by the model,
-shows a chip too. Records live in daemon memory, at most 20 per caller with
-the oldest settled ones dropped first. When 20 sends are active, the daemon
-refuses another send until a slot opens. A daemon restart forgets the records
-and any pending notification.
+shows a chip too. Records live in daemon memory. When 20 reported sends are
+active, the daemon refuses another send until a slot opens. A daemon restart
+forgets the records and any pending notification.
+
+**First-turn launches.** The tool waits up to five minutes for a
+`first-turn` result. Meanwhile the target may wait on an approval or a
+question that nothing on the caller's page shows, so these launches are
+listed too (#18943). The record follows the target's turn apart from the
+tool's wait. The tool's wait stays a wall clock; the record uses the
+observation budget, which pauses while the target waits on a person. One
+shared budget would let an unanswered approval hold the caller's turn
+indefinitely. When the tool stops waiting first, because the five minutes
+pass or the caller's turn is cancelled, the chip keeps showing the target
+until its turn settles or the observation limit expires. A `first-turn`
+record brings no completion notification, and listing never refuses a
+launch. These records do not count toward the 20 active sends. Past 20
+running `first-turn` records, additional launches run unlisted. When a
+caller has more than 20 records, the daemon drops the earliest-started
+records among those already settled.
 
 ## Files
 
@@ -479,7 +496,10 @@ and any pending notification.
   sub-session where the tool is refused, and refuses the caller itself; reported
   launches are listed on the caller's launcher until they settle, cancelled
   when the daemon stops, bounded per caller, and left out for a launch the
-  tool reports itself; the tasks route adds them only when asked; `/send`
+  tool reports itself; a `first-turn` launch is listed until its target's
+  turn settles, still waiting after the tool's wait times out, counted apart
+  from sends, and unlisted past its own cap; the tasks route adds them only
+  when asked; `/send`
   parsing and completion; the chip for a running send and for one whose target
   waits for an answer; a read-only pane keeps approvals and drops the
   composer; a person's send writes the message to the caller as a record and
@@ -498,4 +518,6 @@ and any pending notification.
   unchanged; send to a target in an ask mode and approve its tool call from
   the tab; a target that asks a question turns the chip to "needs your
   answer" until it is answered in the tab; a send made through the API shows
-  a chip in an open page.
+  a chip in an open page; a `first-turn` launch whose target waits on an
+  approval shows the waiting chip during the tool's wait and after it times
+  out, until the approval is answered in the tab.

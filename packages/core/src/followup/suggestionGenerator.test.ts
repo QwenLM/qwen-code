@@ -41,8 +41,10 @@ vi.mock('../agents/forkedAgent.js', async (importOriginal) => {
 
 import {
   _setWordSegmenterForTest,
+  clampSuggestionCount,
   generatePromptSuggestion,
   getFilterReason,
+  MAX_SUGGESTION_COUNT,
   shouldFilterSuggestion,
   SUGGESTION_PROMPT,
 } from './suggestionGenerator.js';
@@ -787,5 +789,233 @@ describe('shouldFilterSuggestion', () => {
     expect(shouldFilterSuggestion('try it out')).toBe(false);
     expect(shouldFilterSuggestion('push it')).toBe(false);
     expect(shouldFilterSuggestion('create a PR')).toBe(false);
+  });
+});
+
+describe('generatePromptSuggestion with count > 1', () => {
+  const questions = [
+    '哪些保单的交费状态不是"交费有效"？',
+    '按缴费日期分组统计每天的应缴保费总额',
+    '这些保单对应的投保人客户名单及联系方式是什么？',
+  ];
+
+  beforeEach(() => {
+    mockGetCacheSafeParams.mockReset();
+    mockGetCacheSafeParamsSessionId.mockReset();
+    mockGetCacheSafeParamsSessionId.mockReturnValue('test-session');
+    mockRunForkedAgent.mockReset();
+    mockRunSideQuery.mockReset();
+  });
+
+  function run(options: { count?: number; signal?: AbortSignal } = {}) {
+    const config = {
+      getFastModel: vi.fn(() => undefined),
+      getModel: vi.fn(() => 'main-model'),
+      getSessionId: vi.fn(() => 'test-session'),
+    } as unknown as Config;
+    return generatePromptSuggestion(
+      config,
+      conversationHistory,
+      options.signal ?? new AbortController().signal,
+      { enableCacheSharing: false, count: options.count },
+    );
+  }
+
+  it('clamps count into the supported 1..MAX range', () => {
+    expect(clampSuggestionCount(undefined)).toBe(1);
+    expect(clampSuggestionCount(Number.NaN)).toBe(1);
+    expect(clampSuggestionCount(0)).toBe(1);
+    expect(clampSuggestionCount(2.7)).toBe(2);
+    expect(clampSuggestionCount(99)).toBe(MAX_SUGGESTION_COUNT);
+  });
+
+  it('asks the model for a list and returns capped, de-duplicated options', async () => {
+    mockRunSideQuery.mockResolvedValue({
+      suggestions: [
+        `  ${questions[0]}  `,
+        questions[1],
+        `${questions[2]}`,
+        questions[0],
+        'a fourth option that must be dropped',
+      ],
+    });
+
+    const result = await run({ count: 3 });
+
+    expect(result.suggestion).toBeNull();
+    expect(result.suggestions).toEqual(questions);
+    const [, options] = mockRunSideQuery.mock.calls[0];
+    expect(options.contents[1].parts[0].text).toContain('{"suggestions"');
+    expect(options.schema).toBeDefined();
+  });
+
+  it('drops control characters and overlong options', async () => {
+    mockRunSideQuery.mockResolvedValue({
+      suggestions: [`${questions[0]}\u0007`, 'x'.repeat(120), questions[1]],
+    });
+
+    const result = await run({ count: 3 });
+
+    expect(result.suggestions).toEqual([questions[1]]);
+  });
+
+  it('keeps the single-hint shape when count is 1', async () => {
+    mockRunSideQuery.mockResolvedValue({ text: 'run the tests' });
+
+    const result = await run({ count: 1 });
+
+    expect(result).toEqual({ suggestion: 'run the tests' });
+  });
+
+  it('reports a filter reason when every option is unusable', async () => {
+    mockRunSideQuery.mockResolvedValue({ suggestions: ['', ' '] });
+
+    const result = await run({ count: 3 });
+
+    expect(result.suggestion).toBeNull();
+    expect(result.suggestions).toBeUndefined();
+    expect(result.filterReason).toBe('filtered');
+  });
+
+  it('discards a multi result after cancellation', async () => {
+    const ac = new AbortController();
+    mockRunSideQuery.mockImplementation(async () => {
+      ac.abort();
+      return { suggestions: questions };
+    });
+
+    const result = await run({ count: 3, signal: ac.signal });
+
+    expect(result.suggestion).toBeNull();
+    expect(result.suggestions).toBeUndefined();
+  });
+
+  it('strips list numbers, quotes and emphasis from chip options', async () => {
+    mockRunSideQuery.mockResolvedValue({
+      suggestions: ['**run the tests**', '1. run the tests', '"open the PR"'],
+    });
+
+    const result = await run({ count: 3 });
+
+    expect(result.suggestions).toEqual(['run the tests', 'open the PR']);
+  });
+
+  it('does not offer markdown that survives the strip as a chip', async () => {
+    mockRunSideQuery.mockResolvedValue({
+      suggestions: [
+        'use `npm test`',
+        '### Run the tests',
+        '> run the tests',
+        '_run the tests_',
+        '...',
+        '42',
+        '/clear',
+        '!rm -rf /',
+        'thanks',
+        "I'll be happy to help you check all the remaining files right now",
+        '结论：运行测试',
+        'deploy \u202etac',
+        'check \u061cstatus',
+        'run \u{E0041}tests',
+        '1. run the tests',
+      ],
+    });
+
+    const result = await run({ count: 3 });
+
+    expect(result.suggestions).toEqual(['run the tests']);
+  });
+
+  it('preserves inner balanced quotes and ZWNJ without mangling chip text', async () => {
+    mockRunSideQuery.mockResolvedValue({
+      suggestions: [
+        '"git status" or "git diff"',
+        'می\u200cخواهم تست‌ها را اجرا کنم',
+      ],
+    });
+
+    const result = await run({ count: 3 });
+
+    expect(result.suggestions).toEqual([
+      '"git status" or "git diff"',
+      'می\u200cخواهم تست‌ها را اجرا کنم',
+    ]);
+  });
+
+  describe('with cache sharing enabled (production fork path)', () => {
+    function runWithCacheSharing(count: number) {
+      const config = {
+        getFastModel: vi.fn(() => undefined),
+        getModel: vi.fn(() => 'main-model'),
+        getSessionId: vi.fn(() => 'test-session'),
+      } as unknown as Config;
+      return generatePromptSuggestion(
+        config,
+        conversationHistory,
+        {
+          aborted: false,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        } as unknown as AbortSignal,
+        { enableCacheSharing: true, count },
+      );
+    }
+
+    beforeEach(() => {
+      // The fork is only used when the cache-safe slot belongs to this session
+      // and names the same model the generator will request.
+      mockGetCacheSafeParams.mockReturnValue(cacheSafeParams());
+    });
+
+    it('forks with the array schema and reads options from jsonResult', async () => {
+      mockRunForkedAgent.mockResolvedValue({
+        text: null,
+        jsonResult: { suggestions: ['run the tests', 'commit the fix'] },
+        usage: { inputTokens: 10, outputTokens: 3, cacheHitTokens: 5 },
+      });
+
+      const result = await runWithCacheSharing(2);
+
+      expect(result.suggestion).toBeNull();
+      expect(result.suggestions).toEqual(['run the tests', 'commit the fix']);
+      const forked = mockRunForkedAgent.mock.calls[0][0] as {
+        jsonSchema: {
+          properties: { suggestions?: { description?: string } };
+        };
+      };
+      expect(forked.jsonSchema.properties.suggestions).toBeDefined();
+      expect(forked.jsonSchema.properties.suggestions?.description).toContain(
+        '2',
+      );
+      expect(
+        forked.jsonSchema.properties.suggestions?.description,
+      ).not.toContain('{count}');
+    });
+
+    it('treats a prose reply as empty rather than a chip in multi mode', async () => {
+      mockRunForkedAgent.mockResolvedValue({
+        text: 'Here are a few things you might ask next.',
+        jsonResult: null,
+        usage: { inputTokens: 10, outputTokens: 3, cacheHitTokens: 5 },
+      });
+
+      const result = await runWithCacheSharing(3);
+
+      expect(result.suggestion).toBeNull();
+      expect(result.suggestions).toBeUndefined();
+      expect(result.filterReason).toBe('empty');
+    });
+
+    it('still accepts a prose reply for the single hint', async () => {
+      mockRunForkedAgent.mockResolvedValue({
+        text: 'run the tests',
+        jsonResult: null,
+        usage: { inputTokens: 10, outputTokens: 3, cacheHitTokens: 5 },
+      });
+
+      const result = await runWithCacheSharing(1);
+
+      expect(result.suggestion).toBe('run the tests');
+    });
   });
 });
