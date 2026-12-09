@@ -4066,6 +4066,13 @@ export class ExtensionManager {
           initialActivation,
           workspaceDeclaration,
         );
+        // Write the declaration before committing the artifact so a failed
+        // write cannot leave an unprunable `declarationOwned` orphan.
+        await this.commitWorkspaceManifestDeclaration(
+          initialActivation,
+          newExtensionName,
+          workspaceDeclaration,
+        );
         const snapshot = await this.extensionStore.commitArtifact({
           operation: isUpdate ? 'update' : 'install',
           identity: { id: extensionId, name: newExtensionName },
@@ -4094,11 +4101,6 @@ export class ExtensionManager {
             .catch(() => undefined);
         }
         stagingPath = undefined;
-        await this.commitWorkspaceManifestDeclaration(
-          initialActivation,
-          newExtensionName,
-          workspaceDeclaration,
-        );
 
         try {
           extension = await this.loadExtension(
@@ -4384,6 +4386,11 @@ export class ExtensionManager {
           prepared.initialActivation,
           workspaceDeclaration,
         );
+        await this.commitWorkspaceManifestDeclaration(
+          prepared.initialActivation,
+          prepared.identity.name,
+          workspaceDeclaration,
+        );
         snapshot = await this.extensionStore.commitArtifact({
           operation: prepared.operation,
           identity: prepared.identity,
@@ -4407,11 +4414,6 @@ export class ExtensionManager {
         prepared.commitGitCredential?.();
         prepared.gitCredentialActivated = true;
         prepared.settingsActivated = true;
-        await this.commitWorkspaceManifestDeclaration(
-          prepared.initialActivation,
-          prepared.identity.name,
-          workspaceDeclaration,
-        );
       } catch (error) {
         const telemetryConfig = this.getTelemetryConfig(prepared.currentDir);
         if (prepared.operation === 'update' && prepared.previousConfig) {

@@ -20,6 +20,7 @@ import {
   SettingScope,
   resolveDeclaredExtensionId,
 } from './extensionManager.js';
+import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 import {
   buildWorkspaceExtensionDeclaration,
   getWorkspaceExtensionsManifestPath,
@@ -708,6 +709,48 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       (await mgr.getExtensionStoreSnapshot()).extensions[installed.id],
     ).toBeDefined();
   });
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'does not commit an unprunable owned slot when the declaration write fails',
+    async () => {
+      const { sourcesDir, wsMain, makeManager } = await setupHarness();
+      const src = await createLocalSource(sourcesDir, 'foo', '2.0.0');
+      await writeWorkspaceExtensionsManifest(wsMain, {
+        version: 1,
+        extensions: {},
+      });
+      const mgr = await makeManager(wsMain, true);
+
+      const qwenDir = path.join(wsMain, '.qwen');
+      await fs.chmod(qwenDir, 0o555);
+      try {
+        await expect(
+          mgr.installExtension(
+            { type: 'local', source: src },
+            undefined,
+            undefined,
+            wsMain,
+            undefined,
+            {
+              scope: 'workspace',
+              workspacePath: wsMain,
+              versioned: true,
+              declarationOwned: true,
+            },
+          ),
+        ).rejects.toThrow(/EACCES|permission denied/i);
+
+        const snapshot = await mgr.getExtensionStoreSnapshot();
+        expect(
+          Object.values(snapshot.extensions).filter(
+            (policy) => policy.declarationOwned,
+          ),
+        ).toHaveLength(0);
+      } finally {
+        await fs.chmod(qwenDir, 0o755);
+      }
+    },
+  );
 
   it('toggles a declared extension whose artifact is not installed', async () => {
     const { wsMain, makeManager } = await setupHarness();
