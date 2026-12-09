@@ -37,12 +37,13 @@ interface McpConnectionResult {
   timedOut: boolean;
 }
 
-async function getMcpServersFromConfig(): Promise<
-  Record<string, MCPServerConfig>
-> {
+async function getMcpServersFromConfig(): Promise<{
+  servers: Record<string, MCPServerConfig>;
+  display: Record<string, MCPServerConfig>;
+}> {
   const settings = loadSettings();
   const extensionManager = new ExtensionManager({
-    isWorkspaceTrusted: isWorkspaceTrusted(settings.merged).isTrusted ?? true,
+    isWorkspaceTrusted: isWorkspaceTrusted(settings.merged).isTrusted === true,
     telemetrySettings: settings.merged.telemetry,
     locale: getCurrentLanguage(),
   });
@@ -56,22 +57,29 @@ async function getMcpServersFromConfig(): Promise<
     settings.merged.mcpServers,
     process.cwd(),
   );
+  // Probing needs the hydrated config (Keychain references resolved), but the
+  // terminal must keep printing what the extension authored. Record the
+  // un-hydrated entry for the display path instead of the substituted one.
+  const displayServers: Record<string, MCPServerConfig> = {};
   for (const extension of extensions) {
     if (extension.isActive) {
-      Object.entries(extension.config.mcpServers || {}).forEach(
-        ([key, server]) => {
-          if (mcpServers[key]) {
-            return;
-          }
-          mcpServers[key] = {
-            ...server,
-            extensionName: extension.config.name,
-          };
-        },
-      );
+      Object.entries(
+        extensionManager.getRuntimeMcpServers?.(extension) ??
+          extension.config.mcpServers ??
+          {},
+      ).forEach(([key, server]) => {
+        if (mcpServers[key]) {
+          return;
+        }
+        mcpServers[key] = {
+          ...server,
+          extensionName: extension.config.name,
+        };
+        displayServers[key] = extension.config.mcpServers?.[key] ?? server;
+      });
     }
   }
-  return mcpServers;
+  return { servers: mcpServers, display: displayServers };
 }
 
 async function testMCPConnection(
@@ -122,7 +130,8 @@ async function getServerStatus(
 }
 
 export async function listMcpServers(): Promise<void> {
-  const mcpServers = await getMcpServersFromConfig();
+  const { servers: mcpServers, display: displayServers } =
+    await getMcpServersFromConfig();
   const serverNames = Object.keys(mcpServers);
 
   if (serverNames.length === 0) {
@@ -140,13 +149,16 @@ export async function listMcpServers(): Promise<void> {
   for (const serverName of serverNames) {
     const server = mcpServers[serverName];
 
+    // Print the authored config, never the hydrated one: the substitution for
+    // the connection probe resolves Keychain references into plain text.
+    const display = displayServers[serverName] ?? server;
     let serverInfo = `${serverName}: `;
-    if (server.httpUrl) {
-      serverInfo += `${server.httpUrl} (http)`;
-    } else if (server.url) {
-      serverInfo += `${server.url} (sse)`;
-    } else if (server.command) {
-      serverInfo += `${server.command} ${server.args?.join(' ') || ''} (stdio)`;
+    if (display.httpUrl) {
+      serverInfo += `${display.httpUrl} (http)`;
+    } else if (display.url) {
+      serverInfo += `${display.url} (sse)`;
+    } else if (display.command) {
+      serverInfo += `${display.command} ${display.args?.join(' ') || ''} (stdio)`;
     }
 
     // Gated (project `.mcp.json` / workspace `.qwen/settings.json`) servers that

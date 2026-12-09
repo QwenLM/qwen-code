@@ -276,7 +276,6 @@ export function useReactToolScheduler(
       new InteractiveModToolScheduler({
         config,
         waitForNestedToolSettlement:
-          config.isUnifiedAgentLoopEnabled?.('ink') === true &&
           config.isEventBusAgentLoopEnabled?.('ink') === true,
         onNativeAttempt: (call) =>
           onNativeAttemptRef.current?.(call) ?? Promise.resolve(),

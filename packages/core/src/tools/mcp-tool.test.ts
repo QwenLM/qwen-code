@@ -1199,6 +1199,22 @@ describe('DiscoveredMCPTool', () => {
     ] as const)('%s', async (_title, trust, isTrusted, expected) => {
       expect(await permission(trust, isTrusted)).toBe(expected);
     });
+
+    it.each([
+      ['a trusted server in a trusted folder', true, true, true],
+      ['a trusted server in an untrusted folder', true, false, false],
+      ['an untrusted server in a trusted folder', false, true, false],
+      ['a server with no trust setting', undefined, true, false],
+    ] as const)(
+      'requires AUTO review on allow for %s',
+      (_title, trust, isTrusted, expected) => {
+        const invocation = mkTool({
+          trust,
+          config: { isTrustedFolder: () => isTrusted },
+        }).build({ param: 'mock' });
+        expect(invocation.requiresAutoReviewOnAllow?.()).toBe(expected);
+      },
+    );
   });
 
   describe('DiscoveredMCPToolInvocation', () => {
