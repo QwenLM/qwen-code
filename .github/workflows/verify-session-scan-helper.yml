@@ -114,7 +114,7 @@ jobs:
             --target-dir "${RUNNER_TEMP}/qwen-session-scan-win-check"
 
       - name: 'Run Rust unit tests'
-        if: "${{ matrix.target == 'x64-linux' }}"
+        if: "${{ matrix.rust_target == '' }}"
         run: |-
           QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 \
             CARGO_ENCODED_RUSTFLAGS="-D$(printf '\x1f')warnings" \

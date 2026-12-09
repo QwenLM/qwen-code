@@ -548,7 +548,7 @@ pub(crate) fn p_scan_str_strict(b: &[u8], mut i: usize) -> Option<(usize, bool)>
     None
 }
 
-fn p_scan_number_strict(b: &[u8], mut i: usize) -> Option<usize> {
+pub(crate) fn p_scan_number_strict(b: &[u8], mut i: usize) -> Option<usize> {
     if i < b.len() && b[i] == b'-' {
         i += 1;
     }
