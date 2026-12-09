@@ -26,6 +26,7 @@ import {
   isGlobalInput,
   isTestFile,
 } from '../ci-build-cache.mjs';
+import { getWorkspacePackageJsonPaths } from '../workspaces.js';
 
 const workspaces = [
   { name: 'core', dir: 'packages/core', deps: ['vitest'] },
@@ -126,21 +127,33 @@ describe('ci-build-cache', () => {
   });
 
   it('rebuilds everything when a shared build input changes', () => {
-    expect(changedBy('package.json')).toEqual(workspaces.map((w) => w.name));
-    expect(changedBy('pnpm-lock.yaml')).toEqual(workspaces.map((w) => w.name));
-    expect(changedBy('tsconfig.json')).toEqual(workspaces.map((w) => w.name));
-    expect(changedBy('tsconfig.build.json')).toEqual(
-      workspaces.map((w) => w.name),
-    );
-    expect(changedBy('esbuild.config.js')).toEqual(
-      workspaces.map((w) => w.name),
-    );
-    expect(changedBy('scripts/build_package.js')).toEqual(
-      workspaces.map((w) => w.name),
-    );
-    expect(changedBy('scripts/copy_bundle_assets.js')).toEqual(
-      workspaces.map((w) => w.name),
-    );
+    // Named explicitly (not derived from the allowlist) so dropping an entry
+    // leaves its pin behind and reds the suite instead of silently narrowing
+    // the classifier.
+    for (const file of [
+      '.gitignore',
+      '.npmrc',
+      '.nvmrc',
+      '.pnpmfile.mjs',
+      'esbuild.config.js',
+      'package.json',
+      'pnpm-lock.yaml',
+      'pnpm-workspace.yaml',
+      'tsconfig.json',
+      'tsconfig.build.json',
+      'scripts/build.js',
+      'scripts/build_package.js',
+      'scripts/ci-build-cache.mjs',
+      'scripts/copy_bundle_assets.js',
+      'scripts/copy_files.js',
+      'scripts/esbuild-shims.js',
+      'scripts/generate-git-commit-info.js',
+      'scripts/generate-settings-schema.ts',
+      'scripts/prepare.js',
+      'scripts/sdk-node-exporter-stub.js',
+    ]) {
+      expect(changedBy(file), file).toEqual(workspaces.map((w) => w.name));
+    }
   });
 
   it('ignores tests and paths no build reads', () => {
@@ -224,13 +237,10 @@ describe('ci-build-cache', () => {
       expect(isGlobalInput(ref), ref).toBe(true);
     }
 
-    const manifests = execFileSync('git', ['ls-files', '*package.json'], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-    })
-      .trim()
-      .split('\n')
-      .filter((p) => p && p !== 'package.json');
+    const manifests = getWorkspacePackageJsonPaths(
+      repoRoot,
+      rootPkg.workspaces,
+    );
     for (const manifestPath of manifests) {
       const pkg = JSON.parse(
         readFileSync(join(repoRoot, manifestPath), 'utf8'),
