@@ -128,7 +128,7 @@ import {
   ModRowAskerContext,
 } from '../../components/messages/mod-rows.js';
 import { getTranslator } from '../../i18n.js';
-import { LocalOnlyApprovalClientContext } from './local-only-approvals.js';
+import { LocalOnlyApprovalClientContext } from '../../utils/local-only-approvals.js';
 import {
   daemonClientSessionContext,
   getDaemonErrorCode,

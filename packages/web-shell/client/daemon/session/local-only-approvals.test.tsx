@@ -15,10 +15,12 @@ import { ToolApproval } from '../../components/messages/ToolApproval';
 import { WorkspaceRuntimeContext } from '../../utils/workspace-context';
 import type { DaemonWorkspaceContextValue } from '../workspace/types';
 import {
-  isLocalOnlyRefusal,
   LocalOnlyApprovalClientContext,
-  noteLocalOnlyRefusal,
   wasRefusedLocalOnly,
+} from '../../utils/local-only-approvals';
+import {
+  isLocalOnlyRefusal,
+  noteLocalOnlyRefusal,
 } from './local-only-approvals';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -85,6 +87,7 @@ describe('approval card under local-only', () => {
   function render(
     requestId: string,
     workspace: { baseUrl: string; permission?: string },
+    keyboardActive = true,
   ) {
     const onConfirm = vi.fn();
     const request: PermissionRequest = {
@@ -110,7 +113,11 @@ describe('approval card under local-only', () => {
           <I18nProvider language="en">
             <WorkspaceRuntimeContext.Provider key={baseUrl} value={value}>
               <LocalOnlyApprovalClientContext.Provider value={client}>
-                <ToolApproval request={request} onConfirm={onConfirm} />
+                <ToolApproval
+                  request={request}
+                  onConfirm={onConfirm}
+                  keyboardActive={keyboardActive}
+                />
               </LocalOnlyApprovalClientContext.Provider>
             </WorkspaceRuntimeContext.Provider>
           </I18nProvider>,
@@ -173,6 +180,66 @@ describe('approval card under local-only', () => {
     expect(reject.disabled).toBe(false);
     act(() => reject.click());
     expect(onConfirm).toHaveBeenCalledWith('req-refused', '');
+  });
+
+  it('moves keyboard focus to Reject after Allow is refused in a split pane', async () => {
+    const requestId = 'req-focus-after-refusal';
+    const { proceed, onConfirm, client } = render(
+      requestId,
+      { baseUrl: 'https://devbox.example', permission: 'local-only' },
+      false,
+    );
+    onConfirm.mockImplementationOnce(async () => {
+      const error = forbidden('remote_not_allowed');
+      noteLocalOnlyRefusal(error, client, requestId);
+      throw error;
+    });
+    act(() => proceed().focus());
+    expect(document.activeElement).toBe(proceed());
+    await act(async () => proceed().click());
+
+    const reject = container!.querySelector<HTMLButtonElement>(
+      '[data-option-id="reject"]',
+    )!;
+    expect(proceed().disabled).toBe(true);
+    expect(proceed().tabIndex).toBe(-1);
+    expect(reject.tabIndex).toBe(0);
+    expect(document.activeElement).toBe(reject);
+    for (const key of ['ArrowUp', 'ArrowDown', 'Home', 'End', 'Escape']) {
+      act(() =>
+        reject.dispatchEvent(
+          new KeyboardEvent('keydown', { key, bubbles: true }),
+        ),
+      );
+      expect(document.activeElement).toBe(reject);
+      expect(reject.tabIndex).toBe(0);
+    }
+    expect(onConfirm.mock.calls).toEqual([
+      [requestId, 'proceed'],
+      [requestId, ''],
+    ]);
+  });
+
+  it('makes Reject reachable without pulling focus back from another pane', () => {
+    const requestId = 'req-refusal-with-focus-elsewhere';
+    const { proceed, client } = render(requestId, {
+      baseUrl: 'https://devbox.example',
+      permission: 'local-only',
+    });
+    const otherPane = document.createElement('button');
+    container!.appendChild(otherPane);
+    act(() => proceed().focus());
+    act(() => otherPane.focus());
+    act(() =>
+      noteLocalOnlyRefusal(forbidden('remote_not_allowed'), client, requestId),
+    );
+
+    const reject = container!.querySelector<HTMLButtonElement>(
+      '[data-option-id="reject"]',
+    )!;
+    expect(document.activeElement).toBe(otherPane);
+    expect(reject.tabIndex).toBe(0);
+    expect(proceed().tabIndex).toBe(-1);
   });
 
   it('allows the same pending request after switching from LAN to loopback', () => {

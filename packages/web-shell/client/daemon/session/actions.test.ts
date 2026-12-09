@@ -25,7 +25,7 @@ import {
   resolveCreateWatchdogTimeoutMs,
   resolveSessionRestoreTimeouts,
 } from './actions';
-import { wasRefusedLocalOnly } from './local-only-approvals';
+import { wasRefusedLocalOnly } from '../../utils/local-only-approvals';
 import { applyConfigOptions, updateConnectionFromDaemonEvent } from './mappers';
 import {
   observeSessionConfig,
