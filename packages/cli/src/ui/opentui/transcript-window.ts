@@ -90,7 +90,7 @@ export function computeTranscriptWindow(opts: {
   trailingRows?: number;
   /** Item holding the active selection anchor. Kept mounted while a drag
    *  auto-scrolls the window, as long as the expanded window stays under
-   *  `MAX_MOUNTED_ITEMS`. */
+   *  `MAX_MOUNTED_ITEMS`; otherwise the caller keeps its last mounted window. */
   pinnedIndex?: number;
 }): TranscriptWindow {
   const { itemCount, offsets } = opts;

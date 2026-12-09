@@ -17,7 +17,8 @@ type SelectionLike = Pick<
  * The anchor is the end that must stay mounted while a drag auto-scrolls. The
  * selected/touched renderables are text nodes, and the first one can be the
  * focus end during an upward drag, so the absolute anchor Y is authoritative.
- * A parent-chain walk is the fallback when the anchor sits between boxes.
+ * A parent-chain walk is a safety net when no box contains the anchor; it may
+ * resolve to either end of the selection, so it is only a fallback.
  */
 export function findSelectionAnchorItemIndex(
   selection: SelectionLike,
@@ -26,11 +27,16 @@ export function findSelectionAnchorItemIndex(
 ): number | undefined {
   const anchorY = selection.anchor?.y;
   if (typeof anchorY === 'number') {
+    // Take the last match: a zero-row item's wrapper shares its `y` with the
+    // next item but reports a clamped height of 1, so only the later box is
+    // the one the pointer is actually inside.
+    let match: number | undefined;
     for (let index = 0; index < itemCount; index++) {
       const node = nodeAt(index);
       if (!node) continue;
-      if (anchorY >= node.y && anchorY < node.y + node.height) return index;
+      if (anchorY >= node.y && anchorY < node.y + node.height) match = index;
     }
+    if (match !== undefined) return match;
   }
 
   const boxToIndex = new Map<Renderable, number>();

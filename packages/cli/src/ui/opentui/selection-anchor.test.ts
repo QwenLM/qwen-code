@@ -42,6 +42,14 @@ describe('findSelectionAnchorItemIndex', () => {
     ).toBe(1);
   });
 
+  it('skips a zero-height wrapper sharing the next item y', () => {
+    const boxes = [box(0, 1), box(0, 10)];
+
+    expect(
+      findSelectionAnchorItemIndex(selection(5), boxes.length, (i) => boxes[i]),
+    ).toBe(1);
+  });
+
   it('pins the bottom anchor during an upward drag, not the top focus item', () => {
     const boxes = [box(0, 10), box(10, 10), box(20, 10)];
     const selected = [text(boxes[0]!), text(boxes[2]!)];
