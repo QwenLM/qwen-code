@@ -5579,6 +5579,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     sessionContextResolutionError,
     modelServiceId,
     sessionScope,
+    subscriberId,
     maxQueued,
     maxBlocks,
     maxRetainedBytes,
