@@ -24,6 +24,7 @@ import {
   DEFAULT_STATUS_LINE_PRESET_CONFIG,
   formatModelWithReasoning,
   normalizeStatusLinePresetConfig,
+  normalizeStatusLineText,
   type StatusLinePresetConfig,
   type StatusLinePresetData,
   type StatusLinePresetItemId,
@@ -370,9 +371,11 @@ export function useStatusLineState(
     // inert instead of opening a picker that would persist row 0.
     reasoningEfforts.includes(paintedReasoning.effort)
       ? {
-          text: formatModelWithReasoning(
-            presetData?.modelDisplayName ?? '',
-            paintedReasoning,
+          text: normalizeStatusLineText(
+            formatModelWithReasoning(
+              presetData?.modelDisplayName ?? '',
+              paintedReasoning,
+            ),
           ),
           effort: paintedReasoning.effort,
         }

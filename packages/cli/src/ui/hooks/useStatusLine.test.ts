@@ -605,6 +605,26 @@ describe('useStatusLine', () => {
       });
     });
 
+    it('normalizes line breaks in the clickable segment to match the painted line', () => {
+      mockUIState.currentModel = '';
+      mockConfig.getModelDisplayName.mockReturnValue('Test\nModel');
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: { effort: 'high' },
+      });
+      setStatusLineConfig({
+        type: 'preset',
+        items: ['model-with-reasoning'],
+      });
+      const { result } = renderHook(() => useStatusLine());
+
+      expect(result.current.lines).toEqual(['Test Model high']);
+      expect(result.current.reasoningSegment).toEqual({
+        text: 'Test Model high',
+        effort: 'high',
+      });
+    });
+
     it('leaves a toggle-only model effort inert even with a stale tier', () => {
       mockConfig.getContentGeneratorConfig.mockReturnValue({
         contextWindowSize: 131072,

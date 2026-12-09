@@ -582,6 +582,31 @@ describe('OpenTuiFooter', () => {
     expect(onOpenEffort).not.toHaveBeenCalled();
   });
 
+  it('opens the picker when the tier is on the second status line', () => {
+    const onOpenEffort = vi.fn();
+    render(
+      <Footer
+        config={fakeConfig()}
+        streaming={false}
+        onOpenEffort={onOpenEffort}
+        statusLine={{
+          lines: ['qwen-code', 'qwen3-coder-plus high'],
+          useThemeColors: true,
+          respectUserColors: false,
+          hideContextIndicator: false,
+          reasoningSegment: {
+            text: 'qwen3-coder-plus high',
+            effort: 'high',
+          },
+        }}
+      />,
+    );
+
+    mocks.state.selectionText = '';
+    fireEvent.mouseUp(screen.getByText('high'), { button: 0 });
+    expect(onOpenEffort).toHaveBeenCalledOnce();
+  });
+
   it('keeps the tier inert during a streaming turn', () => {
     render(
       <Footer
