@@ -197,6 +197,55 @@ describe('startHostedEventIngest', () => {
     ]);
   });
 
+  it('stops immediately when recovery-blocked end marker is refused for unsupported turn state', async () => {
+    const { session, requests, start } = fixture(2, [
+      async () => {
+        throw new ManagedSessionStoreHttpError(
+          409,
+          'managed_event_ingest_end_refused',
+          "The Turn's durable state does not support the end marker.",
+          false,
+          { reason: 'turn_state_unsupported', turnStatus: 'CANCELLING' },
+        );
+      },
+    ]);
+    session.active = undefined;
+    session.blocked = true;
+    start(0);
+
+    await vi.waitFor(() => expect(session.streams.size).toBe(0));
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      throughSequence: 2,
+      end: 'recovery_blocked',
+    });
+  });
+
+  it('stops after one retry when an older server repeats end_refused at the same sequence', async () => {
+    const { session, requests, start } = fixture(2, [
+      async () => {
+        throw new ManagedSessionStoreHttpError(
+          409,
+          'managed_event_ingest_end_refused',
+          "The Turn's durable state does not support the end marker.",
+        );
+      },
+      async () => {
+        throw new ManagedSessionStoreHttpError(
+          409,
+          'managed_event_ingest_end_refused',
+          "The Turn's durable state does not support the end marker.",
+        );
+      },
+    ]);
+    session.active = undefined;
+    session.blocked = true;
+    start(0);
+
+    await vi.waitFor(() => expect(session.streams.size).toBe(0));
+    expect(requests).toHaveLength(2);
+  });
+
   it('drains multiple batches before sending the parked marker', async () => {
     const { session, events, requests, start } = fixture(2, []);
     const ingest = start(0);

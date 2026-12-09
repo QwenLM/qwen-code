@@ -51,6 +51,7 @@ export function startHostedEventIngest(options: {
   let renewAfterMs = DEFAULT_RENEW_AFTER_MS;
   let lastSentAt = 0;
   let notReadySince: number | undefined;
+  let endRefusedThrough: number | undefined;
   let retryDelayMs = intervalMs;
   let stopped = false;
   let paused = false;
@@ -94,6 +95,7 @@ export function startHostedEventIngest(options: {
     try {
       const receipt = await stores.ingestEvents(request);
       notReadySince = undefined;
+      endRefusedThrough = undefined;
       lastSentAt = Date.now();
       cursor = receipt.cursor;
       renewAfterMs = receipt.leaseRenewAfterMillis;
@@ -120,8 +122,19 @@ export function startHostedEventIngest(options: {
           request.end === 'recovery_blocked' &&
           cause.remoteCode === 'managed_event_ingest_end_refused'
         ) {
-          notReadySince = undefined;
-          return false;
+          const reason = cause.details?.['reason'];
+          const repeatedAtSameSequence =
+            endRefusedThrough === request.throughSequence;
+          if (reason === 'journal_behind') {
+            notReadySince = undefined;
+            endRefusedThrough = request.throughSequence;
+            return repeatedAtSameSequence;
+          }
+          if (reason !== 'turn_state_unsupported' && !repeatedAtSameSequence) {
+            notReadySince = undefined;
+            endRefusedThrough = request.throughSequence;
+            return false;
+          }
         }
       }
       writeStderrLineSafe(

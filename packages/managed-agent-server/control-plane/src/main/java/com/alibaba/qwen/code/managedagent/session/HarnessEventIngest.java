@@ -119,8 +119,9 @@ public class HarnessEventIngest {
     private void end(TurnRecord turn, String owner, IngestEventsRequest request,
             long committedSequence) {
         if (request.throughSequence() != committedSequence) {
-            throw refusal(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED,
-                    "The end marker does not follow the committed journal.", null);
+            throw refusalWithDetails(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED,
+                    "The end marker does not follow the committed journal.",
+                    Map.of("reason", "journal_behind", "committedSequence", committedSequence));
         }
         boolean ended = ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end())
                 ? store.parkTurnForAction(turn.tenantId(), turn.sessionId(), turn.turnId(), owner)
@@ -129,8 +130,9 @@ public class HarnessEventIngest {
                         "The Hosted Harness stopped with recovery blocked;"
                                 + " reconcile its saved execution before continuing.");
         if (!ended) {
-            throw refusal(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED,
-                    "The Turn's durable state does not support the end marker.", null);
+            throw refusalWithDetails(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED,
+                    "The Turn's durable state does not support the end marker.",
+                    Map.of("reason", "turn_state_unsupported", "turnStatus", turn.status()));
         }
     }
 
@@ -217,5 +219,10 @@ public class HarnessEventIngest {
     private static ManagedAgentException refusal(String code, String message, Long cursor) {
         return cursor == null ? new ManagedAgentException(409, code, message)
                 : new ManagedAgentException(409, code, message, Map.of("cursor", cursor));
+    }
+
+    private static ManagedAgentException refusalWithDetails(String code, String message,
+            Map<String, Object> details) {
+        return new ManagedAgentException(409, code, message, details);
     }
 }

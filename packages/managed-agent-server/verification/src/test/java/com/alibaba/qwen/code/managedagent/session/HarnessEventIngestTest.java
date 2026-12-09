@@ -506,10 +506,28 @@ class HarnessEventIngestTest {
     @Test
     void refusesAnEndMarkerBeforeTheJournalIsDrained() {
         committed.set(5);
-        refused(() -> ingest(0, 1, ManagedSessionStoreModels.INGEST_END_PARKED, text(1, "a")),
-                ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED);
+        assertThatThrownBy(() -> ingest(0, 1, ManagedSessionStoreModels.INGEST_END_PARKED, text(1, "a")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED);
+                    assertThat(error.getDetails()).containsEntry("reason", "journal_behind")
+                            .containsEntry("committedSequence", 5L);
+                });
         assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().dispatchOwner())
                 .isEqualTo(OWNER);
+    }
+
+    @Test
+    void refusesRecoveryBlockedEndMarkerOnCancellingTurnWithTurnStateReason() {
+        committed.set(1);
+        jdbc.update("UPDATE ma_turn SET status = 'CANCELLING' WHERE turn_id = ?", turn.turnId());
+        assertThatThrownBy(() -> ingest(0, 1, ManagedSessionStoreModels.INGEST_END_RECOVERY_BLOCKED, text(1, "a")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED);
+                    assertThat(error.getDetails()).containsEntry("reason", "turn_state_unsupported")
+                            .containsEntry("turnStatus", "CANCELLING");
+                });
     }
 
     @Test
