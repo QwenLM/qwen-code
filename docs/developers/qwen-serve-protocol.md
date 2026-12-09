@@ -847,14 +847,19 @@ clients with an ACP session transport. The `daemon_update` capability advertises
 the protocol; availability is determined by the returned state.
 
 GET checks for releases without downloading or activating them. Successful
-checks are cached for 15 minutes and errors for one minute; `?refresh=true`
-requests a fresh check. Concurrent checks share one lookup. The response contains
-`state` (`available`, `up-to-date`, `installing`, `ready`, `restarting`,
-`unavailable`, or `error`), `canInstall`, optional `currentVersion` and
-`latestVersion`, and optional `instructions` and `message`. `currentVersion`
-identifies the running daemon, including after an update is prepared. Unsupported
-installation methods can report `available` with `canInstall: false` and manual
-instructions.
+checks are cached for 15 minutes and errors for one minute. Once a cached status
+expires, routine polls serve the previous cached status immediately while
+triggering one deduplicated background refresh (stale-while-revalidate); the
+cold initial check and `?refresh=true` wait for the check to complete.
+Concurrent checks share one lookup. While `state` is `ready`, routine polls also
+reuse the cached `general.enableAutoUpdate` setting for 15 minutes (invalidated
+on daemon settings writes and bypassed by `?refresh=true`, `prepare`, and
+`restart`). The response contains `state` (`available`, `up-to-date`,
+`installing`, `ready`, `restarting`, `unavailable`, or `error`), `canInstall`,
+optional `currentVersion` and `latestVersion`, and optional `instructions` and
+`message`. `currentVersion` identifies the running daemon, including after an
+update is prepared. Unsupported installation methods can report `available` with
+`canInstall: false` and manual instructions.
 
 Automatic updates require a real CLI lifecycle with POSIX `process.execve`, a
 standalone installation or a global npm/pnpm/yarn/bun installation running the

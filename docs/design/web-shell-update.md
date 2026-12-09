@@ -17,7 +17,12 @@ existing graceful shutdown path; it does not resume an interrupted model turn.
 
 - Authenticated, process-global `GET /daemon/update` checks for a release without
   downloading or installing. Cache checks for 15 minutes and errors for one
-  minute; `?refresh=true` forces a check. Concurrent checks share one request.
+  minute; after expiry, routine polls serve the last cached status immediately
+  and trigger one deduplicated background refresh (stale-while-revalidate),
+  while cold checks and `?refresh=true` wait for the fresh check. Concurrent
+  checks share one request. While `ready`, routine polls also reuse the cached
+  `general.enableAutoUpdate` lookup for 15 minutes, invalidated on daemon
+  settings writes and bypassed by `?refresh=true`, `prepare`, and `restart`.
 - `POST /daemon/update/prepare` downloads a server-selected release and returns
   immediately. Reuse standalone archive download/checksum verification or stage
   a managed npm installation without changing the active installation. Never

@@ -145,7 +145,10 @@ import {
   mountWorkspaceGenerationRoutes,
 } from './workspace-generation.js';
 import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
-import { registerDaemonUpdateRoutes } from './routes/daemon-update.js';
+import {
+  invalidateDaemonUpdateSettingsCache,
+  registerDaemonUpdateRoutes,
+} from './routes/daemon-update.js';
 import { createHealthRoutes } from './routes/health.js';
 import { registerWorkspaceAuthRoutes } from './routes/workspace-auth.js';
 import { registerWorkspaceSubscriptionRoutes } from './routes/workspace-subscription.js';
@@ -1300,7 +1303,7 @@ export function createServeApp(
   // registered, so enabling it for the first time still needs a
   // daemon restart — the setting keeps `requiresRestart: true` for that case.
   let standaloneSessionsAvailable = false;
-  const { languageCodes, currentServeFeatures, invalidateServeFeaturesCache } =
+  const { languageCodes, currentServeFeatures, ...serveFeatures } =
     createServeFeatures({
       opts,
       boundWorkspace,
@@ -1481,6 +1484,10 @@ export function createServeApp(
           ? { env: primaryEffectiveEnv }
           : {}),
     });
+  const invalidateServeFeaturesCache = () => {
+    serveFeatures.invalidateServeFeaturesCache();
+    invalidateDaemonUpdateSettingsCache();
+  };
   (
     app.locals as {
       invalidateServeFeaturesCache?: () => void;
