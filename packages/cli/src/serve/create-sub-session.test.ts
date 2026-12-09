@@ -5574,6 +5574,12 @@ describe('sub-session completion TTL', () => {
       step();
     });
   };
+
+  // A sweep started by a fake-time advance may be suspended on real fs
+  // I/O (the discovery and re-validation chains); advanceTimersByTime
+  // Async flushes microtasks only, so settle the real loop before the
+  // assertions to make the sweep deterministic.
+  const settleSweep = (): Promise<void> => drainRealEvents(() => false);
   let liveSummaries: Map<
     string,
     {
@@ -5610,8 +5616,9 @@ describe('sub-session completion TTL', () => {
     runtimeBaseDir = mkDir();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
+    await settleSweep();
     for (const dir of createdDirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -5649,6 +5656,7 @@ describe('sub-session completion TTL', () => {
       expect(res.stopReason).toBe('end_turn');
       // First sweep (t=5min): the 1min clock has expired — the row goes.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
       expect(transcriptRemovalRuntimeBaseDir).toBe(runtimeBaseDir);
@@ -5682,6 +5690,7 @@ describe('sub-session completion TTL', () => {
       });
       // Sweep 1: the removal lands.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledTimes(1);
       // Model the shape the phantom re-sweep lived in: the live entry is
@@ -5690,6 +5699,7 @@ describe('sub-session completion TTL', () => {
       // Three more full cycles: nothing left to do — no second close,
       // removal, catalog mark, or operator line.
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 3);
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledTimes(1);
       expect(fake.bridge.markSessionCatalogChanged).toHaveBeenCalledTimes(1);
@@ -5778,6 +5788,7 @@ describe('sub-session completion TTL', () => {
       // disk (its transcript names a parent session) and must not touch the
       // primary (no parent lineage).
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       // The discovery reads real files — let the sweep chain settle.
       await drainRealEvents(() => removeSession.mock.calls.length > 0);
       expect(fake.closes).toEqual([childId]);
@@ -5865,6 +5876,7 @@ describe('sub-session completion TTL', () => {
 
     try {
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       // The sweep is fire-and-forget and its per-child discovery + removal
       // is a chain of real fs reads, so wait on real time (the fake clock
       // is already at the sweep tick) until every child is removed. The
@@ -5969,6 +5981,7 @@ describe('sub-session completion TTL', () => {
 
     try {
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       // Let the discovery and sweep chain settle on real event-loop turns.
       for (let i = 0; i < 200; i++) {
         await new Promise((resolve) => realSetImmediate(resolve));
@@ -6109,6 +6122,7 @@ describe('sub-session completion TTL', () => {
 
     try {
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       // Discovery classifies every row before the sweep removes any, so
       // once both clean siblings are gone the kept rows were decided; the
       // extra turns let a wrongly armed row's removal land before the check.
@@ -6181,11 +6195,13 @@ describe('sub-session completion TTL', () => {
       // Sweep 1: the completion clock is due, but the persisted transcript
       // is newer than the clock — the revival restarts it, no removal.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
       // One TTL after the revival's activity, the next sweep removes: the
       // on-disk tail still proves a clean completion.
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
     } finally {
@@ -6237,17 +6253,20 @@ describe('sub-session completion TTL', () => {
       // Sweep 1: the completion clock is due, but the persisted transcript
       // is newer than the clock — the revival restarts it, no removal.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
       // One TTL after the revival's activity: the clock is due, but the
       // on-disk tail is an unsettled turn start — the removal-time
       // allowlist keeps the transcript and the clock stays armed.
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
+      await settleSweep();
       expect(removeSession).not.toHaveBeenCalled();
       expect(fs.existsSync(transcriptPath)).toBe(true);
       // The next sweep retries (the close is attempted again) and still
       // removes nothing: kept rows are not dropped from the candidate set.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(removeSession).not.toHaveBeenCalled();
       expect(fs.existsSync(transcriptPath)).toBe(true);
     } finally {
@@ -6313,10 +6332,12 @@ describe('sub-session completion TTL', () => {
       // The clock is due, but the row is archived — kept forever, and the
       // clock is dropped: later sweeps no-op.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
       expect(fs.existsSync(archivedPath)).toBe(true);
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
       expect(fs.existsSync(archivedPath)).toBe(true);
@@ -6380,10 +6401,12 @@ describe('sub-session completion TTL', () => {
       fs.mkdirSync(path.dirname(archivedPath), { recursive: true });
       fs.copyFileSync(transcriptPath, archivedPath);
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
       expect(fs.existsSync(archivedPath)).toBe(true);
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
+      await settleSweep();
       expect(removeSession).not.toHaveBeenCalled();
       expect(fs.existsSync(archivedPath)).toBe(true);
     } finally {
@@ -6468,6 +6491,7 @@ describe('sub-session completion TTL', () => {
 
     try {
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       await drainRealEvents(() => removeSession.mock.calls.length >= 1);
       for (let i = 0; i < 200; i++) {
         await new Promise((resolve) => realSetImmediate(resolve));
@@ -6533,6 +6557,7 @@ describe('sub-session completion TTL', () => {
       // The clock is due, but the attached reader keeps the session live —
       // no close, no removal.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
       // The reader detaches (back to the launcher's own registration):
@@ -6544,6 +6569,7 @@ describe('sub-session completion TTL', () => {
         clientCount: 1,
       });
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
     } finally {
@@ -6615,6 +6641,7 @@ describe('sub-session completion TTL', () => {
     try {
       // First sweep: discovered and due, but the attached reader keeps it.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       for (let i = 0; i < 200; i++) {
         await new Promise((resolve) => realSetImmediate(resolve));
       }
@@ -6628,6 +6655,7 @@ describe('sub-session completion TTL', () => {
         clientCount: 0,
       });
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       await drainRealEvents(() => removeSession.mock.calls.length > 0);
       expect(fake.closes).toEqual([childId]);
       expect(removeSession).toHaveBeenCalledWith(childId);
@@ -6717,6 +6745,7 @@ describe('sub-session completion TTL', () => {
 
     try {
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       await drainRealEvents(() => removeSession.mock.calls.length > 0);
       expect(fake.closes).toEqual([childId]);
       expect(removeSession).toHaveBeenCalledTimes(1);
@@ -6808,8 +6837,10 @@ describe('sub-session completion TTL', () => {
       // fired and reaped the follow-up target; the control child is
       // reaped in the first sweep — proof the sweep ran and decided.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       await drainRealEvents(() => removeSession.mock.calls.length > 0);
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual([childId]);
       expect(removeSession).toHaveBeenCalledTimes(1);
       expect(removeSession).toHaveBeenCalledWith(childId);
@@ -6899,8 +6930,10 @@ describe('sub-session completion TTL', () => {
       });
       expect(res.sessionId).toBe('run-1');
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       await drainRealEvents(() => removeSession.mock.calls.length > 0);
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual([childId]);
       expect(removeSession).toHaveBeenCalledTimes(1);
       expect(removeSession).toHaveBeenCalledWith(childId);
@@ -6952,6 +6985,7 @@ describe('sub-session completion TTL', () => {
       // live entry between the close and the unlink.
       liveSummaries.set('sub-1', null);
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).not.toHaveBeenCalled();
       expect(fs.existsSync(transcriptPath)).toBe(true);
@@ -6959,6 +6993,7 @@ describe('sub-session completion TTL', () => {
       // clock restarts from its fresh activity on the next sweeps.
       expect(fake.bridge.getSessionSummary('sub-1').sessionId).toBe('sub-1');
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
+      await settleSweep();
       expect(removeSession).not.toHaveBeenCalled();
       expect(fs.existsSync(transcriptPath)).toBe(true);
     } finally {
@@ -7020,6 +7055,7 @@ describe('sub-session completion TTL', () => {
       // catch-and-return would silently remove nothing.
       liveSummaries.set('sub-1', null);
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
       expect(stderrLines.join('\n')).toContain(
@@ -7083,6 +7119,7 @@ describe('sub-session completion TTL', () => {
       // The first removal attempt rejects: nothing is removed, marked, or
       // logged, and the entry stays armed.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(removeSession).toHaveBeenCalledTimes(1);
       expect(fake.bridge.markSessionCatalogChanged).not.toHaveBeenCalled();
       expect(stderrLines.join('\n')).not.toContain(
@@ -7090,6 +7127,7 @@ describe('sub-session completion TTL', () => {
       );
       // The next sweep retries and lands.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(removeSession).toHaveBeenCalledTimes(2);
       expect(fake.bridge.markSessionCatalogChanged).toHaveBeenCalledTimes(1);
       expect(stderrLines.join('\n')).toContain(
@@ -7145,6 +7183,7 @@ describe('sub-session completion TTL', () => {
       });
       // (the live entry is work-free; no reaping needed)
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
+      await settleSweep();
       expect(removeSession).toHaveBeenCalledWith('sub-1');
       // A reaped orphan is never looked up again: the attachment bytes
       // must not leak from both storage roots.
@@ -7179,6 +7218,7 @@ describe('sub-session completion TTL', () => {
         callerSessionId: 'c1',
       });
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
+      await settleSweep();
       expect(failingRemove).toHaveBeenCalledWith('sub-1');
       expect(stderrLines.join('\n')).toContain(
         'removed completed sub-session sub-1',
@@ -7211,6 +7251,7 @@ describe('sub-session completion TTL', () => {
       // Ten "days" of sweeps — none are even started when the TTL is 0
       // (no sweeper is installed at all).
       await vi.advanceTimersByTimeAsync(10 * 24 * 60 * 60_000);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
@@ -7244,6 +7285,7 @@ describe('sub-session completion TTL', () => {
       });
       // Well past the TTL, but the turn is still running.
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
@@ -7278,6 +7320,7 @@ describe('sub-session completion TTL', () => {
       });
       // The turn completed, but background work is still in flight.
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
@@ -7311,6 +7354,7 @@ describe('sub-session completion TTL', () => {
         callerSessionId: 'c1',
       });
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
@@ -7350,12 +7394,14 @@ describe('sub-session completion TTL', () => {
           }),
       );
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
       // The lane is free again: the still-armed clock removes it.
       releaseLease();
       await lease;
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
     } finally {
@@ -7404,6 +7450,7 @@ describe('sub-session completion TTL', () => {
         callerSessionId: 'c1',
       });
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
       // Both the close and the transcript removal ran while the lane was
@@ -7453,6 +7500,7 @@ describe('sub-session completion TTL', () => {
         callerSessionId: 'c1',
       });
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
@@ -7488,10 +7536,12 @@ describe('sub-session completion TTL', () => {
       });
       // Sweep 1: the clock restarts from the revival — nothing due yet.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
       // One full TTL after the revival, the next sweep removes.
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
     } finally {
@@ -7530,16 +7580,20 @@ describe('sub-session completion TTL', () => {
       // The observer gives up at the wall-clock ceiling; the turn is not
       // terminal-marked, so nothing is due while the entry is live.
       await vi.advanceTimersByTimeAsync(200);
+      await settleSweep();
       const res = await promise;
       expect(res.stopReason).toBe('timeout');
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(removeSession).not.toHaveBeenCalled();
       // The idle reaper closed the work-free session. The launcher now knows
       // the turn is over and starts the clock from that moment.
       liveSummaries.set('sub-1', null);
-      await vi.advanceTimersByTimeAsync(SWEEP_MS); // clock armed, not due
+      await vi.advanceTimersByTimeAsync(SWEEP_MS); // // clock armed, not due
+      await settleSweep();
       expect(removeSession).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(SWEEP_MS); // one TTL after arming
+      await vi.advanceTimersByTimeAsync(SWEEP_MS); // // one TTL after arming
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
     } finally {
@@ -7572,6 +7626,7 @@ describe('sub-session completion TTL', () => {
       expect(res.stopReason).toBe('error');
       // Diagnostic transcripts are kept: several sweeps past the TTL.
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 3);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
@@ -7603,6 +7658,7 @@ describe('sub-session completion TTL', () => {
       });
       expect(res.stopReason).toBe('cancelled');
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 3);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
@@ -7637,11 +7693,14 @@ describe('sub-session completion TTL', () => {
       // simply stopped seeing the turn. While the entry is live, nothing is
       // due; the reaper closing it is what makes it terminal.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(removeSession).not.toHaveBeenCalled();
       liveSummaries.set('sub-1', null);
-      await vi.advanceTimersByTimeAsync(SWEEP_MS); // clock armed, not due
+      await vi.advanceTimersByTimeAsync(SWEEP_MS); // // clock armed, not due
+      await settleSweep();
       expect(removeSession).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(SWEEP_MS); // one TTL after arming
+      await vi.advanceTimersByTimeAsync(SWEEP_MS); // // one TTL after arming
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
     } finally {
@@ -7673,6 +7732,7 @@ describe('sub-session completion TTL', () => {
       });
       // Sweep 1: the close fails — nothing may be removed, marked, or logged.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(removeSession).not.toHaveBeenCalled();
       expect(fake.bridge.markSessionCatalogChanged).not.toHaveBeenCalled();
       expect(stderrLines.join('\n')).not.toContain(
@@ -7681,6 +7741,7 @@ describe('sub-session completion TTL', () => {
       // The bridge recovers — the next sweep retries and lands.
       closeSessionState.fail = undefined;
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(removeSession).toHaveBeenCalledWith('sub-1');
       expect(fake.bridge.markSessionCatalogChanged).toHaveBeenCalledTimes(1);
     } finally {
@@ -7708,6 +7769,7 @@ describe('sub-session completion TTL', () => {
         callerSessionId: 'c1',
       });
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledTimes(1);
       expect(fake.bridge.markSessionCatalogChanged).not.toHaveBeenCalled();
@@ -7716,6 +7778,7 @@ describe('sub-session completion TTL', () => {
       );
       // Terminal anyway: the next sweep does not re-close or re-remove.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledTimes(1);
     } finally {
@@ -7747,10 +7810,12 @@ describe('sub-session completion TTL', () => {
       // Sweep 1: the summary read fails — the candidate is skipped, not
       // removed (and the failure is not treated as "session gone").
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
       // Sweep 2: the bridge recovered — the removal lands.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
     } finally {
@@ -7784,9 +7849,11 @@ describe('sub-session completion TTL', () => {
       });
       // Both are due; sub-1's close hangs, holding the sweep in flight.
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       // A second interval tick while the sweep is in flight must not start
       // a second sweep (which would double-close sub-1).
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       // The closes tore the entries down; release the hang and the in-flight
       // sweep finishes sub-1, then proceeds to sub-2.
@@ -7794,6 +7861,7 @@ describe('sub-session completion TTL', () => {
       liveSummaries.set('sub-2', null);
       fake.releaseCloseHang();
       await vi.advanceTimersByTimeAsync(0);
+      await settleSweep();
       expect(fake.closes.sort()).toEqual(['sub-1', 'sub-2']);
       expect(removeSession).toHaveBeenCalledTimes(2);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
@@ -7826,7 +7894,9 @@ describe('sub-session completion TTL', () => {
       // The background drain observes the turn end (sent-mode success path),
       // then the clock expires on the first sweep.
       await vi.advanceTimersByTimeAsync(0);
+      await settleSweep();
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
       expect(stderrLines.join('\n')).toContain(
@@ -7865,8 +7935,10 @@ describe('sub-session completion TTL', () => {
       // and failed — its diagnostic transcript is kept, never a removal
       // candidate (even after the live entry is reaped).
       await vi.advanceTimersByTimeAsync(0);
+      await settleSweep();
       liveSummaries.set('sub-1', null);
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 3);
+      await settleSweep();
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
@@ -7909,6 +7981,7 @@ describe('sub-session completion TTL', () => {
         liveSummaries.set(`sub-${i}`, null);
       }
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
       expect(fake.closes).toContain('sub-1');
       expect(removeSession).toHaveBeenCalledWith('sub-1');
     } finally {
@@ -7939,6 +8012,7 @@ describe('sub-session completion TTL', () => {
       launcher.stop();
     }
     await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
+    await settleSweep();
     expect(fake.closes).toEqual([]);
     expect(removeSession).not.toHaveBeenCalled();
     removeSession.mockRestore();

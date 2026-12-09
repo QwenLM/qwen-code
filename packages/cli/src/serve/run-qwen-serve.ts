@@ -1909,12 +1909,12 @@ function sessionArtifactsPersistenceAvailableFromSettings(
 }
 
 // The optional integer `serve.*` sub-session settings readers moved
-// to subSessionSettings.ts (size-ratchet); imported for the serve fast
+// to sub-session-settings.ts (size-ratchet); imported for the serve fast
 // path and re-exported for callers.
 import {
   subSessionConcurrencyCapsFromSettings,
   subSessionCompletionTtlMsFromSettings,
-} from './subSessionSettings.js';
+} from './sub-session-settings.js';
 
 export {
   subSessionConcurrencyCapsFromSettings,
