@@ -176,8 +176,6 @@ function clearVendoredRipgrepExecBits(prefix: string): void {
 
 beforeEach(() => {
   vi.stubEnv('NPM_CONFIG_GLOBALCONFIG', '/global/npmrc');
-  // Keep the scoped-registry decision independent of the host's own npmrc.
-  vi.stubEnv('npm_config_@qwen-code:registry', 'https://registry.npmjs.org/');
 });
 
 afterEach(() => {
@@ -1450,13 +1448,11 @@ async function closeServers(
 
 function serveRegistry(
   fixture: RegistryFixture,
-  requests: string[],
   tarballBaseUrl: () => string,
   onTarball?: (path: string) => void,
 ): http.RequestListener {
   return (req, res) => {
     const url = decodeURIComponent((req.url ?? '/').split('?')[0]!);
-    requests.push(url);
     if (url === '/@qwen-code/qwen-code') {
       res.setHeader('content-type', 'application/json');
       res.end(
@@ -1548,7 +1544,6 @@ describe('scoped registry tarball routing with real npm', () => {
       const mirror = await listenLoopback(
         serveRegistry(
           fixture,
-          [],
           () => 'https://registry.npmjs.org',
           (url) => mirrorTarballs.push(url),
         ),
@@ -1609,16 +1604,12 @@ describe('scoped registry tarball routing with real npm', () => {
       const mirror = await listenLoopback(
         serveRegistry(
           fixture,
-          [],
           () => mirror.baseUrl,
           (url) => mirrorTarballs.push(url),
         ),
       );
       try {
-        fixture.useUserConfig([
-          `registry=${mirror.baseUrl}`,
-          'replace-registry-host=always',
-        ]);
+        fixture.useUserConfig([`registry=${mirror.baseUrl}`]);
         const update = await stageManagedNpmUpdate(
           fixture.version,
           fixture.bootstrap,
@@ -1656,23 +1647,42 @@ describe('scoped registry tarball routing with real npm', () => {
       const mirror = await listenLoopback(
         serveRegistry(
           fixture,
-          [],
           () => 'https://registry.npmjs.org',
           (url) => mirrorTarballs.push(url),
         ),
       );
       try {
         fixture.useUserConfig([`registry=${mirror.baseUrl}`]);
-        const update = await stageManagedNpmUpdate(
-          fixture.version,
-          fixture.bootstrap,
-          fixture.updateRoot,
-        );
+        const refusingProxy = await listenLoopback((_req, res) => {
+          res.statusCode = 403;
+          res.end('egress denied');
+        });
+        let egressConnects = 0;
+        refusingProxy.server.on('connect', (_req, socket) => {
+          egressConnects += 1;
+          socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+        });
+        vi.stubEnv('HTTPS_PROXY', refusingProxy.baseUrl);
+        vi.stubEnv('HTTP_PROXY', refusingProxy.baseUrl);
+        vi.stubEnv('NO_PROXY', '127.0.0.1,localhost');
+        let update:
+          | Awaited<ReturnType<typeof stageManagedNpmUpdate>>
+          | undefined;
+        try {
+          update = await stageManagedNpmUpdate(
+            fixture.version,
+            fixture.bootstrap,
+            fixture.updateRoot,
+          );
+        } finally {
+          await closeServers(refusingProxy);
+        }
         await activateManagedNpmUpdate(
           update,
           fixture.version,
           fixture.bootstrap,
         );
+        expect(egressConnects).toBe(0);
         expect(mirrorTarballs).toEqual(
           expect.arrayContaining([
             fixture.mainTarballPath,

@@ -1025,6 +1025,8 @@ export async function buildDaemonStatusResponse(
     !nativeScanner.disabled &&
     nativeScanner.sessionScanShipped
   ) {
+    // Keep SUMMARY_REDERIVED_ISSUE_CODES in the Web Shell DaemonStatusDialog
+    // in sync with this code, so a summary poll clears it once healthy again.
     issues.push({
       code: 'native_scanner_unavailable',
       severity: 'warning',
