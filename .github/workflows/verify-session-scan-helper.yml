@@ -587,6 +587,9 @@ jobs:
               // payload retention on kept records, and every fail-closed / bound status frame.
               const peFile = path.join(tmp, "export-transcript.jsonl");
               const peRec = (o) => JSON.stringify({ sessionId: id1, timestamp: "2026-12-03T00:00:00.000Z", ...o });
+              // e2 carries provenance/version and e-notif carries cwd/gitBranch so the
+              // stripping assertions below have a live subject at index > 0; without those
+              // keys they would compare undefined with undefined and never fail.
               fs.writeFileSync(peFile, [
                 peRec({ uuid: "e0", parentUuid: null, type: "system", subtype: "session_source", cwd: tmp, gitBranch: "main", version: "0.29.7", provenance: "internal", systemPayload: { sourceType: "default" } }),
                 peRec({ uuid: "e1", parentUuid: "e0", type: "user", cwd: tmp, message: { role: "user", parts: [{ text: "hello 🚀" }] } }),
@@ -594,8 +597,8 @@ jobs:
                 peRec({ uuid: "e-attr", parentUuid: "e1", type: "system", subtype: "attribution_snapshot", systemPayload: { blob: "x".repeat(4096) } }),
                 peRec({ uuid: "e-mc", parentUuid: "e-attr", type: "system", subtype: "microcompaction", systemPayload: { edits: [{ promptId: "p1", replacement: "compacted" }] } }),
                 peRec({ uuid: "e-tel", parentUuid: "e-mc", type: "system", subtype: "ui_telemetry", systemPayload: { uiEvent: { "event.name": "tick" } } }),
-                peRec({ uuid: "e2", parentUuid: "e-tel", type: "assistant", cwd: tmp, gitBranch: "main", backgroundTurn: { turnId: "bg-1" }, message: { role: "model", parts: [{ text: "world" }] } }),
-                peRec({ uuid: "e-notif", parentUuid: "e2", type: "system", subtype: "notification", systemPayload: { displayText: "done" } }),
+                peRec({ uuid: "e2", parentUuid: "e-tel", type: "assistant", cwd: tmp, gitBranch: "main", provenance: "real_user", version: "0.29.7", backgroundTurn: { turnId: "bg-1" }, message: { role: "model", parts: [{ text: "world" }] } }),
+                peRec({ uuid: "e-notif", parentUuid: "e2", type: "system", subtype: "notification", cwd: tmp, gitBranch: "main", systemPayload: { displayText: "done" } }),
                 peRec({ uuid: "e-art", parentUuid: "e-notif", type: "system", subtype: "session_artifact_event", systemPayload: { op: "add" } }),
               ].join("\n") + "\n");
               const peArgs = ["project-export", peFile, "--expected-session-id", id1];
