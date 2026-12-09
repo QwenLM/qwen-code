@@ -2525,8 +2525,12 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       expect(afterGiant).toHaveLength(1);
       expect(afterGiant[0].snippet).toContain('resync-after-giant-hit');
 
-      // Case B: a matching giant line still need_evals and escalates to a
-      // single-file fallback (JS rescues the hit); pin that the fallback fired.
+      // Case B: the needle sits AFTER the filler, so `current_line_may_match`
+      // is still false at the 64 MiB cap crossing and the scanner enters
+      // `enter_discarding_long_line`. The fallback therefore comes from the
+      // discard-state resync arm (`prefilter.may_match(seg)` over the final
+      // segment), not from the cap-exceeded `need_eval` branches — those
+      // require the needle inside the first 64 MiB, which Case C pins.
       writeRawSession(
         SESSION_1,
         [
@@ -2539,7 +2543,85 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       });
       expect(oversized).toHaveLength(1);
       expect(oversized[0].snippet).toContain('oversized-match-hit');
+
+      // Cases C and D drive the helper directly with `--threads 1`: reads are
+      // then sequential from offset 0, so the 256 KiB read-buffer grid is
+      // deterministic. The service path defaults to `available_parallelism()`
+      // and would fan the giant line into line-aligned chunks instead.
+      const bin = resolveSessionScanner()!;
+      const cliRun = (q: string, threads: number) =>
+        execFileSync(
+          bin,
+          [
+            'search-sessions',
+            chatsDir(),
+            '--query-stdin',
+            '--max-files',
+            '20',
+            '--threads',
+            String(threads),
+          ],
+          { input: q, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+        );
+      const fallbackCount = (out: string) =>
+        out
+          .split('\n')
+          .filter(Boolean)
+          .filter(
+            (l) => (JSON.parse(l) as { type?: string }).type === 'fallback',
+          ).length;
+      const giantPrefix = (uuid: string) =>
+        `{"uuid":"${uuid}","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"`;
+      const giantLine = (uuid: string, text: string) =>
+        `${giantPrefix(uuid)}${text}"}]}}`;
+
+      // Case C: needle at the START of the giant line, so
+      // `current_line_may_match` is already true when the line crosses
+      // MAX_SEARCH_LINE_BYTES and the mid-buffer cap-exceeded branch escalates
+      // directly, never entering the discard state.
+      writeRawSession(
+        SESSION_1,
+        [header, giantLine('giante', `early-match-hit${giantFiller}`)].join(
+          '\n',
+        ) + '\n',
+      );
+      const earlyOut = cliRun('early-match-hit', 1);
+      expect(fallbackCount(earlyOut)).toBe(1);
+      expect(cliRun('early-match-hit', 4)).toBe(earlyOut);
+
+      // Case D: needle straddling a 256 KiB read-buffer boundary INSIDE the
+      // already-discarded giant line. Neither half contains the whole needle,
+      // so `boundary_may_match(&scratch.overlap_tail, seg)` is the deciding
+      // check; dropping it (or an off-by-one in overlap retention) would
+      // silently lose a real hit with no fallback event to trip an assertion.
+      // The tail after the needle must run past the end of that buffer, so the
+      // straddling buffer ends mid-line and the mid-buffer discard arm decides
+      // — a short tail would put the line terminator in the same buffer and
+      // route the escalation through the terminated-segment arm instead.
+      const needleD = 'boundary-discard-hit';
+      const readBuf = 256 * 1024;
+      const textStart =
+        Buffer.byteLength(`${header}\n`) +
+        Buffer.byteLength(giantPrefix('giantb'));
+      // First buffer grid line strictly past the 64 MiB cap, so the scanner is
+      // already discarding when the needle arrives.
+      const grid = (Math.floor((64 * 1024 * 1024) / readBuf) + 1) * readBuf;
+      const before = grid - Math.floor(needleD.length / 2) - textStart;
+      expect(before).toBeGreaterThan(64 * 1024 * 1024);
+      writeRawSession(
+        SESSION_1,
+        [
+          header,
+          giantLine(
+            'giantb',
+            `${'x'.repeat(before)}${needleD}${'x'.repeat(1024 * 1024)}`,
+          ),
+        ].join('\n') + '\n',
+      );
+      const straddleOut = cliRun(needleD, 1);
+      expect(fallbackCount(straddleOut)).toBe(1);
+      expect(cliRun(needleD, 4)).toBe(straddleOut);
     },
-    120_000,
+    240_000,
   );
 });
