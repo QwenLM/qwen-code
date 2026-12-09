@@ -847,14 +847,29 @@ clients with an ACP session transport. The `daemon_update` capability advertises
 the protocol; availability is determined by the returned state.
 
 GET checks for releases without downloading or activating them. Successful
-checks are cached for 15 minutes and errors for one minute; `?refresh=true`
-requests a fresh check. Concurrent checks share one lookup. The response contains
-`state` (`available`, `up-to-date`, `installing`, `ready`, `restarting`,
-`unavailable`, or `error`), `canInstall`, optional `currentVersion` and
-`latestVersion`, and optional `instructions` and `message`. `currentVersion`
-identifies the running daemon, including after an update is prepared. Unsupported
-installation methods can report `available` with `canInstall: false` and manual
-instructions.
+checks are cached for 15 minutes and errors for one minute. Once a cached
+`available`, `up-to-date`, `unavailable` or `error` status expires, routine polls
+serve the previous cached status immediately while triggering one deduplicated
+background refresh (stale-while-revalidate). A `ready`, `installing` or
+`restarting` status is never revalidated against the registry and never starts a
+background refresh; a `ready` status is still re-evaluated against the cached
+operator setting, and is discarded together with its staged payload when that
+setting now disables updates. The cold initial check and `?refresh=true` wait
+for the check to complete.
+Concurrent checks share one lookup. While `state` is `ready`, routine polls also
+reuse the cached `general.enableAutoUpdate` setting for 15 minutes. Settings
+written through the daemon invalidate that cache at once; a write made outside
+the daemon (the TUI settings command, an ACP client, or a direct file edit) is
+adopted only when the cache expires. Whenever `?refresh=true`, `prepare`, and
+`restart` consult that setting they read its current value rather than the
+cache; while `installing` or `restarting`, or with a fresh cached status they
+cannot act on, they return that status without consulting it. The response
+contains `state` (`available`, `up-to-date`, `installing`, `ready`,
+`restarting`, `unavailable`, or `error`), `canInstall`, optional
+`currentVersion` and `latestVersion`, and optional `instructions` and
+`message`. `currentVersion` identifies the running daemon, including after an
+update is prepared. Unsupported installation methods can report `available` with
+`canInstall: false` and manual instructions.
 
 Automatic updates require a real CLI lifecycle with POSIX `process.execve`, a
 standalone installation or a global npm/pnpm/yarn/bun installation running the
