@@ -19,6 +19,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  GLOBAL_BUILD_SCRIPTS,
+  GLOBAL_ROOT_FILES,
   changedWorkspaces,
   hashWorkspaces,
   isGlobalInput,
@@ -67,7 +69,17 @@ describe('ci-build-cache', () => {
   it('rebuilds everything when a shared build input changes', () => {
     expect(changedBy('package.json')).toEqual(workspaces.map((w) => w.name));
     expect(changedBy('pnpm-lock.yaml')).toEqual(workspaces.map((w) => w.name));
+    expect(changedBy('tsconfig.json')).toEqual(workspaces.map((w) => w.name));
+    expect(changedBy('tsconfig.build.json')).toEqual(
+      workspaces.map((w) => w.name),
+    );
+    expect(changedBy('esbuild.config.js')).toEqual(
+      workspaces.map((w) => w.name),
+    );
     expect(changedBy('scripts/build_package.js')).toEqual(
+      workspaces.map((w) => w.name),
+    );
+    expect(changedBy('scripts/copy_bundle_assets.js')).toEqual(
       workspaces.map((w) => w.name),
     );
   });
@@ -76,10 +88,21 @@ describe('ci-build-cache', () => {
     expect(changedBy('packages/core/src/index.test.ts')).toEqual([]);
     expect(changedBy('packages/cli/src/__snapshots__/a.snap')).toEqual([]);
     expect(changedBy('scripts/tests/build.test.js')).toEqual([]);
+    expect(changedBy('scripts/publish-export-renderer-oss.js')).toEqual([]);
+    expect(changedBy('scripts/verify-pr-guard.mjs')).toEqual([]);
+    expect(changedBy('scripts/ci/ephemeral-runner/manager.mjs')).toEqual([]);
     expect(changedBy('docs/guide.md')).toEqual([]);
     expect(changedBy('.github/workflows/ci.yml')).toEqual([]);
     expect(changedBy('CONTRIBUTING.md')).toEqual([]);
     expect(changedBy('SECURITY.md')).toEqual([]);
+    expect(changedBy('README.md')).toEqual([]);
+    expect(changedBy('AGENTS.md')).toEqual([]);
+    expect(changedBy('CLAUDE.md')).toEqual([]);
+    expect(changedBy('eslint.config.js')).toEqual([]);
+    expect(changedBy('.oxlintrc.json')).toEqual([]);
+    expect(changedBy('.prettierrc.json')).toEqual([]);
+    expect(changedBy('vitest.config.ts')).toEqual([]);
+    expect(changedBy('Dockerfile')).toEqual([]);
   });
 
   it('rebuilds everything when nothing was stored', () => {
@@ -94,10 +117,101 @@ describe('ci-build-cache', () => {
     expect(isTestFile('src/__tests__/helper.ts')).toBe(true);
     expect(isTestFile('src/testing.ts')).toBe(false);
     expect(isGlobalInput('pnpm-lock.yaml')).toBe(true);
+    expect(isGlobalInput('tsconfig.json')).toBe(true);
+    expect(isGlobalInput('tsconfig.base.json')).toBe(true);
     expect(isGlobalInput('patches/ink+7.0.3.patch')).toBe(true);
     expect(isGlobalInput('scripts/copy_files.js')).toBe(true);
     expect(isGlobalInput('scripts/tests/a.test.js')).toBe(false);
+    expect(isGlobalInput('scripts/check-i18n.ts')).toBe(false);
+    expect(isGlobalInput('scripts/verify-pr-check.mjs')).toBe(false);
+    expect(isGlobalInput('AGENTS.md')).toBe(false);
+    expect(isGlobalInput('eslint.config.js')).toBe(false);
     expect(isGlobalInput('docs/a.md')).toBe(false);
+  });
+
+  it('keeps global build input allowlists in sync with the repository build graph', () => {
+    const repoRoot = join(import.meta.dirname, '..', '..');
+
+    for (const file of [...GLOBAL_ROOT_FILES, ...GLOBAL_BUILD_SCRIPTS]) {
+      expect(existsSync(join(repoRoot, file)), file).toBe(true);
+    }
+
+    const rootPkg = JSON.parse(
+      readFileSync(join(repoRoot, 'package.json'), 'utf8'),
+    );
+    for (const scriptName of [
+      'generate',
+      'generate:settings-schema',
+      'build',
+      'bundle',
+      'prepare',
+    ]) {
+      const cmd = rootPkg.scripts[scriptName] ?? '';
+      for (const [, ref] of cmd.matchAll(/\b(scripts\/[^\s'"]+)/g)) {
+        expect(isGlobalInput(ref), `package.json:${scriptName} -> ${ref}`).toBe(
+          true,
+        );
+      }
+    }
+
+    const sandboxOnlyScripts = new Set([
+      'scripts/sandbox_command.js',
+      'scripts/build_sandbox.js',
+    ]);
+    for (const sourceFile of [
+      'esbuild.config.js',
+      'scripts/build.js',
+      'scripts/build_package.js',
+      'scripts/ci-build-cache.mjs',
+    ]) {
+      const source = readFileSync(join(repoRoot, sourceFile), 'utf8')
+        .replace(/\/\/.*$/gm, '')
+        .replace(/\/\*[\s\S]*?\*\//g, '');
+      for (const [, ref] of source.matchAll(
+        /(?:['"\s]|(?:\.\.\/)+|\.\/)(scripts\/[a-zA-Z0-9._/-]+\.[cm]?[jt]s)\b/g,
+      )) {
+        if (ref.startsWith('scripts/tests/') || sandboxOnlyScripts.has(ref)) {
+          continue;
+        }
+        expect(isGlobalInput(ref), `${sourceFile} -> ${ref}`).toBe(true);
+      }
+      if (sourceFile.startsWith('scripts/')) {
+        for (const [, rel] of source.matchAll(
+          /\bimport\s*(?:\([^)]*|\s+[^'"]*from\s+)['"](\.\/[a-zA-Z0-9._/-]+\.[cm]?[jt]s)['"]/g,
+        )) {
+          const resolved = `scripts/${rel.slice(2)}`;
+          expect(isGlobalInput(resolved), `${sourceFile} -> ${resolved}`).toBe(
+            true,
+          );
+        }
+      }
+    }
+
+    const manifests = execFileSync('git', ['ls-files', '*package.json'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    })
+      .trim()
+      .split('\n')
+      .filter((p) => p && p !== 'package.json');
+    for (const manifestPath of manifests) {
+      const pkg = JSON.parse(
+        readFileSync(join(repoRoot, manifestPath), 'utf8'),
+      );
+      const buildCmd = pkg.scripts?.build ?? '';
+      const dir = manifestPath.slice(0, manifestPath.lastIndexOf('/'));
+      for (const [, rel] of buildCmd.matchAll(
+        /((?:\.\.\/)+scripts\/[^\s'"]+)/g,
+      )) {
+        const resolved = join(dir, rel).replace(/\\/g, '/');
+        if (resolved.startsWith('scripts/')) {
+          expect(
+            isGlobalInput(resolved),
+            `${manifestPath}:build -> ${resolved}`,
+          ).toBe(true);
+        }
+      }
+    }
   });
 });
 
