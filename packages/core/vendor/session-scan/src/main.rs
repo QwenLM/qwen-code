@@ -3,7 +3,8 @@
 //
 // Zero-dependency Rust CLI helper for parallel session directory scanning.
 // Also covers transcript pruning/hashing, search, usage/ledger aggregation,
-// artifact scanning, and PR command scanning.
+// artifact scanning, PR command scanning, session export projection, and
+// prompt-time scanning.
 // Invoked on the fast track by `SessionService.listSessions({ forCatalog: true })`
 // and `SessionService.listAllProjectSessionIds()`; any unreadable, managed,
 // malformed, or race-mutated file is marked `"fallback"` so TypeScript runs the
@@ -16,6 +17,7 @@ mod json;
 mod ledger;
 mod platform;
 mod pr_commands;
+mod prompt_time;
 mod prune;
 mod search;
 mod sha256;
@@ -30,6 +32,7 @@ use crate::export::{cmd_project_export, ProjectExportOptions, EXPORT_MAX_LINE_BY
 use crate::ledger::cmd_aggregate_token_ledger;
 use crate::platform::default_threads;
 use crate::pr_commands::cmd_scan_pr_commands;
+use crate::prompt_time::{cmd_scan_prompt_time, PromptTimeScanError, DEFAULT_MAX_INDEX_BYTES};
 use crate::prune::{
     cmd_prune_transcript, PruneError, PruneTranscriptOptions, DEFAULT_MAX_LINE_BYTES,
     EXIT_CODE_LINE_TOO_LARGE,
@@ -51,7 +54,7 @@ fn main() {
         return;
     }
     if args.len() < 2 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
@@ -65,6 +68,8 @@ fn main() {
     let mut max_line_bytes: usize = DEFAULT_MAX_LINE_BYTES;
     let mut has_max_line_bytes = false;
     let mut max_retained_bytes: usize = DEFAULT_MAX_RETAINED_BYTES;
+    let mut max_index_bytes: usize = DEFAULT_MAX_INDEX_BYTES;
+    let mut has_max_index_bytes = false;
     let mut query_stdin = false;
     let mut files_stdin = false;
     let mut since_date = String::new();
@@ -153,7 +158,7 @@ fn main() {
     }
 
     if args.len() < 3 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
@@ -203,6 +208,19 @@ fn main() {
                 i += 1;
                 if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
                     max_retained_bytes = v;
+                }
+            }
+            "--max-index-bytes" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    Some(v) => {
+                        max_index_bytes = v;
+                        has_max_index_bytes = true;
+                    }
+                    None => {
+                        eprintln!("invalid --max-index-bytes");
+                        std::process::exit(2);
+                    }
                 }
             }
             "--query-stdin" => {
@@ -366,6 +384,10 @@ fn main() {
         );
         std::process::exit(2);
     }
+    if subcmd != "scan-prompt-time" && has_max_index_bytes {
+        eprintln!("--max-index-bytes is only valid for scan-prompt-time");
+        std::process::exit(2);
+    }
     if subcmd != "prune-transcript" && subcmd != "verify-prefix" && has_chunk_size {
         eprintln!("--chunk-size is only valid for prune-transcript or verify-prefix");
         std::process::exit(2);
@@ -461,6 +483,20 @@ fn main() {
         }
     }
 
+    if subcmd == "scan-prompt-time" {
+        match cmd_scan_prompt_time(target, threads, max_line_bytes, max_index_bytes) {
+            Ok(()) => return,
+            Err(PromptTimeScanError::Usage(msg)) => {
+                eprintln!("qwen-session-scan: {}", msg);
+                std::process::exit(2);
+            }
+            Err(PromptTimeScanError::Io(e)) => {
+                eprintln!("qwen-session-scan: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+
     let res = match subcmd {
         "scan-catalog" => {
             cmd_scan_catalog(target, threads, max_files, cursor_mtime, has_cursor_name)
@@ -546,5 +582,4 @@ pub(crate) mod test_support {
             Ok(())
         }
     }
-
 }

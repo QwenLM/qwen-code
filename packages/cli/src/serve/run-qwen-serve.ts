@@ -309,7 +309,7 @@ import type {
 import {
   finalizeStartupProfile,
   profileCheckpoint,
-} from '../utils/startupProfiler.js';
+} from '@qwen-code/serve/support/utils/startupProfiler.js';
 import type {
   ServiceInfo,
   ServiceInfoWorker,

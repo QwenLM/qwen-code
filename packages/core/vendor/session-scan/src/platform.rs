@@ -4,6 +4,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -275,3 +276,201 @@ pub(crate) fn default_threads() -> usize {
         .unwrap_or(4)
 }
 
+pub(crate) struct BatchMemoryBudget<'a> {
+    pub(crate) global_retained: &'a AtomicUsize,
+    pub(crate) active_workers: &'a AtomicUsize,
+}
+
+pub(crate) struct BatchWorkerGuard<'a> {
+    pub(crate) budget: &'a BatchMemoryBudget<'a>,
+    pub(crate) held_bytes: usize,
+    pending_local: usize,
+    batch_quantum: usize,
+}
+
+impl<'a> BatchWorkerGuard<'a> {
+    pub(crate) fn enter(budget: &'a BatchMemoryBudget<'a>, max_retained_bytes: usize) -> Self {
+        budget.active_workers.fetch_add(1, Ordering::Relaxed);
+        Self {
+            budget,
+            held_bytes: 0,
+            pending_local: 0,
+            batch_quantum: (max_retained_bytes / 32).clamp(1, 64 * 1024),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn try_reserve(&mut self, delta: usize, max_retained_bytes: usize) -> bool {
+        self.pending_local = self.pending_local.saturating_add(delta);
+        if self.pending_local < self.batch_quantum {
+            return true;
+        }
+        self.flush_and_check(max_retained_bytes)
+    }
+
+    pub(crate) fn flush_and_check(&mut self, max_retained_bytes: usize) -> bool {
+        let flush = self.pending_local;
+        if flush == 0 {
+            return true;
+        }
+        self.pending_local = 0;
+        let prev = self
+            .budget
+            .global_retained
+            .fetch_add(flush, Ordering::Relaxed);
+        self.held_bytes = self.held_bytes.saturating_add(flush);
+        let after = prev.saturating_add(flush);
+        if after > max_retained_bytes && self.budget.active_workers.load(Ordering::Relaxed) > 1 {
+            return false;
+        }
+        true
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn find_next_newline_bounded(
+    file: &File,
+    start: u64,
+    limit: u64,
+    max_probe_bytes: u64,
+) -> io::Result<Option<u64>> {
+    let mut buf = [0u8; 64 * 1024];
+    let mut pos = start;
+    let probe_limit = limit.min(start.saturating_add(max_probe_bytes));
+    while pos < probe_limit {
+        let to_read = ((probe_limit - pos) as usize).min(buf.len());
+        let n = pread_at_unix(file, pos, &mut buf[..to_read])?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if let Some(rel) = find_lf_fast(&buf[..n]) {
+            return Ok(Some(pos + rel as u64));
+        }
+        pos += n as u64;
+    }
+    Ok(None)
+}
+
+#[cfg(any(
+    test,
+    not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))
+))]
+#[inline(always)]
+pub(crate) fn zero_byte_mask(x: u64) -> u64 {
+    x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
+}
+
+#[cfg(any(
+    test,
+    not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))
+))]
+#[inline]
+pub(crate) fn find_lf_swar(b: &[u8]) -> Option<usize> {
+    const LF_MASK: u64 = 0x0A0A_0A0A_0A0A_0A0A;
+    let len = b.len();
+    let mut i = 0usize;
+    while i + 8 <= len {
+        let chunk = u64::from_le_bytes([
+            b[i],
+            b[i + 1],
+            b[i + 2],
+            b[i + 3],
+            b[i + 4],
+            b[i + 5],
+            b[i + 6],
+            b[i + 7],
+        ]);
+        let hit = zero_byte_mask(chunk ^ LF_MASK);
+        if hit != 0 {
+            return Some(i + (hit.trailing_zeros() >> 3) as usize);
+        }
+        i += 8;
+    }
+    while i < len {
+        if b[i] == b'\n' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+#[inline(always)]
+pub(crate) fn find_lf_fast(b: &[u8]) -> Option<usize> {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        use std::arch::x86_64::*;
+        let len = b.len();
+        let ptr = b.as_ptr();
+        let nl = _mm_set1_epi8(b'\n' as i8);
+        let mut i = 0usize;
+        while i + 32 <= len {
+            let v0 = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+            let v1 = _mm_loadu_si128(ptr.add(i + 16) as *const __m128i);
+            let m0 = _mm_movemask_epi8(_mm_cmpeq_epi8(v0, nl)) as u32;
+            let m1 = _mm_movemask_epi8(_mm_cmpeq_epi8(v1, nl)) as u32;
+            let m = m0 | (m1 << 16);
+            if m != 0 {
+                return Some(i + m.trailing_zeros() as usize);
+            }
+            i += 32;
+        }
+        while i + 16 <= len {
+            let v0 = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+            let m0 = _mm_movemask_epi8(_mm_cmpeq_epi8(v0, nl)) as u32;
+            if m0 != 0 {
+                return Some(i + m0.trailing_zeros() as usize);
+            }
+            i += 16;
+        }
+        while i < len {
+            if *ptr.add(i) == b'\n' {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    unsafe {
+        use std::arch::aarch64::*;
+        let len = b.len();
+        let ptr = b.as_ptr();
+        let nl = vdupq_n_u8(b'\n');
+        let mut i = 0usize;
+        while i + 16 <= len {
+            let v = vld1q_u8(ptr.add(i));
+            let eq = vceqq_u8(v, nl);
+            if vmaxvq_u8(eq) != 0 {
+                let mask = vget_lane_u64(
+                    vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(eq), 4)),
+                    0,
+                );
+                return Some(i + (mask.trailing_zeros() >> 2) as usize);
+            }
+            i += 16;
+        }
+        while i < len {
+            if *ptr.add(i) == b'\n' {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    )))]
+    {
+        find_lf_swar(b)
+    }
+}

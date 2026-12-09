@@ -10,12 +10,21 @@ use std::sync::Mutex;
 use std::thread;
 
 use crate::json::{
-    is_js_whitespace, p_parse_object_members_with_stack, p_scan_number_strict, p_skip_ws,
-    trim_ascii, write_json_str, write_opt_json_str, JsonParser,
+    a_advance_escape, a_decode_json_str, a_decode_json_str_cow_known, a_parse_u64_val, a_utf16_len, a_validate_utf8_char, is_js_whitespace, p_parse_object_members_with_stack, p_scan_number_strict, p_skip_ws, trim_ascii, write_json_str, write_opt_json_str,
 };
-use crate::platform::{file_stamp, open_regular_nofollow, SafeOpen};
+use crate::platform::{
+    BatchMemoryBudget, BatchWorkerGuard, SafeOpen, file_stamp, find_lf_fast, open_regular_nofollow,
+};
 #[cfg(unix)]
-use crate::platform::{file_dev_ino, pread_at_unix};
+use crate::platform::{file_dev_ino, find_next_newline_bounded, pread_at_unix};
+#[cfg(any(
+    test,
+    not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))
+))]
+use crate::platform::zero_byte_mask;
 
 pub(crate) const DEFAULT_MAX_RETAINED_BYTES: usize = 128 * 1024 * 1024;
 const ARTIFACT_READ_BUF_SIZE: usize = 256 * 1024;
@@ -24,201 +33,6 @@ const ARTIFACT_JS_STREAM_CHUNK_BYTES: u64 = 64 * 1024;
 const ARTIFACT_SINGLE_FILE_MT_MIN_BYTES: u64 = 4 * 1024 * 1024;
 
 // ---------- Cold session artifact library scanner (`scan-artifacts`) ----------
-
-#[cfg(any(
-    test,
-    not(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_endian = "little")
-    ))
-))]
-#[inline(always)]
-fn zero_byte_mask(x: u64) -> u64 {
-    x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
-}
-
-#[cfg(any(
-    test,
-    not(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_endian = "little")
-    ))
-))]
-#[inline]
-fn find_lf_swar(b: &[u8]) -> Option<usize> {
-    const LF_MASK: u64 = 0x0A0A_0A0A_0A0A_0A0A;
-    let len = b.len();
-    let mut i = 0usize;
-    while i + 8 <= len {
-        let chunk = u64::from_le_bytes([
-            b[i],
-            b[i + 1],
-            b[i + 2],
-            b[i + 3],
-            b[i + 4],
-            b[i + 5],
-            b[i + 6],
-            b[i + 7],
-        ]);
-        let hit = zero_byte_mask(chunk ^ LF_MASK);
-        if hit != 0 {
-            return Some(i + (hit.trailing_zeros() >> 3) as usize);
-        }
-        i += 8;
-    }
-    while i < len {
-        if b[i] == b'\n' {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-#[inline(always)]
-fn find_lf_fast(b: &[u8]) -> Option<usize> {
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        use std::arch::x86_64::*;
-        let len = b.len();
-        let ptr = b.as_ptr();
-        let nl = _mm_set1_epi8(b'\n' as i8);
-        let mut i = 0usize;
-        while i + 32 <= len {
-            let v0 = _mm_loadu_si128(ptr.add(i) as *const __m128i);
-            let v1 = _mm_loadu_si128(ptr.add(i + 16) as *const __m128i);
-            let m0 = _mm_movemask_epi8(_mm_cmpeq_epi8(v0, nl)) as u32;
-            let m1 = _mm_movemask_epi8(_mm_cmpeq_epi8(v1, nl)) as u32;
-            let m = m0 | (m1 << 16);
-            if m != 0 {
-                return Some(i + m.trailing_zeros() as usize);
-            }
-            i += 32;
-        }
-        while i + 16 <= len {
-            let v0 = _mm_loadu_si128(ptr.add(i) as *const __m128i);
-            let m0 = _mm_movemask_epi8(_mm_cmpeq_epi8(v0, nl)) as u32;
-            if m0 != 0 {
-                return Some(i + m0.trailing_zeros() as usize);
-            }
-            i += 16;
-        }
-        while i < len {
-            if *ptr.add(i) == b'\n' {
-                return Some(i);
-            }
-            i += 1;
-        }
-        None
-    }
-
-    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-    unsafe {
-        use std::arch::aarch64::*;
-        let len = b.len();
-        let ptr = b.as_ptr();
-        let nl = vdupq_n_u8(b'\n');
-        let mut i = 0usize;
-        while i + 16 <= len {
-            let v = vld1q_u8(ptr.add(i));
-            let eq = vceqq_u8(v, nl);
-            if vmaxvq_u8(eq) != 0 {
-                let mask = vget_lane_u64(
-                    vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(eq), 4)),
-                    0,
-                );
-                return Some(i + (mask.trailing_zeros() >> 2) as usize);
-            }
-            i += 16;
-        }
-        while i < len {
-            if *ptr.add(i) == b'\n' {
-                return Some(i);
-            }
-            i += 1;
-        }
-        None
-    }
-
-    #[cfg(not(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_endian = "little")
-    )))]
-    {
-        find_lf_swar(b)
-    }
-}
-
-// Strict RFC 3629 multi-byte UTF-8 validator for a single lead byte >= 0x80.
-#[inline(never)]
-fn a_validate_utf8_char(b: &[u8], i: usize) -> Option<usize> {
-    let c0 = b[i];
-    if c0 < 0xC2 {
-        return None;
-    }
-    if c0 < 0xE0 {
-        if i + 1 < b.len() && (b[i + 1] & 0xC0) == 0x80 {
-            return Some(i + 2);
-        }
-        return None;
-    }
-    if c0 < 0xF0 {
-        if i + 2 >= b.len() {
-            return None;
-        }
-        let c1 = b[i + 1];
-        let c2 = b[i + 2];
-        if (c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 {
-            return None;
-        }
-        if (c0 == 0xE0 && c1 < 0xA0) || (c0 == 0xED && c1 >= 0xA0) {
-            return None;
-        }
-        return Some(i + 3);
-    }
-    if c0 <= 0xF4 {
-        if i + 3 >= b.len() {
-            return None;
-        }
-        let c1 = b[i + 1];
-        let c2 = b[i + 2];
-        let c3 = b[i + 3];
-        if (c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 || (c3 & 0xC0) != 0x80 {
-            return None;
-        }
-        if (c0 == 0xF0 && c1 < 0x90) || (c0 == 0xF4 && c1 >= 0x90) {
-            return None;
-        }
-        return Some(i + 4);
-    }
-    None
-}
-
-#[inline(always)]
-fn a_advance_escape(b: &[u8], backslash_idx: usize) -> Option<usize> {
-    let i = backslash_idx + 1;
-    let len = b.len();
-    if i >= len {
-        return None;
-    }
-    match b[i] {
-        b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => Some(i + 1),
-        b'u' => {
-            if i + 4 >= len {
-                return None;
-            }
-            if !b[i + 1].is_ascii_hexdigit()
-                || !b[i + 2].is_ascii_hexdigit()
-                || !b[i + 3].is_ascii_hexdigit()
-                || !b[i + 4].is_ascii_hexdigit()
-            {
-                return None;
-            }
-            Some(i + 5)
-        }
-        _ => None,
-    }
-}
 
 #[cfg(any(
     test,
@@ -860,57 +674,6 @@ struct ArtifactPartitionResult {
     truncated: bool,
 }
 
-struct BatchMemoryBudget<'a> {
-    global_retained: &'a AtomicUsize,
-    active_workers: &'a AtomicUsize,
-}
-
-struct BatchWorkerGuard<'a> {
-    budget: &'a BatchMemoryBudget<'a>,
-    held_bytes: usize,
-    pending_local: usize,
-    batch_quantum: usize,
-}
-
-impl<'a> BatchWorkerGuard<'a> {
-    fn enter(budget: &'a BatchMemoryBudget<'a>, max_retained_bytes: usize) -> Self {
-        budget.active_workers.fetch_add(1, Ordering::Relaxed);
-        Self {
-            budget,
-            held_bytes: 0,
-            pending_local: 0,
-            batch_quantum: (max_retained_bytes / 32).clamp(1, 64 * 1024),
-        }
-    }
-
-    #[inline(always)]
-    fn try_reserve(&mut self, delta: usize, max_retained_bytes: usize) -> bool {
-        self.pending_local = self.pending_local.saturating_add(delta);
-        if self.pending_local < self.batch_quantum {
-            return true;
-        }
-        self.flush_and_check(max_retained_bytes)
-    }
-
-    fn flush_and_check(&mut self, max_retained_bytes: usize) -> bool {
-        let flush = self.pending_local;
-        if flush == 0 {
-            return true;
-        }
-        self.pending_local = 0;
-        let prev = self
-            .budget
-            .global_retained
-            .fetch_add(flush, Ordering::Relaxed);
-        self.held_bytes = self.held_bytes.saturating_add(flush);
-        let after = prev.saturating_add(flush);
-        if after > max_retained_bytes && self.budget.active_workers.load(Ordering::Relaxed) > 1 {
-            return false;
-        }
-        true
-    }
-}
-
 impl<'a> Drop for BatchWorkerGuard<'a> {
     fn drop(&mut self) {
         if self.held_bytes > 0 {
@@ -931,69 +694,6 @@ enum ParsedArtifactLine {
 pub(crate) enum ArtifactScanError {
     Usage(String),
     Io(io::Error),
-}
-
-#[inline(always)]
-fn a_utf16_len(s: &str) -> usize {
-    if s.is_ascii() {
-        s.len()
-    } else {
-        s.chars().map(char::len_utf16).sum()
-    }
-}
-
-// Decodes a validated JSON string slice; returns None for non-strings or lone surrogates.
-fn a_decode_json_str(raw: &[u8]) -> Option<String> {
-    if raw.len() < 2 || raw[0] != b'"' || raw[raw.len() - 1] != b'"' {
-        return None;
-    }
-    let inner = &raw[1..raw.len() - 1];
-    if !inner.contains(&b'\\') {
-        let s = std::str::from_utf8(inner).ok()?;
-        return Some(s.to_string());
-    }
-    let mut parser = JsonParser::new(raw);
-    let s = parser.parse_string().ok()?;
-    parser.skip_ws();
-    if parser.i != raw.len() {
-        return None;
-    }
-    Some(s)
-}
-
-// Decodes a validated JSON string slice as a borrowed &str when unescaped, else owned String.
-enum BorrowedOrOwnedStr<'a> {
-    Borrowed(&'a str),
-    Owned(String),
-}
-
-impl<'a> BorrowedOrOwnedStr<'a> {
-    #[inline(always)]
-    fn as_str(&self) -> &str {
-        match self {
-            BorrowedOrOwnedStr::Borrowed(s) => s,
-            BorrowedOrOwnedStr::Owned(s) => s.as_str(),
-        }
-    }
-}
-
-#[inline]
-fn a_decode_json_str_cow_known(raw: &[u8], has_escape: bool) -> Option<BorrowedOrOwnedStr<'_>> {
-    if raw.len() < 2 || raw[0] != b'"' || raw[raw.len() - 1] != b'"' {
-        return None;
-    }
-    if !has_escape {
-        let s = std::str::from_utf8(&raw[1..raw.len() - 1]).ok()?;
-        return Some(BorrowedOrOwnedStr::Borrowed(s));
-    }
-    a_decode_json_str(raw).map(BorrowedOrOwnedStr::Owned)
-}
-
-fn a_parse_u64_val(raw: &[u8]) -> Option<u64> {
-    if raw.is_empty() || raw[0] == b'-' {
-        return None;
-    }
-    std::str::from_utf8(raw).ok()?.parse::<u64>().ok()
 }
 
 fn parse_artifact_scan_request_line(line: &[u8]) -> Result<ArtifactScanRequest, String> {
@@ -1688,30 +1388,6 @@ fn scan_artifact_range_sequential(
     }
 
     Ok((arena, first_meta))
-}
-
-#[cfg(unix)]
-fn find_next_newline_bounded(
-    file: &File,
-    start: u64,
-    limit: u64,
-    max_probe_bytes: u64,
-) -> io::Result<Option<u64>> {
-    let mut buf = [0u8; 64 * 1024];
-    let mut pos = start;
-    let probe_limit = limit.min(start.saturating_add(max_probe_bytes));
-    while pos < probe_limit {
-        let to_read = ((probe_limit - pos) as usize).min(buf.len());
-        let n = pread_at_unix(file, pos, &mut buf[..to_read])?;
-        if n == 0 {
-            return Ok(None);
-        }
-        if let Some(rel) = find_lf_fast(&buf[..n]) {
-            return Ok(Some(pos + rel as u64));
-        }
-        pos += n as u64;
-    }
-    Ok(None)
 }
 
 #[cfg(unix)]
@@ -2651,6 +2327,7 @@ pub(crate) fn cmd_scan_artifacts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::find_lf_swar;
     use crate::json::{p_scan_str_strict, p_skip_val_strict};
 
     #[test]

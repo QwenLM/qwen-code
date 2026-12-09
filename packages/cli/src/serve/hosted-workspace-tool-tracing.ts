@@ -6,7 +6,12 @@
 
 import type { Part } from '@google/genai';
 import { context as otelContext, trace, type Span } from '@opentelemetry/api';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
+import {
+  addToolArgumentsAttributes,
+  addToolCallResultAttributes,
+} from '@qwen-code/qwen-code-core/telemetry/detailed-span-attributes.js';
 import {
   endSubagentSpan,
   endToolBlockedOnUserSpan,
@@ -36,10 +41,18 @@ export interface HostedSubagentTraceOptions {
 export class HostedToolSpanTracker {
   private readonly activeToolSpans = new Map<string, Span>();
   private blockedSpan?: Span;
+  private config?: Config;
 
   constructor(private readonly getPromptId: () => string) {}
 
-  ensureToolSpan(call: Pick<ToolCallRequestInfo, 'name' | 'callId'>): Span {
+  setConfig(config: Config | undefined): void {
+    this.config = config;
+  }
+
+  ensureToolSpan(
+    call: Pick<ToolCallRequestInfo, 'name' | 'callId'> &
+      Partial<Pick<ToolCallRequestInfo, 'args'>>,
+  ): Span {
     let span = this.activeToolSpans.get(call.callId);
     if (!span) {
       span = startToolSpan(
@@ -49,6 +62,9 @@ export class HostedToolSpanTracker {
         this.getPromptId(),
       );
       this.activeToolSpans.set(call.callId, span);
+      if (this.config && call.args !== undefined) {
+        addToolArgumentsAttributes(this.config, span, call.args);
+      }
     }
     return span;
   }
@@ -91,6 +107,9 @@ export class HostedToolSpanTracker {
     producedParts: () => readonly Part[],
   ): Promise<void> {
     const toolSpan = this.ensureToolSpan(call);
+    if (this.config && call.args !== undefined) {
+      addToolArgumentsAttributes(this.config, toolSpan, call.args);
+    }
     let execSpan: Span | undefined;
     let thrown: unknown;
     let hasThrown = false;
@@ -130,6 +149,9 @@ export class HostedToolSpanTracker {
         const parts = producedParts();
         const responseObj = parts.find((part) => part.functionResponse)
           ?.functionResponse?.response as Record<string, unknown> | undefined;
+        if (this.config && responseObj !== undefined) {
+          addToolCallResultAttributes(this.config, toolSpan, responseObj);
+        }
         const execStatus =
           typeof responseObj?.['executionStatus'] === 'string'
             ? responseObj['executionStatus']
@@ -166,7 +188,8 @@ export class HostedToolSpanTracker {
   }
 
   async runBlockedOnUser<T>(
-    call: Pick<ToolCallRequestInfo, 'name' | 'callId'>,
+    call: Pick<ToolCallRequestInfo, 'name' | 'callId'> &
+      Partial<Pick<ToolCallRequestInfo, 'args'>>,
     fn: (setDecision: (decision: ToolBlockedDecision) => void) => Promise<T>,
   ): Promise<T> {
     const toolSpan = this.ensureToolSpan(call);

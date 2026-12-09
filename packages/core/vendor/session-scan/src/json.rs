@@ -1183,3 +1183,137 @@ pub(crate) fn days_in_month(year: i64, month: i64) -> i64 {
 pub(crate) fn is_leap_year(year: i64) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 }
+
+// Decodes a validated JSON string slice as a borrowed &str when unescaped, else owned String.
+pub(crate) enum BorrowedOrOwnedStr<'a> {
+    Borrowed(&'a str),
+    Owned(String),
+}
+
+impl<'a> BorrowedOrOwnedStr<'a> {
+    #[inline(always)]
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            BorrowedOrOwnedStr::Borrowed(s) => s,
+            BorrowedOrOwnedStr::Owned(s) => s.as_str(),
+        }
+    }
+}
+
+#[inline(always)]
+pub(crate) fn a_utf16_len(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.chars().map(char::len_utf16).sum()
+    }
+}
+
+// Decodes a validated JSON string slice; returns None for non-strings or lone surrogates.
+pub(crate) fn a_decode_json_str(raw: &[u8]) -> Option<String> {
+    if raw.len() < 2 || raw[0] != b'"' || raw[raw.len() - 1] != b'"' {
+        return None;
+    }
+    let inner = &raw[1..raw.len() - 1];
+    if !inner.contains(&b'\\') {
+        let s = std::str::from_utf8(inner).ok()?;
+        return Some(s.to_string());
+    }
+    let mut parser = JsonParser::new(raw);
+    let s = parser.parse_string().ok()?;
+    parser.skip_ws();
+    if parser.i != raw.len() {
+        return None;
+    }
+    Some(s)
+}
+
+#[inline]
+pub(crate) fn a_decode_json_str_cow_known(raw: &[u8], has_escape: bool) -> Option<BorrowedOrOwnedStr<'_>> {
+    if raw.len() < 2 || raw[0] != b'"' || raw[raw.len() - 1] != b'"' {
+        return None;
+    }
+    if !has_escape {
+        let s = std::str::from_utf8(&raw[1..raw.len() - 1]).ok()?;
+        return Some(BorrowedOrOwnedStr::Borrowed(s));
+    }
+    a_decode_json_str(raw).map(BorrowedOrOwnedStr::Owned)
+}
+
+pub(crate) fn a_parse_u64_val(raw: &[u8]) -> Option<u64> {
+    if raw.is_empty() || raw[0] == b'-' {
+        return None;
+    }
+    std::str::from_utf8(raw).ok()?.parse::<u64>().ok()
+}
+
+// Strict RFC 3629 multi-byte UTF-8 validator for a single lead byte >= 0x80.
+#[inline(never)]
+pub(crate) fn a_validate_utf8_char(b: &[u8], i: usize) -> Option<usize> {
+    let c0 = b[i];
+    if c0 < 0xC2 {
+        return None;
+    }
+    if c0 < 0xE0 {
+        if i + 1 < b.len() && (b[i + 1] & 0xC0) == 0x80 {
+            return Some(i + 2);
+        }
+        return None;
+    }
+    if c0 < 0xF0 {
+        if i + 2 >= b.len() {
+            return None;
+        }
+        let c1 = b[i + 1];
+        let c2 = b[i + 2];
+        if (c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 {
+            return None;
+        }
+        if (c0 == 0xE0 && c1 < 0xA0) || (c0 == 0xED && c1 >= 0xA0) {
+            return None;
+        }
+        return Some(i + 3);
+    }
+    if c0 <= 0xF4 {
+        if i + 3 >= b.len() {
+            return None;
+        }
+        let c1 = b[i + 1];
+        let c2 = b[i + 2];
+        let c3 = b[i + 3];
+        if (c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 || (c3 & 0xC0) != 0x80 {
+            return None;
+        }
+        if (c0 == 0xF0 && c1 < 0x90) || (c0 == 0xF4 && c1 >= 0x90) {
+            return None;
+        }
+        return Some(i + 4);
+    }
+    None
+}
+
+#[inline(always)]
+pub(crate) fn a_advance_escape(b: &[u8], backslash_idx: usize) -> Option<usize> {
+    let i = backslash_idx + 1;
+    let len = b.len();
+    if i >= len {
+        return None;
+    }
+    match b[i] {
+        b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => Some(i + 1),
+        b'u' => {
+            if i + 4 >= len {
+                return None;
+            }
+            if !b[i + 1].is_ascii_hexdigit()
+                || !b[i + 2].is_ascii_hexdigit()
+                || !b[i + 3].is_ascii_hexdigit()
+                || !b[i + 4].is_ascii_hexdigit()
+            {
+                return None;
+            }
+            Some(i + 5)
+        }
+        _ => None,
+    }
+}
