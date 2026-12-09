@@ -190,11 +190,12 @@ function parseWorkflowPermissions(source, file) {
           line.slice(4).replace(/^(['"]?)uses\1\s*:/, ''),
         );
         // Fail closed on `uses` shapes this dependency-free parser cannot
-        // resolve: block scalars (`uses: >-` / `uses: |`) and anchors/aliases
-        // (`uses: *precheck`) are valid YAML that GitHub folds into a real
-        // local call, but only the indicator is captured here, so the value
-        // would otherwise silently drop out of checked/skipped/errors.
-        if (!rawUses || /^[|>&*]/.test(rawUses)) {
+        // resolve: block scalars (`uses: >-` / `uses: |`), anchors/aliases
+        // (`uses: *precheck`), and explicit tags (`uses: !!str ...`) are valid
+        // YAML that GitHub folds into a real local call, but only the
+        // indicator is captured here, so the value would otherwise silently
+        // drop out of checked/skipped/errors.
+        if (!rawUses || /^[|>&*!]/.test(rawUses)) {
           throw new Error(
             `${file}: unsupported uses value '${rawUses || ''}' in job '${currentJob.name}'`,
           );
@@ -583,6 +584,7 @@ describe('reusable workflow permissions contract', () => {
     const cases = [
       ['folded_caller', ['    uses: >-', '      ./.github/workflows/leaf.yml']],
       ['alias_caller', ['    uses: *precheck']],
+      ['tagged_caller', ['    uses: !!str ./.github/workflows/leaf.yml']],
     ];
     for (const [jobName, usesLines] of cases) {
       const dir = mkdtempSync(
