@@ -21,7 +21,7 @@ import {
   CHANNEL_DELIVERY_IPC_TIMEOUT_MS,
   MAX_CHANNEL_DELIVERIES_IN_FLIGHT,
   type ChannelDeliveryRequest,
-} from '../runtime/channel-delivery-ipc.js';
+} from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
 import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
 
 // `tls.getCACertificates` arrives in Node 22.15, while engines still allow
