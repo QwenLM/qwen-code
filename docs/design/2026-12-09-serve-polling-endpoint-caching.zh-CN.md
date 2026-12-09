@@ -37,9 +37,9 @@
 - **失效策略**：
   - **仓库与全局指纹（`repoFingerprint`）**：通过异步 `statSigAsync`（`ino:size:mtimeMs:ctimeMs` 或 `'missing'`）覆盖：
     - `<gitDir>/index`（不带 `--no-index` 的 `git check-ignore` 不会将已跟踪文件判为忽略，因此 `git add` / `git rm` / `git checkout` 变更须立即失效）。
-    - `<commonDir>/info/exclude`、`<commonDir>/info/sparse-checkout`、`<commonDir>/config`；当 `gitDir !== commonDir`（linked worktree）时额外覆盖 `<gitDir>/info/exclude`、`<gitDir>/info/sparse-checkout`、`<gitDir>/config.worktree`。
+    - `<commonDir>/info/exclude`、`<commonDir>/info/sparse-checkout`、`<commonDir>/config`、`<gitDir>/config.worktree`（主 worktree 与 linked worktree 均无条件包含，因为开启 `extensions.worktreeConfig=true` 后 Git 在主 worktree 也会读取 `.git/config.worktree`）；当 `gitDir !== commonDir` 时额外覆盖 `<gitDir>/info/exclude` 与 `<gitDir>/info/sparse-checkout`。
     - 系统与全局配置/忽略文件：`/etc/gitconfig`（POSIX）、`<effectiveHome>/.gitconfig`、`<effectiveHome>/.config/git/config`、`<effectiveHome>/.config/git/ignore`。
-    - 从上述所有存在的配置文件中解析显式 `core.excludesFile`，并对 `[include]` / `[includeIf]` 的 `path` 进行有界展开（最大深度 2、最多 16 个文件、单文件不超过 64 KiB、以 `O_NONBLOCK` 非阻塞打开常规文件）。所有被包含配置文件及解析出的 `core.excludesFile` 目标文件均计入 `repoFingerprint`；遇到不可读、超限或过深嵌套时 fail-open 跳过缓存。
+    - 从上述所有存在的配置文件中解析显式 `core.excludesFile`，并对 `[include]` / `[includeIf]` 的 `path` 进行有界展开（最大深度 2、最多 16 个文件、单文件不超过 64 KiB、以 `O_NONBLOCK` 非阻塞打开加 `handle.stat().isFile()` 校验以兼容软链 dotfiles，而 `.git` 与 `commondir` 指针使用 `lstat` + `O_NOFOLLOW` 拒绝软链）。解析后的配置图按 `(repoRoot, realCwd, gitDir, commonDir, effectiveHome)` 做有界 LRU（64）记忆，所有配置文件 `statSig` 未变时热路径零 `open`/`read`/解析开销；所有被包含配置文件及解析出的 `core.excludesFile` 目标文件均计入 `repoFingerprint`，遇到不可读、超限或过深嵌套时 fail-open 跳过缓存。
   - **逐路径嵌套 `.gitignore` 指纹（`dirGitignoreSig`）**：收集从 `repoRoot` 到 `realCwd` 及每条待查路径父目录的唯一祖先目录集合（上限 `MAX_ANCESTOR_GITIGNORE_STATS = 128`，超限 fail-open 跳过缓存），对每个祖先目录的 `<dir>/.gitignore` 执行不跟随软链的 `statSigAsync(..., false)`。根或任意嵌套 `.gitignore` 的新建、编辑、删除都会立即使受影响路径失效。
   - **TTL 与内存上限**：`GIT_IGNORED_CACHE_TTL_MS = 10_000`（兜底不触发 `.gitignore` 与 `<gitDir>/index` 变化的罕见拓扑变更，如目录转为软链/子模块或新建同名目录），最多缓存 64 个仓库桶（LRU）、每桶最多 1,024 条路径（LRU）。
   - **不完整结果绝不写入缓存**：请求被中止、非 Git 目录（`resolveGitDirsAsync` 返回 `null`）或二分排查触及 32 次探测上限时，均不写入缓存。

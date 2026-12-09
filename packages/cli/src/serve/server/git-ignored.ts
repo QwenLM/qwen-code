@@ -41,10 +41,17 @@ interface RepoIgnoreCacheBucket {
   paths: Map<string, CachedPathVerdict>;
 }
 
+interface CachedGitConfigGraph {
+  configFileSigs: Array<{ path: string; sig: string }>;
+  excludesPaths: string[];
+}
+
 const gitIgnoredCache = new Map<string, RepoIgnoreCacheBucket>();
+const gitConfigGraphCache = new Map<string, CachedGitConfigGraph>();
 
 export function clearGitIgnoredCacheForTesting(): void {
   gitIgnoredCache.clear();
+  gitConfigGraphCache.clear();
 }
 
 export function isGitIgnorePaths(value: unknown): value is string[] {
@@ -147,13 +154,25 @@ type BoundedReadResult =
   | { kind: 'missing' }
   | { kind: 'unreadable' };
 
+/**
+ * Bounded non-blocking regular-file reader. Uses `O_NOFOLLOW` when
+ * `followSymlinks` is false (`.git` / `commondir` pointers), while gitconfig
+ * reads allow symlinked dotfiles (e.g. `~/.gitconfig -> ~/dotfiles/.gitconfig`)
+ * under `O_NONBLOCK` + `handle.stat().isFile()` + byte cap. On Windows,
+ * `O_NOFOLLOW` and `O_NONBLOCK` are undefined (0) and the post-open `isFile()`
+ * plus `maxBytes + 1` read cap still bound special/oversized files.
+ */
 async function readBoundedRegularFileAsync(
   filePath: string,
   maxBytes: number,
+  followSymlinks: boolean,
 ): Promise<BoundedReadResult> {
   let handle: fs.promises.FileHandle | null = null;
   try {
-    const flags = (fs.constants.O_RDONLY ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    const flags =
+      (fs.constants.O_RDONLY ?? 0) |
+      (followSymlinks ? 0 : (fs.constants.O_NOFOLLOW ?? 0)) |
+      (fs.constants.O_NONBLOCK ?? 0);
     handle = await fs.promises.open(filePath, flags);
     const st = await handle.stat();
     if (!st.isFile() || st.size > maxBytes) {
@@ -201,7 +220,7 @@ async function resolveGitDirsAsync(cwd: string): Promise<GitRepoDirs | null> {
     const dotGit = path.join(dir, '.git');
     let st: fs.Stats | null = null;
     try {
-      st = await fs.promises.stat(dotGit);
+      st = await fs.promises.lstat(dotGit);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException | undefined)?.code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') {
@@ -210,6 +229,9 @@ async function resolveGitDirsAsync(cwd: string): Promise<GitRepoDirs | null> {
     }
 
     if (st) {
+      if (st.isSymbolicLink()) {
+        return null;
+      }
       if (st.isDirectory()) {
         try {
           await fs.promises.access(path.join(dotGit, 'HEAD'));
@@ -225,6 +247,7 @@ async function resolveGitDirsAsync(cwd: string): Promise<GitRepoDirs | null> {
       const ptr = await readBoundedRegularFileAsync(
         dotGit,
         MAX_GITDIR_POINTER_BYTES,
+        false,
       );
       if (ptr.kind !== 'ok') return null;
       const match = /^gitdir:\s*(\S[^\n]*?)(?:\r?\n|$)/m.exec(ptr.content);
@@ -241,6 +264,7 @@ async function resolveGitDirsAsync(cwd: string): Promise<GitRepoDirs | null> {
       const commonPtr = await readBoundedRegularFileAsync(
         path.join(gitDir, 'commondir'),
         MAX_GITDIR_POINTER_BYTES,
+        false,
       );
       if (commonPtr.kind === 'missing') {
         return { repoRoot: dir, realCwd, gitDir, commonDir: gitDir };
@@ -372,8 +396,9 @@ function expandGitPath(
       relative: false,
     };
   }
-  if (rawPath.startsWith('~')) {
-    // `~otheruser/...` requires passwd lookup; fail open.
+  if (rawPath.startsWith('~') || rawPath.startsWith('%(prefix)/')) {
+    // `~otheruser/...` requires passwd lookup and `%(prefix)/` depends on
+    // Git's compile-time install prefix; fail open.
     return { kind: 'bypass' };
   }
   if (path.isAbsolute(rawPath)) {
@@ -407,16 +432,17 @@ async function computeRepoFingerprint(
   dirs: GitRepoDirs,
   effectiveHome: string | undefined,
 ): Promise<string | null> {
-  const statTargets = new Set<string>([
+  const baseStatTargets = new Set<string>([
     path.join(dirs.gitDir, 'index'),
     path.join(dirs.commonDir, 'info', 'exclude'),
     path.join(dirs.commonDir, 'info', 'sparse-checkout'),
     path.join(dirs.commonDir, 'config'),
+    // Honored in every worktree (main and linked) when extensions.worktreeConfig=true.
+    path.join(dirs.gitDir, 'config.worktree'),
   ]);
   if (dirs.gitDir !== dirs.commonDir) {
-    statTargets.add(path.join(dirs.gitDir, 'info', 'exclude'));
-    statTargets.add(path.join(dirs.gitDir, 'info', 'sparse-checkout'));
-    statTargets.add(path.join(dirs.gitDir, 'config.worktree'));
+    baseStatTargets.add(path.join(dirs.gitDir, 'info', 'exclude'));
+    baseStatTargets.add(path.join(dirs.gitDir, 'info', 'sparse-checkout'));
   }
 
   const rootConfigs: string[] = [];
@@ -428,14 +454,50 @@ async function computeRepoFingerprint(
       path.join(effectiveHome, '.gitconfig'),
       path.join(effectiveHome, '.config', 'git', 'config'),
     );
-    statTargets.add(path.join(effectiveHome, '.config', 'git', 'ignore'));
+    baseStatTargets.add(path.join(effectiveHome, '.config', 'git', 'ignore'));
   }
-  rootConfigs.push(path.join(dirs.commonDir, 'config'));
-  if (dirs.gitDir !== dirs.commonDir) {
-    rootConfigs.push(path.join(dirs.gitDir, 'config.worktree'));
+  rootConfigs.push(
+    path.join(dirs.commonDir, 'config'),
+    path.join(dirs.gitDir, 'config.worktree'),
+  );
+
+  // Fast path: reuse the previously parsed config/include/excludesFile graph
+  // without opening or re-parsing any gitconfig file as long as every config
+  // file's stat signature is unchanged.
+  const configGraphKey = JSON.stringify([
+    dirs.repoRoot,
+    dirs.realCwd,
+    dirs.gitDir,
+    dirs.commonDir,
+    effectiveHome ?? '',
+  ]);
+  const cachedGraph = gitConfigGraphCache.get(configGraphKey);
+  if (cachedGraph) {
+    const fastTargets = new Set<string>(baseStatTargets);
+    for (const entry of cachedGraph.configFileSigs) {
+      fastTargets.add(entry.path);
+    }
+    for (const excludesPath of cachedGraph.excludesPaths) {
+      fastTargets.add(excludesPath);
+    }
+    const sortedFast = [...fastTargets].sort();
+    const fastSigs = await statPathsBounded(sortedFast, true);
+    if (
+      fastSigs &&
+      cachedGraph.configFileSigs.every(
+        (entry) => fastSigs.get(entry.path) === entry.sig,
+      )
+    ) {
+      touchLru(gitConfigGraphCache, configGraphKey, cachedGraph);
+      return sortedFast.map((t) => `${t}=${fastSigs.get(t)}`).join('\n');
+    }
+    gitConfigGraphCache.delete(configGraphKey);
   }
 
+  const statTargets = new Set<string>(baseStatTargets);
   const visitedConfigs = new Set<string>();
+  const configFileSigs: Array<{ path: string; sig: string }> = [];
+  const excludesPaths = new Set<string>();
   const queue: Array<{ filePath: string; depth: number }> = rootConfigs.map(
     (filePath) => ({ filePath, depth: 0 }),
   );
@@ -448,9 +510,19 @@ async function computeRepoFingerprint(
     visitedConfigs.add(normalized);
     statTargets.add(normalized);
 
+    let sigBefore: string;
+    try {
+      sigBefore = await statSigAsync(normalized, true);
+    } catch {
+      return null;
+    }
+    configFileSigs.push({ path: normalized, sig: sigBefore });
+    if (sigBefore === 'missing') continue;
+
     const read = await readBoundedRegularFileAsync(
       normalized,
       MAX_GIT_CONFIG_BYTES,
+      true,
     );
     if (read.kind === 'missing') continue;
     if (read.kind !== 'ok') return null;
@@ -463,10 +535,16 @@ async function computeRepoFingerprint(
       const expanded = expandGitPath(rawExcludes, effectiveHome);
       if (expanded.kind === 'bypass') return null;
       if (expanded.relative) {
-        statTargets.add(path.resolve(dirs.repoRoot, expanded.resolved));
-        statTargets.add(path.resolve(dirs.realCwd, expanded.resolved));
+        const fromRoot = path.resolve(dirs.repoRoot, expanded.resolved);
+        const fromCwd = path.resolve(dirs.realCwd, expanded.resolved);
+        statTargets.add(fromRoot);
+        statTargets.add(fromCwd);
+        excludesPaths.add(fromRoot);
+        excludesPaths.add(fromCwd);
       } else {
-        statTargets.add(path.resolve(expanded.resolved));
+        const abs = path.resolve(expanded.resolved);
+        statTargets.add(abs);
+        excludesPaths.add(abs);
       }
     }
 
@@ -490,6 +568,16 @@ async function computeRepoFingerprint(
   const sortedTargets = [...statTargets].sort();
   const sigs = await statPathsBounded(sortedTargets, true);
   if (!sigs) return null;
+
+  // Store the parsed config graph only when no config file mutated mid-parse.
+  if (configFileSigs.every((entry) => sigs.get(entry.path) === entry.sig)) {
+    setBoundedLru(
+      gitConfigGraphCache,
+      configGraphKey,
+      { configFileSigs, excludesPaths: [...excludesPaths] },
+      MAX_REPO_CACHE_ENTRIES,
+    );
+  }
   return sortedTargets.map((t) => `${t}=${sigs.get(t)}`).join('\n');
 }
 
@@ -741,7 +829,11 @@ export async function getGitIgnoredPaths(
     verdicts.set(p, missIgnoredSet.has(p));
   }
 
-  if (complete && !requestSignal.aborted) {
+  if (
+    complete &&
+    !requestSignal.aborted &&
+    misses.every((p) => perPathSig.has(p))
+  ) {
     const writeNow = Date.now();
     const current = gitIgnoredCache.get(bucketKey);
     let targetBucket: RepoIgnoreCacheBucket;
@@ -773,15 +865,12 @@ export async function getGitIgnoredPaths(
     }
 
     for (const p of misses) {
-      const dirGitignoreSig = perPathSig.get(p);
-      if (dirGitignoreSig !== undefined) {
-        setBoundedLru(
-          targetBucket.paths,
-          p,
-          { ignored: missIgnoredSet.has(p), dirGitignoreSig },
-          MAX_CACHED_PATHS_PER_REPO,
-        );
-      }
+      setBoundedLru(
+        targetBucket.paths,
+        p,
+        { ignored: missIgnoredSet.has(p), dirGitignoreSig: perPathSig.get(p)! },
+        MAX_CACHED_PATHS_PER_REPO,
+      );
     }
   }
 

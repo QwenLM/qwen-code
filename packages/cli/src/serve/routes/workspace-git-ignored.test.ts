@@ -5,6 +5,7 @@
  */
 
 import { execFile, execFileSync } from 'node:child_process';
+import nodeFs from 'node:fs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -768,6 +769,81 @@ describe('getGitIgnoredPaths caching and invalidation', () => {
     expect(await getGitIgnoredPaths(wt, ['item.wt'], envB)).toEqual([
       'item.wt',
     ]);
+
+    // Main worktree `.git/config.worktree` and its `core.excludesFile` also
+    // invalidate immediately (both creating config.worktree and editing its
+    // target excludes file).
+    const mainExcludes = path.join(directory, 'main-wt-excludes');
+    await fs.writeFile(mainExcludes, '*.mainwt\n');
+    expect(await getGitIgnoredPaths(repo, ['m.mainwt', 'm.foo'], envB)).toEqual(
+      [],
+    );
+    execFileSync(
+      'git',
+      ['config', '--worktree', 'core.excludesFile', mainExcludes],
+      { cwd: repo },
+    );
+    expect(await getGitIgnoredPaths(repo, ['m.mainwt', 'm.foo'], envB)).toEqual(
+      ['m.mainwt'],
+    );
+    await fs.writeFile(mainExcludes, '*.mainwt\n*.foo\n');
+    expect(await getGitIgnoredPaths(repo, ['m.mainwt', 'm.foo'], envB)).toEqual(
+      ['m.mainwt', 'm.foo'],
+    );
+  });
+
+  it('reuses parsed config graph without re-opening unchanged gitconfigs, supports symlinked dotfiles, and fails open on symlinked .git pointers', async () => {
+    const homeSym = path.join(directory, 'home-sym');
+    const dotfiles = path.join(directory, 'dotfiles');
+    await fs.mkdir(homeSym);
+    await fs.mkdir(dotfiles);
+    const symExcludes = path.join(dotfiles, 'global-ignore');
+    await fs.writeFile(symExcludes, '*.dot\n');
+    const realGitconfig = path.join(dotfiles, 'gitconfig');
+    await fs.writeFile(
+      realGitconfig,
+      `[core]\nexcludesFile = ${symExcludes}\n`,
+    );
+    await fs.symlink(realGitconfig, path.join(homeSym, '.gitconfig'));
+    const envSym = { ...process.env, HOME: homeSym };
+
+    const exec = vi.mocked(execFile);
+    exec.mockClear();
+    const openSpy = vi.spyOn(nodeFs.promises, 'open');
+
+    // Cold call parses symlinked ~/.gitconfig and caches both graph and verdict.
+    expect(await getGitIgnoredPaths(repo, ['a.dot', 'b.dot2'], envSym)).toEqual(
+      ['a.dot'],
+    );
+    expect(exec).toHaveBeenCalledTimes(1);
+    const opensAfterCold = openSpy.mock.calls.length;
+    expect(opensAfterCold).toBeGreaterThan(0);
+
+    // Warm hit must not spawn git OR re-open/re-parse unchanged gitconfigs.
+    expect(await getGitIgnoredPaths(repo, ['a.dot', 'b.dot2'], envSym)).toEqual(
+      ['a.dot'],
+    );
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(openSpy.mock.calls.length).toBe(opensAfterCold);
+
+    // Editing the symlinked dotfiles excludes target invalidates immediately.
+    await fs.writeFile(symExcludes, '*.dot\n*.dot2\n');
+    expect(await getGitIgnoredPaths(repo, ['a.dot', 'b.dot2'], envSym)).toEqual(
+      ['a.dot', 'b.dot2'],
+    );
+    expect(exec).toHaveBeenCalledTimes(2);
+
+    // A symlinked `.git` pointer fails open (bypasses cache rather than caching
+    // through an unverified symlink pointer).
+    const symCheckout = path.join(directory, 'sym-checkout');
+    await fs.mkdir(symCheckout);
+    const realPtr = path.join(directory, 'dotgit-ptr');
+    await fs.writeFile(realPtr, `gitdir: ${path.join(repo, '.git')}\n`);
+    await fs.symlink(realPtr, path.join(symCheckout, '.git'));
+    const callsBeforeSym = exec.mock.calls.length;
+    await getGitIgnoredPaths(symCheckout, ['a.dot'], envSym);
+    await getGitIgnoredPaths(symCheckout, ['a.dot'], envSym);
+    expect(exec.mock.calls.length).toBe(callsBeforeSym + 2);
   });
 
   it('does not cache aborted queries and re-queries after TTL expiration', async () => {

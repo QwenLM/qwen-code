@@ -1418,28 +1418,67 @@ describe('autofix-pr watch routes', () => {
 
     // 2. Creating checkedPath invalidates immediately.
     writeFileSync(paths.checkedPath, '');
+    const tChecked1 = new Date('2026-12-09T01:00:00.000Z');
+    utimesSync(paths.checkedPath, tChecked1, tChecked1);
     const afterChecked = await listAutofixPrWatches(root);
-    expect(afterChecked.watches[0]?.lastCheck).not.toBeNull();
+    expect(afterChecked.watches[0]?.lastCheck).toBe('2026-12-09T01:00:00.000Z');
     expect(parseSpy).toHaveBeenCalledTimes(3);
+
+    // 2b. In-place mtime update on already-existing checkedPath (without
+    // modifying parent `.qwen/tmp` directory mtime) must still invalidate.
+    const tChecked2 = new Date('2026-12-09T01:05:00.000Z');
+    utimesSync(paths.checkedPath, tChecked2, tChecked2);
+    const afterCheckedTouch = await listAutofixPrWatches(root);
+    expect(afterCheckedTouch.watches[0]?.lastCheck).toBe(
+      '2026-12-09T01:05:00.000Z',
+    );
+    expect(parseSpy).toHaveBeenCalledTimes(4);
+
+    // 2c. In-place state file overwrite (without temp+rename) and in-place
+    // snapshot mtime update must also invalidate independently of `.qwen/tmp`.
+    writeFileSync(
+      paths.statePath,
+      JSON.stringify(watchState({ pushCount: 6 })),
+    );
+    const afterInPlaceState = await listAutofixPrWatches(root);
+    expect(afterInPlaceState.watches[0]?.pushes).toBe(6);
+    expect(parseSpy).toHaveBeenCalledTimes(5);
+
+    writeFileSync(paths.snapshotPath, '{}');
+    const tSnap1 = new Date('2026-12-09T02:00:00.000Z');
+    utimesSync(paths.snapshotPath, tSnap1, tSnap1);
+    const afterSnapCreate = await listAutofixPrWatches(root);
+    expect(afterSnapCreate.watches[0]?.lastRound).toBe(
+      '2026-12-09T02:00:00.000Z',
+    );
+    expect(parseSpy).toHaveBeenCalledTimes(6);
+
+    const tSnap2 = new Date('2026-12-09T02:10:00.000Z');
+    utimesSync(paths.snapshotPath, tSnap2, tSnap2);
+    const afterSnapTouch = await listAutofixPrWatches(root);
+    expect(afterSnapTouch.watches[0]?.lastRound).toBe(
+      '2026-12-09T02:10:00.000Z',
+    );
+    expect(parseSpy).toHaveBeenCalledTimes(7);
 
     // 3. Creating watch worktreePath flips worktreeExists immediately.
     mkdirSync(paths.worktreePath, { recursive: true });
     const afterWtCreated = await listAutofixPrWatches(root);
     expect(afterWtCreated.watches[0]?.worktreeExists).toBe(true);
-    expect(parseSpy).toHaveBeenCalledTimes(4);
+    expect(parseSpy).toHaveBeenCalledTimes(8);
 
     // Removing watch worktreePath flips worktreeExists back immediately.
     rmSync(paths.worktreePath, { recursive: true, force: true });
     const afterWtRemoved = await listAutofixPrWatches(root);
     expect(afterWtRemoved.watches[0]?.worktreeExists).toBe(false);
-    expect(parseSpy).toHaveBeenCalledTimes(5);
+    expect(parseSpy).toHaveBeenCalledTimes(9);
 
     // 4. Adding a linked worktree changes `.git/worktrees` and invalidates immediately.
     const linked = join(dirname(root), `${basename(root)}-wt-inv`);
     git(root, 'worktree', 'add', '-q', '--detach', linked);
     try {
       await listAutofixPrWatches(root);
-      expect(parseSpy).toHaveBeenCalledTimes(6);
+      expect(parseSpy).toHaveBeenCalledTimes(10);
 
       // Creating a watch in the new linked worktree invalidates via `.qwen/tmp`.
       const linkedTmp = join(linked, '.qwen', 'tmp');
@@ -1456,7 +1495,7 @@ describe('autofix-pr watch routes', () => {
       );
       const afterNewSiblingWatch = await listAutofixPrWatches(root);
       expect(afterNewSiblingWatch.watches.map((w) => w.pr)).toEqual([7, 42]);
-      expect(parseSpy).toHaveBeenCalledTimes(7);
+      expect(parseSpy).toHaveBeenCalledTimes(11);
 
       // 5. Fixing an unreadable state file in-place invalidates immediately.
       const brokenPath = join(
@@ -1466,7 +1505,7 @@ describe('autofix-pr watch routes', () => {
       writeFileSync(brokenPath, '{not json');
       const withBroken = await listAutofixPrWatches(root);
       expect(withBroken.unreadable?.map((u) => u.pr)).toEqual([99]);
-      expect(parseSpy).toHaveBeenCalledTimes(8);
+      expect(parseSpy).toHaveBeenCalledTimes(12);
 
       writeState(
         brokenPath,
@@ -1479,7 +1518,7 @@ describe('autofix-pr watch routes', () => {
       const afterFixed = await listAutofixPrWatches(root);
       expect(afterFixed.unreadable).toBeUndefined();
       expect(afterFixed.watches.map((w) => w.pr)).toEqual([7, 42, 99]);
-      expect(parseSpy).toHaveBeenCalledTimes(9);
+      expect(parseSpy).toHaveBeenCalledTimes(13);
 
       // 6. TTL expiry forces a fresh scan even when nothing on disk changed.
       const realNow = Date.now;
@@ -1488,7 +1527,7 @@ describe('autofix-pr watch routes', () => {
         baseTime + AUTOFIX_PR_WATCHES_CACHE_TTL_MS + 1,
       );
       await listAutofixPrWatches(root);
-      expect(parseSpy).toHaveBeenCalledTimes(10);
+      expect(parseSpy).toHaveBeenCalledTimes(14);
     } finally {
       git(root, 'worktree', 'remove', '--force', linked);
       rmSync(linked, { recursive: true, force: true });
