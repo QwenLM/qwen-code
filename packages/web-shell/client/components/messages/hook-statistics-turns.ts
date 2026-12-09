@@ -5,6 +5,7 @@ import type { HookStatisticsTurn } from './hook-statistics-context';
 export function collectHookStatisticsTurns(
   messages: readonly Message[],
   sessionId: string,
+  isResponding = false,
 ): ReadonlyMap<string, HookStatisticsTurn> {
   const turns = new Map<string, HookStatisticsTurn>();
   let head: Message | undefined;
@@ -52,6 +53,6 @@ export function collectHookStatisticsTurns(
       }
     }
   }
-  finish();
+  if (!isResponding) finish();
   return turns;
 }

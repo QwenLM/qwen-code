@@ -4481,13 +4481,14 @@ export const MessageList = memo(
     const hookTurns = useMemo<ReadonlyMap<string, HookStatisticsTurn>>(() => {
       const sessionId = hookStatisticsSessionId ?? sourceSessionId;
       return sessionId && transcriptRenderMode !== 'document'
-        ? collectHookStatisticsTurns(messages, sessionId)
+        ? collectHookStatisticsTurns(messages, sessionId, isResponding)
         : new Map();
     }, [
       messages,
       hookStatisticsSessionId,
       sourceSessionId,
       transcriptRenderMode,
+      isResponding,
     ]);
     const assistantFeedbackEnabled = shouldOfferAssistantFeedback({
       renderMode: transcriptRenderMode,

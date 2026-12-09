@@ -15,6 +15,7 @@ import {
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
+  thoughtTextEvent,
   turnCompleteEvent,
   userTextEvent,
 } from './utils/mockDaemon';
@@ -91,18 +92,17 @@ function summary(total: number): HookLifecycleSummary {
   };
 }
 
-async function openFixture(
-  page: Page,
-  baseURL: string,
-  failNextPage = false,
-  promptOnly = false,
-) {
+function hookLifecycleEvent(
+  phase: 'started' | 'ended',
+  id: number,
+  promptId: string,
+): DaemonEvent {
   const hook = execution(0).event;
-  const lifecycle = (phase: 'started' | 'ended', id: number): DaemonEvent => ({
+  return {
     id,
     v: 1,
     type: 'session_update',
-    promptId: admissionId,
+    promptId,
     data: {
       sessionId,
       update: {
@@ -111,7 +111,15 @@ async function openFixture(
         _meta: { hookLifecycle: { ...hook, phase } },
       },
     },
-  });
+  };
+}
+
+async function openFixture(
+  page: Page,
+  baseURL: string,
+  failNextPage = false,
+  promptOnly = false,
+) {
   const user = {
     ...userTextEvent('Inspect these hook executions.', { id: 1 }),
     promptId: admissionId,
@@ -124,8 +132,8 @@ async function openFixture(
     sessionId,
     events: [
       user,
-      lifecycle('started', 2),
-      lifecycle('ended', 3),
+      hookLifecycleEvent('started', 2, admissionId),
+      hookLifecycleEvent('ended', 3, admissionId),
       ...(promptOnly ? [] : [answer]),
       turnCompleteEvent(admissionId, { id: 5, sessionId }),
     ],
@@ -323,6 +331,69 @@ for (const theme of ['light', 'dark']) {
     await expect(total).toHaveText('56');
   });
 }
+
+test('shows hook statistics with copy actions once the reply finishes', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({ sessionId });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.route('**/session/*/turns/*/hooks*', (route) =>
+    route.fulfill({
+      json: {
+        sessionId,
+        promptId: historyId,
+        snapshot: 'hook-snapshot',
+        start: 0,
+        totalExecutions: 5,
+        executions: [execution(0)],
+        summary: summary(5),
+        coverage: 'recorded',
+      } satisfies HookTurnPage,
+    }),
+  );
+  await page.goto(`/session/${sessionId}?language=en`);
+  await daemon.sse.waitForConnection(sessionId);
+  await daemon.sendEvent(replayCompleteEvent({ sessionId, replayedCount: 0 }));
+
+  const prompt = 'Inspect the current hook executions.';
+  await page
+    .locator('[data-web-shell-composer-editor] .cm-content')
+    .fill(prompt);
+  const admission = page.waitForResponse((response) =>
+    response.url().endsWith(`/session/${sessionId}/prompt`),
+  );
+  await page.locator('[data-web-shell-composer-submit]').click();
+  const { promptId } = (await (await admission).json()) as { promptId: string };
+  await daemon.sendEvent(hookLifecycleEvent('started', 1, promptId));
+  await daemon.sendEvent(hookLifecycleEvent('ended', 2, promptId));
+  await daemon.sendEvent({
+    ...thoughtTextEvent('Inspecting the hook lifecycle.', { id: 3 }),
+    promptId,
+  });
+
+  const list = page.locator('[data-web-shell-message-list]');
+  const hooks = list.getByRole('button', { name: 'Hook statistics' });
+  const copy = list.getByRole('button', { name: 'Copy content' });
+  await expect(list.getByText(/^Thinking/)).toBeVisible();
+  await list.getByText(prompt, { exact: true }).hover();
+  await expect(hooks).toHaveCount(0);
+  await expect(copy).toHaveCount(0);
+
+  const reply = 'The hook ran successfully.';
+  await daemon.sendEvent({
+    ...assistantTextEvent(reply, { id: 4 }),
+    promptId,
+  });
+  await list.getByText(reply, { exact: true }).hover();
+  await expect(hooks).toHaveCount(0);
+  await expect(copy).toHaveCount(0);
+
+  await daemon.sendEvent(turnCompleteEvent(promptId, { id: 5, sessionId }));
+  await expect(hooks).toBeVisible();
+  await expect(copy).toBeVisible();
+});
 
 test('prompt hook statistics stays clickable above message actions', async ({
   page,

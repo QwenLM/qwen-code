@@ -74,13 +74,14 @@ it('keeps turns independent and ignores injected messages as new turn heads', ()
     promptId: 'next-admission',
     sourceRecordIds: ['next-record'],
   };
-  const turns = collectHookStatisticsTurns(
-    [user, injected, answer, next],
-    'session',
-  );
+  const messages = [user, answer, next, injected];
+  const turns = collectHookStatisticsTurns(messages, 'session');
   expect([...turns.keys()]).toEqual(['answer', 'next']);
   expect(turns.get('answer')?.recordId).toBe('record');
   expect(turns.get('next')?.recordId).toBe('next-record');
+  expect([
+    ...collectHookStatisticsTurns(messages, 'session', true).keys(),
+  ]).toEqual(['answer']);
 });
 
 it('does not take a message sent to another session as a turn', () => {
