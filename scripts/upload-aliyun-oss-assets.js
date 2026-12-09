@@ -137,6 +137,15 @@ function uploadAssets(
   }
 }
 
+const ACCESS_DENIED_PATTERNS = [
+  /\bErrorCode=AccessDenied\b/i,
+  /\bEc=0003-00000001\b/i,
+];
+
+function isAccessDeniedOutput(output) {
+  return ACCESS_DENIED_PATTERNS.some((pattern) => pattern.test(output));
+}
+
 function uploadWithRetry(
   asset,
   bucket,
@@ -166,7 +175,9 @@ function uploadWithRetry(
         ...(metadata ? ['--meta', metadata] : []),
       ],
       {
-        stdio: 'inherit',
+        stdio: 'pipe',
+        encoding: 'utf8',
+        maxBuffer: 10 * 1024 * 1024,
         // 0 disables the bound (the release syncs' default); a positive
         // value SIGKILLs an attempt that stalls past it instead of letting
         // it hang the caller out to the job cap.
@@ -176,6 +187,13 @@ function uploadWithRetry(
       },
     );
 
+    if (result.stdout) {
+      process.stdout.write(result.stdout);
+    }
+    if (result.stderr) {
+      process.stderr.write(result.stderr);
+    }
+
     // A timeout surfaces as error.code ETIMEDOUT and a killed child — that
     // is a retryable attempt failure, not a spawn error to rethrow.
     if (result.error && result.error.code !== 'ETIMEDOUT') {
@@ -184,6 +202,14 @@ function uploadWithRetry(
     if (result.status === 0) {
       return;
     }
+
+    const combinedOutput = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+    if (!result.error && isAccessDeniedOutput(combinedOutput)) {
+      fail(
+        `ossutil was denied access (403 AccessDenied) while uploading ${asset} to oss://${bucket}/${key}. Verify that the Aliyun RAM role policy for ALIYUN_OSS_ROLE_ARN grants oss:PutObject and oss:PutObjectAcl on acs:oss:*:*:${bucket}/${key}.`,
+      );
+    }
+
     if (attempt < MAX_UPLOAD_ATTEMPTS) {
       const delayMs = INITIAL_BACKOFF_MS * 2 ** (attempt - 1);
       console.warn(

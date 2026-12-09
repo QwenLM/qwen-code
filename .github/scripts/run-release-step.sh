@@ -678,9 +678,12 @@ BODY
       export PATH="${HOME}/.local/bin:${PATH}"
     fi
 
+    oss_bucket="${ALIYUN_OSS_BUCKET:-qwen-code-assets}"
+    oss_endpoint="${ALIYUN_OSS_ENDPOINT:-https://oss-cn-hangzhou.aliyuncs.com}"
+
     umask 077
     ossutil config \
-      -e 'https://oss-cn-hangzhou.aliyuncs.com' \
+      -e "${oss_endpoint}" \
       -i "${ALIBABA_CLOUD_ACCESS_KEY_ID}" \
       -k "${ALIBABA_CLOUD_ACCESS_KEY_SECRET}" \
       -t "${ALIBABA_CLOUD_SECURITY_TOKEN}" \
@@ -698,7 +701,7 @@ BODY
     unset "${sts_env[@]}"
 
     node "$(dirname "$0")/../../scripts/publish-export-renderer-oss.js" \
-      --bucket 'qwen-code-assets' \
+      --bucket "${oss_bucket}" \
       --config "${ossutil_config}"
     ;;
 

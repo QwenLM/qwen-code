@@ -405,6 +405,12 @@ process.exit(n < 2 ? 1 : 0);
       "hashFiles('scripts/publish-export-renderer-oss.js') != ''",
     );
     expect(publishSteps[uploadIdx].if).toBe(publishSteps[authIdx].if);
+    expect(publishSteps[uploadIdx].env.ALIYUN_OSS_BUCKET).toContain(
+      'vars.ALIYUN_OSS_BUCKET',
+    );
+    expect(publishSteps[uploadIdx].env.ALIYUN_OSS_ENDPOINT).toContain(
+      'vars.ALIYUN_OSS_ENDPOINT',
+    );
     expect(publishSteps[uploadIdx].run).toBe(
       '.release-workflow/.github/scripts/run-release-step.sh publish-export-renderer',
     );
