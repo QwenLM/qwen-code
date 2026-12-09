@@ -132,7 +132,7 @@ function createUpdateController(deps: UpdateRouteDeps) {
         }).merged.general?.enableAutoUpdate !== false;
       autoUpdateEnabled = allowed;
       autoUpdateCheckedAt = Date.now();
-      return allowed && !closed;
+      return allowed;
     } catch (error) {
       autoUpdateEnabled = undefined;
       autoUpdateCheckedAt = 0;
@@ -412,8 +412,9 @@ function createUpdateController(deps: UpdateRouteDeps) {
       autoUpdateCheckedAt = 0;
       settingsEpoch += 1;
       // Either direction of the switch has to reach the next poll: re-enabling
-      // must clear a cached "unavailable", and disabling must withdraw a cached
-      // offer instead of leaving the browser to auto-prepare into a 409.
+      // must clear a cached "unavailable", and disabling forces a revalidation
+      // so the offer is withdrawn after one background refresh. That poll may
+      // still serve the stale offer, so a browser can see one transitional 409.
       if (
         status &&
         ((wasDisabled && status.state === 'unavailable') ||

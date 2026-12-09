@@ -864,9 +864,9 @@ adopted only when the cache expires. Whenever `?refresh=true`, `prepare`, and
 `restart` consult that setting they read its current value rather than the
 cache; while `installing` or `restarting`, or with a fresh cached status they
 cannot act on, they return that status without consulting it. The response
-contains `state` (`available`, `up-to-date`,
-`installing`, `ready`, `restarting`, `unavailable`, or `error`), `canInstall`,
-optional `currentVersion` and `latestVersion`, and optional `instructions` and
+contains `state` (`available`, `up-to-date`, `installing`, `ready`,
+`restarting`, `unavailable`, or `error`), `canInstall`, optional
+`currentVersion` and `latestVersion`, and optional `instructions` and
 `message`. `currentVersion` identifies the running daemon, including after an
 update is prepared. Unsupported installation methods can report `available` with
 `canInstall: false` and manual instructions.
