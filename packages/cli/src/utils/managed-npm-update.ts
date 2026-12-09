@@ -151,6 +151,46 @@ function resolveNpmGlobalConfigPath(): string {
   return output;
 }
 
+// npm's `replace-registry-host=npmjs` default rewrites `registry.npmjs.org`
+// tarball URLs onto the top-level registry. A pass-through proxy relies on that
+// rewrite to keep downloads inside the network, so `never` may only be forced
+// when a scoped registry actually routes this scope elsewhere.
+function hasScopedQwenRegistry(): boolean {
+  const fromEnv = Object.entries(process.env)
+    .find(
+      ([key]) => key.toLowerCase() === 'npm_config_@qwen-code:registry',
+    )?.[1]
+    ?.trim();
+  // An empty env value does not override npmrc, so only a non-empty one settles
+  // the question without asking npm.
+  if (fromEnv) return true;
+  try {
+    const nodePath = getNpmNodePath();
+    const output = execFileSync(
+      nodePath,
+      [
+        getNpmCliPath(nodePath, process.platform),
+        'config',
+        'get',
+        '@qwen-code:registry',
+        // `config get` aborts with ENOWORKSPACES when the cwd resolves inside
+        // an npm workspace, which would silently disable the scoped fix.
+        '--no-workspaces',
+      ],
+      {
+        encoding: 'utf8',
+        timeout: 10_000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    ).trim();
+    return output !== '' && output !== 'undefined' && output !== 'null';
+  } catch {
+    // Undeterminable: keep npm's default rewrite rather than rerouting a
+    // mirror the operator configured.
+    return false;
+  }
+}
+
 function readBaseInstallation(bootstrapPath: string): {
   version: string;
   ctimeMs: number;
@@ -438,13 +478,11 @@ export function prepareManagedNpmUpdate(
       '--package-lock=false',
       '--no-audit',
       '--no-fund',
-      // npm's default `replace-registry-host=npmjs` rewrites tarballs resolved
-      // from a scoped `@qwen-code:registry=https://registry.npmjs.org` back to
-      // the top-level mirror, which 404s while that mirror has not synced the
-      // version. With no lockfile to pin URLs, `never` keeps each tarball on the
-      // host its packument advertises — mirrors advertise their own host, so a
-      // mirror-only install stays on the mirror.
-      '--replace-registry-host=never',
+      // With a scoped `@qwen-code:registry`, npm's default host replacement
+      // pulls this scope's tarballs back onto the top-level mirror, which 404s
+      // while that mirror has not synced the version. Decided here, before the
+      // spec, so the `--prefer-online` retry inherits the same choice.
+      ...(hasScopedQwenRegistry() ? ['--replace-registry-host=never'] : []),
       `${PACKAGE_NAME}@${version}`,
     ],
   };
@@ -510,7 +548,7 @@ export async function stageManagedNpmUpdate(
         await runNpmInstall(retryArgs, update.stagingDir, env, spawnFn);
       } catch (error) {
         throw new Error(
-          `Platform native package ${nativeSpec.packageName}@${nativeSpec.version} could not be installed (your npm registry mirror may not have synced it yet; wait for the mirror to sync, or configure \`@qwen-code:registry=https://registry.npmjs.org\` with \`replace-registry-host=never\` in ~/.npmrc): ${error instanceof Error ? error.message : String(error)}`,
+          `Platform native package ${nativeSpec.packageName}@${nativeSpec.version} could not be installed (your npm registry mirror may not have synced it yet; wait for the mirror to sync, or configure \`@qwen-code:registry=https://registry.npmjs.org\` in ~/.npmrc): ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }

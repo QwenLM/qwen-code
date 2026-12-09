@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { gzipSync } from 'node:zlib';
+import * as tar from 'tar';
 import { nativePlatformPackageName } from '@qwen-code/qwen-code-core/utils/native-platform-package.js';
 import {
   activateManagedNpmUpdate,
@@ -176,6 +176,8 @@ function clearVendoredRipgrepExecBits(prefix: string): void {
 
 beforeEach(() => {
   vi.stubEnv('NPM_CONFIG_GLOBALCONFIG', '/global/npmrc');
+  // Keep the scoped-registry decision independent of the host's own npmrc.
+  vi.stubEnv('npm_config_@qwen-code:registry', 'https://registry.npmjs.org/');
 });
 
 afterEach(() => {
@@ -312,6 +314,50 @@ describe('managed npm update', () => {
     expect(update.versionDir).toBe(
       path.join(update.launcherRoot, 'versions', '2.0.0'),
     );
+  });
+
+  it('forces host replacement only when a scoped @qwen-code registry is configured', () => {
+    const root = makeTemporaryDirectory();
+    const bootstrap = writeBaseInstallation(root);
+    const updateRoot = path.join(root, 'updates');
+    const flag = '--replace-registry-host=never';
+    const argsFor = () =>
+      prepareManagedNpmUpdate('2.0.0', bootstrap, updateRoot).installArgs;
+
+    // An empty env value falls back to npmrc, so pin that file too.
+    const emptyConfig = path.join(root, 'no-scoped-npmrc');
+    fs.writeFileSync(emptyConfig, 'registry=https://mirror.example.com/\n');
+    vi.stubEnv('NPM_CONFIG_USERCONFIG', emptyConfig);
+    vi.stubEnv('npm_config_@qwen-code:registry', '');
+    expect(argsFor()).not.toContain(flag);
+
+    vi.stubEnv('npm_config_@qwen-code:registry', 'https://registry.npmjs.org/');
+    const scoped = argsFor();
+    expect(scoped).toContain(flag);
+    // Decided before the spec so the --prefer-online retry inherits it.
+    expect(scoped.indexOf(flag)).toBe(scoped.length - 2);
+  });
+
+  it('still forces host replacement when an empty env value falls back to a scoped npmrc', () => {
+    const root = makeTemporaryDirectory();
+    const scopedConfig = path.join(root, 'scoped-npmrc');
+    fs.writeFileSync(
+      scopedConfig,
+      [
+        'registry=https://mirror.example.com/',
+        '@qwen-code:registry=https://registry.npmjs.org/',
+        '',
+      ].join('\n'),
+    );
+    vi.stubEnv('NPM_CONFIG_USERCONFIG', scopedConfig);
+    vi.stubEnv('npm_config_@qwen-code:registry', '');
+
+    const update = prepareManagedNpmUpdate(
+      '2.0.0',
+      writeBaseInstallation(root),
+      path.join(root, 'updates'),
+    );
+    expect(update.installArgs).toContain('--replace-registry-host=never');
   });
 
   it('activates a verified install without changing running files', async () => {
@@ -1005,7 +1051,7 @@ describe('managed npm update', () => {
         ),
       ).rejects.toThrow(
         new RegExp(
-          `${currentNativePkg!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@2\\.0\\.0 could not be installed.*@qwen-code:registry=https://registry\\.npmjs\\.org.*replace-registry-host=never`,
+          `${currentNativePkg!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@2\\.0\\.0 could not be installed.*@qwen-code:registry=https://registry\\.npmjs\\.org`,
         ),
       );
       expect(attempts).toBe(2);
@@ -1198,52 +1244,22 @@ describe('global npm configuration', () => {
   }, 60_000);
 });
 
-function createNpmTarball(
-  entries: ReadonlyArray<{ path: string; content: string; mode?: number }>,
-): Buffer {
-  const blocks: Buffer[] = [];
-  for (const entry of entries) {
-    const contentBuf = Buffer.from(entry.content, 'utf8');
-    const header = Buffer.alloc(512, 0);
-    header.write(entry.path, 0, 100, 'utf8');
-    header.write(
-      `${(entry.mode ?? 0o644).toString(8).padStart(7, '0')}\0`,
-      100,
-      8,
-      'ascii',
-    );
-    header.write('0000000\0', 108, 8, 'ascii');
-    header.write('0000000\0', 116, 8, 'ascii');
-    header.write(
-      `${contentBuf.length.toString(8).padStart(11, '0')}\0`,
-      124,
-      12,
-      'ascii',
-    );
-    header.write('00000000000\0', 136, 12, 'ascii');
-    header.fill(0x20, 148, 156);
-    header.write('0', 156, 1, 'ascii');
-    header.write('ustar\0', 257, 6, 'ascii');
-    header.write('00', 263, 2, 'ascii');
-    let checksum = 0;
-    for (let i = 0; i < 512; i++) {
-      checksum += header[i]!;
-    }
-    header.write(
-      `${checksum.toString(8).padStart(6, '0')}\0 `,
-      148,
-      8,
-      'ascii',
-    );
-    blocks.push(header);
-    if (contentBuf.length > 0) {
-      blocks.push(contentBuf);
-      const pad = (512 - (contentBuf.length % 512)) % 512;
-      if (pad > 0) blocks.push(Buffer.alloc(pad, 0));
-    }
+async function createNpmTarball(
+  root: string,
+  files: ReadonlyArray<{ path: string; content: string }>,
+): Promise<Buffer> {
+  const pkgRoot = fs.mkdtempSync(path.join(root, 'tar-'));
+  for (const file of files) {
+    const dest = path.join(pkgRoot, file.path);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, file.content);
   }
-  blocks.push(Buffer.alloc(1024, 0));
-  return gzipSync(Buffer.concat(blocks));
+  const tgzPath = path.join(pkgRoot, 'payload.tgz');
+  await tar.create(
+    { cwd: pkgRoot, file: tgzPath, gzip: true, portable: true },
+    files.map((file) => file.path),
+  );
+  return fs.readFileSync(tgzPath);
 }
 
 function listenLoopback(
@@ -1263,72 +1279,246 @@ function listenLoopback(
   });
 }
 
+function scrubNpmEnv(): void {
+  for (const key of Object.keys(process.env)) {
+    if (/^(npm_config_|http_proxy|https_proxy|all_proxy|no_proxy)/i.test(key)) {
+      vi.stubEnv(key, undefined);
+    }
+  }
+  vi.stubEnv('NO_PROXY', '127.0.0.1,localhost');
+}
+
+interface RegistryFixture {
+  root: string;
+  bootstrap: string;
+  updateRoot: string;
+  version: string;
+  nativePkg: string;
+  nativeShort: string;
+  mainManifest: Record<string, unknown>;
+  nativeManifest: Record<string, unknown>;
+  mainTgz: Buffer;
+  nativeTgz: Buffer;
+  mainTarballPath: string;
+  nativeTarballPath: string;
+  packument: (
+    manifest: Record<string, unknown>,
+    tgz: Buffer,
+    tarball: string,
+  ) => string;
+  useUserConfig: (lines: string[]) => void;
+}
+
+async function createRegistryFixture(
+  nativePkg: string,
+): Promise<RegistryFixture> {
+  const root = makeTemporaryDirectory();
+  const bootstrap = writeBaseInstallation(root);
+  const version = '2.0.0';
+  const nativeShort = nativePkg.split('/')[1]!;
+  const mainManifest = {
+    name: '@qwen-code/qwen-code',
+    version,
+    optionalDependencies: { [nativePkg]: version },
+  };
+  const nativeManifest = {
+    name: nativePkg,
+    version,
+    os: [process.platform],
+    cpu: [process.arch],
+  };
+  const mainTgz = await createNpmTarball(root, [
+    { path: 'package/package.json', content: JSON.stringify(mainManifest) },
+    { path: 'package/cli.js', content: '' },
+    {
+      path: 'package/cli-entry.js',
+      content: `if (process.argv.includes('--version')) process.stdout.write('${version}\\n');\n`,
+    },
+  ]);
+  const nativeTgz = await createNpmTarball(root, [
+    { path: 'package/package.json', content: JSON.stringify(nativeManifest) },
+  ]);
+  return {
+    root,
+    bootstrap,
+    updateRoot: path.join(root, 'updates'),
+    version,
+    nativePkg,
+    nativeShort,
+    mainManifest,
+    nativeManifest,
+    mainTgz,
+    nativeTgz,
+    mainTarballPath: `/@qwen-code/qwen-code/-/qwen-code-${version}.tgz`,
+    nativeTarballPath: `/@qwen-code/${nativeShort}/-/${nativeShort}-${version}.tgz`,
+    packument: (manifest, tgz, tarball) =>
+      JSON.stringify({
+        name: manifest['name'],
+        'dist-tags': { latest: version },
+        versions: {
+          [version]: {
+            ...manifest,
+            dist: {
+              shasum: createHash('sha1').update(tgz).digest('hex'),
+              integrity: `sha512-${createHash('sha512').update(tgz).digest('base64')}`,
+              tarball,
+            },
+          },
+        },
+      }),
+    useUserConfig: (lines) => {
+      const userConfigPath = path.join(root, 'user-npmrc');
+      fs.writeFileSync(
+        userConfigPath,
+        [...lines, 'update-notifier=false', ''].join('\n'),
+      );
+      vi.stubEnv('NPM_CONFIG_GLOBALCONFIG', path.join(root, 'global-npmrc'));
+      vi.stubEnv('NPM_CONFIG_USERCONFIG', userConfigPath);
+      vi.stubEnv('NPM_CONFIG_CACHE', path.join(root, 'npm-cache'));
+    },
+  };
+}
+
+async function closeServers(
+  ...servers: Array<{ server: http.Server }>
+): Promise<void> {
+  await Promise.all(
+    servers.map(
+      (entry) =>
+        new Promise<void>((resolve) => entry.server.close(() => resolve())),
+    ),
+  );
+}
+
+function serveRegistry(
+  fixture: RegistryFixture,
+  requests: string[],
+  tarballBaseUrl: () => string,
+  onTarball?: (path: string) => void,
+): http.RequestListener {
+  return (req, res) => {
+    const url = decodeURIComponent((req.url ?? '/').split('?')[0]!);
+    requests.push(url);
+    if (url === '/@qwen-code/qwen-code') {
+      res.setHeader('content-type', 'application/json');
+      res.end(
+        fixture.packument(
+          fixture.mainManifest,
+          fixture.mainTgz,
+          `${tarballBaseUrl()}${fixture.mainTarballPath}`,
+        ),
+      );
+      return;
+    }
+    if (url === `/@qwen-code/${fixture.nativeShort}`) {
+      res.setHeader('content-type', 'application/json');
+      res.end(
+        fixture.packument(
+          fixture.nativeManifest,
+          fixture.nativeTgz,
+          `${tarballBaseUrl()}${fixture.nativeTarballPath}`,
+        ),
+      );
+      return;
+    }
+    if (url === fixture.mainTarballPath) {
+      onTarball?.(url);
+      res.setHeader('content-type', 'application/octet-stream');
+      res.end(fixture.mainTgz);
+      return;
+    }
+    if (url === fixture.nativeTarballPath) {
+      onTarball?.(url);
+      res.setHeader('content-type', 'application/octet-stream');
+      res.end(fixture.nativeTgz);
+      return;
+    }
+    res.statusCode = 404;
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ error: 'not found' }));
+  };
+}
+
+function expectNativeInstalled(
+  fixture: RegistryFixture,
+  update: { versionDir: string },
+): void {
+  const installed = JSON.parse(
+    fs.readFileSync(
+      path.join(
+        update.versionDir,
+        'node_modules',
+        ...fixture.nativePkg.split('/'),
+        'package.json',
+      ),
+      'utf8',
+    ),
+  ) as { name: string; version: string };
+  expect(installed).toMatchObject({
+    name: fixture.nativePkg,
+    version: fixture.version,
+  });
+}
+
 describe('scoped registry tarball routing with real npm', () => {
   const currentNativePkg = nativePlatformPackageName();
 
   it.skipIf(!currentNativePkg)(
+    'keeps scoped @qwen-code tarballs on the scoped registry when user npmrc forces host replacement',
+    async () => {
+      scrubNpmEnv();
+      const fixture = await createRegistryFixture(currentNativePkg!);
+      const mirrorRequests: string[] = [];
+      const upstreamRequests: string[] = [];
+      const mirror = await listenLoopback((req, res) => {
+        mirrorRequests.push(
+          decodeURIComponent((req.url ?? '/').split('?')[0]!),
+        );
+        res.statusCode = 404;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ error: 'not synced on the mirror' }));
+      });
+      const upstream = await listenLoopback(
+        serveRegistry(fixture, upstreamRequests, () => upstream.baseUrl),
+      );
+      try {
+        // `always` stands in for the default `npmjs` rewrite: both pull the
+        // scoped tarball back onto the top-level mirror, and only the CLI flag
+        // outranks this user setting.
+        fixture.useUserConfig([
+          `registry=${mirror.baseUrl}`,
+          `@qwen-code:registry=${upstream.baseUrl}`,
+          'replace-registry-host=always',
+        ]);
+        const update = await stageManagedNpmUpdate(
+          fixture.version,
+          fixture.bootstrap,
+          fixture.updateRoot,
+        );
+        await activateManagedNpmUpdate(
+          update,
+          fixture.version,
+          fixture.bootstrap,
+        );
+        expect(
+          mirrorRequests.filter(
+            (url) => url.includes('qwen-code') || url.endsWith('.tgz'),
+          ),
+        ).toEqual([]);
+        expect(upstreamRequests).toContain(fixture.nativeTarballPath);
+        expectNativeInstalled(fixture, update);
+      } finally {
+        await closeServers(mirror, upstream);
+      }
+    },
+    60_000,
+  );
+
+  it.skipIf(!currentNativePkg)(
     'leaves a mirror-only install entirely on the mirror',
     async () => {
-      for (const key of Object.keys(process.env)) {
-        if (
-          /^(npm_config_|http_proxy|https_proxy|all_proxy|no_proxy)/i.test(key)
-        ) {
-          vi.stubEnv(key, undefined);
-        }
-      }
-      vi.stubEnv('NO_PROXY', '127.0.0.1,localhost');
-
-      const root = makeTemporaryDirectory();
-      const bootstrap = writeBaseInstallation(root);
-      const nativePkg = currentNativePkg!;
-      const nativeShort = nativePkg.split('/')[1]!;
-      const version = '2.0.0';
-      const mainManifest = {
-        name: '@qwen-code/qwen-code',
-        version,
-        optionalDependencies: { [nativePkg]: version },
-      };
-      const nativeManifest = {
-        name: nativePkg,
-        version,
-        os: [process.platform],
-        cpu: [process.arch],
-      };
-      const mainTgz = createNpmTarball([
-        {
-          path: 'package/package.json',
-          content: JSON.stringify(mainManifest),
-        },
-        { path: 'package/cli.js', content: '' },
-        {
-          path: 'package/cli-entry.js',
-          content: `if (process.argv.includes('--version')) process.stdout.write('${version}\\n');\n`,
-        },
-      ]);
-      const nativeTgz = createNpmTarball([
-        {
-          path: 'package/package.json',
-          content: JSON.stringify(nativeManifest),
-        },
-      ]);
-      const distMeta = (tgz: Buffer, tarball: string) => ({
-        shasum: createHash('sha1').update(tgz).digest('hex'),
-        integrity: `sha512-${createHash('sha512').update(tgz).digest('base64')}`,
-        tarball,
-      });
-      const packument = (
-        manifest: Record<string, unknown>,
-        tgz: Buffer,
-        tarball: string,
-      ) =>
-        JSON.stringify({
-          name: manifest['name'],
-          'dist-tags': { latest: version },
-          versions: {
-            [version]: { ...manifest, dist: distMeta(tgz, tarball) },
-          },
-        });
-
+      scrubNpmEnv();
+      const fixture = await createRegistryFixture(currentNativePkg!);
       const upstreamRequests: string[] = [];
       const mirrorTarballs: string[] = [];
       const upstream = await listenLoopback((req, res) => {
@@ -1338,265 +1528,82 @@ describe('scoped registry tarball routing with real npm', () => {
         res.statusCode = 404;
         res.end('upstream must not be contacted');
       });
-      // A real mirror rewrites advertised tarball URLs to its own host (verified
-      // against a live mirror's full and abbreviated packuments), so disabling
-      // host replacement must keep every fetch on the mirror.
-      const mirror = await listenLoopback((req, res) => {
-        const url = decodeURIComponent((req.url ?? '/').split('?')[0]!);
-        if (url.endsWith('.tgz')) mirrorTarballs.push(url);
-        res.setHeader(
-          'content-type',
-          url.endsWith('.tgz')
-            ? 'application/octet-stream'
-            : 'application/json',
-        );
-        if (url === '/@qwen-code/qwen-code') {
-          res.end(
-            packument(
-              mainManifest,
-              mainTgz,
-              `${mirror.baseUrl}/@qwen-code/qwen-code/-/qwen-code-${version}.tgz`,
-            ),
-          );
-        } else if (url === `/@qwen-code/${nativeShort}`) {
-          res.end(
-            packument(
-              nativeManifest,
-              nativeTgz,
-              `${mirror.baseUrl}/@qwen-code/${nativeShort}/-/${nativeShort}-${version}.tgz`,
-            ),
-          );
-        } else if (url === `/@qwen-code/qwen-code/-/qwen-code-${version}.tgz`) {
-          res.end(mainTgz);
-        } else if (
-          url === `/@qwen-code/${nativeShort}/-/${nativeShort}-${version}.tgz`
-        ) {
-          res.end(nativeTgz);
-        } else {
-          res.statusCode = 404;
-          res.end('not found');
-        }
-      });
-
+      const mirror = await listenLoopback(
+        serveRegistry(
+          fixture,
+          [],
+          () => mirror.baseUrl,
+          (url) => mirrorTarballs.push(url),
+        ),
+      );
       try {
-        const userConfigPath = path.join(root, 'user-npmrc');
-        fs.writeFileSync(
-          userConfigPath,
-          [
-            `registry=${mirror.baseUrl}`,
-            'replace-registry-host=always',
-            'update-notifier=false',
-            '',
-          ].join('\n'),
-        );
-        vi.stubEnv('NPM_CONFIG_GLOBALCONFIG', path.join(root, 'global-npmrc'));
-        vi.stubEnv('NPM_CONFIG_USERCONFIG', userConfigPath);
-        vi.stubEnv('NPM_CONFIG_CACHE', path.join(root, 'npm-cache'));
-
+        fixture.useUserConfig([
+          `registry=${mirror.baseUrl}`,
+          'replace-registry-host=always',
+        ]);
         const update = await stageManagedNpmUpdate(
-          version,
-          bootstrap,
-          path.join(root, 'updates'),
+          fixture.version,
+          fixture.bootstrap,
+          fixture.updateRoot,
         );
-        await activateManagedNpmUpdate(update, version, bootstrap);
-
+        await activateManagedNpmUpdate(
+          update,
+          fixture.version,
+          fixture.bootstrap,
+        );
         expect(upstreamRequests).toEqual([]);
         expect(mirrorTarballs).toEqual(
           expect.arrayContaining([
-            `/@qwen-code/qwen-code/-/qwen-code-${version}.tgz`,
-            `/@qwen-code/${nativeShort}/-/${nativeShort}-${version}.tgz`,
+            fixture.mainTarballPath,
+            fixture.nativeTarballPath,
           ]),
         );
+        expectNativeInstalled(fixture, update);
       } finally {
-        await Promise.all([
-          new Promise<void>((r) => mirror.server.close(() => r())),
-          new Promise<void>((r) => upstream.server.close(() => r())),
-        ]);
+        await closeServers(mirror, upstream);
       }
     },
     60_000,
   );
 
   it.skipIf(!currentNativePkg)(
-    'keeps scoped @qwen-code tarballs on the scoped registry when user npmrc sets replace-registry-host=always',
+    'keeps a pass-through mirror install on the mirror under the default npmjs rewrite',
     async () => {
-      for (const key of Object.keys(process.env)) {
-        if (
-          /^(npm_config_|http_proxy|https_proxy|all_proxy|no_proxy)/i.test(key)
-        ) {
-          vi.stubEnv(key, undefined);
-        }
-      }
-      vi.stubEnv('NO_PROXY', '127.0.0.1,localhost');
-
-      const root = makeTemporaryDirectory();
-      const bootstrap = writeBaseInstallation(root);
-      const updateRoot = path.join(root, 'updates');
-      const nativePkg = currentNativePkg!;
-      const nativeShort = nativePkg.split('/')[1]!;
-      const version = '2.0.0';
-
-      const mainManifest = {
-        name: '@qwen-code/qwen-code',
-        version,
-        optionalDependencies: { [nativePkg]: version },
-      };
-      const nativeManifest = {
-        name: nativePkg,
-        version,
-        os: [process.platform],
-        cpu: [process.arch],
-      };
-      const mainTgz = createNpmTarball([
-        {
-          path: 'package/package.json',
-          content: JSON.stringify(mainManifest),
-        },
-        { path: 'package/cli.js', content: '' },
-        {
-          path: 'package/cli-entry.js',
-          content: `if (process.argv.includes('--version')) process.stdout.write('${version}\\n');\n`,
-        },
-      ]);
-      const nativeTgz = createNpmTarball([
-        {
-          path: 'package/package.json',
-          content: JSON.stringify(nativeManifest),
-        },
-      ]);
-
-      const distMeta = (tgz: Buffer, tarballUrl: string) => ({
-        shasum: createHash('sha1').update(tgz).digest('hex'),
-        integrity: `sha512-${createHash('sha512').update(tgz).digest('base64')}`,
-        tarball: tarballUrl,
-      });
-
-      const mirrorRequests: string[] = [];
-      const upstreamRequests: string[] = [];
-
-      const mirror = await listenLoopback((req, res) => {
-        const decodedUrl = decodeURIComponent((req.url ?? '/').split('?')[0]!);
-        mirrorRequests.push(decodedUrl);
-        // Simulate a mirror that lacks @qwen-code/native-* (and would 404 if
-        // npm rewrote scoped tarballs back to the top-level mirror registry).
-        res.statusCode = 404;
-        res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ error: 'Not found on mirror' }));
-      });
-
-      let upstreamBaseUrl = '';
-      const upstream = await listenLoopback((req, res) => {
-        const decodedUrl = decodeURIComponent((req.url ?? '/').split('?')[0]!);
-        upstreamRequests.push(decodedUrl);
-        if (decodedUrl === '/@qwen-code/qwen-code') {
-          res.setHeader('content-type', 'application/json');
-          res.end(
-            JSON.stringify({
-              name: '@qwen-code/qwen-code',
-              'dist-tags': { latest: version },
-              versions: {
-                [version]: {
-                  ...mainManifest,
-                  dist: distMeta(
-                    mainTgz,
-                    `${upstreamBaseUrl}/@qwen-code/qwen-code/-/qwen-code-${version}.tgz`,
-                  ),
-                },
-              },
-            }),
-          );
-          return;
-        }
-        if (decodedUrl === `/@qwen-code/${nativeShort}`) {
-          res.setHeader('content-type', 'application/json');
-          res.end(
-            JSON.stringify({
-              name: nativePkg,
-              'dist-tags': { latest: version },
-              versions: {
-                [version]: {
-                  ...nativeManifest,
-                  dist: distMeta(
-                    nativeTgz,
-                    `${upstreamBaseUrl}/@qwen-code/${nativeShort}/-/${nativeShort}-${version}.tgz`,
-                  ),
-                },
-              },
-            }),
-          );
-          return;
-        }
-        if (decodedUrl === `/@qwen-code/qwen-code/-/qwen-code-${version}.tgz`) {
-          res.setHeader('content-type', 'application/octet-stream');
-          res.end(mainTgz);
-          return;
-        }
-        if (
-          decodedUrl ===
-          `/@qwen-code/${nativeShort}/-/${nativeShort}-${version}.tgz`
-        ) {
-          res.setHeader('content-type', 'application/octet-stream');
-          res.end(nativeTgz);
-          return;
-        }
-        res.statusCode = 404;
-        res.end('not found');
-      });
-      upstreamBaseUrl = upstream.baseUrl;
-
+      scrubNpmEnv();
+      const fixture = await createRegistryFixture(currentNativePkg!);
+      const mirrorTarballs: string[] = [];
+      // A pass-through proxy serves upstream packuments verbatim, so the
+      // advertised tarball host stays registry.npmjs.org and only npm's
+      // default rewrite keeps the download on the configured mirror.
+      const mirror = await listenLoopback(
+        serveRegistry(
+          fixture,
+          [],
+          () => 'https://registry.npmjs.org',
+          (url) => mirrorTarballs.push(url),
+        ),
+      );
       try {
-        const userConfigPath = path.join(root, 'user-npmrc');
-        fs.writeFileSync(
-          userConfigPath,
-          [
-            `registry=${mirror.baseUrl}`,
-            `@qwen-code:registry=${upstream.baseUrl}`,
-            // Exercises the exact host-rewrite hazard that npm's default
-            // `replace-registry-host=npmjs` triggers against registry.npmjs.org.
-            'replace-registry-host=always',
-            'update-notifier=false',
-            '',
-          ].join('\n'),
-        );
-        vi.stubEnv('NPM_CONFIG_GLOBALCONFIG', path.join(root, 'global-npmrc'));
-        vi.stubEnv('NPM_CONFIG_USERCONFIG', userConfigPath);
-        vi.stubEnv('NPM_CONFIG_CACHE', path.join(root, 'npm-cache'));
-
+        fixture.useUserConfig([`registry=${mirror.baseUrl}`]);
         const update = await stageManagedNpmUpdate(
-          version,
-          bootstrap,
-          updateRoot,
+          fixture.version,
+          fixture.bootstrap,
+          fixture.updateRoot,
         );
-        await activateManagedNpmUpdate(update, version, bootstrap);
-
-        expect(
-          mirrorRequests.filter(
-            (url) => url.includes('qwen-code') || url.endsWith('.tgz'),
-          ),
-        ).toEqual([]);
-        expect(upstreamRequests).toContain(
-          `/@qwen-code/${nativeShort}/-/${nativeShort}-${version}.tgz`,
+        await activateManagedNpmUpdate(
+          update,
+          fixture.version,
+          fixture.bootstrap,
         );
-        const installedNativePkg = JSON.parse(
-          fs.readFileSync(
-            path.join(
-              update.versionDir,
-              'node_modules',
-              ...nativePkg.split('/'),
-              'package.json',
-            ),
-            'utf8',
-          ),
-        ) as { name: string; version: string };
-        expect(installedNativePkg).toMatchObject({
-          name: nativePkg,
-          version,
-        });
+        expect(mirrorTarballs).toEqual(
+          expect.arrayContaining([
+            fixture.mainTarballPath,
+            fixture.nativeTarballPath,
+          ]),
+        );
+        expectNativeInstalled(fixture, update);
       } finally {
-        await Promise.all([
-          new Promise<void>((r) => mirror.server.close(() => r())),
-          new Promise<void>((r) => upstream.server.close(() => r())),
-        ]);
+        await closeServers(mirror);
       }
     },
     60_000,
