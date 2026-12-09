@@ -3843,7 +3843,9 @@ export function registerSessionRoutes(
       // the reap below never ran for a disconnected caller. The legacy
       // `req.aborted` only flips while the request body is still being
       // received, so a client that completed the POST and then closed during
-      // the spawn would slip past it.
+      // the spawn would slip past it. `req.destroyed` is too eager: clients
+      // close their writable end after sending the body while still waiting
+      // for the response.
       //
       // Combined with `!session.attached` we only reap when WE spawned
       // a fresh child for this request — if another client legitimately
@@ -4985,7 +4987,9 @@ export function registerSessionRoutes(
                 // the flip below it could not be undone anyway: refuse here
                 // and let the pre-commit rollback reap the replacement. Do
                 // not test `res.writable` — it is an own data property that
-                // stays `true` after a disconnect, unlike these two.
+                // stays `true` after a disconnect, unlike the
+                // `res.destroyed` / `res.socket.writable` pair that
+                // `isClientDisconnected` reads.
                 if (isClientDisconnected(res)) {
                   throw new Error(
                     'Client disconnected before the worktree ownership flip',

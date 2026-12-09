@@ -15,7 +15,9 @@ import type { ServerResponse } from 'node:http';
  * on it never fire and the request leaks whatever it already created.
  * `req.aborted` is also wrong here: it only flips while the request body is
  * still arriving, so a caller that finished the POST and then closed during
- * a long spawn would slip past it.
+ * a long spawn would slip past it. `req.destroyed` is too eager — callers
+ * close their writable end after sending the body while still waiting for
+ * the response.
  */
 export function isClientDisconnected(res: ServerResponse): boolean {
   return res.destroyed || res.socket?.writable === false;

@@ -33388,6 +33388,7 @@ describe('createServeApp', () => {
           await new Promise((resolve) => server.close(resolve));
         }
       } finally {
+        mockBranchOps.getHeadCommit = undefined;
         mockWt.impl = undefined;
         await fsp.rm(repo, { recursive: true, force: true });
         await fsp.rm(runtimeDir, { recursive: true, force: true });
@@ -34780,83 +34781,113 @@ describe('createServeApp', () => {
       expect(JSON.stringify(res.body)).not.toContain('x'.repeat(64));
     });
 
-    it('reaps a non-attached side task when the caller disconnects mid-create', async () => {
-      // Same predicate as the post-spawn reap: with `!res.writable` this
-      // guard never fired and the side-task child stayed resident.
-      let createStarted!: () => void;
-      const started = new Promise<void>((r) => {
-        createStarted = r;
-      });
-      let releaseCreate!: () => void;
-      const gate = new Promise<void>((r) => {
-        releaseCreate = r;
-      });
-      const bridge = fakeBridge();
-      bridge.createSideTaskSession = vi.fn(async () => {
-        createStarted();
-        await gate;
-        return {
-          sessionId: 'side-task-disconnected',
-          workspaceCwd: WS_BOUND,
-          attached: false,
-          clientId: 'client-side-task',
-          state: {},
-        };
-      });
-      const runtime = makeWorkspaceRuntimeForTest({
-        workspaceId: 'side-task-disconnect',
-        workspaceCwd: WS_BOUND,
-        primary: true,
-        bridge,
-        generationGuard: createWorkspaceGenerationGuard(),
-      });
-      const app = createServeApp(
-        { ...baseOpts, workspace: WS_BOUND },
-        undefined,
-        { workspaceRegistry: createWorkspaceRegistry([runtime]) },
-      );
-      const server = app.listen(0, '127.0.0.1');
-      await new Promise<void>((resolve) => server.once('listening', resolve));
-      const port = (server.address() as AddressInfo).port;
-      let responseClosed!: () => void;
-      const closed = new Promise<void>((r) => {
-        responseClosed = r;
-      });
-      server.on('request', (_req, res) => {
-        res.once('close', () => responseClosed());
-      });
-
-      try {
-        const http = await import('node:http');
-        const body = JSON.stringify({ name: 'follow-up' });
-        const httpReq = http.request({
-          host: '127.0.0.1',
-          port,
-          method: 'POST',
-          path: '/session/source-session/side-task',
-          headers: {
-            'content-type': 'application/json',
-            'content-length': Buffer.byteLength(body),
-            host: `127.0.0.1:${baseOpts.port}`,
-          },
+    it.each([{ attached: false }, { attached: true }])(
+      'reaps a side task (attached=$attached) when the caller disconnects mid-create',
+      async ({ attached }) => {
+        // Same predicate as the post-spawn reap. The cleanup has two arms:
+        // a fresh child is killed, removed and dropped from the catalog; an
+        // already-attached caller is detached instead, so its attach ref
+        // does not stay registered forever.
+        let createStarted!: () => void;
+        const started = new Promise<void>((r) => {
+          createStarted = r;
         });
-        httpReq.on('error', () => {});
-        httpReq.write(body);
-        httpReq.end();
-        await started;
-        httpReq.destroy();
-        await closed;
-        releaseCreate();
-        await vi.waitFor(() =>
-          expect(bridge.killCalls.map((c) => c.sessionId)).toContain(
-            'side-task-disconnected',
-          ),
+        let releaseCreate!: () => void;
+        const gate = new Promise<void>((r) => {
+          releaseCreate = r;
+        });
+        const bridge = fakeBridge();
+        bridge.createSideTaskSession = vi.fn(async () => {
+          createStarted();
+          await gate;
+          return {
+            sessionId: 'side-task-disconnected',
+            workspaceCwd: WS_BOUND,
+            attached,
+            clientId: 'client-side-task',
+            state: {},
+          };
+        });
+        const runtime = makeWorkspaceRuntimeForTest({
+          workspaceId: 'side-task-disconnect',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge,
+          generationGuard: createWorkspaceGenerationGuard(),
+        });
+        const app = createServeApp(
+          { ...baseOpts, workspace: WS_BOUND },
+          undefined,
+          { workspaceRegistry: createWorkspaceRegistry([runtime]) },
         );
-      } finally {
-        releaseCreate();
-        await new Promise((resolve) => server.close(resolve));
-      }
-    });
+        const revisionBefore = bridge.getSessionCatalogVersion().revision;
+        const removeSpy = vi
+          .spyOn(SessionService.prototype, 'removeSession')
+          .mockResolvedValue(true);
+        const server = app.listen(0, '127.0.0.1');
+        await new Promise<void>((resolve) => server.once('listening', resolve));
+        const port = (server.address() as AddressInfo).port;
+        let responseClosed!: () => void;
+        const closed = new Promise<void>((r) => {
+          responseClosed = r;
+        });
+        server.on('request', (_req, res) => {
+          res.once('close', () => responseClosed());
+        });
+
+        try {
+          const http = await import('node:http');
+          const body = JSON.stringify({ name: 'follow-up' });
+          const httpReq = http.request({
+            host: '127.0.0.1',
+            port,
+            method: 'POST',
+            path: '/session/source-session/side-task',
+            headers: {
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(body),
+              host: `127.0.0.1:${baseOpts.port}`,
+            },
+          });
+          httpReq.on('error', () => {});
+          httpReq.write(body);
+          httpReq.end();
+          await started;
+          httpReq.destroy();
+          await closed;
+          releaseCreate();
+          if (attached) {
+            await vi.waitFor(() =>
+              expect(bridge.detachCalls.map((c) => c.sessionId)).toContain(
+                'side-task-disconnected',
+              ),
+            );
+            expect(bridge.killCalls).toEqual([]);
+          } else {
+            await vi.waitFor(() =>
+              expect(bridge.killCalls.map((c) => c.sessionId)).toContain(
+                'side-task-disconnected',
+              ),
+            );
+            // The kill alone is not the cleanup: the persisted directory and
+            // the catalog entry must go too, or a disconnected caller leaves
+            // both behind.
+            await vi.waitFor(() =>
+              expect(removeSpy).toHaveBeenCalledWith('side-task-disconnected'),
+            );
+            await vi.waitFor(() =>
+              expect(bridge.getSessionCatalogVersion().revision).toBe(
+                revisionBefore + 1,
+              ),
+            );
+          }
+        } finally {
+          releaseCreate();
+          removeSpy.mockRestore();
+          await new Promise((resolve) => server.close(resolve));
+        }
+      },
+    );
 
     it('rolls back a non-attached side task (kill, remove, catalog mark) when the generation closes mid-create', async () => {
       const generationGuard = createWorkspaceGenerationGuard();

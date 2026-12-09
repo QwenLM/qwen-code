@@ -59,9 +59,49 @@ describe('isClientDisconnected', () => {
 
     await seen;
     expect(observed.disconnected).toBe(true);
-    // Negative control: the predicate this replaced would have said "still
-    // writable" here, so the guard would not have run.
-    expect(observed.writable).toBe(true);
+    // `observed.writable` is recorded, not asserted: it is a Node
+    // implementation detail (measured `true` on 22.23.4 / 24.22.1 / 26.12.1
+    // while `destroyed` was already true). Pinning it as an expectation
+    // would invite "update the expectation" on a runtime that changes it,
+    // which is also the edit that would silently bless dropping a disjunct.
+    // The disjuncts are pinned by the value table below instead.
+  });
+
+  it.each([
+    {
+      label: 'response destroyed',
+      res: { destroyed: true, socket: { writable: true } },
+      expected: true,
+    },
+    {
+      label: 'socket writable end closed',
+      res: { destroyed: false, socket: { writable: false } },
+      expected: true,
+    },
+    {
+      label: 'both halves connected',
+      res: { destroyed: false, socket: { writable: true } },
+      expected: false,
+    },
+    {
+      label: 'no socket',
+      res: { destroyed: false, socket: null },
+      expected: false,
+    },
+    {
+      label: 'destroyed without a socket',
+      res: { destroyed: true, socket: null },
+      expected: true,
+    },
+  ])('reads $label as disconnected=$expected', ({ res, expected }) => {
+    // Each disjunct is pinned on its own: deleting
+    // `|| res.socket?.writable === false` reds the socket-only row, and
+    // deleting `res.destroyed` reds the destroyed-only rows.
+    expect(
+      isClientDisconnected(
+        res as unknown as import('node:http').ServerResponse,
+      ),
+    ).toBe(expected);
   });
 
   it('reports false for a response whose caller is still connected', async () => {
