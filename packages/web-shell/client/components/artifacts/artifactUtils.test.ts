@@ -590,6 +590,89 @@ describe('artifactUtils', () => {
     ).toBe('C:\\Work');
   });
 
+  it('resolves UNC paths case-insensitively while preserving registered spelling and flavour boundaries', () => {
+    const uncCapabilities: DaemonCapabilities = {
+      v: 1,
+      mode: 'native',
+      workspaceCwd: 'C:\\Work',
+      features: [],
+      modelServices: [],
+      workspaces: [
+        {
+          id: 'ws-win',
+          cwd: 'C:\\Work',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'ws-unc',
+          cwd: '\\\\build-server\\share',
+          primary: false,
+          trusted: true,
+        },
+        {
+          id: 'ws-unc-nested',
+          cwd: '\\\\build-server\\share\\nested',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    };
+
+    const resolvedUnc = resolveWorkspaceCwdForPath(
+      '\\\\BUILD-SERVER\\Share\\out.txt',
+      'C:\\Work',
+      uncCapabilities.workspaces,
+    );
+    expect(resolvedUnc).toBe('\\\\build-server\\share');
+    expect(resolveArtifactWorkspaceOwner(uncCapabilities, resolvedUnc)).toEqual(
+      {
+        cwd: '\\\\build-server\\share',
+        id: 'ws-unc',
+        primary: false,
+      },
+    );
+
+    expect(
+      resolveWorkspaceCwdForPath(
+        '\\\\BUILD-SERVER\\Share\\Nested\\report.md',
+        'C:\\Work',
+        uncCapabilities.workspaces,
+      ),
+    ).toBe('\\\\build-server\\share\\nested');
+    expect(
+      resolveWorkspaceCwdForPath(
+        '\\\\BUILD-SERVER\\Share\\..\\..\\out.txt',
+        'C:\\Work',
+        uncCapabilities.workspaces,
+      ),
+    ).toBe('\\\\build-server\\share');
+    expect(
+      resolveWorkspaceCwdForPath(
+        '\\\\BUILD-SERVER\\Share2\\out.txt',
+        'C:\\Work',
+        uncCapabilities.workspaces,
+      ),
+    ).toBe('C:\\Work');
+    expect(
+      resolveWorkspaceCwdForPath(
+        '\\\\BUILD-SERVER\\Share\\out.txt',
+        'C:\\Work',
+        [
+          { cwd: 'C:\\Work', trusted: true },
+          { cwd: '/', trusted: true },
+          { cwd: '/build-server/share', trusted: true },
+        ],
+      ),
+    ).toBe('C:\\Work');
+    expect(
+      resolveWorkspaceCwdForPath('/home/user/Work/file.md', '/tmp', [
+        { cwd: '/home/user/work', trusted: true },
+        { cwd: '/tmp', trusted: true },
+      ]),
+    ).toBe('/tmp');
+  });
+
   it('prefers the artifact type from metadata', () => {
     const artifact = {
       kind: 'other',

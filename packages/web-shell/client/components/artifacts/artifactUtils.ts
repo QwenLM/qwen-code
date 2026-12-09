@@ -439,24 +439,66 @@ export interface FileWorkspaceEntry {
   ssh?: { host: string; port?: number; directory: string };
 }
 
-function isWindowsAbsolutePath(value: string): boolean {
-  return /^[A-Za-z]:\//.test(value);
+type AbsolutePathFlavour = 'posix' | 'win32-drive' | 'win32-unc';
+
+interface NormalizedAbsolutePath {
+  flavour: AbsolutePathFlavour;
+  key: string;
 }
 
-function isAbsolutePath(value: string): boolean {
-  return value.startsWith('/') || isWindowsAbsolutePath(value);
-}
-
-function normalizeWorkspaceRoot(value: string | undefined): string | undefined {
-  if (!value) return undefined;
-  const slashNormalized = value.replaceAll('\\', '/');
-  if (/^\/+$/.test(slashNormalized)) return '/';
-  const normalized = normalizePath(value);
-  if (normalized === '/') return '/';
-  if (/^[A-Za-z]:$/.test(normalized) && /^[A-Za-z]:\//.test(slashNormalized)) {
-    return `${normalized}/`;
+function resolveAbsoluteSegments(segments: readonly string[]): string[] {
+  const parts: string[] = [];
+  for (const part of segments) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      parts.pop();
+      continue;
+    }
+    parts.push(part);
   }
-  return normalized && isAbsolutePath(normalized) ? normalized : undefined;
+  return parts;
+}
+
+// Detect path flavour from the raw string before normalization so UNC paths
+// keep their \\host\share root and compare case-insensitively like drive paths,
+// while POSIX paths remain case-sensitive and cannot cross-match Win32 paths.
+function normalizeAbsolutePath(
+  value: string | undefined,
+): NormalizedAbsolutePath | undefined {
+  if (!value) return undefined;
+  if (value.startsWith('\\\\')) {
+    const match = /^\\\\([^\\/]+)[\\/]+([^\\/]+)(?:[\\/]([\s\S]*))?$/.exec(
+      value,
+    );
+    if (!match) return undefined;
+    const [, host, share, rest = ''] = match;
+    if (host === '.' || host === '..' || share === '.' || share === '..') {
+      return undefined;
+    }
+    const parts = resolveAbsoluteSegments(rest.split(/[\\/]/));
+    const suffix = parts.length > 0 ? `/${parts.join('/')}` : '';
+    return {
+      flavour: 'win32-unc',
+      key: `//${host}/${share}${suffix}`.toLowerCase(),
+    };
+  }
+  const driveMatch = /^([A-Za-z]):[\\/]([\s\S]*)$/.exec(value);
+  if (driveMatch) {
+    const [, drive, rest] = driveMatch;
+    const parts = resolveAbsoluteSegments(rest.split(/[\\/]/));
+    return {
+      flavour: 'win32-drive',
+      key: `${drive}:/${parts.join('/')}`.toLowerCase(),
+    };
+  }
+  if (value.startsWith('/')) {
+    const parts = resolveAbsoluteSegments(value.slice(1).split('/'));
+    return {
+      flavour: 'posix',
+      key: `/${parts.join('/')}`,
+    };
+  }
+  return undefined;
 }
 
 /**
@@ -473,13 +515,8 @@ export function resolveWorkspaceCwdForPath(
   preferredCwd: string | undefined,
   workspaces: readonly FileWorkspaceEntry[] | undefined,
 ): string | undefined {
-  const normalized = normalizePath(path);
-  if (!isAbsolutePath(normalized)) return preferredCwd;
-  // Windows paths compare case-insensitively; POSIX paths do not.
-  const compare = isWindowsAbsolutePath(normalized)
-    ? (value: string) => value.toLowerCase()
-    : (value: string) => value;
-  const target = compare(normalized);
+  const target = normalizeAbsolutePath(path);
+  if (!target) return preferredCwd;
   const preferredEntry =
     preferredCwd !== undefined
       ? workspaces?.find((entry) => entry.cwd === preferredCwd)
@@ -512,19 +549,20 @@ export function resolveWorkspaceCwdForPath(
     } else if (entry.ssh) {
       continue;
     }
-    const root = normalizeWorkspaceRoot(
+    const candidate = normalizeAbsolutePath(
       preferredSsh ? entry.ssh?.directory : entry.cwd,
     );
-    if (!root) continue;
-    const candidate = compare(root);
-    const prefix = candidate.endsWith('/') ? candidate : `${candidate}/`;
+    if (!candidate || candidate.flavour !== target.flavour) continue;
+    const prefix = candidate.key.endsWith('/')
+      ? candidate.key
+      : `${candidate.key}/`;
     if (
-      (target === candidate || target.startsWith(prefix)) &&
-      (candidate.length > bestLength ||
-        (candidate.length === bestLength && entry === preferredEntry))
+      (target.key === candidate.key || target.key.startsWith(prefix)) &&
+      (candidate.key.length > bestLength ||
+        (candidate.key.length === bestLength && entry === preferredEntry))
     ) {
       bestCwd = entry.cwd;
-      bestLength = candidate.length;
+      bestLength = candidate.key.length;
     }
   }
   return bestCwd ?? preferredCwd;
