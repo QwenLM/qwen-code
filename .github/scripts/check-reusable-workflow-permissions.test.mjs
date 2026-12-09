@@ -282,6 +282,14 @@ function parseWorkflowPermissions(source, file) {
           /^ {4}(['"]?)(?:with|env|secrets|outputs|services)\1\s*:/.test(line);
       }
     }
+    if (inJobs && !currentJob && indent > 2) {
+      // A job key (or job-level property) at a depth other than the two spaces
+      // this parser models would otherwise set no job and silently drop the job
+      // out of checked/skipped/errors. Fail closed instead.
+      throw new Error(
+        `${file}: unsupported job indentation (${indent} spaces) for '${stripComment(line).trim()}'`,
+      );
+    }
     if (/:\s*[|>][+-]?\d*\s*(?:#.*)?$/.test(line)) {
       blockScalarIndent = indent;
     }
@@ -410,20 +418,33 @@ function checkReusableWorkflowPermissions(dir) {
   return { checked, skipped, errors };
 }
 
-// Independent enumeration of local reusable callers, computed separately from
-// the sweep loop: a caller the sweep silently skips leaves `checked` shorter
-// than this count and fails the assertion below. Reusing the parser keeps the
-// count consistent for quoted `uses` keys and `uses`-shaped block-scalar lines.
+// Independent enumeration of local reusable callers, computed from the raw
+// workflow text rather than from `parseWorkflowPermissions`: a caller the
+// parser silently drops leaves `checked` + `skipped` shorter than this count
+// and fails the assertion below. The line scan skips block-scalar content and
+// recognizes quoted `uses` keys and quoted values.
 function countLocalReusableWorkflowCalls(dir) {
   let count = 0;
   for (const file of readdirSync(dir).sort()) {
     if (!/\.ya?ml$/.test(file)) continue;
-    const parsed = parseWorkflowPermissions(
-      readFileSync(join(dir, file), 'utf8'),
-      file,
-    );
-    for (const job of parsed.jobs.values()) {
-      if (job.uses && job.uses.startsWith('./.github/workflows/')) count++;
+    const lines = readFileSync(join(dir, file), 'utf8').split(/\r?\n/);
+    let blockScalarIndent = null;
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const indent = line.match(/^ */)[0].length;
+      if (blockScalarIndent !== null) {
+        if (indent > blockScalarIndent) continue;
+        blockScalarIndent = null;
+      }
+      if (/^\s*#/.test(line)) continue;
+      if (
+        /^(\s*)(["']?)uses\2\s*:\s*["']?\.\/\.github\/workflows\//.test(line)
+      ) {
+        count++;
+      }
+      if (/:\s*[|>][+-]?\d*\s*(?:#.*)?$/.test(line)) {
+        blockScalarIndent = indent;
+      }
     }
   }
   return count;
@@ -444,9 +465,9 @@ describe('reusable workflow permissions contract', () => {
       'expected release.yml -> audio-capture-prebuilds.yml call to be checked',
     );
     assert.equal(
-      checked.length,
+      checked.length + skipped.length,
       countLocalReusableWorkflowCalls(workflowsDir),
-      'the sweep must visit every local reusable workflow caller; a shorter checked list means a caller was silently dropped',
+      'the sweep must visit every local reusable workflow caller; a shorter checked+skipped list means a caller was silently dropped',
     );
     assert.deepEqual(
       skipped,
@@ -1542,6 +1563,77 @@ describe('reusable workflow permissions contract', () => {
       'expected the read-all caller to be checked',
     );
     assert.deepEqual(skipped, []);
+  });
+
+  it('fails closed on a four-space-indented job instead of silently dropping its caller', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-four-space-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'leaf.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'jobs:',
+        '  gate:',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '    caller:',
+        '        permissions:',
+        '            contents: read',
+        '        uses: ./.github/workflows/leaf.yml',
+      ].join('\n') + '\n',
+    );
+    assert.throws(
+      () => checkReusableWorkflowPermissions(dir),
+      /unsupported job indentation \(4 spaces\)/,
+    );
+  });
+
+  it('fails closed when a caller references a missing local reusable workflow', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-missing-callee-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  caller:',
+        '    permissions: { contents: read }',
+        '    uses: ./.github/workflows/nope.yml',
+      ].join('\n') + '\n',
+    );
+    assert.throws(
+      () => checkReusableWorkflowPermissions(dir),
+      /Referenced local reusable workflow 'nope\.yml' does not exist/,
+    );
+  });
+
+  it('fails closed on a flow permissions entry without a level', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-flow-entry-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'permissions: { contents }',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    assert.throws(
+      () => checkReusableWorkflowPermissions(dir),
+      /unsupported flow permissions entry 'contents'/,
+    );
   });
 
   it('registers check-reusable-workflow-permissions.test.mjs in both HELPER_TESTS lists in ci.yml', () => {
