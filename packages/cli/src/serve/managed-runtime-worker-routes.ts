@@ -33,10 +33,10 @@ import { EXTERNAL_PUBLICATION_ROUTES } from './managed-external-publication.js';
 import {
   EXTERNAL_SHELL_CAPABILITY_DIGEST,
   isMeasuredWorkspaceCapability,
-  MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
   resolveManagedShellPublisherMode,
 } from './managed-workspace-activation.js';
+import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { MANAGED_TERMINAL_WORKER_ROUTE } from './managed-terminal-routes.js';
 import { MANAGED_USER_SHELL_WORKER_ROUTE } from './managed-user-shell-routes.js';
 

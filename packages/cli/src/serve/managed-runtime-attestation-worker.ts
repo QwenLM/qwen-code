@@ -38,9 +38,9 @@ import type { ManagedSshRuntime } from './managed-runtime-ssh-worker.js';
 import {
   EXTERNAL_SHELL_CAPABILITY_DIGEST,
   isWorkspaceToolCapability,
-  MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
 } from './managed-workspace-activation.js';
+import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
 import { runPrivateRootShell } from './managed-private-root.js';
 import { registerManagedTerminalRoutes } from './managed-terminal-routes.js';
