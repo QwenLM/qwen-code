@@ -683,19 +683,23 @@ export function resolveWorkspaceManifestActivation(
         source: 'workspace_override',
       };
     }
+    const declaredWorkspace: ExtensionActivation =
+      declared.declaration.enabled !== false ? 'enabled' : 'disabled';
     if (cliOverride !== undefined) {
+      // Keep the persisted declaration preference in `workspace` so a CLI
+      // override only changes `effective` instead of misreporting the legacy
+      // store policy as the declared workspace preference.
       return {
         ...baseActivation,
+        workspace: declaredWorkspace,
         effective: cliOverride ? 'enabled' : 'disabled',
         source: 'cli_override',
       };
     }
-    const effective: ExtensionActivation =
-      declared.declaration.enabled !== false ? 'enabled' : 'disabled';
     return {
       ...baseActivation,
-      workspace: effective,
-      effective,
+      workspace: declaredWorkspace,
+      effective: declaredWorkspace,
       source: 'workspace_override',
     };
   }

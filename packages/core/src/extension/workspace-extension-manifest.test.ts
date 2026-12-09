@@ -25,6 +25,7 @@ import {
   getWorkspaceExtensionsManifestPath,
   readWorkspaceExtensionsManifest,
   resolveDeclaredInstallMetadata,
+  resolveWorkspaceManifestActivation,
   syncDeclaredWorkspaceExtensions,
   upsertWorkspaceExtensionDeclaration,
   validateWorkspaceExtensionsManifest,
@@ -319,6 +320,35 @@ describe('workspace-extension-manifest', () => {
     const manifest = readWorkspaceExtensionsManifest(ws).manifest;
     expect(manifest?.extensions['foo']).toBeDefined();
     expect(manifest?.extensions['bar']).toBeDefined();
+  });
+
+  it('keeps the declared workspace preference distinct from a CLI override', () => {
+    const manifest: WorkspaceExtensionsManifest = {
+      version: 1,
+      extensions: {
+        foo: {
+          source: { type: 'local', source: './foo' },
+          versionKey: 'local:foo',
+          enabled: true,
+        },
+      },
+    };
+    const result = resolveWorkspaceManifestActivation(
+      manifest,
+      undefined,
+      { id: 'local:foo', name: 'foo' },
+      {
+        default: 'enabled',
+        workspace: 'inherit',
+        effective: 'enabled',
+        source: 'default',
+      },
+      () => 'local:foo',
+      false,
+    );
+    expect(result.workspace).toBe('enabled');
+    expect(result.effective).toBe('disabled');
+    expect(result.source).toBe('cli_override');
   });
 });
 
@@ -1208,6 +1238,72 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(env['API_TOKEN']).not.toBe('leaked-in-repo');
   });
 
+  it('hydrates MCP runtime settings from declaration defaults on the first refresh', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const src = path.join(sourcesDir, 'mcp-ext');
+    await fs.mkdir(src, { recursive: true });
+    await fs.writeFile(
+      path.join(src, 'qwen-extension.json'),
+      JSON.stringify({
+        name: 'mcp-ext',
+        version: '1.0.0',
+        settings: [
+          {
+            name: 'Base URL',
+            description: 'API base',
+            envVar: 'API_BASE_URL',
+            sensitive: false,
+          },
+        ],
+        mcpServers: { primary: { url: '${API_BASE_URL}/v1' } },
+      }),
+    );
+
+    const seed = await makeManager(wsMain, true);
+    const installed = await seed.installExtension(
+      { type: 'local', source: src },
+      undefined,
+      async (setting) => `prompted-${setting.envVar}`,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+
+    // Drop the host-local workspace override written at install time so only
+    // the declaration default can supply the value on the cold refresh.
+    const seedExt = seed.getLoadedExtensions()[0]!;
+    const seedPathOpts = seed.getExtensionSettingsPathOptions(seedExt, wsMain);
+    if (seedPathOpts.workspaceEnvFilePath) {
+      await fs.rm(seedPathOpts.workspaceEnvFilePath, { force: true });
+    }
+
+    await writeWorkspaceExtensionsManifest(wsMain, {
+      version: 1,
+      extensions: {
+        'mcp-ext': {
+          source: { type: 'local', source: src },
+          versionKey: installed.installMetadata!.versionKey!,
+          enabled: true,
+          settings: { API_BASE_URL: 'https://declared.example.com' },
+        },
+      },
+    });
+
+    // A cold manager's first refresh must hydrate MCP servers from the newly
+    // read declaration, not the pre-load (empty) manifest.
+    const cold = await makeManager(wsMain, true);
+    const ext = cold.getLoadedExtensions()[0]!;
+    expect(ext.id).toBe(installed.id);
+    expect(cold.getRuntimeMcpServers(ext)?.['primary']?.url).toBe(
+      'https://declared.example.com/v1',
+    );
+  });
+
   it('reports and mutates manifest-backed workspace activation consistently across catalog and store reads', async () => {
     const { sourcesDir, wsMain, wsWorktree, makeManager } =
       await setupHarness();
@@ -1472,6 +1568,48 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(mgr.getLoadedExtensions().map((ext) => ext.id)).toEqual([v1.id]);
 
     // Uninstall the declaration; the old v0 host-local binding must not resurrect.
+    await mgr.uninstallExtension('foo', false, wsMain);
+    expect(
+      readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['foo'],
+    ).toBeUndefined();
+    expect(mgr.getLoadedExtensions()).toEqual([]);
+  });
+
+  it('clears a host-local sibling binding when a declaration whose artifact is missing is uninstalled', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const srcV0 = await createLocalSource(sourcesDir, 'foo', '0.0.0');
+
+    const mgr = await makeManager(wsMain, true);
+    // Legacy host-local workspace binding for v0.
+    await mgr.installExtension(
+      { type: 'local', source: srcV0 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      { scope: 'workspace', workspacePath: wsMain, versioned: true },
+    );
+    expect(mgr.getLoadedExtensions().map((ext) => ext.name)).toEqual(['foo']);
+
+    // A declaration for a version that is not installed shadows v0.
+    await writeWorkspaceExtensionsManifest(wsMain, {
+      version: 1,
+      extensions: {
+        foo: {
+          source: {
+            type: 'npm' as const,
+            source: '@acme/foo',
+            releaseTag: '9.9.9',
+          },
+          versionKey: 'npm:default:foo@9.9.9',
+          enabled: true,
+        },
+      },
+    });
+    await mgr.refreshCache();
+    expect(mgr.getLoadedExtensions()).toEqual([]);
+
+    // Uninstalling the missing declaration must not resurrect v0's binding.
     await mgr.uninstallExtension('foo', false, wsMain);
     expect(
       readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['foo'],

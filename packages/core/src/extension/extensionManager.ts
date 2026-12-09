@@ -1589,6 +1589,7 @@ export class ExtensionManager {
     }
     return await this.extensionStore.clearDeclarationWorkspaceOverrides(
       id,
+      removedName,
       workspacePath,
     );
   }
@@ -2122,6 +2123,12 @@ export class ExtensionManager {
     const dirFingerprintBeforeLoad =
       requestedNames.size === 0 ? this.extensionDirFingerprint() : undefined;
     const manifestResult = this.readTrustedWorkspaceManifest();
+    // Assign before loading extensions so runtime resource hydration (e.g.
+    // MCP server settings) reads this refresh's manifest instead of the
+    // previous one — `getExtensionSettingsPathOptions` consumes this field
+    // while `loadAllInstalledExtensions` hydrates each extension.
+    this.workspaceManifest = manifestResult.manifest;
+    this.workspaceManifestError = manifestResult.error;
     const { value: extensions, snapshot } =
       await this.extensionStore.readConsistent(async () => {
         const loaded = await this.loadAllInstalledExtensions(
@@ -2142,8 +2149,6 @@ export class ExtensionManager {
       nextCache.set(extensionCacheKey(extension), extension);
     });
     this.extensionCache = nextCache;
-    this.workspaceManifest = manifestResult.manifest;
-    this.workspaceManifestError = manifestResult.error;
     const adopted = await this.markDeclaredSlotsOwned(snapshot);
     this.applyStoreActivation(adopted);
     if (!this.cacheInitialized) {

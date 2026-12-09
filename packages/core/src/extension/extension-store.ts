@@ -2340,13 +2340,16 @@ export class ExtensionStore {
 
   async clearDeclarationWorkspaceOverrides(
     id: string,
+    name: string,
     workspacePath: string,
   ): Promise<ExtensionStoreSnapshot> {
     const snapshot = await this.readSnapshot();
     const workspace = canonicalizeWorkspacePath(workspacePath);
     const declared = snapshot.extensions[id];
-    if (!declared) return snapshot;
-    const name = declared.name.toLowerCase();
+    // The declared artifact can already be absent (a declaration whose source
+    // was removed); still detach a sibling slot's stale binding using the
+    // declaration name so an older host-local version cannot resurrect.
+    const declaredName = (declared?.name ?? name).toLowerCase();
     // Detach the declaration's own host-local activation binding, plus any
     // sibling slot's host-local 'enabled' binding (which would otherwise
     // resurrect an older version). A sibling's deliberate 'disabled' override
@@ -2355,18 +2358,17 @@ export class ExtensionStore {
       .filter(([pid, policy]) => {
         if (pid === id)
           return Object.hasOwn(policy.workspaceOverrides, workspace);
-        if (policy.name.toLowerCase() !== name) return false;
+        if (policy.name.toLowerCase() !== declaredName) return false;
         return policy.workspaceOverrides[workspace] === 'enabled';
       })
       .map(([pid, policy]) => ({ id: pid, name: policy.name }));
     // Skill overrides are only detached for the declaration's own slot; a
     // sibling slot's skill state is not a resurrection risk.
-    const staleSkillBindings = Object.hasOwn(
-      declared.skillWorkspaceOverrides ?? {},
-      workspace,
-    )
-      ? [{ id, name: declared.name }]
-      : [];
+    const staleSkillBindings =
+      declared &&
+      Object.hasOwn(declared.skillWorkspaceOverrides ?? {}, workspace)
+        ? [{ id, name: declared.name }]
+        : [];
     if (staleBindings.length > 0) {
       await this.clearWorkspaceActivations(staleBindings, workspacePath);
     }
