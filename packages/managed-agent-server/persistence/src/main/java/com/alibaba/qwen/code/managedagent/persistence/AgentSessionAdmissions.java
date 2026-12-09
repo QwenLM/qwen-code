@@ -201,7 +201,7 @@ final class AgentSessionAdmissions {
             Admission admission = insertSession(tenantId, operation, idempotencyKey,
                     requestDigest, agentId, title, input, payloadDigest,
                     null, principal == null ? null : principal.userId(), pin,
-                    false, null, principal);
+                    false, null, principal, null);
             ManagedMemoryStore.bind(jdbc, tenantId,
                     principal == null ? null : principal.userId(),
                     admission.sessionId(), memoryStoreId);
@@ -396,7 +396,7 @@ final class AgentSessionAdmissions {
         ResolvedBinding target = worktree == null ? workspace : worktree.target(workspace);
         Admission admission = insertSession(tenantId, "CREATE_SESSION", idempotencyKey,
                 requestDigest, agentId, title, input, payloadDigest,
-                target, actorId, pin, planMode, modelId);
+                target, actorId, pin, planMode, modelId, null, command.sessionId());
         ManagedMemoryStore.bind(jdbc, tenantId, actorId, admission.sessionId(), command.memoryStoreId());
         if (modelConfig != null) {
             modelConfigs.save(tenantId, admission.sessionId(), modelConfig);
@@ -595,7 +595,7 @@ final class AgentSessionAdmissions {
             String payloadDigest, ResolvedBinding resolved, String actorId, AgentSessionPolicies.AgentPin pin,
             boolean planMode) {
         return insertSession(tenantId, operation, idempotencyKey, requestDigest, agentId, title,
-                input, payloadDigest, resolved, actorId, pin, planMode, null);
+                input, payloadDigest, resolved, actorId, pin, planMode, null, null);
     }
 
     Admission insertSession(String tenantId, String operation, String idempotencyKey,
@@ -603,17 +603,31 @@ final class AgentSessionAdmissions {
             String payloadDigest, ResolvedBinding resolved, String actorId, AgentSessionPolicies.AgentPin pin,
             boolean planMode, String modelId) {
         return insertSession(tenantId, operation, idempotencyKey, requestDigest, agentId, title,
-                input, payloadDigest, resolved, actorId, pin, planMode, modelId, null);
+                input, payloadDigest, resolved, actorId, pin, planMode, modelId, null, null);
     }
 
     Admission insertSession(String tenantId, String operation, String idempotencyKey,
             String requestDigest, String agentId, String title, List<Map<String, Object>> input,
             String payloadDigest, ResolvedBinding resolved, String actorId, AgentSessionPolicies.AgentPin pin,
             boolean planMode, String modelId, SessionPrincipal principal) {
+        return insertSession(tenantId, operation, idempotencyKey, requestDigest, agentId, title,
+                input, payloadDigest, resolved, actorId, pin, planMode, modelId, principal, null);
+    }
+
+    Admission insertSession(String tenantId, String operation, String idempotencyKey,
+            String requestDigest, String agentId, String title, List<Map<String, Object>> input,
+            String payloadDigest, ResolvedBinding resolved, String actorId, AgentSessionPolicies.AgentPin pin,
+            boolean planMode, String modelId, SessionPrincipal principal, String requestedSessionId) {
         ContextBinding workspace = resolved == null ? null
                 : resolved.binding();
         long now = clock.millis();
-        String sessionId = UUID.randomUUID().toString();
+        // The Hosted Harness keys Sessions by ID alone and refuses to place an ID that several tenants
+        // use, so a requested ID that any tenant holds is refused here instead of admitted unplaceable.
+        if (requestedSessionId != null && !jdbc.queryForList("SELECT tenant_id FROM ma_session"
+                + " WHERE session_id = ? LIMIT 1", String.class, requestedSessionId).isEmpty()) {
+            throw new ManagedAgentException(409, "session_id_conflict", "The Session ID is already in use.");
+        }
+        String sessionId = requestedSessionId != null ? requestedSessionId : UUID.randomUUID().toString();
         String turnId = input.isEmpty() ? null : AgentStoreRows.publicId("turn");
         String promptId = input.isEmpty() ? null
                 : UUID.randomUUID().toString();

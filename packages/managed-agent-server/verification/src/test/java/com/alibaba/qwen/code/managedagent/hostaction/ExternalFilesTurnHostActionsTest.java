@@ -379,7 +379,7 @@ class ExternalFilesTurnHostActionsTest {
                                 tenant, "actor-1", "create-ext-empty", "qwen-code", null, null, null,
                                 List.of(), new WorkspaceSelection("ws-ext", "."), "default", null,
                                 null, null, null, null, null, null,
-                                WorkspaceToolProfiles.EXTERNAL_FILES, null));
+                                WorkspaceToolProfiles.EXTERNAL_FILES, (List<HostTurnActionSpec>) null));
                         CommandAdmission turn1 = tx.execute(status -> service.submitTurn(
                                 tenant, "actor-1", "submit-ext-1", extSession.sessionId(),
                                 input, List.of(spec)));
@@ -398,7 +398,7 @@ class ExternalFilesTurnHostActionsTest {
                                 tenant, "actor-1", "create-std", "qwen-code", null, null, null,
                                 List.of(), new WorkspaceSelection("ws-ext", "."), "default", null,
                                 null, null, null, null, null, null,
-                                WorkspaceToolProfiles.EXTERNAL_FILES, null));
+                                WorkspaceToolProfiles.EXTERNAL_FILES, (List<HostTurnActionSpec>) null));
                         jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE tenant_id = ? AND session_id = ?",
                                 WorkspaceToolProfiles.FILES, tenant, stdSession.sessionId());
                         assertCode(() -> tx.execute(status -> service.submitTurn(

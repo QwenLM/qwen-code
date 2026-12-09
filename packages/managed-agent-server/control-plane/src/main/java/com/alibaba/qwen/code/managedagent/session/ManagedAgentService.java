@@ -125,6 +125,9 @@ public class ManagedAgentService implements UserMessagePolicy {
     private static final long UNBOUND_CREATE_RETRY_BACKOFF_MS = 25L;
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile(
             "^[\\x21-\\x7e]{1,128}$");
+    // The Session ID is also the Hosted Harness Session ID, so it must be one the Harness accepts.
+    private static final Pattern SESSION_ID = Pattern.compile(
+            "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$");
     // A Turn cursor is the creation time and ID of the last Turn of a page.
     private static final Pattern TURN_CURSOR = Pattern.compile(
             "^(0|[1-9][0-9]{0,18}):([A-Za-z0-9_-]{1,64})$");
@@ -850,7 +853,24 @@ public class ManagedAgentService implements UserMessagePolicy {
             String memoryStoreId, String requestedToolProfile) {
         return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
                 metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
-                worktree, modelConfig, memoryStoreId, requestedToolProfile, null);
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, null, null);
+    }
+
+    /**
+     * The creation entry that carries a caller-supplied Session ID. Null lets
+     * admission generate one; otherwise the ID must be a lowercase RFC 4122
+     * UUID of version 1-5 that no Session in any tenant already uses.
+     */
+    public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
+            String memoryStoreId, String requestedToolProfile, String sessionId) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, null, sessionId);
     }
 
     public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
@@ -860,7 +880,24 @@ public class ManagedAgentService implements UserMessagePolicy {
             List<ManagedExtensionPackages.Pin> extensionPins,
             SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
             String memoryStoreId, String requestedToolProfile, List<HostTurnActionSpec> turnHostActions) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, turnHostActions, null);
+    }
+
+    public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
+            String memoryStoreId, String requestedToolProfile, List<HostTurnActionSpec> turnHostActions,
+            String sessionId) {
         validateIdempotencyKey(idempotencyKey);
+        if (sessionId != null && !SESSION_ID.matcher(sessionId).matches()) {
+            throw new ManagedAgentException(400, "invalid_session_id",
+                    "The Session ID must be a lowercase RFC 4122 UUID of version 1-5.");
+        }
         validateMemoryBinding(actorId, memoryStoreId);
         requireRequestedToolProfile(agentId, requestedToolProfile);
         List<HostTurnActionSpec> validatedHostActions = validateHostActions(turnHostActions);
@@ -919,6 +956,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (!validatedHostActions.isEmpty()) {
             semantic.put("hostActions", validatedHostActions.stream()
                     .map(HostTurnActionSpec::semanticValue).toList());
+        }
+        if (sessionId != null) {
+            semantic.put("sessionId", sessionId);
         }
         String requestDigest = digests.digest(semantic);
         String payloadDigest = input.isEmpty() ? null
@@ -1074,6 +1114,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .modelConfig(modelConfig)
                     .memoryStoreId(memoryStoreId)
                     .requestedToolProfile(effectiveToolProfile)
+                    .sessionId(sessionId)
                     .build();
             if (validatedHostActions.isEmpty()) {
                 admission = store.insertWorkspaceSessionCommand(creationCommand);
@@ -1088,8 +1129,12 @@ public class ManagedAgentService implements UserMessagePolicy {
                 });
             }
         } catch (DuplicateKeyException error) {
-            admission = store.replayWorkspaceSessionCommand(tenantId,
-                    actorId, idempotencyKey, requestDigest);
+            // A duplicate without this key's receipt is the requested Session ID itself.
+            admission = sessionId == null
+                    ? store.replayWorkspaceSessionCommand(tenantId, actorId, idempotencyKey, requestDigest)
+                    : store.findWorkspaceCreateReplay(tenantId, actorId, idempotencyKey, requestDigest)
+                            .orElseThrow(() -> new ManagedAgentException(409, "session_id_conflict",
+                                    "The Session ID is already in use."));
         }
         dispatch(tenantId, admission, true);
         return response(admission);
