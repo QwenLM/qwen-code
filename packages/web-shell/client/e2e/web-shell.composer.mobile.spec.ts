@@ -3318,6 +3318,7 @@ test('collapsed mobile composer shows attachment draft dot, suspends during appr
 async function installFakeAudioCapture(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const createdDuringClick: number[] = [];
+    const resumedDuringClick: number[] = [];
     let inClick = false;
     window.addEventListener(
       'click',
@@ -3336,12 +3337,18 @@ async function installFakeAudioCapture(page: Page): Promise<void> {
     (
       window as unknown as {
         __audioContextsCreatedInClick: number[];
+        __audioContextsResumedInClick: number[];
       }
     ).__audioContextsCreatedInClick = createdDuringClick;
+    (
+      window as unknown as {
+        __audioContextsResumedInClick: number[];
+      }
+    ).__audioContextsResumedInClick = resumedDuringClick;
 
     class FakeAudioContext {
       sampleRate: number;
-      state: AudioContextState = 'running';
+      state: AudioContextState = 'suspended';
       destination = {};
       currentTime = 0;
       constructor(options?: AudioContextOptions) {
@@ -3352,6 +3359,9 @@ async function installFakeAudioCapture(page: Page): Promise<void> {
       }
       resume() {
         this.state = 'running';
+        if (inClick) {
+          resumedDuringClick.push(this.sampleRate);
+        }
         return Promise.resolve();
       }
       close() {
@@ -3775,28 +3785,35 @@ test('collapsed Live trigger and mobile AddMenu construct browser AudioContext s
 
   await gotoSession(page, scenario, daemon);
 
-  // 1) Collapsed Live trigger connects synchronously inside the click gesture.
+  // 1) Collapsed Live trigger connects and resumes both AudioContexts synchronously inside the click gesture.
   await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
   const collapsedLive = page.locator('[data-web-shell-collapsed-live-trigger]');
   await expect(collapsedLive).toBeVisible();
   await collapsedLive.tap();
-  const collapsedRates = await page.evaluate(() =>
-    (
-      window as unknown as {
-        __audioContextsCreatedInClick: number[];
-      }
-    ).__audioContextsCreatedInClick.slice(),
-  );
-  expect(collapsedRates).toEqual([16_000, 24_000]);
+  const collapsedAudio = await page.evaluate(() => {
+    const w = window as unknown as {
+      __audioContextsCreatedInClick: number[];
+      __audioContextsResumedInClick: number[];
+    };
+    return {
+      created: w.__audioContextsCreatedInClick.slice(),
+      resumed: w.__audioContextsResumedInClick.slice(),
+    };
+  });
+  expect(collapsedAudio.created).toEqual([16_000, 24_000]);
+  expect(collapsedAudio.resumed).toEqual([16_000, 24_000]);
 
   // Close dialog, expand composer, clear log, and verify AddMenu Live row
-  // ALSO connects synchronously inside the tap gesture before drawer close.
+  // ALSO connects and resumes synchronously inside the tap gesture before drawer close.
   await page.keyboard.press('Escape');
   await page.locator('[data-web-shell-collapsed-composer-expand]').tap();
   await page.evaluate(() => {
-    (
-      window as unknown as { __audioContextsCreatedInClick: number[] }
-    ).__audioContextsCreatedInClick.length = 0;
+    const w = window as unknown as {
+      __audioContextsCreatedInClick: number[];
+      __audioContextsResumedInClick: number[];
+    };
+    w.__audioContextsCreatedInClick.length = 0;
+    w.__audioContextsResumedInClick.length = 0;
   });
 
   await page.getByTestId('composer-add-menu-trigger').tap();
@@ -3805,13 +3822,16 @@ test('collapsed Live trigger and mobile AddMenu construct browser AudioContext s
   await liveRow.tap();
   await expect
     .poll(() =>
-      page.evaluate(() =>
-        (
-          window as unknown as {
-            __audioContextsCreatedInClick: number[];
-          }
-        ).__audioContextsCreatedInClick.slice(),
-      ),
+      page.evaluate(() => {
+        const w = window as unknown as {
+          __audioContextsCreatedInClick: number[];
+          __audioContextsResumedInClick: number[];
+        };
+        return {
+          created: w.__audioContextsCreatedInClick.slice(),
+          resumed: w.__audioContextsResumedInClick.slice(),
+        };
+      }),
     )
-    .toEqual([16_000, 24_000]);
+    .toEqual({ created: [16_000, 24_000], resumed: [16_000, 24_000] });
 });

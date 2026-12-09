@@ -17,6 +17,7 @@ import type React from 'react';
 import { createPortal } from 'react-dom';
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
@@ -223,34 +224,43 @@ export const LiveVoiceButton = forwardRef<
     portalVariant,
     statusActive,
   ]);
+  const canBeginOnOpen =
+    !statusActive && (browserSupported || status?.available === true);
+  const connectBrowserHostIfNeeded = useCallback(
+    (requireIdlePhase: boolean) => {
+      if (!browserSupported) return;
+      if (requireIdlePhase && browserHost.phase !== 'idle') return;
+      if (
+        mode !== 'none' &&
+        !(mode === 'other-tab' && reconnectOwnHost.current)
+      ) {
+        return;
+      }
+      autoConnectRequested.current = true;
+      reconnectOwnHost.current = false;
+      browserHost.connect();
+    },
+    [browserHost, browserSupported, mode],
+  );
+  const beginOpenAndConnect = useCallback(
+    (withStartingState: boolean) => {
+      if (withStartingState) {
+        setStarting(canBeginOnOpen);
+      }
+      if (canBeginOnOpen) begin();
+      connectBrowserHostIfNeeded(false);
+    },
+    [begin, canBeginOnOpen, connectBrowserHostIfNeeded],
+  );
   useImperativeHandle(
     ref,
     () => ({
       prepareOpenFromGesture: () => {
         if (!supported) return;
-        if (!statusActive && (browserSupported || status?.available === true)) {
-          begin();
-        }
-        if (
-          browserSupported &&
-          (mode === 'none' ||
-            (mode === 'other-tab' && reconnectOwnHost.current))
-        ) {
-          autoConnectRequested.current = true;
-          reconnectOwnHost.current = false;
-          browserHost.connect();
-        }
+        beginOpenAndConnect(false);
       },
     }),
-    [
-      begin,
-      browserHost,
-      browserSupported,
-      mode,
-      status?.available,
-      statusActive,
-      supported,
-    ],
+    [beginOpenAndConnect, supported],
   );
   useEffect(() => {
     if (
@@ -275,38 +285,22 @@ export const LiveVoiceButton = forwardRef<
     if (!wasDialogOpen.current) {
       wasDialogOpen.current = true;
       autoStartPending.current = !statusActive || reconnectOwnHost.current;
-      if (
-        open !== undefined &&
-        !statusActive &&
-        (browserSupported || status?.available === true)
-      ) {
+      if (open !== undefined && canBeginOnOpen) {
         setStarting(true);
         begin();
       }
     }
     if (browserHost.phase !== 'idle') autoConnectRequested.current = false;
-    if (
-      autoStartPending.current &&
-      !autoConnectRequested.current &&
-      browserSupported &&
-      browserHost.phase === 'idle' &&
-      (!status?.host ||
-        (status.host.kind === 'browser' && reconnectOwnHost.current))
-    ) {
-      autoConnectRequested.current = true;
-      reconnectOwnHost.current = false;
-      browserHost.connect();
+    if (autoStartPending.current && !autoConnectRequested.current) {
+      connectBrowserHostIfNeeded(true);
     }
   }, [
     dialogOpen,
     open,
     begin,
-    browserSupported,
-    browserHost,
+    canBeginOnOpen,
+    connectBrowserHostIfNeeded,
     browserHost.phase,
-    status?.host,
-    status?.available,
-    status?.state,
     statusActive,
   ]);
   useEffect(() => {
@@ -374,19 +368,10 @@ export const LiveVoiceButton = forwardRef<
     onOpenChange?.(nextOpen);
     autoStartPending.current =
       nextOpen && (!active || reconnectOwnHost.current);
-    setStarting(
-      nextOpen && !active && (browserSupported || status?.available === true),
-    );
-    if (nextOpen && !active && (browserSupported || status?.available === true))
-      begin();
-    if (
-      nextOpen &&
-      browserSupported &&
-      (mode === 'none' || (mode === 'other-tab' && reconnectOwnHost.current))
-    ) {
-      autoConnectRequested.current = true;
-      reconnectOwnHost.current = false;
-      browserHost.connect();
+    if (nextOpen) {
+      beginOpenAndConnect(true);
+    } else {
+      setStarting(false);
     }
   };
 
@@ -425,7 +410,7 @@ export const LiveVoiceButton = forwardRef<
                   <button
                     type="button"
                     className={styles.collapsedMuteBtn}
-                    disabled={busy}
+                    disabled={mutating}
                     aria-label={t(
                       status?.inputMuted
                         ? 'live.unmuteInput'

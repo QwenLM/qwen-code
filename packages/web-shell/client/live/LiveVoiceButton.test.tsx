@@ -1002,6 +1002,59 @@ describe('mobile Live voice entry', () => {
     }
   });
 
+  it('keeps collapsed quick mute enabled during background status polls (loading=true) and disables only while mutating', () => {
+    mocks.result.status = {
+      v: 1,
+      available: true,
+      state: 'speaking',
+      shortcut: 'Command+Q',
+      inputMuted: false,
+      host: { kind: 'native' },
+    };
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    try {
+      mocks.result.loading = true;
+      mocks.result.mutating = false;
+      act(() => {
+        root.render(
+          <LiveVoiceButton
+            portalContainer={slot}
+            portalVariant="collapsed"
+            hideInactiveTrigger
+          />,
+        );
+      });
+      const muteBtn = slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-live-mute]',
+      )!;
+      expect(muteBtn.disabled).toBe(false);
+      click(muteBtn);
+      expect(mocks.result.setMute).toHaveBeenCalledWith({ inputMuted: true });
+
+      mocks.result.loading = false;
+      mocks.result.mutating = true;
+      act(() => {
+        root.render(
+          <LiveVoiceButton
+            portalContainer={slot}
+            portalVariant="collapsed"
+            hideInactiveTrigger
+          />,
+        );
+      });
+      expect(muteBtn.disabled).toBe(true);
+    } finally {
+      mocks.result.loading = false;
+      mocks.result.mutating = false;
+    }
+  });
+
   it('connects browser Host synchronously via prepareOpenFromGesture without double-connecting when controlled open flips true', () => {
     mocks.result.browserSupported = true;
     mocks.result.browserHost.phase = 'idle';
