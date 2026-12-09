@@ -229,7 +229,7 @@ public class ManagedTelemetryConfiguration {
         }
         URI uri = URI.create(base);
         String rawPath = uri.getRawPath();
-        String lowerPath = rawPath == null ? "" : rawPath.toLowerCase(Locale.ROOT);
+        String lowerPath = rawPath == null ? "" : StringUtils.removeEnd(rawPath.toLowerCase(Locale.ROOT), "/");
         if (lowerPath.endsWith("/v1/traces") || lowerPath.endsWith("/api/otlp/traces")) {
             return base;
         }
@@ -251,7 +251,8 @@ public class ManagedTelemetryConfiguration {
                 continue;
             }
             try {
-                target.put(key, URLDecoder.decode(value, StandardCharsets.UTF_8));
+                // OTLP values are percent-encoded, not form-encoded: "+" is literal.
+                target.put(key, URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8));
             } catch (IllegalArgumentException ignored) {
                 target.put(key, value);
             }

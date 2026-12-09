@@ -132,6 +132,15 @@ class ManagedTelemetryIntegrationTest {
         assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "http/protobuf"))
                 .isEqualTo("http://127.0.0.1:4318/v1/traces");
 
+        for (String signalPath : List.of("/v1/traces/", "/adapt_token_123/api/otlp/traces/")) {
+            telemetry.setOtlpEndpoint("http://127.0.0.1:4318" + signalPath);
+            assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "http/protobuf"))
+                    .isEqualTo("http://127.0.0.1:4318" + signalPath);
+        }
+        telemetry.setOtlpEndpoint("http://127.0.0.1:4318/base/");
+        assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "http/protobuf"))
+                .isEqualTo("http://127.0.0.1:4318/base/v1/traces");
+
         String agentLoopUrl = "https://tracing-analysis-dc-hz.aliyuncs.com/adapt_token_123/api/otlp/traces";
         telemetry.setOtlpTracesEndpoint(agentLoopUrl);
         assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "http/protobuf"))
@@ -142,11 +151,14 @@ class ManagedTelemetryIntegrationTest {
     void parsesOtelHeadersAndFiltersNoisyPaths() {
         Map<String, String> parsed = new LinkedHashMap<>();
         ManagedTelemetryConfiguration.parseKeyValueList(
-                "Authorization=Bearer%20tok%3D%3D, X-Custom = a=b , invalid, =empty", parsed);
+                "Authorization=Bearer%20tok%3D%3D, X-Custom = a=b , X-Raw=Basic a+b/c%2B==, X-Bad=1+%zz, invalid, =empty",
+                parsed);
         assertThat(parsed)
                 .containsEntry("Authorization", "Bearer tok==")
                 .containsEntry("X-Custom", "a=b")
-                .hasSize(2);
+                .containsEntry("X-Raw", "Basic a+b/c+==")
+                .containsEntry("X-Bad", "1+%zz")
+                .hasSize(4);
 
         assertThat(ManagedTelemetryConfiguration.isNoisyPath("/actuator/health")).isTrue();
         assertThat(ManagedTelemetryConfiguration.isNoisyPath("/actuator/health/readiness")).isTrue();
