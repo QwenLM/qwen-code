@@ -417,18 +417,32 @@ export function putCachedTurnProjection(
     projection.lastUpdated,
   );
   deleteTurnProjectionCacheEntry(key);
-  // Evict superseded shorter snapshots of the same live file identity so one
-  // actively appending session cannot fill the 64-entry / 32 MiB LRU with its
-  // own older snapshots and evict sibling sessions.
-  if (projection.fileIdentity.ino !== 0) {
+  // Bound retention per live file identity instead of clearing it: an actively
+  // appending session must not fill the 64-entry / 32 MiB LRU with its own older
+  // snapshots, but the newest shorter snapshot has to survive so a backward
+  // frozen cursor keeps its projection and an extendable base is not lost.
+  // A snapshot without appendState (mid-write read) cannot extend anything, so
+  // it must not evict the older snapshots that can.
+  if (projection.fileIdentity.ino !== 0 && projection.appendState) {
+    const sameIdentity = (candidate: CompactTurnHookProjection): boolean =>
+      candidate.filePath === projection.filePath &&
+      candidate.fileIdentity.dev === projection.fileIdentity.dev &&
+      candidate.fileIdentity.ino === projection.fileIdentity.ino &&
+      candidate.snapshotSize < projection.snapshotSize;
+    let retainedKey: string | undefined;
+    let retainedSize = -1;
     for (const [existingKey, existing] of turnProjectionCache) {
-      const candidate = existing.projection;
       if (
-        candidate.filePath === projection.filePath &&
-        candidate.fileIdentity.dev === projection.fileIdentity.dev &&
-        candidate.fileIdentity.ino === projection.fileIdentity.ino &&
-        candidate.snapshotSize < projection.snapshotSize
+        sameIdentity(existing.projection) &&
+        existing.projection.snapshotSize > retainedSize
       ) {
+        retainedSize = existing.projection.snapshotSize;
+        retainedKey = existingKey;
+      }
+    }
+    for (const [existingKey, existing] of turnProjectionCache) {
+      if (existingKey === retainedKey) continue;
+      if (sameIdentity(existing.projection)) {
         deleteTurnProjectionCacheEntry(existingKey);
       }
     }
@@ -1255,9 +1269,20 @@ export function isAssistantPreviewCandidate(record: ChatRecord): boolean {
 
 function compactPreviewText(text: string, maxCodePoints: number): string {
   const compacted = text.replace(/\s+/gu, ' ').trim();
-  const codePoints = Array.from(compacted);
-  if (codePoints.length <= maxCodePoints) return compacted;
-  return `${codePoints.slice(0, maxCodePoints - 1).join('')}…`;
+  // Walk at most maxCodePoints + 1 code points: materialising the whole prompt
+  // (megabytes on a large turn) just to slice a short label is the cost this
+  // projection exists to avoid.
+  let index = 0;
+  let count = 0;
+  let cut = 0;
+  while (index < compacted.length) {
+    if (count === maxCodePoints - 1) cut = index;
+    index += compacted.codePointAt(index)! > 0xffff ? 2 : 1;
+    count += 1;
+    if (count > maxCodePoints) break;
+  }
+  if (count <= maxCodePoints) return compacted;
+  return `${compacted.slice(0, cut)}…`;
 }
 
 export function projectNavigationLabel(

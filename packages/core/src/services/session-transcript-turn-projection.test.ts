@@ -1028,9 +1028,11 @@ describe('session-transcript-turn-projection', () => {
       2,
     );
 
-    // Five sequential appends on SESSION_ID supersede prior snapshots of the
-    // same file identity, keeping total cached entries at 2 (1 primary + 1 sibling).
+    // Five sequential appends on SESSION_ID bound retention to two snapshots per
+    // file identity (newest + newest shorter, so a backward frozen cursor keeps
+    // its projection), i.e. 3 entries total with the sibling.
     let prev = 's-u0';
+    let frozenCursor: string | undefined;
     for (let i = 1; i <= 5; i++) {
       const uid = `s-u${i}`;
       await appendLines([
@@ -1046,8 +1048,24 @@ describe('session-transcript-turn-projection', () => {
       expect(page.totalTurns).toBe(i + 1);
       expect(
         getSessionTranscriptTurnProjectionCacheStatsForTest().entries,
-      ).toBe(2);
+      ).toBe(3);
+      if (i === 4) frozenCursor = page.snapshot;
     }
+
+    // The snapshot admitted just before the newest one must still serve a frozen
+    // backward page from memory rather than falling back to a full rebuild.
+    expect(frozenCursor).toBeDefined();
+    const frozenEvents: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) =>
+      frozenEvents.push(e),
+    );
+    const frozenPage = await reader.readTurnIndexPage(SESSION_ID, {
+      snapshot: frozenCursor,
+      start: 0,
+    });
+    setSessionTranscriptTurnProjectionModeHookForTest(undefined);
+    expect(frozenPage.totalTurns).toBe(5);
+    expect(frozenEvents.map((e) => e.mode)).toEqual(['memory_hit']);
 
     // Sibling session remains warm in turnProjectionCache even if full indexCache
     // had never cached it on a fresh cold-memory read: prove by warming sibling
@@ -1071,7 +1089,7 @@ describe('session-transcript-turn-projection', () => {
     await reader.readTurnIndexPage(SESSION_ID);
     expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
     expect(getSessionTranscriptTurnProjectionCacheStatsForTest().entries).toBe(
-      2,
+      3,
     );
 
     const sibEvents: TurnProjectionModeEvent[] = [];
@@ -1392,9 +1410,17 @@ describe('session-transcript-turn-projection', () => {
     const deltaPayload = `${crashLine1}\n${crashLine2}\n`;
     await appendLines([crashLine1, crashLine2]);
 
+    // Targets that ship no session-scan binary (win32, x64-darwin) never reach
+    // the Rust pass, so the injected crash cannot exercise the accumulator
+    // reset there. Skip this leg explicitly instead of asserting a plain-JS
+    // outcome that would stay green with the reset deleted.
+    if (!hasScanner) return;
+
     vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
     vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+    let spawnCalls = 0;
     setSessionScannerSpawnForTesting((() => {
+      spawnCalls += 1;
       const proc = new EventEmitter() as EventEmitter & {
         stdout: PassThrough;
         stderr: PassThrough;
@@ -1425,6 +1451,7 @@ describe('session-transcript-turn-projection', () => {
     const recoveredPage = await reader.readTurnIndexPage(SESSION_ID);
     setSessionScannerSpawnForTesting(undefined);
 
+    expect(spawnCalls).toBeGreaterThan(0);
     expect(crashEvents.map((e) => e.mode)).toEqual(['incremental']);
     expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
     clearSessionTranscriptIndexCacheEntriesForTest();

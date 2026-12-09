@@ -7,7 +7,7 @@
 
 ## 问题背景
 
-长周期编码会话经常增长到 50–269 MiB，包含数万条 JSONL 记录（其中绝大多数是 `system:ui_telemetry`、`system:custom_title` 与 `system:session_source`，而实际用户回合数较少）。在 `main`（`833e2a4b575`）上对一份真实的 269.3 MiB 转录（62,466 条记录、17 个导航回合）剖析 `SessionTranscriptReader`，定位出四处叠加瓶颈：
+长周期编码会话经常增长到 50–269 MiB，包含数万条 JSONL 记录（其中绝大多数是 `system:ui_telemetry`、`system:custom_title` 与 `system:session_source`，而实际用户回合数较少）。在 `main`（`833e2a4b575`）上对一份真实的 269.3 MiB 转录（62,466 条记录、17 个导航回合）剖析 `SessionTranscriptReader`，定位出三处叠加瓶颈：
 
 1. **跨进程追加退化为串行前缀校验（`941 ms` vs `73 ms`）**：持久化 `.v3.json` 缓存为避免 `tailMidstate` 携带至多 63 字节的原始转录尾部明文，完全丢弃了 `chunkState`。当另一进程（或内存缓存 TTL 过期/被淘汰后）在文件追加数 KB 后扩展磁盘基线时，`verifyIncrementalBasePrefix` 退化为 `verify-prefix --expected-sha256`（单核串行线性 SHA-256，269.3 MiB 耗时 `941.4 ms`），而不是多线程并行分块校验（`verify-prefix --expected-chunk-root`，仅 `73.4 ms`）。
 2. **全量索引在磁盘（`26.09 MiB`）和内存（`91.3 MiB`）中严重膨胀**：
@@ -20,7 +20,7 @@
 
 1. **高速跨进程尾部增量追加**：在持久化增量状态中仅保存单向 SHA-256 分块哈希元数据（`chunkSize`、`chunkRoot`、`fullChunkHashes`），绝不落盘原始 `linearMidstate` 或 `tailMidstate` 字节；跨进程或淘汰后追加直接走并行 `verify-prefix --expected-chunk-root`（约 `73–90 ms` 替代 `941 ms`），并在 `< 1 ms` 内仅重读 `< 1 MiB` 末尾残块重建 `tailMidstate` 且与 `chunkRoot` 做加密交叉自检。
 2. **紧凑全量索引格式（v4）**：稀疏化 `branchPointRecords`，并通过 UUID 表整数索引、`subtype` 字符串驻留、裁剪元组尾部 `null`、按 `segments` 无损重建 `physicalRecords` 以及 `runtimeUuids`/`replayUuids` 游程编码压缩全量持久化索引（`.v4.json`），将 269.3 MiB 转录的全量缓存从 `26.09 MiB` 降至约 `6 MiB`（实测 `6.08 MiB`，缩减 4.3×）。
-3. **轻量 Turn/Hook 投影缓存与纯追加尾部更新**：新增独立紧凑投影缓存（磁盘 `.v4.proj.json` + 有界内存 `turnProjectionCache`），仅保存导航回合提示、活跃回合 prompt ID、活跃 hook 记录字节段、零漏报 UUID Bloom 过滤器（20 bits/item 并带增长余量）与单向分块哈希（视唯一 UUID 数量而定约 `4 KiB–1.1 MiB`；62,466 条记录 / 269.3 MiB 转录为 `1,045 KiB`，较 `26.09 MiB` 缩减 25.6×）。`readTurnIndexPage` 与 `readTurnHooksPage` 直接由该投影提供服务，并在文件尾部纯追加时（包括 sibling 与链式 `custom_title`/`session_source` 元数据重锚）仅扫描新增字节并原子更新 `.v4.proj.json`，无需解析或重写数 MB 全量索引。
+3. **轻量 Turn/Hook 投影缓存与纯追加尾部更新**：新增独立紧凑投影缓存（磁盘 `.v4.proj.json` + 有界内存 `turnProjectionCache`），仅保存导航回合提示、活跃回合 prompt ID、活跃 hook 记录字节段、零漏报 UUID Bloom 过滤器（20 bits/item 并带增长余量）与单向分块哈希（视唯一 UUID 数量而定约 `4 KiB` 至 `~2.8 MiB`——Bloom 位图上限为 `PROJECTION_UUID_BLOOM_MAX_BYTES = 2 MiB` 且以 base64 持久化，`selectProjectionBloomByteLength` 在约 42 万唯一 UUID 处触顶后仅它一项就约 2.79 MB；62,466 条记录 / 269.3 MiB 转录的 `1,045 KiB` 是该区间低端，较 `26.09 MiB` 缩减 25.6×）。`readTurnIndexPage` 与 `readTurnHooksPage` 直接由该投影提供服务，并在文件尾部纯追加时（包括 sibling 与链式 `custom_title`/`session_source` 元数据重锚）仅扫描新增字节并原子更新 `.v4.proj.json`，无需解析或重写数 MB 全量索引。
 4. **零原生二进制、零 ACP 协议、零 `acp-bridge` 改动**：直接复用现有 vendored `qwen-session-scan` 二进制（`verify-prefix --expected-chunk-root` 与 `prune-transcript --initial-tail-midstate`），并提供纯 TypeScript 等价回退路径。
 5. **完整保留全部安全、信任边界、堆预算与 fail-closed 不变量**：
    - `.v4.json`、`.v4.proj.json` 与 `.prompt-time.json` 均保证零原始转录字节落盘。
@@ -39,7 +39,7 @@
 
 ### 1. 稀疏化 `branchPointRecords` 与无 Checkpoint 的 O(1) 快路径
 
-- `packages/core/src/services/session-transcript-reader.ts` 中的 `appendBranchPointRecord` 仅在 `projectBranchPointParts(record)` 非空或记录包含合法 `branch_checkpoint` `systemPayload` 时，才写入/保留 `branchPointRecords` 条目。
+- `packages/core/src/services/branch-points.ts` 中的 `appendSparseBranchPointRecord`（取代原先位于 `session-transcript-reader.ts` 的稠密 `appendBranchPointRecord`）仅在 `projectBranchPointParts(record)` 非空或记录包含合法 `branch_checkpoint` `systemPayload` 时，才写入/保留 `branchPointRecords` 条目。
 - 当同一 UUID 的多个物理分片中，前片无有效 parts/payload 而后片携带时，稀疏条目从 `byUuid.get(record.uuid)` 继承 first-wins 的 `{ parentUuid, type, subtype }`，保证分片合并语义逐比特一致。
 - `buildIndex` 结束时，若 `branchPointRecords` 中无任何 `branch_checkpoint` 记录，直接返回空 `branchPointsByAssistantUuid`（O(1)），不再构造 `replayUuids` 等长数组；仅在存在 `branch_checkpoint` 时，用 `byUuid` 的基础字段叠加稀疏 `branchPointRecords` 的 `{ message, systemPayload }` 组装 `activeChain`。
 
@@ -89,7 +89,7 @@
   2. 检查 `turnProjectionCache` 精确命中；命中后仅通过 `forEachAggregatedRecordFromSegments` 读取所选回合/hook 的物理字节段（保留 `O_NOFOLLOW`、`AbortSignal` 与 `snapshotSize` 守卫）。
   3. 否则若存在热内存轻量基线或允许持久化缓存（`allowPersistedIndexCache && snapshotSize >= minBytes && !disabled`），获取单个 `transcriptBuildSemaphore` 许可：
      - 先验证信封 SHA-256，再在解码磁盘体前用已认证的 header `est`（轻量投影估算）检查堆预算（超限抛 `SessionTranscriptTooLargeError`，`bodyDecodes === 0`）。
-     - 精确命中 `.v4.proj.json`：仅解码约 `4 KiB–1.1 MiB` 轻量文件、验证快照签名、入 `turnProjectionCache` 并直接返回，完全不碰 `.v4.json`。
+     - 精确命中 `.v4.proj.json`：仅解码约 `4 KiB` 至 `~2.8 MiB`（2 MiB base64 Bloom 触顶时）轻量文件、验证快照签名、入 `turnProjectionCache` 并直接返回，完全不碰 `.v4.json`。
      - 前缀基线（`base.snapshotSize < snapshotSize`，优先用热内存基线免读盘）：经 `verifyIncrementalBasePrefix` 并行校验 `[0 .. base.snapshotSize)`（Mode A 约 `73–90 ms`），仅扫描 `[base.snapshotSize .. snapshotSize)`，逐条验证纯尾部追加不变量（合法 JSON 与 `uuid`、匹配 `sessionId`、无 `managed_session_header`、无 `side_task` `session_source`、无 `deletedTelemetry`、`!uuidBloom.mayContain(uuid) && !deltaSeenUuids.has(uuid)`、对话记录线性衔接活跃叶或 sibling/链式 `custom_title`/`session_source` 重锚的前置基线叶），推进 turns/hooks/Bloom/chunkState，仅原子写回 `.v4.proj.json`（约 `1–3 ms`）并返回。
      - 任一不变量不满足、命中 Managed 头、损坏或前缀篡改：释放许可并无感回退到完整 `getCachedIndex`，由全量构建修复并同时刷新 `.v4.json` 与 `.v4.proj.json`。
 - 每次 `getCachedIndex` 为非 Managed 会话写入 `.v4.json` 时，同步写出 `.v4.proj.json`，使 daemon 后续 `turn-index` 与 `turns/:promptId/hooks` 查询立即命中轻量投影。
@@ -109,7 +109,7 @@
    - `session-transcript-index-cache.test.ts`：覆盖 v4 无损往返（含异构重复 UUID 的 `physicalRecords` 覆盖、缺失父节点 gap、`rt !== rp`、稀疏 `bpr`、零原始尾部字节的 `chunkDigest` 持久化）、解压炸弹拒绝、篡改拒绝、以及对 `.v3.json` / `.v4.json` / `.v4.proj.json` 的清理。
    - `session-transcript-turn-projection.test.ts`：覆盖轻量投影（磁盘命中 + 多步线性追加 + hook 回合 + realtime/scheduled/prompt 回合）与全量 `TranscriptIndex` 的逐字段等价性；覆盖回退/分叉、重复 UUID、畸形行、外部 `sessionId`、`side_task` `session_source`、`deleted_telemetry`、`managed_session_header`、0 对话记录基线、软链替换与前缀篡改下的 fail-closed 回退；校验 `.v4.proj.json` 零原始尾部字节。
    - `branch-points.test.ts`、`session-transcript-reader.test.ts`、`session-hook-history.test.ts` 与 `packages/cli/src/serve/routes/session-persisted-index-trust.test.ts`：稀疏分支点语义、既有测试全绿，并补充真实 HTTP 路由下的轻量投影等价性与不可信工作区零磁盘访问断言。
-2. **真实大转录 A/B 基准**（基于 269.3 MiB 真实会话 `/tmp` 副本，`62,466` 条记录、`17` 回合、7 个回合含约 `4,800` 条 hook 生命周期事件）：
+2. **真实大转录 A/B 基准**（基于 269.3 MiB 真实会话 `/tmp` 副本，`62,466` 条记录、`17` 回合、7 个回合含约 `4,800` 条 hook 生命周期事件）。下表由**未提交进仓库的一次性隔离 daemon harness** 产出：它用一次性 runtime 目录承载该转录副本启动 `packages/cli/dist/index.js serve`，并对跨进程重启的真实 HTTP 请求计时。已提交的测试套件刻意不是该 harness——它们强制 `setSessionTranscriptPersistedIndexCacheMinBytesForTest(0)`，Rust 相关分支还会打桩或禁用扫描器，因此只在小夹具上钉住行为与一致性，并不复现下表量级：
 
 | 指标                                                               |   基线（`main` `833e2a4b575`） |                           优化后 |       提升 / 缩减 |
 | ------------------------------------------------------------------ | -----------------------------: | -------------------------------: | ----------------: |

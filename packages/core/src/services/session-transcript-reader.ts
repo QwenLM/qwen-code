@@ -3255,14 +3255,30 @@ async function buildIndex(params: {
       const deltaBytes = snapshotSize - scanStartOffset;
       if (
         usedBase &&
-        jsVerifiedBase?.kind === 'midstate' &&
+        (jsVerifiedBase?.kind === 'midstate' ||
+          jsVerifiedBase?.kind === 'chunk_only') &&
         shouldAvoidPureJsMidstateDelta(deltaBytes, scanStartOffset)
       ) {
         // Mirror the base-side pure-JS size guard when the delta is both above
         // the cap and large enough relative to the base (delta*16 >= base) that
-        // re-verifying the base on native OpenSSL beats pure-JS double hashing.
-        const reverifyScheduler = new CooperativeReadScheduler();
-        if (usedBase.state.prefixSha256.length === PREFIX_SHA256_HEX_LENGTH) {
+        // hashing natively beats pure-JS double hashing.
+        const resetToFull = (outcome: string): void => {
+          debugLogger.debug(
+            `index build large-delta native re-verify session=${sessionId} baseBytes=${scanStartOffset} deltaBytes=${deltaBytes} outcome=${outcome}`,
+          );
+          usedBase = undefined;
+          scanStartOffset = 0;
+          lastByte = -1;
+          acc = createScanAccumulators();
+          jsVerifiedBase = undefined;
+        };
+        if (jsVerifiedBase.kind === 'chunk_only') {
+          // A chunk-only base persists no linear SHA, so TranscriptDeltaHasher
+          // would hash the whole delta with the pure-JS accumulator. Rescan from
+          // zero instead so the base and delta are both hashed natively.
+          resetToFull('reset_to_full_chunk_only');
+        } else {
+          const reverifyScheduler = new CooperativeReadScheduler();
           const nativeHash = await verifyPrefixSha256(
             filePath,
             scanStartOffset,
@@ -3276,14 +3292,7 @@ async function buildIndex(params: {
             );
             jsVerifiedBase = { kind: 'legacy', hash: nativeHash };
           } else {
-            debugLogger.debug(
-              `index build large-delta native re-verify session=${sessionId} baseBytes=${scanStartOffset} deltaBytes=${deltaBytes} outcome=reset_to_full`,
-            );
-            usedBase = undefined;
-            scanStartOffset = 0;
-            lastByte = -1;
-            acc = createScanAccumulators();
-            jsVerifiedBase = undefined;
+            resetToFull('reset_to_full');
           }
         }
       }
