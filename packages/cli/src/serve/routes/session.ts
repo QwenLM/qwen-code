@@ -12267,6 +12267,7 @@ export function registerSessionRoutes(
                 trimmedQuery,
                 { ...(maxResults !== undefined ? { maxResults } : {}) },
                 {
+                  allowSidecarWrite: runtime.trusted,
                   runtimeBaseDir: runtime.sessionRuntimeBaseDir,
                   worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
                   signal: controller.signal,

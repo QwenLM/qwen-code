@@ -360,6 +360,7 @@ import {
   unregisterSessionProjectDir,
 } from '../utils/sessionIdContext.js';
 import { Storage } from './storage.js';
+import { SESSION_RECENCY_SUFFIX } from '../services/session-recency.js';
 import {
   ChatRecordingService,
   type ChatRecordingFailureEvent,
@@ -8521,6 +8522,7 @@ export class Config {
     return [
       `${this.sessionId}.jsonl`,
       `${this.sessionId}.prompt-time.json`,
+      `${this.sessionId}${SESSION_RECENCY_SUFFIX}`,
       `${this.sessionId}.runtime.json`,
       `${this.sessionId}.worktree.json`,
       `${this.sessionId}.pr.json`,

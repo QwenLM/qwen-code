@@ -434,7 +434,8 @@ describe('merged session catalog pagination', () => {
       options,
       { runtimeBaseDir },
     );
-    expect(second.sessions[0]?.recencyAt).toBe(first.sessions[0]?.recencyAt);
+    expect(first.sessions[0]?.recencyAt).toBe(session.createdAt);
+    expect(second.sessions[0]?.recencyAt).toBe(session.createdAt);
     expect(second.sessions[0]?.updatedAt).not.toBe(
       first.sessions[0]?.updatedAt,
     );
@@ -459,9 +460,11 @@ describe('merged session catalog pagination', () => {
     );
     expect(page.sessions[0]?.sessionId).toBe(rows[0]!.sessionId);
     expect(page.sessions[0]?.recencyAt).toBe(summary(10).createdAt);
+    expect(read).toHaveBeenCalledTimes(2);
     expect(
       read.mock.calls.every(
-        ([, , options]) => options?.allowSidecarWrite === false,
+        ([, state, options]) =>
+          state === 'active' && options?.allowSidecarWrite === false,
       ),
     ).toBe(true);
   });
@@ -570,9 +573,10 @@ describe('merged session catalog pagination', () => {
     expect(page.sessions[0]?.sessionId).toBe(summary(0).sessionId);
     expect(page.sessions[0]?.lastUserPromptAt).toBe(summary(0).createdAt);
     expect(page.sessions[0]?.updatedAt).toBe(summary(10).createdAt);
-    expect(new Set(read.mock.calls.map(([id]) => id))).toEqual(
-      new Set([summary(0).sessionId]),
-    );
+    expect(read.mock.calls).toEqual([
+      [summary(0).sessionId, 'active'],
+      [summary(0).sessionId, 'active', { allowSidecarWrite: true }],
+    ]);
   });
 
   it('rejects a cross-sort cursor before reading any transcript', async () => {
@@ -2605,8 +2609,15 @@ describe('worktree sidecar enrichment (R3-1)', () => {
         { runtimeBaseDir },
       );
       expect(first.sessions.map((s) => s.sessionId)).toEqual([idB, idA]);
-      // Legacy recency initialization also reads the canonical prompt time once per row.
       expect(promptSpy).toHaveBeenCalledTimes(4);
+      for (const id of [idA, idB]) {
+        expect(promptSpy).toHaveBeenCalledWith(id, 'active', {
+          preferCache: true,
+        });
+        expect(promptSpy).toHaveBeenCalledWith(id, 'active', {
+          allowSidecarWrite: true,
+        });
+      }
 
       // Warm repeat must not call getLastUserPromptAt again for cold sessions.
       promptSpy.mockClear();

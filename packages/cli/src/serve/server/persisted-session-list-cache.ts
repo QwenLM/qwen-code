@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import type { SessionArchiveState } from '@qwen-code/qwen-code-core';
+import { SESSION_RECENCY_SUFFIX } from '@qwen-code/qwen-code-core/services/session-recency.js';
 import type { BridgeSessionSummary } from '../acp-session-bridge.js';
 import { runWithConcurrency } from '../concurrency.js';
 
@@ -61,7 +62,7 @@ const COARSE_FS_CLOCK_TICK_MS = 50;
 const MAX_INCREMENTAL_DIRTY_FILES = 64;
 
 const ROW_SIDECAR_SUFFIXES = [
-  '.recency.json',
+  SESSION_RECENCY_SUFFIX,
   '.pr.json',
   '.artifacts.json',
   '.goal.json',
@@ -2575,11 +2576,15 @@ export class PersistedSessionListCache {
                     );
                   }
                 }
-              } else if (sidecar.kind === 'worktree_sidecar') {
+              } else if (
+                sidecar.kind === 'worktree_sidecar' ||
+                filename?.endsWith(SESSION_RECENCY_SUFFIX)
+              ) {
                 // Bump sidecarVersion to invalidate fast 304 without deleting
                 // persistedSidecarLoads, because worktree revalidation needs
                 // the previously cached projection to preserve torn/corrupt
                 // removed bindings until genuine ENOENT removal.
+                // Recency is read separately and must not evict that projection.
                 slot.sidecarVersion = this.nextVersion();
               } else {
                 slot.sidecarVersion = this.nextVersion();

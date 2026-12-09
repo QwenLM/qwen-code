@@ -7,7 +7,7 @@
 import * as fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   initializeSessionRecency,
   readSessionRecency,
@@ -64,7 +64,14 @@ describe('session recency', () => {
   it('rejects malformed and oversized sidecars', () => {
     fs.writeFileSync(file, JSON.stringify({ version: 1, recencyAt: 'no' }));
     expect(readSessionRecency(file)).toBeUndefined();
-    fs.writeFileSync(file, ' '.repeat(4097));
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        recencyAt: PROMPT,
+        turnId: 'x'.repeat(4096),
+      }),
+    );
     expect(readSessionRecency(file)).toBeUndefined();
   });
 
@@ -170,11 +177,17 @@ describe('session recency', () => {
   it('refuses path and opaque identifiers before creating any sidecar', () => {
     const { service, chats } = setupTranscript();
     for (const sessionId of ['../escaped', 'opaque-id', 'nested/session', '']) {
+      const decoy = path.join(chats, `${sessionId}.jsonl`);
+      fs.mkdirSync(path.dirname(decoy), { recursive: true });
+      fs.writeFileSync(decoy, '{}\n');
       expect(
         service.initializeSessionRecencyAt(sessionId, CREATED),
       ).toBeUndefined();
     }
-    expect(fs.readdirSync(chats)).toEqual([`${SESSION_ID}.jsonl`]);
+    expect(fs.existsSync(sessionRecencyPath(chats, 'opaque-id'))).toBe(false);
+    expect(fs.existsSync(sessionRecencyPath(chats, 'nested/session'))).toBe(
+      false,
+    );
     expect(
       fs.existsSync(path.join(path.dirname(chats), 'escaped.recency.json')),
     ).toBe(false);
@@ -195,12 +208,18 @@ describe('session recency', () => {
   it('does not initialize after an aborted legacy read', async () => {
     const { service, chats } = setupTranscript();
     const controller = new AbortController();
-    controller.abort();
+    const read = vi
+      .spyOn(service, 'getLastUserPromptAt')
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        return PROMPT;
+      });
     await expect(
       service.getSessionRecencyAt(SESSION_ID, 'active', {
         signal: controller.signal,
       }),
     ).rejects.toThrow();
+    expect(read).toHaveBeenCalledOnce();
     expect(fs.existsSync(sessionRecencyPath(chats, SESSION_ID))).toBe(false);
   });
 });
