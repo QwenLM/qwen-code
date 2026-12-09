@@ -120,8 +120,7 @@ async function startTeardownWireServer(
 
     // Production mounts bearerAuth for EVERY route (run-qwen-serve.ts), so the
     // fixture is default-deny with only the genuinely pre-auth routes exempt.
-    const isPreAuthRoute =
-      path === '/health' || path === '/capabilities' || path === '/__echo';
+    const isPreAuthRoute = path === '/health' || path === '/__echo';
     if (!isPreAuthRoute && authHeader !== `Bearer ${token}`) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Unauthorized' }));
@@ -1645,111 +1644,119 @@ describe('SSE teardown on clearSession, session switch, and pagehide over loopba
       expect({ path, status: res.status }).toEqual({ path, status: 401 });
       await res.body?.cancel();
     }
-    // The genuinely pre-auth routes stay open.
+    // Only /health is mounted before bearerAuth on a loopback bind without
+    // --require-auth; /capabilities sits behind it, so a tokenless probe 401s.
     expect((await fetch(`${base}/health`)).status).toBe(200);
-    expect((await fetch(`${base}/capabilities`)).status).toBe(200);
+    const capUnauth = await fetch(`${base}/capabilities`);
+    expect(capUnauth.status).toBe(401);
+    await capUnauth.body?.cancel();
+    const capAuth = await fetch(`${base}/capabilities`, {
+      headers: { Authorization: `Bearer ${wireServer.token}` },
+    });
+    expect(capAuth.status).toBe(200);
+    await capAuth.body?.cancel();
   });
 
-  for (const branch of ['active'] as const) {
-    it(`releases an action-created session (${branch} branch) at its creating daemon when the endpoint moves mid-create`, async () => {
-      const createdId = `sess-created-${branch}`;
-      wireServer = await startTeardownWireServer({
-        token: `tok-create-a-${branch}`,
-        createdSessionId: createdId,
-        eventsStatus: 200,
-        createDelayMs: 400,
-      });
-      const peerB = await startTeardownWireServer({
-        token: `tok-create-b-${branch}`,
-        eventsStatus: 200,
-      });
-      globalThis.fetch = createLoopbackFetch();
-
-      try {
-        const harness = await mountProvider(wireServer, {
-          sessionId: 'sess-active-1',
-        });
-        await vi.waitFor(
-          () => {
-            expect(harness.getConnection().sessionId).toBe('sess-active-1');
-          },
-          { timeout: 5_000 },
-        );
-        if (branch === 'detached') {
-          await act(async () => {
-            await harness.getActions().clearSession();
-          });
-        }
-
-        let createPromise!: Promise<unknown>;
-        await act(async () => {
-          createPromise = harness
-            .getActions()
-            .createSession({ keepOnNavigation: true })
-            .catch(() => undefined);
-        });
-        await vi.waitFor(
-          () => {
-            expect(
-              wireServer!.allRequests.some(
-                (r) =>
-                  r.method === 'POST' &&
-                  (r.path === '/session' || r.path === '/sessions'),
-              ),
-            ).toBe(true);
-          },
-          { timeout: 5_000 },
-        );
-
-        // Host moves to another daemon while the create POST is in flight.
-        await act(async () => {
-          root!.render(
-            <DaemonSessionProvider
-              baseUrl={peerB.baseUrl}
-              token={peerB.token}
-              workspaceCwd={peerB.workspaceCwd}
-              sessionId="sess-peer-b"
-              prefetchGitBranch={false}
-              prefetchSkills={false}
-              heartbeatIntervalMs={0}
-            >
-              {null}
-            </DaemonSessionProvider>,
-          );
-        });
-        await act(async () => {
-          window.dispatchEvent(new Event('pagehide'));
-        });
-        await act(async () => {
-          await createPromise;
-        });
-
-        await vi.waitFor(
-          () => {
-            expect(
-              wireServer!.detaches.filter((d) => d.sessionId === createdId),
-            ).toHaveLength(1);
-          },
-          { timeout: 5_000 },
-        );
-        expect(wireServer.detaches[0]?.authorization).toBe(
-          `Bearer tok-create-a-${branch}`,
-        );
-        expect(wireServer.detaches[0]?.keepalive).toBe(true);
-        expect(
-          peerB.detaches.filter((d) => d.sessionId === createdId),
-        ).toHaveLength(0);
-      } finally {
-        if (root) {
-          await act(async () => {
-            root!.unmount();
-          });
-          root = null;
-        }
-        await peerB.close();
-      }
+  // Certifies the active-session branch only. The detached variant (no current
+  // session at create time) races the provider's own auto-create on the wire,
+  // so its creating-endpoint release is pinned deterministically at the shared
+  // trackCreate seam in actions.test.ts instead of here.
+  it('releases an action-created session (active branch) at its creating daemon when the endpoint moves mid-create', async () => {
+    const createdId = 'sess-created-active';
+    wireServer = await startTeardownWireServer({
+      token: 'tok-create-a-active',
+      createdSessionId: createdId,
+      eventsStatus: 200,
+      createDelayMs: 400,
     });
-  }
+    const peerB = await startTeardownWireServer({
+      token: 'tok-create-b-active',
+      eventsStatus: 200,
+    });
+    globalThis.fetch = createLoopbackFetch();
+
+    try {
+      const harness = await mountProvider(wireServer, {
+        sessionId: 'sess-active-1',
+      });
+      await vi.waitFor(
+        () => {
+          expect(harness.getConnection().sessionId).toBe('sess-active-1');
+        },
+        { timeout: 5_000 },
+      );
+
+      let createPromise!: Promise<unknown>;
+      await act(async () => {
+        createPromise = harness
+          .getActions()
+          .createSession({ keepOnNavigation: true })
+          .catch(() => undefined);
+      });
+      await vi.waitFor(
+        () => {
+          expect(
+            wireServer!.allRequests.some(
+              (r) =>
+                r.method === 'POST' &&
+                (r.path === '/session' || r.path === '/sessions'),
+            ),
+          ).toBe(true);
+        },
+        { timeout: 5_000 },
+      );
+
+      // Host moves to another daemon while the create POST is in flight.
+      await act(async () => {
+        root!.render(
+          <DaemonSessionProvider
+            baseUrl={peerB.baseUrl}
+            token={peerB.token}
+            workspaceCwd={peerB.workspaceCwd}
+            sessionId="sess-peer-b"
+            prefetchGitBranch={false}
+            prefetchSkills={false}
+            heartbeatIntervalMs={0}
+          >
+            {null}
+          </DaemonSessionProvider>,
+        );
+      });
+      await act(async () => {
+        window.dispatchEvent(new Event('pagehide'));
+      });
+      await act(async () => {
+        await createPromise;
+      });
+
+      await vi.waitFor(
+        () => {
+          expect(
+            wireServer!.detaches.filter((d) => d.sessionId === createdId),
+          ).toHaveLength(1);
+        },
+        { timeout: 5_000 },
+      );
+      // The endpoint move detaches the outgoing session first, so detaches[0]
+      // is not the created one — scope the flags to the created session's record.
+      const createdRelease = wireServer.detaches.find(
+        (d) => d.sessionId === createdId,
+      );
+      expect(createdRelease?.authorization).toBe('Bearer tok-create-a-active');
+      expect(createdRelease?.keepalive).toBe(true);
+      expect(
+        peerB.detaches.filter((d) => d.sessionId === createdId),
+      ).toHaveLength(0);
+    } finally {
+      if (root) {
+        await act(async () => {
+          root!.unmount();
+        });
+        root = null;
+      }
+      await peerB.close();
+    }
+  });
 
   it('records the discarded switch load release before teardown instead of leaking it to a closed port', async () => {
     wireServer = await startTeardownWireServer({
