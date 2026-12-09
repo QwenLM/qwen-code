@@ -185,6 +185,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `/autofix-pr` watches of a workspace's clone, as `qwen autofix-pr status`
   // lists them.
   autofix_pr_watches: { since: 'v1' },
+  // `POST /autofix-pr/watches`: read-only batch watch listing across multiple
+  // registered workspaces, deduplicating shared git clones per request.
+  autofix_pr_watches_batch: { since: 'v1' },
   session_monitor_tool_correlation: { since: 'v1' },
   session_stats: { since: 'v1' },
   session_lsp: { since: 'v1' },
@@ -607,6 +610,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   extension_state: { since: 'v1' },
   extension_git_credentials: { since: 'v1' },
   extension_local_path_install: { since: 'v1' },
+  local_extension_atomic_update_v1: { since: 'v1' },
   // Workspace-qualified, daemon-local persisted transcript paging. The tag is
   // unconditional because the route also serves a trusted single-workspace
   // primary; authorization is evaluated for the selected runtime per request.

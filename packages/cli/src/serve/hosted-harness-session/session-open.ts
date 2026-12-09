@@ -46,6 +46,7 @@ import {
   sanitizeDaemonLogLine,
   writeStderrLineSafe,
 } from '../../utils/stdioHelpers.js';
+import { isServeDebugMode } from '../debug-mode.js';
 import {
   hostedApprovalResumeShapeRefusal,
   hostedCommandStepResumeShapeRefusal,
@@ -156,6 +157,12 @@ import {
   readHostedApprovalDefinition,
 } from '../hosted-tool-approval.js';
 import { hasHostedCleanupDebt } from '../hosted-turn-cleanup.js';
+import {
+  finishHostedOpenTiming,
+  hostedTurnStoreFetch,
+  markHostedOpen,
+  runHostedOpenTiming,
+} from '../hosted-turn-timing.js';
 import {
   HostedWorkspaceBroker,
   type HostedWorkspaceBrokerOptions,
@@ -315,6 +322,7 @@ export function registerHostedSessionOpenRoutes({
     suspensionStats.coldOpens += 1;
     suspensionStats.coldOpenTotalMs += totalMs;
     suspensionStats.coldOpenStoreMs += storeMs;
+    finishHostedOpenTiming('ended');
   };
 
   // E2E fault injection only (QWEN_E2E_DROP_LOAD_REPLY=<sessionId>, set by the
@@ -1732,6 +1740,7 @@ export function registerHostedSessionOpenRoutes({
         ...(store.allowInsecureHttp === undefined
           ? {}
           : { allowInsecureHttp: store.allowInsecureHttp }),
+        ...(isServeDebugMode() ? { fetchFn: hostedTurnStoreFetch } : {}),
       });
     } catch (cause) {
       debugLogger.warn('managed session store descriptor refused:', cause);
@@ -1755,6 +1764,7 @@ export function registerHostedSessionOpenRoutes({
     coldOpensInFlight += 1;
     res.locals['coldOpenSlot'] = true;
     res.locals['coldOpenStart'] = Date.now();
+    markHostedOpen('slot');
     openings.inFlight.add(sessionId);
     let managed: ManagedSession | undefined;
     try {
@@ -1830,6 +1840,7 @@ export function registerHostedSessionOpenRoutes({
           : { retainVerifiedResources: true }),
       });
       res.locals['coldOpenStoreMs'] = Date.now() - storeRecoveryStart;
+      markHostedOpen('recovered');
       if (stores.supportsModelDiagnostics?.())
         await enableManagedSessionDiagnostics(managed);
       if (stores.supportsExecutionDiagnostics?.())
@@ -2314,7 +2325,11 @@ export function registerHostedSessionOpenRoutes({
             (name) =>
               (agent.tools && !agent.tools.includes(name)) ||
               agent.disallowedTools?.includes(name),
-          )
+          ) ||
+          (agent.maxTurns !== undefined &&
+            (typeof agent.maxTurns !== 'number' ||
+              !Number.isSafeInteger(agent.maxTurns) ||
+              agent.maxTurns <= 0))
         )
           throw new Error('Child extension descriptor changed.');
         session.extensionAgentTools = descriptor.toolNames;
@@ -2322,6 +2337,8 @@ export function registerHostedSessionOpenRoutes({
           agent.systemPrompt,
           descriptor.pin.extensionId,
         );
+        if (agent.maxTurns !== undefined)
+          session.extensionAgentMaxTurns = agent.maxTurns;
         session.extensionAgentPins = source.packages.map((entry) => entry.pin);
         if (!passiveRecovery)
           await extensionManagement.bootstrap(
@@ -3559,15 +3576,19 @@ export function registerHostedSessionOpenRoutes({
   };
 
   app.post('/session', (req, res) => {
-    void open(req, res, true).finally(() => releaseColdOpenSlot(res));
+    runHostedOpenTiming(req.body?.['sessionId'], () => {
+      void open(req, res, true).finally(() => releaseColdOpenSlot(res));
+    });
   });
   app.post('/session/:id/load', (req, res) => {
     let held: HostedSession | undefined;
-    void open(req, res, false, (session) => {
-      held = session;
-    }).finally(() => {
-      if (held) held.hooksBusy = false;
-      releaseColdOpenSlot(res);
+    runHostedOpenTiming(req.params['id'], () => {
+      void open(req, res, false, (session) => {
+        held = session;
+      }).finally(() => {
+        if (held) held.hooksBusy = false;
+        releaseColdOpenSlot(res);
+      });
     });
   });
 

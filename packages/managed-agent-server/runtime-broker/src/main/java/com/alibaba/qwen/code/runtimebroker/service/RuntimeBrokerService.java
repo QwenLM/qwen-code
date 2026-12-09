@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
@@ -125,6 +126,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     private final RuntimeDrainCoordinator drainCoordinator;
     private final RuntimeHoldInventory holdInventory;
     private final RuntimeObservationCoordinator observationCoordinator;
+
+    public void configureTracer(ManagedTracer tracer) {
+        bindingProvisioning.configureTracer(tracer);
+    }
 
     public RuntimeBindingRecord findLatestBindingByHarnessSession(
             String tenantId, String harnessSessionId) {
@@ -1718,8 +1723,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 runtimeSessionId, created);
         CompletableFuture<SessionContext> selected = existing == null
                 ? created : existing;
+        AtomicBoolean freshlyAcquired = new AtomicBoolean();
         if (existing == null) {
-            safeStage(() -> acquireNewSession(session)).whenComplete(
+            safeStage(() -> acquireNewSession(session, freshlyAcquired)).whenComplete(
                     (context, error) -> {
                         if (error == null) {
                             created.complete(context);
@@ -1741,12 +1747,15 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             } finally {
                 context.unlock();
             }
+            if (freshlyAcquired.get()) {
+                return CompletableFuture.completedFuture(record);
+            }
             return reclaimMount(context, record);
         });
     }
 
     private CompletionStage<SessionContext> acquireNewSession(
-            RuntimeSession session) {
+            RuntimeSession session, AtomicBoolean freshlyAcquired) {
         RuntimeProvisionRequest request = provisionRequest(
                 session.getScope(), session.getHarnessSessionId());
         return bindingProvisioning.ensureBinding(request).thenCompose(binding -> {
@@ -1806,6 +1815,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                                 + "was being acquired");
                             }
                         }
+                        freshlyAcquired.set(true);
                         return context;
                     });
         });

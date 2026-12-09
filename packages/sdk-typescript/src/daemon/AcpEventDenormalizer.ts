@@ -171,6 +171,49 @@ export function denormalizeAcpNotification(
 }
 
 /**
+ * Allocate the next local monotonic synthetic event id for non-replayable
+ * ACP transports (such as WebSocket).
+ */
+export function allocateSyntheticEventId(): number {
+  return nextSyntheticId++;
+}
+
+/**
+ * Map a `session/request_permission` JSON-RPC request to a `permission_request`
+ * DaemonEvent, mirroring the REST surface so consumers handle it identically.
+ * The agent-stamped `requestId` (in `_meta.qwen.requestId`) is the correlator
+ * the eventual vote must echo. Returns `undefined` if it cannot be read.
+ */
+export function permissionRequestToEvent(
+  msg: Record<string, unknown>,
+  busId: number | undefined,
+): DaemonEvent | undefined {
+  const params = isRecord(msg['params']) ? msg['params'] : {};
+  const meta = isRecord(params['_meta']) ? params['_meta'] : undefined;
+  const qwenMeta = meta && isRecord(meta['qwen']) ? meta['qwen'] : undefined;
+  const requestId =
+    qwenMeta && typeof qwenMeta['requestId'] === 'string'
+      ? qwenMeta['requestId']
+      : undefined;
+  if (!requestId) return undefined;
+  return {
+    id: busId,
+    v: 1,
+    type: 'permission_request',
+    data: {
+      requestId,
+      sessionId:
+        typeof params['sessionId'] === 'string'
+          ? params['sessionId']
+          : undefined,
+      toolCall: params['toolCall'],
+      options: params['options'],
+    },
+    _meta: meta,
+  };
+}
+
+/**
  * Filter a mixed stream of ACP notifications, yielding only
  * `DaemonEvent`s for the specified session. Events without a
  * `sessionId` field in their data are considered workspace-scoped
