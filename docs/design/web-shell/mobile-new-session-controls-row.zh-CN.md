@@ -1,0 +1,72 @@
+# 移动端新建会话输入框独立模式/模型配置行
+
+[English](mobile-new-session-controls-row.md) | [简体中文](mobile-new-session-controls-row.zh-CN.md)
+
+状态：已实现并验证。基线：`origin/main` `4b2730ee879`（2026-12-09）。
+
+## 问题
+
+在竖屏手机（375–430 px 视口）上，`.footer`（`padding-inline: 20px`）与 `.content`（`padding: 12px` + `1.5px` 边框）叠加后，留给 `.toolbar` 的总宽度仅剩 308–363 px。移动端触控按钮统一要求 `min-width: 44px; height: 44px`，扣除固定按钮（`+`、审批模式、模型、发送，以及启用语音时的麦克风）后，留给审批模式与模型文字共同展开的总预算只有 80–139 px。
+
+`ChatEditor` 的 `toolbarLabelVisibility` 通过离屏 `.toolbarMeasurements` 测量未截断的完整宽度，并按 `[mode, plan, workflow, model]` 顺序执行非 0 即 1 的整段隐藏。在几乎所有竖屏 iPhone 上，审批模式会首先退化为隐藏了下拉箭头的裸图标；而模型名称只要稍长（超过约 10–12 字符）或带有推理强度后缀（如 `qwen3.5-plus · 高`），同样会整段消失成裸图标。移动端没有 hover tooltip，用户在新建会话页发送首条消息前无法一眼确认审批权限与当前模型。
+
+## 目标
+
+- 在新建会话页的竖屏手机视口上，让审批模式、激活中的 Plan/Workflow 芯片以及当前模型（含推理强度）始终清晰展示文字标签。
+- 保持已有会话页、横屏/平板、桌面端、简易模式（`simple`）以及语音录制态的输入框布局完全不变。
+- 保持 44 px 触控目标、键盘/VoiceOver 阅读顺序、焦点移交以及带附件场景下的 iOS 软键盘避让空间。
+
+## 范围边界
+
+- 仅作用于新建会话输入框（`App.tsx` 中 `isChatEmptyState` 为真时，以及托管新建会话页 `WorkspaceBindingCreator.tsx`）。
+- 不改动已有会话的单行工具栏、桌面/细指针设备，或容器宽度 `>= 420px`（`medium`/`wide` 档）的触控布局。
+- 不改动桌面端 `.footer` 内边距、`toolbarDropdown` 单行折叠顺序，或模型选择底部抽屉内部结构。
+
+## 设计
+
+### 显式开关与门控条件
+
+`ChatEditorProps` 新增显式可选属性 `mobileControlsRow?: boolean`（默认 `false`）：
+
+- `App.tsx` 传入 `mobileControlsRow: isChatEmptyState`。
+- `WorkspaceBindingCreator.tsx` 传入 `mobileControlsRow`。
+
+`packages/web-shell/client/components/toolbarDropdown.ts` 中的 `resolveMobileComposerRows` 仅在以下六个条件同时满足时启用独立配置行：
+
+1. `controlsRowEnabled`（`Boolean(mobileControlsRow)`）
+2. `isMobile`（触控移动端编辑器）
+3. `!isSimple`
+4. `!mobileVoiceActive`
+5. `tier === 'narrow'`（容器宽 `< 420px`，覆盖从 375 px iPhone SE 到 430 px Pro Max 的全部竖屏手机，横屏 `>= 420px` 时自动恢复单行）
+6. `hasSessionControls`（审批模式、Plan、Workflow 或模型至少存在一项，避免渲染空占位行）
+
+当 `showMobileControlsRow` 为真时：
+
+- `showModeLabel`、`showPlanLabel` 与 `showWorkflowLabel` 保持 `true`。
+- `showModelLabel` 严格等于 `modelLabelReady`，避免模型尚未加载完成时渲染空文本标签，也避免泄漏跳过单行测量后残留的 `toolbarLabelVisibility.model` 初始 `true`。
+- 跳过单行 `toolbarLabelVisibility` 测量副作用；当 `showMobileControlsRow` 切回 `false` 时自动恢复测量。
+
+### DOM 位置、焦点移交与 CSS 布局
+
+- 启用时，`sessionControls`（审批模式、Plan/Workflow 芯片、模型）渲染在 `.content` 内 `.toolbar` 正上方的 `[data-web-shell-mobile-controls-row]` 中，保证 DOM/Tab/VoiceOver 顺序与视觉顺序一致（`配置行 → 动作行`），同时让发送按钮稳居右下角。
+- `ChatEditor.tsx` 中的两处焦点移交逻辑（`modeControlHadFocusRef` 与 `handOffChipFocus`）均改为解析 `mobileControlsRowRef.current ?? toolbarLeadingRef.current`，确保模式控件被禁用或关闭 Plan/Workflow 芯片时焦点正确移交至同行相邻控件，而不是回落到 `document.body`。
+- `ChatEditor.module.css` 样式规则：
+  - `.mobileControlsRow` 采用 `flex-wrap: nowrap` 单行弹性布局，并以 `overflow-x: auto; scrollbar-width: none` 作为极端窄宽（如 240 px 同时存在 4 个控件）时的兜底，防止页面横向溢出。
+  - 当审批模式右侧存在兄弟控件时（`:has(.modeToolBtn):has(~ *)`），其容器设 `flex-shrink: 0; max-width: 48%`，既保住 `完全访问权限` 等短文案不被截断，又限制超长本地化文案挤占模型空间；若右侧无其他控件则可使用整行宽度。
+  - `.mobileControlsRow .toolBtnText` 设为 `display: block; min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap`（覆盖默认工具栏的 `inline-flex`，因为 WebKit 与 Chromium 不会在 `inline-flex` 直接文本子节点上绘制省略号），同时为图标和下拉箭头设置 `flex-shrink: 0`。
+  - `.mobileControlsRow + .toolbar` 去掉多余的 `4px` 上内边距（`padding-top: 0`），并在 `.container:has(.mobileControlsRow)` 下将 `--chat-editor-attachments-max-height` 从 `136px` 调整为 `96px`（减少 40 px），抵消独立配置行净增的 40 px，使带附件的新建会话输入框在 iOS 软键盘上方保持与改前一致的总高上限。
+
+## 约束与风险
+
+- `ChatEditor.tsx` 与 `App.tsx` 受 `scripts/ts-file-size-ratchet.json` 行数棘轮约束（上限分别为 `6100` 与 `31414` 行）。将 `resolveMobileLayoutTier` 与 `resolveMobileComposerRows` 抽至 `toolbarDropdown.ts` 后，两文件均保持在上限以内。
+- 手机跨 `420px` 宽度横竖屏切换时，`sessionControls` 会在 `.mobileControlsRow` 与 `.toolbarLeft` 之间切换挂载点。`modeDropdownOpen` 与 `modelDropdownOpen` 由 `ChatEditor` 受控保留，仅弹出层内部的局部搜索词会在跨档旋转时重置。
+- Debian 12 容器内的 Linux Playwright `mobile-webkit`（iPhone 13）可实测真实 WebKit 布局与触控行为，但其 `CSS.supports('-webkit-touch-callout', 'none')` 返回 `false`；依赖该特性的样式规则仍由 CSS 合同测试兜底，不等价于真机 iOS Safari。
+
+## 验证计划与验收标准
+
+- 单元测试（`toolbarDropdown.test.ts`、`ChatEditor.test.tsx`、`ChatEditor.css.test.ts`、`AppTasksAndWorkflows.test.tsx`、`WorkspaceBindingCreator.test.tsx`）覆盖全部六个门控分支、`modelLabelReady` 未就绪态、省略号 CSS 合同、附件键盘高度上限、焦点移交以及调用方 props 接线。
+- 移动端 Playwright E2E（`web-shell.composer.mobile.spec.ts` `@smoke`）在 `mobile-chromium` 与 `mobile-webkit`（iPhone 13）双引擎通过，验收：
+  - 390×844 与 375×667 竖屏新建会话页在 `+`/语音/发送行上方以 44 px 单行清晰展示审批模式与模型标签，零页面横向溢出。
+  - 超长模型名在同行内优雅省略且不裁切审批模式。
+  - 横屏（`844×390`）与已有会话页（`gotoSession`）均不渲染 `[data-web-shell-mobile-controls-row]`。
+  - 软键盘欢迎页回归测试保持欢迎头与发送按钮均位于键盘之上可视区内。

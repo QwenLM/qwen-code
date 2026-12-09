@@ -3314,3 +3314,215 @@ test('collapsed mobile composer shows attachment draft dot, suspends during appr
     await desktopContext.close();
   }
 });
+
+test('shows approval mode and model labels on a dedicated row in narrow new-session viewports without affecting existing sessions @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: () => new Promise(() => undefined),
+      },
+    });
+  });
+
+  const reasoningConfigOption = {
+    id: 'reasoning_effort',
+    name: 'Reasoning effort',
+    type: 'select',
+    currentValue: 'default',
+    options: [
+      { value: 'none', name: 'Off' },
+      { value: 'default', name: 'Default' },
+      { value: 'high', name: 'High' },
+    ],
+    _meta: { 'qwenCode/reasoning': { defaultEffort: 'high' } },
+  };
+  const longModelId = 'qwen3.5-max-preview-thinking-2026-05-01';
+  const scenario = createWebShellDaemonScenario({
+    currentMode: 'yolo',
+    currentModel: 'qwen3.5-plus',
+    capabilities: {
+      features: ['voice_transcribe', 'workspace_voice'],
+    },
+    voice: { enabled: true },
+  });
+  scenario.providers.providers[0]!.models = [
+    {
+      modelId: 'qwen3.5-plus',
+      baseModelId: 'qwen3.5-plus',
+      name: 'qwen3.5-plus',
+      isCurrent: true,
+      isRuntime: true,
+      configOptions: [reasoningConfigOption],
+    },
+    {
+      modelId: longModelId,
+      baseModelId: longModelId,
+      name: longModelId,
+      isCurrent: false,
+      isRuntime: true,
+      configOptions: [reasoningConfigOption],
+    },
+  ];
+  scenario.state.models = {
+    currentModelId: 'qwen3.5-plus',
+    availableModels: [
+      {
+        modelId: 'qwen3.5-plus',
+        baseModelId: 'qwen3.5-plus',
+        name: 'qwen3.5-plus',
+      },
+      {
+        modelId: longModelId,
+        baseModelId: longModelId,
+        name: longModelId,
+      },
+    ],
+  };
+
+  const daemon = await installScenario(page, scenario, testInfo);
+  await page.goto('/?language=zh-CN');
+
+  const controlsRow = page.locator('[data-web-shell-mobile-controls-row]');
+  const modeButton = controlsRow.locator('[data-web-shell-mode-button]');
+  const modelButton = controlsRow.locator('[data-web-shell-model-button]');
+  const addButton = page.getByTestId('composer-add-menu-trigger');
+  const sendButton = page.locator('[data-web-shell-composer-submit]');
+
+  await expect(controlsRow).toBeVisible();
+  await expect(modeButton).toContainText('完全访问权限');
+  await expect(modelButton).toContainText('qwen3.5-plus · 高');
+
+  const measureGeometry = async () => {
+    const [rowBox, modeBox, modelBox, addBox, sendBox] = await Promise.all([
+      controlsRow.boundingBox(),
+      modeButton.boundingBox(),
+      modelButton.boundingBox(),
+      addButton.boundingBox(),
+      sendButton.boundingBox(),
+    ]);
+    const textMetrics = await controlsRow.evaluate((row) => {
+      const modeText = row.querySelector<HTMLElement>(
+        '[data-web-shell-mode-button] span:nth-of-type(2)',
+      );
+      const modelText = row.querySelector<HTMLElement>(
+        '[data-web-shell-model-button] span:nth-of-type(2)',
+      );
+      const metric = (el: HTMLElement | null) =>
+        el
+          ? {
+              width: el.getBoundingClientRect().width,
+              clientWidth: el.clientWidth,
+              scrollWidth: el.scrollWidth,
+              display: getComputedStyle(el).display,
+              textOverflow: getComputedStyle(el).textOverflow,
+            }
+          : null;
+      return {
+        rowClientWidth: row.clientWidth,
+        rowScrollWidth: row.scrollWidth,
+        pageScrollWidth: document.documentElement.scrollWidth,
+        modeText: metric(modeText),
+        modelText: metric(modelText),
+      };
+    });
+    return { rowBox, modeBox, modelBox, addBox, sendBox, textMetrics };
+  };
+
+  const initial = await measureGeometry();
+  expect(initial.modeBox!.height).toBeGreaterThanOrEqual(44);
+  expect(initial.modelBox!.height).toBeGreaterThanOrEqual(44);
+  expect(
+    Math.abs(initial.modeBox!.y - initial.modelBox!.y),
+  ).toBeLessThanOrEqual(1);
+  // Controls row sits cleanly above the primary action row (+ / Voice / Send).
+  expect(initial.rowBox!.y + initial.rowBox!.height).toBeLessThanOrEqual(
+    initial.sendBox!.y + 1,
+  );
+  expect(initial.rowBox!.y + initial.rowBox!.height).toBeLessThanOrEqual(
+    initial.addBox!.y + 1,
+  );
+  expect(initial.textMetrics.modeText!.width).toBeGreaterThan(0);
+  expect(initial.textMetrics.modelText!.width).toBeGreaterThan(0);
+  expect(initial.textMetrics.modeText!.display).toBe('block');
+  expect(initial.textMetrics.modelText!.display).toBe('block');
+  expect(initial.textMetrics.rowScrollWidth).toBeLessThanOrEqual(
+    initial.textMetrics.rowClientWidth + 1,
+  );
+  expect(initial.textMetrics.pageScrollWidth).toBeLessThanOrEqual(390);
+
+  const initialShot = testInfo.outputPath(
+    'mobile-new-session-controls-row-390-zh.png',
+  );
+  await page.screenshot({ path: initialShot });
+  await testInfo.attach('mobile-new-session-controls-row-390-zh', {
+    path: initialShot,
+    contentType: 'image/png',
+  });
+
+  // Switch to an ultra-long model name: approval mode stays intact while the
+  // model label ellipsizes cleanly on the same single row.
+  await modelButton.tap();
+  const sheet = page.locator('[data-web-shell-model-sheet]');
+  await expect(sheet).toBeVisible();
+  const submenu = sheet.locator('[data-web-shell-model-submenu-trigger]');
+  if (await submenu.count()) await submenu.tap();
+  await sheet.locator(`[data-model-id="${longModelId}"]`).tap();
+  const doneButton = sheet.locator('[data-web-shell-model-sheet-done]');
+  if (await doneButton.isVisible()) await doneButton.tap();
+  await expect(sheet).toHaveCount(0);
+  await expect(modelButton).toContainText(longModelId);
+
+  const withLongModel = await measureGeometry();
+  expect(
+    Math.abs(withLongModel.modeBox!.y - withLongModel.modelBox!.y),
+  ).toBeLessThanOrEqual(1);
+  expect(withLongModel.textMetrics.modeText!.scrollWidth).toBeLessThanOrEqual(
+    withLongModel.textMetrics.modeText!.clientWidth + 1,
+  );
+  expect(withLongModel.textMetrics.modelText!.textOverflow).toBe('ellipsis');
+  expect(withLongModel.textMetrics.modelText!.scrollWidth).toBeGreaterThan(
+    withLongModel.textMetrics.modelText!.clientWidth,
+  );
+  expect(withLongModel.textMetrics.rowScrollWidth).toBeLessThanOrEqual(
+    withLongModel.textMetrics.rowClientWidth + 1,
+  );
+  expect(withLongModel.textMetrics.pageScrollWidth).toBeLessThanOrEqual(390);
+
+  const longShot = testInfo.outputPath(
+    'mobile-new-session-controls-row-390-long.png',
+  );
+  await page.screenshot({ path: longShot });
+  await testInfo.attach('mobile-new-session-controls-row-390-long', {
+    path: longShot,
+    contentType: 'image/png',
+  });
+
+  // Narrowest iPhone SE width (375px) still keeps both controls legible on one
+  // row with no horizontal page overflow.
+  await page.setViewportSize({ width: 375, height: 667 });
+  const se = await measureGeometry();
+  expect(Math.abs(se.modeBox!.y - se.modelBox!.y)).toBeLessThanOrEqual(1);
+  expect(se.textMetrics.modeText!.width).toBeGreaterThan(0);
+  expect(se.textMetrics.modelText!.width).toBeGreaterThan(0);
+  expect(se.textMetrics.pageScrollWidth).toBeLessThanOrEqual(375);
+
+  // Rotating to landscape (>= 420px container) collapses back to the single
+  // toolbar row, and returning to portrait restores the dedicated row.
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(controlsRow).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-mode-button]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-model-button]')).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(controlsRow).toBeVisible();
+
+  // Existing session view must keep its single-row toolbar unchanged.
+  await gotoSession(page, scenario, daemon);
+  await expect(controlsRow).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-mode-button]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-model-button]')).toBeVisible();
+});

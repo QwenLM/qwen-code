@@ -461,6 +461,7 @@ interface ChatEditorRenderProps
     | 'btwEnabled'
     | 'isPreparing'
     | 'contextChipPlacement'
+    | 'mobileControlsRow'
     | 'gitContextControl'
     | 'standaloneTargetSupported'
     | 'onSelectStandaloneTarget'
@@ -7563,6 +7564,162 @@ describe('ChatEditor mobile composer actions', () => {
     expect(
       container.querySelector('[data-mobile-voice-active="true"]'),
     ).toBeNull();
+  });
+
+  it('places mode, plan, and model on a dedicated labelled row on narrow new-session mobile viewports only', () => {
+    mobileComposer('draft');
+    const mediaSpy = vi.mocked(window.matchMedia).mockImplementation(
+      (query: string) =>
+        ({
+          matches: query === TOUCH_COMPOSER_QUERY,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
+    const { observers, restore } = captureResizeObservers();
+    let containerWidth = 350;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.matches('[data-web-shell-composer-surface]')) {
+          return { width: containerWidth } as DOMRect;
+        }
+        return { width: 0 } as DOMRect;
+      });
+    try {
+      const baseProps: ChatEditorRenderProps = {
+        mobileControlsRow: true,
+        currentMode: 'yolo',
+        availableModes: ['default', 'yolo'],
+        currentModel: 'qwen3.5-plus',
+        availableModels: [{ id: 'qwen3.5-plus', label: 'qwen3.5-plus' }],
+        planMode: true,
+        onTogglePlan: vi.fn(),
+        visibleToolbarActions: ['addMenu', 'approvalMode', 'plan', 'model'],
+      };
+      const container = renderChatEditor(baseProps);
+
+      const controlsRow = container.querySelector(
+        '[data-web-shell-mobile-controls-row]',
+      )!;
+      expect(controlsRow).not.toBeNull();
+      const modeButton = controlsRow.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mode-button]',
+      )!;
+      const planButton = controlsRow.querySelector<HTMLButtonElement>(
+        '[data-web-shell-plan-button]',
+      )!;
+      const modelButton = controlsRow.querySelector<HTMLButtonElement>(
+        '[data-web-shell-model-button]',
+      )!;
+      expect(modeButton.textContent).toContain('Full Access');
+      expect(modeButton.className).not.toContain('toolBtnCompact');
+      expect(planButton.textContent).toContain('Plan');
+      expect(modelButton.textContent).toContain('qwen3.5-plus');
+      expect(modelButton.className).not.toContain('toolBtnCompact');
+      // Add menu stays in the bottom action toolbar below the controls row.
+      const toolbarLeading = container.querySelector(
+        '[data-web-shell-toolbar-leading]',
+      )!;
+      expect(toolbarLeading.contains(modeButton)).toBe(false);
+      expect(
+        toolbarLeading.querySelector(
+          '[data-testid="composer-add-menu-trigger"]',
+        ),
+      ).not.toBeNull();
+
+      // Pending model label stays compact until modelLabelReady becomes true.
+      rerenderChatEditor(container, {
+        ...baseProps,
+        currentModel: '',
+        availableModels: [],
+      });
+      const pendingModel = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mobile-controls-row] [data-web-shell-model-button]',
+      )!;
+      expect(pendingModel.className).toContain('toolBtnCompact');
+      expect(pendingModel.textContent?.trim()).toBe('');
+
+      // Focus handoff inside the dedicated controls row moves to the model
+      // button when the focused approval mode control becomes disabled.
+      rerenderChatEditor(container, baseProps);
+      const activeMode = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+      )!;
+      act(() => activeMode.focus());
+      expect(document.activeElement).toBe(activeMode);
+      rerenderChatEditor(container, {
+        ...baseProps,
+        planMode: false,
+        modeControlsDisabled: true,
+      });
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-mobile-controls-row] [data-web-shell-model-button]',
+        ),
+      );
+
+      // Focus handoff when the focused Plan chip turns off inside the row.
+      rerenderChatEditor(container, baseProps);
+      const activePlan = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mobile-controls-row] [data-web-shell-plan-button]',
+      )!;
+      act(() => activePlan.focus());
+      rerenderChatEditor(container, { ...baseProps, planMode: false });
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+        ),
+      );
+
+      // Resizing to >= 420px moves controls back into the single toolbar row.
+      const surface = container.querySelector<HTMLElement>(
+        '[data-web-shell-composer-surface]',
+      )!;
+      containerWidth = 500;
+      act(() => fireResize(observers, surface));
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).toBeNull();
+      expect(
+        container.querySelector(
+          '[data-web-shell-toolbar-leading] [data-web-shell-mode-button]',
+        ),
+      ).not.toBeNull();
+
+      // Returning to narrow restores the row, and existing sessions
+      // (mobileControlsRow: false) or empty control sets never render it.
+      containerWidth = 350;
+      act(() => fireResize(observers, surface));
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).not.toBeNull();
+
+      rerenderChatEditor(container, { ...baseProps, mobileControlsRow: false });
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).toBeNull();
+
+      rerenderChatEditor(container, {
+        ...baseProps,
+        mobileControlsRow: true,
+        visibleToolbarActions: ['addMenu'],
+      });
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).toBeNull();
+    } finally {
+      rectSpy.mockRestore();
+      restore();
+      mediaSpy.mockImplementation(
+        () =>
+          ({
+            matches: false,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          }) as unknown as MediaQueryList,
+      );
+    }
   });
 
   it('switches mobile context placement across wide (iPad), medium (split), and narrow (phone 3A) widths', () => {

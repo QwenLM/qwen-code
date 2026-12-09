@@ -188,7 +188,10 @@ import {
   filterToolbarDropdownItems,
   getToolbarExpansionBudget,
   getToolbarItemVisibilityWithHysteresis,
+  resolveMobileComposerRows,
+  resolveMobileLayoutTier,
   resolveToolbarModelLabel,
+  type MobileComposerLayoutTier,
   type ToolbarDropdownItem,
 } from './toolbarDropdown';
 import styles from './ChatEditor.module.css';
@@ -226,17 +229,6 @@ function collectDroppedFiles(dataTransfer: DataTransfer): File[] {
     if (file) files.push(file);
   }
   return files;
-}
-
-type MobileComposerLayoutTier = 'narrow' | 'medium' | 'wide';
-
-const MOBILE_CONTEXT_INLINE_MIN_WIDTH = 420;
-const MOBILE_CONTEXT_WIDE_MIN_WIDTH = 560;
-
-function resolveMobileLayoutTier(width: number): MobileComposerLayoutTier {
-  if (width >= MOBILE_CONTEXT_WIDE_MIN_WIDTH) return 'wide';
-  if (width >= MOBILE_CONTEXT_INLINE_MIN_WIDTH) return 'medium';
-  return 'narrow';
 }
 
 const ACTIVE_TOOLBAR_ACTIONS = [
@@ -348,6 +340,7 @@ interface ChatEditorProps {
    * toolbar.
    */
   contextChipPlacement?: 'toolbar' | 'below' | 'header';
+  mobileControlsRow?: boolean;
   /** Current context-window occupancy for the `contextUsage` toolbar ring. */
   tokenCount?: number;
   contextWindow?: number;
@@ -2180,6 +2173,7 @@ export const ChatEditor = memo(
       visibleToolbarActions,
       liveVoicePortalContainer,
       contextChipPlacement = 'toolbar',
+      mobileControlsRow = false,
       tokenCount = 0,
       contextWindow = 0,
       contextUsageAlwaysVisible = false,
@@ -2872,7 +2866,7 @@ export const ChatEditor = memo(
       // closes it.
       if (gone) setModeDropdownOpen(false);
       const hadFocus = modeControlHadFocusRef.current;
-      const toolbar = toolbarLeadingRef.current;
+      const toolbar = mobileControlsRowRef.current ?? toolbarLeadingRef.current;
       const doc = toolbar?.ownerDocument;
       const active = getShadowAwareActiveElement(toolbar);
       if (active !== null && active !== doc?.body && active.isConnected) {
@@ -3007,6 +3001,7 @@ export const ChatEditor = memo(
     const slashDetailRef = useRef<HTMLDivElement>(null);
     const atPanelRef = useRef<HTMLDivElement>(null);
     const toolbarRef = useRef<HTMLDivElement>(null);
+    const mobileControlsRowRef = useRef<HTMLDivElement>(null);
     const toolbarLeadingRef = useRef<HTMLDivElement>(null);
     const toolbarRightRef = useRef<HTMLDivElement>(null);
     const toolbarStartRef = useRef<HTMLDivElement>(null);
@@ -3197,7 +3192,7 @@ export const ChatEditor = memo(
     // control beside where the chip was.
     const planChipHadFocusRef = useRef(false);
     const handOffChipFocus = useCallback(() => {
-      const toolbar = toolbarLeadingRef.current;
+      const toolbar = mobileControlsRowRef.current ?? toolbarLeadingRef.current;
       // Focus that is anywhere but lost is somewhere the user put it.
       const doc = toolbar?.ownerDocument;
       const active = getShadowAwareActiveElement(toolbar);
@@ -3530,10 +3525,6 @@ export const ChatEditor = memo(
     const showGitBranchDetails =
       isMobile ||
       (showGitBranchLabel && toolbarLabelVisibility.gitBranchDetails);
-    const showModeLabel = toolbarLabelVisibility.mode;
-    const showPlanLabel = toolbarLabelVisibility.plan;
-    const showWorkflowLabel = toolbarLabelVisibility.workflow;
-    const showModelLabel = toolbarLabelVisibility.model;
     // One renderer per chip so the toolbar, the row under the composer, and the
     // mobile row share them: the toolbar drops a label when its width budget is
     // tight, while the rows have a budget of their own and always keep it.
@@ -3743,28 +3734,31 @@ export const ChatEditor = memo(
       };
     }, [isMobile, isSimple, mobileVoiceActive]);
 
-    const mobileHasInlineContext =
-      (contextChipPlacement !== 'header' &&
-        (workspaceSelectVisible || workspaceIndicatorVisible)) ||
-      gitBranchVisible ||
-      Boolean(gitContextControl);
-    const mobileHasBelowContext =
-      contextChipPlacement === 'header'
-        ? gitBranchVisible || Boolean(gitContextControl)
-        : mobileHasInlineContext;
-    const mobileContextRowVisible =
-      isMobile &&
-      !isSimple &&
-      !mobileVoiceActive &&
-      mobileLayoutTier !== 'narrow' &&
-      mobileHasInlineContext;
-    const mobileBelowContextRowVisible =
-      isMobile &&
-      !isSimple &&
-      !mobileVoiceActive &&
-      mobileLayoutTier === 'narrow' &&
-      (!mobileFocused || activeContextMenu !== null) &&
-      mobileHasBelowContext;
+    const mobileControls = resolveMobileComposerRows({
+      controlsRowEnabled: Boolean(mobileControlsRow),
+      isMobile,
+      isSimple,
+      mobileVoiceActive,
+      tier: mobileLayoutTier,
+      mobileFocused,
+      contextMenuOpen: activeContextMenu !== null,
+      contextChipPlacement,
+      hasWorkspaceContext: workspaceSelectVisible || workspaceIndicatorVisible,
+      hasGitContext: gitBranchVisible || Boolean(gitContextControl),
+      hasSessionControls:
+        showModeAction ||
+        showPlanToolbarControl ||
+        showWorkflowChip ||
+        showWorkflowSwitch ||
+        showModelAction,
+      modelLabelReady,
+      visibility: toolbarLabelVisibility,
+    });
+    const {
+      mobileContextRowVisible,
+      mobileBelowContextRowVisible,
+      showMobileControlsRow,
+    } = mobileControls;
     // The workspace/Git row lives inside the capped box on wide/medium touch
     // layouts, so its measured height is added back to the cap.
     const mobileContextRowRef = useRef<HTMLDivElement>(null);
@@ -3784,7 +3778,7 @@ export const ChatEditor = memo(
     }, [mobileContextRowVisible]);
 
     useLayoutEffect(() => {
-      if (isSimple) return undefined;
+      if (isSimple || showMobileControlsRow) return undefined;
       const toolbar = toolbarRef.current;
       const toolbarLeading = toolbarLeadingRef.current;
       const toolbarRight = toolbarRightRef.current;
@@ -3982,6 +3976,7 @@ export const ChatEditor = memo(
       modelLabelReady,
       isSimple,
       isMobile,
+      showMobileControlsRow,
       modeLabel,
       planLabel,
       normalizedModelChipLabel,
@@ -4138,6 +4133,352 @@ export const ChatEditor = memo(
         />
       );
 
+    const sessionControls = (
+      <>
+        {showModeAction && (
+          <div
+            className={`${styles.dropdownWrapper} ${
+              mobileControls.showModeLabel ? '' : styles.dropdownWrapperCompact
+            }`}
+            onFocus={(event) => {
+              modeControlHadFocusRef.current = true;
+              if (event.target instanceof HTMLElement) {
+                modeControlFocusedElementRef.current = event.target;
+              }
+            }}
+            onBlur={(event) => {
+              // A blur that lands nowhere is the browser dropping a
+              // disabled or unmounted control's focus to the body —
+              // the loss the handoff above exists to catch.
+              if (event.relatedTarget instanceof HTMLElement) {
+                modeControlHadFocusRef.current = false;
+                modeControlFocusedElementRef.current = null;
+              }
+            }}
+          >
+            <ToolbarPopover
+              compact={compactOverlays}
+              modePopover
+              open={modeDropdownOpen}
+              items={modeItems}
+              activeId={currentMode}
+              onOpenChange={(open) => {
+                setModeDropdownOpen(open);
+                if (open) setModelDropdownOpen(false);
+              }}
+              onSelect={handleModeSelect}
+              tooltip={modeLabel}
+              trigger={
+                <button
+                  className={`${styles.toolBtn} ${styles.modeToolBtn} ${
+                    mobileControls.showModeLabel ? '' : styles.toolBtnCompact
+                  } ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
+                  data-web-shell-mode-button
+                  disabled={modeControlsDisabled || availableModes.length === 0}
+                  data-web-shell-toolbar-popover-trigger
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    core.closeSlashMenu();
+                    core.closeAtMenu();
+                  }}
+                  aria-label={t('status.mode')}
+                >
+                  <span className={styles.toolBtnModeIcon}>
+                    <ModeIcon mode={currentMode} />
+                  </span>
+                  {mobileControls.showModeLabel && (
+                    <span className={styles.toolBtnText}>{modeLabel}</span>
+                  )}
+                  <span className={styles.toolBtnArrow}>
+                    <ChevronDownIcon />
+                  </span>
+                </button>
+              }
+            />
+          </div>
+        )}
+        {showPlanChip && (
+          <TooltipProvider delayDuration={300}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  className={`${styles.toolBtn} ${styles.planChip}`}
+                  data-web-shell-plan-control
+                  data-web-shell-plan-button
+                  data-web-shell-plan-chip
+                  data-labelled={mobileControls.showPlanLabel ? '' : undefined}
+                  // Always true, since the chip renders only while
+                  // Plan is on; it is what tells a host reading
+                  // these hooks that the control is pressed.
+                  aria-pressed={planMode}
+                  aria-label={planLabel}
+                  aria-describedby={planDescriptionId}
+                  // Not the native attribute: both hosts go busy
+                  // inside the chip's own click, and a focused button
+                  // that becomes disabled loses focus to the body
+                  // there and then.
+                  aria-disabled={planControlsDisabled || undefined}
+                  onFocus={() => {
+                    planChipHadFocusRef.current = true;
+                  }}
+                  onBlur={() => {
+                    planChipHadFocusRef.current = false;
+                  }}
+                  onClick={() => {
+                    // Inert while busy; the click still reaches the
+                    // composer surface, as one on a bare part of the
+                    // toolbar would.
+                    if (planControlsDisabled) return;
+                    onTogglePlan?.();
+                    // The chip unmounts once Plan is off, so it
+                    // hands focus on rather than dropping it to the
+                    // body. The composer surface this click also
+                    // reaches would focus too; asking here does not
+                    // leave the handoff to that. Propagation is left
+                    // alone so the surface still closes the
+                    // permission and model menus and the touch
+                    // quick actions, as it did for the switch this
+                    // replaces.
+                    core.focus();
+                  }}
+                >
+                  {/* The close mark shares the icon slot and takes
+                        it over on hover or keyboard focus, so a
+                        mouse user sees no × at rest and the chip
+                        keeps its width when the mark appears. */}
+                  <span
+                    className={`${styles.toolBtnModeIcon} ${styles.planChipIcon}`}
+                  >
+                    <ModeIcon mode="plan" />
+                    <span className={styles.planChipClose} aria-hidden="true">
+                      <XIcon size={12} strokeWidth={2} />
+                    </span>
+                  </span>
+                  {mobileControls.showPlanLabel && (
+                    <span className={styles.toolBtnText}>{planLabel}</span>
+                  )}
+                </button>
+              </TooltipTrigger>
+              <span id={planDescriptionId} className="sr-only">
+                {planTooltip}
+              </span>
+              <TooltipContent side="top">{planTooltip}</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
+        {showWorkflowChip && workflowControl && (
+          <TooltipProvider delayDuration={300}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  className={`${styles.toolBtn} ${styles.planChip} ${styles.workflowChip}`}
+                  data-web-shell-workflow-chip
+                  data-workflow-state={workflowControl.status}
+                  data-unavailable={workflowChipUnavailable ? '' : undefined}
+                  data-labelled={
+                    mobileControls.showWorkflowLabel ? '' : undefined
+                  }
+                  aria-pressed
+                  aria-label={workflowControl.messages.label}
+                  aria-describedby={workflowChipDescriptionId}
+                  aria-busy={workflowControl.pending || undefined}
+                  // Not the native attribute, so focus survives the
+                  // pending write the chip's own click starts.
+                  aria-disabled={workflowControl.disabled || undefined}
+                  onFocus={() => {
+                    workflowChipHadFocusRef.current = true;
+                  }}
+                  onBlur={() => {
+                    workflowChipHadFocusRef.current = false;
+                  }}
+                  onClick={() => {
+                    if (workflowControl.disabled) return;
+                    onWorkflowModeChange?.(false);
+                  }}
+                >
+                  <span
+                    className={`${styles.toolBtnModeIcon} ${styles.planChipIcon}`}
+                  >
+                    <GitBranchIcon />
+                    <span className={styles.planChipClose} aria-hidden="true">
+                      <XIcon size={12} strokeWidth={2} />
+                    </span>
+                  </span>
+                  {mobileControls.showWorkflowLabel && (
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
+                  )}
+                </button>
+              </TooltipTrigger>
+              <span id={workflowChipDescriptionId} className="sr-only">
+                {workflowChipTooltip}
+              </span>
+              <TooltipContent side="top">{workflowChipTooltip}</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
+        {showWorkflowSwitch && workflowControl && (
+          <TooltipProvider delayDuration={300}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <label
+                  className={`${styles.toolBtn} ${styles.planControl}`}
+                  data-web-shell-workflow-switch
+                  data-workflow-state={workflowControl.status}
+                  data-disabled={workflowControl.disabled ? '' : undefined}
+                >
+                  {mobileControls.showWorkflowLabel ? (
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
+                  ) : (
+                    <span className={styles.toolBtnModeIcon}>
+                      <GitBranchIcon />
+                    </span>
+                  )}
+                  <Switch
+                    size="sm"
+                    className="after:inset-x-0"
+                    aria-label={workflowControl.messages.label}
+                    aria-describedby={workflowSwitchDescriptionId}
+                    checked={Boolean(workflowControl.mode?.requested)}
+                    disabled={workflowControl.disabled}
+                    onCheckedChange={(next) => onWorkflowModeChange?.(next)}
+                  />
+                </label>
+              </TooltipTrigger>
+              <span id={workflowSwitchDescriptionId} className="sr-only">
+                {workflowControl.description}
+              </span>
+              <TooltipContent side="top">
+                {workflowControl.description}
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
+        {showPlanSwitch && (
+          <TooltipProvider delayDuration={300}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <label
+                  className={`${styles.toolBtn} ${styles.planControl}`}
+                  data-web-shell-plan-control
+                  data-disabled={planControlsDisabled ? '' : undefined}
+                >
+                  {mobileControls.showPlanLabel ? (
+                    <span className={styles.toolBtnText}>{planLabel}</span>
+                  ) : (
+                    <span className={styles.toolBtnModeIcon}>
+                      <ModeIcon mode="plan" />
+                    </span>
+                  )}
+                  <Switch
+                    size="sm"
+                    className="after:inset-x-0"
+                    data-web-shell-plan-button
+                    aria-label={planLabel}
+                    aria-describedby={planDescriptionId}
+                    checked={planMode}
+                    disabled={planControlsDisabled}
+                    onCheckedChange={onTogglePlan}
+                  />
+                </label>
+              </TooltipTrigger>
+              <span id={planDescriptionId} className="sr-only">
+                {planTooltip}
+              </span>
+              <TooltipContent side="top">{planTooltip}</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
+        {showModelAction && (
+          <div
+            className={`${styles.dropdownWrapper} ${
+              mobileControls.showModelLabel ? '' : styles.dropdownWrapperCompact
+            }`}
+          >
+            <ToolbarPopover
+              compact={compactOverlays}
+              open={modelDropdownOpen}
+              items={modelItems}
+              searchAction={
+                modelRefresh?.refresh ? (
+                  <ModelRefreshControl state={modelRefresh} />
+                ) : undefined
+              }
+              searchStatus={<ModelRefreshError state={modelRefresh} />}
+              activeId={currentModel}
+              onOpenChange={(open) => {
+                setModelDropdownOpen(open);
+                if (open) {
+                  setModeDropdownOpen(false);
+                  void modelRefresh?.refreshLocal?.();
+                }
+              }}
+              onSelect={handleModelSelect}
+              itemTooltipMount={mountUnavailableModelTooltip}
+              modelPicker={modelPicker}
+              pickerContext={pickerContext}
+              tooltip={modelLabel}
+              showCheck
+              searchable
+              searchLabel={t('common.search')}
+              noResultsLabel={(query) => t('model.noMatch', { query })}
+              submenu={
+                showReasoningOptions
+                  ? {
+                      triggerLabel: modelLabel,
+                      triggerAriaLabel: `${t('model.select')}: ${modelLabel}`,
+                      sectionLabel: t('model.section'),
+                    }
+                  : undefined
+              }
+              header={
+                showReasoningOptions && reasoning ? (
+                  <ModelReasoningControls
+                    reasoning={reasoning}
+                    onSelect={onSelectReasoningEffort}
+                  />
+                ) : undefined
+              }
+              trigger={
+                <button
+                  className={`${styles.toolBtn} ${styles.modelToolBtn} ${
+                    mobileControls.showModelLabel ? '' : styles.toolBtnCompact
+                  }`}
+                  data-web-shell-model-button
+                  disabled={modelControlsDisabled}
+                  data-web-shell-toolbar-popover-trigger
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    core.closeSlashMenu();
+                    core.closeAtMenu();
+                  }}
+                  aria-label={`${t('model.select')}: ${normalizedModelChipLabel}`}
+                  title={normalizedModelChipLabel}
+                >
+                  <span className={styles.toolBtnModelIcon}>
+                    <ModelIcon />
+                  </span>
+                  {mobileControls.showModelLabel && (
+                    <span className={styles.toolBtnText}>
+                      {normalizedModelChipLabel}
+                    </span>
+                  )}
+                  <span className={styles.toolBtnArrow}>
+                    <ChevronDownIcon />
+                  </span>
+                </button>
+              }
+            />
+          </div>
+        )}
+      </>
+    );
+
     const toolbarLeading = (
       <div
         ref={toolbarLeadingRef}
@@ -4158,351 +4499,7 @@ export const ChatEditor = memo(
         <div className={styles.toolbarLeft}>
           {renderAddMenu()}
           {!isMobile && workspaceControls(true)}
-          {showModeAction && (
-            <div
-              className={`${styles.dropdownWrapper} ${
-                showModeLabel ? '' : styles.dropdownWrapperCompact
-              }`}
-              onFocus={(event) => {
-                modeControlHadFocusRef.current = true;
-                if (event.target instanceof HTMLElement) {
-                  modeControlFocusedElementRef.current = event.target;
-                }
-              }}
-              onBlur={(event) => {
-                // A blur that lands nowhere is the browser dropping a
-                // disabled or unmounted control's focus to the body —
-                // the loss the handoff above exists to catch.
-                if (event.relatedTarget instanceof HTMLElement) {
-                  modeControlHadFocusRef.current = false;
-                  modeControlFocusedElementRef.current = null;
-                }
-              }}
-            >
-              <ToolbarPopover
-                compact={compactOverlays}
-                modePopover
-                open={modeDropdownOpen}
-                items={modeItems}
-                activeId={currentMode}
-                onOpenChange={(open) => {
-                  setModeDropdownOpen(open);
-                  if (open) setModelDropdownOpen(false);
-                }}
-                onSelect={handleModeSelect}
-                tooltip={modeLabel}
-                trigger={
-                  <button
-                    className={`${styles.toolBtn} ${styles.modeToolBtn} ${
-                      showModeLabel ? '' : styles.toolBtnCompact
-                    } ${
-                      currentMode === 'yolo' ? styles.modeToolBtnDanger : ''
-                    }`}
-                    data-web-shell-mode-button
-                    disabled={
-                      modeControlsDisabled || availableModes.length === 0
-                    }
-                    data-web-shell-toolbar-popover-trigger
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      core.closeSlashMenu();
-                      core.closeAtMenu();
-                    }}
-                    aria-label={t('status.mode')}
-                  >
-                    <span className={styles.toolBtnModeIcon}>
-                      <ModeIcon mode={currentMode} />
-                    </span>
-                    {showModeLabel && (
-                      <span className={styles.toolBtnText}>{modeLabel}</span>
-                    )}
-                    <span className={styles.toolBtnArrow}>
-                      <ChevronDownIcon />
-                    </span>
-                  </button>
-                }
-              />
-            </div>
-          )}
-          {showPlanChip && (
-            <TooltipProvider delayDuration={300}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    className={`${styles.toolBtn} ${styles.planChip}`}
-                    data-web-shell-plan-control
-                    data-web-shell-plan-button
-                    data-web-shell-plan-chip
-                    data-labelled={showPlanLabel ? '' : undefined}
-                    // Always true, since the chip renders only while
-                    // Plan is on; it is what tells a host reading
-                    // these hooks that the control is pressed.
-                    aria-pressed={planMode}
-                    aria-label={planLabel}
-                    aria-describedby={planDescriptionId}
-                    // Not the native attribute: both hosts go busy
-                    // inside the chip's own click, and a focused button
-                    // that becomes disabled loses focus to the body
-                    // there and then.
-                    aria-disabled={planControlsDisabled || undefined}
-                    onFocus={() => {
-                      planChipHadFocusRef.current = true;
-                    }}
-                    onBlur={() => {
-                      planChipHadFocusRef.current = false;
-                    }}
-                    onClick={() => {
-                      // Inert while busy; the click still reaches the
-                      // composer surface, as one on a bare part of the
-                      // toolbar would.
-                      if (planControlsDisabled) return;
-                      onTogglePlan?.();
-                      // The chip unmounts once Plan is off, so it
-                      // hands focus on rather than dropping it to the
-                      // body. The composer surface this click also
-                      // reaches would focus too; asking here does not
-                      // leave the handoff to that. Propagation is left
-                      // alone so the surface still closes the
-                      // permission and model menus and the touch
-                      // quick actions, as it did for the switch this
-                      // replaces.
-                      core.focus();
-                    }}
-                  >
-                    {/* The close mark shares the icon slot and takes
-                        it over on hover or keyboard focus, so a
-                        mouse user sees no × at rest and the chip
-                        keeps its width when the mark appears. */}
-                    <span
-                      className={`${styles.toolBtnModeIcon} ${styles.planChipIcon}`}
-                    >
-                      <ModeIcon mode="plan" />
-                      <span className={styles.planChipClose} aria-hidden="true">
-                        <XIcon size={12} strokeWidth={2} />
-                      </span>
-                    </span>
-                    {showPlanLabel && (
-                      <span className={styles.toolBtnText}>{planLabel}</span>
-                    )}
-                  </button>
-                </TooltipTrigger>
-                <span id={planDescriptionId} className="sr-only">
-                  {planTooltip}
-                </span>
-                <TooltipContent side="top">{planTooltip}</TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          )}
-          {showWorkflowChip && workflowControl && (
-            <TooltipProvider delayDuration={300}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    className={`${styles.toolBtn} ${styles.planChip} ${styles.workflowChip}`}
-                    data-web-shell-workflow-chip
-                    data-workflow-state={workflowControl.status}
-                    data-unavailable={workflowChipUnavailable ? '' : undefined}
-                    data-labelled={showWorkflowLabel ? '' : undefined}
-                    aria-pressed
-                    aria-label={workflowControl.messages.label}
-                    aria-describedby={workflowChipDescriptionId}
-                    aria-busy={workflowControl.pending || undefined}
-                    // Not the native attribute, so focus survives the
-                    // pending write the chip's own click starts.
-                    aria-disabled={workflowControl.disabled || undefined}
-                    onFocus={() => {
-                      workflowChipHadFocusRef.current = true;
-                    }}
-                    onBlur={() => {
-                      workflowChipHadFocusRef.current = false;
-                    }}
-                    onClick={() => {
-                      if (workflowControl.disabled) return;
-                      onWorkflowModeChange?.(false);
-                    }}
-                  >
-                    <span
-                      className={`${styles.toolBtnModeIcon} ${styles.planChipIcon}`}
-                    >
-                      <GitBranchIcon />
-                      <span className={styles.planChipClose} aria-hidden="true">
-                        <XIcon size={12} strokeWidth={2} />
-                      </span>
-                    </span>
-                    {showWorkflowLabel && (
-                      <span className={styles.toolBtnText}>
-                        {t('workflow.title')}
-                      </span>
-                    )}
-                  </button>
-                </TooltipTrigger>
-                <span id={workflowChipDescriptionId} className="sr-only">
-                  {workflowChipTooltip}
-                </span>
-                <TooltipContent side="top">
-                  {workflowChipTooltip}
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          )}
-          {showWorkflowSwitch && workflowControl && (
-            <TooltipProvider delayDuration={300}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <label
-                    className={`${styles.toolBtn} ${styles.planControl}`}
-                    data-web-shell-workflow-switch
-                    data-workflow-state={workflowControl.status}
-                    data-disabled={workflowControl.disabled ? '' : undefined}
-                  >
-                    {showWorkflowLabel ? (
-                      <span className={styles.toolBtnText}>
-                        {t('workflow.title')}
-                      </span>
-                    ) : (
-                      <span className={styles.toolBtnModeIcon}>
-                        <GitBranchIcon />
-                      </span>
-                    )}
-                    <Switch
-                      size="sm"
-                      className="after:inset-x-0"
-                      aria-label={workflowControl.messages.label}
-                      aria-describedby={workflowSwitchDescriptionId}
-                      checked={Boolean(workflowControl.mode?.requested)}
-                      disabled={workflowControl.disabled}
-                      onCheckedChange={(next) => onWorkflowModeChange?.(next)}
-                    />
-                  </label>
-                </TooltipTrigger>
-                <span id={workflowSwitchDescriptionId} className="sr-only">
-                  {workflowControl.description}
-                </span>
-                <TooltipContent side="top">
-                  {workflowControl.description}
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          )}
-          {showPlanSwitch && (
-            <TooltipProvider delayDuration={300}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <label
-                    className={`${styles.toolBtn} ${styles.planControl}`}
-                    data-web-shell-plan-control
-                    data-disabled={planControlsDisabled ? '' : undefined}
-                  >
-                    {showPlanLabel ? (
-                      <span className={styles.toolBtnText}>{planLabel}</span>
-                    ) : (
-                      <span className={styles.toolBtnModeIcon}>
-                        <ModeIcon mode="plan" />
-                      </span>
-                    )}
-                    <Switch
-                      size="sm"
-                      className="after:inset-x-0"
-                      data-web-shell-plan-button
-                      aria-label={planLabel}
-                      aria-describedby={planDescriptionId}
-                      checked={planMode}
-                      disabled={planControlsDisabled}
-                      onCheckedChange={onTogglePlan}
-                    />
-                  </label>
-                </TooltipTrigger>
-                <span id={planDescriptionId} className="sr-only">
-                  {planTooltip}
-                </span>
-                <TooltipContent side="top">{planTooltip}</TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          )}
-          {showModelAction && (
-            <div
-              className={`${styles.dropdownWrapper} ${
-                showModelLabel ? '' : styles.dropdownWrapperCompact
-              }`}
-            >
-              <ToolbarPopover
-                compact={compactOverlays}
-                open={modelDropdownOpen}
-                items={modelItems}
-                searchAction={
-                  modelRefresh?.refresh ? (
-                    <ModelRefreshControl state={modelRefresh} />
-                  ) : undefined
-                }
-                searchStatus={<ModelRefreshError state={modelRefresh} />}
-                activeId={currentModel}
-                onOpenChange={(open) => {
-                  setModelDropdownOpen(open);
-                  if (open) {
-                    setModeDropdownOpen(false);
-                    void modelRefresh?.refreshLocal?.();
-                  }
-                }}
-                onSelect={handleModelSelect}
-                itemTooltipMount={mountUnavailableModelTooltip}
-                modelPicker={modelPicker}
-                pickerContext={pickerContext}
-                tooltip={modelLabel}
-                showCheck
-                searchable
-                searchLabel={t('common.search')}
-                noResultsLabel={(query) => t('model.noMatch', { query })}
-                submenu={
-                  showReasoningOptions
-                    ? {
-                        triggerLabel: modelLabel,
-                        triggerAriaLabel: `${t('model.select')}: ${modelLabel}`,
-                        sectionLabel: t('model.section'),
-                      }
-                    : undefined
-                }
-                header={
-                  showReasoningOptions && reasoning ? (
-                    <ModelReasoningControls
-                      reasoning={reasoning}
-                      onSelect={onSelectReasoningEffort}
-                    />
-                  ) : undefined
-                }
-                trigger={
-                  <button
-                    className={`${styles.toolBtn} ${styles.modelToolBtn} ${
-                      showModelLabel ? '' : styles.toolBtnCompact
-                    }`}
-                    data-web-shell-model-button
-                    disabled={modelControlsDisabled}
-                    data-web-shell-toolbar-popover-trigger
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      core.closeSlashMenu();
-                      core.closeAtMenu();
-                    }}
-                    aria-label={`${t('model.select')}: ${normalizedModelChipLabel}`}
-                    title={normalizedModelChipLabel}
-                  >
-                    <span className={styles.toolBtnModelIcon}>
-                      <ModelIcon />
-                    </span>
-                    {showModelLabel && (
-                      <span className={styles.toolBtnText}>
-                        {normalizedModelChipLabel}
-                      </span>
-                    )}
-                    <span className={styles.toolBtnArrow}>
-                      <ChevronDownIcon />
-                    </span>
-                  </button>
-                }
-              />
-            </div>
-          )}
+          {!showMobileControlsRow && sessionControls}
           {ToolbarEnd && (
             <div ref={toolbarEndRef} className={styles.toolbarEnd}>
               <ToolbarEnd
@@ -4755,6 +4752,15 @@ export const ChatEditor = memo(
             <div ref={core.containerRef} data-web-shell-composer-editor />
           )}
         </div>
+        {showMobileControlsRow && (
+          <div
+            ref={mobileControlsRowRef}
+            className={styles.mobileControlsRow}
+            data-web-shell-mobile-controls-row
+          >
+            {sessionControls}
+          </div>
+        )}
         <div
           ref={toolbarRef}
           className={styles.toolbar}

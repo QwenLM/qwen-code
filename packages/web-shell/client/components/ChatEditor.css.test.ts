@@ -387,3 +387,48 @@ describe('Compact git badge visibility', () => {
     ]);
   });
 });
+
+describe('Mobile new-session controls row', () => {
+  it('renders ellipsis-capable block labels and preserves the keyboard attachments cap', () => {
+    // `.toolBtnText` uses `display: inline-flex` in the default toolbar, which
+    // prevents CSS ellipsis on direct text nodes in WebKit and Chromium.
+    expect(
+      entries(
+        (selector) =>
+          selector ===
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .toolBtnText',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .toolBtnText',
+        ],
+        decls: [
+          'display: block',
+          'min-width: 0',
+          'flex: 1 1 auto',
+          'overflow: hidden',
+          'text-overflow: ellipsis',
+          'white-space: nowrap',
+        ],
+      },
+    ]);
+
+    expect(
+      entries(
+        (selector) =>
+          selector ===
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow)',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow)',
+        ],
+        decls: ['--chat-editor-attachments-max-height: 96px'],
+      },
+    ]);
+  });
+});

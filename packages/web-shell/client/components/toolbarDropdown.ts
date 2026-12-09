@@ -97,6 +97,87 @@ export function getToolbarExpansionBudget({
   return Math.max(0, toolbarWidth - rightWidth - fixedLeadingWidth - gap);
 }
 
+export type MobileComposerLayoutTier = 'narrow' | 'medium' | 'wide';
+
+const MOBILE_CONTEXT_INLINE_MIN_WIDTH = 420;
+const MOBILE_CONTEXT_WIDE_MIN_WIDTH = 560;
+
+export function resolveMobileLayoutTier(
+  width: number,
+): MobileComposerLayoutTier {
+  if (width >= MOBILE_CONTEXT_WIDE_MIN_WIDTH) return 'wide';
+  if (width >= MOBILE_CONTEXT_INLINE_MIN_WIDTH) return 'medium';
+  return 'narrow';
+}
+
+export function resolveMobileComposerRows({
+  controlsRowEnabled,
+  isMobile,
+  isSimple,
+  mobileVoiceActive,
+  tier,
+  mobileFocused,
+  contextMenuOpen,
+  contextChipPlacement,
+  hasWorkspaceContext,
+  hasGitContext,
+  hasSessionControls,
+  modelLabelReady,
+  visibility,
+}: {
+  controlsRowEnabled: boolean;
+  isMobile: boolean;
+  isSimple: boolean;
+  mobileVoiceActive: boolean;
+  tier: MobileComposerLayoutTier;
+  mobileFocused: boolean;
+  contextMenuOpen: boolean;
+  contextChipPlacement: 'toolbar' | 'below' | 'header';
+  hasWorkspaceContext: boolean;
+  hasGitContext: boolean;
+  hasSessionControls: boolean;
+  modelLabelReady: boolean;
+  visibility: Readonly<{
+    mode: boolean;
+    plan: boolean;
+    workflow: boolean;
+    model: boolean;
+  }>;
+}): {
+  mobileContextRowVisible: boolean;
+  mobileBelowContextRowVisible: boolean;
+  showMobileControlsRow: boolean;
+  showModeLabel: boolean;
+  showPlanLabel: boolean;
+  showWorkflowLabel: boolean;
+  showModelLabel: boolean;
+} {
+  const activeMobileChrome = isMobile && !isSimple && !mobileVoiceActive;
+  const hasInlineContext =
+    (contextChipPlacement !== 'header' && hasWorkspaceContext) || hasGitContext;
+  const hasBelowContext =
+    contextChipPlacement === 'header' ? hasGitContext : hasInlineContext;
+  const showMobileControlsRow =
+    activeMobileChrome &&
+    controlsRowEnabled &&
+    tier === 'narrow' &&
+    hasSessionControls;
+  return {
+    mobileContextRowVisible:
+      activeMobileChrome && tier !== 'narrow' && hasInlineContext,
+    mobileBelowContextRowVisible:
+      activeMobileChrome &&
+      tier === 'narrow' &&
+      (!mobileFocused || contextMenuOpen) &&
+      hasBelowContext,
+    showMobileControlsRow,
+    showModeLabel: showMobileControlsRow ? true : visibility.mode,
+    showPlanLabel: showMobileControlsRow ? true : visibility.plan,
+    showWorkflowLabel: showMobileControlsRow ? true : visibility.workflow,
+    showModelLabel: showMobileControlsRow ? modelLabelReady : visibility.model,
+  };
+}
+
 export function resolveToolbarModelLabel({
   currentModelLabel,
   lastConfirmedModelLabel,
