@@ -3496,6 +3496,18 @@ describe('ModRuntime with the real QuickJS worker', () => {
       }
     });
 
+    it('falls back to tsx when a transitive closure module is newer than dist', () => {
+      const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
+      try {
+        utimesSync(join(srcRoot, 'mods/discovery.ts'), 3000, 3000);
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {}),
+        ).toBeUndefined();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
     it('falls back to tsx when a built sibling file is missing or coverage is enabled', () => {
       const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
       try {

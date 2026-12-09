@@ -88,6 +88,8 @@ export interface ModRenderHost {
 export const MOD_WORKER_CLOSURE = [
   'mods/mod-worker',
   'mods/claude-events',
+  'mods/dependencies',
+  'mods/discovery',
   'mods/dispatch',
   'mods/guest',
   'mods/module-loader',
@@ -96,6 +98,8 @@ export const MOD_WORKER_CLOSURE = [
   'mods/tool-events',
   'mods/types',
   'tools/tool-names',
+  'utils/file-identity',
+  'utils/no-follow-open',
 ] as const;
 
 export function resolveDevModWorkerEntry(
