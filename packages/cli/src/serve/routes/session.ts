@@ -115,8 +115,8 @@ import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
 } from '../../config/session-id.js';
-import { isChannelDeliveryError } from '../../runtime/channel-delivery-ipc.js';
-import { parseChannelDelivery } from '../../runtime/channel-delivery.js';
+import { isChannelDeliveryError } from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
+import { parseChannelDelivery } from '@qwen-code/serve/support/runtime/channel-delivery.js';
 import {
   canonicalizeWorkspaceAsync,
   BranchWhilePromptActiveError,
@@ -254,7 +254,7 @@ import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
   isHiddenCatalogSource,
-} from '../../runtime/agent-session-source.js';
+} from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import {
   omitSkillDetailsForSdkSurface,
   omitSkillDetailsFromReplayArrays,
@@ -300,11 +300,14 @@ import {
   parseVirtualSubagentSessionId,
   type VirtualSubagentSessions,
 } from '../virtual-subagent-sessions.js';
+import { isWithinRoot } from '../../config/path-comparison.js';
 import {
   captureWorkspaceEntryCurrency,
   failedBatchMember,
   isGenerationClosedError,
   MAX_BATCH_WORKSPACES,
+  canonicalizeExistingAncestorAsync,
+  canonicalizeIfPresentAsync,
   MAX_MEMBER_BYTES,
   MAX_SELECTOR_CHARS,
   realpathAsync,
@@ -1358,45 +1361,6 @@ export function registerSessionRoutes(
   > => {
     const cwd = parseOptionalWorkspaceCwd(body, boundWorkspace, res);
     if (cwd === undefined) return undefined;
-    const isWithinConversationRoot = (root: string, candidate: string) => {
-      const relative = path.relative(root, candidate);
-      return (
-        relative === '' ||
-        (relative !== '..' &&
-          !relative.startsWith(`..${path.sep}`) &&
-          !path.isAbsolute(relative))
-      );
-    };
-    const canonicalizeIfPresent = async (
-      candidate: string,
-    ): Promise<string> => {
-      const resolved = path.resolve(candidate);
-      try {
-        return await fs.promises.realpath(resolved);
-      } catch {
-        return resolved;
-      }
-    };
-    const canonicalizeExistingAncestor = async (
-      candidate: string,
-    ): Promise<string> => {
-      let ancestor = path.resolve(candidate);
-      const missingTail: string[] = [];
-      while (true) {
-        try {
-          return path.join(
-            await fs.promises.realpath(ancestor),
-            ...missingTail,
-          );
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-          const parent = path.dirname(ancestor);
-          if (parent === ancestor) throw error;
-          missingTail.unshift(path.basename(ancestor));
-          ancestor = parent;
-        }
-      }
-    };
     const rejectReservedConversationRoot = (): undefined => {
       res.status(400).json({
         error:
@@ -1408,9 +1372,9 @@ export function registerSessionRoutes(
     if (
       'cwd' in body &&
       deps.liveConversationRootPath &&
-      isWithinConversationRoot(
-        path.resolve(deps.liveConversationRootPath),
+      isWithinRoot(
         path.resolve(cwd),
+        path.resolve(deps.liveConversationRootPath),
       )
     ) {
       return rejectReservedConversationRoot();
@@ -1420,7 +1384,7 @@ export function registerSessionRoutes(
     try {
       key = await canonicalizeWorkspaceAsync(cwd);
       reservedCheckKey =
-        'cwd' in body ? await canonicalizeExistingAncestor(key) : key;
+        'cwd' in body ? await canonicalizeExistingAncestorAsync(key) : key;
     } catch (err) {
       if (workspaceRegistry.listEntries().length > 1 && 'cwd' in body) {
         logSessionRoutingFailure('POST /session', 'workspace_mismatch', {
@@ -1440,13 +1404,13 @@ export function registerSessionRoutes(
       ...(deps.liveConversationRootPath
         ? [
             path.resolve(deps.liveConversationRootPath),
-            await canonicalizeIfPresent(deps.liveConversationRootPath),
+            await canonicalizeIfPresentAsync(deps.liveConversationRootPath),
           ]
         : []),
     ];
     if (
       'cwd' in body &&
-      liveRoots.some((root) => isWithinConversationRoot(root, reservedCheckKey))
+      liveRoots.some((root) => isWithinRoot(reservedCheckKey, root))
     ) {
       return rejectReservedConversationRoot();
     }
@@ -10959,10 +10923,7 @@ export function registerSessionRoutes(
       const key = sessionId
         ? parseVirtualSubagentSessionId(sessionId)
         : undefined;
-      if (!sessionId || !key) {
-        next();
-        return;
-      }
+      if (!sessionId || !key) return next();
       const clientId = parseClientIdHeader(req, res);
       if (clientId === null) return;
       try {
@@ -10973,6 +10934,7 @@ export function registerSessionRoutes(
         );
         if (!runtime) return;
         await runOwnerRuntimeActivity(runtime, async () => {
+          virtualSubagentSessions?.detachClient(runtime, sessionId, clientId);
           res.status(204).end();
         });
       } catch (err) {

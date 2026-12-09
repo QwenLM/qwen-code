@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 
 const { debugMock } = vi.hoisted(() => ({ debugMock: vi.fn() }));
 
@@ -1240,137 +1241,217 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
     }
   });
 
-  it('skips a stat-failed entry identically whether or not it is cache-covered', async () => {
-    const project = '/repro/project';
-    const runtimeBaseDir = process.env['QWEN_HOME']!;
-    const coveredId = 'stat-fail-covered';
-    const ordinaryId = 'stat-fail-ordinary';
-    const coveredPath = new SessionService(project, {
-      runtimeBaseDir,
-    }).getSessionTranscriptPath(coveredId);
-    const coveredSlug = path.basename(path.dirname(path.dirname(coveredPath)));
-    writeTranscript(coveredSlug, coveredId, {
-      cwd: project,
-      day: '2026-06-11',
-      durationMs: 1200,
-      tokens: 1000,
-      assistant: true,
-    });
-    writeTranscript(coveredSlug, ordinaryId, {
-      cwd: project,
-      day: '2026-06-11',
-      durationMs: 900,
-      tokens: 400,
-      assistant: true,
-    });
-    const ordinaryPath = path.join(
-      path.dirname(coveredPath),
-      `${ordinaryId}.jsonl`,
-    );
-    seedPersisted([
-      {
-        ...persistedRec(coveredId, 1000),
-        project,
-        startTime: Date.parse('2026-06-11T00:00:00.000Z'),
-        timestamp: Date.parse('2026-06-11T00:02:00.000Z'),
-      },
-    ]);
+  // The failure code is a matrix rather than one value: a retry re-added at the
+  // selection-loop guard and gated on a single errno only fires in the arm that
+  // produces that errno. These three span the plausible retry gates — vanished
+  // file, permission denied, fd exhaustion. A gate on a code outside the matrix
+  // still escapes the count.
+  it.each(['ENOENT', 'EACCES', 'EMFILE'])(
+    'skips a stat-failed entry identically whether or not it is cache-covered (%s)',
+    async (code) => {
+      const project = '/repro/project';
+      const runtimeBaseDir = process.env['QWEN_HOME']!;
+      const coveredId = 'stat-fail-covered';
+      const ordinaryId = 'stat-fail-ordinary';
+      const coveredPath = new SessionService(project, {
+        runtimeBaseDir,
+      }).getSessionTranscriptPath(coveredId);
+      const coveredSlug = path.basename(
+        path.dirname(path.dirname(coveredPath)),
+      );
+      writeTranscript(coveredSlug, coveredId, {
+        cwd: project,
+        day: '2026-06-11',
+        durationMs: 1200,
+        tokens: 1000,
+        assistant: true,
+      });
+      writeTranscript(coveredSlug, ordinaryId, {
+        cwd: project,
+        day: '2026-06-11',
+        durationMs: 900,
+        tokens: 400,
+        assistant: true,
+      });
+      const ordinaryPath = path.join(
+        path.dirname(coveredPath),
+        `${ordinaryId}.jsonl`,
+      );
+      seedPersisted([
+        {
+          ...persistedRec(coveredId, 1000),
+          project,
+          startTime: Date.parse('2026-06-11T00:00:00.000Z'),
+          timestamp: Date.parse('2026-06-11T00:02:00.000Z'),
+        },
+      ]);
 
-    // One successful load so the fixture yields records before the failing
-    // load. The replay cache is installed only at the END of a load, so a
-    // second successful load is the first one that can take the
-    // cached-transcript push. The two push sites ARE distinguishable outside
-    // the records: the cached push `continue`s before the selection-loop
-    // `stats.isFile()` prefilter, and a warm cache hit also skips the later
-    // loop's `isFile()`, so the covered path calls it zero times while the
-    // ordinary path calls it twice. Asserting that pins the cached push as a
-    // distinct path, so tightening its predicate cannot ship green.
-    const isFileCalls = new Map<string, number>();
-    const warmOrigStat = fs.promises.stat.bind(fs.promises);
-    const warmStatSpy = vi
-      .spyOn(fs.promises, 'stat')
-      .mockImplementation((async (target: fs.PathLike, ...rest: unknown[]) => {
-        const st = await (
-          warmOrigStat as (p: fs.PathLike, ...a: unknown[]) => Promise<fs.Stats>
-        )(target, ...rest);
-        const p = String(target);
+      // One successful load so the fixture yields records before the failing
+      // load. The replay cache is installed only at the END of a load, so a
+      // second successful load is the first one that can take the
+      // cached-transcript push. The two push sites ARE distinguishable outside
+      // the records: the cached push `continue`s before the selection-loop
+      // `stats.isFile()` prefilter, and a warm cache hit also skips the later
+      // loop's `isFile()`, so the covered path calls it zero times while the
+      // ordinary path calls it twice. Asserting that pins the cached push as a
+      // distinct path, so tightening its predicate cannot ship green.
+      const isFileCalls = new Map<string, number>();
+      const warmOrigStat = fs.promises.stat.bind(fs.promises);
+      const warmStatSpy = vi
+        .spyOn(fs.promises, 'stat')
+        .mockImplementation((async (
+          target: fs.PathLike,
+          ...rest: unknown[]
+        ) => {
+          const st = await (
+            warmOrigStat as (
+              p: fs.PathLike,
+              ...a: unknown[]
+            ) => Promise<fs.Stats>
+          )(target, ...rest);
+          const p = String(target);
+          if (p === coveredPath || p === ordinaryPath) {
+            const origIsFile = st.isFile.bind(st);
+            st.isFile = () => {
+              isFileCalls.set(p, (isFileCalls.get(p) ?? 0) + 1);
+              return origIsFile();
+            };
+          }
+          return st;
+        }) as typeof fs.promises.stat);
+      try {
+        const first = await loadUsageHistoryWithLive({ sinceMs: 0 });
+        expect(first.map((r) => r.sessionId).sort()).toEqual(
+          [coveredId, ordinaryId].sort(),
+        );
+        isFileCalls.clear();
+        const second = await loadUsageHistoryWithLive({ sinceMs: 0 });
+        expect(second.map((r) => r.sessionId).sort()).toEqual(
+          [coveredId, ordinaryId].sort(),
+        );
+        expect(isFileCalls.get(coveredPath) ?? 0).toBe(0);
+        expect(isFileCalls.get(ordinaryPath) ?? 0).toBe(2);
+      } finally {
+        warmStatSpy.mockRestore();
+      }
+
+      // These APIs also accept a URL, a `file:` URL string, or a relative path,
+      // so compare resolved paths rather than the raw argument — otherwise a
+      // retry written as `statSync(pathToFileURL(p))` slips past every per-path
+      // filter below.
+      const argPath = (t: unknown): string => {
+        if (t instanceof URL) return fileURLToPath(t);
+        const s = String(t);
+        return s.startsWith('file:') ? fileURLToPath(s) : path.resolve(s);
+      };
+      // Pin the normaliser itself. Every probe count below asserts an empty
+      // list, which is also what a broken attribution filter returns, so
+      // without these the whole block would stay green if a branch were dropped.
+      expect(argPath(coveredPath)).toBe(coveredPath);
+      expect(argPath(new URL(`file://${coveredPath}`))).toBe(coveredPath);
+      expect(argPath(`file://${coveredPath}`)).toBe(coveredPath);
+      expect(argPath(path.relative(process.cwd(), coveredPath))).toBe(
+        coveredPath,
+      );
+      const origStat = fs.promises.stat.bind(fs.promises);
+      const statSpy = vi.spyOn(fs.promises, 'stat').mockImplementation(((
+        target: fs.PathLike,
+        ...rest: unknown[]
+      ) => {
+        const p = argPath(target);
         if (p === coveredPath || p === ordinaryPath) {
-          const origIsFile = st.isFile.bind(st);
-          st.isFile = () => {
-            isFileCalls.set(p, (isFileCalls.get(p) ?? 0) + 1);
-            return origIsFile();
-          };
+          return Promise.reject(
+            Object.assign(new Error(`${code}: stat failed`), { code }),
+          );
         }
-        return st;
+        return (
+          origStat as (p: fs.PathLike, ...a: unknown[]) => Promise<fs.Stats>
+        )(target, ...rest);
       }) as typeof fs.promises.stat);
-    try {
-      const first = await loadUsageHistoryWithLive({ sinceMs: 0 });
-      expect(first.map((r) => r.sessionId).sort()).toEqual(
-        [coveredId, ordinaryId].sort(),
-      );
-      isFileCalls.clear();
-      const second = await loadUsageHistoryWithLive({ sinceMs: 0 });
-      expect(second.map((r) => r.sessionId).sort()).toEqual(
-        [coveredId, ordinaryId].sort(),
-      );
-      expect(isFileCalls.get(coveredPath) ?? 0).toBe(0);
-      expect(isFileCalls.get(ordinaryPath) ?? 0).toBe(2);
-    } finally {
-      warmStatSpy.mockRestore();
-    }
-
-    const origStat = fs.promises.stat.bind(fs.promises);
-    const statSpy = vi.spyOn(fs.promises, 'stat').mockImplementation(((
-      target: fs.PathLike,
-      ...rest: unknown[]
-    ) => {
-      const p = String(target);
-      if (p === coveredPath || p === ordinaryPath) {
-        return Promise.reject(
-          Object.assign(new Error('EACCES: permission denied'), {
-            code: 'EACCES',
-          }),
+      // The transcripts exist on disk, so a retry through any other file-probing
+      // API would SUCCEED here even though `fs.promises.stat` is mocked to fail.
+      // Counting each separately is what catches a probe-only retry, which
+      // leaves the skip log intact and is therefore invisible to every other
+      // assertion in this test. `open` is included because it is how this
+      // service itself reaches a transcript (`openNoFollow` then `handle.stat()`).
+      // Installed after the warm loads, which legitimately open both files.
+      // These cover the probing APIs this service itself uses on a transcript
+      // (stat, lstat, open, existsSync), not every way of touching a file:
+      // `readFile`, `access` and `createReadStream` are outside these counts.
+      const statSyncSpy = vi.spyOn(fs, 'statSync');
+      const lstatSpy = vi.spyOn(fs.promises, 'lstat');
+      const lstatSyncSpy = vi.spyOn(fs, 'lstatSync');
+      const openSpy = vi.spyOn(fs.promises, 'open');
+      const openSyncSpy = vi.spyOn(fs, 'openSync');
+      const existsSyncSpy = vi.spyOn(fs, 'existsSync');
+      debugMock.mockClear();
+      try {
+        const records = await loadUsageHistoryWithLive({ sinceMs: 0 });
+        // Both entries must log the identical skip message, and each must be
+        // stat-ed exactly once. `DiscoveredFile.stats` is still
+        // `fs.Stats | undefined`, so a type-legal conditional retry re-added at
+        // this guard site would escape the shared discovery cap. The async count
+        // catches the canonical `if (!stats)` shape and, across the errno matrix,
+        // a retry gated on any single one of these codes; the other counts catch
+        // a probe-only retry routed through another file-probing API, which
+        // assigns nothing and so leaves the skip log untouched. The skip message
+        // must carry this arm's code, so a log that hardcodes one error text
+        // cannot pass the other two arms.
+        for (const p of [coveredPath, ordinaryPath]) {
+          // Match the code rather than `Error: <code>:` so the assertion pins
+          // the skip-and-report behaviour, not how the log stringifies an Error.
+          expect(debugMock).toHaveBeenCalledWith(
+            expect.stringMatching(
+              new RegExp(
+                `rebuildFromSessionJsonl: cannot stat ${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:.*\\b${code}\\b`,
+              ),
+            ),
+          );
+          // One attribution predicate for all seven APIs, so the async count and
+          // the probe counts can never disagree about which call is this path's.
+          const calls = (spy: { mock: { calls: unknown[][] } }) =>
+            spy.mock.calls.filter(([t]) => argPath(t) === p);
+          expect(calls(statSpy)).toHaveLength(1);
+          // Named keys so a failure says which API was called and shows the
+          // arguments, instead of one anonymous count shared by all of them.
+          expect({
+            'fs.statSync': calls(statSyncSpy),
+            'fs.promises.lstat': calls(lstatSpy),
+            'fs.lstatSync': calls(lstatSyncSpy),
+            'fs.promises.open': calls(openSpy),
+            'fs.openSync': calls(openSyncSpy),
+            'fs.existsSync': calls(existsSyncSpy),
+          }).toEqual({
+            'fs.statSync': [],
+            'fs.promises.lstat': [],
+            'fs.lstatSync': [],
+            'fs.promises.open': [],
+            'fs.openSync': [],
+            'fs.existsSync': [],
+          });
+        }
+        // The ordinary transcript could not be stat-ed, so it contributes no
+        // record; the covered session still comes from persisted history.
+        expect(records.map((r) => r.sessionId)).toEqual([coveredId]);
+        // Path registration happens before the guard, so scope keeps both paths.
+        const scope = getTranscriptScope(records);
+        expect(scope?.pathsBySessionId.get(coveredId)?.has(coveredPath)).toBe(
+          true,
         );
-      }
-      return (
-        origStat as (p: fs.PathLike, ...a: unknown[]) => Promise<fs.Stats>
-      )(target, ...rest);
-    }) as typeof fs.promises.stat);
-    debugMock.mockClear();
-    try {
-      const records = await loadUsageHistoryWithLive({ sinceMs: 0 });
-      // Both entries must log the identical skip message, and each must be
-      // stat-ed exactly once. `DiscoveredFile.stats` is still
-      // `fs.Stats | undefined`, so a type-legal conditional retry re-added at
-      // this guard site would escape the shared discovery cap; this count is
-      // what catches the canonical `if (!stats)` shape. A retry gated on a
-      // condition this fixture does not satisfy (e.g. `ENOENT`) is not caught.
-      // A retry routed through `fs.statSync` is invisible to this COUNT (the
-      // spy only wraps `fs.promises.stat`), though the suite still catches it
-      // via the skip-message assertion when it assigns the recovered stat.
-      for (const p of [coveredPath, ordinaryPath]) {
-        expect(debugMock).toHaveBeenCalledWith(
-          expect.stringContaining(`rebuildFromSessionJsonl: cannot stat ${p}:`),
+        expect(scope?.pathsBySessionId.get(ordinaryId)?.has(ordinaryPath)).toBe(
+          true,
         );
-        expect(
-          statSpy.mock.calls.filter(([t]) => String(t) === p),
-        ).toHaveLength(1);
+      } finally {
+        statSpy.mockRestore();
+        statSyncSpy.mockRestore();
+        lstatSpy.mockRestore();
+        lstatSyncSpy.mockRestore();
+        openSpy.mockRestore();
+        openSyncSpy.mockRestore();
+        existsSyncSpy.mockRestore();
       }
-      // The ordinary transcript could not be stat-ed, so it contributes no
-      // record; the covered session still comes from persisted history.
-      expect(records.map((r) => r.sessionId)).toEqual([coveredId]);
-      // Path registration happens before the guard, so scope keeps both paths.
-      const scope = getTranscriptScope(records);
-      expect(scope?.pathsBySessionId.get(coveredId)?.has(coveredPath)).toBe(
-        true,
-      );
-      expect(scope?.pathsBySessionId.get(ordinaryId)?.has(ordinaryPath)).toBe(
-        true,
-      );
-    } finally {
-      statSpy.mockRestore();
-    }
-  });
+    },
+  );
 
   it('stats each discovered transcript exactly once per load (no uncapped retry)', async () => {
     const project = '/repro/project';

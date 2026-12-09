@@ -262,7 +262,7 @@ import {
   DaemonMetricsRing,
 } from './daemon-metrics-ring.js';
 import { DaemonInFlightTracker } from './server/in-flight-tracker.js';
-import { computeCpuPercent } from '../runtime/cpu-percent.js';
+import { computeCpuPercent } from '@qwen-code/serve/support/runtime/cpu-percent.js';
 import { createLargePipeFrameObserver } from './large-pipe-frame-observer.js';
 import type {
   ChannelStartupAttemptFailure,
@@ -280,7 +280,7 @@ import {
   ChannelDeliveryError,
   isChannelDeliveryError,
   type ChannelDeliveryErrorCode,
-} from '../runtime/channel-delivery-ipc.js';
+} from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 import {
   normalizeWorkerDiagnostic,

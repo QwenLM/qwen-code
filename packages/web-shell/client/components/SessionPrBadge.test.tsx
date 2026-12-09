@@ -19,7 +19,12 @@ import {
   type AutofixPrContextValue,
 } from './autofixPr/AutofixPrContext';
 import { SidebarHoverSuppressionContext } from './sidebar/sidebar-hover-suppression';
-import { SessionPrBadge, openableSessionPrs } from './SessionPrBadge';
+import {
+  PrAttentionSignals,
+  SessionPrBadge,
+  describePrAttention,
+  openableSessionPrs,
+} from './SessionPrBadge';
 import badgeStyles from './SessionPrBadge.module.css';
 import styles from './SessionPrStateIcon.module.css';
 
@@ -796,5 +801,207 @@ describe('SessionPrBadge', () => {
     } finally {
       act(() => root.unmount());
     }
+  });
+
+  it('shows a static muted Checks pending indicator and matching legend entry while checks are pending, including alongside approved', () => {
+    const { container, root } = mountRoot();
+    const renderWith = (entry: DaemonSessionPrInfo) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge prs={[entry]} sessionId="session-ci-pending" />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    const pendingApproved: DaemonSessionPrInfo = {
+      ...pr(17418, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        headSha: 'c'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'pending',
+        reviewDecision: 'approved',
+      },
+    };
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:07:00Z'));
+    try {
+      // Standalone pending CI (with no other signals) still opens the attention group.
+      const pendingOnly: DaemonSessionPrInfo = {
+        ...pr(17418, 'open'),
+        activity: {
+          observedAt: '2026-12-01T10:05:00Z',
+          commentsObservedAt: '2026-12-01T10:05:00Z',
+          headSha: 'c'.repeat(40),
+          mergeable: 'mergeable',
+          checks: 'pending',
+        },
+      };
+      renderWith(pendingOnly);
+      expect(
+        container.querySelector('[data-web-shell-pr-attention]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-pr-signal="ci_pending"]'),
+      ).not.toBeNull();
+      expect(container.querySelector('[data-pr-signal="approved"]')).toBeNull();
+
+      renderWith(pendingApproved);
+      const anchor = container.querySelector<HTMLAnchorElement>(
+        'a[data-web-shell-pr-badge]',
+      )!;
+      const pendingSignal = container.querySelector<HTMLElement>(
+        '[data-pr-signal="ci_pending"]',
+      );
+      expect(pendingSignal).not.toBeNull();
+      expect(pendingSignal?.className).toContain(badgeStyles.attentionMuted);
+      expect(
+        pendingSignal
+          ?.querySelector('svg')
+          ?.classList.contains('lucide-circle-dot-dashed'),
+      ).toBe(true);
+      expect(
+        container.querySelector('[data-pr-signal="approved"]'),
+      ).not.toBeNull();
+      expect(container.querySelector('[data-pr-signal="ci"]')).toBeNull();
+      expect(anchor.getAttribute('aria-label')).toContain('Checks pending');
+      expect(anchor.getAttribute('aria-label')).toContain('Approved');
+
+      // Legend tooltip mirrors the exact icon and tone.
+      act(() => {
+        anchor.focus();
+      });
+      const tooltip = document.querySelector<HTMLElement>(
+        '[data-web-shell-pr-badge-tooltip]',
+      );
+      expect(tooltip).not.toBeNull();
+      const tooltipPendingRow = tooltip?.querySelector<HTMLElement>(
+        '[data-pr-signal="ci_pending"]',
+      );
+      expect(tooltipPendingRow?.textContent).toContain('Checks pending');
+      expect(
+        tooltipPendingRow
+          ?.querySelector('svg')
+          ?.classList.contains('lucide-circle-dot-dashed'),
+      ).toBe(true);
+      expect(
+        tooltipPendingRow
+          ?.querySelector('svg')
+          ?.classList.contains(badgeStyles.attentionMuted),
+      ).toBe(true);
+      expect(tooltip?.textContent).toContain('Synced 2 min ago');
+      act(() => {
+        anchor.blur();
+      });
+
+      // Clicking the badge does not clear pending CI (it is an absolute PR state).
+      act(() => {
+        anchor.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(
+        container.querySelector('[data-pr-signal="ci_pending"]'),
+      ).not.toBeNull();
+
+      // Transitioning to passing removes the pending CI indicator.
+      renderWith({
+        ...pendingApproved,
+        activity: {
+          ...pendingApproved.activity!,
+          observedAt: '2026-12-01T10:10:00Z',
+          checks: 'passing',
+        },
+      });
+      expect(
+        container.querySelector('[data-pr-signal="ci_pending"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-pr-signal="approved"]'),
+      ).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('defensively prefers failing over pending CI on a synthetic PrAttentionState (unreachable from derivePrAttention today)', () => {
+    const both = {
+      hasConflict: false,
+      hasFailingCi: true,
+      hasPendingCi: true,
+      failingChecksCount: 1,
+      failingChecks: ['CI / unit'],
+      hasNewComment: false,
+      hasRemoteUpdate: false,
+      commentsStale: false,
+    };
+    const { container, root } = mountRoot();
+    act(() => {
+      root.render(<PrAttentionSignals attention={both} />);
+    });
+    expect(container.querySelector('[data-pr-signal="ci"]')).not.toBeNull();
+    expect(container.querySelector('[data-pr-signal="ci_pending"]')).toBeNull();
+
+    const described = describePrAttention(both, (key) => key);
+    expect(described.items.map((item) => item.kind)).toEqual(['ci']);
+  });
+
+  it('renders pending CI independently alongside conflict and changes_requested', () => {
+    const { container, root } = mountRoot();
+    const combined: DaemonSessionPrInfo = {
+      ...pr(17419, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        headSha: 'd'.repeat(40),
+        mergeable: 'conflicting',
+        checks: 'pending',
+        reviewDecision: 'changes_requested',
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[combined]} sessionId="session-ci-pending-mix" />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-pr-signal="conflict"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="ci_pending"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="changes_requested"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-pr-signal="ci"]')).toBeNull();
+
+    const anchor = container.querySelector<HTMLAnchorElement>(
+      'a[data-web-shell-pr-badge]',
+    )!;
+    act(() => {
+      anchor.focus();
+    });
+    const tooltip = document.querySelector<HTMLElement>(
+      '[data-web-shell-pr-badge-tooltip]',
+    );
+    expect(
+      tooltip?.querySelector('[data-pr-signal="conflict"]')?.textContent,
+    ).toContain('Merge conflict');
+    expect(
+      tooltip?.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
+    ).toContain('Checks pending');
+    expect(
+      tooltip?.querySelector('[data-pr-signal="changes_requested"]')
+        ?.textContent,
+    ).toContain('Changes requested');
+    act(() => {
+      anchor.blur();
+      root.unmount();
+    });
   });
 });

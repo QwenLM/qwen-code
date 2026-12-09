@@ -42,11 +42,20 @@ export function parseSessionCursor(cursor: number | string): {
   };
 }
 
+function compareStorageOrderFields(
+  mtimeA: number,
+  nameA: string,
+  mtimeB: number,
+  nameB: string,
+): number {
+  return mtimeB - mtimeA || nameA.localeCompare(nameB);
+}
+
 export function compareSessionStorageOrder(
   a: { mtime: number; name: string },
   b: { mtime: number; name: string },
 ): number {
-  return b.mtime - a.mtime || a.name.localeCompare(b.name);
+  return compareStorageOrderFields(a.mtime, a.name, b.mtime, b.name);
 }
 
 export function isAfterSessionCursor(
@@ -57,4 +66,80 @@ export function isAfterSessionCursor(
   return entry.mtime !== bound.mtime
     ? entry.mtime < bound.mtime
     : entry.name.localeCompare(bound.name) > 0;
+}
+
+/**
+ * Applies the scan-cap tie-group safety rules, canonical storage ordering, and
+ * cursor filtering to entries returned by `scanCatalogWithRust`.
+ *
+ * Returns `undefined` so the caller delegates to the authoritative JS path when
+ * any of these holds:
+ * - the helper truncated without returning the boundary peek entry;
+ * - a non-composite cap cut falls inside an equal-mtime tie group where Rust's
+ *   ASCII order can diverge from JS `localeCompare`;
+ * - truncation leaves zero surviving post-cursor entries (the caller's
+ *   post-loop guard handles partial fills that cannot reach the requested page
+ *   size before exhausting `maxFiles`).
+ */
+export function prepareRustCatalogEntries<
+  T extends { mtimeMs: number; name: string },
+>(
+  rawEntries: T[],
+  options: {
+    maxFiles: number;
+    bound: { mtime: number; name?: string } | undefined;
+    truncated: boolean;
+  },
+): { entries: T[]; truncatedBeyondCap: boolean } | undefined {
+  const { maxFiles, bound, truncated } = options;
+  let entries = rawEntries;
+  let truncatedBeyondCap = truncated;
+
+  if (entries.length <= maxFiles && truncated) {
+    // Defensive fail-closed if the helper truncated without returning the
+    // boundary peek entry.
+    return undefined;
+  }
+
+  entries.sort((a, b) =>
+    compareStorageOrderFields(a.mtimeMs, a.name, b.mtimeMs, b.name),
+  );
+
+  if (entries.length > maxFiles) {
+    const tailMtime = entries[maxFiles]!.mtimeMs;
+    if (bound?.name !== undefined) {
+      // Composite-cursor boundary groups span pre-cursor entries that consume
+      // Rust's cap budget. Trim any split equal-mtime tail group (including the
+      // cursor's own group if the cap cut landed inside it) so Rust's ASCII cap
+      // cut can never hide entries that localeCompare orders earlier; if the
+      // surviving complete groups cannot fill the requested page, the empty or
+      // post-loop guard delegates to JS.
+      if (entries[maxFiles - 1]!.mtimeMs === tailMtime) {
+        entries = entries.filter((entry) => entry.mtimeMs > tailMtime);
+      } else {
+        entries = entries.slice(0, maxFiles);
+      }
+      truncatedBeyondCap = true;
+    } else {
+      if (entries[maxFiles - 1]!.mtimeMs === tailMtime) {
+        // The cap cut falls inside an equal-mtime tie group where Rust's byte
+        // order ('B' < 'a') can diverge from JS `localeCompare` ('a' < 'B')
+        // and cause cursor pagination to skip entries. Delegate to JS.
+        return undefined;
+      }
+      entries = entries.slice(0, maxFiles);
+      truncatedBeyondCap = true;
+    }
+  }
+
+  if (bound !== undefined) {
+    entries = entries.filter((entry) =>
+      isAfterSessionCursor({ mtime: entry.mtimeMs, name: entry.name }, bound),
+    );
+    if (truncatedBeyondCap && entries.length === 0) {
+      return undefined;
+    }
+  }
+
+  return { entries, truncatedBeyondCap };
 }

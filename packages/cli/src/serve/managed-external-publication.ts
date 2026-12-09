@@ -33,26 +33,31 @@ import { publisherFields } from './managed-shell-publisher.js';
 import type { ManagedExternalContextBoot } from './managed-external-storage.js';
 import type {
   ManagedShellCapturePublisher,
+  ManagedShellCaptureSink,
   ManagedToolExecutor,
 } from './managed-runtime-tool-executor.js';
 
 const PREFIX = '/internal/managed-runtime/v2/publication:';
-const READ_BYTES = 32 * 1024;
+const READ_BYTES = 256 * 1024;
 const MAX_ACTIVE_CHANNELS = 64;
 const CLOSED = 'Managed Runtime publication is closed.';
 export const EXTERNAL_PUBLICATION_ROUTES = Object.freeze(
-  ['begin', 'read', 'renew', 'stop-drained'].map((key) =>
+  ['begin', 'read', 'renew', 'ack', 'stop-drained'].map((key) =>
     Object.freeze({
       key,
       method: 'POST',
       path: PREFIX + key,
       protocolVersion: 2,
       requestBodyLimitBytes: 64 * 1024,
-      responseBodyLimitBytes: 64 * 1024,
+      responseBodyLimitBytes: key === 'read' ? 512 * 1024 : 64 * 1024,
       cacheControl: 'no-store',
     }),
   ),
 );
+
+function lastSequenceOf(byteLength: number): number {
+  return Math.max(0, Math.ceil(byteLength / READ_BYTES) - 1);
+}
 
 type Stream = 'stdout' | 'stderr';
 interface Channel {
@@ -65,12 +70,13 @@ interface Channel {
    */
   readonly horizon: { expiresAt: number };
   readonly identity: ToolResultExpectedIdentity;
-  readonly capture: LocalShellResultCapture;
+  readonly capture: ManagedShellCaptureSink;
   readonly resources: LocalManagedSessionResourceStore;
   readonly store: LocalToolResultSegmentStore;
   readonly lease: SessionWriterLease;
   readonly delivered: Record<Stream, number>;
   readonly acknowledged: Record<Stream, number>;
+  started?: boolean;
   final?: ToolResultEnvelope;
   finalReceipt?: ManagedSessionDurableRef;
   drained?: boolean;
@@ -154,25 +160,43 @@ export class ManagedExternalPublication
     if (channel.horizon.expiresAt <= Date.now()) throw new Error(CLOSED);
   }
 
+  private async retireChannel(
+    channelId: string,
+    channel: Channel,
+  ): Promise<void> {
+    this.channels.delete(channelId);
+    this.executions.delete(channel.identity.executionCallId);
+    this.retired.set(channel.identity.executionCallId, {
+      channelId,
+      requestDigest: channel.requestDigest,
+      finalReceipt: channel.finalReceipt,
+      acknowledged: { ...channel.acknowledged },
+    });
+    await channel.store.close().catch(() => undefined);
+    await channel.lease.release().catch(() => undefined);
+    await rm(channel.directory, { recursive: true, force: true }).catch(
+      () => undefined,
+    );
+  }
+
   private async reclaimDrained(): Promise<void> {
     for (const [channelId, channel] of this.channels) {
       if (!channel.drained) continue;
-      this.channels.delete(channelId);
-      this.executions.delete(channel.identity.executionCallId);
-      this.retired.set(channel.identity.executionCallId, {
-        channelId,
-        requestDigest: channel.requestDigest,
-        finalReceipt: channel.finalReceipt,
-        acknowledged: { ...channel.acknowledged },
-      });
-      await channel.store.close().catch(() => undefined);
-      await channel.lease.release().catch(() => undefined);
-      await rm(channel.directory, { recursive: true, force: true }).catch(
-        () => undefined,
-      );
+      await this.retireChannel(channelId, channel);
       return;
     }
     throw new Error(CLOSED);
+  }
+
+  /** A Shell that never started has no bytes to drain and no EOF to await. */
+  discardWorkerRun(executionCallId: string): Promise<void> {
+    return this.serialize(async () => {
+      const id = this.executions.get(executionCallId);
+      const channel = id && this.channels.get(id);
+      if (channel && !channel.final && !channel.started) {
+        await this.retireChannel(id, channel);
+      }
+    });
   }
 
   async begin(
@@ -266,7 +290,7 @@ export class ManagedExternalPublication
           captureId,
           revision: 1,
         };
-        const capture = new LocalShellResultCapture(
+        const rawCapture = new LocalShellResultCapture(
           store,
           resources,
           identity,
@@ -287,18 +311,33 @@ export class ManagedExternalPublication
           ),
         );
         if (this.sealed || expiresAt <= Date.now()) throw new Error(CLOSED);
-        this.channels.set(channelId, {
+        const channel: Channel = {
           directory,
           requestDigest: digest,
           horizon,
           identity,
-          capture,
+          capture: {
+            identity,
+            setStarted: (pid) => {
+              channel.started = true;
+              rawCapture.setStarted(pid);
+            },
+            setProcessResult: (result) => rawCapture.setProcessResult(result),
+            setStopRequested: () => rawCapture.setStopRequested(),
+            failCapture: () => rawCapture.failCapture(),
+            write: (streamId, chunk) => rawCapture.write(streamId, chunk),
+            finish: (streamId, complete) =>
+              rawCapture.finish(streamId, complete),
+            finalize: (status, parts, error) =>
+              rawCapture.finalize(status, parts, error),
+          },
           resources,
           store,
           lease,
           delivered: { stdout: -1, stderr: -1 },
           acknowledged: { stdout: -1, stderr: -1 },
-        });
+        };
+        this.channels.set(channelId, channel);
         this.executions.set(request.capture.executionCallId, channelId);
         return channelId;
       } catch (error) {
@@ -423,8 +462,8 @@ export class ManagedExternalPublication
         (content) => content.streamId === streamId,
       );
       if (!stream) throw new Error(CLOSED);
-      const endSequence = Math.ceil(stream.byteLength / READ_BYTES);
-      if (sequence > endSequence) throw new Error(CLOSED);
+      const lastSequence = lastSequenceOf(stream.byteLength);
+      if (sequence > lastSequence) throw new Error(CLOSED);
       const offset = sequence * READ_BYTES;
       const length = Math.min(
         READ_BYTES,
@@ -462,11 +501,7 @@ export class ManagedExternalPublication
         sequence,
         byteLength: bytes.length,
         digest: createHash('sha256').update(bytes).digest('hex'),
-        // The empty EOF sequence follows the last block instead of sharing it:
-        // `acknowledgedSequence` must stay below the sequence being read, so an
-        // EOF that coincided with a block could never be acknowledged and every
-        // drain would report undrained.
-        eof: sequence === endSequence && bytes.length === 0,
+        eof: sequence === lastSequence,
       };
       if (sequence > channel.delivered[streamId]) {
         await channel.resources.publish(
@@ -480,7 +515,7 @@ export class ManagedExternalPublication
         manifest.value.contents.every(
           (content) =>
             channel.acknowledged[content.streamId as Stream] ===
-            Math.ceil(content.byteLength / READ_BYTES),
+            lastSequenceOf(content.byteLength),
         )
       ) {
         channel.drained = true;
@@ -495,6 +530,56 @@ export class ManagedExternalPublication
         exitCode: manifest.value.exitCode,
         signal: manifest.value.signal,
       };
+    });
+  }
+
+  async ack(
+    channelId: string,
+    acknowledged: Record<Stream, number>,
+  ): Promise<void> {
+    return this.serialize(async () => {
+      const channel = this.channels.get(channelId);
+      if (!channel) throw new Error(CLOSED);
+      this.live(channel);
+      for (const streamId of ['stdout', 'stderr'] as const) {
+        const seq = acknowledged[streamId];
+        if (
+          !Number.isSafeInteger(seq) ||
+          seq < -1 ||
+          seq > channel.delivered[streamId]
+        )
+          throw new Error(CLOSED);
+      }
+      for (const streamId of ['stdout', 'stderr'] as const) {
+        const seq = acknowledged[streamId];
+        if (seq > channel.acknowledged[streamId]) {
+          await channel.resources.publish(
+            'external-publication',
+            Buffer.from(
+              JSON.stringify({
+                type: 'ack',
+                channelId,
+                streamId,
+                sequence: seq,
+              }),
+            ),
+          );
+          channel.acknowledged[streamId] = seq;
+        }
+      }
+      this.live(channel);
+      if (channel.final && !channel.drained) {
+        const manifest = await this.manifest(channel);
+        if (
+          manifest.value.contents.every(
+            (content) =>
+              channel.acknowledged[content.streamId as Stream] ===
+              lastSequenceOf(content.byteLength),
+          )
+        ) {
+          channel.drained = true;
+        }
+      }
     });
   }
 
@@ -515,7 +600,7 @@ export class ManagedExternalPublication
           manifest.value.contents.some(
             (stream) =>
               channel.acknowledged[stream.streamId as Stream] !==
-              Math.ceil(stream.byteLength / READ_BYTES),
+              lastSequenceOf(stream.byteLength),
           )
         ) {
           pending.push(id);
@@ -579,14 +664,19 @@ export class ManagedExternalPublication
         authorizeManagedRuntime(this.boot),
         managedRuntimeJsonBody(route.requestBodyLimitBytes),
         async (req: Request, res: Response) => {
+          if (
+            req.get('X-Qwen-Managed-Storage-Revision') !==
+              String(this.boot.storage.registrationRevision) ||
+            req.get('X-Qwen-Managed-Runtime-Incarnation') !==
+              this.boot.runtimeIncarnation
+          ) {
+            res.status(409).json({
+              code: 'managed_runtime_identity_conflict',
+              error: 'Managed Runtime publication identity conflicts.',
+            });
+            return;
+          }
           try {
-            if (
-              req.get('X-Qwen-Managed-Storage-Revision') !==
-                String(this.boot.storage.registrationRevision) ||
-              req.get('X-Qwen-Managed-Runtime-Incarnation') !==
-                this.boot.runtimeIncarnation
-            )
-              throw new Error(CLOSED);
             if (route.key === 'begin') {
               const body = publisherFields(req.body, [
                 'protocolVersion',
@@ -651,6 +741,31 @@ export class ManagedExternalPublication
                   body['acknowledgedSequence'],
                 )),
               });
+            } else if (route.key === 'ack') {
+              const body = publisherFields(req.body, [
+                'protocolVersion',
+                'channelId',
+                'acknowledged',
+              ]);
+              const acknowledged =
+                body['acknowledged'] &&
+                typeof body['acknowledged'] === 'object' &&
+                !Array.isArray(body['acknowledged'])
+                  ? publisherFields(body['acknowledged'], ['stdout', 'stderr'])
+                  : undefined;
+              if (
+                body['protocolVersion'] !== 2 ||
+                typeof body['channelId'] !== 'string' ||
+                !acknowledged ||
+                typeof acknowledged['stdout'] !== 'number' ||
+                typeof acknowledged['stderr'] !== 'number'
+              )
+                throw new Error(CLOSED);
+              await this.ack(body['channelId'], {
+                stdout: acknowledged['stdout'],
+                stderr: acknowledged['stderr'],
+              });
+              res.json({ protocolVersion: 2, acknowledged: true });
             } else {
               const body = publisherFields(req.body, [
                 'protocolVersion',
