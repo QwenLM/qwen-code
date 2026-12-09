@@ -637,6 +637,12 @@ export interface DaemonClientOptions {
    * owner routing and strict mutation authentication remain authoritative.
    */
   transport?: DaemonTransport;
+  /**
+   * Optional pre-fetched `/capabilities` snapshot used to seed initial
+   * capability preflight and session-restore timeout caches without blocking
+   * construction or preventing subsequent live `capabilities()` reads.
+   */
+  initialCapabilities?: DaemonCapabilities;
 }
 
 const DEFAULT_SESSION_LIST_PAGE_SIZE = 20;
@@ -700,6 +706,20 @@ function stripTrailingSlashes(url: string): string {
   let end = url.length;
   while (end > 0 && url.charCodeAt(end - 1) === 0x2f /* '/' */) end--;
   return end === url.length ? url : url.slice(0, end);
+}
+
+function isSeedableDaemonCapabilities(
+  value: unknown,
+): value is DaemonCapabilities {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return (
+    candidate['v'] === 1 &&
+    Array.isArray(candidate['features']) &&
+    candidate['features'].every((feature) => typeof feature === 'string')
+  );
 }
 
 function createDaemonRequestId(): string {
@@ -1110,6 +1130,14 @@ export class DaemonClient {
     this.transport =
       opts.transport ??
       new RestSseTransport(this.baseUrl, this.token, this._fetch);
+    if (isSeedableDaemonCapabilities(opts.initialCapabilities)) {
+      const generation = ++this.capabilitiesGeneration;
+      this.cacheCapabilities(
+        opts.initialCapabilities,
+        generation,
+        this.attachmentCapabilitiesGeneration,
+      );
+    }
   }
 
   get maxPendingPromptsPerSession(): number {
@@ -1535,8 +1563,49 @@ export class DaemonClient {
     );
   }
 
+  private cacheCapabilities(
+    capabilities: DaemonCapabilities,
+    generation: number,
+    attachmentGeneration: number,
+  ): void {
+    const features = Array.isArray(capabilities.features)
+      ? capabilities.features
+      : undefined;
+    const validFeatures =
+      features !== undefined &&
+      features.every((feature) => typeof feature === 'string');
+    if (generation === this.capabilitiesGeneration) {
+      this.capabilityFeatures = {
+        features: new Set(features ?? []),
+        expiresAt: Date.now() + CAPABILITY_PREFLIGHT_TTL_MS,
+      };
+    }
+    if (generation > this.restoreBudgetGeneration) {
+      this.restoreBudgetGeneration = generation;
+      const restoreTimeoutMs = capabilities.limits?.sessionRestoreTimeoutMs;
+      this.cachedSessionRestoreTimeoutMs =
+        typeof restoreTimeoutMs === 'number' &&
+        Number.isInteger(restoreTimeoutMs) &&
+        restoreTimeoutMs > 0 &&
+        restoreTimeoutMs <= MAX_TIMER_DELAY_MS
+          ? restoreTimeoutMs
+          : undefined;
+    }
+    if (
+      generation === this.capabilitiesGeneration &&
+      attachmentGeneration === this.attachmentCapabilitiesGeneration &&
+      validFeatures
+    ) {
+      this.attachmentCapabilities = {
+        chunked: features.includes('session_attachment_chunk_upload'),
+        expiresAt: Date.now() + CAPABILITY_PREFLIGHT_TTL_MS,
+      };
+    }
+  }
+
   async capabilities(): Promise<DaemonCapabilities> {
     const generation = ++this.capabilitiesGeneration;
+    const attachmentGeneration = this.attachmentCapabilitiesGeneration;
     this.capabilityFeatures = undefined;
     const request = this.fetchWithTimeout(
       `${this.baseUrl}/capabilities`,
@@ -1549,25 +1618,7 @@ export class DaemonClient {
     this.capabilitiesRequest = request;
     try {
       const capabilities = await request;
-      if (generation === this.capabilitiesGeneration) {
-        this.capabilityFeatures = {
-          features: new Set(
-            Array.isArray(capabilities.features) ? capabilities.features : [],
-          ),
-          expiresAt: Date.now() + CAPABILITY_PREFLIGHT_TTL_MS,
-        };
-      }
-      if (generation > this.restoreBudgetGeneration) {
-        this.restoreBudgetGeneration = generation;
-        const restoreTimeoutMs = capabilities.limits?.sessionRestoreTimeoutMs;
-        this.cachedSessionRestoreTimeoutMs =
-          typeof restoreTimeoutMs === 'number' &&
-          Number.isInteger(restoreTimeoutMs) &&
-          restoreTimeoutMs > 0 &&
-          restoreTimeoutMs <= MAX_TIMER_DELAY_MS
-            ? restoreTimeoutMs
-            : undefined;
-      }
+      this.cacheCapabilities(capabilities, generation, attachmentGeneration);
       return capabilities;
     } finally {
       if (generation === this.capabilitiesGeneration) {

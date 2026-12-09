@@ -541,4 +541,31 @@ describe('session attachment chunk client', () => {
     ).rejects.toBeInstanceOf(RangeError);
     expect(calls).toHaveLength(0);
   });
+
+  it('uses initialCapabilities to skip attachment capability discovery on first upload', async () => {
+    const { fetch, calls } = setup();
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      token: 'secret',
+      fetch: fetch as typeof globalThis.fetch,
+      initialCapabilities: {
+        v: 1,
+        mode: 'http-bridge',
+        features: ['session_attachment_chunk_upload'],
+        modelServices: [],
+      },
+    });
+    await expect(
+      client.uploadSessionAttachment(
+        'session 1',
+        large,
+        'file.bin',
+        'application/octet-stream',
+      ),
+    ).resolves.toEqual(reference);
+    expect(
+      calls.filter(({ url }) => url.endsWith('/capabilities')),
+    ).toHaveLength(0);
+    expect(calls[0]!.url).toContain('/attachment-uploads');
+  });
 });

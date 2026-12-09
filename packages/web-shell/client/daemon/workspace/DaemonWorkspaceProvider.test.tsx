@@ -6,7 +6,7 @@
 
 // @vitest-environment jsdom
 
-import { act, useEffect, type ReactNode } from 'react';
+import { StrictMode, act, useEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
@@ -53,12 +53,18 @@ const sdkMocks = vi.hoisted(() => {
 
   class MockDaemonClient {
     constructor(opts: unknown) {
-      this.baseUrl = (opts as { baseUrl?: string }).baseUrl;
+      const parsed = opts as {
+        baseUrl?: string;
+        initialCapabilities?: unknown;
+      };
+      this.baseUrl = parsed.baseUrl;
+      this.initialCapabilities = parsed.initialCapabilities;
       instances.push(this);
     }
 
     /** The baseUrl this client was constructed with, for attribution. */
     readonly baseUrl: string | undefined;
+    readonly initialCapabilities: unknown;
 
     // Per-instance wrapper so a test can attribute each call to the client
     // it was issued against; delegates to the shared mock so the existing
@@ -2112,5 +2118,259 @@ describe('DaemonWorkspaceProvider', () => {
     await renderWithProvider(<Harness />);
     expect(daemonWorkspace).toBeDefined();
     expect(neutralWorkspace).toBe(daemonWorkspace);
+  });
+
+  describe('initialCapabilities bootstrap seed', () => {
+    const validSeed = {
+      v: 1 as const,
+      mode: 'native' as const,
+      features: ['health', 'capabilities', 'multi_workspace_sessions'],
+      modelServices: ['qwen'],
+      workspaceCwd: '/seed/primary',
+      workspaces: [
+        {
+          id: 'ws-primary',
+          cwd: '/seed/primary',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    };
+
+    function mountProvider(node: ReactNode) {
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      act(() => {
+        root?.render(node);
+      });
+    }
+
+    it('consumes a matching baseUrl snapshot once without calling client.capabilities, even in StrictMode', async () => {
+      let context: DaemonWorkspaceContextValue | undefined;
+
+      function Harness() {
+        context = useOptionalDaemonWorkspace();
+        return null;
+      }
+
+      mountProvider(
+        <StrictMode>
+          <DaemonWorkspaceProvider
+            baseUrl="http://127.0.0.1:4170/"
+            initialCapabilities={{
+              baseUrl: 'http://127.0.0.1:4170',
+              data: validSeed,
+            }}
+          >
+            <Harness />
+          </DaemonWorkspaceProvider>
+        </StrictMode>,
+      );
+
+      expect(context?.status).toBe('connected');
+      expect(context?.capabilities).toEqual(validSeed);
+      expect(context?.workspaceCwd).toBe('/seed/primary');
+      expect(sdkMocks.instances[0]?.initialCapabilities).toEqual(validSeed);
+      expect(sdkMocks.capabilities).not.toHaveBeenCalled();
+
+      let resolved: unknown;
+      await act(async () => {
+        resolved = await context?.getCapabilities?.();
+      });
+      expect(resolved).toEqual(validSeed);
+      expect(sdkMocks.capabilities).not.toHaveBeenCalled();
+    });
+
+    it('fetches live data on refreshCapabilities and does not overwrite it on subsequent host re-renders', async () => {
+      let context: DaemonWorkspaceContextValue | undefined;
+      const liveCaps = {
+        ...validSeed,
+        features: ['health', 'capabilities', 'refreshed'],
+        workspaceCwd: '/live/primary',
+        workspaces: [
+          {
+            id: 'ws-live',
+            cwd: '/live/primary',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      };
+      sdkMocks.capabilities.mockResolvedValueOnce(liveCaps);
+
+      function Harness() {
+        context = useOptionalDaemonWorkspace();
+        return null;
+      }
+
+      const seedProp = {
+        baseUrl: 'http://127.0.0.1:4170',
+        data: validSeed,
+      };
+      mountProvider(
+        <DaemonWorkspaceProvider
+          baseUrl="http://127.0.0.1:4170"
+          initialCapabilities={seedProp}
+        >
+          <Harness />
+        </DaemonWorkspaceProvider>,
+      );
+
+      expect(sdkMocks.capabilities).not.toHaveBeenCalled();
+      const firstClient = sdkMocks.instances[0];
+
+      await act(async () => {
+        await context?.refreshCapabilities?.();
+      });
+      expect(sdkMocks.capabilities).toHaveBeenCalledTimes(1);
+      expect(context?.capabilities).toEqual(liveCaps);
+
+      // Re-rendering with a new initialCapabilities object on the same connection
+      // neither recreates the client nor overwrites the live capabilities.
+      act(() => {
+        root?.render(
+          <DaemonWorkspaceProvider
+            baseUrl="http://127.0.0.1:4170"
+            initialCapabilities={{
+              baseUrl: 'http://127.0.0.1:4170',
+              data: { ...validSeed, workspaceCwd: '/stale-prop' },
+            }}
+          >
+            <Harness />
+          </DaemonWorkspaceProvider>,
+        );
+      });
+      expect(sdkMocks.instances).toHaveLength(1);
+      expect(sdkMocks.instances[0]).toBe(firstClient);
+      expect(context?.capabilities).toEqual(liveCaps);
+    });
+
+    it('ignores initialCapabilities when baseUrl differs and fetches live capabilities', async () => {
+      let context: DaemonWorkspaceContextValue | undefined;
+
+      function Harness() {
+        context = useOptionalDaemonWorkspace();
+        return null;
+      }
+
+      mountProvider(
+        <DaemonWorkspaceProvider
+          baseUrl="http://127.0.0.1:4171"
+          initialCapabilities={{
+            baseUrl: 'http://127.0.0.1:4170',
+            data: validSeed,
+          }}
+        >
+          <Harness />
+        </DaemonWorkspaceProvider>,
+      );
+
+      expect(context?.status).toBe('connecting');
+      expect(context?.capabilities).toBeUndefined();
+      expect(sdkMocks.instances[0]?.initialCapabilities).toBeUndefined();
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(sdkMocks.capabilities).toHaveBeenCalledTimes(1);
+      expect(context?.status).toBe('connected');
+    });
+
+    it('fetches live capabilities when token rotates on the same baseUrl', async () => {
+      let context: DaemonWorkspaceContextValue | undefined;
+
+      function Harness() {
+        context = useOptionalDaemonWorkspace();
+        return null;
+      }
+
+      const seedProp = {
+        baseUrl: 'http://127.0.0.1:4170',
+        data: validSeed,
+      };
+      mountProvider(
+        <DaemonWorkspaceProvider
+          baseUrl="http://127.0.0.1:4170"
+          token="token-1"
+          initialCapabilities={seedProp}
+        >
+          <Harness />
+        </DaemonWorkspaceProvider>,
+      );
+      expect(sdkMocks.capabilities).not.toHaveBeenCalled();
+
+      await act(async () => {
+        root?.render(
+          <DaemonWorkspaceProvider
+            baseUrl="http://127.0.0.1:4170"
+            token="token-2"
+            initialCapabilities={seedProp}
+          >
+            <Harness />
+          </DaemonWorkspaceProvider>,
+        );
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(sdkMocks.instances).toHaveLength(2);
+      expect(sdkMocks.instances[1]?.initialCapabilities).toBeUndefined();
+      expect(sdkMocks.capabilities).toHaveBeenCalledTimes(1);
+      expect(context?.status).toBe('connected');
+    });
+
+    it.each([
+      {
+        name: 'empty workspaces array',
+        data: { ...validSeed, workspaces: [] },
+      },
+      {
+        name: 'missing workspaces and workspaceCwd',
+        data: {
+          v: 1 as const,
+          mode: 'native' as const,
+          features: ['health'],
+          modelServices: [],
+        },
+      },
+      {
+        name: 'malformed workspace entry',
+        data: {
+          ...validSeed,
+          workspaces: [{ id: '', cwd: '/seed/primary', primary: true }],
+        },
+      },
+      {
+        name: 'unsupported version',
+        data: { ...validSeed, v: 2 as unknown as 1 },
+      },
+    ])(
+      'rejects incomplete initialCapabilities ($name) and falls back to live fetch',
+      async ({ data }) => {
+        let context: DaemonWorkspaceContextValue | undefined;
+
+        function Harness() {
+          context = useOptionalDaemonWorkspace();
+          return null;
+        }
+
+        mountProvider(
+          <DaemonWorkspaceProvider
+            baseUrl="http://127.0.0.1:4170"
+            initialCapabilities={{
+              baseUrl: 'http://127.0.0.1:4170',
+              data,
+            }}
+          >
+            <Harness />
+          </DaemonWorkspaceProvider>,
+        );
+
+        expect(context?.status).toBe('connecting');
+        expect(sdkMocks.instances[0]?.initialCapabilities).toBeUndefined();
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 0));
+        });
+        expect(sdkMocks.capabilities).toHaveBeenCalledTimes(1);
+      },
+    );
   });
 });
