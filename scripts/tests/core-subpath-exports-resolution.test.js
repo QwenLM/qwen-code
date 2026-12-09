@@ -284,3 +284,50 @@ describe('sdk-routed core subpaths bundle from the core src tree', () => {
     }
   });
 });
+
+// The core subpath specifiers checked from packages/serve: the deep paths its
+// modules import, and the named subpaths of the cli route above, whose `paths`
+// entries packages/serve/tsconfig.json copies. mainBuild passes no `tsconfig`
+// option, so the shipped bundle resolves serve's imports by discovering
+// packages/serve/tsconfig.json per importing file.
+const expectedServeSrcTargets = {
+  ...expectedSrcTargets,
+  '@qwen-code/qwen-code-core/services/cronTasksFile.js':
+    'packages/core/src/services/cronTasksFile.ts',
+  '@qwen-code/qwen-code-core/utils/terminalSafe.js':
+    'packages/core/src/utils/terminalSafe.ts',
+};
+
+describe('serve-routed core subpaths bundle from the core src tree', () => {
+  it('resolves every serve-routed subpath under packages/core/src', () => {
+    const result = buildSync({
+      absWorkingDir: root,
+      stdin: {
+        contents: Object.keys(expectedServeSrcTargets)
+          .map((specifier) => `import ${JSON.stringify(specifier)};`)
+          .join('\n'),
+        resolveDir: join(root, 'packages', 'serve', 'src'),
+        sourcefile: 'core-subpath-bundle-probe-serve.ts',
+        loader: 'ts',
+      },
+      bundle: true,
+      write: false,
+      metafile: true,
+      platform: 'node',
+      format: 'esm',
+      logLevel: 'silent',
+      loader: { '.wasm': 'binary' },
+      // Deliberately no `tsconfig` option, as in the acp-bridge arm above.
+    });
+    // Same backslash normalization as the cli-routed arm above.
+    const inputs = Object.keys(result.metafile.inputs).map((input) =>
+      input.replace(/\\/g, '/'),
+    );
+    expect(
+      inputs.filter((input) => input.includes('packages/core/dist/')),
+    ).toEqual([]);
+    for (const target of Object.values(expectedServeSrcTargets)) {
+      expect(inputs).toContain(target);
+    }
+  });
+});
