@@ -87,7 +87,7 @@ describe('parseUploadArgs', () => {
 });
 
 describe('uploadAssets (integration)', () => {
-  function makeOssutilShim(workDir, behavior = 'success') {
+  function makeOssutilShim(workDir, behavior = 'success', accessDeniedOutput) {
     fs.mkdirSync(workDir, { recursive: true });
     const ossutilPath = path.join(workDir, 'ossutil-shim.cjs');
     const logPath = path.join(workDir, 'ossutil.log');
@@ -96,7 +96,7 @@ describe('uploadAssets (integration)', () => {
         ? ['setTimeout(() => {}, 60000);'] // never exits on its own
         : behavior === 'access-denied'
           ? [
-              'console.error(\'Error: oss: service returned error: StatusCode=403, ErrorCode=AccessDenied, ErrorMessage="You have no right to access this object because of bucket acl.", Ec=0003-00000001\');',
+              `console.error(${JSON.stringify(accessDeniedOutput)});`,
               'process.exit(1);',
             ]
           : [`process.exit(${behavior === 'fail' ? 1 : 0});`];
@@ -186,40 +186,53 @@ describe('uploadAssets (integration)', () => {
     }
   }, 30_000);
 
-  it('fails fast with a RAM policy hint on 403 AccessDenied instead of retrying', () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-upload-403-'));
-    try {
-      const { logPath, ossutilCommand, ossutilCommandArgs } = makeOssutilShim(
-        tmp,
-        'access-denied',
-      );
-      const assetPath = path.join(tmp, 'app.js');
-      fs.writeFileSync(assetPath, 'console.log(1);');
-      const configPath = path.join(tmp, '.ossutilconfig');
-      fs.writeFileSync(configPath, '[Credentials]\n');
+  it.each([
+    [
+      'ErrorCode=AccessDenied',
+      'Error: oss: service returned error: StatusCode=403, ErrorCode=AccessDenied, ErrorMessage="You have no right to access this object because of bucket acl."',
+    ],
+    [
+      'Ec=0003-00000001',
+      'Error: oss: service returned error: StatusCode=403, RequestId=ABC123, Ec=0003-00000001.',
+    ],
+  ])(
+    'fails fast with a RAM policy hint on 403 %s instead of retrying',
+    (_label, accessDeniedOutput) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-upload-403-'));
+      try {
+        const { logPath, ossutilCommand, ossutilCommandArgs } = makeOssutilShim(
+          tmp,
+          'access-denied',
+          accessDeniedOutput,
+        );
+        const assetPath = path.join(tmp, 'app.js');
+        fs.writeFileSync(assetPath, 'console.log(1);');
+        const configPath = path.join(tmp, '.ossutilconfig');
+        fs.writeFileSync(configPath, '[Credentials]\n');
 
-      expect(() =>
-        uploadAssets(
-          {
-            assets: [assetPath],
-            bucket: 'qwen-test-bucket',
-            config: configPath,
-            prefix: 'export-renderer/sha384-abc',
-          },
-          { ossutilCommand, ossutilCommandArgs },
-        ),
-      ).toThrow(
-        /403 AccessDenied.*ALIYUN_OSS_ROLE_ARN.*acs:oss:\*:\*:qwen-test-bucket\/export-renderer\/sha384-abc\/app\.js/,
-      );
-      const uploadAttempts = fs
-        .readFileSync(logPath, 'utf8')
-        .split(/\r?\n/)
-        .filter((line) => line === assetPath);
-      expect(uploadAttempts).toHaveLength(1);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
+        expect(() =>
+          uploadAssets(
+            {
+              assets: [assetPath],
+              bucket: 'qwen-test-bucket',
+              config: configPath,
+              prefix: 'export-renderer/sha384-abc',
+            },
+            { ossutilCommand, ossutilCommandArgs },
+          ),
+        ).toThrow(
+          /403 AccessDenied.*ALIYUN_OSS_ROLE_ARN.*acs:oss:\*:\*:qwen-test-bucket\/export-renderer\/sha384-abc\/\*/,
+        );
+        const uploadAttempts = fs
+          .readFileSync(logPath, 'utf8')
+          .split(/\r?\n/)
+          .filter((line) => line === assetPath);
+        expect(uploadAttempts).toHaveLength(1);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('kills a stalled attempt and retries it when attemptTimeoutMs is set', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-upload-hang-'));

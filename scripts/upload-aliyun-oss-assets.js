@@ -205,8 +205,9 @@ function uploadWithRetry(
 
     const combinedOutput = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
     if (!result.error && isAccessDeniedOutput(combinedOutput)) {
+      const keyPrefix = key.slice(0, key.lastIndexOf('/'));
       fail(
-        `ossutil was denied access (403 AccessDenied) while uploading ${asset} to oss://${bucket}/${key}. Verify that the Aliyun RAM role policy for ALIYUN_OSS_ROLE_ARN grants oss:PutObject and oss:PutObjectAcl on acs:oss:*:*:${bucket}/${key}.`,
+        `ossutil was denied access (403 AccessDenied) while uploading ${asset} to oss://${bucket}/${key}. Verify that the Aliyun RAM role policy for ALIYUN_OSS_ROLE_ARN grants oss:PutObject and oss:PutObjectAcl on acs:oss:*:*:${bucket}/${keyPrefix}/*.`,
       );
     }
 
