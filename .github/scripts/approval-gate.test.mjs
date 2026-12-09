@@ -1224,6 +1224,40 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
     );
   });
 
+  it('keeps hunk counts so a header count change never hashes equal', () => {
+    const valid = canonicalDiffHash(
+      [
+        'diff --git a/src/f.ts b/src/f.ts',
+        'index 1111111..2222222 100644',
+        '--- a/src/f.ts',
+        '+++ b/src/f.ts',
+        '@@ -1,2 +1,3 @@ f()',
+        ' keep',
+        '+added',
+        ' tail',
+      ].join('\n'),
+      1,
+    );
+    // The same body under a 3/4 header is an incomplete hunk (its header
+    // declares more lines than the body carries) and must fail closed rather
+    // than hash equal to the valid 2/3 form.
+    const incomplete = canonicalDiffHash(
+      [
+        'diff --git a/src/f.ts b/src/f.ts',
+        'index 1111111..2222222 100644',
+        '--- a/src/f.ts',
+        '+++ b/src/f.ts',
+        '@@ -1,3 +1,4 @@ f()',
+        ' keep',
+        '+added',
+        ' tail',
+      ].join('\n'),
+      1,
+    );
+    assert.ok(valid);
+    assert.equal(incomplete, null);
+  });
+
   it('distinguishes CRLF from LF content line endings', () => {
     const lf = canonicalDiffHash(makeDiff({ added: '+  return "hi";' }), 1);
     const crlf = canonicalDiffHash(makeDiff({ added: '+  return "hi";\r' }), 1);

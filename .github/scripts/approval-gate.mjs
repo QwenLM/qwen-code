@@ -211,7 +211,13 @@ export function canonicalDiffHash(diffText, expectedFileCount) {
       return line.replace(/^index [0-9a-f]+\.\.[0-9a-f]+/, 'index');
     }
     if (line.startsWith('@@ ')) {
-      return line.replace(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/, '@@');
+      // Only the start line numbers shift under a no-op sync; the hunk counts
+      // are part of the semantic diff and must stay so two heads with
+      // different counts never normalize to the same hash.
+      return line.replace(
+        /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/,
+        (_, oldCount, newCount) => `@@ -${oldCount ?? 1} +${newCount ?? 1} @@`,
+      );
     }
     return line;
   });
