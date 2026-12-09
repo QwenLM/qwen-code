@@ -41,6 +41,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
@@ -52,6 +53,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -60,6 +62,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -300,6 +303,54 @@ class HarnessPoolConnectorTest {
             verify(channelLeaf).runChannelOperation("tenant", "session", Map.of("kind", "submit_input"));
             verify(channelLeaf).runChildOperation("tenant", "session", Map.of("kind", "dispatch"));
             verify(channelLeaf).readContextCompression("tenant", "session", "operation");
+        }
+    }
+
+    @Test
+    void anIngestSubmissionKeepsItsQueuedExchangesRenewedOnlyWhileTheDispatchLeaseHolds() throws Exception {
+        var placements = placementStore();
+        var requests = mock(HarnessRequestStore.class);
+        var channelLeaf = leaf();
+        var channelClient = client("a");
+        String boot = channelClient.capabilities().getBootId();
+        var placement = new Placement("tenant", "session", "workspace", "a", boot, 1, "ACTIVE");
+        when(placements.holder("tenant", "session")).thenReturn(new Holder(placement, true, true));
+        when(placements.placementOf("a", boot, "session")).thenReturn(placement);
+        Set<String> renewed = ConcurrentHashMap.newKeySet();
+        when(requests.extendQueued(eq("tenant"), anyString())).thenAnswer(call -> renewed.add(call.getArgument(1)));
+        when(requests.find(eq("tenant"), anyString())).thenAnswer(call -> renewed.contains(call.<String>getArgument(1))
+                ? new HarnessRequestStore.Outcome(HarnessRequestStore.State.ANSWERED, true,
+                        new HarnessRequestStore.Reply(202, Map.of(), null))
+                : new HarnessRequestStore.Outcome(HarnessRequestStore.State.PENDING, false, null));
+        when(requests.close(eq("tenant"), anyString()))
+                .thenReturn(new HarnessRequestStore.Outcome(HarnessRequestStore.State.EXPIRED, false, null));
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+        var transport = ArgumentCaptor.forClass(HttpClient.class);
+        var prompt = HttpRequest.newBuilder(URI.create("http://holder-channel.invalid/session/session/prompt"))
+                .timeout(Duration.ofMillis(400)).POST(HttpRequest.BodyPublishers.noBody()).build();
+        // The leaf sends its prompt through the holder's channel, as the SDK client does.
+        when(channelLeaf.submit(eq("tenant"), eq("session"), eq("prompt"), any(), eq(DIGEST), eq("turn"),
+                any(BooleanSupplier.class))).thenAnswer(call -> {
+                    verify(builder, atLeastOnce()).httpClient(transport.capture());
+                    try {
+                        return new HarnessConnector.Admission(
+                                transport.getValue().send(prompt, HttpResponse.BodyHandlers.discarding()).statusCode(),
+                                "epoch");
+                    } catch (HttpTimeoutException lapsed) {
+                        return new HarnessConnector.Admission(-1, "epoch");
+                    }
+                });
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pool(placements, requests, () -> channelLeaf)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+
+            assertThat(pool.submit("tenant", "session", "prompt", List.of(), DIGEST, "turn", () -> true)
+                    .lastEventId()).isEqualTo(202);
+            assertThat(renewed).hasSize(1);
+            assertThat(pool.submit("tenant", "session", "prompt", List.of(), DIGEST, "turn", () -> false)
+                    .lastEventId()).isEqualTo(-1);
+            verify(requests, times(1)).extendQueued(eq("tenant"), anyString());
         }
     }
 

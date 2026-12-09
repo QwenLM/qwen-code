@@ -2,7 +2,7 @@
 
 [English](2026-12-04-rust-session-search.md) | [简体中文](2026-12-04-rust-session-search.zh-CN.md)
 
-- **状态：** 已实现（已通过 PR #19167 合入 `4e48cc22f75e`；`x64-linux`、`arm64-linux` 与 `arm64-darwin` 三平台二进制均已同步至 `cc4dd3cf9c25`）
+- **状态：** 已实现（已通过 PR #19167 合入 `4e48cc22f75e`；`x64-linux`、`arm64-linux`、`riscv64-linux` 与 `arm64-darwin` 四平台二进制均由 `.github/workflows/verify-session-scan-helper.yml` 校验）
 - **日期：** 2026-12-04
 - **关联 PR / Issue：** PR #19167（合入提交 `4e48cc22f75e`）、后续跟踪 issue #19200；PR #19011（`qwen-session-scan` 会话目录扫描器）的后续优化；与 PR #19163（大转录索引加速）业务正交
 
@@ -100,7 +100,7 @@ qwen-session-scan search-sessions <chats_dir> --query-stdin [--threads N] [--max
 
 ## 约束与风险
 
-- **多平台预编译二进制**：`x64-linux`、`arm64-linux` 与 `arm64-darwin` 三平台预编译二进制均已同步至当前源码摘要，并由 `.github/workflows/verify-session-scan-helper.yml` 校验（未覆盖或过期平台自动回退 JS 轨，不兼容的退出码 2 二进制经一条告警日志后永久淘汰）。
+- **多平台预编译二进制**：`x64-linux`、`arm64-linux`、`riscv64-linux` 与 `arm64-darwin` 四平台预编译二进制均已同步至当前源码摘要，并由 `.github/workflows/verify-session-scan-helper.yml` 校验（未覆盖或过期平台自动回退 JS 轨，不兼容的退出码 2 二进制经一条告警日志后永久淘汰）。
 - **无进展超时回退**：30 秒无进展守卫仅在等待下一条有效 helper 流事件或等待 helper 退出时运行（TS 执行确认/归属 I/O 期间暂停、helper 一旦退出即永久撤防），既不会误杀持续产出结果的慢盘扫描，也不会把 TS 侧慢确认 I/O 误算为 helper 卡死；仅当 helper 本身静默停滞满 30 秒时才终止子进程、输出 debug 告警并回退 JS。
 - **与并发 PR #19163 协同**：两者共享 `qwen-session-scan.rs`、`verify-session-scan-helper.yml`、`.github/workflows/.size-baseline` 及预编译二进制；`search-sessions` 独立成块放置在 `qwen-session-scan.rs` 内，合并时仅需合并 `main()` 1 行分派并重编一次二进制。
 - **符号链接与 FIFO 安全**：Rust 与 JS 双轨统一使用 `O_NOFOLLOW | O_NONBLOCK` + `isFile()` 拒绝软链、非常规文件与 `EUNVERIFIABLE` 文件身份（fail-closed，不按路径二次打开）。

@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObje
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
@@ -46,6 +47,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -92,6 +94,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     private volatile boolean closed;
     private volatile Runnable demandListener = () -> {};
     private volatile LinkedPackagePreparation linkedPreparation;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
 
     private record Owner(String instanceId, String bootId) {
     }
@@ -249,16 +256,24 @@ public class HarnessPoolConnector implements HarnessConnector {
     /** The claim a poller commits while the caller waits, reached through its channel; null when none came. */
     private Selected awaitClaim(String tenant, String session) {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CLAIM_WAIT_MILLIS);
-        try (var signal = waits.claim(tenant, session)) {
+        try (var span = tracer.spanBuilder("managed_agent.turn.claim_wait")
+                .attribute("managed_agent.tenant_id", tenant)
+                .attribute("session.id", session)
+                .start();
+                var signal = waits.claim(tenant, session)) {
             while (!closed) {
                 long remaining = deadline - System.nanoTime();
                 if (remaining <= 0) {
+                    span.setAttribute("managed_agent.claimed", false);
                     return null;
                 }
                 signal.await(remaining);
                 Holder holder = placements.holder(tenant, session);
                 if (pullHeld(holder) && holder.live()) {
                     Placement placement = holder.placement();
+                    span.setAttribute("managed_agent.claimed", true);
+                    span.setAttribute("managed_agent.placement_epoch", placement.epoch());
+                    span.setAttribute("managed_agent.harness_instance_id", placement.instanceId());
                     return new Selected(placement, channel(placement), poolCall(tenant, session, placement));
                 }
             }
@@ -320,7 +335,7 @@ public class HarnessPoolConnector implements HarnessConnector {
                 return verifiedChannel(existing);
             }
             var transport = new HarnessRequestChannel(owner.instanceId(), owner.bootId(), placements, requests, waits,
-                    () -> demandListener.run(), () -> polledCapabilities(owner));
+                    () -> demandListener.run(), () -> polledCapabilities(owner), tracer);
             HostedHarnessClient unownedClient = null;
             try {
                 HostedHarnessClient client = transport.forSession(placement.sessionId(),
@@ -1128,8 +1143,10 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public Admission submit(String tenant, String session, String prompt, List<Map<String, Object>> input,
-            String digest, String ingestTurn) {
-        return call(tenant, session, leaf -> leaf.submit(tenant, session, prompt, input, digest, ingestTurn));
+            String digest, String ingestTurn, BooleanSupplier dispatchLeased) {
+        Selected selected = select(tenant, session, true);
+        return selected.channel().transport().whileLeased(dispatchLeased, () -> call(selected,
+                leaf -> leaf.submit(tenant, session, prompt, input, digest, ingestTurn, dispatchLeased)));
     }
 
     @Override

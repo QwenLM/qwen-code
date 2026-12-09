@@ -11,6 +11,14 @@ import { activate } from './extension.js';
 import { ChatProviderRegistry } from './webview/providers/ChatProviderRegistry.js';
 import { IDE_DEFINITIONS, detectIdeFromEnv } from '@qwen-code/qwen-code-core';
 
+const getCliNodeExecutableMock = vi.hoisted(() =>
+  vi.fn(() => process.execPath),
+);
+
+vi.mock('./utils/nodeRuntime.js', () => ({
+  getCliNodeExecutable: getCliNodeExecutableMock,
+}));
+
 vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
@@ -76,6 +84,39 @@ vi.mock('vscode', () => ({
     getExtension: vi.fn(),
   },
 }));
+
+/**
+ * Runs the most recently registered `qwen-code.runQwenCode` command and
+ * returns the command line it typed into the terminal.
+ */
+async function runTerminalCommand(
+  context: vscode.ExtensionContext,
+): Promise<string> {
+  vi.mocked(context.globalState.get).mockReturnValue(true);
+  (
+    vscode.workspace as unknown as {
+      workspaceFolders: vscode.WorkspaceFolder[];
+    }
+  ).workspaceFolders = [
+    { name: 'only', index: 0, uri: { fsPath: '/workspace/only' } },
+  ] as vscode.WorkspaceFolder[];
+  vi.mocked(vscode.Uri.joinPath).mockReturnValue({
+    fsPath: '/extension/dist/qwen-cli/cli.js',
+  } as vscode.Uri);
+
+  await activate(context);
+
+  const command = vi
+    .mocked(vscode.commands.registerCommand)
+    .mock.calls.filter(([id]) => id === 'qwen-code.runQwenCode')
+    .at(-1)?.[1] as (() => Promise<void>) | undefined;
+  expect(command).toBeDefined();
+  await command!();
+
+  const terminal = vi.mocked(vscode.window.createTerminal).mock.results.at(-1)
+    ?.value as { sendText: ReturnType<typeof vi.fn> };
+  return terminal.sendText.mock.calls[0]?.[0] as string;
+}
 
 describe('activate', () => {
   let context: vscode.ExtensionContext;
@@ -211,6 +252,64 @@ describe('activate', () => {
       }),
     );
   });
+
+  // The POSIX command line is built by the branch a Windows runner never
+  // takes, so it is skipped there instead of asserted through a fake platform.
+  it.skipIf(process.platform === 'win32')(
+    'runs the terminal CLI with the resolved Node runtime',
+    async () => {
+      getCliNodeExecutableMock.mockReturnValueOnce('/opt/node/bin/node');
+
+      const sent = await runTerminalCommand(context);
+
+      expect(sent).toBe(
+        "'/opt/node/bin/node' '/extension/dist/qwen-cli/cli.js'",
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'single-quotes a resolved Node path containing a space',
+    async () => {
+      getCliNodeExecutableMock.mockReturnValueOnce(
+        '/home/My Projects/.nvm/versions/node/v24.15.0/bin/node',
+      );
+
+      const sent = await runTerminalCommand(context);
+
+      expect(sent).toBe(
+        "'/home/My Projects/.nvm/versions/node/v24.15.0/bin/node' '/extension/dist/qwen-cli/cli.js'",
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'escapes a single quote in a resolved Node path',
+    async () => {
+      getCliNodeExecutableMock.mockReturnValueOnce(
+        "/home/user/quo'te dir/node",
+      );
+
+      const sent = await runTerminalCommand(context);
+
+      expect(sent).toBe(
+        "'/home/user/quo'\\''te dir/node' '/extension/dist/qwen-cli/cli.js'",
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps ELECTRON_RUN_AS_NODE when the host binary is the only runtime',
+    async () => {
+      getCliNodeExecutableMock.mockReturnValueOnce(process.execPath);
+
+      const sent = await runTerminalCommand(context);
+
+      expect(sent).toBe(
+        `ELECTRON_RUN_AS_NODE=1 '${process.execPath}' '/extension/dist/qwen-cli/cli.js'`,
+      );
+    },
+  );
 
   it('should not show the info message on subsequent activations', async () => {
     vi.mocked(context.globalState.get).mockReturnValue(true);
