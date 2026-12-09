@@ -2485,4 +2485,61 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       expect(await runParity('hidden-by-displaytext')).toEqual([]);
     },
   );
+
+  it.skipIf(!hasLocalScanner)(
+    'pins the >64 MiB single-line discard/resync contract: a non-matching giant line is dropped in O(1) without losing the next record, and a matching giant line still escalates',
+    async () => {
+      // 65 MiB of filler exceeds MAX_SEARCH_LINE_BYTES (64 MiB), exercising
+      // enter_discarding_long_line + overlap-tail resync in scan_search_range.
+      const giantFiller = 'x'.repeat(65 * 1024 * 1024);
+      const header = JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'h',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'init' }] },
+        }),
+      );
+
+      // Case A: a non-matching giant line followed by a matching record. The
+      // default parity options pin fallbackEvents == 0 and openCalls == hits,
+      // so a resync off-by-one that drops the record right after the discarded
+      // giant line (the false-negative class this PR guards) fails here.
+      writeRawSession(
+        SESSION_1,
+        [
+          header,
+          `{"uuid":"giant","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"${giantFiller}"}]}}`,
+          JSON.stringify(
+            makeRecord(SESSION_1, {
+              uuid: 'after',
+              type: 'assistant',
+              message: {
+                role: 'model',
+                parts: [{ text: 'resync-after-giant-hit' }],
+              },
+            }),
+          ),
+        ].join('\n') + '\n',
+      );
+      const afterGiant = await runParity('resync-after-giant-hit');
+      expect(afterGiant).toHaveLength(1);
+      expect(afterGiant[0].snippet).toContain('resync-after-giant-hit');
+
+      // Case B: a matching giant line still need_evals and escalates to a
+      // single-file fallback (JS rescues the hit); pin that the fallback fired.
+      writeRawSession(
+        SESSION_1,
+        [
+          header,
+          `{"uuid":"giantm","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"${giantFiller}oversized-match-hit"}]}}`,
+        ].join('\n') + '\n',
+      );
+      const oversized = await runParity('oversized-match-hit', undefined, {
+        expectHelperFallback: true,
+      });
+      expect(oversized).toHaveLength(1);
+      expect(oversized[0].snippet).toContain('oversized-match-hit');
+    },
+    120_000,
+  );
 });
