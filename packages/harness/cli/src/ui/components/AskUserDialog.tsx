@@ -65,6 +65,25 @@ import {
   type TextBuffer,
 } from './shared/text-buffer.js';
 
+// One marker per match keeps the scan linear; a nested quantifier over the
+// leading whitespace backtracks quadratically on long non-matching labels.
+const TRAILING_RECOMMENDED_MARKER_RE =
+  /[（(]\s*(?:recommended|推荐|推薦|推奨|おすすめ|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。!！?？,，、;；:：]*$/iu;
+
+export function formatRecommendedLabel(
+  label: string,
+  recommended?: boolean,
+): string {
+  if (recommended !== true) return label;
+  let stripped = label.trim();
+  for (let i = 0; i < 8; i++) {
+    const next = stripped.replace(TRAILING_RECOMMENDED_MARKER_RE, '');
+    if (next === stripped) break;
+    stripped = next.trim();
+  }
+  return stripped ? `${stripped} (Recommended)` : '(Recommended)';
+}
+
 // ---------------------------------------------------------------------------
 // AskUser-specific input routing
 // ---------------------------------------------------------------------------
@@ -711,7 +730,10 @@ function ChoiceQuestionView({
                   )
                 ) : (
                   <Text color={color} wrap="wrap">
-                    {question.options[index].label}
+                    {formatRecommendedLabel(
+                      question.options[index].label,
+                      question.options[index].recommended,
+                    )}
                   </Text>
                 )}
                 {!multi && selected && (
@@ -958,7 +980,7 @@ const PreviewQuestionView: React.FC<PreviewQuestionViewProps> = ({
                   bold={focused}
                   wrap="wrap"
                 >
-                  {option.label}
+                  {formatRecommendedLabel(option.label, option.recommended)}
                   {selected ? ' ✓' : ''}
                 </Text>
               </Box>

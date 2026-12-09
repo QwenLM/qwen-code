@@ -81,17 +81,22 @@ slots and admission fences. In the managed server, publication references
 retain their execution and its parent session and binding, including
 COLLECTED publications; unreferenced siblings may be removed.
 See [JDBC retention](../../../docs/design/runtime-broker-jdbc-retention.md)
-for eligibility and the managed-server opt-in configuration (disabled by default,
+for eligibility and the managed-server configuration (active automatically
+whenever `qwen.managed-agent.runtime-broker.enabled` is `true`, with defaults of
 30-day age, 100-row batches and one-minute delay). Standalone embeddings must
 also serialize new external references with the original binding lock.
 
-Enabling retention allows eligible, unreferenced historical records to be deleted
+Retention allows eligible, unreferenced historical records to be deleted
 once they age past `max-age`; it does not guarantee deletion by that age.
 Publication references in the managed server retain executions and their parent
 sessions and bindings regardless of age, including COLLECTED publications.
 After records are removed, callers must not reuse expired
 Runtime Session identifiers or idempotency keys. A missing execution is not
 permission to replay it. No permanent execution-key tombstone is retained.
+To stop cleanup in the managed server, start with
+`qwen.managed-agent.runtime-broker.enabled=false` (which also stops Runtime
+admission) or raise `qwen.managed-agent.runtime-broker.retention.max-age`;
+deleted records cannot be restored.
 
 The Broker and Managed Server share the canonical 38-table V1 baseline. Initialize
 a fresh database; old catalogs are refused rather than upgraded. Keep the old

@@ -9,11 +9,14 @@
     "core:window:allow-start-dragging",
     "allow-bootstrap-state",
     "allow-change-zoom",
+    "allow-choose-conversations-dir",
     "allow-choose-workspace",
+    "allow-conversations-dir-state",
     "allow-install-update",
     "allow-open-download-page",
     "allow-open-logs",
     "allow-request-turn-notification-authorization",
+    "allow-reset-conversations-dir",
     "allow-restart-runtime",
     "allow-show-turn-notification"
   ]

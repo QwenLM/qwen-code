@@ -4,19 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-const VALID_SERVER_NAME = /^[A-Za-z0-9_-]+$/;
-const RESERVED_SERVER_NAMES = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-]);
-
-export function isValidServerName(name: unknown): name is string {
-  return (
-    typeof name === 'string' &&
-    name.length > 0 &&
-    name.length <= 256 &&
-    VALID_SERVER_NAME.test(name) &&
-    !RESERVED_SERVER_NAMES.has(name)
-  );
-}
+// Moved to the serve package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/serve/support/runtime/validate-server-name.js';
