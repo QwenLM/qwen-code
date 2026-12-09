@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceRecoveryProtocol;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
@@ -159,7 +160,7 @@ final class WorkspaceMigrationAdmission {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             return "";
         }
-        return shared ? JdbcLockClauses.share(jdbc) : " FOR UPDATE";
+        return JdbcLockClauses.clause(jdbc, shared ? LockMode.SHARE : LockMode.UPDATE);
     }
 
     static void requireSessionOpen(JdbcTemplate jdbc, String tenant, String session) {
@@ -202,17 +203,17 @@ final class WorkspaceMigrationAdmission {
             WorkspaceRecoveryProtocol.check(tenant.equals(head[0]) && session.equals(head[1]), "migration_identity_conflict");
             workspace = head[2];
         }
-        if (workspace == null) {
-            return null;
-        }
-        String expectedWorkspace = workspace;
+        return workspace == null ? null : workspaceStorage(jdbc, tenant, workspace);
+    }
+
+    static String workspaceStorage(JdbcTemplate jdbc, String tenant, String workspace) {
         var registry = jdbc.query("SELECT tenant_id, workspace_id, storage_id FROM ma_workspace WHERE tenant_id = ? AND workspace_id = ?",
                 (row, index) -> new String[] {row.getString("tenant_id"), row.getString("workspace_id"), row.getString("storage_id")}, tenant, workspace);
         if (registry.isEmpty()) {
             return null;
         }
         var row = registry.getFirst();
-        WorkspaceRecoveryProtocol.check(tenant.equals(row[0]) && expectedWorkspace.equals(row[1]), "migration_identity_conflict");
+        WorkspaceRecoveryProtocol.check(tenant.equals(row[0]) && workspace.equals(row[1]), "migration_identity_conflict");
         return row[2];
     }
 }

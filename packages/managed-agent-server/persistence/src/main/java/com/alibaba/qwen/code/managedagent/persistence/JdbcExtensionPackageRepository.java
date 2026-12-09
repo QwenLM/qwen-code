@@ -54,7 +54,7 @@ public class JdbcExtensionPackageRepository implements ExtensionPackageRepositor
         this.secrets = secrets.getIfAvailable();
     }
     public Operation preparePublish(String tenant, String actor, String workspace, String extensionId,
-            String id, String digest, String operationId, String requestDigest, String encodedManifest, SourceOrigin source, StandaloneSkill skill, boolean sessionDefault, Access access) {
+            String id, String digest, String operationId, String requestDigest, String encodedManifest, SourceOrigin source, StandaloneSkill skill, boolean sessionDefault, String permissionDeclarationsJson, Access access) {
         return transaction.execute(status -> {
             lockWorkspace(tenant, actor, workspace, access);
             Operation existing = existingOperation(tenant, actor, workspace, operationId, requestDigest, access);
@@ -106,10 +106,12 @@ public class JdbcExtensionPackageRepository implements ExtensionPackageRepositor
             }
             long revision = nextPackageRevision(tenant, workspace, id);
             jdbc.update("INSERT INTO ma_extension_package (tenant_id, workspace_id, extension_id,"
-                            + " package_revision, package_digest, manifest_json, source_json, standalone_skill_json, is_catalog_listed, byte_length, state, gmt_create)"
-                            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'PREPARING', " + ManagedSchemaTime.SQL_NOW + ")",
+                            + " package_revision, package_digest, manifest_json, source_json, standalone_skill_json,"
+                            + " publisher_actor_id, permission_declarations_json, is_catalog_listed, byte_length, state, gmt_create)"
+                            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'PREPARING', " + ManagedSchemaTime.SQL_NOW + ")",
                     tenant, workspace, id, revision,
-                    digest, encodedManifest, source == null ? null : encode(source), skill == null ? null : encode(skill), !sessionDefault);
+                    digest, encodedManifest, source == null ? null : encode(source), skill == null ? null : encode(skill),
+                    actor, permissionDeclarationsJson, !sessionDefault);
             insertOperation(tenant, actor, workspace, operationId, id, "publish", revision, digest, requestDigest, "pending");
             return new Operation(operationId, id, "publish", "pending", revision, digest);
         });
@@ -393,6 +395,24 @@ public class JdbcExtensionPackageRepository implements ExtensionPackageRepositor
                 (row, index) -> decode(row.getString(1), StandaloneSkill.class),
                 tenant, workspace, pin.extensionId(), pin.packageRevision(), pin.packageDigest());
         return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    @Override
+    public Optional<PackagePermissions> findPackagePermissions(String tenant, String workspace, Pin pin) {
+        if (pin == null || pin.extensionId() == null || pin.packageDigest() == null
+                || pin.packageRevision() < 1 || pin.packageRevision() > 9_007_199_254_740_991L) {
+            return Optional.empty();
+        }
+        var rows = jdbc.query("SELECT publisher_actor_id, source_json, permission_declarations_json FROM ma_extension_package"
+                        + " WHERE tenant_id = ? AND workspace_id = ? AND extension_id = ? AND package_revision = ?"
+                        + " AND package_digest = ? AND state = 'PUBLISHED'",
+                (row, index) -> {
+                    SourceOrigin source = decodeSource(row.getString(2));
+                    String providerId = source == null || source.reference() == null ? null : source.reference().providerId();
+                    return new PackagePermissions(row.getString(1), providerId, row.getString(3));
+                },
+                tenant, workspace, pin.extensionId(), pin.packageRevision(), pin.packageDigest());
+        return rows.size() == 1 ? Optional.of(rows.getFirst()) : Optional.empty();
     }
 
     public Optional<Package> findLatestCatalogPackage(String tenant, String workspace, String extensionId) {

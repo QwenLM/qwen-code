@@ -25,6 +25,7 @@ import {
   setDebugLogSession,
   writeSessionPrs,
 } from '@qwen-code/qwen-code-core';
+import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import { ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES } from './server/session-export.js';
 import { PersistedSessionListCache } from './server/persisted-session-list-cache.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
@@ -411,7 +412,17 @@ async function withRuntimeDir<T>(fn: () => Promise<T>): Promise<T> {
     } else {
       process.env['QWEN_RUNTIME_DIR'] = previousRuntimeDir;
     }
-    await fsp.rm(runtimeDir, { recursive: true, force: true });
+    // A durable cron scheduler left running from an earlier test can
+    // recreate <runtime>/tmp/<project-hash> mid-walk: its lock probe calls
+    // tryAcquireLock, whose mkdir -p makes the final rmdir throw ENOTEMPTY.
+    // Keep the retry small — a one-shot race needs one re-walk, and a large
+    // maxRetries compounds with tree depth and blows the hook timeout.
+    await fsp.rm(runtimeDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 2,
+      retryDelay: 50,
+    });
   }
 }
 
@@ -1312,7 +1323,17 @@ describe('multi-workspace session dispatch', () => {
     } else {
       process.env['QWEN_RUNTIME_DIR'] = previousRuntimeDir;
     }
-    await fsp.rm(testRuntimeDir, { recursive: true, force: true });
+    // A durable cron scheduler left running from an earlier test can
+    // recreate <runtime>/tmp/<project-hash> mid-walk: its lock probe calls
+    // tryAcquireLock, whose mkdir -p makes the final rmdir throw ENOTEMPTY.
+    // Keep the retry small — a one-shot race needs one re-walk, and a large
+    // maxRetries compounds with tree depth and blows the hook timeout.
+    await fsp.rm(testRuntimeDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 2,
+      retryDelay: 50,
+    });
   });
 
   it('advertises workspaces and multi_workspace_sessions only when multiple runtimes are registered', async () => {
@@ -1334,6 +1355,7 @@ describe('multi-workspace session dispatch', () => {
         cwd: PRIMARY_CWD,
         primary: true,
         trusted: true,
+        workspaceGeneration: expect.any(String),
         workflowsEnabled: false,
       },
       {
@@ -1342,6 +1364,7 @@ describe('multi-workspace session dispatch', () => {
         displayName: 'Secondary workspace',
         primary: false,
         trusted: true,
+        workspaceGeneration: expect.any(String),
         workflowsEnabled: false,
       },
     ]);
@@ -1614,6 +1637,14 @@ describe('multi-workspace session dispatch', () => {
       .send({ command: ' pwd ' });
     expect(shell.status).toBe(200);
     expect(shell.body.output).toBe(SECONDARY_CWD);
+    // The shell response does not wait for its history append. Drain the
+    // secondary workspace's write queue before removing the fixture.
+    const history = await local(
+      request(app).get('/workspaces/secondary-id/input-history?kind=shell'),
+    )
+      .set('If-None-Match', '"before-shell"')
+      .expect(200);
+    expect(history.body.entries).toContain('pwd');
 
     expect(primaryBridge.rewindSnapshotCalls).toEqual([]);
     expect(primaryBridge.rewindCalls).toEqual([]);
@@ -2198,6 +2229,47 @@ describe('multi-workspace session dispatch', () => {
         requestId: 'perm-1',
       }),
     );
+  });
+
+  it('restores only while the workspace keeps the generation the caller names', async () => {
+    const { app, secondaryBridge } = makeHarness();
+    const caps = await request(app).get('/capabilities').set('Host', host());
+    const generation = (
+      caps.body.workspaces as Array<{ id: string; workspaceGeneration: string }>
+    ).find((workspace) => workspace.id === 'secondary-id')!.workspaceGeneration;
+    const sessionId = '22222222-2222-4222-a222-222222222222';
+
+    for (const action of ['load', 'resume'] as const) {
+      const stale = await request(app)
+        .post(`/session/${sessionId}/${action}`)
+        .set('Host', host())
+        .send({ cwd: SECONDARY_CWD, workspaceGeneration: 'stale' });
+      expect(stale.status).toBe(409);
+      expect(stale.body.code).toBe('workspace_changed');
+    }
+    expect(secondaryBridge.restoreCalls).toEqual([]);
+
+    const current = await request(app)
+      .post(`/session/${sessionId}/load`)
+      .set('Host', host())
+      .send({ cwd: SECONDARY_CWD, workspaceGeneration: generation });
+    expect(current.status).toBe(200);
+    expect(secondaryBridge.restoreCalls).toHaveLength(1);
+  });
+
+  it('refuses a restore naming the generation of a closed runtime', async () => {
+    const { app, registry, secondaryBridge } = makeHarness();
+    const guard = registry.getByWorkspaceId('secondary-id')!.generationGuard!;
+    guard.close();
+
+    const res = await request(app)
+      .post('/session/22222222-2222-4222-a222-222222222222/load')
+      .set('Host', host())
+      .send({ cwd: SECONDARY_CWD, workspaceGeneration: guard.id });
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('workspace_changed');
+    expect(secondaryBridge.restoreCalls).toEqual([]);
   });
 
   it('dispatches trusted non-primary persisted load and resume', async () => {
@@ -6771,6 +6843,60 @@ describe('multi-workspace session dispatch', () => {
         .set('Host', host());
       expect(invalidLimit.status).toBe(400);
       expect(invalidLimit.body.code).toBe('invalid_transcript_limit');
+    });
+  });
+
+  it('reads only the current Host-owned agent transcript', async () => {
+    await withRuntimeDir(async () => {
+      const sourceSessionId = '550e8400-e29b-41d4-a716-446655440276';
+      const nativeSessionId = '550e8400-e29b-41d4-a716-446655440277';
+      await writeStoredSession({
+        sessionId: nativeSessionId,
+        cwd: SECONDARY_CWD,
+        timestamp: '2026-07-08T00:00:00.000Z',
+        prompt: 'host transcript',
+        mtime: new Date('2026-07-08T00:00:00.000Z'),
+      });
+      const { app, registry } = makeHarness();
+      const guard = registry.getByWorkspaceId('secondary-id')!.generationGuard!;
+      const params = {
+        sourceSessionId,
+        workspaceGeneration: guard.id,
+        agentId: 'test-agent',
+        runId: 'test-run',
+      };
+      const read = (workspaceGeneration = guard.id) =>
+        request(app)
+          .get(
+            `/workspaces/secondary-id/session/${nativeSessionId}/agent-transcript`,
+          )
+          .query({ ...params, workspaceGeneration })
+          .set('Host', host());
+      await updateSessionAgents(SECONDARY_CWD, sourceSessionId, (file) => {
+        file.bindings[params.agentId] = {
+          agentId: params.agentId,
+          nativeSessionId,
+        };
+        file.runs.push({
+          id: params.runId,
+          agentId: params.agentId,
+          status: 'running',
+          triggerRecordIds: [],
+          chainDepth: 0,
+          createdAt: Date.now(),
+          attempts: 1,
+        });
+      });
+      await read().expect(404);
+      await updateSessionAgents(SECONDARY_CWD, sourceSessionId, (file) => {
+        file.bindings[params.agentId]!.remotePersona = { name: 'Host agent' };
+      });
+      await read('stale-generation').expect(404);
+      const transcript = await read().expect(200);
+      expect(transcript.body.sessionId).toBe(nativeSessionId);
+      expect(JSON.stringify(transcript.body.events)).toContain(
+        'host transcript',
+      );
     });
   });
 

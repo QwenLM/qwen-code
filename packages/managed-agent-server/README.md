@@ -1457,6 +1457,22 @@ for it. Physical cleanup needs an evidence-preserving lifecycle;
 do not delete records to reclaim capacity.
 See the [adoption design](../../docs/design/2026-09-27-local-runtime-adoption.md).
 
+To opt in to cgroup stop verification for new durable Linux local-process
+Workspace bindings, set
+`qwen.managed-agent.runtime-broker.provider-options.cgroup-root` to a dedicated,
+writable cgroup v2 directory delegated to the Broker. The Broker and its worker
+must be able to move the worker into a child of that directory, and the Broker
+needs access to `cgroup.kill` and `cgroup.events`. Preserve the directory and its
+mount namespace across Broker restarts. This setting supports Session-exclusive
+Workspace bindings. It requires trusted tools and a Broker-controlled hierarchy.
+Use a separate deployment for Managed executable extensions. Command Hooks,
+background Shell and Monitor operations that need a separate cgroup supervisor
+are unavailable in this profile. The original unit remains bound to its saved
+Runtime identity when configuration changes. A LOST binding whose original
+unit is still populated requires an operator to stop that unit before the
+existing offline recovery command can attest it. See the [cgroup stop-proof
+design (Simplified Chinese)](../../docs/design/managed-agents/2026-11-21-managed-hosted-confinement.zh-CN.md#持久-cgroup-身份与停止证明).
+
 Trusted same-host reboot recovery is also on by default on Linux and macOS. It requires
 durable local mode with the `local-process` provisioner, so a deployment that
 opts out of durable local workers or uses another provisioner must set
@@ -1500,14 +1516,16 @@ The former separate Broker `schema.sql` has been removed.
 
 ### Terminal Runtime record retention
 
-Runtime JDBC retention is disabled by default. It removes old terminal
+Runtime JDBC retention runs automatically whenever
+`qwen.managed-agent.runtime-broker.enabled` is `true`. It removes old terminal
 executions, Sessions and bindings in bounded batches on a dedicated scheduler;
 it does not stop workers or delete Workspace files. Its settings use the
 `qwen.managed-agent.runtime-broker.retention` prefix; the
 [configuration reference](../../docs/users/managed-agent-configuration-reference.md#qwenmanaged-agentruntime-brokerretention)
 lists them with their environment variables, defaults and limits.
 
-Recovery records and Workspace holders keep their bindings.
+Recovery records, Workspace holders, owed Hosted cleanup references, and
+unverified cleanup histories keep their bindings.
 Child Session lineage also keeps a binding until its canonical parent child_run
 has a committed terminal projection; a missing projection remains protected.
 This lets cascade and relay repair a stopped child's original Runtime identity.
@@ -1528,27 +1546,31 @@ and stopped-writer evidence. Binding slots and generation counters, placement
 guards, harness drains and storage fences remain durable. Successful ticks log
 scanned, skipped and deleted counts and duration; failures retry on the next tick.
 
-Enabling retention allows eligible, unreferenced historical records to be deleted
+Retention allows eligible, unreferenced historical records to be deleted
 once they age past `max-age`; it does not guarantee deletion by that age.
 Publication references retain executions and their parent sessions and
 bindings regardless of age, including COLLECTED publications.
 After cleanup, existing missing-record responses apply. Callers must not reuse
 expired Runtime Session IDs or idempotency keys. Initialize a fresh database with
-the single canonical 38-table V1 baseline and keep cleanup disabled. Legacy
-catalogs are rejected; no in-place upgrade or old-data migration is provided.
-Verify repeated initialization preserves terminal receipts, retain the old
-environment for historical reads and settle its in-flight work before cutover.
-Shared publication and Session record variants are checked
-by their typed discriminators; their metadata and physical owner headers are
-not collected. Every publication writer must use the locking protocol, and
-retention stays disabled until the exact-identity Hosted cleanup
-release-proof contract in [#13992](https://github.com/QwenLM/qwen-code/issues/13992)
-is delivered and verified. An owed cleanup descriptor can outlive its RELEASED binding;
-collection then makes the original release conflict and blocks the Hosted
-Session. This PR does not implement that release-proof contract.
-Disable retention before reverting to older writers;
-disabling prevents future cleanup but cannot restore deleted records. See the
-[retention design](../../docs/design/runtime-broker-jdbc-retention.md).
+the single canonical V1 baseline. Legacy catalogs are rejected; no in-place
+upgrade or old-data migration is provided. Verify repeated initialization
+preserves terminal receipts, retain the old environment for historical reads
+and settle its in-flight work before cutover. Shared publication and Session
+record variants are checked by their typed discriminators; their metadata and
+physical owner headers are not collected. Every publication writer must use
+the locking protocol. The retired `qwen.managed-agent.runtime-broker.retention.enabled`
+property and `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED` environment variable
+are no longer read (a startup warning is logged if either is still set), and
+retention follows `qwen.managed-agent.runtime-broker.enabled`. Cleanup can only
+be stopped by starting with `qwen.managed-agent.runtime-broker.enabled=false`
+(which also stops Runtime admission) or deferred by raising
+`qwen.managed-agent.runtime-broker.retention.max-age`; do not run mixed-version
+writers that predate the publication locking protocol against an active Broker,
+and deleted records cannot be restored. The exact-identity Hosted cleanup
+protection from [#13992](https://github.com/QwenLM/qwen-code/issues/13992) keeps
+owed cleanup bindings available until every debt is confirmed; see the
+[retention design](../../docs/design/runtime-broker-jdbc-retention.md) and the
+[Hosted cleanup retention design](../../docs/design/2026-10-20-hosted-cleanup-retention.md).
 
 ### Private Workspace tool execution (W0c-3)
 

@@ -20,6 +20,7 @@ import {
   describeCodeModeBinding,
 } from '../tools/code-mode.js';
 import { executeCodeMode } from './host-client.js';
+import { CodeModeSession } from './session.js';
 import {
   CODE_MODE_MAX_CONTROL_FRAME_BYTES,
   CODE_MODE_MAX_FRAME_BYTES,
@@ -414,6 +415,31 @@ describe('CodeModeOnly exposure', () => {
     }
   });
 
+  it('retains blank receipt fields only for the original text or the scheduler marker', () => {
+    const marker = '(read_file completed with no output)';
+    const fields = { totalLines: 1, totalLinesExact: true, truncated: false };
+    for (const receipt of ['', '  ']) {
+      const project = getCodeModeResultProjection(
+        {
+          llmContent: receipt,
+          returnDisplay: '',
+          codeModeData: { fields },
+        },
+        marker,
+      )!;
+      for (const output of [receipt, marker, marker + '\nnotice']) {
+        expect(project(output)).toEqual({ ...fields, output });
+      }
+      for (const output of [
+        'replacement',
+        '(other completed with no output)',
+        marker + 'changed',
+      ]) {
+        expect(project(output)).toEqual({ output, truncated: true });
+      }
+    }
+  });
+
   it('keeps Direct declarations unchanged', () => {
     const registry = new ToolRegistry(makeFakeConfig());
     for (const name of ['read_file', 'tool_search', 'agent']) {
@@ -446,6 +472,31 @@ describe('CodeModeOnly exposure', () => {
     expect(registry.getAllToolNames()).toEqual(
       expect.arrayContaining(['read_file', 'tool_search']),
     );
+  });
+
+  it('describes persistence only for the main session', () => {
+    const registry = registryWith(['exec', 'read_file'], {
+      toolMode: 'repl',
+    });
+    expect(registry.getFunctionDeclarations()[0]?.description).toContain(
+      'session-persistent',
+    );
+    expect(registry.getFunctionDeclarations()[0]?.description).toContain(
+      'var result = await load()',
+    );
+    expect(registry.getFunctionDeclarations()[0]?.description).toContain(
+      'var rows = JSON.parse',
+    );
+    expect(
+      registry.getFunctionDeclarationsFiltered(['exec'])[0]?.description,
+    ).not.toContain('var result = await load()');
+    expect(
+      registry.getFunctionDeclarationsFiltered(['exec', 'read_file'])[0]
+        ?.description,
+    ).not.toContain('var rows = JSON.parse');
+    expect(
+      registry.getFunctionDeclarationsFiltered(['exec'])[0]?.description,
+    ).toContain('fresh isolated');
   });
 
   it('narrows nested tools for filtered subagent declarations', () => {
@@ -1182,6 +1233,381 @@ describe('isolated code mode host', () => {
     expect(result.value).toEqual(Array(6).fill('undefined'));
 
     await expect(run('await import("node:fs")')).rejects.toThrow();
+  });
+
+  it('retains lexical bindings and closures across serialized cells only in their session', async () => {
+    const session = new CodeModeSession();
+    const other = new CodeModeSession();
+    try {
+      const [first, second] = await Promise.all([
+        run(
+          'let x = await Promise.resolve(20); const add = () => ++x; text(add());',
+          { session },
+        ),
+        run('x *= 2; text(add());', { session }),
+      ]);
+      expect(first.output).toBe('21');
+      expect(second.output).toBe('43');
+      await expect(
+        run("throw new Error('bad cell')", { session }),
+      ).rejects.toThrow('bad cell');
+      expect(
+        (await run('text(add()); exit(); text(0)', { session })).output,
+      ).toBe('44');
+      expect((await run('text(typeof x)', { session: other })).output).toBe(
+        'undefined',
+      );
+      await run('.reset', { session });
+      expect((await run('text(typeof add)', { session })).output).toBe(
+        'undefined',
+      );
+    } finally {
+      session.dispose();
+      other.dispose();
+    }
+  });
+
+  describe('REPL redeclaration hints', () => {
+    const hint =
+      'Top-level bindings persist across cells. Assign to an initialized let, wrap temporary declarations in { ... }, or submit .reset as the entire cell to clear bindings. Use var from the start for declarations you may retry.';
+
+    it.each(['const reused = 1', 'let reused = 1', 'class reused {}'])(
+      'suggests recovery when repeating %s across cells',
+      async (source) => {
+        const session = new CodeModeSession();
+        try {
+          await run('const kept = 42', { session });
+          await run(source, { session });
+          await expect(run(source, { session })).rejects.toThrow(
+            `redeclaration of 'reused'\n\n${hint}`,
+          );
+          expect((await run('text(kept)', { session })).output).toBe('42');
+        } finally {
+          session.dispose();
+        }
+      },
+    );
+
+    it.each(['text', 'tools', 'undefined'])(
+      'suggests renaming a declaration that conflicts with reserved global %s',
+      async (name) => {
+        const session = new CodeModeSession();
+        try {
+          const result = run(`let ${name} = 1`, { session });
+          await expect(result).rejects.toThrow(
+            `redeclaration of '${name}'\n\n'${name}' is reserved by the REPL. Choose a different name.`,
+          );
+          await expect(result).rejects.not.toThrow(hint);
+        } finally {
+          session.dispose();
+        }
+      },
+    );
+
+    it('allows assignment, block scoping, and retry of an initial var declaration', async () => {
+      const session = new CodeModeSession();
+      try {
+        await run('let reused = 1', { session });
+        await expect(run('var reused = 2', { session })).rejects.toThrow(hint);
+        expect(
+          (
+            await run(
+              'reused = 2; { const reused = 3; text(reused); } text(reused)',
+              { session },
+            )
+          ).output,
+        ).toBe('3\n2');
+        await expect(
+          run("var retryable = await Promise.reject(Error('load failed'))", {
+            session,
+          }),
+        ).rejects.toThrow('load failed');
+        expect(
+          (await run('var retryable = 4; text(retryable)', { session })).output,
+        ).toBe('4');
+      } finally {
+        session.dispose();
+      }
+    });
+
+    it('suggests recovery after a failed top-level let initializer', async () => {
+      const session = new CodeModeSession();
+      try {
+        await run('const kept = 42', { session });
+        await expect(
+          run("let failed = await Promise.reject(Error('load failed'))", {
+            session,
+          }),
+        ).rejects.toThrow('load failed');
+        await expect(run('let failed = 1', { session })).rejects.toThrow(
+          `redeclaration of 'failed'\n\n${hint}`,
+        );
+        expect((await run('text(kept)', { session })).output).toBe('42');
+        expect((await run('.reset', { session })).output).toBe(
+          'Code Mode runtime reset.',
+        );
+        expect(
+          (await run('let failed = 1; text(failed)', { session })).output,
+        ).toBe('1');
+      } finally {
+        session.dispose();
+      }
+    });
+
+    it.each([
+      ['let broken = ;', 'unexpected token'],
+      ['text(missingName)', "'missingName' is not defined"],
+      ['text(null.property)', "cannot read property 'property' of null"],
+      ['let duplicate; let duplicate;', 'invalid redefinition'],
+      [
+        `throw new SyntaxError("redeclaration of 'reused'")`,
+        "redeclaration of 'reused'",
+      ],
+    ])('omits the hint for the REPL cell %s', async (source, reason) => {
+      const session = new CodeModeSession();
+      try {
+        const result = run(source, { session });
+        await expect(result).rejects.toThrow(reason);
+        await expect(result).rejects.not.toThrow(hint);
+      } finally {
+        session.dispose();
+      }
+    });
+
+    it('omits the hint for duplicate declarations in fresh Code Mode', async () => {
+      const result = run('let duplicate; let duplicate;');
+      await expect(result).rejects.toThrow('invalid redefinition');
+      await expect(result).rejects.not.toThrow(hint);
+    });
+  });
+
+  it('lists only live top-level names after compaction, including partially initialized cells', async () => {
+    const session = new CodeModeSession();
+    try {
+      await run(
+        `
+        const { a: [kept = 1, ...rest], ...other } = { a: [] };
+        let empty;
+        class Cache {}
+        function helper() { let local = 0; }
+        { const hidden = 0; var shared = 1; }
+        globalThis.temporary = 3;
+        globalThis.default = 5;
+        globalThis['notName\\0tail'] = 6;
+        Array.prototype.toJSON = () => { throw Error('unexpected serialization'); };
+        var getterCalls = 0;
+        Object.defineProperty(globalThis, 'accessor', { get() { getterCalls++; } });
+        Object.defineProperty(Object.prototype, 'neverInitialized', { get() { getterCalls++; } });
+      `,
+        { session },
+      );
+      expect(session.getCompactedBindingNames()).toBe('');
+      session.markCompacted();
+      const names =
+        'Cache, accessor, empty, getterCalls, helper, kept, other, rest, shared, temporary';
+      expect(session.getCompactedBindingNames()).toBe(names);
+      await expect(
+        run(
+          `
+        const before = await Promise.resolve('secret');
+        delete globalThis.temporary;
+        const failed = await Promise.reject(Error('interrupted'));
+        let after, neverInitialized;
+      `,
+          { session },
+        ),
+      ).rejects.toThrow('interrupted');
+      expect(session.getCompactedBindingNames()).toBe(
+        names
+          .replace('accessor,', 'accessor, before,')
+          .replace(', temporary', ''),
+      );
+      await expect(run('let syntax = ;', { session })).rejects.toThrow();
+      expect(session.getCompactedBindingNames()).toContain('before');
+      expect((await run('text(getterCalls)', { session })).output).toBe('0');
+      await run('.reset', { session });
+      expect(session.getCompactedBindingNames()).toBe('');
+      await run('const fresh = 1', { session });
+      expect(session.getCompactedBindingNames()).toBe('');
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('limits the number and UTF-8 size of listed names without truncating identifiers', async () => {
+    const session = new CodeModeSession();
+    try {
+      const huge = 'A'.repeat(4100);
+      await run(
+        `var ${huge}; for (let i = 0; i < 220; i++) globalThis['b' + i] = i;`,
+        { session },
+      );
+      session.markCompacted();
+      const short = session.getCompactedBindingNames().split(', ');
+      expect(short).toHaveLength(201);
+      expect(short.at(-1)).toBe('+21 more');
+      expect(short).not.toContain(huge);
+      await run(
+        `for (let i = 0; i < 220; i++) {
+        delete globalThis['b' + i];
+        globalThis['寬'.repeat(50) + i] = 1;
+      }`,
+        { session },
+      );
+      const wide = session.getCompactedBindingNames();
+      const listed = wide.split(', ');
+      expect(Buffer.byteLength(wide)).toBeLessThanOrEqual(4096);
+      expect(listed.length).toBeGreaterThan(1);
+      expect(listed.pop()).toBe(`+${221 - listed.length} more`);
+      expect(listed.every((name) => /^寬{50}\d+$/.test(name))).toBe(true);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('checks saved tool functions against the current plan and sends output to the current cell', async () => {
+    const session = new CodeModeSession();
+    const dispatch = vi.fn(async () => success('id', 'echo', 'ok'));
+    try {
+      await runWith(
+        'const echo = tools.echo; const emit = text;',
+        plan('echo'),
+        dispatch,
+        { session },
+      );
+      expect(
+        (
+          await runWith(
+            'emit((await echo({})).output)',
+            plan('echo'),
+            dispatch,
+            { session },
+          )
+        ).output,
+      ).toBe('ok');
+      expect(
+        (
+          await runWith(
+            'text(ALL_TOOLS.map(({ name, signature }) => [name, signature]))',
+            plan('other'),
+            dispatch,
+            { session },
+          )
+        ).output,
+      ).toContain('tools.other(args:');
+      expect(
+        (await runWith('text(ALL_TOOLS)', plan(), dispatch, { session }))
+          .output,
+      ).toBe('[]');
+      await expect(
+        runWith('await echo({})', plan(), dispatch, { session }),
+      ).rejects.toThrow('not available');
+      expect(dispatch).toHaveBeenCalledOnce();
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('discards a suspended cell when an asynchronous host callback fails', async () => {
+    const session = new CodeModeSession();
+    try {
+      await expect(
+        run(
+          "let release; setTimeout(() => { throw Error('timer failed') }, 0); await new Promise(r => { release = r }); text('late output');",
+          { session },
+        ),
+      ).rejects.toThrow('session bindings were lost');
+      expect((await run('text(typeof release)', { session })).output).toBe(
+        'undefined',
+      );
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('ignores late tool replies from a finished cell while another cell awaits a tool', async () => {
+    const session = new CodeModeSession();
+    let finishOld!: () => void;
+    let finishNew!: () => void;
+    const dispatchNew = vi.fn(
+      () =>
+        new Promise<ReturnType<typeof success>>((resolve) => {
+          finishNew = () => resolve(success('new', 'echo', 'current'));
+        }),
+    );
+    try {
+      await runWith(
+        `const abandoned = tools.echo({});
+        const cleanup = abandoned.catch(async () => {
+          try { await tools.echo({}); } catch (error) { return error.message; }
+        });`,
+        plan('echo'),
+        () =>
+          new Promise((resolve) => {
+            finishOld = () => resolve(success('old', 'echo', 'stale'));
+          }),
+        { session },
+      );
+      const next = runWith(
+        `text(await Promise.race([cleanup, new Promise(resolve => setTimeout(() => resolve('still pending'), 100))]));
+         text((await tools.echo({})).output);`,
+        plan('echo'),
+        dispatchNew,
+        { session },
+      );
+      await vi.waitFor(() => expect(dispatchNew).toHaveBeenCalledOnce());
+      finishOld();
+      finishNew();
+      expect((await next).output).toBe('The exec cell has ended.\ncurrent');
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('starts a clean session evaluator after a cell exceeds its CPU budget', async () => {
+    const session = new CodeModeSession();
+    try {
+      await run('var earlier = 7;', { session });
+      await expect(
+        run(
+          'let sum = 0; for (let i = 0; i < 1_000_000_000; i++) sum += i; text(sum);',
+          { session, timeoutMs: 50 },
+        ),
+      ).rejects.toThrow('The runtime was reset; session bindings were lost.');
+      expect(
+        (await run('text(typeof earlier); text(2 + 3)', { session })).output,
+      ).toBe('undefined\n5');
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('drops the cancelled host, then starts a clean runtime', async () => {
+    const session = new CodeModeSession();
+    const controller = new AbortController();
+    const dispatch = vi.fn(() => new Promise<never>(() => {}));
+    try {
+      const active = executeCodeMode(
+        'let old = 1; await tools.block({})',
+        plan('block'),
+        runtime(dispatch),
+        controller.signal,
+        { session },
+      );
+
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce(), {
+        timeout: 10000,
+      });
+      controller.abort(new Error('cancelled'));
+      await expect(active).rejects.toThrow('cancelled');
+      expect((await run('text(typeof old)', { session })).output).toBe(
+        'undefined',
+      );
+      session.dispose();
+      await expect(run('text(1)', { session })).rejects.toThrow('has ended');
+    } finally {
+      session.dispose();
+    }
   });
 
   it('uses a fresh global context for every call', async () => {

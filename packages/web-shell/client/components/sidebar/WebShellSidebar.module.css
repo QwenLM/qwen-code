@@ -1367,6 +1367,17 @@ button.livePendingSession:hover {
   color: var(--foreground);
 }
 
+.sessionDetailsPrGroup {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sessionDetailsPrAttention {
+  padding-inline-start: 24px;
+}
+
 .sessionDetailsIdRow {
   min-width: 0;
   display: flex;

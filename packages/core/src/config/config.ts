@@ -20,6 +20,7 @@ import {
   type SubscriptionScene,
 } from '../qwen/subscription-models.js';
 import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
+import { getToolApprovalMode } from '../core/permissionFlow.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
 import { refreshModelCatalog } from '../models/model-catalog-refresh.js';
 import {
@@ -161,7 +162,9 @@ import { forgetAutofixPrSession } from '../tools/autofix-pr-grants.js';
 import {
   ToolMode,
   type ToolMode as ToolModeValue,
+  type ToolExecutionMode,
 } from '../tools/code-mode.js';
+import { CodeModeSession } from '../code-mode/session.js';
 import type {
   ArtifactHostConfig,
   ArtifactOssConfig,
@@ -173,13 +176,18 @@ import type {
 } from '../lsp/types.js';
 import type { InstructionLoadReason } from '../hooks/types.js';
 import {
+  LEGACY_LOOP_REMOVED,
   resolveAgentLoopSwitch,
   UNIFIED_SURFACE_DEFAULTS,
   EVENT_BUS_SURFACE_DEFAULTS,
   type AgentLoopSurface,
   type AgentLoopPath,
 } from './agent-loop-rollout.js';
-import { ApprovalMode } from './approval-mode.js';
+import {
+  ApprovalMode,
+  getTrustedDerivedApprovalMode,
+  type AutoModeSettings,
+} from './approval-mode.js';
 
 // Other modules
 import { ideContextStore } from '../ide/ideContext.js';
@@ -619,7 +627,10 @@ export type ModelInvocableCommandExecutorResult = string | { error: string };
 export {
   ApprovalMode,
   APPROVAL_MODES,
+  APPROVAL_MODE_INFO,
+  type ApprovalModeInfo,
   type ApprovalModeValue,
+  type AutoModeSettings,
 } from './approval-mode.js';
 
 /**
@@ -647,15 +658,6 @@ export class TrustGateError extends Error {
 const SESSION_AGENT_APPROVAL_MODE_ERROR =
   'A session agent always asks before writing or running commands; its approval mode stays "default".';
 
-/**
- * Information about an approval mode including display name and description.
- */
-export interface ApprovalModeInfo {
-  id: ApprovalMode;
-  name: string;
-  description: string;
-}
-
 type ManualPlanExitNoticeEventKind = 'clear' | 'manual-exit';
 
 interface ManualPlanExitNoticeEventState {
@@ -670,103 +672,6 @@ interface ManualPlanExitNoticeCursorState {
 export interface ManualPlanExitNotice {
   version: number;
   currentMode: ApprovalMode;
-}
-
-/**
- * Detailed information about each approval mode.
- * Used for UI display and protocol responses.
- */
-export const APPROVAL_MODE_INFO: Record<ApprovalMode, ApprovalModeInfo> = {
-  [ApprovalMode.PLAN]: {
-    id: ApprovalMode.PLAN,
-    name: 'Plan',
-    description: 'Analyze only, do not modify files or execute commands',
-  },
-  [ApprovalMode.DEFAULT]: {
-    id: ApprovalMode.DEFAULT,
-    name: 'Default',
-    description: 'Require approval for file edits or shell commands',
-  },
-  [ApprovalMode.AUTO_EDIT]: {
-    id: ApprovalMode.AUTO_EDIT,
-    name: 'Auto Edit',
-    description: 'Automatically approve file edits',
-  },
-  [ApprovalMode.AUTO]: {
-    id: ApprovalMode.AUTO,
-    name: 'Auto',
-    description: 'LLM classifier auto-approves safe actions, blocks risky ones',
-  },
-  [ApprovalMode.YOLO]: {
-    id: ApprovalMode.YOLO,
-    name: 'YOLO',
-    description: 'Automatically approve all tools',
-  },
-};
-
-/**
- * Settings for the AUTO approval mode classifier.
- *
- * `hints` and `environment` are natural-language strings injected additively
- * into the classifier's system prompt; they do NOT use rule-matching syntax.
- * Use `permissions.allow / ask / deny` for hard rules.
- */
-export interface AutoModeSettings {
-  classifier?: {
-    timeouts?: {
-      /** Stage-1 fast classifier timeout in milliseconds. */
-      stage1Ms?: number;
-      /** Stage-2 review classifier timeout in milliseconds. */
-      stage2Ms?: number;
-    };
-    thinking?: {
-      /** Whether stage 2 may use provider/API-level thinking. */
-      stage2Enabled?: boolean;
-    };
-  };
-  hints?: {
-    /** Natural-language descriptions of actions the user wants AUTO mode to allow. */
-    allow?: string[];
-    /**
-     * Natural-language descriptions of destructive / irreversible actions the
-     * user wants AUTO mode to soft-block. Soft-block means the classifier
-     * blocks the action unless the user's most recent explicit request
-     * authorised that exact action and scope.
-     */
-    softDeny?: string[];
-    /**
-     * Natural-language descriptions of security-boundary actions the user
-     * wants the AUTO classifier to hard-block. Hard-block applies inside the
-     * classifier even when an autoMode allow hint or recent user request would
-     * normally authorise the action. This does not override
-     * `permissions.allow`; use `permissions.deny` for deterministic hard
-     * permission rules.
-     */
-    hardDeny?: string[];
-    /**
-     * @deprecated Use `softDeny`. Kept as a backward-compatible alias —
-     * entries here are merged into the SOFT BLOCK user section.
-     */
-    deny?: string[];
-  };
-  /** Environment / context lines injected into the classifier's system prompt. */
-  environment?: string[];
-  /**
-   * When true, ALL shell commands are routed through the auto-mode
-   * classifier, including read-only commands that would otherwise be
-   * auto-approved. Default false.
-   */
-  classifyAllShell?: boolean;
-  /** AUTO classifier controls for third-party MCP tools. */
-  mcp?: {
-    /**
-     * Forward MCP tool arguments (bounded and truncated) to the AUTO
-     * classifier so it can judge what the agent is about to send to the
-     * server. Default true. When false the classifier sees only the tool
-     * name, which usually results in a conservative block.
-     */
-    forwardArguments?: boolean;
-  };
 }
 
 export interface AccessibilitySettings {
@@ -1027,6 +932,8 @@ export type ExtensionOriginSource =
 export type ExtensionNetworkPolicy = 'public';
 
 export interface ExtensionInstallMetadata {
+  /** SHA-256 of the verified replacement ZIP. The original source identifies the installation. */
+  archiveSha256?: string;
   source: string;
   type:
     | 'git'
@@ -1225,6 +1132,12 @@ export interface ConfigParameters {
   sandbox?: SandboxConfig;
   targetDir: string;
   /**
+   * Optional workspace root that anchors session storage (transcripts,
+   * sidecars, runtime status, session service) when `targetDir` starts in an
+   * isolated checkout such as a daemon worktree. Defaults to `targetDir`.
+   */
+  storageTargetDir?: string;
+  /**
    * Internal host-only bootstrap mode for a managed workspace whose exact
    * directory is bound after session registration. It is not a user setting.
    */
@@ -1315,7 +1228,8 @@ export interface ConfigParameters {
    * auto-approval and never affects registration (#10075).
    */
   eagerTools?: string[];
-  /** Replace ordinary model-facing tools with the isolated exec bridge. */
+  toolMode?: ToolExecutionMode;
+  /** @deprecated Use toolMode. */
   codeModeOnly?: boolean;
   /** Use Responses Custom Tool text input for exec in Code Mode Only. */
   freeform?: boolean;
@@ -2536,6 +2450,8 @@ export interface SubSessionSpawnRequest {
    * absent means the caller's workspace. */
   workspace?: string;
   workspaceGeneration?: string;
+  /** A linked daemon to run it on; `workspace` names a workspace there. */
+  daemon?: string;
   /** The named workspace was selected under YOLO without one-time approval. */
   requiresYolo?: true;
   /** The authorization was automatic under AUTO and requires that mode still. */
@@ -2554,6 +2470,7 @@ export interface SubSessionWorkspaceBinding {
 
 export type SubSessionWorkspaceResolver = (
   workspace: string,
+  daemon?: string,
 ) => Promise<SubSessionWorkspaceBinding>;
 
 /** Result returned to the `create_sub_session` tool. `result` (the sub-session's
@@ -2660,6 +2577,7 @@ export type DerivedConfigOverrides = Partial<
     | 'getToolRegistry'
     | 'getPermissionManager'
     | 'getApprovalMode'
+    | 'getPlanExecutionMode'
     | 'getShouldAvoidPermissionPrompts'
     | 'getMcpServers'
     | 'getBareMode'
@@ -2723,39 +2641,48 @@ export function deriveApprovalModeConfig(
   const baseApprovalMode = base.getApprovalMode();
   const initialMode = getTrustedDerivedApprovalMode(base, mode);
   let autoOverrideAcquired = false;
+  const autoOverrideOwner = {};
   const acquireAutoOverride = () => {
-    if (autoOverrideAcquired || base.getApprovalMode() === ApprovalMode.AUTO) {
+    if (autoOverrideAcquired) {
       return;
     }
     if (options.hooks) {
       autoOverrideAcquired = options.hooks.acquireAutoApprovalOverride();
       return;
     }
-    base.getPermissionManager?.()?.stripDangerousRulesForAutoMode();
+    base
+      .getPermissionManager?.()
+      ?.stripDangerousRulesForAutoMode(autoOverrideOwner);
     autoOverrideAcquired = true;
   };
   const releaseAutoOverride = () => {
     if (!autoOverrideAcquired) return;
     if (options.hooks) {
       options.hooks.releaseAutoApprovalOverride();
-    } else if (base.getApprovalMode() !== ApprovalMode.AUTO) {
-      base.getPermissionManager?.()?.restoreDangerousRules();
+    } else {
+      base.getPermissionManager?.()?.restoreDangerousRules(autoOverrideOwner);
     }
     autoOverrideAcquired = false;
   };
 
   const derived = deriveConfig(base, {
     getApprovalMode: Config.prototype.getApprovalMode,
+    getPlanExecutionMode: Config.prototype.getPlanExecutionMode,
   });
   const state = derived as unknown as {
     approvalMode: ApprovalMode;
     prePlanMode?: ApprovalMode;
+    planExecutionMode?: ApprovalMode;
     approvalModeRevision: number;
     manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState;
     autoModeDenialState: AutoModeDenialState;
     permissionManager: PermissionManager | null;
   };
   state.approvalMode = initialMode;
+  state.planExecutionMode =
+    initialMode === ApprovalMode.PLAN
+      ? getToolApprovalMode(base, ToolNames.SHELL)
+      : undefined;
   state.prePlanMode =
     initialMode === ApprovalMode.PLAN
       ? baseApprovalMode === ApprovalMode.PLAN
@@ -2777,7 +2704,7 @@ export function deriveApprovalModeConfig(
       nextMode: ApprovalMode,
       setOptions?: Parameters<Config['setApprovalMode']>[1],
     ): void => {
-      const beforeMode = derived.getApprovalMode();
+      const beforePolicy = getToolApprovalMode(derived, ToolNames.SHELL);
       const hadOwnPermissionManager = Object.hasOwn(
         derived,
         'permissionManager',
@@ -2794,12 +2721,15 @@ export function deriveApprovalModeConfig(
         }
       }
 
-      const afterMode = derived.getApprovalMode();
-      if (beforeMode !== ApprovalMode.AUTO && afterMode === ApprovalMode.AUTO) {
+      const afterPolicy = getToolApprovalMode(derived, ToolNames.SHELL);
+      if (
+        beforePolicy !== ApprovalMode.AUTO &&
+        afterPolicy === ApprovalMode.AUTO
+      ) {
         acquireAutoOverride();
       } else if (
-        beforeMode === ApprovalMode.AUTO &&
-        afterMode !== ApprovalMode.AUTO
+        beforePolicy === ApprovalMode.AUTO &&
+        afterPolicy !== ApprovalMode.AUTO
       ) {
         releaseAutoOverride();
       }
@@ -2809,10 +2739,7 @@ export function deriveApprovalModeConfig(
     enumerable: true,
   });
 
-  if (
-    initialMode === ApprovalMode.AUTO &&
-    base.getApprovalMode() !== ApprovalMode.AUTO
-  ) {
+  if (getToolApprovalMode(derived, ToolNames.SHELL) === ApprovalMode.AUTO) {
     acquireAutoOverride();
   }
 
@@ -2838,6 +2765,7 @@ export function deriveAgentConfig(
     getWorkingDir: () => workingDirectory,
     getProjectRoot: () => workingDirectory,
     getPlanFilePath: options.getPlanFilePath,
+    getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
     // The in-process agent can dequeue another message as soon as a round ends.
     requiresAgentToolSettlement: () => true,
     getFileService: () => fileService,
@@ -2858,24 +2786,6 @@ export function deriveAgentConfig(
     fileService,
     workspaceContext,
   };
-}
-
-/**
- * A subagent of an untrusted folder, or of a session-agents session (which
- * always asks, see `Config.markSessionAgentSession`), gets no privileged mode.
- */
-function getTrustedDerivedApprovalMode(
-  base: Config,
-  requestedMode: ApprovalMode,
-): ApprovalMode {
-  if (
-    (!base.isTrustedFolder() || base.isSessionAgentSession?.() === true) &&
-    requestedMode !== ApprovalMode.DEFAULT &&
-    requestedMode !== ApprovalMode.PLAN
-  ) {
-    return ApprovalMode.DEFAULT;
-  }
-  return requestedMode;
 }
 
 /**
@@ -2903,6 +2813,7 @@ export function deriveWorktreeConfig(
       requiresAgentToolSettlement: () => true,
     }),
     getProjectMemoryOwner: () => memoryOwner,
+    getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
     getFileService: () => fileService,
     getWorkspaceContext: () => workspaceContext,
   });
@@ -3159,6 +3070,7 @@ export class Config {
   private readonly toolSearchThreshold: number;
   private readonly toolMode: ToolModeValue;
   private readonly freeform: boolean;
+  private codeModeSession?: CodeModeSession;
   private readonly permissionsAllow: string[];
   private readonly permissionsAsk: string[];
   private readonly permissionsDeny: string[];
@@ -3620,9 +3532,15 @@ export class Config {
     this.fileSystemService = new StandardFileSystemService();
     this.sandbox = params.sandbox;
     this.targetDir = path.resolve(params.targetDir);
+    const workspaceAnchorDir = params.storageTargetDir
+      ? path.resolve(params.storageTargetDir)
+      : this.targetDir;
     this.projectMemoryBaseDir = getMemoryBaseDir(this.sessionRuntimeBaseDir);
     this.plansDirectoryConfigured = Boolean(params.plansDirectory?.trim());
-    this.plansDir = Storage.getPlansDir(this.targetDir, params.plansDirectory);
+    this.plansDir = Storage.getPlansDir(
+      workspaceAnchorDir,
+      params.plansDirectory,
+    );
     this.explicitIncludeDirectories = Array.from(
       new Set(params.includeDirectories ?? []),
     );
@@ -3926,10 +3844,17 @@ export class Config {
     this.skipStartupContext = params.skipStartupContext ?? false;
     this.bareMode = params.bareMode ?? false;
     this.safeMode = params.safeMode ?? isSafeModeEnv();
+    const mode =
+      this.bareMode || this.safeMode
+        ? 'direct'
+        : (params.toolMode ?? (params.codeModeOnly ? 'code_mode' : 'direct'));
     this.toolMode =
-      params.codeModeOnly && !this.bareMode && !this.safeMode
+      mode === 'code_mode' || mode === 'repl'
         ? ToolMode.CodeModeOnly
         : ToolMode.Direct;
+    if (mode === 'repl') {
+      this.codeModeSession = new CodeModeSession();
+    }
     this.freeform =
       this.toolMode === ToolMode.CodeModeOnly && params.freeform === true;
     if (this.safeMode) {
@@ -3999,7 +3924,7 @@ export class Config {
     this.jsonSchema = params.jsonSchema;
     this.inputFile = params.inputFile;
     this.defaultFileEncoding = params.defaultFileEncoding;
-    this.storage = new Storage(this.targetDir, this.sessionRuntimeBaseDir);
+    this.storage = new Storage(workspaceAnchorDir, this.sessionRuntimeBaseDir);
     // Publish the project dir a subprocess needs to find this session's harness
     // records. It is derived from the session's *launch* cwd, so a subprocess
     // that has `cd`-ed elsewhere — which the /review skill explicitly does, into
@@ -4146,7 +4071,7 @@ export class Config {
       );
     }
     this.extensionManager = new ExtensionManager({
-      workspaceDir: this.targetDir,
+      workspaceDir: workspaceAnchorDir,
       enabledExtensionOverrides: this.overrideExtensions,
       isWorkspaceTrusted: this.isTrustedFolder(),
       locale: params.locale,
@@ -4972,6 +4897,9 @@ export class Config {
 
     this.permissionManager = new PermissionManager(this);
     this.permissionManager.initialize();
+    if (getToolApprovalMode(this, ToolNames.SHELL) === ApprovalMode.AUTO) {
+      this.permissionManager.stripDangerousRulesForAutoMode();
+    }
     this.debugLogger.debug('Permission manager initialized');
 
     // Load session subagents if they were provided before initialization
@@ -5128,7 +5056,8 @@ export class Config {
           // subdir, not the repo root) always early-returned and the
           // sweep was permanently a no-op. Fast-bail still happens, just
           // against the *correct* directory.
-          const root = findGitRoot(this.targetDir) ?? this.targetDir;
+          const anchorRoot = this.storage.getProjectRoot();
+          const root = findGitRoot(anchorRoot) ?? anchorRoot;
           const worktreeRoot = this.getWorktreeRoot();
           const worktreesDir = resolveWorktreeRootPath(root, worktreeRoot);
           try {
@@ -6925,6 +6854,10 @@ export class Config {
     // not a lifecycle transition: ending it here would record session.end for
     // a live session and pair it with a duplicate session.start.
     const isSessionTransition = nextSessionId !== previousSessionId;
+    if (this.codeModeSession) {
+      this.codeModeSession.dispose();
+      this.codeModeSession = new CodeModeSession();
+    }
     if (isSessionTransition) {
       logSessionEnd(this);
     }
@@ -8014,10 +7947,11 @@ export class Config {
 
   /**
    * Return a higher-priority static DashScope knob that shadows the current
-   * global effort on the tiered-effort Qwen families (qwen3.8-max, the
-   * invitation-only latest-series previews, and qwen4), so interactive
-   * callers can report the effective outcome instead of confirming a tier
-   * that will not reach the wire. The provider resolves extra_body before
+   * global effort on the tiered-effort Qwen families — whatever
+   * `isTieredEffortWireModel` accepts, unless a configured reasoning protocol
+   * overrides it — so interactive callers can report the effective outcome
+   * instead of confirming a tier that will not reach the wire. The provider
+   * resolves extra_body before
    * samplingParams before the unified reasoning setting; same-layer explicit
    * effort still wins budget.
    */
@@ -9028,6 +8962,7 @@ export class Config {
   }
 
   private async shutdownResourcesOnce(): Promise<void> {
+    this.getCodeModeSession()?.dispose();
     let resourceError: unknown;
     try {
       if (Object.hasOwn(this, 'hookSystem')) {
@@ -9401,6 +9336,12 @@ export class Config {
 
   getCodeModeOnly(): boolean {
     return this.toolMode === ToolMode.CodeModeOnly;
+  }
+
+  getCodeModeSession(): CodeModeSession | undefined {
+    return Object.hasOwn(this, 'codeModeSession')
+      ? this.codeModeSession
+      : undefined;
   }
 
   getFreeform(): boolean {
@@ -10654,24 +10595,45 @@ export class Config {
     }
     const previousMode = this.approvalMode;
     const previousExecutionMode = this.planExecutionMode;
+    const previousPolicy = previousExecutionMode ?? this.getPrePlanMode();
+    const policyChanged =
+      enabled &&
+      previousMode === ApprovalMode.PLAN &&
+      previousPolicy !== executionMode;
     if (enabled) this.planExecutionMode = executionMode;
     try {
       this.setApprovalMode(enabled ? ApprovalMode.PLAN : executionMode);
+      if (policyChanged) {
+        Config.prototype.updateAutoModePermissionRules.call(
+          this,
+          previousPolicy,
+          executionMode,
+        );
+        this.autoModeDenialState = resetDenialState();
+        this.approvalModeRevision++;
+      }
     } catch (error) {
       this.planExecutionMode = previousExecutionMode;
       throw error;
     }
-    if (
-      enabled &&
-      previousMode === ApprovalMode.PLAN &&
-      previousExecutionMode !== executionMode
-    ) {
+    if (policyChanged) {
       this.notifyApprovalModeChangeListeners();
     }
   }
 
   getApprovalModeRevision(): number {
     return this.approvalModeRevision;
+  }
+
+  private updateAutoModePermissionRules(
+    previous: ApprovalMode,
+    next: ApprovalMode,
+  ): void {
+    if (next === ApprovalMode.AUTO && previous !== ApprovalMode.AUTO) {
+      this.permissionManager?.stripDangerousRulesForAutoMode();
+    } else if (previous === ApprovalMode.AUTO && next !== ApprovalMode.AUTO) {
+      this.permissionManager?.restoreDangerousRules();
+    }
   }
 
   private getManualPlanExitNoticeEventState(): ManualPlanExitNoticeEventState {
@@ -10754,13 +10716,19 @@ export class Config {
     // mode changes (the strip will happen via initialize for AUTO-default
     // sessions).
     const fromMode = this.approvalMode;
-    if (this.permissionManager) {
-      if (mode === ApprovalMode.AUTO && fromMode !== ApprovalMode.AUTO) {
-        this.permissionManager.stripDangerousRulesForAutoMode();
-      } else if (fromMode === ApprovalMode.AUTO && mode !== ApprovalMode.AUTO) {
-        this.permissionManager.restoreDangerousRules();
-      }
-    }
+    const previousPolicy = getToolApprovalMode(this, ToolNames.SHELL);
+    const nextPolicy =
+      mode === ApprovalMode.PLAN
+        ? (this.getPlanExecutionMode?.() ??
+          (fromMode === ApprovalMode.PLAN
+            ? (this.getPrePlanMode?.() ?? ApprovalMode.DEFAULT)
+            : fromMode))
+        : mode;
+    Config.prototype.updateAutoModePermissionRules.call(
+      this,
+      previousPolicy,
+      nextPolicy,
+    );
     // Update all mode bookkeeping only after fallible transition work has
     // succeeded, so callers never observe a partially applied mode change.
     let noticeEvent =
@@ -10895,11 +10863,13 @@ export class Config {
   private getPlansAnchorTargetDir(): string {
     // The canonical Config owns `plansDirectoryConfigured`; a derived
     // Config that owns it is its own anchor. Otherwise walk the prototype
-    // chain to the plans-owning base.
+    // chain to the plans-owning base. Use `storage.getProjectRoot()` so a
+    // session started directly in a worktree keeps its plans anchored to
+    // the admission workspace (`storageTargetDir ?? targetDir`).
     if (
       Object.prototype.hasOwnProperty.call(this, 'plansDirectoryConfigured')
     ) {
-      return this.targetDir;
+      return this.storage.getProjectRoot();
     }
     let current: object | null = Object.getPrototypeOf(this);
     while (current !== null && current !== Config.prototype) {
@@ -10909,11 +10879,11 @@ export class Config {
           'plansDirectoryConfigured',
         )
       ) {
-        return (current as Config).targetDir;
+        return (current as Config).storage.getProjectRoot();
       }
       current = Object.getPrototypeOf(current);
     }
-    return this.targetDir;
+    return this.storage.getProjectRoot();
   }
 
   private assertPlansDirWithinTargetDir(): void {
@@ -11379,7 +11349,7 @@ export class Config {
   getCronScheduler(): CronScheduler {
     if (!this.cronScheduler) {
       this.cronScheduler = new CronScheduler(
-        this.getProjectRoot(),
+        this.storage.getProjectRoot(),
         this.getCronRecurringMaxAgeDays() * 24 * 60 * 60 * 1000,
         // Gates run with this session's cwd, environment and permission
         // state — in the daemon that is the ACP child's, not the daemon's.
@@ -11437,6 +11407,7 @@ export class Config {
   }
 
   isUnifiedAgentLoopEnabled(surface: AgentLoopSurface): boolean {
+    if (LEGACY_LOOP_REMOVED.has(surface)) return true;
     return resolveAgentLoopSwitch({
       env: process.env['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'],
       setting: this.unifiedAgentLoopEnabled,
@@ -14411,7 +14382,7 @@ export class Config {
     if (environment) {
       if (this.getCodeModeOnly()) {
         throw new Error(
-          'Container execution cannot be combined with tools.codeModeOnly.',
+          'Container execution requires tools.mode to be "direct".',
         );
       }
       const [{ createExecutionTools }, { wrapExecutionTool }] =

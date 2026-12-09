@@ -63,7 +63,13 @@ gh pr list --state open --limit 30 --json number,title,url,author,headRefName,is
       ACTION_REQUIRED/STARTUP_FAILURE/STALE,StatusContext 的 ERROR/FAILURE,
       与 `gh pr checks` 的口径一致:cancelled/stale 同样阻塞合并)优先,
       其次未完成(conclusion 为空 / PENDING / EXPECTED),再次成功类
-      (SUCCESS/NEUTRAL/SKIPPED);空数组为 `'none'`。
+      (SUCCESS/NEUTRAL/SKIPPED);空数组为 `'none'`。**2026-12-08 更新:**
+      `aggregateChecks` 现按同一检查项收敛到最新的决定性或活跃运行(非决定
+      性的 `SKIPPED`/`CANCELLED`/`STALE` 永不覆盖先前的已执行或进行中尝
+      试,避免后续跳过或取消掩盖真实失败),并将 `CANCELLED`/`STALE` 移出失
+      败结论(仅含 `CANCELLED`/`STALE` 且无其他通过或等待项时返回 `'none'`,
+      `SKIPPED` 单独存在仍返回 `'passing'`),消除并发取消与已重跑转绿导致
+      的面板 `failing` 误报。
 - 返回判别联合,**不抛异常**;错误语义由路由层翻译。
 
 ### 2. daemon 路由:`packages/cli/src/serve/routes/workspace-github-prs.ts`(新)

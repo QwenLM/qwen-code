@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # E2E_CONTAINER_OWNER comes from the e2e job env and RUNNER_ENVIRONMENT from the 'Run E2E tests' step env in e2e.yml; GITHUB_SHA is runner-provided.
 
 set -euo pipefail
 

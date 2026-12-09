@@ -2,11 +2,15 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -192,6 +196,14 @@ final class AgentStoreRows {
         return rows.stream().findFirst();
     }
 
+    Optional<LeasedTurn> findLeasedTurn(String tenantId, String sessionId, String turnId) {
+        return jdbc.query("SELECT " + ManagedSchemaProjection.TURN.columns() + ", dispatch_lease_until >= "
+                        + ManagedSchemaTime.SQL_NOW + " AS lease_live FROM ma_turn"
+                        + " WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
+                (result, row) -> new LeasedTurn(turnMapper.mapRow(result, row), result.getBoolean("lease_live")),
+                tenantId, sessionId, turnId).stream().findFirst();
+    }
+
     Map<String, List<String>> readPermissionRules(String json) {
         return json == null ? null : harnessRules.nonEmptyPermissionRules(harnessRules.permissionRules(readMap(json)));
     }
@@ -222,7 +234,8 @@ final class AgentStoreRows {
                         List<StreamCounters> streams = jdbc.query(
                                 "SELECT last_sequence, replay_floor_sequence, gmt_modified FROM ma_event_stream"
                                         + " WHERE tenant_id = ? AND session_id = ? AND stream_kind ="
-                                        + " 'SESSION' AND stream_id = ''" + (lockStream ? " FOR UPDATE" : ""),
+                                        + " 'SESSION' AND stream_id = ''"
+                                        + JdbcLockClauses.clause(jdbc, lockStream ? LockMode.UPDATE : LockMode.NONE),
                                 (stream, index) -> new StreamCounters(stream.getLong("last_sequence"),
                                         stream.getLong("replay_floor_sequence"),
                                         nullableLong(stream, "gmt_modified")),

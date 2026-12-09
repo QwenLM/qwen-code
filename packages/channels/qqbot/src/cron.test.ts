@@ -995,9 +995,9 @@ describe('cronTextHandler', () => {
       await flushSetImmediate();
       await vi.advanceTimersByTimeAsync(2000);
 
-      // B arrives while attempt 1 is in flight; the exit that follows finds no
-      // route, so B was never attempted.
-      triggerTextChunk('sess-no-target', 'B');
+      // The in-flight send only contains 'A'. Give the late text a different
+      // length so the log distinguishes the retained buffer from that payload.
+      triggerTextChunk('sess-no-target', 'late');
       await flushSetImmediate();
       if (priorTransientFailures === 0) {
         router.getTarget.mockReturnValueOnce(null);
@@ -1014,9 +1014,11 @@ describe('cronTextHandler', () => {
         string,
         { buffer: string; timer: unknown }
       >;
-      expect(cronBuffer.get('sess-no-target')?.buffer).toBe('B');
-      expect(stderrSpy.mock.calls.map((c) => String(c[0])).join('')).toContain(
-        'Cron flush dropped after retry: no target',
+      expect(cronBuffer.get('sess-no-target')?.buffer).toBe('late');
+      expect(stderrSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Cron flush dropped after retry: no target for session sess-no-target, kept 4 chars that arrived during the retries for a later flush',
+        ),
       );
 
       // The re-armed flush delivers the residual once the route resolves.
@@ -1027,7 +1029,7 @@ describe('cronTextHandler', () => {
       const body = mockSendQQMessage.mock.calls[
         priorTransientFailures + 1
       ][3] as Record<string, unknown> | undefined;
-      expect((body?.markdown as Record<string, string>).content).toBe('B');
+      expect((body?.markdown as Record<string, string>).content).toBe('late');
       expect(cronBuffer.has('sess-no-target')).toBe(false);
 
       stderrSpy.mockRestore();

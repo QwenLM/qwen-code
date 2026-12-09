@@ -28,6 +28,9 @@ final class ExecutionAdmissionPlacement {
     private ExecutionAdmissionPlacement() {
     }
 
+    record SessionAdmissionPlan(RuntimeBindingRecord original, boolean free) {
+    }
+
     /**
      * Decided before the admission transaction, on its own connection, so
      * the transaction's first statement can be the root lock. A missing root
@@ -36,27 +39,44 @@ final class ExecutionAdmissionPlacement {
      * rows every writer locks after the binding.
      */
     static boolean free(DataSource dataSource, RuntimeBindingRecord original) {
-        var request = original.getRequest();
-        var scope = request.getScope();
-        if (!"session".equals(scope.getIsolationClass())
-                || HarnessOwnership.sharesRuntimeSessions(request)
-                || scope.getLifecycleAuthority() != null || request.getIsolationKey() == null) {
+        if (!eligible(original)) {
             return false;
         }
-        return JdbcRepositorySupport.read(dataSource, connection ->
-                sessionRootExists(connection, scope.getTenantId(),
-                        request.getIsolationKey(), LockMode.NONE)
-                && (request.getStorageId() == null || localOrAbsent(connection, scope.getTenantId(),
-                        request.getStorageId())));
+        return JdbcRepositorySupport.read(dataSource, connection -> free(connection, original));
     }
 
-    static boolean freeForSession(DataSource dataSource, RuntimeBindingRecord original,
+    static SessionAdmissionPlan planSession(
+            DataSource dataSource,
+            JdbcRuntimeBindingRepository bindings,
             RuntimeSessionRecord candidate) {
-        return original != null
-                && original.getRequest().getScope().equals(candidate.getSession().getScope())
-                && Objects.equals(original.getRequest().getIsolationKey(),
-                        candidate.getSession().getHarnessSessionId())
-                && free(dataSource, original);
+        return JdbcRepositorySupport.read(dataSource, connection -> {
+            RuntimeBindingRecord original = bindings.selectById(
+                    connection, candidate.getBindingId(), LockMode.NONE, 10);
+            boolean free = original != null
+                    && original.getRequest().getScope().equals(candidate.getSession().getScope())
+                    && Objects.equals(original.getRequest().getIsolationKey(),
+                            candidate.getSession().getHarnessSessionId())
+                    && eligible(original)
+                    && free(connection, original);
+            return new SessionAdmissionPlan(original, free);
+        });
+    }
+
+    private static boolean eligible(RuntimeBindingRecord original) {
+        var request = original.getRequest();
+        var scope = request.getScope();
+        return "session".equals(scope.getIsolationClass())
+                && !HarnessOwnership.sharesRuntimeSessions(request)
+                && scope.getLifecycleAuthority() == null
+                && request.getIsolationKey() != null;
+    }
+
+    private static boolean free(Connection connection, RuntimeBindingRecord original) throws SQLException {
+        var request = original.getRequest();
+        var scope = request.getScope();
+        return sessionRootExists(connection, scope.getTenantId(), request.getIsolationKey(), LockMode.NONE)
+                && (request.getStorageId() == null
+                        || localOrAbsent(connection, scope.getTenantId(), request.getStorageId()));
     }
 
     static void lockSessionEntry(Connection connection, RuntimeBindingRecord original,

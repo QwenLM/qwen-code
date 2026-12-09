@@ -34,6 +34,7 @@ interface PrAttentionAck {
 export interface PrAttentionState {
   hasConflict: boolean;
   hasFailingCi: boolean;
+  hasPendingCi: boolean;
   failingChecksCount: number;
   failingChecks: string[];
   reviewDecision?: DaemonSessionPrReviewDecision;
@@ -529,6 +530,7 @@ export function derivePrAttention(
     return {
       hasConflict: false,
       hasFailingCi: false,
+      hasPendingCi: false,
       failingChecksCount: 0,
       failingChecks: [],
       hasNewComment: false,
@@ -590,6 +592,7 @@ export function derivePrAttention(
   return {
     hasConflict: activity.mergeable === 'conflicting',
     hasFailingCi: activity.checks === 'failing',
+    hasPendingCi: activity.checks === 'pending',
     failingChecksCount,
     failingChecks,
     ...(activity.reviewDecision

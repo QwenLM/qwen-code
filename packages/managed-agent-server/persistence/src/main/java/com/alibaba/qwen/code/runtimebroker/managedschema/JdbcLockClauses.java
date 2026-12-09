@@ -39,17 +39,17 @@ public final class JdbcLockClauses {
         return "H2".equals(connection.getMetaData().getDatabaseProductName());
     }
 
-    public static String share(JdbcTemplate jdbc) {
+    public static boolean isH2(JdbcTemplate jdbc) {
         DataSource source = jdbc.getDataSource();
         if (source != null) {
             LastDataSource fast = last;
             if (fast != null && fast.source().get() == source) {
-                return fast.h2() ? " FOR UPDATE" : " FOR SHARE";
+                return fast.h2();
             }
             Boolean cached = H2_BY_DATA_SOURCE.get(source);
             if (cached != null) {
                 last = new LastDataSource(new WeakReference<>(source), cached);
-                return cached ? " FOR UPDATE" : " FOR SHARE";
+                return cached;
             }
         }
         Boolean h2 = jdbc.execute((ConnectionCallback<Boolean>) connection -> {
@@ -60,7 +60,11 @@ public final class JdbcLockClauses {
             }
             return detected;
         });
-        return Boolean.TRUE.equals(h2) ? " FOR UPDATE" : " FOR SHARE";
+        return Boolean.TRUE.equals(h2);
+    }
+
+    public static String share(JdbcTemplate jdbc) {
+        return isH2(jdbc) ? " FOR UPDATE" : " FOR SHARE";
     }
 
     public static String share(Connection connection) throws SQLException {
