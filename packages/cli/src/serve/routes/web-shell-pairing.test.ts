@@ -135,6 +135,7 @@ describe('Web Shell pairing', () => {
     expect(logger.info).toHaveBeenCalledWith(
       'request completed',
       expect.objectContaining({ route: 'GET /probe', status: 204 }),
+      { accessLog: true },
     );
   });
 

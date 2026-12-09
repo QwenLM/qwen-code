@@ -1,7 +1,10 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
@@ -9,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -33,10 +37,33 @@ final class AgentStoreRows {
     private final HarnessRules harnessRules;
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
+    private final ManagedTracer tracer;
+
+    String traceparent() {
+        return tracer.currentContext().map(TraceContext::traceparent).orElse(null);
+    }
+
+    String tracestate() {
+        return tracer.currentContext().map(TraceContext::tracestate).orElse(null);
+    }
+
+    static TraceContext readTraceContext(ResultSet result) throws SQLException {
+        return TraceContext.parse(
+                additiveString(result, "traceparent"),
+                additiveString(result, "tracestate"));
+    }
 
     AgentStoreRows(HarnessRules harnessRules,
             JdbcTemplate jdbc,
             ObjectMapper objectMapper) {
+        this(harnessRules, jdbc, objectMapper, null);
+    }
+
+    AgentStoreRows(HarnessRules harnessRules,
+            JdbcTemplate jdbc,
+            ObjectMapper objectMapper,
+            ManagedTracer tracer) {
+        this.tracer = tracer == null ? ManagedTracer.NOOP : tracer;
         this.harnessRules = harnessRules;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
@@ -84,7 +111,8 @@ final class AgentStoreRows {
                         result.getLong("gmt_create"),
                         result.getLong("gmt_modified"),
                         nullableLong(result, "completed_at"),
-                        result.getLong("version"));
+                        result.getLong("version"),
+                        readTraceContext(result));
     }
 
     static final Logger LOG = LoggerFactory.getLogger(
@@ -192,6 +220,14 @@ final class AgentStoreRows {
                         + " session_id = ? AND turn_id = ?",
                 turnMapper, tenantId, sessionId, turnId);
         return rows.stream().findFirst();
+    }
+
+    Optional<LeasedTurn> findLeasedTurn(String tenantId, String sessionId, String turnId) {
+        return jdbc.query("SELECT " + ManagedSchemaProjection.TURN.columns() + ", dispatch_lease_until >= "
+                        + ManagedSchemaTime.SQL_NOW + " AS lease_live FROM ma_turn"
+                        + " WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
+                (result, row) -> new LeasedTurn(turnMapper.mapRow(result, row), result.getBoolean("lease_live")),
+                tenantId, sessionId, turnId).stream().findFirst();
     }
 
     Map<String, List<String>> readPermissionRules(String json) {

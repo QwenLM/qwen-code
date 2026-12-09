@@ -342,3 +342,31 @@ export async function openNoFollow(
   }
   return handle;
 }
+
+/**
+ * Reads up to `length` bytes from `handle` starting at `position` into
+ * `buffer`, looping across POSIX short reads until `length` bytes are read or
+ * EOF is reached, and honoring `signal` cancellation between iterations.
+ */
+export async function readRangeAsync(
+  handle: FileHandle,
+  buffer: Buffer,
+  length: number,
+  position: number,
+  signal?: AbortSignal,
+): Promise<number> {
+  signal?.throwIfAborted();
+  let totalRead = 0;
+  while (totalRead < length) {
+    const { bytesRead } = await handle.read(
+      buffer,
+      totalRead,
+      length - totalRead,
+      position + totalRead,
+    );
+    signal?.throwIfAborted();
+    if (bytesRead === 0) break;
+    totalRead += bytesRead;
+  }
+  return totalRead;
+}

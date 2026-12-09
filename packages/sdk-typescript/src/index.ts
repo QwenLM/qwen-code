@@ -165,6 +165,7 @@ export {
   type DaemonAvailableCommand,
   type DaemonBrand,
   type DaemonCapabilities,
+  type DaemonCapabilitiesPolicy,
   type DaemonEnvCell,
   type DaemonEnvKind,
   type DaemonErrorKind,
