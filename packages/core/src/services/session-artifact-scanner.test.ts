@@ -2439,6 +2439,55 @@ describe.skipIf(!hasRealBinary)(
       expect(rustMap.get(ids[8]!)?.status).toBe('error');
     });
 
+    it('canonicalizes a duplicate conversation UUID to its first occurrence on both tracks', async () => {
+      const id = randomUUID();
+      const common = {
+        sessionId: id,
+        cwd,
+        timestamp: STAMP,
+        version: '0.29.5',
+      };
+      // `v` appears twice. JS keeps the first entry in its byUuid map while the leaf
+      // advances to the last conversation record, so the active chain is w -> v(first)
+      // and `u1` stays inactive. The artifact hanging off `u1` must therefore be dropped
+      // and only the artifact on the active leaf survives. Without the adjacency guard
+      // Rust would walk onto the later duplicate `v`, activate `u1`, and keep both.
+      const records = [
+        { ...common, uuid: 'v', parentUuid: null, type: 'user' },
+        { ...common, uuid: 'u1', parentUuid: 'v', type: 'assistant' },
+        makeArtifactEventRecord(id, cwd, {
+          uuid: 'art-abandoned',
+          parentUuid: 'u1',
+          sequence: 1,
+          workspacePath: 'abandoned.md',
+        }),
+        { ...common, uuid: 'v', parentUuid: 'u1', type: 'assistant' },
+        { ...common, uuid: 'w', parentUuid: 'v', type: 'assistant' },
+        makeArtifactEventRecord(id, cwd, {
+          uuid: 'art-active',
+          parentUuid: 'w',
+          sequence: 2,
+          workspacePath: 'active.md',
+        }),
+      ];
+      const filePath = path.join(chatsDir, `${id}.jsonl`);
+      await fs.writeFile(
+        filePath,
+        records.map((r) => JSON.stringify(r)).join('\n') + '\n',
+      );
+
+      const outcome = await assertSingleParity(id);
+      expect(outcome.ok).toBe(true);
+      if (outcome.ok) {
+        const snap = outcome.value as {
+          artifacts: Array<{ workspacePath?: string }>;
+        };
+        expect(snap.artifacts.map((a) => a.workspacePath)).toEqual([
+          'active.md',
+        ]);
+      }
+    });
+
     it('reuses one batch worker scratch across files without gluing an unterminated tail into the next file', async () => {
       const record = (id: string, uuid: string, parentUuid: string | null) =>
         JSON.stringify({
@@ -2451,9 +2500,10 @@ describe.skipIf(!hasRealBinary)(
           type: 'user',
         });
 
-      // Largest-first scheduling with `threads: 1` makes the order deterministic: the
-      // padded file is scanned first and leaves a complete-but-unterminated record in the
-      // worker's `pending` buffer; `reset_for_next_file` must clear it before the next file.
+      // Both files end with a complete-but-unterminated record, so whichever one the
+      // single worker scans second is the one that must not inherit the first one's
+      // `pending` tail. The invariant therefore does not depend on the batch's scheduling
+      // order: flipping the largest-first sort still exercises `reset_for_next_file`.
       const tailId = randomUUID();
       const tailFile = path.join(chatsDir, `${tailId}.jsonl`);
       const tailPadding = record(tailId, 'pad', null).replace(
@@ -2471,7 +2521,7 @@ describe.skipIf(!hasRealBinary)(
       const cleanFile = path.join(chatsDir, `${cleanId}.jsonl`);
       await fs.writeFile(
         cleanFile,
-        `${record(cleanId, 'u1', null)}\n${record(cleanId, 'u2', 'u1')}\n`,
+        `${record(cleanId, 'u1', null)}\n${record(cleanId, 'u2', 'u1')}`,
       );
 
       const targets = [];
@@ -2489,21 +2539,19 @@ describe.skipIf(!hasRealBinary)(
           expectedIno: st.ino,
         });
       }
-      expect(targets[0]!.expectedSize).toBeGreaterThan(
-        targets[1]!.expectedSize,
-      );
-
       const raw = await scanSessionArtifactsBatchWithRust(targets, {
         threads: 1,
       });
       expect(raw?.get(tailFile)?.status).toBe('ok');
       expect(raw?.get(cleanFile)?.status).toBe('ok');
-      if (raw?.get(cleanFile)?.status === 'ok') {
-        expect(raw.get(cleanFile)).toMatchObject({
-          artifactParentUuid: 'u2',
-          artifactRecords: [],
-        });
-      }
+      expect(raw?.get(tailFile)).toMatchObject({
+        artifactParentUuid: 'u1',
+        artifactRecords: [],
+      });
+      expect(raw?.get(cleanFile)).toMatchObject({
+        artifactParentUuid: 'u2',
+        artifactRecords: [],
+      });
 
       for (const id of [tailId, cleanId]) {
         const outcome = await assertSingleParity(id);
