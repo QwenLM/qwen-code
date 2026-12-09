@@ -895,7 +895,7 @@ describe('_runHousekeepingForTesting (empty-projects cleanup)', () => {
     expect(fs.existsSync(unrelatedDir)).toBe(false);
   });
 
-  it('skips writing the throttle marker when empty-projects cleanup fails to complete', async () => {
+  it('skips writing the throttle marker when empty-projects cleanup fails at the root level', async () => {
     // Replace projectsRoot with a regular file so opendir fails with ENOTDIR
     // and cleanupEmptyProjectDirs returns completed=false.
     fs.rmSync(projectsRoot, { recursive: true, force: true });
@@ -908,6 +908,44 @@ describe('_runHousekeepingForTesting (empty-projects cleanup)', () => {
         _getEmptyProjectsMarkerPathForTesting(qwenHome, projectsRoot),
       ),
     ).toBe(false);
+  });
+
+  it('still writes the throttle marker and uses normal delay after a per-entry EACCES error', async () => {
+    const old = new Date(Date.now() - 3 * MS_PER_DAY);
+    const unreadable = mkEmptyProject('-tmp-eacces-entry', old);
+    const unreadableChats = path.join(unreadable, 'chats');
+
+    const realReaddir = fs.promises.readdir.bind(fs.promises);
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir').mockImplementation(((
+      target: fs.PathLike,
+      options?: unknown,
+    ) => {
+      if (String(target) === unreadableChats) {
+        const err = new Error('permission denied') as NodeJS.ErrnoException;
+        err.code = 'EACCES';
+        return Promise.reject(err);
+      }
+      return realReaddir(target, options as never);
+    }) as typeof fs.promises.readdir);
+
+    try {
+      await _runHousekeepingForTesting(makeConfig('current'), makeSettings(30));
+    } finally {
+      readdirSpy.mockRestore();
+    }
+
+    expect(fs.existsSync(unreadableChats)).toBe(true);
+    expect(
+      fs.existsSync(
+        _getEmptyProjectsMarkerPathForTesting(qwenHome, projectsRoot),
+      ),
+    ).toBe(true);
+
+    // With all markers written, next startup uses the normal 10-minute delay
+    // instead of permanently falling back to 60s catch-up.
+    await expect(
+      _getFirstPassDelayForTesting(makeConfig('current'), makeSettings(30)),
+    ).resolves.toBe(10 * 60 * 1000);
   });
 });
 

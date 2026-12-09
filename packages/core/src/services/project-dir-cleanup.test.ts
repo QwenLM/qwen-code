@@ -14,7 +14,12 @@ import {
   MIN_EMPTY_PROJECT_DIR_AGE_MS,
 } from './project-dir-cleanup.js';
 import { getProjectKey, sanitizeCwd } from '../utils/paths.js';
-import { registerSession, unregisterSession } from './session-registry.js';
+import {
+  getSessionRegistryDir,
+  registerSession,
+  resetRegisteredRecordPathForTest,
+  unregisterSession,
+} from './session-registry.js';
 
 const MS_PER_MINUTE = 60 * 1000;
 const MS_PER_HOUR = 60 * MS_PER_MINUTE;
@@ -48,11 +53,13 @@ describe('cleanupEmptyProjectDirs', () => {
   let qwenHome: string;
   let projectsDir: string;
   let externalDir: string;
-  const fixedNow = Date.UTC(2026, 11, 9, 12, 0, 0);
-  const oldDate = new Date(fixedNow - 3 * MS_PER_DAY);
-  const recentDate = new Date(fixedNow - 2 * MS_PER_HOUR);
+  let oldDate: Date;
+  let recentDate: Date;
 
   beforeEach(() => {
+    const now = Date.now();
+    oldDate = new Date(now - 3 * MS_PER_DAY);
+    recentDate = new Date(now - 2 * MS_PER_HOUR);
     qwenHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-proj-cleanup-'));
     projectsDir = path.join(qwenHome, 'projects');
     externalDir = fs.mkdtempSync(
@@ -61,9 +68,11 @@ describe('cleanupEmptyProjectDirs', () => {
     fs.mkdirSync(projectsDir, { recursive: true });
     vi.stubEnv('QWEN_HOME', qwenHome);
     vi.stubEnv('QWEN_RUNTIME_DIR', qwenHome);
+    resetRegisteredRecordPathForTest();
   });
 
   afterEach(() => {
+    resetRegisteredRecordPathForTest();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     fs.rmSync(qwenHome, { recursive: true, force: true });
@@ -91,10 +100,7 @@ describe('cleanupEmptyProjectDirs', () => {
       recentDate,
     );
 
-    const result = await cleanupEmptyProjectDirs({
-      projectsDir,
-      now: fixedNow,
-    });
+    const result = await cleanupEmptyProjectDirs({ projectsDir });
 
     expect(result).toEqual({
       scanned: 4,
@@ -156,10 +162,7 @@ describe('cleanupEmptyProjectDirs', () => {
     const strayFile = path.join(projectsDir, 'stray.txt');
     fs.writeFileSync(strayFile, 'keep');
 
-    const result = await cleanupEmptyProjectDirs({
-      projectsDir,
-      now: fixedNow,
-    });
+    const result = await cleanupEmptyProjectDirs({ projectsDir });
 
     expect(result).toEqual({
       scanned: 5,
@@ -192,10 +195,7 @@ describe('cleanupEmptyProjectDirs', () => {
     fs.symlinkSync(externalEmpty, path.join(withNestedSymlink, 'chats'));
     fs.utimesSync(withNestedSymlink, oldDate, oldDate);
 
-    const result = await cleanupEmptyProjectDirs({
-      projectsDir,
-      now: fixedNow,
-    });
+    const result = await cleanupEmptyProjectDirs({ projectsDir });
 
     expect(result).toEqual({
       scanned: 2,
@@ -211,6 +211,56 @@ describe('cleanupEmptyProjectDirs', () => {
     expect(fs.existsSync(externalEmpty)).toBe(true);
   });
 
+  it('blocks a Dirent-says-directory to lstat-says-symlink swap before descending into external dirs', async () => {
+    const externalTree = path.join(externalDir, 'external-tree');
+    const externalNestedEmpty = path.join(externalTree, 'victim-empty');
+    fs.mkdirSync(externalNestedEmpty, { recursive: true });
+    setDirMtimeRecursive(externalTree, oldDate);
+
+    const swapped = mkProjectTree(
+      projectsDir,
+      '-tmp-swapped-symlink',
+      [],
+      oldDate,
+    );
+    const swappedLink = path.join(swapped, 'chats');
+    fs.symlinkSync(externalTree, swappedLink);
+    // Age the symlink's own lstat mtime so only the isSymbolicLink() guard
+    // (not the freshness check) blocks descending into externalTree.
+    fs.lutimesSync(swappedLink, oldDate, oldDate);
+    fs.utimesSync(swapped, oldDate, oldDate);
+
+    const realReaddir = fs.promises.readdir.bind(fs.promises);
+    vi.spyOn(fs.promises, 'readdir').mockImplementation(((
+      target: fs.PathLike,
+      options?: unknown,
+    ) => {
+      if (String(target) === swapped) {
+        const fakeDirDirent = {
+          name: 'chats',
+          isDirectory: () => true,
+          isSymbolicLink: () => false,
+        } as unknown as fs.Dirent;
+        return Promise.resolve([fakeDirDirent]);
+      }
+      return realReaddir(target, options as never);
+    }) as typeof fs.promises.readdir);
+
+    const result = await cleanupEmptyProjectDirs({ projectsDir });
+
+    expect(result).toEqual({
+      scanned: 1,
+      removed: 0,
+      skipped: 1,
+      errors: 0,
+      completed: true,
+    });
+    expect(fs.existsSync(externalNestedEmpty)).toBe(true);
+    expect(fs.lstatSync(path.join(swapped, 'chats')).isSymbolicLink()).toBe(
+      true,
+    );
+  });
+
   it('preserves a project directory when any nested empty subdirectory has a recent mtime', async () => {
     const projectDir = mkProjectTree(
       projectsDir,
@@ -218,14 +268,10 @@ describe('cleanupEmptyProjectDirs', () => {
       ['chats', 'workflows'],
       oldDate,
     );
-    // Keep projectDir and workflows old, but touch chats recently.
     fs.utimesSync(path.join(projectDir, 'chats'), recentDate, recentDate);
     fs.utimesSync(projectDir, oldDate, oldDate);
 
-    const result = await cleanupEmptyProjectDirs({
-      projectsDir,
-      now: fixedNow,
-    });
+    const result = await cleanupEmptyProjectDirs({ projectsDir });
 
     expect(result.removed).toBe(0);
     expect(result.skipped).toBe(1);
@@ -234,24 +280,23 @@ describe('cleanupEmptyProjectDirs', () => {
   });
 
   it('clamps cutoffDate to the 1-hour minimum safety floor', async () => {
+    const now = Date.now();
     const tooFresh = mkProjectTree(
       projectsDir,
       '-tmp-30m-old',
       ['chats'],
-      new Date(fixedNow - 30 * MS_PER_MINUTE),
+      new Date(now - 30 * MS_PER_MINUTE),
     );
     const pastFloor = mkProjectTree(
       projectsDir,
       '-tmp-2h-old',
       ['chats'],
-      new Date(fixedNow - 2 * MS_PER_HOUR),
+      new Date(now - 2 * MS_PER_HOUR),
     );
 
-    // Caller asks for a future cutoff; hard floor must still protect < 1h dirs.
     const result = await cleanupEmptyProjectDirs({
       projectsDir,
-      cutoffDate: new Date(fixedNow + MS_PER_HOUR),
-      now: fixedNow,
+      cutoffDate: new Date(now + MS_PER_HOUR),
     });
 
     expect(MIN_EMPTY_PROJECT_DIR_AGE_MS).toBe(MS_PER_HOUR);
@@ -311,7 +356,6 @@ describe('cleanupEmptyProjectDirs', () => {
         dotDotNamed,
       ],
       excludeProjectRoots: [workspaceRoot],
-      now: fixedNow,
     });
 
     expect(result).toEqual({
@@ -329,19 +373,27 @@ describe('cleanupEmptyProjectDirs', () => {
     expect(fs.existsSync(reclaimable)).toBe(false);
   });
 
-  it('protects live sessions from session-registry by default', async () => {
-    const liveWorkspace = path.join(externalDir, 'live-workspace');
-    fs.mkdirSync(liveWorkspace, { recursive: true });
+  it('protects live registered sessions including worktree storage anchors (projectRoot) and releases them after unregister', async () => {
+    const worktreeCwd = path.join(externalDir, 'wt-branch');
+    const storageAnchor = path.join(externalDir, 'main-repo');
+    fs.mkdirSync(worktreeCwd, { recursive: true });
+    fs.mkdirSync(storageAnchor, { recursive: true });
 
-    const liveSanitized = mkProjectTree(
+    const wtSanitized = mkProjectTree(
       projectsDir,
-      sanitizeCwd(liveWorkspace),
+      sanitizeCwd(worktreeCwd),
       ['chats'],
       oldDate,
     );
-    const liveMemory = mkProjectTree(
+    const anchorSanitized = mkProjectTree(
       projectsDir,
-      getProjectKey(liveWorkspace),
+      sanitizeCwd(storageAnchor),
+      ['chats'],
+      oldDate,
+    );
+    const anchorMemory = mkProjectTree(
+      projectsDir,
+      getProjectKey(storageAnchor),
       ['memory'],
       oldDate,
     );
@@ -353,34 +405,193 @@ describe('cleanupEmptyProjectDirs', () => {
     );
 
     const registration = await registerSession({
-      sessionId: 'live-session-19600',
-      cwd: liveWorkspace,
+      sessionId: 'live-worktree-19600',
+      cwd: worktreeCwd,
+      projectRoot: storageAnchor,
       kind: 'tui',
       slot: 'own',
     });
     expect(registration.registered).toBe(true);
     try {
-      const protectedRun = await cleanupEmptyProjectDirs({
-        projectsDir,
-        now: fixedNow,
-      });
+      const protectedRun = await cleanupEmptyProjectDirs({ projectsDir });
       expect(protectedRun.removed).toBe(1);
       expect(fs.existsSync(deadDir)).toBe(false);
-      expect(fs.existsSync(liveSanitized)).toBe(true);
-      expect(fs.existsSync(liveMemory)).toBe(true);
-
-      // With excludeLiveSessions: false, the same empty directories can be swept.
-      const unprotectedRun = await cleanupEmptyProjectDirs({
-        projectsDir,
-        excludeLiveSessions: false,
-        now: fixedNow,
-      });
-      expect(unprotectedRun.removed).toBe(2);
-      expect(fs.existsSync(liveSanitized)).toBe(false);
-      expect(fs.existsSync(liveMemory)).toBe(false);
+      expect(fs.existsSync(wtSanitized)).toBe(true);
+      expect(fs.existsSync(anchorSanitized)).toBe(true);
+      expect(fs.existsSync(anchorMemory)).toBe(true);
     } finally {
       await unregisterSession(registration.slot);
     }
+
+    const afterUnregister = await cleanupEmptyProjectDirs({ projectsDir });
+    expect(afterUnregister.removed).toBe(3);
+    expect(fs.existsSync(wtSanitized)).toBe(false);
+    expect(fs.existsSync(anchorSanitized)).toBe(false);
+    expect(fs.existsSync(anchorMemory)).toBe(false);
+  });
+
+  it('protects foreign pidNs and foreign bootId registry records while ignoring provably dead local records', async () => {
+    const regDir = getSessionRegistryDir();
+    fs.mkdirSync(regDir, { recursive: true });
+
+    const foreignNsAnchor = path.join(externalDir, 'foreign-ns-repo');
+    const foreignBootAnchor = path.join(externalDir, 'foreign-boot-repo');
+    const deadLocalAnchor = path.join(externalDir, 'dead-local-repo');
+
+    const foreignNsDir = mkProjectTree(
+      projectsDir,
+      sanitizeCwd(foreignNsAnchor),
+      ['chats'],
+      oldDate,
+    );
+    const foreignBootDir = mkProjectTree(
+      projectsDir,
+      sanitizeCwd(foreignBootAnchor),
+      ['chats'],
+      oldDate,
+    );
+    const deadLocalDir = mkProjectTree(
+      projectsDir,
+      sanitizeCwd(deadLocalAnchor),
+      ['chats'],
+      oldDate,
+    );
+
+    // Register a real record briefly to learn the host's own pidNs and bootId
+    // so our synthetic dead-local record matches our namespace+boot while the
+    // foreign records deliberately differ.
+    const probe = await registerSession({
+      sessionId: 'probe-19600',
+      cwd: externalDir,
+      kind: 'tui',
+      slot: 'own',
+    });
+    expect(probe.registered).toBe(true);
+    const probeFile = path.join(regDir, `${process.pid}-${probe.slot}.json`);
+    const probeRecord = JSON.parse(fs.readFileSync(probeFile, 'utf8')) as {
+      pidNs: number | null;
+      procStart: string | null;
+    };
+    await unregisterSession(probe.slot);
+
+    const deadPid = 999_999_999;
+    // Foreign PID namespace record (e.g. sibling container sharing $HOME).
+    fs.writeFileSync(
+      path.join(regDir, `${deadPid}-aaaaaaaa.json`),
+      JSON.stringify({
+        schemaVersion: 1,
+        pid: deadPid,
+        procStart: probeRecord.procStart,
+        pidNs: (probeRecord.pidNs ?? 1000) + 98765,
+        sessionId: 'foreign-ns',
+        cwd: '/container/wt',
+        projectRoot: foreignNsAnchor,
+        name: 'foreign-ns',
+        startedAt: Date.now(),
+        qwenVersion: null,
+      }),
+    );
+    // Foreign boot record (e.g. another machine sharing $HOME over NFS).
+    fs.writeFileSync(
+      path.join(regDir, `${deadPid}-bbbbbbbb.json`),
+      JSON.stringify({
+        schemaVersion: 1,
+        pid: deadPid,
+        procStart: '00000000-0000-0000-0000-000000000000:1',
+        pidNs: probeRecord.pidNs,
+        sessionId: 'foreign-boot',
+        cwd: '/other-host/wt',
+        projectRoot: foreignBootAnchor,
+        name: 'foreign-boot',
+        startedAt: Date.now(),
+        qwenVersion: null,
+      }),
+    );
+    // Provably dead local record (same pidNs + same bootId, non-existent PID).
+    fs.writeFileSync(
+      path.join(regDir, `${deadPid}-cccccccc.json`),
+      JSON.stringify({
+        schemaVersion: 1,
+        pid: deadPid,
+        procStart: probeRecord.procStart,
+        pidNs: probeRecord.pidNs,
+        sessionId: 'dead-local',
+        cwd: deadLocalAnchor,
+        projectRoot: deadLocalAnchor,
+        name: 'dead-local',
+        startedAt: Date.now(),
+        qwenVersion: null,
+      }),
+    );
+
+    const result = await cleanupEmptyProjectDirs({ projectsDir });
+    expect(result).toEqual({
+      scanned: 3,
+      removed: 1,
+      skipped: 2,
+      errors: 0,
+      completed: true,
+    });
+    expect(fs.existsSync(foreignNsDir)).toBe(true);
+    expect(fs.existsSync(foreignBootDir)).toBe(true);
+    expect(fs.existsSync(deadLocalDir)).toBe(false);
+  });
+
+  it('fails closed when the session registry is unreadable or holds an unsupported schema version', async () => {
+    const victim = mkProjectTree(
+      projectsDir,
+      '-tmp-victim',
+      ['chats'],
+      oldDate,
+    );
+    const regDir = getSessionRegistryDir();
+
+    // Non-directory registry path triggers a real kernel ENOTDIR on every OS.
+    fs.writeFileSync(regDir, 'not-a-directory');
+    const enotdirResult = await cleanupEmptyProjectDirs({ projectsDir });
+    expect(enotdirResult).toEqual({
+      scanned: 0,
+      removed: 0,
+      skipped: 0,
+      errors: 1,
+      completed: false,
+    });
+    expect(fs.existsSync(victim)).toBe(true);
+    fs.unlinkSync(regDir);
+
+    // Real kernel EACCES on non-root POSIX hosts.
+    fs.mkdirSync(regDir, { recursive: true });
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      fs.chmodSync(regDir, 0o000);
+      try {
+        const eaccesResult = await cleanupEmptyProjectDirs({ projectsDir });
+        expect(eaccesResult).toEqual({
+          scanned: 0,
+          removed: 0,
+          skipped: 0,
+          errors: 1,
+          completed: false,
+        });
+        expect(fs.existsSync(victim)).toBe(true);
+      } finally {
+        fs.chmodSync(regDir, 0o700);
+      }
+    }
+
+    // Unsupported newer schema record also fails closed.
+    fs.writeFileSync(
+      path.join(regDir, '424242.json'),
+      JSON.stringify({ schemaVersion: 999, pid: 424242 }),
+    );
+    const newerSchemaResult = await cleanupEmptyProjectDirs({ projectsDir });
+    expect(newerSchemaResult).toEqual({
+      scanned: 0,
+      removed: 0,
+      skipped: 0,
+      errors: 1,
+      completed: false,
+    });
+    expect(fs.existsSync(victim)).toBe(true);
   });
 
   it('fails closed on subtrees deeper than the depth cap or wider than the dir cap', async () => {
@@ -404,10 +615,7 @@ describe('cleanupEmptyProjectDirs', () => {
       oldDate,
     );
 
-    const result = await cleanupEmptyProjectDirs({
-      projectsDir,
-      now: fixedNow,
-    });
+    const result = await cleanupEmptyProjectDirs({ projectsDir });
 
     expect(result).toEqual({
       scanned: 3,
@@ -421,62 +629,11 @@ describe('cleanupEmptyProjectDirs', () => {
     expect(fs.existsSync(allowedDepth)).toBe(false);
   });
 
-  it('bounds scans with maxEntries and reports completed accurately', async () => {
-    for (let i = 0; i < 5; i++) {
-      mkProjectTree(projectsDir, `-tmp-batch-${i}`, ['chats'], oldDate);
-    }
-
-    const first = await cleanupEmptyProjectDirs({
-      projectsDir,
-      maxEntries: 3,
-      now: fixedNow,
-    });
-    expect(first).toEqual({
-      scanned: 3,
-      removed: 3,
-      skipped: 0,
-      errors: 0,
-      completed: false,
-    });
-
-    // Exact boundary: 2 remaining entries with maxEntries: 2 -> completed: true.
-    const second = await cleanupEmptyProjectDirs({
-      projectsDir,
-      maxEntries: 2,
-      now: fixedNow,
-    });
-    expect(second).toEqual({
-      scanned: 2,
-      removed: 2,
-      skipped: 0,
-      errors: 0,
-      completed: true,
-    });
-    expect(fs.readdirSync(projectsDir)).toEqual([]);
-  });
-
-  it('handles AbortSignal, missing dir, non-directory root, and invalid inputs fail-closed', async () => {
-    const empty = mkProjectTree(projectsDir, '-tmp-abort', ['chats'], oldDate);
-    const controller = new AbortController();
-    controller.abort();
-
-    const aborted = await cleanupEmptyProjectDirs({
-      projectsDir,
-      signal: controller.signal,
-      now: fixedNow,
-    });
-    expect(aborted).toEqual({
-      scanned: 0,
-      removed: 0,
-      skipped: 0,
-      errors: 0,
-      completed: false,
-    });
-    expect(fs.existsSync(empty)).toBe(true);
+  it('handles missing dir, non-directory root, and invalid cutoffDate fail-closed', async () => {
+    const empty = mkProjectTree(projectsDir, '-tmp-keep', ['chats'], oldDate);
 
     const missing = await cleanupEmptyProjectDirs({
       projectsDir: path.join(qwenHome, 'does-not-exist'),
-      now: fixedNow,
     });
     expect(missing).toEqual({
       scanned: 0,
@@ -488,29 +645,17 @@ describe('cleanupEmptyProjectDirs', () => {
 
     const filePath = path.join(qwenHome, 'not-a-dir');
     fs.writeFileSync(filePath, 'x');
-    const notADir = await cleanupEmptyProjectDirs({
-      projectsDir: filePath,
-      now: fixedNow,
-    });
+    const notADir = await cleanupEmptyProjectDirs({ projectsDir: filePath });
     expect(notADir.completed).toBe(false);
     expect(notADir.errors).toBe(1);
 
     const badDate = await cleanupEmptyProjectDirs({
       projectsDir,
       cutoffDate: new Date(Number.NaN),
-      now: fixedNow,
     });
     expect(badDate.completed).toBe(false);
     expect(badDate.errors).toBe(1);
     expect(fs.existsSync(empty)).toBe(true);
-
-    const badLimit = await cleanupEmptyProjectDirs({
-      projectsDir,
-      maxEntries: 0,
-      now: fixedNow,
-    });
-    expect(badLimit.completed).toBe(false);
-    expect(badLimit.errors).toBe(1);
   });
 
   it('aborts removal atomically without deleting data when a concurrent writer populates the directory before rmdir', async () => {
@@ -537,10 +682,7 @@ describe('cleanupEmptyProjectDirs', () => {
       return realRmdir(target);
     });
 
-    const result = await cleanupEmptyProjectDirs({
-      projectsDir,
-      now: fixedNow,
-    });
+    const result = await cleanupEmptyProjectDirs({ projectsDir });
 
     expect(result).toEqual({
       scanned: 2,
@@ -553,7 +695,7 @@ describe('cleanupEmptyProjectDirs', () => {
     expect(fs.readFileSync(racedMeta, 'utf8')).toBe('{"version":1}');
   });
 
-  it('fails closed and marks completed=false on non-ENOENT directory read errors', async () => {
+  it('keeps an unreadable per-entry subdir, reclaims healthy siblings, and still completes the pass', async () => {
     const unreadable = mkProjectTree(
       projectsDir,
       '-tmp-unreadable',
@@ -561,6 +703,12 @@ describe('cleanupEmptyProjectDirs', () => {
       oldDate,
     );
     const unreadableChats = path.join(unreadable, 'chats');
+    const healthy = mkProjectTree(
+      projectsDir,
+      '-tmp-healthy',
+      ['chats'],
+      oldDate,
+    );
 
     const realReaddir = fs.promises.readdir.bind(fs.promises);
     vi.spyOn(fs.promises, 'readdir').mockImplementation(((
@@ -575,18 +723,16 @@ describe('cleanupEmptyProjectDirs', () => {
       return realReaddir(target, options as never);
     }) as typeof fs.promises.readdir);
 
-    const result = await cleanupEmptyProjectDirs({
-      projectsDir,
-      now: fixedNow,
-    });
+    const result = await cleanupEmptyProjectDirs({ projectsDir });
 
     expect(result).toEqual({
-      scanned: 1,
-      removed: 0,
+      scanned: 2,
+      removed: 1,
       skipped: 0,
       errors: 1,
-      completed: false,
+      completed: true,
     });
     expect(fs.existsSync(unreadableChats)).toBe(true);
+    expect(fs.existsSync(healthy)).toBe(false);
   });
 });

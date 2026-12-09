@@ -197,6 +197,11 @@ export interface SessionRegistryRecord {
   pidNs: number | null;
   sessionId: string;
   cwd: string;
+  /**
+   * Storage anchor (`config.storage.getProjectRoot()`), which may differ from
+   * `cwd` in worktree-isolated sessions (`storageTargetDir ?? targetDir`).
+   */
+  projectRoot?: string;
   /** Short human-facing label, unique-ish per session. */
   name: string;
   /** Epoch milliseconds. */
@@ -238,6 +243,8 @@ export interface SessionRegistryRecord {
 export interface RegisterSessionFields {
   sessionId: string;
   cwd: string;
+  /** Storage anchor (`config.storage.getProjectRoot()`) when distinct from `cwd`. */
+  projectRoot?: string;
   qwenVersion?: string | null;
   /** What is registering. Defaults to `tui`, the only historical writer. */
   kind?: SessionKind;
@@ -478,6 +485,7 @@ export async function registerSession(
     pidNs,
     sessionId: fields.sessionId,
     cwd: fields.cwd,
+    ...(fields.projectRoot ? { projectRoot: fields.projectRoot } : {}),
     name: resolveSessionName(fields),
     startedAt: Date.now(),
     qwenVersion: fields.qwenVersion ?? null,
@@ -794,6 +802,72 @@ export async function listLiveSessions(): Promise<SessionRegistryRecord[]> {
 }
 
 /**
+ * Read-only fail-closed reader of storage roots (`cwd` and `projectRoot`) for
+ * sessions that may still be live.
+ *
+ * Unlike `listLiveSessions()` (which is never-throws and filters to this PID
+ * namespace and boot), this reader:
+ * - throws on any non-ENOENT registry directory read error, per-record
+ *   transient read error (`read-error`), or newer-schema record
+ *   (`unsupported-version`) so destructive maintenance fails closed;
+ * - retains records from foreign PID namespaces or other boots (shared `$HOME`
+ *   / containers) without attempting local PID liveness checks or sweeping;
+ * - skips only records provably dead in this PID namespace and boot;
+ * - never unlinks or mutates registry files.
+ */
+export async function listSessionStorageRoots(): Promise<string[]> {
+  const dir = getSessionRegistryDir();
+  let entries: string[];
+  try {
+    entries = await fs.readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return [];
+    }
+    throw error;
+  }
+
+  const ownNamespace = readPidNamespaceId();
+  const ownBootId = readLocalBootId();
+  const roots = new Set<string>();
+
+  await Promise.all(
+    entries.map(async (name) => {
+      if (!RECORD_FILENAME.test(name)) return;
+      const filePath = path.join(dir, name);
+      const read = await readRecord(filePath);
+      if (read.status === 'read-error') {
+        throw new Error(`Unreadable session registry record: ${name}`);
+      }
+      if (read.status === 'unsupported-version') {
+        throw new Error(`Unsupported session registry schema in: ${name}`);
+      }
+      if (read.status !== 'ok') return;
+
+      const record = read.record;
+      const sameNamespace = record.pidNs === ownNamespace;
+      const recordBootId =
+        record.procStart === null ? null : bootIdOf(record.procStart);
+      const sameBoot =
+        recordBootId === null ||
+        (ownBootId !== null && recordBootId === ownBootId);
+      const filenameMatchesPid = pidOfRecordFilename(name) === record.pid;
+      const provablyLocalDead =
+        filenameMatchesPid &&
+        sameNamespace &&
+        sameBoot &&
+        !isSameProcess(record.pid, record.procStart);
+      if (provablyLocalDead) return;
+
+      if (record.cwd) roots.add(record.cwd);
+      if (record.projectRoot) roots.add(record.projectRoot);
+    }),
+  );
+
+  return [...roots];
+}
+
+/**
  * True when a record found at this process's path was written from this
  * PID namespace and this boot. The path is keyed by PID alone, and PID
  * numbers collide across both boundaries; these are the fields a
@@ -929,6 +1003,7 @@ async function readRecord(filePath: string): Promise<ReadRecordResult> {
 
   const procStart = value['procStart'];
   const pidNs = value['pidNs'];
+  const projectRoot = value['projectRoot'];
   const qwenVersion = value['qwenVersion'];
   const kind = value['kind'];
   const ipcPath = value['ipcPath'];
@@ -943,6 +1018,9 @@ async function readRecord(filePath: string): Promise<ReadRecordResult> {
       pidNs: typeof pidNs === 'number' && Number.isFinite(pidNs) ? pidNs : null,
       sessionId,
       cwd,
+      ...(typeof projectRoot === 'string' && projectRoot.length > 0
+        ? { projectRoot }
+        : {}),
       name,
       startedAt,
       qwenVersion: typeof qwenVersion === 'string' ? qwenVersion : null,

@@ -1548,12 +1548,12 @@ export class ChatRecordingService {
 
   private ensureChatsDir(): string {
     const chatsDir = path.join(this.config.storage.getProjectDir(), 'chats');
-    if (this.chatsDirEnsured) return chatsDir;
+    if (this.chatsDirEnsured && fs.existsSync(chatsDir)) return chatsDir;
     try {
       fs.mkdirSync(chatsDir, { recursive: true });
       this.chatsDirEnsured = true;
     } catch {
-      // The file creation below reports the actionable error.
+      this.chatsDirEnsured = false;
     }
     return chatsDir;
   }
@@ -1659,16 +1659,21 @@ export class ChatRecordingService {
     return filePath;
   }
 
-  private createConversationFile(filePath: string): void {
+  private createConversationFile(filePath: string, retried = false): void {
     try {
       fs.writeFileSync(filePath, '', { flag: 'wx', encoding: 'utf8' });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new Error(
-          `Failed to create conversation file at ${filePath}: ${message}`,
-        );
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') return;
+      if (code === 'ENOENT' && !retried && this.chatsDirEnsured) {
+        this.chatsDirEnsured = false;
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        return this.createConversationFile(filePath, true);
       }
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Failed to create conversation file at ${filePath}: ${message}`,
+      );
     }
   }
 

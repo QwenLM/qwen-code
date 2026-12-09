@@ -18,38 +18,15 @@ export interface CleanupResult {
   errors: number;
 }
 
-export interface CleanupToolResultsOptions {
-  /** Project temp directory path to keep from empty-directory removal. */
-  excludeProjectTempDir?: string;
-  /** Injectable current timestamp (ms since epoch) for deterministic tests. */
-  now?: number;
-}
-
 function getErrnoCode(error: unknown): string | undefined {
   return error && typeof error === 'object' && 'code' in error
     ? String((error as NodeJS.ErrnoException).code)
     : undefined;
 }
 
-function normalizePathKey(targetPath: string): string {
-  const resolved = path.resolve(targetPath);
-  return process.platform === 'win32' || process.platform === 'darwin'
-    ? resolved.toLowerCase()
-    : resolved;
-}
-
-async function safeRealpath(targetPath: string): Promise<string | undefined> {
-  try {
-    return await fs.realpath(targetPath);
-  } catch {
-    return undefined;
-  }
-}
-
 export async function cleanupOldToolResults(
   globalTempDir: string,
   maxAgeMs: number,
-  options: CleanupToolResultsOptions = {},
 ): Promise<CleanupResult> {
   const result: CleanupResult = {
     filesDeleted: 0,
@@ -58,8 +35,7 @@ export async function cleanupOldToolResults(
     errors: 0,
   };
 
-  const now = options.now ?? Date.now();
-  if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0 || !Number.isFinite(now)) {
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0) {
     return result;
   }
 
@@ -71,14 +47,7 @@ export async function cleanupOldToolResults(
     return result;
   }
 
-  const excludedKeys = new Set<string>();
-  if (options.excludeProjectTempDir) {
-    excludedKeys.add(normalizePathKey(options.excludeProjectTempDir));
-    const realExcluded = await safeRealpath(options.excludeProjectTempDir);
-    if (realExcluded) {
-      excludedKeys.add(normalizePathKey(realExcluded));
-    }
-  }
+  const now = Date.now();
 
   for (const projectHash of projectDirs) {
     const projectDir = path.join(globalTempDir, projectHash);
@@ -123,18 +92,6 @@ export async function cleanupOldToolResults(
     if (!PROJECT_TEMP_HASH_RE.test(projectHash)) {
       continue;
     }
-
-    let excluded = excludedKeys.has(normalizePathKey(projectDir));
-    if (!excluded && excludedKeys.size > 0) {
-      const realProjectDir = await safeRealpath(projectDir);
-      if (
-        realProjectDir &&
-        excludedKeys.has(normalizePathKey(realProjectDir))
-      ) {
-        excluded = true;
-      }
-    }
-    if (excluded) continue;
 
     if (toolResultsIsRealDir && toolResultsWasOld) {
       await tryRemoveEmptyDir(toolResultsDir, result);

@@ -9,13 +9,16 @@ import * as path from 'node:path';
 import { Storage } from '../config/storage.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getProjectKey, sanitizeCwd } from '../utils/paths.js';
-import { listLiveSessions } from './session-registry.js';
+import { listSessionStorageRoots } from './session-registry.js';
 
 const debugLogger = createDebugLogger('PROJECT_DIR_CLEANUP');
 
 export const DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const MIN_EMPTY_PROJECT_DIR_AGE_MS = 60 * 60 * 1000;
 
+// Depth counts the project directory itself as 0 (so 4 allows up to 4 nested
+// levels, e.g. chats/archive/...). MAX_SUBTREE_DIRS counts the project root as
+// 1 (allowing up to 31 nested subdirectories) before failing closed.
 const MAX_SUBTREE_DEPTH = 4;
 const MAX_SUBTREE_DIRS = 32;
 const SWEEP_CONCURRENCY = 20;
@@ -27,7 +30,7 @@ export interface CleanupEmptyProjectDirsOptions {
    * Reclaim empty project directories whose entire subtree `mtime` is strictly
    * older than this cutoff. Clamped to at most `now - MIN_EMPTY_PROJECT_DIR_AGE_MS`
    * so freshly initialized sessions are never swept.
-   * Defaults to `new Date(now - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS)`.
+   * Defaults to 24 hours ago.
    */
   cutoffDate?: Date;
   /** Project directory paths under `projectsDir` to never remove. */
@@ -37,17 +40,6 @@ export interface CleanupEmptyProjectDirsOptions {
    * `getProjectKey`) must never be removed.
    */
   excludeProjectRoots?: Iterable<string>;
-  /**
-   * Exclude project directories belonging to live sessions in
-   * `session-registry` (default: `true`).
-   */
-  excludeLiveSessions?: boolean;
-  /** Optional maximum top-level entries to inspect per pass. */
-  maxEntries?: number;
-  /** Optional signal to cancel cleanup cleanly on shutdown. */
-  signal?: AbortSignal;
-  /** Injectable current timestamp (ms since epoch) for deterministic tests. */
-  now?: number;
 }
 
 export interface EmptyProjectDirCleanupResult {
@@ -151,21 +143,17 @@ async function buildExclusionSet(
     }
   }
 
-  if (options.excludeLiveSessions ?? true) {
-    try {
-      const liveSessions = await listLiveSessions();
-      for (const session of liveSessions) {
-        if (session.cwd) {
-          await addWorkspaceRootExclusions(excludedNames, session.cwd);
-        }
-      }
-    } catch (error) {
-      debugLogger.debug(
-        'Failed to read live sessions; skipping empty project cleanup:',
-        error,
-      );
-      return { excludedNames, ok: false };
+  try {
+    const sessionRoots = await listSessionStorageRoots();
+    for (const root of sessionRoots) {
+      await addWorkspaceRootExclusions(excludedNames, root);
     }
+  } catch (error) {
+    debugLogger.debug(
+      'Failed to read session registry; skipping empty project cleanup:',
+      error,
+    );
+    return { excludedNames, ok: false };
   }
 
   return { excludedNames, ok: true };
@@ -175,16 +163,12 @@ type InspectResult =
   | { kind: 'empty'; postOrderDirs: string[] }
   | { kind: 'skip' }
   | { kind: 'vanished' }
-  | { kind: 'aborted' }
   | { kind: 'error' };
 
 async function inspectEmptyProjectSubtree(
   projectDir: string,
   effectiveCutoffMs: number,
-  signal?: AbortSignal,
 ): Promise<InspectResult> {
-  if (signal?.aborted) return { kind: 'aborted' };
-
   let rootStat;
   try {
     rootStat = await fs.lstat(projectDir);
@@ -207,9 +191,7 @@ async function inspectEmptyProjectSubtree(
   const visit = async (
     dir: string,
     depth: number,
-  ): Promise<'ok' | 'skip' | 'vanished' | 'aborted' | 'error'> => {
-    if (signal?.aborted) return 'aborted';
-
+  ): Promise<'ok' | 'skip' | 'vanished' | 'error'> => {
     let children: Dirent[];
     try {
       children = await fs.readdir(dir, { withFileTypes: true });
@@ -218,7 +200,6 @@ async function inspectEmptyProjectSubtree(
     }
 
     for (const child of children) {
-      if (signal?.aborted) return 'aborted';
       // Any non-directory entry (file, symlink, FIFO, socket, etc.) means the
       // project directory is non-empty and must never be reclaimed.
       if (!child.isDirectory()) {
@@ -264,15 +245,13 @@ async function inspectEmptyProjectSubtree(
   return { kind: outcome };
 }
 
-type RemoveOutcome = 'removed' | 'race' | 'vanished' | 'aborted' | 'error';
+type RemoveOutcome = 'removed' | 'race' | 'vanished' | 'error';
 
 async function removeEmptyDirsBottomUp(
   postOrderDirs: readonly string[],
-  signal?: AbortSignal,
 ): Promise<RemoveOutcome> {
   const lastIndex = postOrderDirs.length - 1;
   for (let i = 0; i <= lastIndex; i++) {
-    if (signal?.aborted) return 'aborted';
     const dir = postOrderDirs[i]!;
     try {
       await fs.rmdir(dir);
@@ -301,6 +280,10 @@ async function removeEmptyDirsBottomUp(
  * Fail-closed invariants:
  * - Never deletes any project directory containing files, metadata, or symlinks.
  * - Never parses `sanitizeCwd` slugs or discriminates by path prefix (e.g. `/tmp`).
+ * - Fails closed when the session registry or any record is unreadable or has
+ *   an unknown newer schema version; excludes live local sessions (including
+ *   peer slots and worktree `projectRoot` storage anchors) as well as foreign
+ *   PID-namespace and foreign-boot records.
  * - Requires every directory in the empty subtree to be older than `effectiveCutoffMs`
  *   (always clamped to at least `MIN_EMPTY_PROJECT_DIR_AGE_MS`).
  * - Uses bottom-up `fs.rmdir()` exclusively so concurrent writes win atomically.
@@ -316,30 +299,12 @@ export async function cleanupEmptyProjectDirs(
     completed: false,
   };
 
-  const now = options.now ?? Date.now();
-  if (!Number.isFinite(now)) {
-    result.errors = 1;
-    return result;
-  }
-
+  const now = Date.now();
   const requestedCutoffMs = options.cutoffDate
     ? options.cutoffDate.getTime()
     : now - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS;
   if (!Number.isFinite(requestedCutoffMs)) {
     result.errors = 1;
-    return result;
-  }
-
-  const maxEntries = options.maxEntries;
-  if (
-    maxEntries !== undefined &&
-    (!Number.isInteger(maxEntries) || maxEntries < 1)
-  ) {
-    result.errors = 1;
-    return result;
-  }
-
-  if (options.signal?.aborted) {
     return result;
   }
 
@@ -365,18 +330,10 @@ export async function cleanupEmptyProjectDirs(
   }
 
   const entries: Dirent[] = [];
-  let hitLimit = false;
   try {
     while (true) {
-      if (options.signal?.aborted) {
-        return result;
-      }
       const entry = await dirHandle.read();
       if (!entry) break;
-      if (maxEntries !== undefined && entries.length >= maxEntries) {
-        hitLimit = true;
-        break;
-      }
       entries.push(entry);
     }
   } catch (error) {
@@ -404,14 +361,9 @@ export async function cleanupEmptyProjectDirs(
   }
 
   let cursor = 0;
-  let aborted = false;
 
   const worker = async (): Promise<void> => {
     while (cursor < entries.length) {
-      if (options.signal?.aborted) {
-        aborted = true;
-        return;
-      }
       const entry = entries[cursor++]!;
       result.scanned++;
 
@@ -428,13 +380,8 @@ export async function cleanupEmptyProjectDirs(
       const inspected = await inspectEmptyProjectSubtree(
         projectDir,
         effectiveCutoffMs,
-        options.signal,
       );
 
-      if (inspected.kind === 'aborted') {
-        aborted = true;
-        return;
-      }
       if (inspected.kind === 'error') {
         result.errors++;
         continue;
@@ -444,14 +391,7 @@ export async function cleanupEmptyProjectDirs(
         continue;
       }
 
-      const removed = await removeEmptyDirsBottomUp(
-        inspected.postOrderDirs,
-        options.signal,
-      );
-      if (removed === 'aborted') {
-        aborted = true;
-        return;
-      }
+      const removed = await removeEmptyDirsBottomUp(inspected.postOrderDirs);
       if (removed === 'removed') {
         result.removed++;
       } else if (removed === 'error') {
@@ -465,8 +405,11 @@ export async function cleanupEmptyProjectDirs(
   const workerCount = Math.min(SWEEP_CONCURRENCY, entries.length);
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
-  result.completed =
-    !aborted && !options.signal?.aborted && !hitLimit && result.errors === 0;
+  // Reaching the end of the listing completes the pass even if individual
+  // entries returned errors (e.g. a persistent EACCES dir on a shared $HOME)
+  // so the 24h throttle marker is not suppressed forever. Root-level failures
+  // (unreadable projectsDir or session registry) returned completed=false above.
+  result.completed = true;
 
   if (result.removed > 0) {
     debugLogger.debug(

@@ -7248,6 +7248,7 @@ export class Config {
         await patchSessionRecord(
           {
             cwd: workDir,
+            projectRoot: this.storage.getProjectRoot(),
             name: deriveSessionName(workDir, sessionId),
           },
           this.sessionRegistrySlot,

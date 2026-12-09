@@ -577,10 +577,13 @@ async function runHousekeeping(
     );
   }
 
-  // Reclaim zero-file empty project directory shells under <runtime>/projects/.
-  // Uses a 24h ceiling so empty shells don't wait 30 days while honoring
-  // cleanupPeriodDays=0 (clamped to 1h). Active sessions and the current
-  // project directory/root are always excluded.
+  // Interactive sessions only (same scope as file-history, debug-logs, and
+  // subagents above): the sole caller startBackgroundHousekeeping is gated on
+  // config.isInteractive(), so headless/ACP/serve-only hosts do not sweep here
+  // (non-interactive coverage is a follow-up). Reclaims zero-file empty project
+  // shells under <runtime>/projects/ using a 24h ceiling (clamped to 1h when
+  // cleanupPeriodDays=0) while excluding the current project and registered
+  // sessions.
   const projectsDir = Storage.getProjectsDir();
   const emptyProjectsMarkerPath = getEmptyProjectsMarkerPath(
     qwenDir,

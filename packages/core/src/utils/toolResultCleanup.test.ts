@@ -21,11 +21,13 @@ function sha256(seed: string): string {
 describe('cleanupOldToolResults', () => {
   let globalTempDir: string;
   let externalDir: string;
-  const fixedNow = Date.UTC(2026, 11, 9, 12, 0, 0);
-  const oldDate = new Date(fixedNow - 3 * MS_PER_DAY);
-  const freshDate = new Date(fixedNow - 2 * MS_PER_HOUR);
+  let oldDate: Date;
+  let freshDate: Date;
 
   beforeEach(() => {
+    const now = Date.now();
+    oldDate = new Date(now - 3 * MS_PER_DAY);
+    freshDate = new Date(now - 2 * MS_PER_HOUR);
     globalTempDir = fs.mkdtempSync(
       path.join(os.tmpdir(), 'qwen-tool-cleanup-'),
     );
@@ -40,27 +42,28 @@ describe('cleanupOldToolResults', () => {
   });
 
   it('tracks bytesFreed and reclaims hash dirs emptied by expired tool-result and legacy output cleanup', async () => {
+    // Real-write timeline: create tool-results/ via mkdir + writeFile, then
+    // uniformly age the written file and its parent dirs past 24h as if 24h
+    // elapsed with no further writes.
     const toolHash = sha256('expired-tool-result');
     const toolProjectDir = path.join(globalTempDir, toolHash);
     const toolResultsDir = path.join(toolProjectDir, 'tool-results');
-    fs.mkdirSync(toolResultsDir, { recursive: true });
+    await fs.promises.mkdir(toolResultsDir, { recursive: true });
     const expiredToolFile = path.join(toolResultsDir, 'call_1.txt');
-    fs.writeFileSync(expiredToolFile, 'a'.repeat(4096));
-    fs.utimesSync(expiredToolFile, oldDate, oldDate);
-    fs.utimesSync(toolResultsDir, oldDate, oldDate);
-    fs.utimesSync(toolProjectDir, oldDate, oldDate);
+    await fs.promises.writeFile(expiredToolFile, 'a'.repeat(4096), 'utf8');
+    await fs.promises.utimes(expiredToolFile, oldDate, oldDate);
+    await fs.promises.utimes(toolResultsDir, oldDate, oldDate);
+    await fs.promises.utimes(toolProjectDir, oldDate, oldDate);
 
     const legacyHash = sha256('expired-legacy-output');
     const legacyProjectDir = path.join(globalTempDir, legacyHash);
-    fs.mkdirSync(legacyProjectDir, { recursive: true });
+    await fs.promises.mkdir(legacyProjectDir, { recursive: true });
     const expiredLegacy = path.join(legacyProjectDir, 'cmd.output');
-    fs.writeFileSync(expiredLegacy, 'b'.repeat(2048));
-    fs.utimesSync(expiredLegacy, oldDate, oldDate);
-    fs.utimesSync(legacyProjectDir, oldDate, oldDate);
+    await fs.promises.writeFile(expiredLegacy, 'b'.repeat(2048), 'utf8');
+    await fs.promises.utimes(expiredLegacy, oldDate, oldDate);
+    await fs.promises.utimes(legacyProjectDir, oldDate, oldDate);
 
-    const result = await cleanupOldToolResults(globalTempDir, MS_PER_DAY, {
-      now: fixedNow,
-    });
+    const result = await cleanupOldToolResults(globalTempDir, MS_PER_DAY);
 
     expect(result).toEqual({
       filesDeleted: 2,
@@ -68,6 +71,7 @@ describe('cleanupOldToolResults', () => {
       dirsRemoved: 2,
       errors: 0,
     });
+    expect(fs.existsSync(toolResultsDir)).toBe(false);
     expect(fs.existsSync(toolProjectDir)).toBe(false);
     expect(fs.existsSync(legacyProjectDir)).toBe(false);
   });
@@ -109,9 +113,7 @@ describe('cleanupOldToolResults', () => {
     fs.utimesSync(clipboardDir, oldDate, oldDate);
     fs.utimesSync(watchDir, oldDate, oldDate);
 
-    const result = await cleanupOldToolResults(globalTempDir, MS_PER_DAY, {
-      now: fixedNow,
-    });
+    const result = await cleanupOldToolResults(globalTempDir, MS_PER_DAY);
 
     expect(result).toEqual({
       filesDeleted: 0,
@@ -127,7 +129,7 @@ describe('cleanupOldToolResults', () => {
     expect(fs.existsSync(watchDir)).toBe(true);
   });
 
-  it('preserves hash dirs that still hold checkpoints, shell_history, fresh files, or are excluded', async () => {
+  it('preserves hash dirs that still hold checkpoints, shell_history, fresh files, or fresh parent mtime', async () => {
     const withCheckpointsHash = sha256('has-checkpoints');
     const withCheckpointsDir = path.join(globalTempDir, withCheckpointsHash);
     fs.mkdirSync(path.join(withCheckpointsDir, 'checkpoints'), {
@@ -150,6 +152,15 @@ describe('cleanupOldToolResults', () => {
     );
     fs.utimesSync(withCheckpointsDir, oldDate, oldDate);
 
+    // Isolated <hash>/shell_history regular file must keep both file and dir.
+    const withShellHistoryHash = sha256('has-shell-history');
+    const withShellHistoryDir = path.join(globalTempDir, withShellHistoryHash);
+    fs.mkdirSync(withShellHistoryDir, { recursive: true });
+    const shellHistoryFile = path.join(withShellHistoryDir, 'shell_history');
+    fs.writeFileSync(shellHistoryFile, 'ls -la\n');
+    fs.utimesSync(shellHistoryFile, oldDate, oldDate);
+    fs.utimesSync(withShellHistoryDir, oldDate, oldDate);
+
     const withFreshFileHash = sha256('has-fresh-file');
     const withFreshFileDir = path.join(globalTempDir, withFreshFileHash);
     fs.mkdirSync(path.join(withFreshFileDir, 'tool-results'), {
@@ -159,11 +170,6 @@ describe('cleanupOldToolResults', () => {
     fs.writeFileSync(freshFile, 'keep-me');
     fs.utimesSync(freshFile, freshDate, freshDate);
     fs.utimesSync(withFreshFileDir, oldDate, oldDate);
-
-    const excludedHash = sha256('excluded-active');
-    const excludedDir = path.join(globalTempDir, excludedHash);
-    fs.mkdirSync(excludedDir, { recursive: true });
-    fs.utimesSync(excludedDir, oldDate, oldDate);
 
     // Fresh hash dir containing a backdated expired file: delete the file,
     // track bytesFreed, and keep the fresh directory itself intact.
@@ -175,10 +181,7 @@ describe('cleanupOldToolResults', () => {
     fs.utimesSync(backdatedOutput, oldDate, oldDate);
     fs.utimesSync(freshParentDir, freshDate, freshDate);
 
-    const result = await cleanupOldToolResults(globalTempDir, MS_PER_DAY, {
-      excludeProjectTempDir: excludedDir,
-      now: fixedNow,
-    });
+    const result = await cleanupOldToolResults(globalTempDir, MS_PER_DAY);
 
     expect(result).toEqual({
       filesDeleted: 2,
@@ -192,8 +195,9 @@ describe('cleanupOldToolResults', () => {
     expect(fs.existsSync(path.join(withCheckpointsDir, 'checkpoints'))).toBe(
       true,
     );
+    expect(fs.existsSync(shellHistoryFile)).toBe(true);
+    expect(fs.existsSync(withShellHistoryDir)).toBe(true);
     expect(fs.existsSync(freshFile)).toBe(true);
-    expect(fs.existsSync(excludedDir)).toBe(true);
     expect(fs.existsSync(backdatedOutput)).toBe(false);
     expect(fs.existsSync(freshParentDir)).toBe(true);
   });
@@ -214,9 +218,7 @@ describe('cleanupOldToolResults', () => {
     const topSymlink = path.join(globalTempDir, sha256('top-symlink'));
     fs.symlinkSync(targetDir, topSymlink);
 
-    const res = await cleanupOldToolResults(globalTempDir, MS_PER_DAY, {
-      now: fixedNow,
-    });
+    const res = await cleanupOldToolResults(globalTempDir, MS_PER_DAY);
     expect(res).toEqual({
       filesDeleted: 0,
       bytesFreed: 0,
@@ -226,14 +228,30 @@ describe('cleanupOldToolResults', () => {
     expect(fs.existsSync(victimFile)).toBe(true);
     expect(fs.lstatSync(topSymlink).isSymbolicLink()).toBe(true);
 
-    const invalidRes = await cleanupOldToolResults(globalTempDir, Number.NaN, {
-      now: fixedNow,
-    });
-    expect(invalidRes).toEqual({
-      filesDeleted: 0,
-      bytesFreed: 0,
-      dirsRemoved: 0,
-      errors: 0,
-    });
+    // Plant a real expired regular file before invalid maxAgeMs calls so
+    // removing the finite/non-negative guard would unlink it and turn red.
+    const realHashDir = path.join(globalTempDir, sha256('invalid-max-age'));
+    const realTrDir = path.join(realHashDir, 'tool-results');
+    fs.mkdirSync(realTrDir, { recursive: true });
+    const realExpiredFile = path.join(realTrDir, 'expired.txt');
+    fs.writeFileSync(realExpiredFile, 'must-survive');
+    fs.utimesSync(realExpiredFile, oldDate, oldDate);
+    fs.utimesSync(realTrDir, oldDate, oldDate);
+    fs.utimesSync(realHashDir, oldDate, oldDate);
+
+    for (const invalidMaxAge of [Number.NaN, -1]) {
+      const invalidRes = await cleanupOldToolResults(
+        globalTempDir,
+        invalidMaxAge,
+      );
+      expect(invalidRes).toEqual({
+        filesDeleted: 0,
+        bytesFreed: 0,
+        dirsRemoved: 0,
+        errors: 0,
+      });
+      expect(fs.existsSync(realExpiredFile)).toBe(true);
+      expect(fs.existsSync(realHashDir)).toBe(true);
+    }
   });
 });

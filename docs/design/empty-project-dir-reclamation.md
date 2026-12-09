@@ -34,13 +34,20 @@ A census on the host that triggered issue #19600 (2026-12-09) showed:
 2. Reclaim empty `tool-results/` and empty SHA-256 `<hash>/` directories left
    behind under `<runtimeBaseDir>/tmp/` while tracking both `bytesFreed` and
    `dirsRemoved`.
-3. Run empty-project reclamation automatically in background housekeeping
-   without introducing a new user setting or CLI subcommand.
-4. Keep every sweep bounded in concurrency, subtree depth, node count, and
-   per-pass entry count, and support clean cancellation via `AbortSignal`.
+3. Run empty-project reclamation automatically in interactive background
+   housekeeping (`startBackgroundHousekeeping`) without introducing a new user
+   setting or CLI subcommand.
+4. Keep every sweep bounded in concurrency, subtree depth, and per-project
+   subtree node count.
 
 ## Non-Goals and Scope Boundaries
 
+- **Interactive-only housekeeping trigger:** Empty-project reclamation runs
+  from `startBackgroundHousekeeping`, which is gated on `config.isInteractive()`
+  (matching `file-history`, `debug-logs`, and `subagents`). Headless, ACP, and
+  serve-only hosts do not run this pass; the shared `<runtimeBaseDir>/projects/`
+  backlog is reclaimed on the next interactive session in the same runtime dir,
+  and non-interactive coverage is left as a follow-up.
 - **No deletion of non-empty project directories:** Any project directory
   containing any file, symlink, FIFO, socket, or metadata artifact (such as
   `.jsonl` transcripts, `meta.json`, `extract-cursor.json`,
@@ -62,8 +69,11 @@ A census on the host that triggered issue #19600 (2026-12-09) showed:
 
 ### 1. Core Empty-Project Directory Reclaimer (`packages/core/src/services/project-dir-cleanup.ts`)
 
-Add `Storage.getProjectsDir()` in `packages/core/src/config/storage.ts` and a
-dedicated `cleanupEmptyProjectDirs(options)` helper in
+Add `Storage.getProjectsDir()` in `packages/core/src/config/storage.ts`, publish
+the storage anchor `projectRoot` (`config.storage.getProjectRoot()`) in
+`session-registry.ts` alongside a fail-closed read-only
+`listSessionStorageRoots()` helper, add `ENOENT` directory self-healing to
+`ChatRecordingService`, and provide `cleanupEmptyProjectDirs(options)` in
 `packages/core/src/services/project-dir-cleanup.ts` (exported via
 `@qwen-code/qwen-code-core/services/project-dir-cleanup.js` and the core package
 index).
@@ -80,16 +90,26 @@ Safety and boundedness invariants:
   `effectiveCutoffMs` is always clamped to at most
   `now - MIN_EMPTY_PROJECT_DIR_AGE_MS` (`1 hour`) so newly initialized sessions
   are never touched even if a caller passes a newer cutoff.
-- **Active session and workspace protection:**
+- **Registered session, storage-anchor, and unregistered-writer protection:**
   - `excludeProjectDirs` protects explicitly provided project directory paths
     (including nested paths such as `<projectsDir>/<slug>/chats`, resolved via
     both `path.resolve` and `fs.realpath` when available).
   - `excludeProjectRoots` protects both `sanitizeCwd(root)` and
     `getProjectKey(root)` (and their `realpath` variants when resolvable).
-  - When `excludeLiveSessions` is enabled (default `true`), live sessions from
-    `listLiveSessions()` have both their `sanitizeCwd(cwd)` and
-    `getProjectKey(cwd)` directories excluded so active `fs.watch` handles and
-    cached `chatsDirEnsured` state remain undisturbed.
+  - `listSessionStorageRoots()` reads `<QWEN_HOME>/sessions/` read-only without
+    sweeping, excludes `cwd` and `projectRoot` for every live local session
+    (including peer `'own'` slots and worktree storage anchors) as well as every
+    foreign PID-namespace and foreign-boot record (shared `$HOME` / containers),
+    and **throws** on any non-`ENOENT` directory error, per-record read error,
+    or unknown newer schema version so `cleanupEmptyProjectDirs` fails closed
+    (`completed: false`, zero deletions).
+  - Because headless runs, ACP sessions with cross-session messaging disabled,
+    sessions that have not finished registering, or sessions using a separate
+    runtime base do not appear in the local registry, `ChatRecordingService`
+    re-checks `fs.existsSync(chatsDir)` in `ensureChatsDir()` and retries
+    `createConversationFile()` once after `fs.mkdirSync(..., { recursive: true })`
+    on `ENOENT`, preventing silent transcript write failures even if an old
+    empty `chats/` shell was reclaimed.
 - **Atomic bottom-up `rmdir` only:** Removal never calls `fs.unlink` or
   `fs.rm({ recursive: true })`. Empty subdirectories are removed deepest-first
   via `fs.rmdir()`, followed by `<projectDir>`. If a concurrent writer creates
@@ -97,18 +117,22 @@ Safety and boundedness invariants:
   rejects `rmdir` with `ENOTEMPTY`/`EEXIST`/`EBUSY`, stopping cleanup for that
   project with zero data loss.
 - **Symlink safety:** Uses `dirent.isDirectory()` and `fs.lstat()` throughout;
-  symlinks are never followed and never unlinked.
-- **Bounded traversal:** Enforces `MAX_SUBTREE_DEPTH = 4`,
-  `MAX_SUBTREE_DIRS = 32`, and `SWEEP_CONCURRENCY = 20`, reading entries via
-  `fs.opendir()` (stopping early when optional `maxEntries` is set) and closing
-  the directory handle before removing any directory so directory iteration
-  never overlaps with `rmdir`. Returns
-  `{ scanned, removed, skipped, errors, completed }`, where `completed` is
-  `true` only when not aborted, not capped by `maxEntries`, and `errors === 0`.
+  symlinks are never followed and never unlinked, including when a directory is
+  swapped for a symlink between `readdir` and `lstat`.
+- **Bounded traversal and completion semantics:** Enforces
+  `MAX_SUBTREE_DEPTH = 4` (project root is depth 0), `MAX_SUBTREE_DIRS = 32`
+  (project root counts as 1, allowing up to 31 nested subdirectories), and
+  `SWEEP_CONCURRENCY = 20`, reading entries via `fs.opendir()` and closing the
+  directory handle before removing any directory so directory iteration never
+  overlaps with `rmdir`. Returns `{ scanned, removed, skipped, errors, completed }`,
+  where `completed` is `false` on root-level failures (invalid `cutoffDate`,
+  unreadable `projectsDir`, or unreadable/newer-schema session registry) and
+  `true` once the listing finishes so a persistent single-entry `EACCES` error
+  does not disable the 24-hour throttle forever.
 
 ### 2. Empty Hash-Directory Reclamation in `~/.qwen/tmp` (`packages/core/src/utils/toolResultCleanup.ts`)
 
-Extend `cleanupOldToolResults(globalTempDir, maxAgeMs, options?)` to:
+Extend `cleanupOldToolResults(globalTempDir, maxAgeMs)` to:
 
 - Add `dirsRemoved: number` to `CleanupResult` alongside `filesDeleted`,
   `bytesFreed`, and `errors`, and log both `bytesFreed` and `dirsRemoved` when
@@ -122,58 +146,71 @@ Extend `cleanupOldToolResults(globalTempDir, maxAgeMs, options?)` to:
 - Only attempt atomic `fs.rmdir()` on empty `tool-results/` and empty
   64-character lowercase hex SHA-256 directories (`/^[0-9a-f]{64}$/`),
   preserving non-hash directories (`clipboard`, `gh-pr-watch`,
-  `session-writer-locks`, etc.) and any directory matching optional
-  `options.excludeProjectTempDir`.
+  `session-writer-locks`, etc.). Writers recreate `<hash>/` on demand via
+  `mkdir(..., { recursive: true })`.
 - Never follow symlinked `tool-results/` directories.
 
 ### 3. Background Housekeeping Integration (`packages/cli/src/services/housekeeping/scheduler.ts`)
 
-Add `empty-projects-cleanup` to the existing serial `runHousekeeping` pipeline
-in `packages/cli/src/services/housekeeping/scheduler.ts`:
+Add `empty-projects-cleanup` to the existing serial interactive
+`runHousekeeping` pipeline in `packages/cli/src/services/housekeeping/scheduler.ts`:
 
+- Runs only for interactive sessions (`startBackgroundHousekeeping` is gated on
+  `config.isInteractive()`, matching `file-history`, `debug-logs`, and
+  `subagents`).
 - Throttled at most once per 24 hours per `projectsDir` via `runThrottledOnce`
   using a hashed marker `.empty-projects-cleanup-<sha256-16>` under
   `Storage.getGlobalQwenDir()`.
 - Included in `getFirstPassDelay()` catch-up marker checks so existing backlogs
   trigger catch-up after 60 seconds instead of 10 minutes.
-- Uses `emptyProjectCutoff = new Date(Math.max(cutoffDate.getTime(), Date.now() - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS))`
+- Uses
+  `emptyProjectCutoff = new Date(Math.max(cutoffDate.getTime(), Date.now() - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS))`
   so default `cleanupPeriodDays = 30` reclaims zero-file empty shells older than
   24 hours, while `cleanupPeriodDays = 0` clamps to 1 hour.
 - Excludes the current session's `storage.getProjectDir()`, its
-  `projectRoot` / `workingDir`, and all live sessions. Returns `false` when
-  `!result.completed` so throttled runs can retry/continue on the next pass.
+  `projectRoot` and `workingDir`, and all registered session storage roots.
+  Returns `false` only when `!result.completed` (root-level failures) so
+  persistent per-entry errors still engage the 24-hour throttle.
 
 ## Risks and Mitigations
 
-| Risk                                                                                             | Mitigation                                                                                                                                                  |
-| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| TOCTOU race: a session writes a file right after emptiness scan                                  | Removal uses bottom-up `fs.rmdir()` only; any file causes atomic `ENOTEMPTY`/`EEXIST` and aborts that project cleanly.                                      |
-| Removing an empty `chats/` directory watched by a live session (`fs.watch` or `chatsDirEnsured`) | Excludes current session dir/root, excludes all live sessions from `session-registry`, and enforces a >= 1 hour subtree `mtime` floor (24h default).        |
-| Symlink traversal escaping `projects/` or `tmp/`                                                 | Every entry is checked with `dirent.isDirectory()` and `fs.lstat()`; symlinks are treated as non-empty and never followed or unlinked.                      |
-| Non-project directories under `~/.qwen/tmp/` removed                                             | Only `/^[0-9a-f]{64}$/` hash directories are eligible for empty-dir `rmdir`.                                                                                |
-| Event-loop stall or fd exhaustion on 10k+ directory hosts                                        | Asynchronous bounded worker pool (`SWEEP_CONCURRENCY = 20`), closed `fs.opendir()` handle before any `rmdir`, optional `maxEntries` cap, and `AbortSignal`. |
+| Risk                                                                                                                                                              | Mitigation                                                                                                                                                                                                                                 |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| TOCTOU race: a session writes a file right after emptiness scan                                                                                                   | Removal uses bottom-up `fs.rmdir()` only; any file causes atomic `ENOTEMPTY`/`EEXIST` and aborts that project cleanly.                                                                                                                     |
+| Removing an empty `chats/` directory held by another registered session (including peer slots, worktree sessions, or container/NFS peers)                         | `listSessionStorageRoots()` excludes both `cwd` and `projectRoot` for all live local sessions plus all foreign-`pidNs`/foreign-boot records, and fails closed if the registry or any record is unreadable or uses an unknown newer schema. |
+| Unregistered sessions (headless, ACP with messaging off, pre-registration, or separate runtime base) whose empty `chats/` aged past the >= 1h floor (24h default) | `ChatRecordingService.ensureChatsDir()` verifies `fs.existsSync(chatsDir)` and `createConversationFile()` retries once after `mkdirSync(..., { recursive: true })` on `ENOENT`, so transcripts never silently fail to persist.             |
+| Symlink traversal escaping `projects/` or `tmp/`                                                                                                                  | Every entry is checked with `dirent.isDirectory()` and `fs.lstat()`; symlinks (including `readdir`→`lstat` swaps) are treated as non-empty and never followed or unlinked.                                                                 |
+| Non-project directories under `~/.qwen/tmp/` removed                                                                                                              | Only `/^[0-9a-f]{64}$/` hash directories are eligible for empty-dir `rmdir`.                                                                                                                                                               |
+| Event-loop stall, fd exhaustion, or infinite retry on persistent `EACCES`                                                                                         | Asynchronous bounded worker pool (`SWEEP_CONCURRENCY = 20`), closed `fs.opendir()` handle before any `rmdir`, and per-entry errors do not suppress the 24h throttle marker.                                                                |
 
 ## Validation Plan and Acceptance Criteria
 
 - Unit tests in `packages/core/src/services/project-dir-cleanup.test.ts` covering:
   empty dirs and nested empty subdirs (`chats/`, `workflows/`, `chats/archive/`),
   uniform handling regardless of `/tmp` vs non-`/tmp` names, preservation of any
-  file/dotfile/metadata/symlink/recent-child/deep-tree/excluded-dir/excluded-root/live-session,
-  1-hour safety floor clamp, invalid date/maxEntries fail-closed behavior,
-  `maxEntries` pagination (`completed: false`), `AbortSignal` cancellation, and
-  concurrent `ENOTEMPTY` race safety.
+  file/dotfile/metadata/symlink (including `Dirent`→`lstat` symlink swap)/recent-child/deep-tree/wide-tree/excluded-dir/excluded-root,
+  live local + worktree `projectRoot` + foreign-`pidNs` + foreign-`bootId`
+  protection, fail-closed `EACCES` and newer-schema registry handling, 1-hour
+  safety floor clamp, invalid date/root fail-closed behavior, per-entry `EACCES`
+  completing cleanly, and concurrent `ENOTEMPTY` race safety.
+- Unit tests in `packages/core/src/services/chatRecordingService.chatsDirRecovery.test.ts`
+  covering `chatsDirEnsured` recovery after `chats/` removal and single `ENOENT`
+  retry in `createConversationFile`.
 - Unit tests in `packages/core/src/utils/toolResultCleanup.test.ts` covering:
-  `bytesFreed` + `dirsRemoved` tracking, reclaiming pre-existing old empty hash
-  dirs and hash dirs emptied by expired file deletion, preserving fresh hash
-  dirs, non-empty hash dirs (`checkpoints`/`shell_history`/fresh files),
-  non-hash dirs (`clipboard`/`gh-pr-watch`), `excludeProjectTempDir`, symlink
-  safety, and invalid `maxAgeMs`.
+  `bytesFreed` + `dirsRemoved` tracking with a real write + >24h aging timeline,
+  reclaiming pre-existing old empty hash dirs, preserving fresh hash dirs,
+  non-empty hash dirs (`checkpoints/`, `shell_history`, fresh files), non-hash
+  dirs (`clipboard`, `gh-pr-watch`), symlink safety, and invalid `maxAgeMs`
+  (`NaN`, `-1`) against a real expired regular file.
 - Unit tests in `packages/core/src/config/storage.test.ts` for
   `Storage.getProjectsDir()`.
 - Unit tests in `packages/cli/src/services/housekeeping/scheduler.test.ts`
-  covering empty-project housekeeping execution, active-project protection,
-  per-runtime-dir marker throttling, catch-up delay, and `cleanupPeriodDays = 0`
-  vs default behavior.
+  covering empty-project housekeeping execution, active-project & `projectRoot`
+  protection, per-runtime-dir marker throttling, catch-up delay,
+  `cleanupPeriodDays = 0` vs default behavior, root-level failure skipping the
+  marker, and per-entry `EACCES` still writing the marker and restoring the
+  10-minute delay.
 - Isolated end-to-end verification in a temporary `QWEN_HOME`/`QWEN_RUNTIME_DIR`
   confirming empty project dirs and empty temp hash dirs are reclaimed while
-  non-empty project dirs and bytes-saved accounting remain intact.
+  non-empty project dirs, registered sessions, and bytes-saved accounting remain
+  intact.
