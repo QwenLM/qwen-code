@@ -116,13 +116,12 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
 
 在不改动通信协议与 fail-closed 语义的前提下加速 `scan-artifacts`。原有的多遍通用成员解析被替换为单遍严格 RFC 8259 校验器，并与 RFC 3629 UTF-8 校验融合：按架构基线指令集实现换行与字符串扫描（x86-64 用 SSE2、小端 ARM64 用 NEON、其余平台用 8 字节 SWAR），常见键使用共享的 `ARTIFACT_KEY_*` 位掩码表、未知键复用溢出缓冲，重型非产物载荷用栈上 256 层容器栈跳过，连续 `ArtifactRecordArena` 消除每行 UUID 堆分配。产物记录直接以已校验字节（`Vec<u8>`）透传给写出端，不再保留第二遍整行 UTF-8 校验。有效对话链归并改用按规范索引下标的布尔数组替代重复字符串哈希集合，并在线性父链上跳过回溯查找。
 
-**读缓冲与边界契约。** `ARTIFACT_READ_BUF_SIZE` 由 `64 KiB` 提升到 `256 KiB`，但 `line_too_large` 仍须报出 Node 的 64 KiB `createReadStream` 会产生的字节数。`first_exceed_64k_boundary` / `exact_64k_line_too_large_measured` 依据文件绝对偏移还原该网格。以下三个常量必须一起移动，该设计契约现记录于此，而不再只存在于代码注释中：
+**读缓冲与边界契约。** `ARTIFACT_READ_BUF_SIZE` 由 `64 KiB` 提升到 `256 KiB`，但 `line_too_large` 仍须报出 Node 的 64 KiB `createReadStream` 会产生的字节数。`first_exceed_64k_boundary` / `exact_64k_line_too_large_measured` 依据文件绝对偏移还原该网格。该网格**按语言各有且仅有一处独立定义**，外加消费 TypeScript 那处的调用点；契约记录于此，而不再只存在于代码注释中：
 
-- Rust 侧 `ARTIFACT_JS_STREAM_CHUNK_BYTES`（`qwen-session-scan.rs`），由 `first_exceed_64k_boundary` 使用；
-- TypeScript 侧 `READ_CHUNK_SIZE`（`session-transcript-reader.ts`），现已导出并被产物扫描器以 `ARTIFACT_JS_STREAM_HIGH_WATER_MARK` 别名导入，使两条 TypeScript 通道不会各自漂移；
-- `readArtifactLibraryRecordsWithJs` 中传给 `handle.createReadStream` 的 `highWaterMark`，即上述同一个导入常量。
+- Rust 侧 `ARTIFACT_JS_STREAM_CHUNK_BYTES`（`qwen-session-scan.rs`），由 `first_exceed_64k_boundary` 使用。跨语言无法导入 Rust 常量，故它只能单独硬编码，这一条腿仍是文档约定而非编译器强制；
+- TypeScript 侧 `READ_CHUNK_SIZE`（`session-transcript-reader.ts`），现已导出并被产物扫描器以 `ARTIFACT_JS_STREAM_HIGH_WATER_MARK` 别名导入。这是 TypeScript 侧唯一的定义：`readArtifactLibraryRecordsWithJs` 中传给 `handle.createReadStream` 的 `highWaterMark` 就是这同一个导入值，并非第三个常量，因此两条 TypeScript 通道不会各自漂移。
 
-只改其中之一，会让同一条超限物理行因应答通道不同而报出不同字节数。
+只改其中任一定义而不同步另一处，会让同一条超限物理行因应答通道不同而报出不同字节数。
 
 **批处理与预算。** 每工作线程的 `ArtifactScanScratch`（读缓冲、`pending` 尾行、未知键缓冲）在批内跨文件复用；`reset_for_next_file` 清空尾行，使正在追加、末条记录缺少换行的转录不会粘连到下一个文件。共享保留预算改为本地分批记账后再触碰全局原子量，消除跨核缓存行争用，同时保持延后重扫行为不变。
 
