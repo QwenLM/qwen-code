@@ -139,6 +139,11 @@ import {
   type HeldMessage,
   type SubagentManager,
 } from '@qwen-code/qwen-code-core';
+import {
+  getCurrentAgentChat,
+  getCurrentAgentId,
+  runWithAgentChat,
+} from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import type {
   PeerMessaging,
   PeerQueuedDelivery,
@@ -2853,6 +2858,61 @@ describe('AppContainer State Management', () => {
       });
       view.unmount();
       expect(unsubscribe).toHaveBeenCalledOnce();
+    });
+
+    // Regression for #15083: a background subagent's AsyncLocalStorage frame
+    // can still be on the stack when React flushes the drain effect. Without
+    // the consumer-side guard the drained user turn resolves its chat and
+    // tool policy from the subagent, the same hazard the notification, Mod
+    // and teammate drains already guard against.
+    it('drains a queued submission outside a background agent ALS frame', async () => {
+      let popped = false;
+      const popNextSubmission = vi.fn(() => {
+        if (popped) return null;
+        popped = true;
+        return {
+          kind: 'user' as const,
+          modelText: 'queued user work',
+          turnKey: 'message-queue:als',
+        };
+      });
+      let capturedAgentId: string | null | undefined;
+      let capturedChat: unknown;
+      const submitQuery = vi.fn(() => {
+        capturedAgentId = getCurrentAgentId();
+        capturedChat = getCurrentAgentChat();
+        return Promise.resolve();
+      });
+
+      let view: ReturnType<typeof renderHook> | undefined;
+      const subagentChat = {} as never;
+      await runWithAgentChat(subagentChat, async () => {
+        expect(getCurrentAgentChat()).toBe(subagentChat);
+        view = renderHook(() =>
+          useQueuedSubmissionDrain({
+            config: mockConfig,
+            isConfigInitialized: true,
+            streamingState: StreamingState.Idle,
+            isProcessing: false,
+            dialogsVisible: false,
+            pendingSubmissionCount: 1,
+            getPendingSubmissionCount: () => (popped ? 0 : 1),
+            popNextSubmission,
+            enqueueGoalTurn: vi.fn(),
+            restoreMessages: vi.fn(),
+            restorePeerMessage: vi.fn(),
+            addHistoryItem: vi.fn(),
+            submitQuery,
+            submissionInFlightRef: { current: false },
+            submissionSettledRevision: 0,
+          }),
+        );
+        await vi.waitFor(() => expect(submitQuery).toHaveBeenCalled());
+      });
+
+      expect(capturedAgentId).toBeNull();
+      expect(capturedChat).toBeUndefined();
+      view?.unmount();
     });
 
     it('treats paused, blocked and usage_limited Goals as drain-eligible', async () => {
