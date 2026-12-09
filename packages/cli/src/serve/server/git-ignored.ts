@@ -347,15 +347,31 @@ function parseGitConfigIgnoreDirectives(content: string): {
     if (!rest || rest.startsWith('#') || rest.startsWith(';')) continue;
 
     if (rest.startsWith('[')) {
-      const closeIdx = rest.indexOf(']');
+      let closeIdx = -1;
+      let inQuotes = false;
+      for (let i = 1; i < rest.length; i += 1) {
+        const ch = rest[i]!;
+        if (ch === '\\' && inQuotes && i + 1 < rest.length) {
+          i += 1;
+          continue;
+        }
+        if (ch === '"') {
+          inQuotes = !inQuotes;
+          continue;
+        }
+        if (ch === ']' && !inQuotes) {
+          closeIdx = i;
+          break;
+        }
+      }
       if (closeIdx === -1) continue;
       const header = rest.slice(1, closeIdx).trim();
-      const spaceIdx = header.search(/\s/);
-      if (spaceIdx === -1) {
+      const sepIdx = header.search(/[\s.]/);
+      if (sepIdx === -1) {
         section = header.toLowerCase();
         hasSubsection = false;
       } else {
-        section = header.slice(0, spaceIdx).toLowerCase();
+        section = header.slice(0, sepIdx).toLowerCase();
         hasSubsection = true;
       }
       rest = rest.slice(closeIdx + 1).trim();
@@ -434,6 +450,9 @@ async function computeRepoFingerprint(
 ): Promise<string | null> {
   const baseStatTargets = new Set<string>([
     path.join(dirs.gitDir, 'index'),
+    // includeIf "onbranch:..." flips with HEAD even on HEAD-only updates such
+    // as `git symbolic-ref HEAD` that do not rewrite the index.
+    path.join(dirs.gitDir, 'HEAD'),
     path.join(dirs.commonDir, 'info', 'exclude'),
     path.join(dirs.commonDir, 'info', 'sparse-checkout'),
     path.join(dirs.commonDir, 'config'),
@@ -829,11 +848,7 @@ export async function getGitIgnoredPaths(
     verdicts.set(p, missIgnoredSet.has(p));
   }
 
-  if (
-    complete &&
-    !requestSignal.aborted &&
-    misses.every((p) => perPathSig.has(p))
-  ) {
+  if (complete && !requestSignal.aborted) {
     const writeNow = Date.now();
     const current = gitIgnoredCache.get(bucketKey);
     let targetBucket: RepoIgnoreCacheBucket;

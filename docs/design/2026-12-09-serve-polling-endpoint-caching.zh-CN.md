@@ -36,7 +36,7 @@
 - **缓存键**：规范化的 `(realCwd, gitDir, commonDir, envKey)`，其中 `envKey` 隔离 `HOME`（Windows 含 `USERPROFILE`）与 `PATH`——这是 `gitEnv()` 清洗 `XDG_CONFIG_HOME` 与 `GIT_*` 后唯一影响 `git check-ignore` 的环境变量。
 - **失效策略**：
   - **仓库与全局指纹（`repoFingerprint`）**：通过异步 `statSigAsync`（`ino:size:mtimeMs:ctimeMs` 或 `'missing'`）覆盖：
-    - `<gitDir>/index`（不带 `--no-index` 的 `git check-ignore` 不会将已跟踪文件判为忽略，因此 `git add` / `git rm` / `git checkout` 变更须立即失效）。
+    - `<gitDir>/index`（不带 `--no-index` 的 `git check-ignore` 不会将已跟踪文件判为忽略，因此 `git add` / `git rm` / `git checkout` 变更须立即失效）以及 `<gitDir>/HEAD`（即使 `git symbolic-ref HEAD` 这类不重写 index 的纯 HEAD 切换也能使 `[includeIf "onbranch:..."]` 翻转立即失效）。
     - `<commonDir>/info/exclude`、`<commonDir>/info/sparse-checkout`、`<commonDir>/config`、`<gitDir>/config.worktree`（主 worktree 与 linked worktree 均无条件包含，因为开启 `extensions.worktreeConfig=true` 后 Git 在主 worktree 也会读取 `.git/config.worktree`）；当 `gitDir !== commonDir` 时额外覆盖 `<gitDir>/info/exclude` 与 `<gitDir>/info/sparse-checkout`。
     - 系统与全局配置/忽略文件：`/etc/gitconfig`（POSIX）、`<effectiveHome>/.gitconfig`、`<effectiveHome>/.config/git/config`、`<effectiveHome>/.config/git/ignore`。
     - 从上述所有存在的配置文件中解析显式 `core.excludesFile`，并对 `[include]` / `[includeIf]` 的 `path` 进行有界展开（最大深度 2、最多 16 个文件、单文件不超过 64 KiB、以 `O_NONBLOCK` 非阻塞打开加 `handle.stat().isFile()` 校验以兼容软链 dotfiles，而 `.git` 与 `commondir` 指针使用 `lstat` + `O_NOFOLLOW` 拒绝软链）。解析后的配置图按 `(repoRoot, realCwd, gitDir, commonDir, effectiveHome)` 做有界 LRU（64）记忆，所有配置文件 `statSig` 未变时热路径零 `open`/`read`/解析开销；所有被包含配置文件及解析出的 `core.excludesFile` 目标文件均计入 `repoFingerprint`，遇到不可读、超限或过深嵌套时 fail-open 跳过缓存。

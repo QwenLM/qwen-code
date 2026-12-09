@@ -846,6 +846,58 @@ describe('getGitIgnoredPaths caching and invalidation', () => {
     expect(exec.mock.calls.length).toBe(callsBeforeSym + 2);
   });
 
+  it('invalidates on HEAD-only branch changes (includeIf onbranch) and fails open on %(prefix)/ config paths', async () => {
+    const branchHome = path.join(directory, 'home-branch');
+    await fs.mkdir(branchHome);
+    const branchExcludes = path.join(branchHome, 'branch-excludes');
+    const branchCfg = path.join(branchHome, 'branch.gitconfig');
+    await fs.writeFile(branchExcludes, '*.br\n');
+    await fs.writeFile(branchCfg, `[core]\nexcludesFile = ${branchExcludes}\n`);
+    const currentBranch = execFileSync(
+      'git',
+      ['symbolic-ref', '--short', 'HEAD'],
+      { cwd: repo, encoding: 'utf8' },
+    ).trim();
+    await fs.writeFile(
+      path.join(branchHome, '.gitconfig'),
+      `[includeIf "onbranch:${currentBranch}"]\npath = ${branchCfg}\n`,
+    );
+    const envBranch = { ...process.env, HOME: branchHome };
+    const exec = vi.mocked(execFile);
+    exec.mockClear();
+
+    expect(await getGitIgnoredPaths(repo, ['f.br'], envBranch)).toEqual([
+      'f.br',
+    ]);
+    expect(exec).toHaveBeenCalledTimes(1);
+
+    // HEAD-only branch switch (index untouched) must invalidate immediately.
+    git('symbolic-ref', 'HEAD', 'refs/heads/other-branch');
+    expect(await getGitIgnoredPaths(repo, ['f.br'], envBranch)).toEqual([]);
+    expect(exec).toHaveBeenCalledTimes(2);
+
+    // Switching back restores the ignore verdict immediately.
+    git('symbolic-ref', 'HEAD', `refs/heads/${currentBranch}`);
+    expect(await getGitIgnoredPaths(repo, ['f.br'], envBranch)).toEqual([
+      'f.br',
+    ]);
+    expect(exec).toHaveBeenCalledTimes(3);
+
+    // `%(prefix)/` include/excludes paths depend on Git's install prefix and
+    // must fail open (never serve a cached verdict).
+    const prefixHome = path.join(directory, 'home-prefix');
+    await fs.mkdir(prefixHome);
+    await fs.writeFile(
+      path.join(prefixHome, '.gitconfig'),
+      '[include]\npath = %(prefix)/etc/extra.gitconfig\n',
+    );
+    const envPrefix = { ...process.env, HOME: prefixHome };
+    const callsBeforePrefix = exec.mock.calls.length;
+    await getGitIgnoredPaths(repo, ['keep.ts'], envPrefix);
+    await getGitIgnoredPaths(repo, ['keep.ts'], envPrefix);
+    expect(exec.mock.calls.length).toBe(callsBeforePrefix + 2);
+  });
+
   it('does not cache aborted queries and re-queries after TTL expiration', async () => {
     const actualCp =
       await vi.importActual<typeof import('node:child_process')>(
