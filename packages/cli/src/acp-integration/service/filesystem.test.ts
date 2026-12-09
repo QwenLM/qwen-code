@@ -1284,5 +1284,176 @@ describe('AcpFileSystemService', () => {
         path: '/some/file.txt',
       });
     });
+
+    it('stages oversized text writes into the same-host staging dir, preserves BOM/meta, and unlinks after RPC', async () => {
+      const stagingDir = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'acp-fs-stage-')),
+      );
+      if (process.platform !== 'win32') {
+        await fs.chmod(stagingDir, 0o700);
+      }
+      try {
+        let observedStagedContent: string | undefined;
+        let observedStagedPath: string | undefined;
+        const client = {
+          writeTextFile: vi.fn(
+            async (req: {
+              content: string;
+              _meta?: Record<string, unknown>;
+            }) => {
+              expect(req.content).toBe('');
+              const ref = req._meta?.['qwenStagedWrite'] as {
+                v: number;
+                fileName: string;
+                byteLength: number;
+              };
+              expect(ref).toMatchObject({ v: 1 });
+              observedStagedPath = path.join(stagingDir, ref.fileName);
+              observedStagedContent = await fs.readFile(
+                observedStagedPath,
+                'utf8',
+              );
+              expect(Buffer.byteLength(observedStagedContent, 'utf8')).toBe(
+                ref.byteLength,
+              );
+            },
+          ),
+        } as unknown as AgentSideConnection;
+
+        const svc = new AcpFileSystemService(
+          client,
+          'session-stage-1',
+          { readTextFile: false, writeTextFile: true },
+          createFallback(),
+          {
+            writeStaging: {
+              v: 1,
+              dir: stagingDir,
+              thresholdBytes: 1024,
+            },
+          },
+        );
+
+        // Plain large UTF-8 write crosses threshold.
+        const largeBody = 'a'.repeat(1200);
+        await svc.writeTextFile({
+          path: '/workspace/big.txt',
+          content: largeBody,
+          _meta: {
+            bom: true,
+            qwenStagedWrite: { forged: true },
+          },
+        });
+        expect(observedStagedContent).toBe(`\uFEFF${largeBody}`);
+        await expect(fs.stat(observedStagedPath!)).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+
+        // Heavily escaped content (< threshold in UTF-8, >= threshold in JSON) also stages.
+        const escapedBody = '\u0000'.repeat(250);
+        await svc.writeTextFile({
+          path: '/workspace/escaped.txt',
+          content: escapedBody,
+        });
+        expect(observedStagedContent).toBe(escapedBody);
+        expect(await fs.readdir(stagingDir)).toEqual([]);
+
+        // Small write stays inline and strips any forged caller qwenStagedWrite.
+        const inlineClient = {
+          writeTextFile: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AgentSideConnection;
+        const inlineSvc = new AcpFileSystemService(
+          inlineClient,
+          'session-stage-2',
+          { readTextFile: false, writeTextFile: true },
+          createFallback(),
+          {
+            writeStaging: {
+              v: 1,
+              dir: stagingDir,
+              thresholdBytes: 4096,
+            },
+          },
+        );
+        await inlineSvc.writeTextFile({
+          path: '/workspace/small.txt',
+          content: 'small',
+          _meta: { qwenStagedWrite: { forged: true }, encoding: 'utf8' },
+        });
+        expect(inlineClient.writeTextFile).toHaveBeenCalledWith({
+          sessionId: 'session-stage-2',
+          path: '/workspace/small.txt',
+          content: 'small',
+          _meta: { encoding: 'utf8' },
+        });
+      } finally {
+        await fs.rm(stagingDir, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to inline content if staging fails before RPC and unlinks staged file on RPC rejection', async () => {
+      const stagingDir = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'acp-fs-stage-err-')),
+      );
+      if (process.platform !== 'win32') {
+        await fs.chmod(stagingDir, 0o700);
+      }
+      try {
+        const failingClient = {
+          writeTextFile: vi.fn().mockRejectedValue(new Error('rpc boom')),
+        } as unknown as AgentSideConnection;
+        const svc = new AcpFileSystemService(
+          failingClient,
+          'session-stage-err',
+          { readTextFile: false, writeTextFile: true },
+          createFallback(),
+          {
+            writeStaging: {
+              v: 1,
+              dir: stagingDir,
+              thresholdBytes: 512,
+            },
+          },
+        );
+        await expect(
+          svc.writeTextFile({
+            path: '/workspace/fail.txt',
+            content: 'x'.repeat(1024),
+          }),
+        ).rejects.toThrow('rpc boom');
+        expect(await fs.readdir(stagingDir)).toEqual([]);
+
+        // Remove staging dir so staging fails before RPC -> must fall back inline.
+        await fs.rm(stagingDir, { recursive: true, force: true });
+        const fallbackClient = {
+          writeTextFile: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AgentSideConnection;
+        const fallbackSvc = new AcpFileSystemService(
+          fallbackClient,
+          'session-stage-fb',
+          { readTextFile: false, writeTextFile: true },
+          createFallback(),
+          {
+            writeStaging: {
+              v: 1,
+              dir: stagingDir,
+              thresholdBytes: 512,
+            },
+          },
+        );
+        const body = 'y'.repeat(1024);
+        await fallbackSvc.writeTextFile({
+          path: '/workspace/fallback.txt',
+          content: body,
+        });
+        expect(fallbackClient.writeTextFile).toHaveBeenCalledWith({
+          sessionId: 'session-stage-fb',
+          path: '/workspace/fallback.txt',
+          content: body,
+        });
+      } finally {
+        await fs.rm(stagingDir, { recursive: true, force: true });
+      }
+    });
   });
 });
