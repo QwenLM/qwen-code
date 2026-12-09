@@ -1624,9 +1624,8 @@ function resolveSlashItemDisplay(
     };
   }
   const name = item.type === 'skill' ? item.label : item.id;
-  const skill = skillsByName.get(name);
-  const isSkill =
-    Boolean(skill) || item.type === 'skill' || item.category === 'skill';
+  const isSkill = item.type === 'skill' || item.category === 'skill';
+  const skill = isSkill ? skillsByName.get(name) : undefined;
   const rawExtensionName =
     skill?.extensionName ??
     (isSkill &&

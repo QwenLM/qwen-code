@@ -5936,7 +5936,13 @@ describe('ChatEditor slash command popovers', () => {
         query: '',
         selectedIndex: 0,
         items: [
-          { id: name, label: `/${name}`, apply: `/${name} `, detail: 'Chat' },
+          {
+            id: name,
+            label: `/${name}`,
+            apply: `/${name} `,
+            detail: 'Chat',
+            category: 'skill',
+          },
         ],
       };
       renderChatEditor({
@@ -5985,7 +5991,9 @@ describe('ChatEditor slash command popovers', () => {
       to: 1,
       query: '',
       selectedIndex: 0,
-      items: [{ id: name, label: `/${name}`, apply: `/${name} ` }],
+      items: [
+        { id: name, label: `/${name}`, apply: `/${name} `, category: 'skill' },
+      ],
     };
     renderChatEditor({
       commands: [{ name, description: '', source: 'skill' }],
@@ -6008,6 +6016,40 @@ describe('ChatEditor slash command popovers', () => {
       detail?.querySelector(`.${styles.slashDetailExtensionName}`)?.textContent,
     ).toBe('suite');
     expect(detail?.querySelector(`.${styles.slashDetailText}`)).toBeNull();
+  });
+
+  it('uses the host command label in details when a same-named Skill exists', () => {
+    composerCoreState.slashMenu = {
+      kind: 'command',
+      from: 0,
+      to: 1,
+      query: '',
+      selectedIndex: 0,
+      items: [
+        {
+          id: 'account',
+          label: 'Account',
+          detail: 'Manage your account',
+          apply: '/account ',
+          category: 'custom',
+        },
+      ],
+    };
+    renderChatEditor({
+      skills: [{ name: 'account', description: 'Account Skill' }],
+    });
+
+    const option = document.querySelector(
+      '[data-web-shell-slash-menu] [role="option"]',
+    );
+    act(() =>
+      option?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })),
+    );
+    expect(
+      document.querySelector(
+        `[data-web-shell-slash-detail] .${styles.slashDetailCommand}`,
+      )?.textContent,
+    ).toBe('Account');
   });
 
   it('strips the Extension prefix in /skills subcommand rows while leaving other subcommands intact', () => {
@@ -6079,7 +6121,13 @@ describe('ChatEditor slash command popovers', () => {
         query: '',
         selectedIndex: 0,
         items: [
-          { id: name, label: `/${name}`, apply: `/${name} `, detail: 'Report' },
+          {
+            id: name,
+            label: `/${name}`,
+            apply: `/${name} `,
+            detail: 'Report',
+            category: isSkill ? 'skill' : 'custom',
+          },
         ],
       };
       renderChatEditor({
