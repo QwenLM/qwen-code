@@ -112,6 +112,12 @@ export default defineConfig({
         find: /^@qwen-code\/qwen-code-core$/,
         replacement: path.resolve(__dirname, '../core/index.ts'),
       },
+      // Mirrors `"@qwen-code/serve/*": ["../serve/src/*"]`, so that CLI
+      // tests read the serve package from source and need no build of it.
+      {
+        find: /^@qwen-code\/serve\/(.*)$/,
+        replacement: `${path.resolve(__dirname, '../serve/src')}/$1`,
+      },
       ...toAliases({
         // cli's daemon-status-provider.test.ts imports `FakeAgent` /
         // `makeChannel` from acp-bridge's package-private

@@ -52,6 +52,7 @@ vi.mock('./worktree.js', async (importOriginal) => {
 });
 
 import { runCleanup } from './cleanup.js';
+import { runStatus } from './status.js';
 import {
   autofixPrPaths,
   historyPath,
@@ -338,10 +339,16 @@ describe('runCleanup (real git)', () => {
     });
   });
 
-  it('ends the watch it keeps, so resume does not start it again over the kept work', () => {
+  it('ends the watch it keeps, preserving restart settings apart from the ended task id', () => {
     writeState(paths.statePath, {
       ...readState(paths.statePath)!,
-      watch: { every: 2, reply: true, instructions: '' },
+      watch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep the API',
+        task: 'feedc0ffee12',
+      },
     });
     writeFileSync(join(paths.worktreePath, 'wip.txt'), 'wip');
     writeFileSync(paths.checkedPath, '');
@@ -349,6 +356,13 @@ describe('runCleanup (real git)', () => {
     expect(lastReport()).toMatchObject({ removed: false });
     const kept = readState(paths.statePath)!;
     expect(kept.watch).toBeUndefined();
+    expect(kept.lastWatch).toEqual({
+      every: 10,
+      reply: false,
+      resolve: false,
+      instructions: 'keep the API',
+    });
+    expect('task' in (kept.lastWatch ?? {})).toBe(false);
     // No check of its gate looks recent: the gate answers watch_ended now.
     expect(existsSync(paths.checkedPath)).toBe(false);
     // The rounds' helpers refuse it until a start resumes it.
@@ -357,6 +371,62 @@ describe('runCleanup (real git)', () => {
       reason: expect.stringMatching(/uncommitted changes/),
     });
     expect(kept.lastKnownHeadSha).toBe(headSha);
+
+    // A second cleanup on the already-ended watch keeps lastWatch intact.
+    runCleanup(7, false);
+    expect(readState(paths.statePath)!.lastWatch).toEqual({
+      every: 10,
+      reply: false,
+      resolve: false,
+      instructions: 'keep the API',
+    });
+  });
+
+  it('preserves restart settings when another worktree holds the PR branch so status exposes them for restart', () => {
+    run(paths.worktreePath, 'switch', '-q', '-c', 'fix/ci');
+    const holder = join(repo, 'other-wt');
+    run(repo, 'worktree', 'add', '-q', holder, paths.branch);
+    writeState(paths.statePath, {
+      ...readState(paths.statePath)!,
+      watch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep the API',
+        task: 'feedc0ffee12',
+      },
+    });
+    try {
+      runCleanup(7, false);
+      expect(lastReport()).toMatchObject({ removed: false, heldBy: holder });
+      const kept = readState(paths.statePath)!;
+      expect(kept.watch).toBeUndefined();
+      expect(kept.ended).toEqual({
+        at: expect.any(String),
+        reason: `${paths.branch} is checked out in ${holder}`,
+      });
+      expect(kept.lastWatch).toEqual({
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep the API',
+      });
+      // Real `status` output on the cleanup-ended state carries watch: null,
+      // ended, and lastWatch so restart commands preserve every user setting.
+      expect(runStatus({ pr: 7, work: false }).watches[0]).toMatchObject({
+        pr: 7,
+        watch: null,
+        ended: kept.ended,
+        lastWatch: {
+          every: 10,
+          reply: false,
+          resolve: false,
+          instructions: 'keep the API',
+        },
+      });
+    } finally {
+      rmSync(holder, { recursive: true, force: true });
+    }
   });
 
   describe('a fix attempt that opens while it runs', () => {

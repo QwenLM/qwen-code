@@ -40,6 +40,10 @@ import {
   resolveDaemonTelemetryRoute,
   setDaemonTelemetryWorkspace,
 } from './telemetry.js';
+import {
+  createInFlightTrackingMiddleware,
+  DaemonInFlightTracker,
+} from './in-flight-tracker.js';
 // Deliberately imported from the context module (not telemetry.ts's
 // re-export): the middleware must write and this getter must read the SAME
 // symbol — if either side ever declares its own, the readback tests below
@@ -1523,4 +1527,171 @@ describe('daemonInboundTraceIdCaptureMiddleware', () => {
 
     res.emit('finish');
   });
+
+  it('memoizes resolveDaemonTelemetryRoute per Request across middlewares and invalidates on path change', () => {
+    let pathReads = 0;
+    let currentPath = '/workspaces/%2Ftmp%2Frepo/sessions';
+    const req = {
+      method: 'GET',
+      get path() {
+        pathReads += 1;
+        return currentPath;
+      },
+      headers: {},
+    } as unknown as Request;
+
+    const first = resolveDaemonTelemetryRoute(req);
+    const readsAfterFirst = pathReads;
+    const second = resolveDaemonTelemetryRoute(req);
+    expect(first).toEqual({ route: 'GET /workspace/:id/sessions' });
+    // Exact cached object returned without re-running the matcher body.
+    expect(second).toBe(first);
+    expect(pathReads).toBe(readsAfterFirst + 1);
+
+    // Changing req.path invalidates the per-request memoized entry.
+    currentPath = '/workspaces/%2Ftmp%2Frepo/git/branches';
+    const missFirst = resolveDaemonTelemetryRoute(req);
+    expect(missFirst).toBeUndefined();
+    const readsAfterMiss = pathReads;
+    const missSecond = resolveDaemonTelemetryRoute(req);
+    expect(missSecond).toBeUndefined();
+    expect(pathReads).toBe(readsAfterMiss + 1);
+  });
+
+  it('shares a single route match pass across in-flight tracking and telemetry middlewares', () => {
+    const tracker = new DaemonInFlightTracker();
+    const inFlightMw = createInFlightTrackingMiddleware(
+      tracker,
+      (r) => resolveDaemonTelemetryRoute(r)?.route,
+    );
+    const recorded: Array<{ route?: string; status: number }> = [];
+    const telemetryMw = daemonTelemetryMiddleware(
+      () => '/workspace/one',
+      (_ms, status, route) => {
+        recorded.push({ route, status });
+      },
+    );
+
+    let pathReads = 0;
+    const req = {
+      method: 'GET',
+      get path() {
+        pathReads += 1;
+        return '/workspaces/%2Ftmp%2Frepo/sessions';
+      },
+      headers: {},
+      get: () => undefined,
+    } as unknown as Request;
+    const res = mockRes(200);
+
+    let readsBeforeTelemetry = 0;
+    let midFlightSnapshot: ReturnType<
+      DaemonInFlightTracker['snapshot']
+    > | null = null;
+    inFlightMw(req, res, () => {
+      readsBeforeTelemetry = pathReads;
+      telemetryMw(req, res, () => {
+        midFlightSnapshot = tracker.snapshot();
+        res.emit('finish');
+      });
+    });
+
+    // The telemetry middleware's resolveDaemonTelemetryRoute call only read
+    // req.path once (for the cache key check) rather than re-running the
+    // matcher's legacy + workspace branches (which read req.path multiple times).
+    expect(pathReads).toBe(readsBeforeTelemetry + 1);
+    expect(midFlightSnapshot).toEqual({
+      inFlightRequests: 1,
+      inFlightRoutes: 'GET /workspace/:id/sessions',
+    });
+    expect(recorded).toEqual([
+      { route: 'GET /workspace/:id/sessions', status: 200 },
+    ]);
+    expect(tracker.snapshot()).toEqual({ inFlightRequests: 0 });
+  });
+});
+
+describe('Hosted Harness telemetry routes', () => {
+  it.each([
+    [
+      'POST',
+      '/session/sess-1/lifecycle',
+      'POST /session/:id/lifecycle',
+      'sess-1',
+    ],
+    [
+      'POST',
+      '/session/sess-1/managed-runtime/continue',
+      'POST /session/:id/managed-runtime/continue',
+      'sess-1',
+    ],
+    [
+      'POST',
+      '/session/sess-1/managed-runtime/cancel',
+      'POST /session/:id/managed-runtime/cancel',
+      'sess-1',
+    ],
+    [
+      'POST',
+      '/session/sess-1/actions/act-42/resolve',
+      'POST /session/:id/actions/:requestId/resolve',
+      'sess-1',
+    ],
+    [
+      'POST',
+      '/session/sess-1/events/push',
+      'POST /session/:id/events/push',
+      'sess-1',
+    ],
+    [
+      'POST',
+      '/session/sess-1/children/operations',
+      'POST /session/:id/children/operations',
+      'sess-1',
+    ],
+    [
+      'POST',
+      '/session/sess-1/automations/operations',
+      'POST /session/:id/automations/operations',
+      'sess-1',
+    ],
+    [
+      'POST',
+      '/session/sess-1/hooks/operations/op-9/cancel',
+      'POST /session/:id/hooks/operations/:operationId/cancel',
+      'sess-1',
+    ],
+    [
+      'GET',
+      '/session/sess-1/mcp/operations/op-9',
+      'GET /session/:id/mcp/operations/:operationId',
+      'sess-1',
+    ],
+    ['POST', '/side-queries', 'POST /side-queries', undefined],
+    [
+      'POST',
+      '/side-queries/q-1/status',
+      'POST /side-queries/:id/status',
+      undefined,
+    ],
+    [
+      'POST',
+      '/side-queries/q-1/cancel',
+      'POST /side-queries/:id/cancel',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/instance:drain',
+      'POST /internal/hosted-harness/v1/instance:drain',
+      undefined,
+    ],
+  ])(
+    'classifies %s %s to low-cardinality template %s',
+    (method, path, expectedRoute, expectedSessionId) => {
+      const resolved = resolveDaemonTelemetryRoute(mockReq(method, path));
+      expect(resolved?.route).toBe(expectedRoute);
+      expect(resolved?.sessionId).toBe(expectedSessionId);
+    },
+  );
 });
