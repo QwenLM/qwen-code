@@ -5,7 +5,10 @@
  */
 
 import { describe, it, expect, expectTypeOf } from 'vitest';
-import type { DaemonContinueSessionResult } from '../../src/daemon/index.js';
+import type {
+  DaemonContinueSessionResult,
+  DaemonSessionPrActivity,
+} from '../../src/daemon/index.js';
 import * as Public from '../../src/index.js';
 import * as DaemonPublic from '../../src/daemon/index.js';
 
@@ -1138,6 +1141,8 @@ it('mirrors runtime.nativeScanner as an additive path-free optional member', () 
         disabled: boolean;
         sessionScanShipped: boolean;
         expectedPackage?: string;
+        retired?: true;
+        retiredReason?: string;
       }
     | undefined
   >();
@@ -1155,4 +1160,17 @@ it('exposes DaemonCapabilities.policy as an optional mediation policy namespace'
     | (string & {})
     | undefined
   >();
+});
+
+it('narrows DaemonSessionPrActivity.unresolvedReviewThreadsTruncated to literal true', () => {
+  expectTypeOf<
+    DaemonSessionPrActivity['unresolvedReviewThreadsTruncated']
+  >().toEqualTypeOf<true | undefined>();
+  const rejectedFalse: DaemonSessionPrActivity = {
+    observedAt: '2026-12-09T00:00:00Z',
+    unresolvedReviewThreads: 2,
+    // @ts-expect-error runtime guards reject false; only true or absent is valid
+    unresolvedReviewThreadsTruncated: false,
+  };
+  expect(rejectedFalse.observedAt).toBe('2026-12-09T00:00:00Z');
 });

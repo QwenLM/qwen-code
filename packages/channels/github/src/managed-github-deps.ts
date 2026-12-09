@@ -26,11 +26,13 @@ import type {
 
 const SECONDARY_RATE_LIMIT_MESSAGE = /secondary rate limit|abuse detection/i;
 // Conservative REST check-run failure predicate: a cancelled, timed-out,
-// action-required, startup-failed or stale run counts as failing so the
-// paginator can stop on the first failing page without scanning every page to
-// deduplicate historical runs. Core's `aggregateChecks` was updated on
-// 2026-12-08 to exclude cancelled/stale and reduce per-check reruns, so this
-// adapter deliberately retains the conservative REST short-circuit predicate.
+// action-required, startup-failed or stale run counts as failing with no
+// per-check deduplication, both short-circuiting pagination on the first
+// failing page (skipping the combined-status call) and directly determining the
+// emitted verdict (`sawFailure` → `ci_failure`). Core's `aggregateChecks` was
+// updated on 2026-12-08 to exclude cancelled/stale and collapse per-check
+// reruns, so this adapter's verdict deliberately diverges from core on
+// cancelled-only or rerun-recovered heads (`ci_failure` vs `none`/`passing`).
 const FAILING_CHECK_RUN_CONCLUSIONS = new Set([
   'failure',
   'cancelled',

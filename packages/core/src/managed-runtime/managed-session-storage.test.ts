@@ -8,9 +8,13 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import {
   MANAGED_SESSION_LIMITS,
+  parseManagedSessionRecordJson,
   type ManagedSessionKey,
 } from './managed-session-records.js';
-import { scanManagedSessionJournal } from './managed-session-storage.js';
+import {
+  scanManagedSessionJournal,
+  scanManagedSessionJournalLines,
+} from './managed-session-storage.js';
 
 const fixture = JSON.parse(
   await readFile(
@@ -60,5 +64,35 @@ describe('scanManagedSessionJournal record line caps', () => {
       sessionKey,
     );
     expect(scan.header?.createdBy).toBe('fixture');
+  });
+});
+
+describe('scanManagedSessionJournalLines', () => {
+  const parsed = (bytes: Buffer) =>
+    bytes
+      .toString('utf8')
+      .slice(0, -1)
+      .split('\n')
+      .map((line) => ({
+        record: parseManagedSessionRecordJson(
+          line,
+          MANAGED_SESSION_LIMITS.maxEventBytes,
+        ),
+        byteLength: Buffer.byteLength(line, 'utf8'),
+      }));
+
+  it('applies the header cap and byte counts the byte scan applies', () => {
+    expect(() =>
+      scanManagedSessionJournalLines(
+        parsed(
+          genesisWithHeaderBytes(MANAGED_SESSION_LIMITS.maxHeaderBytes + 1),
+        ),
+        sessionKey,
+      ),
+    ).toThrow(/exceeds 65536 UTF-8 bytes/);
+    const bytes = genesisWithHeaderBytes(MANAGED_SESSION_LIMITS.maxHeaderBytes);
+    expect(scanManagedSessionJournalLines(parsed(bytes), sessionKey)).toEqual(
+      scanManagedSessionJournal(bytes, sessionKey),
+    );
   });
 });

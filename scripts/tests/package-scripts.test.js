@@ -3007,9 +3007,19 @@ describe('package scripts', () => {
     );
 
     expect(buildJob).toContain("name: 'Check Serve Fast Path Bundle'");
-    expect(buildJob).toContain('npm run check:serve-fast-path-bundle');
+    expect(buildJob).not.toContain('npm run check:serve-fast-path-bundle');
+    expect(serveFastPathStep).toContain("DEV: 'true'");
+    expect(serveFastPathStep).toContain('npm run bundle');
+    expect(serveFastPathStep).not.toContain('npm run build');
+    expect(serveFastPathStep).not.toContain('scripts/build.js');
+    expect(serveFastPathStep).toContain(
+      'node scripts/check-serve-fast-path-bundle.js',
+    );
+    expect(buildJob.indexOf(buildStep)).toBeLessThan(
+      buildJob.indexOf(serveFastPathStep),
+    );
     expect(buildJob.indexOf(serveFastPathStep)).toBeLessThan(
-      buildJob.indexOf(buildStep),
+      buildJob.indexOf(packStep),
     );
     expect(buildJob.indexOf(uploadStep)).toBeGreaterThan(
       buildJob.indexOf(packStep),

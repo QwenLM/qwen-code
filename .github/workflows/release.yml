@@ -328,12 +328,16 @@ jobs:
       - *release_disk_floor_gate
       - *install_release_dependencies
 
-      # This materializes the repo-root dist packed below.
-      - name: 'Check Serve Fast Path Bundle'
-        run: 'npm run check:serve-fast-path-bundle'
-
       - name: 'Build Project'
         run: 'npm run build'
+
+      # This materializes the repo-root dist packed below.
+      - name: 'Check Serve Fast Path Bundle'
+        env:
+          DEV: 'true'
+        run: |-
+          npm run bundle
+          node scripts/check-serve-fast-path-bundle.js
 
       - *reset_release_workflow_scripts
       - *checkout_release_workflow_scripts
@@ -546,7 +550,19 @@ jobs:
       - name: 'Run ${{ matrix.suite }} Integration Tests'
         env:
           RUNNER_ENVIRONMENT: '${{ runner.environment }}'
-        run: 'npm run test:integration:${{ matrix.suite }}:sandbox:none'
+          SUITE: '${{ matrix.suite }}'
+          VITEST_MAX_FORKS: "${{ vars.QWEN_RELEASE_INTEGRATION_MAX_FORKS || '2' }}"
+        run: |-
+          if [ "${SUITE}" = 'cli' ]; then
+            npm run test:integration:cli:sandbox:none -- \
+              --exclude '**/qwen-serve-routes.test.ts' \
+              --exclude '**/cli/qwen-serve-liveness-grace.test.ts'
+            VITEST_MAX_FORKS=1 npm run test:integration:sandbox:none -- \
+              cli/qwen-serve-routes.test.ts \
+              cli/qwen-serve-liveness-grace.test.ts
+          else
+            npm run test:integration:interactive:sandbox:none
+          fi
 
   integration_docker:
     name: 'Integration Tests (Docker)'
@@ -593,6 +609,7 @@ jobs:
           RELEASE_CONTAINER_OWNER: '${{ github.run_id }}-${{ github.run_attempt }}-release'
           SANDBOX_FLAGS: '--label org.qwen-code.ci.owner=${RELEASE_CONTAINER_OWNER}'
           RUNNER_ENVIRONMENT: '${{ runner.environment }}'
+          VITEST_MAX_FORKS: "${{ vars.QWEN_RELEASE_INTEGRATION_MAX_FORKS || '2' }}"
         run: '.release-workflow/.github/scripts/run-release-docker-integration.sh'
 
       - name: 'Remove job-owned release containers'
