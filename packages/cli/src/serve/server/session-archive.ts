@@ -28,7 +28,7 @@ import {
   writeStderrLine,
 } from '../../utils/stdioHelpers.js';
 import { safeLogValue } from './request-helpers.js';
-import { normalizeSessionIdForLookup } from '../../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import {
   disableTasksForSessions,
   enableTasksForSessions,
