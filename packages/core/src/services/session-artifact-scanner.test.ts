@@ -2506,12 +2506,16 @@ describe.skipIf(!hasRealBinary)(
       // order: flipping the largest-first sort still exercises `reset_for_next_file`.
       const tailId = randomUUID();
       const tailFile = path.join(chatsDir, `${tailId}.jsonl`);
-      const tailPadding = record(tailId, 'pad', null).replace(
-        '"type":"user"',
-        `"type":"tool_result","message":{"role":"user","parts":[{"text":"${'p'.repeat(
-          4096,
-        )}"}]}`,
-      );
+      const tailPadding = JSON.stringify({
+        uuid: 'pad',
+        parentUuid: null,
+        sessionId: tailId,
+        cwd,
+        timestamp: STAMP,
+        version: '0.29.5',
+        type: 'tool_result',
+        message: { role: 'user', parts: [{ text: 'p'.repeat(4096) }] },
+      });
       await fs.writeFile(
         tailFile,
         `${tailPadding}\n${record(tailId, 'u1', 'pad')}`,

@@ -114,6 +114,8 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
 
 ## PR #19612 增量更新（Issue #19606）：融合 SIMD 校验、零分配行解析与 64 KiB 边界平价契约
 
+PR #19612 在本节所述评审修复落地前即已合并，因此本节由跟进 PR #19672 承载。
+
 在不改动通信协议与 fail-closed 语义的前提下加速 `scan-artifacts`。原有的多遍通用成员解析被替换为单遍严格 RFC 8259 校验器，并与 RFC 3629 UTF-8 校验融合：按架构基线指令集实现换行与字符串扫描（x86-64 用 SSE2、小端 ARM64 用 NEON、其余平台用 8 字节 SWAR），常见键使用共享的 `ARTIFACT_KEY_*` 位掩码表、未知键复用溢出缓冲，重型非产物载荷用栈上 256 层容器栈跳过，连续 `ArtifactRecordArena` 消除每行 UUID 堆分配。产物记录直接以已校验字节（`Vec<u8>`）透传给写出端，不再保留第二遍整行 UTF-8 校验。有效对话链归并改用按规范索引下标的布尔数组替代重复字符串哈希集合，并在线性父链上跳过回溯查找。
 
 **读缓冲与边界契约。** `ARTIFACT_READ_BUF_SIZE` 由 `64 KiB` 提升到 `256 KiB`，但 `line_too_large` 仍须报出 Node 的 64 KiB `createReadStream` 会产生的字节数。`first_exceed_64k_boundary` / `exact_64k_line_too_large_measured` 依据文件绝对偏移还原该网格。该网格**按语言各有且仅有一处独立定义**，外加消费 TypeScript 那处的调用点；契约记录于此，而不再只存在于代码注释中：
@@ -125,6 +127,6 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
 
 **批处理与预算。** 每工作线程的 `ArtifactScanScratch`（读缓冲、`pending` 尾行、未知键缓冲）在批内跨文件复用；`reset_for_next_file` 清空尾行，使正在追加、末条记录缺少换行的转录不会粘连到下一个文件。共享保留预算改为本地分批记账后再触碰全局原子量，消除跨核缓存行争用，同时保持延后重扫行为不变。
 
-**二进制重同步。** 本次改动再次移动了 Rust 源码摘要；四个随仓辅助程序（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）均经 `.github/workflows/verify-session-scan-helper.yml` 重新同步至源码 SHA-256 `bea655907476`。上文原始状态行与验收清单中引用的摘要（`30f319575705`）描述的是 PR #19318 落地时的状态，作为历史记录原样保留，不代表当前二进制。
+**二进制重同步。** 本次改动再次移动了 Rust 源码摘要；合并 `origin/main` 后摘要又移动了一次——原生 `lastUserPromptAt` 扫描器与原生导出投影都改动同一个单文件辅助程序。四个随仓辅助程序（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）均经 `.github/workflows/verify-session-scan-helper.yml` 重新同步至源码 SHA-256 `7ad188ba0330`。其中 `x64-linux` 与 `riscv64-linux` 在本机重建；两个 ARM64 blob 取自该工作流 run `48329020282` 的产物（`16298220390` / `16298940280`），因为本机没有 ARM64 主机。两个 ARM64 blob 还与 `main` 上的 blob 做了逐字节比对：所有差异字节都落在 ELF GNU build-id note、Mach-O `LC_UUID` / `LC_CODE_SIGNATURE` 区域或内嵌摘要字符串之内，可执行代码没有任何一字节不同。因此重同步摘要不会静默丢掉已合入 main 的功能。上文原始状态行与验收清单中引用的摘要（`30f319575705`）描述的是 PR #19318 落地时的状态，作为历史记录原样保留，不代表当前二进制。
 
-**验证。** 辅助程序校验工作流现在在全部原生 runner 上运行 Rust 单元测试（`matrix.rust_target == ''`），因此 ARM64 NEON 通道映射扫描会在 `arm64-linux` 与 `arm64-darwin` 上真实执行，而不再是编译后未被运行。本轮新增覆盖钉住了三条此前无守卫的路径，且每条都由「只有夹具在位时才变红」的变异确认：`parse_artifact_physical_line` 的转义已知键拒绝、`finalize_artifact_records` 的 `!has_dup_conv_uuid` 邻接快路径（无环链上的重复对话 UUID 不得选中挂在非活跃记录下的产物），以及由「首个文件末尾无换行的单工作线程多文件批扫」触达的跨文件 `pending.clear()` 重置。
+**验证。** 辅助程序校验工作流现在在全部原生 runner 上运行 Rust 单元测试（`matrix.rust_target == ''`），因此 ARM64 NEON 通道映射扫描会在 `arm64-linux` 与 `arm64-darwin` 上真实执行，而不再是编译后未被运行。本轮新增覆盖钉住了三条此前无守卫的路径，且每条都由「只有夹具在位时才变红」的变异确认：`parse_artifact_physical_line` 的转义已知键拒绝、`finalize_artifact_records` 的 `!has_dup_conv_uuid` 邻接快路径（无环链上的重复对话 UUID 不得选中挂在非活跃记录下的产物），以及由「两个文件末尾都无换行的单工作线程多文件批扫」触达的跨文件 `pending.clear()` 重置——这样见证的区分力就不借自批扫的最大文件优先排序。
