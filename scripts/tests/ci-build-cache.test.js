@@ -258,7 +258,9 @@ describe('ci-build-cache', () => {
       'scripts/helper.js': 'export const helper = 1;\n',
     };
     expect(
-      [...reachableBuildScripts(['scripts/build.js'], (f) => sources[f])].sort(),
+      [
+        ...reachableBuildScripts(['scripts/build.js'], (f) => sources[f]),
+      ].sort(),
     ).toEqual(['scripts/copy_files.js', 'scripts/helper.js']);
   });
 });
