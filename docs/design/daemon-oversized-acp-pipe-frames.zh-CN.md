@@ -105,7 +105,9 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
 - `SameHostStagingManager.cleanup()` 对尚未落定的创建选择放弃而非 await：
   `bridge.shutdown()` 在 `Promise.allSettled` 中等待 cleanup，卡死的 `TMPDIR`
   不能让 shutdown 永不返回并泄漏子进程。若创建最终完成，disposed 分支仍会
-  删除该目录。
+  删除该目录——cleanup 不再 await 之后，该分支是迟到完成时不泄漏 `0700`
+  目录的唯一保护。落定状态按**每次创建**跟踪并在启动新创建时重置：先快速
+  失败、后重试卡死的情形不能继承上一次的落定状态而再次挂住 shutdown。
 
 ### 2. 同机热附着本地直读 Transcript 与零负载 `flushOnly` 屏障
 

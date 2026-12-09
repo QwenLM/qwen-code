@@ -9,15 +9,27 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const mkdtempGate = vi.hoisted(() => ({ hang: false }));
+const mkdtempGate = vi.hoisted(() => ({
+  mode: 'pass' as 'pass' | 'hang' | 'fail',
+  release: undefined as ((dir: string) => void) | undefined,
+}));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
-    mkdtemp: ((...args: Parameters<typeof actual.mkdtemp>) =>
-      mkdtempGate.hang
-        ? new Promise<string>(() => {})
-        : actual.mkdtemp(...args)) as typeof actual.mkdtemp,
+    mkdtemp: ((...args: Parameters<typeof actual.mkdtemp>) => {
+      if (mkdtempGate.mode === 'fail') {
+        return Promise.reject(
+          Object.assign(new Error('stale TMPDIR'), { code: 'ESTALE' }),
+        );
+      }
+      if (mkdtempGate.mode === 'hang') {
+        return new Promise<string>((resolve) => {
+          mkdtempGate.release = resolve;
+        });
+      }
+      return actual.mkdtemp(...args);
+    }) as typeof actual.mkdtemp,
   };
 });
 import { MAX_RETAINED_SNAPSHOTS } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
@@ -440,17 +452,52 @@ describe('same-host staging helpers', () => {
 });
 
 describe('same-host staging shutdown with a hung creation', () => {
+  afterEach(() => {
+    mkdtempGate.mode = 'pass';
+    mkdtempGate.release = undefined;
+  });
+
   it('resolves cleanup even when the staging-dir creation never settles', async () => {
-    mkdtempGate.hang = true;
-    try {
-      const manager = createSameHostStagingManager(true);
-      void manager.getCapability();
-      // bridge.shutdown() awaits this inside Promise.allSettled; a hung
-      // TMPDIR must not pin shutdown (and leak the child) forever.
-      await expect(manager.cleanup()).resolves.toBeUndefined();
-      expect(manager.getDir()).toBeUndefined();
-    } finally {
-      mkdtempGate.hang = false;
-    }
+    mkdtempGate.mode = 'hang';
+    const manager = createSameHostStagingManager(true);
+    void manager.getCapability();
+    // bridge.shutdown() awaits this inside Promise.allSettled; a hung
+    // TMPDIR must not pin shutdown (and leak the child) forever.
+    await expect(manager.cleanup()).resolves.toBeUndefined();
+    expect(manager.getDir()).toBeUndefined();
+  });
+
+  it('does not let a fail-fast attempt make a later hung retry pin cleanup', async () => {
+    // Settled-ness is per creation: the first attempt rejects (clearing
+    // `pending`), the retry hangs. Manager-lifetime settled state would be
+    // stale-true here and re-pin shutdown.
+    mkdtempGate.mode = 'fail';
+    const manager = createSameHostStagingManager(true);
+    expect(await manager.getCapability()).toBeUndefined();
+
+    mkdtempGate.mode = 'hang';
+    void manager.getCapability();
+    await expect(manager.cleanup()).resolves.toBeUndefined();
+    expect(manager.getDir()).toBeUndefined();
+  });
+
+  it('still removes the directory when an abandoned creation completes after cleanup', async () => {
+    mkdtempGate.mode = 'hang';
+    const manager = createSameHostStagingManager(true);
+    void manager.getCapability();
+    await manager.cleanup();
+    const release = mkdtempGate.release;
+    expect(release).toBeDefined();
+
+    // The disposed late-completion arm is the only protection left once
+    // cleanup stops awaiting unsettled creations. The pending creation
+    // already captured its resolver, so the gate can go back to pass-through.
+    mkdtempGate.mode = 'pass';
+    const lateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-late-'));
+    release!(lateDir);
+    await vi.waitFor(async () => {
+      await expect(fs.stat(lateDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+    expect(manager.getDir()).toBeUndefined();
   });
 });

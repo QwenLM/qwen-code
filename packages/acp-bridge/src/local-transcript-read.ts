@@ -25,6 +25,40 @@ export type LocalTranscriptReader = (
 ) => Promise<BridgeSessionTranscriptPage>;
 
 /**
+ * Binds the local-read decision to a session lookup so the control plane
+ * only wires the lookup, the reader and the budget.
+ */
+export function createTranscriptPageReader(params: {
+  lookup: (sessionId: string) =>
+    | {
+        promptActive?: boolean;
+        goalTurnActive?: boolean;
+        backgroundTurn?: unknown;
+      }
+    | undefined;
+  readLocal: LocalTranscriptReader | undefined;
+  viaChannel: (
+    req: BridgeSessionTranscriptPageRequest,
+  ) => Promise<BridgeSessionTranscriptPage>;
+  timeoutMs: number;
+}): (
+  req: BridgeSessionTranscriptPageRequest,
+) => Promise<BridgeSessionTranscriptPage> {
+  return (req) =>
+    requestSessionTranscriptPageWithLocalRead({
+      req,
+      readLocal: params.readLocal,
+      isLive: (id) => params.lookup(id) !== undefined,
+      isTurnActive: (id) => {
+        const c = params.lookup(id);
+        return !!(c?.promptActive || c?.goalTurnActive || c?.backgroundTurn);
+      },
+      viaChannel: params.viaChannel,
+      timeoutMs: params.timeoutMs,
+    });
+}
+
+/**
  * Serves a transcript page from the daemon-local reader when one is wired,
  * flushing the live child recorder first with the ~70-byte `flushOnly`
  * barrier so the page cannot miss records still buffered in the child.

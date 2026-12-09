@@ -396,7 +396,7 @@ export function createSameHostBridgeOptions(
       effectiveCwd: string;
       anchor: WorkflowHistoryStorageAnchor;
     },
-    deps: Awaited<ReturnType<typeof loadLocalWorkflowDeps>>,
+    deps: LocalWorkflowDeps,
     resolvedBaseDir: string,
   ): Promise<ServeSessionWorkflowTaskStatus[]> =>
     deps.Storage.runWithResolvedRuntimeBaseDir(resolvedBaseDir, async () => {

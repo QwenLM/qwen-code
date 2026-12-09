@@ -127,7 +127,11 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   settled rather than awaiting it: `bridge.shutdown()` awaits cleanup inside
   `Promise.allSettled`, so a hung `TMPDIR` must not pin shutdown and leak the
   child. The disposed branch still removes the directory if the creation
-  ever completes.
+  ever completes — with cleanup no longer awaiting, that branch is the only
+  protection against leaking the `0700` dir on a late completion.
+  Settled-ness is tracked **per creation**, reset when a new one starts: a
+  fail-fast attempt followed by a hung retry must not inherit the previous
+  attempt's settled state and re-pin shutdown.
 
 ### 2. Same-Host Daemon-Local Transcript Refresh & `flushOnly` Barrier
 

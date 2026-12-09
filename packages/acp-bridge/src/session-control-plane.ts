@@ -11,7 +11,7 @@ import {
   parseSessionStartupConfig,
   type SessionStartupConfig,
 } from './session-startup-config.js';
-import { requestSessionTranscriptPageWithLocalRead } from './local-transcript-read.js';
+import { createTranscriptPageReader } from './local-transcript-read.js';
 import {
   createSameHostStagingManager,
   discardStagedLoadReplayState,
@@ -2651,9 +2651,8 @@ export function createSessionControlPlane(
   // would let a second `initialize` site drift away from it.
   const delegateReadTextFileToClient =
     opts.delegateReadTextFileToClient ?? true;
-  const sameHostStaging = createSameHostStagingManager(
-    opts.stageLargeSameHostWrites === true,
-  );
+  const stagingEnabled = opts.stageLargeSameHostWrites === true;
+  const staging = createSameHostStagingManager(stagingEnabled);
   // `undefined` → default 32 (intentionally tight to avoid resource cliffs).
   // `0` → explicitly unlimited (operator opt-out).
   // `Infinity` → unlimited (programmatic opt-out — accepted as a
@@ -5273,7 +5272,7 @@ export function createSessionControlPlane(
         }).setLastUserPromptAt(entry.sessionId, timestamp);
       },
       opts.onResolveSubSessionWorkspace,
-      () => sameHostStaging.getDir(),
+      () => staging.getDir(),
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5485,8 +5484,8 @@ export function createSessionControlPlane(
     initialRuntimeEpoch,
     runtimeEpochSource,
     delegateReadTextFileToClient,
-    ...(opts.stageLargeSameHostWrites === true
-      ? { getSameHostStaging: () => sameHostStaging.getCapability() }
+    ...(stagingEnabled
+      ? { getSameHostStaging: () => staging.getCapability() }
       : {}),
     isExternalToolGuardRequired: () => !!opts.externalToolGuard,
     isShuttingDown: () => shuttingDown,
@@ -8400,21 +8399,12 @@ export function createSessionControlPlane(
     }
   }
 
-  async function requestSessionTranscriptPage(
-    req: BridgeSessionTranscriptPageRequest,
-  ): Promise<BridgeSessionTranscriptPage> {
-    return requestSessionTranscriptPageWithLocalRead({
-      req,
-      readLocal: opts.readLocalTranscriptPage,
-      isLive: (id) => byId.has(id),
-      isTurnActive: (id) => {
-        const c = byId.get(id);
-        return !!(c?.promptActive || c?.goalTurnActive || c?.backgroundTurn);
-      },
-      viaChannel: requestSessionTranscriptPageViaChannel,
-      timeoutMs: Math.max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS),
-    });
-  }
+  const requestSessionTranscriptPage = createTranscriptPageReader({
+    lookup: (id) => byId.get(id),
+    readLocal: opts.readLocalTranscriptPage,
+    viaChannel: requestSessionTranscriptPageViaChannel,
+    timeoutMs: Math.max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS),
+  });
 
   async function requestSessionTurnIndexPage(
     req: BridgeSessionTurnIndexPageRequest,
@@ -9669,10 +9659,7 @@ export function createSessionControlPlane(
                 resolve(value);
                 return;
               }
-              void discardStagedLoadReplayState(
-                value,
-                sameHostStaging.getDir(),
-              );
+              void discardStagedLoadReplayState(value, staging.getDir());
               void settleAbandonedRestore(restoreChannel, 'success');
             },
             (error: unknown) => {
@@ -9688,7 +9675,7 @@ export function createSessionControlPlane(
         try {
           assertEngineReceipt(state, engine);
         } catch (error) {
-          await discardStagedLoadReplayState(state, sameHostStaging.getDir());
+          await discardStagedLoadReplayState(state, staging.getDir());
           restoreLifecycle.phase = 'abandoned';
           restoreChannel.pendingRestoreIds.delete(req.sessionId);
           restoreChannel.client.markRestoreAbandoned(req.sessionId);
@@ -9699,10 +9686,7 @@ export function createSessionControlPlane(
           throw error;
         }
         if (action === 'load' && historyReplay === 'response') {
-          state = await resolveStagedLoadReplayState(
-            state,
-            sameHostStaging.getDir(),
-          );
+          state = await resolveStagedLoadReplayState(state, staging.getDir());
           const extracted = extractLoadReplayResponse(state);
           state = extracted.state;
           replayUpdates = extracted.updates;
@@ -15067,23 +15051,16 @@ export function createSessionControlPlane(
     },
 
     async getSessionTasksStatus(sessionId, reqOpts) {
-      const includeWorkflows = reqOpts?.includeWorkflows === true;
-      const omitWorkflowHistory =
-        includeWorkflows && opts.readLocalWorkflowHistory !== undefined;
-      const raw = await requestSessionStatus<SessionTasksResponseWithAnchor>(
-        sessionId,
-        SERVE_STATUS_EXT_METHODS.sessionTasks,
-        omitWorkflowHistory
-          ? { includeWorkflows: true, includeWorkflowHistory: false }
-          : { includeWorkflows },
-      );
       const entry = byId.get(sessionId);
       return resolveSessionTasksStatus({
-        raw,
-        omitWorkflowHistory,
-        ...(opts.readLocalWorkflowHistory
-          ? { readLocalWorkflowHistory: opts.readLocalWorkflowHistory }
-          : {}),
+        includeWorkflows: reqOpts?.includeWorkflows === true,
+        request: (p) =>
+          requestSessionStatus<SessionTasksResponseWithAnchor>(
+            sessionId,
+            SERVE_STATUS_EXT_METHODS.sessionTasks,
+            p,
+          ),
+        readLocalWorkflowHistory: opts.readLocalWorkflowHistory,
         workspaceCwd: entry?.workspaceCwd ?? boundWorkspace,
         effectiveCwd: entry?.effectiveCwd ?? boundWorkspace,
       });
@@ -18359,7 +18336,7 @@ export function createSessionControlPlane(
           ...inFlightRestoreAwaits,
           ...abandonedNewSessionAwaits,
           ...inFlightChannelAwaits,
-          sameHostStaging.cleanup(),
+          staging.cleanup(),
         ]);
         const teardownFailures = teardownResults.flatMap((result) =>
           result.status === 'rejected' ? [result.reason] : [],

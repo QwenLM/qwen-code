@@ -56,24 +56,30 @@ export function stripWorkflowHistoryAnchor(
  * reading persisted history daemon-locally when the child omitted it.
  */
 export async function resolveSessionTasksStatus(params: {
-  raw: SessionTasksResponseWithAnchor;
-  omitWorkflowHistory: boolean;
-  readLocalWorkflowHistory?: (p: {
-    workspaceCwd: string;
-    effectiveCwd: string;
-    anchor: WorkflowHistoryStorageAnchor;
-  }) => Promise<ServeSessionWorkflowTaskStatus[]>;
+  includeWorkflows: boolean;
+  request: (payload: {
+    includeWorkflows: boolean;
+    includeWorkflowHistory?: boolean;
+  }) => Promise<SessionTasksResponseWithAnchor>;
+  readLocalWorkflowHistory:
+    | ((p: {
+        workspaceCwd: string;
+        effectiveCwd: string;
+        anchor: WorkflowHistoryStorageAnchor;
+      }) => Promise<ServeSessionWorkflowTaskStatus[]>)
+    | undefined;
   workspaceCwd: string;
   effectiveCwd: string;
 }): Promise<ServeSessionTasksStatus> {
-  const { clean, anchor, deletedRunIds } = stripWorkflowHistoryAnchor(
-    params.raw,
+  const omitWorkflowHistory =
+    params.includeWorkflows && params.readLocalWorkflowHistory !== undefined;
+  const raw = await params.request(
+    omitWorkflowHistory
+      ? { includeWorkflows: true, includeWorkflowHistory: false }
+      : { includeWorkflows: params.includeWorkflows },
   );
-  if (
-    !params.omitWorkflowHistory ||
-    !anchor ||
-    !params.readLocalWorkflowHistory
-  ) {
+  const { clean, anchor, deletedRunIds } = stripWorkflowHistoryAnchor(raw);
+  if (!omitWorkflowHistory || !anchor || !params.readLocalWorkflowHistory) {
     return clean;
   }
   const persisted = await params.readLocalWorkflowHistory({

@@ -557,6 +557,26 @@ describe('mapLocalTranscriptReadError', () => {
         maxBytes: 500,
       },
     });
+    // Non-default dimension carries the conditional wire fields the client
+    // uses for retry / re-anchor guidance; checked-in producers throw this
+    // shape (index + measuredBytes + retryable), not the snapshot default.
+    expect(
+      map(
+        new reader.SessionTranscriptTooLargeError(sessionId, 900, 500, {
+          dimension: 'index',
+          measuredBytes: 250,
+          retryable: true,
+        }),
+      ),
+    ).toMatchObject({
+      code: -32011,
+      data: {
+        errorKind: 'transcript_too_large',
+        dimension: 'index',
+        measuredBytes: 250,
+        retryable: true,
+      },
+    });
     expect(
       map(new reader.SessionTranscriptPageTooLargeError(sessionId, 800, 400)),
     ).toMatchObject({

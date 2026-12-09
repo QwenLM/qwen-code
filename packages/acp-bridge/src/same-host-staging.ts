@@ -258,6 +258,10 @@ export function createSameHostStagingManager(
       if (!enabled || disposed) return undefined;
       if (!dir) {
         if (!pending) {
+          // Settled-ness belongs to this creation, not to the manager: a
+          // fail-fast attempt followed by a hung retry must not inherit the
+          // previous attempt's `true` and re-pin `cleanup()`.
+          creationSettled = false;
           pending = createSameHostStagingDir().then(
             async (created) => {
               creationSettled = true;
