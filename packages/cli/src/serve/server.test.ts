@@ -17259,6 +17259,10 @@ describe('createServeApp', () => {
             .send({ worktree: { slug: 'owned-wt' } });
           expect(res.status).toBe(expectedStatus);
           await new Promise((r) => setTimeout(r, 0));
+          // Positive precondition: without a booted preheat and a reachable
+          // idle candidate the reclaim assertion below holds vacuously.
+          expect(bridge.preheat).toHaveBeenCalledTimes(1);
+          expect(bridge.getIdleChannelCandidate).toHaveBeenCalled();
           expect(reclaimSpy).not.toHaveBeenCalled();
         } finally {
           mockWt.realpath = undefined;

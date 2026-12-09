@@ -504,6 +504,8 @@ describe('channel harness ownership', () => {
       },
     });
     let throwOnTermination = false;
+    let reapTerminationStarts = 0;
+    let bootedChannel: { emptyReapPending: boolean } | undefined;
     const bridge = createSessionControlPlane(
       {
         boundWorkspace: WS_A,
@@ -513,7 +515,17 @@ describe('channel harness ownership', () => {
       (options) =>
         createChannelHarness({
           ...options,
-          onChannelTerminationStart: () => {
+          constructHarnessChannel(channel, id) {
+            const info = options.constructHarnessChannel(channel, id);
+            bootedChannel = info;
+            return info;
+          },
+          onChannelTerminationStart: (info) => {
+            // Only the reap clears `emptyReapPending` before invoking the hook;
+            // `killChannelWithLog` leaves it set. Counting every termination
+            // would not distinguish the two, because dropping the reap lets
+            // `startIdleTimer` kill the same channel through the other path.
+            if (!info.emptyReapPending) reapTerminationStarts += 1;
             if (throwOnTermination) throw new Error('termination hook threw');
           },
         }),
@@ -527,11 +539,17 @@ describe('channel harness ownership', () => {
         bridge.spawnOrAttach({ workspaceCwd: WS_A, sessionScope: 'thread' }),
       ).rejects.toThrow();
 
+      // The premise the count below relies on: the flag is genuinely pending,
+      // so only the reap can clear it before a termination hook runs.
+      expect(bootedChannel?.emptyReapPending).toBe(true);
+
       // Arm the throwing hook BEFORE draining: the drain's own settlement is
       // what reaps the now-empty channel, so its prefix throws inside the
       // workspace-control command's finally.
       throwOnTermination = true;
+      reapTerminationStarts = 0;
       await expect(bridge.killSession(first.sessionId)).resolves.not.toThrow();
+      expect(reapTerminationStarts).toBeGreaterThanOrEqual(1);
     } finally {
       throwOnTermination = false;
       await bridge.shutdown();

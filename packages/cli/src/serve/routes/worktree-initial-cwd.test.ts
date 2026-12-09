@@ -436,7 +436,7 @@ describe('worktree-initial-cwd helpers', () => {
     );
   });
 
-  it('maps user-actionable initialCwd rejections to 403/400/403 with path matching error-response.ts (R2-5)', () => {
+  it('maps user-actionable initialCwd rejections to 403/400/403 and the containment fallback to 500, with paths matching error-response.ts (R2-5)', () => {
     const warn = vi.fn();
     const daemonLog = { warn } as unknown as DaemonLogger;
     const captureRes = () => {
