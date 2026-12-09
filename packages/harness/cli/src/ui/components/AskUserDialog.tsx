@@ -345,10 +345,11 @@ interface ReviewViewProps {
  * single-select choice questions: only decorate while the two agree, otherwise
  * the review must keep showing the confirmed answer, not the edited draft.
  *
- * Preview questions never dispatch choice state, and their answer is always a
- * picked option label (PreviewQuestionView answers with option.label and keeps
- * notes in the annotation), so an exact-label lookup is sound for that shape
- * alone. Choice questions must not fall back to it.
+ * Preview questions never dispatch choice state, so their picked option has to
+ * be recovered by exact label (PreviewQuestionView answers with option.label and
+ * keeps notes in the annotation). Their other answer shape is NOTES_ONLY_ANSWER,
+ * which is not a picked option and must never be decorated even if an option
+ * happens to carry that same label. Choice questions must not use this lookup.
  */
 function reviewAnswerDisplay(
   question: Question,
@@ -356,7 +357,8 @@ function reviewAnswerDisplay(
   state: ChoiceState | undefined,
 ): string {
   if (!state) {
-    if (!isPreviewQuestion(question)) return answer;
+    if (!isPreviewQuestion(question) || answer === NOTES_ONLY_ANSWER)
+      return answer;
     const option = question.options.find((o) => o.label === answer);
     return option
       ? formatRecommendedLabel(option.label, option.recommended)

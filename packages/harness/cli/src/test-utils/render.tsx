@@ -557,6 +557,15 @@ export const simulateClick = async (
   });
 };
 
+export const writeKey = (
+  stdin: { write: (data: string) => void },
+  key: string,
+) => {
+  act(() => {
+    stdin.write(key);
+  });
+};
+
 export const mockSettings = createMockSettings();
 
 /**

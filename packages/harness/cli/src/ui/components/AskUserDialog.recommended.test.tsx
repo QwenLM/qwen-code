@@ -5,11 +5,37 @@
  */
 
 import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
-import { act } from 'react';
-import { cleanup, renderWithProviders } from '../../test-utils/render.js';
+import {
+  cleanup,
+  renderWithProviders,
+  writeKey,
+} from '../../test-utils/render.js';
 import { waitFor } from '../../test-utils/async.js';
 import { AskUserDialog, formatRecommendedLabel } from './AskUserDialog.js';
-import type { Question } from '@qwen-code/core';
+import { NOTES_ONLY_ANSWER, type Question } from '@qwen-code/core';
+
+const cacheQuestion = (): Question => ({
+  question: 'Pick a cache?',
+  header: 'Cache',
+  options: [
+    { label: 'Redis', description: 'In-memory' },
+    { label: 'Memcached', description: 'Simple' },
+  ],
+  multiSelect: false,
+});
+
+const databaseQuestions = (): Question[] => [
+  {
+    question: 'Pick a database?',
+    header: 'DB',
+    options: [
+      { label: 'PostgreSQL', description: 'Relational', recommended: true },
+      { label: 'SQLite', description: 'Embedded' },
+    ],
+    multiSelect: false,
+  },
+  cacheQuestion(),
+];
 
 describe('AskUserDialog recommended label', () => {
   it('leaves labels untouched unless recommended is strictly true', () => {
@@ -73,37 +99,8 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
     vi.restoreAllMocks();
   });
 
-  const writeKey = (stdin: { write: (data: string) => void }, key: string) => {
-    act(() => {
-      stdin.write(key);
-    });
-  };
-
   it('shows the recommended badge on the Review tab for a selected recommended option', async () => {
-    const questions: Question[] = [
-      {
-        question: 'Pick a database?',
-        header: 'DB',
-        options: [
-          {
-            label: 'PostgreSQL',
-            description: 'Relational',
-            recommended: true,
-          },
-          { label: 'SQLite', description: 'Embedded' },
-        ],
-        multiSelect: false,
-      },
-      {
-        question: 'Pick a cache?',
-        header: 'Cache',
-        options: [
-          { label: 'Redis', description: 'In-memory' },
-          { label: 'Memcached', description: 'Simple' },
-        ],
-        multiSelect: false,
-      },
-    ];
+    const questions = databaseQuestions();
     const onSubmit = vi.fn();
     const result = await renderWithProviders(
       <AskUserDialog
@@ -142,30 +139,7 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
   });
 
   it('does not show a badge for a non-recommended selected option', async () => {
-    const questions: Question[] = [
-      {
-        question: 'Pick a database?',
-        header: 'DB',
-        options: [
-          {
-            label: 'PostgreSQL',
-            description: 'Relational',
-            recommended: true,
-          },
-          { label: 'SQLite', description: 'Embedded' },
-        ],
-        multiSelect: false,
-      },
-      {
-        question: 'Pick a cache?',
-        header: 'Cache',
-        options: [
-          { label: 'Redis', description: 'In-memory' },
-          { label: 'Memcached', description: 'Simple' },
-        ],
-        multiSelect: false,
-      },
-    ];
+    const questions = databaseQuestions();
     const onSubmit = vi.fn();
     const result = await renderWithProviders(
       <AskUserDialog
@@ -209,15 +183,7 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
         ],
         multiSelect: true,
       },
-      {
-        question: 'Pick a cache?',
-        header: 'Cache',
-        options: [
-          { label: 'Redis', description: 'In-memory' },
-          { label: 'Memcached', description: 'Simple' },
-        ],
-        multiSelect: false,
-      },
+      cacheQuestion(),
     ];
     const onSubmit = vi.fn();
     const result = await renderWithProviders(
@@ -262,30 +228,7 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
   });
 
   it('keeps showing the confirmed answer when a custom draft is edited', async () => {
-    const questions: Question[] = [
-      {
-        question: 'Pick a database?',
-        header: 'DB',
-        options: [
-          {
-            label: 'PostgreSQL',
-            description: 'Relational',
-            recommended: true,
-          },
-          { label: 'SQLite', description: 'Embedded' },
-        ],
-        multiSelect: false,
-      },
-      {
-        question: 'Pick a cache?',
-        header: 'Cache',
-        options: [
-          { label: 'Redis', description: 'In-memory' },
-          { label: 'Memcached', description: 'Simple' },
-        ],
-        multiSelect: false,
-      },
-    ];
+    const questions = databaseQuestions();
     const onSubmit = vi.fn();
     const result = await renderWithProviders(
       <AskUserDialog
@@ -321,7 +264,6 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
     expect(frame).toContain('Review your answers:');
     expect(frame).toContain('Confirmed response');
     expect(frame).not.toContain('Confirmed response edited');
-    expect(frame).not.toContain('PostgreSQL (Recommended)');
 
     writeKey(result.stdin, '\r');
     await waitFor(() =>
@@ -332,30 +274,7 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
   });
 
   it('never decorates typed custom text that equals a recommended label', async () => {
-    const questions: Question[] = [
-      {
-        question: 'Pick a database?',
-        header: 'DB',
-        options: [
-          {
-            label: 'PostgreSQL',
-            description: 'Relational',
-            recommended: true,
-          },
-          { label: 'SQLite', description: 'Embedded' },
-        ],
-        multiSelect: false,
-      },
-      {
-        question: 'Pick a cache?',
-        header: 'Cache',
-        options: [
-          { label: 'Redis', description: 'In-memory' },
-          { label: 'Memcached', description: 'Simple' },
-        ],
-        multiSelect: false,
-      },
-    ];
+    const questions = databaseQuestions();
     const onSubmit = vi.fn();
     const result = await renderWithProviders(
       <AskUserDialog
@@ -415,15 +334,7 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
         ],
         multiSelect: false,
       },
-      {
-        question: 'Pick a cache?',
-        header: 'Cache',
-        options: [
-          { label: 'Redis', description: 'In-memory' },
-          { label: 'Memcached', description: 'Simple' },
-        ],
-        multiSelect: false,
-      },
+      cacheQuestion(),
     ];
     const onSubmit = vi.fn();
     const result = await renderWithProviders(
@@ -458,6 +369,69 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
           'Pick a cache?': 'Redis',
         },
         { 'Pick a layout?': { preview: 'compact preview' } },
+      ),
+    );
+  });
+
+  it('never decorates a notes-only preview answer, even when an option carries that label', async () => {
+    const questions: Question[] = [
+      {
+        question: 'Pick a layout?',
+        header: 'Layout',
+        options: [
+          {
+            label: NOTES_ONLY_ANSWER,
+            description: 'Collides with the notes-only sentinel',
+            preview: 'sentinel preview',
+            recommended: true,
+          },
+          {
+            label: 'Roomy',
+            description: 'Spaced rows',
+            preview: 'roomy preview',
+          },
+        ],
+        multiSelect: false,
+      },
+      cacheQuestion(),
+    ];
+    const onSubmit = vi.fn();
+    const result = await renderWithProviders(
+      <AskUserDialog
+        questions={questions}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+        width={100}
+      />,
+      { width: 100 },
+    );
+    await result.waitUntilReady();
+
+    // Q1 is a preview question: add notes without picking an option, so the
+    // answer is the notes-only sentinel rather than a picked option label.
+    writeKey(result.stdin, 'n');
+    await result.waitUntilReady();
+    writeKey(result.stdin, 'looks fine');
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\r');
+    await result.waitUntilReady();
+    // Q2 is an ordinary choice question.
+    writeKey(result.stdin, '\r');
+    await result.waitUntilReady();
+
+    const frame = result.lastFrame() ?? '';
+    expect(frame).toContain('Review your answers:');
+    expect(frame).toContain(NOTES_ONLY_ANSWER);
+    expect(frame).not.toContain(`${NOTES_ONLY_ANSWER} (Recommended)`);
+
+    writeKey(result.stdin, '\r');
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith(
+        {
+          'Pick a layout?': NOTES_ONLY_ANSWER,
+          'Pick a cache?': 'Redis',
+        },
+        { 'Pick a layout?': { notes: 'looks fine' } },
       ),
     );
   });

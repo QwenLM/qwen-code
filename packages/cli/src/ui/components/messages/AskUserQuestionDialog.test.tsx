@@ -16,6 +16,7 @@ import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
 import { renderWithProviders } from '../../../test-utils/render.js';
 import { setLanguageAsync } from '../../../i18n/index.js';
 import stripAnsi from 'strip-ansi';
+import { act } from 'react';
 
 const wait = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms));
 const writeText = async (
@@ -1167,19 +1168,18 @@ describe('<AskUserQuestionDialog />', () => {
         });
 
         // Q2 single-select: choose custom input and type "A" (exact match to recommended option 1)
-        stdin.write('\x1B[B');
-        await wait();
-        stdin.write('\x1B[B');
-        // Yield so the arrow escape sequence is parsed on its own, then gate the
-        // keystroke on the custom row's TextInput actually being rendered. Both
-        // are needed: without the yield the arrow and the printable key coalesce
-        // into one sequence, and without the gate a loaded runner can drop the
-        // key while the selection is still committing.
-        await wait();
-        await waitForFrame(() => {
-          expect(clean(lastFrame())).toContain('❯ 3. >');
+        // act() flushes the effect that subscribes TextInput to keypresses. A raw
+        // write can be broadcast before that subscription exists, and the key is
+        // then dropped even though the row already renders its '>' prompt.
+        act(() => {
+          stdin.write('\x1B[B');
         });
-        stdin.write('A');
+        act(() => {
+          stdin.write('\x1B[B');
+        });
+        act(() => {
+          stdin.write('A');
+        });
         await waitForFrame(() => {
           // Anchor on the custom-input row: the option list already renders
           // 'A', so a bare toContain('A') passes before the keystroke lands.
