@@ -18,7 +18,7 @@ import {
   type WatchStatus,
 } from '../../commands/autofix-pr/status.js';
 import * as autofixPrState from '../../commands/autofix-pr/state.js';
-import { sanitizedGitEnv } from '../../commands/review/lib/worktree.js';
+import { sanitizedGitEnv } from '@qwen-code/serve/support/commands/review/lib/sanitized-git-env.js';
 import {
   WorkspaceGenerationClosedError,
   type WorkspaceEntry,
