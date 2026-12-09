@@ -2220,9 +2220,10 @@ describe('voice-transcriber', () => {
     expect(signal).toBeInstanceOf(AbortSignal);
   });
 
-  it('rejects a subscription qwen-audio asr model instead of calling chat/completions', () => {
-    // The subscription gateway exposes no multimodal-ASR route, and the
-    // qwen-audio family has no OpenAI-compatible chat/completions route.
+  it('keeps a subscription qwen-audio asr model on the chat/completions route', () => {
+    // docs/design/subscription-image-asr.md:57-63: the subscription gateway
+    // serves both advertised ASR families over chat/completions, so a
+    // subscription qwen-audio model resolves to the chat transport.
     vi.spyOn(QwenSubscriptionSession.prototype, 'isSignedIn').mockReturnValue(
       true,
     );
@@ -2236,15 +2237,16 @@ describe('voice-transcriber', () => {
       },
     ]);
 
-    expect(() =>
+    expect(
       resolveVoiceTranscriptionConfig({
         config,
         settings: createSettings(),
         voiceModel: 'qwen-subscription:qwen-audio-3.0-asr-flash',
       }),
-    ).toThrow(
-      "Voice model 'qwen-subscription:qwen-audio-3.0-asr-flash' cannot be used for transcription.",
-    );
+    ).toMatchObject({
+      model: 'qwen-audio-3.0-asr-flash',
+      subscription: true,
+    });
   });
 
   it('rejects redirected qwen-audio asr responses without following them', async () => {

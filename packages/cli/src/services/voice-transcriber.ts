@@ -19,7 +19,6 @@ import {
   assertVoiceModelSignedIn,
   findVoiceModels,
   isTranscribableVoiceModel,
-  resolveVoiceModelTransport,
   resolveVoiceTransport,
 } from './voice-model.js';
 import { readVoiceLanguage } from './voice-settings.js';
@@ -523,9 +522,6 @@ export function resolveVoiceTranscriptionConfig({
   }
 
   if (model.authType === AuthType.QWEN_SUBSCRIPTION) {
-    if (resolveVoiceModelTransport(model) === 'unsupported') {
-      throw new Error(formatUnsupportedVoiceModelMessage(voiceModel));
-    }
     return {
       model: model.id,
       baseUrl: QWEN_SUBSCRIPTION_BASE_URL,

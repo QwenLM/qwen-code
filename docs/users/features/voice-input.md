@@ -30,9 +30,9 @@ prompt. For a realtime spoken conversation with the agent, see
   - `qwen-audio-<version>-asr-flash` (for example `qwen-audio-3.0-asr-flash`,
     with optional dated snapshots) — batch transcription over the
     DashScope-native multimodal-generation endpoint, built from the origin of
-    the route's `baseUrl` (its path is ignored). A Qwen subscription login has
-    no route for this family, so selecting it fails with an error message
-    before any request is sent.
+    the route's `baseUrl` (its path is ignored). Under a Qwen subscription
+    login this family is transcribed on the subscription's Chat Completions
+    route instead.
 - Voice dictation enabled with `general.voice.enabled: true`.
 - A [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts):
   open the Web Shell via `localhost` / `127.0.0.1` or over HTTPS. Browsers block
