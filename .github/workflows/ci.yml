@@ -102,8 +102,8 @@ env:
   # step re-runs every suite after `npm ci`, and a push to main always
   # classifies `full` (classify_pr computes a profile only for pull_request),
   # so what the fast lane skips is still re-checked post-merge.
-  HELPER_TESTS_DEP_FREE: '.github/scripts/approval-gate.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs'
-  HELPER_TESTS: '.github/scripts/approval-gate.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/classify-release-notes.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/resolve-sandbox-image.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-publish.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/qwen-triage-workflow.test.mjs .github/scripts/assign-issue-owner.test.mjs .github/scripts/auto-minimize-spam.test.mjs .github/scripts/ci-runner-routing.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/assign-pr-owner.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/check-lint-gate-freshness.test.mjs .github/scripts/ci-disk-pressure.test.mjs .github/scripts/e2e-build.test.mjs integration-tests/concurrent-runner/export-html-from-chatrecord-jsonl.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/ecs-runner/review-scratch-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs'
+  HELPER_TESTS_DEP_FREE: '.github/scripts/approval-gate.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs'
+  HELPER_TESTS: '.github/scripts/approval-gate.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/classify-release-notes.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/resolve-sandbox-image.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-publish.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/qwen-triage-workflow.test.mjs .github/scripts/assign-issue-owner.test.mjs .github/scripts/auto-minimize-spam.test.mjs .github/scripts/ci-runner-routing.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/assign-pr-owner.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/check-lint-gate-freshness.test.mjs .github/scripts/ci-disk-pressure.test.mjs .github/scripts/e2e-build.test.mjs integration-tests/concurrent-runner/export-html-from-chatrecord-jsonl.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/ecs-runner/review-scratch-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs'
   # The growth ratchet and its vitest mirror compare each workflow against
   # the PR's base commit to tell "this PR grew the file" apart from "the
   # baseline went stale on main" (#9904). Wired once here so every lane
@@ -732,7 +732,7 @@ jobs:
 
       # base_key is the key the base commit's own push run saved under. A
       # bare prefix restore returns the NEWEST entry, which can be many main
-      # commits away from this branch; once any root file or build script
+      # commits away from this branch; once any allowlisted global build input
       # differs, every workspace rebuilds ("29 of 29 workspaces changed").
       # The base commit is fetched treeless-of-blobs: the key reads blob ids
       # from its trees, never file contents. A failed fetch only drops back
@@ -926,18 +926,6 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2]
-    # The outer backstop grows with the test step's cap below: the main lane
-    # (CLI then core) measured 41.1min on a healthy post-merge run, which the
-    # old 45-minute step cap cleared by under four minutes. Raising only the
-    # step would let this cap cancel the job first, and a cancelled job skips
-    # the failure-gated collectors this job exists to run.
-    #
-    # This one stays a literal rather than an event expression for a reason
-    # that applies here and not to the step below: `.ci-budget` measures
-    # job-level `timeout-minutes` only, and counts an expression-valued one as
-    # an unbounded job. An expression here would drop 75 out of the declared
-    # total (345 -> 270) and raise the unbounded count 3 -> 4, hiding this
-    # ceiling from the ratchet that exists to track it.
     timeout-minutes: 75
     outputs:
       ci_profile: '${{ steps.ci_profile.outputs.ci_profile }}'
@@ -1420,39 +1408,12 @@ jobs:
         # an idle host and ~36 on a contended one (#10490). A 1/2 slice does
         # more file work but the slowest leg is still bounded by single test
         # files, and cutting the shard count to two cuts the burst concurrency
-        # that produced the contended tail. The cap leaves room for retries
-        # while still firing before this job's 75-minute cap, which this step
-        # enters around minute 10 — a step timeout keeps the diagnostic steps
-        # below alive, a job timeout does not.
-        #
-        # That pricing predates the coverage switch and the current suite
-        # size. The main lane runs the CLI and core suites one after the other,
-        # and the post-merge run collects v8 coverage over both
-        # (QWEN_CI_COVERAGE below). Measured on shard 2/2 on 2026-12-09:
-        # pull_request de66bf803a8 CLI 1653s + core 416s = 34.5min; push
-        # fd77fae7a92 CLI 1818s + core 649s = 41.1min, which passed with under
-        # four minutes to spare; push 2efb2f55276 reached CLI 2082s alone and
-        # the step was killed at 45 with core still running and every test
-        # that had reported having passed. A flat 45 therefore left the
-        # coverage run single-digit headroom, so ordinary contention on the
-        # shared pool read as a timeout.
-        #
-        # Coverage is not the only way to reach that tail. pull_request
-        # 43be0fb3a4f (#19617) ran with QWEN_CI_COVERAGE empty and still timed
-        # out at 45 on shard 2/2 attempt 1: CLI alone measured 2088s (34.8min)
-        # against the 1653s of the healthy sample above, core was killed ten
-        # minutes in, and attempt 2 on another host passed. Host contention
-        # moves the same work by half again on either event, so the cap has to
-        # clear the contended tail on BOTH, not just the coverage one.
-        #
-        # 55 is one literal for both events rather than an event split (55 on
-        # push, 45 on pull_request): the split is allowed — the budget ratchet
-        # reads job-level keys only, so a step expression is invisible to it
-        # either way — but the measurement above says the cheaper event needs
-        # the headroom too, and one number is what a reviewer reads off this
-        # file and what the two workflow meta-tests pin. A genuine hang still
-        # fails well inside the job cap above, which is what keeps the
-        # diagnostic steps below alive.
+        # that produced the contended tail. Even with two shards, main runs
+        # 48267801289 and 48271296421 hit the 45-minute cap before completing
+        # all workspace suites. Allow 55 minutes while keeping the diagnostic
+        # steps below alive under the outer job ceiling. The measurements this
+        # cap is priced against, on both events, are recorded in
+        # docs/developers/development/ci-variables.md.
         timeout-minutes: 55
         env:
           NO_COLOR: true
@@ -1561,8 +1522,8 @@ jobs:
           exit "$RC"
 
       # A timeout or a cancel kills the test step before the lane script
-      # replays its side lane, which runs every suite but the CLI and core
-      # ones. Print what the side lane got through.
+      # replays its side lane, which runs every suite but the CLI, serve, and
+      # core ones. Print what the side lane got through.
       - name: 'Print the side lane of a killed test step'
         if: '${{ failure() || cancelled() }}'
         run: |-
