@@ -66,8 +66,11 @@ const sandboxOnlyScripts = new Set([
 // instead of trusting one level of references.
 function relativeImportSpecifiers(source) {
   const specifiers = [];
+  // The `import … from` / `export … from` span must stop at the statement's
+  // semicolon; otherwise an `export const` above a side-effect `import` is
+  // consumed up to the next `from` and silently drops the side-effect import.
   const re =
-    /\bimport\s*(?:\(\s*)?['"]([^'"]+)['"]|\b(?:import|export)\s[\s\S]*?\bfrom\s*['"]([^'"]+)['"]/g;
+    /\bimport\s*(?:\(\s*)?['"]([^'"]+)['"]|\b(?:import|export)\s[^;]*?\bfrom\s*['"]([^'"]+)['"]/g;
   for (const match of source.matchAll(re)) {
     const spec = match[1] ?? match[2];
     if (spec?.startsWith('.')) specifiers.push(spec);
@@ -272,6 +275,20 @@ describe('ci-build-cache', () => {
         ...reachableBuildScripts(['scripts/build.js'], (f) => sources[f]),
       ].sort(),
     ).toEqual(['scripts/copy_files.js', 'scripts/helper.js']);
+  });
+
+  it('keeps a side-effect import distinct from a preceding export statement', () => {
+    const sources = {
+      'scripts/build.js':
+        "export const x = 1;\nimport './side-effect.js';\nimport { y } from './named.js';\n",
+      'scripts/side-effect.js': 'export {};\n',
+      'scripts/named.js': 'export const y = 1;\n',
+    };
+    expect(
+      [
+        ...reachableBuildScripts(['scripts/build.js'], (f) => sources[f]),
+      ].sort(),
+    ).toEqual(['scripts/named.js', 'scripts/side-effect.js']);
   });
 });
 
