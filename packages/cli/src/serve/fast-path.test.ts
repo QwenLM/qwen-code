@@ -44,7 +44,7 @@ import {
   resetTrustedFoldersForTesting,
   TrustLevel,
 } from '../config/trustedFolders.js';
-import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '../utils/headlessSafetyWarnings.js';
+import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '@qwen-code/serve/support/utils/headlessSafetyWarnings.js';
 import * as runQwenServeModule from './run-qwen-serve.js';
 import type { ServeFastPathSettings } from './fast-path-settings.js';
 import type { Settings } from '../config/settingsSchema.js';
@@ -442,7 +442,7 @@ describe('CLI entry import boundary', () => {
 
   it('keeps headless yolo warning helper free of runtime core imports', () => {
     const helperSource = readFileSync(
-      'src/utils/headlessSafetyWarnings.ts',
+      '../serve/src/support/utils/headlessSafetyWarnings.ts',
       'utf8',
     );
 

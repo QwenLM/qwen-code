@@ -5,8 +5,9 @@
 Status: in progress, tracked in #19476. Done: the boundary check
 (`scripts/check-serve-boundary.mjs`) and its rules for moved modules (#19509);
 the split of the argument parser out of `packages/cli/src/config/config.ts`
-(#19477); the package with its first module (#19498). In progress: block L,
-moving `runtime/`. The rest is proposed.
+(#19477); the package with its first module (#19498); nine modules of
+`runtime/` (#19537). In progress: block L, moving leaf modules in batches. The
+rest is proposed.
 
 ## Problem
 
@@ -158,6 +159,14 @@ cut along that line:
   of its own first.
 - No collecting entry point under `packages/serve/src/support`, so the static
   closure of the serve fast path does not grow.
+- Moved code and its tests import core from the module that defines a symbol,
+  not from the package root. The root-barrel lint rule (#10908) covers the
+  package and its list of exceptions names CLI files only, and the package root
+  needs builds of core's workspace dependencies, which the package's tests
+  otherwise do without. A module that re-exports core's root, such as
+  `utils/deferred-core-runtime.ts`, stays until it is rewritten.
+- A third-party package that a moved module imports is declared in the
+  package's manifest, at the version the CLI declares.
 - The pull request that moves a module also moves the CI paths that covered it,
   such as the trigger paths of a workflow, so that no check goes quiet.
 
