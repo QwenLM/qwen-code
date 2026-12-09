@@ -128,6 +128,7 @@ import {
   ModRowAskerContext,
 } from '../../components/messages/mod-rows.js';
 import { getTranslator } from '../../i18n.js';
+import { LocalOnlyApprovalClientContext } from './local-only-approvals.js';
 import {
   daemonClientSessionContext,
   getDaemonErrorCode,
@@ -6701,7 +6702,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                                     <ModRowAskerContext.Provider
                                       value={modRows}
                                     >
-                                      {children}
+                                      <LocalOnlyApprovalClientContext.Provider
+                                        value={appSession?.client}
+                                      >
+                                        {children}
+                                      </LocalOnlyApprovalClientContext.Provider>
                                     </ModRowAskerContext.Provider>
                                   </HookStatisticsContext.Provider>
                                 </DaemonPromptSettlementContext.Provider>

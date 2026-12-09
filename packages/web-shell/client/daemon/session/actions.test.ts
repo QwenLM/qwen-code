@@ -10714,21 +10714,15 @@ describe('sendPrompt idempotent admission auto-retry', () => {
     expect(restartEventStream).toHaveBeenCalledWith('session-404');
   });
 
-  it('remembers a vote the daemon refuses because it takes approvals only locally', async () => {
+  it('records a delayed local-only refusal on the client that sent the vote', async () => {
+    const client = new DaemonClient({ baseUrl: 'http://192.168.0.10:4170' });
+    const localClient = new DaemonClient({ baseUrl: 'http://127.0.0.1:4170' });
+    const vote = createDeferred<boolean>();
     const session = Object.assign(createMockSession('session-local-only'), {
-      respondToSessionPermission: vi.fn(async () => {
-        throw new DaemonHttpError(
-          403,
-          {
-            error: 'refused',
-            code: 'permission_forbidden',
-            reason: 'remote_not_allowed',
-          },
-          'refused',
-        );
-      }),
+      client,
+      respondToSessionPermission: vi.fn(() => vote.promise),
     });
-    const { actions } = createActionsHarness({
+    const { actions, sessionRef } = createActionsHarness({
       session,
       connection: {
         status: 'connected',
@@ -10737,10 +10731,25 @@ describe('sendPrompt idempotent admission auto-retry', () => {
       },
     });
 
-    await expect(
-      actions.submitPermission('ask-local-only', 'proceed'),
-    ).rejects.toThrow('refused');
-    expect(wasRefusedLocalOnly('ask-local-only')).toBe(true);
+    const requestId = 'ask-local-only';
+    const submission = actions.submitPermission(requestId, 'proceed');
+    sessionRef.current = Object.assign(createMockSession(session.sessionId), {
+      client: localClient,
+    }) as unknown as DaemonSessionClient;
+    vote.reject(
+      new DaemonHttpError(
+        403,
+        {
+          error: 'refused',
+          code: 'permission_forbidden',
+          reason: 'remote_not_allowed',
+        },
+        'refused',
+      ),
+    );
+    await expect(submission).rejects.toThrow('refused');
+    expect(wasRefusedLocalOnly(client, requestId)).toBe(true);
+    expect(wasRefusedLocalOnly(localClient, requestId)).toBe(false);
   });
 
   it('records accepted permission without local dispatch while SSE is live and skips local resolve on session switch', async () => {

@@ -4,9 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useSyncExternalStore } from 'react';
-import { DaemonHttpError } from '@qwen-code/sdk/daemon';
-import { useOptionalDaemonWorkspace } from '../workspace/DaemonWorkspaceProvider.js';
+import { createContext, useContext, useSyncExternalStore } from 'react';
+import { DaemonHttpError, type DaemonClient } from '@qwen-code/sdk/daemon';
+import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context.js';
 import { isRecord } from './httpErrors.js';
 
 /**
@@ -27,19 +27,31 @@ export function isLocalOnlyRefusal(error: unknown): boolean {
   );
 }
 
-const refused = new Set<string>();
+const refusedByClient = new WeakMap<DaemonClient, Set<string>>();
 const listeners = new Set<() => void>();
 
-/** Remembers a request whose vote the daemon refused for that reason. */
-export function noteLocalOnlyRefusal(error: unknown, requestId: string): void {
-  if (!isLocalOnlyRefusal(error) || refused.has(requestId)) return;
+export const LocalOnlyApprovalClientContext = createContext<
+  DaemonClient | undefined
+>(undefined);
+
+export function noteLocalOnlyRefusal(
+  error: unknown,
+  client: DaemonClient,
+  requestId: string,
+): void {
+  if (!isLocalOnlyRefusal(error)) return;
+  const refused = refusedByClient.get(client) ?? new Set<string>();
+  if (refused.has(requestId)) return;
   refused.add(requestId);
+  refusedByClient.set(client, refused);
   for (const listener of listeners) listener();
 }
 
-/** Whether the daemon refused a vote on `requestId` for that reason. */
-export function wasRefusedLocalOnly(requestId: string): boolean {
-  return refused.has(requestId);
+export function wasRefusedLocalOnly(
+  client: DaemonClient,
+  requestId: string,
+): boolean {
+  return refusedByClient.get(client)?.has(requestId) ?? false;
 }
 
 function subscribe(listener: () => void): () => void {
@@ -67,10 +79,11 @@ function isLoopbackHost(hostname: string): boolean {
 export function useLocalOnlyApproval(
   requestId: string,
 ): 'refused' | 'expected' | undefined {
-  const workspace = useOptionalDaemonWorkspace();
+  const workspace = useOptionalWorkspaceRuntime();
+  const client = useContext(LocalOnlyApprovalClientContext);
   const isRefused = useSyncExternalStore(
     subscribe,
-    () => wasRefusedLocalOnly(requestId),
+    () => client !== undefined && wasRefusedLocalOnly(client, requestId),
     () => false,
   );
   if (isRefused) return 'refused';

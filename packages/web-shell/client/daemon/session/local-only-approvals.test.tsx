@@ -8,7 +8,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DaemonHttpError } from '@qwen-code/sdk/daemon';
+import { DaemonClient, DaemonHttpError } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import type { PermissionRequest } from '../../adapters/types';
 import { ToolApproval } from '../../components/messages/ToolApproval';
@@ -16,6 +16,7 @@ import { WorkspaceRuntimeContext } from '../../utils/workspace-context';
 import type { DaemonWorkspaceContextValue } from '../workspace/types';
 import {
   isLocalOnlyRefusal,
+  LocalOnlyApprovalClientContext,
   noteLocalOnlyRefusal,
   wasRefusedLocalOnly,
 } from './local-only-approvals';
@@ -58,10 +59,15 @@ describe('isLocalOnlyRefusal', () => {
   });
 
   it('remembers only requests refused for that reason', () => {
-    noteLocalOnlyRefusal(forbidden('designated_mismatch'), 'req-designated');
-    noteLocalOnlyRefusal(forbidden('remote_not_allowed'), 'req-remote');
-    expect(wasRefusedLocalOnly('req-designated')).toBe(false);
-    expect(wasRefusedLocalOnly('req-remote')).toBe(true);
+    const client = new DaemonClient({ baseUrl: 'https://devbox.example' });
+    noteLocalOnlyRefusal(
+      forbidden('designated_mismatch'),
+      client,
+      'req-designated',
+    );
+    noteLocalOnlyRefusal(forbidden('remote_not_allowed'), client, 'req-remote');
+    expect(wasRefusedLocalOnly(client, 'req-designated')).toBe(false);
+    expect(wasRefusedLocalOnly(client, 'req-remote')).toBe(true);
   });
 });
 
@@ -89,30 +95,36 @@ describe('approval card under local-only', () => {
         { id: 'reject', label: 'Reject', kind: 'reject_once' },
       ],
     };
-    const value = {
-      baseUrl: workspace.baseUrl,
-      capabilities: workspace.permission
-        ? { policy: { permission: workspace.permission } }
-        : undefined,
-    } as unknown as DaemonWorkspaceContextValue;
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
-    act(() =>
-      root!.render(
-        <I18nProvider language="en">
-          <WorkspaceRuntimeContext.Provider value={value}>
-            <ToolApproval request={request} onConfirm={onConfirm} />
-          </WorkspaceRuntimeContext.Provider>
-        </I18nProvider>,
-      ),
-    );
+    function connect({ baseUrl, permission }: typeof workspace) {
+      const client = new DaemonClient({ baseUrl });
+      const value = {
+        baseUrl,
+        client: new DaemonClient({ baseUrl }),
+        capabilities: permission ? { policy: { permission } } : undefined,
+      } as unknown as DaemonWorkspaceContextValue;
+      act(() =>
+        root!.render(
+          <I18nProvider language="en">
+            <WorkspaceRuntimeContext.Provider key={baseUrl} value={value}>
+              <LocalOnlyApprovalClientContext.Provider value={client}>
+                <ToolApproval request={request} onConfirm={onConfirm} />
+              </LocalOnlyApprovalClientContext.Provider>
+            </WorkspaceRuntimeContext.Provider>
+          </I18nProvider>,
+        ),
+      );
+      return client;
+    }
+    const client = connect(workspace);
     const note = () => container!.textContent ?? '';
     const proceed = () =>
       container!.querySelector<HTMLButtonElement>(
         '[data-option-id="proceed"]',
       )!;
-    return { onConfirm, note, proceed };
+    return { onConfirm, note, proceed, connect, client };
   }
 
   it('says up front that a choice from another machine may be refused', () => {
@@ -136,13 +148,17 @@ describe('approval card under local-only', () => {
     expect(note()).not.toContain('only on its own machine');
   });
 
-  it('explains a refused vote and turns Reject into a cancel', () => {
-    const { note, proceed, onConfirm } = render('req-refused', {
+  it('explains a vote the session client had refused and turns Reject into a cancel', () => {
+    const { note, proceed, onConfirm, client } = render('req-refused', {
       baseUrl: 'https://devbox.example',
       permission: 'local-only',
     });
     act(() =>
-      noteLocalOnlyRefusal(forbidden('remote_not_allowed'), 'req-refused'),
+      noteLocalOnlyRefusal(
+        forbidden('remote_not_allowed'),
+        client,
+        'req-refused',
+      ),
     );
     expect(note()).toContain(
       'Approve this request there; from here you can only reject it.',
@@ -157,5 +173,23 @@ describe('approval card under local-only', () => {
     expect(reject.disabled).toBe(false);
     act(() => reject.click());
     expect(onConfirm).toHaveBeenCalledWith('req-refused', '');
+  });
+
+  it('allows the same pending request after switching from LAN to loopback', () => {
+    const requestId = 'req-switch-connection';
+    const { note, proceed, onConfirm, connect, client } = render(requestId, {
+      baseUrl: 'http://192.168.0.10:4170',
+      permission: 'local-only',
+    });
+    act(() =>
+      noteLocalOnlyRefusal(forbidden('remote_not_allowed'), client, requestId),
+    );
+    expect(proceed().disabled).toBe(true);
+
+    connect({ baseUrl: 'http://127.0.0.1:4170', permission: 'local-only' });
+    expect(proceed().disabled).toBe(false);
+    expect(note()).not.toContain('Approve this request there');
+    act(() => proceed().click());
+    expect(onConfirm).toHaveBeenCalledWith(requestId, 'proceed');
   });
 });

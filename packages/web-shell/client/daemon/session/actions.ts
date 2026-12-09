@@ -1377,7 +1377,7 @@ export function createDaemonSessionActions({
         'Permission response timed out',
       );
     } catch (error) {
-      noteLocalOnlyRefusal(error, requestId);
+      noteLocalOnlyRefusal(error, session.client, requestId);
       throw dispatchActionError(
         addNotice,
         'Permission response failed',
