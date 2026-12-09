@@ -2657,6 +2657,7 @@ export class CoreToolScheduler {
   private setArgsInternal(targetCallId: string, args: unknown): boolean {
     let invocationError: Error | undefined;
     let argsUpdated = false;
+    const updatedArgs = args as Record<string, unknown>;
     this.toolCalls = this.toolCalls.map((call) => {
       if (
         call.request.callId !== targetCallId ||
@@ -2670,7 +2671,7 @@ export class CoreToolScheduler {
       const invocationOrError = runInRequestGoalContext(call.request, () =>
         this.buildInvocation(
           call.tool,
-          args as Record<string, unknown>,
+          updatedArgs,
           targetCallId,
           call.request.prompt_id,
           call.request.executionOrigin?.kind === 'client',
@@ -2685,17 +2686,24 @@ export class CoreToolScheduler {
           'not_started',
         );
         return {
-          request: { ...call.request, args: args as Record<string, unknown> },
+          request: { ...call.request, args: updatedArgs },
           status: 'error',
           tool: call.tool,
           response,
         } as ErroredToolCall;
       }
 
+      const checkedWorktree = call.invocation.preToolUseWorktreePath;
+      if (
+        checkedWorktree &&
+        updatedArgs['working_dir'] === call.request.args['working_dir']
+      ) {
+        invocationOrError.setPreToolUseWorktreePath?.(checkedWorktree);
+      }
       argsUpdated = true;
       return {
         ...call,
-        request: { ...call.request, args: args as Record<string, unknown> },
+        request: { ...call.request, args: updatedArgs },
         invocation: invocationOrError,
       };
     });
@@ -4018,6 +4026,10 @@ export class CoreToolScheduler {
             ),
             durationMs: 0,
           };
+        }
+        const preToolUseWorktreePath = hook?.result.preToolUseWorktreePath;
+        if (preToolUseWorktreePath) {
+          invocationOrError.setPreToolUseWorktreePath?.(preToolUseWorktreePath);
         }
         // Reset all validation retry counters for this tool since it passed validation
         this.clearRetryCountsForTool(reqInfo.name);

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -308,6 +309,27 @@ describe('hookIfMatches', () => {
         matches(`Lsp(filePath:${absolute},operation:definition)`, inputPath),
       ).toBe(false);
     }
+  });
+
+  it('checks the remaining Agent predicates when the worktree is unknown', () => {
+    const workingDir = 'pending-worktree';
+    const absolutePath = path.resolve(root, workingDir);
+    const resolveActualPath = realpathSync.native;
+    vi.spyOn(realpathSync, 'native').mockImplementation(
+      (candidate, options) => {
+        if (candidate === absolutePath)
+          throw new Error('worktree is unavailable');
+        return resolveActualPath(candidate, options);
+      },
+    );
+    const input = { working_dir: workingDir, subagent_type: 'reviewer' };
+
+    expect(
+      runs('Agent(working_dir:notes,subagent_type:reviewer)', 'agent', input),
+    ).toBe(true);
+    expect(
+      runs('Agent(working_dir:notes,subagent_type:editor)', 'agent', input),
+    ).toBe(false);
   });
 
   it('matches MCP tools by name', () => {

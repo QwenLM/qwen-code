@@ -6,6 +6,7 @@
 
 import type { HookExecutionOwner } from '../hooks/hook-execution-context.js';
 
+import { canonicalExternalWorktreePath } from '../agents/worktree-path.js';
 import type { MessageBus } from '../confirmation-bus/message-bus.js';
 import { MessageBusType } from '../confirmation-bus/types.js';
 import type {
@@ -24,6 +25,7 @@ import {
   type PostToolBatchToolCall,
 } from '../hooks/types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { ToolNames } from '../tools/tool-names.js';
 import type { ToolArtifact } from '../tools/tools.js';
 import type { Part, PartListUnion } from '@google/genai';
 
@@ -56,6 +58,8 @@ export interface PreToolUseHookResult {
    * Present only on a proceeding or `ask` result.
    */
   updatedInput?: Record<string, unknown>;
+  /** The Agent worktree matched for the input that will execute. */
+  preToolUseWorktreePath?: string;
   /**
    * Set when the hook helper caught and absorbed a transport / dispatch
    * error. The tool execution still proceeds (existing non-blocking
@@ -146,6 +150,34 @@ export async function firePreToolUseHook(
     return { shouldProceed: true };
   }
 
+  const worktrees =
+    toolName === ToolNames.AGENT
+      ? new Map<string, string | undefined>()
+      : undefined;
+  const getHookContext: GetHookPermissionContext | undefined = worktrees
+    ? () => ({
+        ...getPermissionContext?.(),
+        toolName,
+        resolvePreToolUseWorktree(workingDir, absolutePath) {
+          if (!worktrees.has(workingDir)) {
+            worktrees.set(
+              workingDir,
+              canonicalExternalWorktreePath(absolutePath),
+            );
+          }
+          return worktrees.get(workingDir);
+        },
+      })
+    : getPermissionContext;
+  const checkedWorktree = (input: Record<string, unknown>) => {
+    const workingDir = input['working_dir'];
+    const checkedPath =
+      typeof workingDir === 'string' ? worktrees?.get(workingDir) : undefined;
+    return checkedPath === undefined
+      ? {}
+      : { preToolUseWorktreePath: checkedPath };
+  };
+
   try {
     const response = await messageBus.request<
       HookExecutionRequest,
@@ -155,7 +187,7 @@ export async function firePreToolUseHook(
         type: MessageBusType.HOOK_EXECUTION_REQUEST,
         owner,
         eventName: 'PreToolUse',
-        ...(getPermissionContext && { getPermissionContext }),
+        ...(getHookContext && { getPermissionContext: getHookContext }),
         input: {
           permission_mode: permissionMode,
           tool_name: toolName,
@@ -189,7 +221,11 @@ export async function firePreToolUseHook(
       const message =
         response.error?.message ||
         `hook runner returned ${response.success ? 'no output' : 'success: false'} without error detail`;
-      return { shouldProceed: true, hookError: message };
+      return {
+        shouldProceed: true,
+        hookError: message,
+        ...checkedWorktree(toolInput),
+      };
     }
 
     const preToolOutput = createHookOutput(
@@ -222,6 +258,7 @@ export async function firePreToolUseHook(
         additionalContext,
       };
     }
+    const effectiveWorktree = checkedWorktree(updatedInput ?? toolInput);
 
     // Check if user confirmation is required
     if (preToolOutput.isAsk()) {
@@ -233,6 +270,7 @@ export async function firePreToolUseHook(
         blockType: 'ask',
         additionalContext,
         ...(updatedInput && { updatedInput }),
+        ...effectiveWorktree,
       };
     }
 
@@ -240,12 +278,17 @@ export async function firePreToolUseHook(
       shouldProceed: true,
       additionalContext,
       ...(updatedInput && { updatedInput }),
+      ...effectiveWorktree,
     };
   } catch (error) {
     // Hook errors should not block tool execution
     const message = error instanceof Error ? error.message : String(error);
     debugLogger.warn(`PreToolUse hook error for ${toolName}: ${message}`);
-    return { shouldProceed: true, hookError: message };
+    return {
+      shouldProceed: true,
+      hookError: message,
+      ...checkedWorktree(toolInput),
+    };
   }
 }
 

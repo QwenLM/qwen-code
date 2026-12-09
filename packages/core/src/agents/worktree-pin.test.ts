@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { realpathSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -59,6 +60,38 @@ describe('resolveExternalWorktreeDir', () => {
       slug: 'review-pr-7',
       repoRoot: '/repo',
     });
+  });
+
+  it('binds an Agent launch to the worktree checked by PreToolUse', async () => {
+    const candidate = path.resolve('/repo', 'notes');
+    const worktree = path.resolve('/repo/worktrees', 'notes');
+    const otherWorktree = path.resolve('/repo/worktrees', 'outline');
+    const resolveActualPath = realpathSync.native;
+    const realpath = vi
+      .spyOn(realpathSync, 'native')
+      .mockImplementation((value, options) =>
+        value === candidate ? worktree : resolveActualPath(value, options),
+      );
+
+    try {
+      await expect(
+        resolveExternalWorktreeDir(config, 'notes', 'working_dir', worktree),
+      ).resolves.toMatchObject({ path: worktree });
+      expect(svc.isRegisteredLinkedWorktree).toHaveBeenCalledWith(worktree);
+      svc.isRegisteredLinkedWorktree.mockClear();
+
+      await expect(
+        resolveExternalWorktreeDir(
+          config,
+          'notes',
+          'working_dir',
+          otherWorktree,
+        ),
+      ).resolves.toHaveProperty('error');
+      expect(svc.isRegisteredLinkedWorktree).not.toHaveBeenCalled();
+    } finally {
+      realpath.mockRestore();
+    }
   });
 
   // From inside a linked worktree `--show-toplevel` answers with the

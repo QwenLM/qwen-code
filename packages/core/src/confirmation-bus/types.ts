@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ResolvePreToolUseWorktree } from '../agents/worktree-path.js';
 import type { Config } from '../config/config.js';
 import type { HookExecutionOwner } from '../hooks/hook-execution-context.js';
 import type { HookOutput } from '../hooks/types.js';
@@ -123,12 +124,14 @@ export type GetHookPermissionContext = () =>
       config?: Pick<
         Config,
         | 'getProjectRoot'
+        | 'getTargetDir'
         | 'getWorkspaceContext'
         | 'getFileSystemService'
         | 'getToolRegistry'
       >;
       getWorkspaceSearchDirectories?: () => readonly string[] | undefined;
       resolvePreToolUseParams?: ResolvePreToolUseParams;
+      resolvePreToolUseWorktree?: ResolvePreToolUseWorktree;
     })
   | undefined;
 

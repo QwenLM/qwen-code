@@ -1059,6 +1059,7 @@ export class HookEventHandler {
           const registry = toolConfig.getToolRegistry?.();
           permissionContext = {
             projectRoot: toolConfig.getProjectRoot(),
+            targetDir: toolConfig.getTargetDir?.(),
             getToolRegistry: registry && (() => registry),
             getWorkspaceDirectories: () =>
               toolConfig.getWorkspaceContext().getDirectories(),
@@ -1066,6 +1067,8 @@ export class HookEventHandler {
               checked?.getWorkspaceSearchDirectories,
             resolvePreToolUseParams:
               originalPreToolUseContext?.resolvePreToolUseParams,
+            resolvePreToolUseWorktree:
+              originalPreToolUseContext?.resolvePreToolUseWorktree,
             readFileUsesResolvedPath: () =>
               Boolean(toolConfig.getFileSystemService?.().withReadFile),
             toolAliases:

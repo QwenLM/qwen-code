@@ -18333,6 +18333,7 @@ export class Session implements SessionContext {
           }),
         });
         let preToolUseAsk: PreToolUseAsk | undefined;
+        let preToolUseWorktreePath: string | undefined;
         if (hooksEnabledForTool && messageBusForTool) {
           const preHookResult = await firePreToolUseHook(
             messageBusForTool,
@@ -18365,8 +18366,10 @@ export class Session implements SessionContext {
             });
           }
           preToolUseAsk = hookAsk;
+          preToolUseWorktreePath = preHookResult.preToolUseWorktreePath;
           if (preHookResult.updatedInput) args = preHookResult.updatedInput;
         }
+        const preToolUseWorkingDir = args['working_dir'];
         const originalPolicyRequestArgs =
           policyToolName === ToolNames.SHELL ||
           policyToolName === ToolNames.MONITOR
@@ -18467,6 +18470,12 @@ export class Session implements SessionContext {
               setCallId?: (id: string) => void;
             };
             callIdAware.setCallId?.(callId);
+            if (
+              preToolUseWorktreePath &&
+              input['working_dir'] === preToolUseWorkingDir
+            ) {
+              built.setPreToolUseWorktreePath?.(preToolUseWorktreePath);
+            }
             return built;
           };
           let invocation = buildInvocation(args);

@@ -25,13 +25,26 @@ export function resolveLspDocumentUri(
   return pathToFileURL(absolutePath).toString();
 }
 
+export function lspUsesCallHierarchyItem(operation: unknown): boolean {
+  return operation === 'incomingCalls' || operation === 'outgoingCalls';
+}
+
 /** Match local documents by URI or by absolute and workspace-relative paths. */
 export function getLspDocumentPathsForMatching(
-  filePath: string,
+  input: Readonly<Record<string, unknown>>,
   workspaceRoot: string,
 ): readonly string[] {
-  const normalizedPath = normalizeLspFilePath(filePath);
-  const uri = resolveLspDocumentUri(normalizedPath, workspaceRoot);
+  const usesItem = lspUsesCallHierarchyItem(input['operation']);
+  const item = input['callHierarchyItem'];
+  const itemUri =
+    item && typeof item === 'object' && 'uri' in item ? item.uri : undefined;
+  const inputPath = usesItem ? itemUri : input['filePath'];
+  if (typeof inputPath !== 'string') return [];
+
+  const normalizedPath = usesItem ? inputPath : normalizeLspFilePath(inputPath);
+  const uri = usesItem
+    ? normalizedPath
+    : resolveLspDocumentUri(normalizedPath, workspaceRoot);
   if (uri === null) return [normalizedPath];
   if (!uri.toLowerCase().startsWith('file://')) return [uri];
 

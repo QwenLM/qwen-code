@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -20,7 +21,11 @@ import { HookAggregator as RealHookAggregator } from './hookAggregator.js';
 import { HookRunner as RealHookRunner } from './hookRunner.js';
 import { MessageBus } from '../confirmation-bus/message-bus.js';
 import { MessageBusType } from '../confirmation-bus/types.js';
-import type { HookProgress } from '../confirmation-bus/types.js';
+import type {
+  HookExecutionRequest,
+  HookProgress,
+} from '../confirmation-bus/types.js';
+import { firePreToolUseHook } from '../core/toolHookTriggers.js';
 import {
   HookEventName,
   HookType,
@@ -1232,19 +1237,10 @@ describe('HookEventHandler', () => {
       );
     });
 
-    it('matches the LSP document before and after a sequential replacement', async () => {
-      const projectRoot = path.resolve(mockConfig.getProjectRoot());
-      const original = { filePath: 'notes/original.ts', operation: 'hover' };
-      const replacement = { ...original, filePath: 'notes/revised.ts' };
-      const originalUri = pathToFileURL(
-        path.resolve(projectRoot, original.filePath),
-      ).toString();
-      const revisedPath = path.resolve(projectRoot, replacement.filePath);
-      const previousCondition = `Lsp(filePath:${originalUri})`;
-      const first = guard(previousCondition, 'first');
-      const update = commandHook('replace-input');
-      const stale = guard(previousCondition, 'stale');
-      const next = guard(`Lsp(filePath:${revisedPath})`, 'next');
+    const mockSequentialReplacement = (
+      update: HookConfig,
+      replacement: Record<string, unknown>,
+    ) => {
       const runner = new RealHookRunner();
       const execute = vi
         .spyOn(runner, 'executeHook')
@@ -1257,15 +1253,159 @@ describe('HookEventHandler', () => {
             output: { hookSpecificOutput: { updatedInput: replacement } },
           }),
         }));
+      return { runner, execute };
+    };
+
+    it.each(['direct', 'call hierarchy'])(
+      'matches the LSP %s document before and after a sequential replacement',
+      async (route) => {
+        const projectRoot = path.resolve(mockConfig.getProjectRoot());
+        const beforePath = 'notes/original.ts';
+        const afterPath = 'notes/revised.ts';
+        const beforeUri = pathToFileURL(
+          path.resolve(projectRoot, beforePath),
+        ).toString();
+        const afterUri = pathToFileURL(
+          path.resolve(projectRoot, afterPath),
+        ).toString();
+        const range = {
+          start: { line: 0, character: 0 },
+          end: { line: 0, character: 1 },
+        };
+        const hierarchyItem = (name: string, uri: string) => ({
+          name,
+          uri,
+          range,
+          selectionRange: range,
+        });
+        const original =
+          route === 'direct'
+            ? { filePath: beforePath, operation: 'hover' }
+            : {
+                callHierarchyItem: hierarchyItem('original', beforeUri),
+                operation: 'incomingCalls',
+              };
+        const replacement =
+          route === 'direct'
+            ? { filePath: afterPath, operation: 'hover' }
+            : {
+                callHierarchyItem: hierarchyItem('revised', afterUri),
+                operation: 'outgoingCalls',
+              };
+        const previousCondition = `Lsp(filePath:${beforeUri})`;
+        const first = guard(previousCondition, 'first');
+        const update = commandHook('replace-input');
+        const stale = guard(previousCondition, 'stale');
+        const afterCondition = path.resolve(projectRoot, afterPath);
+        const next = guard(`Lsp(filePath:${afterCondition})`, 'next');
+        const { runner, execute } = mockSequentialReplacement(
+          update,
+          replacement,
+        );
+        arrange([first, update, stale, next], { sequential: true });
+
+        await createHandler(mockConfig, runner).firePreToolUseEvent(
+          'lsp',
+          original,
+          'toolu_123',
+          PermissionMode.Default,
+        );
+
+        expect(execute.mock.calls.map(([config]) => config)).toEqual([
+          first,
+          update,
+          next,
+        ]);
+        expect(execute.mock.calls[0]?.[2]).toMatchObject({
+          tool_input: original,
+        });
+        expect(execute.mock.calls[2]?.[2]).toMatchObject({
+          tool_input: replacement,
+        });
+      },
+    );
+
+    it('matches the invoking Agent worktree before and after a sequential replacement', async () => {
+      const toolConfig = createBaseConfig();
+      const targetDir = path.resolve('/test/session/child');
+      const alpha = path.join(targetDir, 'alpha');
+      const beta = path.join(targetDir, 'beta');
+      const canonicalAlpha = path.resolve('/test/worktrees/alpha');
+      const canonicalBeta = path.resolve('/test/worktrees/beta');
+      Object.assign(toolConfig, {
+        getProjectRoot: () => path.resolve('/test/project'),
+        getTargetDir: () => targetDir,
+      });
+      const resolveActualPath = realpathSync.native;
+      const resolveWorktree = vi
+        .spyOn(realpathSync, 'native')
+        .mockImplementation((candidate, options) => {
+          if (candidate === alpha) return canonicalAlpha;
+          if (candidate === beta) return canonicalBeta;
+          return resolveActualPath(candidate, options);
+        });
+      const original = { working_dir: 'alpha', subagent_type: 'reviewer' };
+      const replacement = { ...original, working_dir: 'beta' };
+      const previousCondition = `Agent(working_dir:${canonicalAlpha},subagent_type:reviewer)`;
+      const first = guard(previousCondition, 'first');
+      const update = commandHook('replace-input');
+      const stale = guard(previousCondition, 'stale');
+      const next = guard(
+        `Agent(working_dir:${canonicalBeta},subagent_type:reviewer)`,
+        'next',
+      );
+      const { runner, execute } = mockSequentialReplacement(
+        update,
+        replacement,
+      );
       arrange([first, update, stale, next], { sequential: true });
 
-      await createHandler(mockConfig, runner).firePreToolUseEvent(
-        'lsp',
+      const aggregator = new RealHookAggregator();
+      vi.mocked(mockHookAggregator.aggregateResults).mockImplementation(
+        aggregator.aggregateResults.bind(aggregator),
+      );
+      const handler = createHandler(mockConfig, runner);
+      const bus = new MessageBus();
+      bus.subscribe<HookExecutionRequest>(
+        MessageBusType.HOOK_EXECUTION_REQUEST,
+        async ({ correlationId, getPermissionContext }) => {
+          const result = await handler.firePreToolUseEvent(
+            'agent',
+            original,
+            'toolu_123',
+            PermissionMode.Default,
+            undefined,
+            undefined,
+            undefined,
+            getPermissionContext,
+          );
+          await bus.publish({
+            type: MessageBusType.HOOK_EXECUTION_RESPONSE,
+            correlationId,
+            success: result.success,
+            output: result.finalOutput && { ...result.finalOutput },
+          });
+        },
+      );
+      const result = await firePreToolUseHook(
+        bus,
+        'agent',
         original,
         'toolu_123',
         PermissionMode.Default,
+        undefined,
+        undefined,
+        undefined,
+        () => ({ toolName: 'agent', config: toolConfig }),
       );
 
+      expect(result).toMatchObject({
+        shouldProceed: true,
+        updatedInput: replacement,
+        preToolUseWorktreePath: canonicalBeta,
+      });
+      expect(resolveWorktree).toHaveBeenCalledWith(alpha);
+      expect(resolveWorktree).toHaveBeenCalledWith(beta);
       expect(execute.mock.calls.map(([config]) => config)).toEqual([
         first,
         update,

@@ -20,10 +20,10 @@
  * search tool the agent has.
  */
 
-import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Config } from '../config/config.js';
 import { GitWorktreeService } from '../services/gitWorktreeService.js';
+import { canonicalExternalWorktreePath } from './worktree-path.js';
 
 /** A validated pin target. `branch` / `slug` are labels, never gates. */
 export interface ResolvedWorktreePin {
@@ -60,6 +60,7 @@ export interface ResolvedWorktreePin {
  *
  * @param label how to name the offending parameter in error text — `working_dir`
  *   for the tool, `workingDir` for the workflow opt.
+ * @param expectedPath the canonical worktree checked by PreToolUse, if any.
  * @returns the resolved absolute path + labels, or `{ error }` with a
  *   user-facing reason.
  */
@@ -67,6 +68,7 @@ export async function resolveExternalWorktreeDir(
   config: Config,
   workingDir: string,
   label = 'working_dir',
+  expectedPath?: string,
 ): Promise<ResolvedWorktreePin | { error: string }> {
   const parentCwd = config.getTargetDir();
   const resolvedPath = path.resolve(parentCwd, workingDir);
@@ -108,7 +110,13 @@ export async function resolveExternalWorktreeDir(
   // another repo, and a hand-crafted directory carrying a copied `.git` file.
   // Thread the single resolution (see the doc block): canonicalise so the
   // gate checks — and the child binds — the exact directory object.
-  const pinnedPath = await fs.realpath(resolvedPath).catch(() => resolvedPath);
+  const canonicalPath = canonicalExternalWorktreePath(resolvedPath);
+  if (expectedPath !== undefined && canonicalPath !== expectedPath) {
+    return {
+      error: 'The worktree changed after PreToolUse. Retry the Agent call.',
+    };
+  }
+  const pinnedPath = canonicalPath ?? resolvedPath;
   if (!(await wtService.isRegisteredLinkedWorktree(pinnedPath))) {
     // Fails closed (returns false) on a git error too, so the cause is either
     // "not a registered linked worktree" (main tree / unregistered) or "its

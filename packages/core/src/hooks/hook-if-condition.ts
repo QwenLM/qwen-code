@@ -5,6 +5,10 @@
  */
 
 import path from 'node:path';
+import {
+  getExternalWorktreePathsForMatching,
+  type ResolvePreToolUseWorktree,
+} from '../agents/worktree-path.js';
 import type { ResolvePreToolUseParams } from '../confirmation-bus/types.js';
 import { buildPermissionCheckContext } from '../core/permission-helpers.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
@@ -78,9 +82,11 @@ export type HookPermissionContext = Pick<
 > &
   Pick<PermissionManagerConfig, 'getToolRegistry'> & {
     projectRoot?: string;
+    targetDir?: string;
     getWorkspaceDirectories?: () => readonly string[];
     getWorkspaceSearchDirectories?: () => readonly string[] | undefined;
     resolvePreToolUseParams?: ResolvePreToolUseParams;
+    resolvePreToolUseWorktree?: ResolvePreToolUseWorktree;
     readFileUsesResolvedPath?: () => boolean;
   };
 
@@ -171,6 +177,21 @@ export function hookIfMatches(
   const projectedParams = resolvePreToolUseParams?.(toolInput);
   if (projectedParams) toolInput = { ...toolInput, ...projectedParams };
 
+  const workingDir = toolInput['working_dir'];
+  const checksAgentWorktree =
+    eventName === HookEventName.PreToolUse &&
+    toolName === ToolNames.AGENT &&
+    typeof workingDir === 'string' &&
+    workingDir.trim() !== '' &&
+    rule.toolParamMatchers?.some(({ key }) => key === 'working_dir');
+  const worktreePaths = checksAgentWorktree
+    ? getExternalWorktreePathsForMatching(
+        workingDir,
+        permissionContext?.targetDir ?? input.cwd,
+        permissionContext?.resolvePreToolUseWorktree,
+      )
+    : undefined;
+
   const derivedParameter = DERIVED_PARAMETERS.get(toolName);
   const knownMatchers = rule.toolParamMatchers?.filter(({ key }) => {
     if (effectiveToolParams === undefined && key === derivedParameter) {
@@ -179,6 +200,9 @@ export function hookIfMatches(
     if (resolvePreToolUseParams && MEDIA_PATH_PARAMETERS.has(key)) {
       const resolvedPath = projectedParams?.[key];
       return typeof resolvedPath === 'string' && resolvedPath.trim() !== '';
+    }
+    if (checksAgentWorktree && key === 'working_dir') {
+      return worktreePaths !== undefined;
     }
     return true;
   });
@@ -251,20 +275,26 @@ export function hookIfMatches(
   }
   if (match === 'approval') return matcher.matchesRuleForApproval(rule, ctx);
   matcher.initialize();
-  const lspFilePath = toolInput['filePath'];
+  const matchesPathParameter = (key: string, paths: readonly string[]) =>
+    paths.some(
+      (value) =>
+        matcher.findMatchingDenyRule({
+          ...ctx,
+          toolParams: { ...toolInput, [key]: value },
+        }) !== undefined,
+    );
   if (
     eventName === HookEventName.PreToolUse &&
     toolName === ToolNames.LSP &&
-    typeof lspFilePath === 'string' &&
     rule.toolParamMatchers?.some(({ key }) => key === 'filePath')
   ) {
-    return getLspDocumentPathsForMatching(lspFilePath, projectRoot).some(
-      (filePath) =>
-        matcher.findMatchingDenyRule({
-          ...ctx,
-          toolParams: { ...toolInput, filePath },
-        }) !== undefined,
+    return matchesPathParameter(
+      'filePath',
+      getLspDocumentPathsForMatching(toolInput, projectRoot),
     );
+  }
+  if (worktreePaths) {
+    return matchesPathParameter('working_dir', worktreePaths);
   }
   if (searchesWorkspace && rule.specifierKind === 'path') {
     const directories =

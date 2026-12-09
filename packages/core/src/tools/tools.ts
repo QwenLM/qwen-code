@@ -136,6 +136,10 @@ export interface ToolInvocation<
 
   /** Original model input for a wrapped shell result, never execution input. */
   setOriginalShellCommand?(command: string | null): void;
+
+  /** Require the Agent launch to use the worktree checked by PreToolUse. */
+  readonly preToolUseWorktreePath?: string;
+  setPreToolUseWorktreePath?(worktreePath: string): void;
 }
 
 /**

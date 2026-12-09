@@ -1723,6 +1723,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
    */
   private onInlineApprovalAnswered?: (callId: string) => void;
   private callId?: string;
+  preToolUseWorktreePath?: string;
   private executionBackend?: 'container';
   private attributedDurationMs?: number;
 
@@ -1738,6 +1739,10 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
   // Background agents carry the tool-use id through to completion notifications.
   setCallId(callId: string): void {
     this.callId = callId;
+  }
+
+  setPreToolUseWorktreePath(worktreePath: string): void {
+    this.preToolUseWorktreePath = worktreePath;
   }
 
   getAttributedDurationMs(): number | undefined {
@@ -3542,6 +3547,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         const resolved = await resolveExternalWorktreeDir(
           this.config,
           this.params.working_dir,
+          'working_dir',
+          this.preToolUseWorktreePath,
         );
         if ('error' in resolved) {
           return failWorktreeProvisioning(resolved.error);
@@ -5537,6 +5544,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         const resolved = await resolveExternalWorktreeDir(
           this.config,
           this.params.working_dir,
+          'working_dir',
+          this.preToolUseWorktreePath,
         );
         if ('error' in resolved) {
           return this.buildSpawnBlockedResult(

@@ -12,7 +12,11 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import { ToolErrorType } from './tool-error.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
-import { normalizeLspFilePath, resolveLspDocumentUri } from './lsp-path.js';
+import {
+  lspUsesCallHierarchyItem,
+  normalizeLspFilePath,
+  resolveLspDocumentUri,
+} from './lsp-path.js';
 import type { Config } from '../config/config.js';
 import type {
   LspCallHierarchyIncomingCall,
@@ -104,12 +108,6 @@ const FILE_REQUIRED_OPERATIONS = new Set<LspOperation>([
 
 /** Operations that require query. */
 const QUERY_REQUIRED_OPERATIONS = new Set<LspOperation>(['workspaceSymbol']);
-
-/** Operations that require callHierarchyItem. */
-const ITEM_REQUIRED_OPERATIONS = new Set<LspOperation>([
-  'incomingCalls',
-  'outgoingCalls',
-]);
 
 /** Operations that require filePath and range for code actions. */
 const RANGE_REQUIRED_OPERATIONS = new Set<LspOperation>(['codeActions']);
@@ -1329,7 +1327,7 @@ export class LspTool extends BaseDeclarativeTool<LspToolParams, ToolResult> {
       }
     }
 
-    if (ITEM_REQUIRED_OPERATIONS.has(operation)) {
+    if (lspUsesCallHierarchyItem(operation)) {
       if (!params.callHierarchyItem) {
         return `callHierarchyItem is required for ${operation}.`;
       }
