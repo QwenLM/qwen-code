@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/verify-session-scan-helper.yml'
+      - '.github/scripts/verify-session-scan-helper-parity.cjs'
       - 'packages/core/vendor/session-scan/**'
       - 'scripts/build_session_scan.mjs'
       - 'packages/core/src/services/session-scanner.ts'
@@ -34,6 +35,7 @@ on:
       - 'main'
     paths:
       - '.github/workflows/verify-session-scan-helper.yml'
+      - '.github/scripts/verify-session-scan-helper-parity.cjs'
       - 'packages/core/vendor/session-scan/**'
       - 'scripts/build_session_scan.mjs'
       - 'packages/core/src/services/session-scanner.ts'
