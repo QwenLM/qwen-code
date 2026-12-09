@@ -63,6 +63,8 @@ export interface PersistedPhysicalRecordHint {
 }
 
 export interface PersistedUuidIndexEntry {
+  substantive: boolean;
+  realUser: boolean;
   parentUuid: string | null;
   lastUserPromptAt?: string;
   sessionIdMatchesFile: boolean;
@@ -155,7 +157,7 @@ interface PersistedIndexHeaderV2 {
   bodySha256: string;
 }
 
-export const PERSISTED_INDEX_CACHE_VERSION = 3;
+export const PERSISTED_INDEX_CACHE_VERSION = 4;
 export const PERSISTED_INDEX_CACHE_MIN_SNAPSHOT_BYTES = 1 * 1024 * 1024;
 export const PERSISTED_INDEX_CACHE_MAX_FILE_BYTES = 32 * 1024 * 1024;
 export const PERSISTED_INDEX_CACHE_MAX_FILES = 32;
@@ -454,6 +456,8 @@ type PersistedUuidFlagFields = Pick<
   | 'goalRecoveryCandidate'
   | 'navigationTextSuppressed'
   | 'assistantPreviewCandidate'
+  | 'substantive'
+  | 'realUser'
 >;
 
 function encodeFlags(entry: PersistedUuidFlagFields): number {
@@ -467,7 +471,9 @@ function encodeFlags(entry: PersistedUuidFlagFields): number {
     (entry.uiTelemetryCandidate ? 64 : 0) |
     (entry.goalRecoveryCandidate ? 128 : 0) |
     (entry.navigationTextSuppressed ? 256 : 0) |
-    (entry.assistantPreviewCandidate ? 512 : 0)
+    (entry.assistantPreviewCandidate ? 512 : 0) |
+    (entry.substantive ? 1024 : 0) |
+    (entry.realUser ? 2048 : 0)
   );
 }
 
@@ -482,6 +488,8 @@ export const VALID_PERSISTED_UUID_FLAGS_MASK = encodeFlags({
   goalRecoveryCandidate: true,
   navigationTextSuppressed: true,
   assistantPreviewCandidate: true,
+  substantive: true,
+  realUser: true,
 });
 
 function encodeTurnHint(hint: SessionTurnRecordHint): unknown[] | null {
@@ -1061,6 +1069,8 @@ function parsePersistedTranscriptIndexBody(
       turnHint,
       navigationTextSuppressed: (flags & 256) !== 0,
       assistantPreviewCandidate: (flags & 512) !== 0,
+      substantive: (flags & 1024) !== 0,
+      realUser: (flags & 2048) !== 0,
       segments,
       ...(subtype !== null ? { subtype } : {}),
       ...(lastUserPromptAt !== null ? { lastUserPromptAt } : {}),

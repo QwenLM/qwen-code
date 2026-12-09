@@ -12,19 +12,49 @@ import {
   type HookTurnPage,
 } from '../telemetry/hook-lifecycle-contract.js';
 
-import {
-  restoreSessionSources,
-  type SessionSourcesRestoreState,
-} from './session-sources.js';
+import { restoreSessionSources } from './session-sources.js';
 
+import {
+  SESSION_TRANSCRIPT_CURSOR_VERSION,
+  SESSION_TRANSCRIPT_TURN_INDEX_VERSION,
+  assertManagedProjectedBodyBudget,
+  InvalidSessionTranscriptCursorError,
+  InvalidSessionTranscriptTurnAnchorError,
+  SessionTranscriptSnapshotUnavailableError,
+  SessionTranscriptTooLargeError,
+  SessionTranscriptPageTooLargeError,
+  type SessionTranscriptCursorState,
+  type SessionTranscriptSnapshotState,
+  type SessionTranscriptNavigationTurnKind,
+  type SessionTranscriptNavigationTurn,
+  type SessionTranscriptReadTurnIndexOptions,
+  type SessionTranscriptTurnIndexPage,
+  type SessionTranscriptReadPageOptions,
+  type SessionTranscriptRecordPage,
+  type SessionRestoreReplaySelection,
+  type SelectiveSessionRestoreOptions,
+  type SessionRestoreReplayPage,
+  type SessionRuntimeResumeState,
+  type SessionRestoreProjection,
+  type SessionLiveRestoreProjection,
+  type RestoreProjectionReadOptions,
+  type LastUserPromptReadOptions,
+  type LastUserPromptSnapshot,
+} from './session-transcript-contracts.js';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { getHeapStatistics } from 'node:v8';
-import type { Content, Part } from '@google/genai';
+import type { Part } from '@google/genai';
 import { Storage } from '../config/storage.js';
+import {
+  applySessionNotesRecord,
+  isSubstantiveSessionRecord,
+  parseSessionNotesPayload,
+  type SessionNotesState,
+} from './session-notes-state.js';
 import { userPromptTimestamp } from './last-user-prompt-time.js';
 import {
   getRustTranscriptIndexMinBytes,
@@ -89,7 +119,6 @@ import {
 import {
   isResumeTokenCountsCandidate,
   ResumeTokenCountsAccumulator,
-  type ResumeTokenCounts,
 } from './session-resume-token-counts.js';
 import {
   getLatestSessionPromptTurn,
@@ -110,11 +139,9 @@ import {
   type TelemetryDeletionIds,
 } from '../utils/message-group-deletion.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
-import type { FileHistorySnapshot } from './fileHistoryService.js';
 import { SessionFileHistoryAccumulator } from './session-file-history-state.js';
 import {
   SessionExecutionEngineAccumulator,
-  type SessionExecutionEngine,
   type SessionExecutionEngineState,
 } from './session-execution-engine.js';
 import {
@@ -132,7 +159,6 @@ import {
 import {
   selectActiveSideArtifactRecordUuids,
   SessionArtifactSnapshotAccumulator,
-  type RebuiltSessionArtifactSnapshot,
 } from './session-artifact-persistence.js';
 import {
   aggregateTranscriptRecordFragments,
@@ -173,10 +199,33 @@ import {
 // `limit` counts active ChatRecords (replay uuids), not replay events: one
 // record can produce several events, and a backward page may expand past
 // `limit` to keep turn and tool-call/result boundaries intact.
+export {
+  SESSION_TRANSCRIPT_CURSOR_VERSION,
+  SESSION_TRANSCRIPT_TURN_INDEX_VERSION,
+  InvalidSessionTranscriptCursorError,
+  InvalidSessionTranscriptTurnAnchorError,
+  SessionTranscriptSnapshotUnavailableError,
+  type SessionTranscriptLimitDimension,
+  SessionTranscriptTooLargeError,
+  SessionTranscriptPageTooLargeError,
+  type SessionTranscriptCursorState,
+  type SessionTranscriptSnapshotState,
+  type SessionTranscriptNavigationTurnKind,
+  type SessionTranscriptNavigationTurn,
+  type SessionTranscriptReadTurnIndexOptions,
+  type SessionTranscriptTurnIndexPage,
+  type SessionTranscriptReadPageOptions,
+  type SessionTranscriptRecordPage,
+  type SessionRestoreReplaySelection,
+  type SelectiveSessionRestoreOptions,
+  type SessionRestoreReplayPage,
+  type SessionRuntimeResumeState,
+  type SessionRestoreProjection,
+  type SessionLiveRestoreProjection,
+} from './session-transcript-contracts.js';
+
 export const SESSION_TRANSCRIPT_DEFAULT_LIMIT = 100;
 export const SESSION_TRANSCRIPT_MAX_LIMIT = 500;
-export const SESSION_TRANSCRIPT_CURSOR_VERSION = 1 as const;
-export const SESSION_TRANSCRIPT_TURN_INDEX_VERSION = 1 as const;
 export const SESSION_TRANSCRIPT_MAX_INDEX_BYTES = 1024 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_LINE_BYTES = 32 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_ALL_REPLAY_BYTES = 256 * 1024 * 1024;
@@ -193,248 +242,7 @@ export const SESSION_TRANSCRIPT_MAX_PAGE_BYTES = 4 * 1024 * 1024;
 // transcript_page_too_large.
 export const SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES = 16 * 1024 * 1024;
 
-export class InvalidSessionTranscriptCursorError extends Error {
-  constructor(message = 'Invalid transcript cursor') {
-    super(message);
-    this.name = 'InvalidSessionTranscriptCursorError';
-  }
-}
-
-export class InvalidSessionTranscriptTurnAnchorError extends Error {
-  constructor(message = 'Invalid transcript turn anchor') {
-    super(message);
-    this.name = 'InvalidSessionTranscriptTurnAnchorError';
-  }
-}
-
-export class SessionTranscriptSnapshotUnavailableError extends Error {
-  constructor(sessionId: string) {
-    super(`Transcript snapshot is unavailable for session ${sessionId}`);
-    this.name = 'SessionTranscriptSnapshotUnavailableError';
-  }
-}
-
 class EmptySessionTranscriptError extends SessionTranscriptSnapshotUnavailableError {}
-
-export type SessionTranscriptLimitDimension =
-  | 'snapshot'
-  | 'line'
-  | 'index'
-  | 'replay'
-  | 'artifact_library';
-
-export class SessionTranscriptTooLargeError extends Error {
-  readonly dimension: SessionTranscriptLimitDimension;
-  readonly measuredBytes?: number;
-  readonly retryable?: boolean;
-
-  constructor(
-    readonly sessionId: string,
-    readonly snapshotSize: number,
-    readonly maxBytes: number,
-    details?: {
-      dimension?: SessionTranscriptLimitDimension;
-      measuredBytes?: number;
-      retryable?: boolean;
-    },
-  ) {
-    const dimension = details?.dimension ?? 'snapshot';
-    const measuredBytes = details?.measuredBytes;
-    const message =
-      dimension === 'snapshot'
-        ? `Transcript snapshot for session ${sessionId} is too large to index (${snapshotSize} bytes, max ${maxBytes} bytes)`
-        : `Transcript ${dimension} for session ${sessionId} exceeds limit (${measuredBytes ?? snapshotSize} bytes, max ${maxBytes} bytes; file size ${snapshotSize} bytes)`;
-    super(message);
-    this.name = 'SessionTranscriptTooLargeError';
-    this.dimension = dimension;
-    if (measuredBytes !== undefined) {
-      this.measuredBytes = measuredBytes;
-    }
-    if (details?.retryable !== undefined) {
-      this.retryable = details.retryable;
-    }
-  }
-}
-
-export class SessionTranscriptPageTooLargeError extends Error {
-  constructor(
-    readonly sessionId: string,
-    readonly pageBytes: number,
-    readonly maxBytes: number,
-  ) {
-    super(
-      `Transcript page for session ${sessionId} exceeds the page budget (${pageBytes} bytes, max ${maxBytes} bytes)`,
-    );
-    this.name = 'SessionTranscriptPageTooLargeError';
-  }
-}
-
-export interface SessionTranscriptCursorState {
-  v: typeof SESSION_TRANSCRIPT_CURSOR_VERSION;
-  sessionId: string;
-  fileIdentity: SessionTranscriptFileIdentity;
-  snapshotSize: number;
-  position: number;
-  /** Omitted for legacy oldest-to-newest cursors. */
-  direction?: 'backward';
-  leafUuid: string;
-  startTime: string;
-  lastUpdated: string;
-  replay?: unknown;
-}
-
-export interface SessionTranscriptSnapshotState {
-  v: typeof SESSION_TRANSCRIPT_TURN_INDEX_VERSION;
-  kind: 'turn_index';
-  sessionId: string;
-  fileIdentity: SessionTranscriptFileIdentity;
-  snapshotSize: number;
-  leafUuid: string;
-  startTime: string;
-  lastUpdated: string;
-}
-
-export type SessionTranscriptNavigationTurnKind =
-  | 'prompt'
-  | 'realtime'
-  | 'scheduled';
-
-export interface SessionTranscriptNavigationTurn {
-  ordinal: number;
-  turnId: string;
-  kind: SessionTranscriptNavigationTurnKind;
-  promptId?: string;
-  historyPromptId?: string;
-  timestamp?: string;
-  label: string;
-  detail?: string;
-}
-
-export interface SessionTranscriptReadTurnIndexOptions {
-  snapshot?: string;
-  start?: number;
-  limit?: number;
-  signal?: AbortSignal;
-}
-
-export interface SessionTranscriptTurnIndexPage {
-  v: typeof SESSION_TRANSCRIPT_TURN_INDEX_VERSION;
-  sessionId: string;
-  snapshot: string;
-  totalTurns: number;
-  start: number;
-  turns: SessionTranscriptNavigationTurn[];
-  startTime?: string;
-  lastUpdated?: string;
-}
-
-export interface SessionTranscriptReadPageOptions {
-  cursor?: string;
-  /** Start a forward page containing this navigation turn record. */
-  atRecordId?: string;
-  /** Freeze an explicit anchor to a turn-index snapshot. */
-  snapshot?: string;
-  /** Start a newest-to-oldest snapshot immediately before this active record. */
-  beforeRecordId?: string;
-  /** Start at the persisted tail and page newest-to-oldest. */
-  direction?: 'backward';
-  limit?: number;
-  maxBytes?: number;
-  signal?: AbortSignal;
-}
-
-export interface SessionTranscriptRecordPage {
-  sessionId: string;
-  filePath: string;
-  records: ChatRecord[];
-  gaps: HistoryGap[];
-  hasMore: boolean;
-  direction?: 'backward';
-  nextCursorState?: SessionTranscriptCursorState;
-  replay?: unknown;
-  startTime: string;
-  lastUpdated: string;
-  branchPointsByAssistantUuid?: Readonly<Record<string, string>>;
-  targetRecordId?: string;
-  hasOlder?: boolean;
-}
-
-export type SessionRestoreReplaySelection =
-  | { kind: 'none' }
-  | { kind: 'all'; hideInheritedHistory: boolean }
-  | {
-      kind: 'recent';
-      limit: number;
-      hideInheritedHistory: boolean;
-    };
-
-export interface SelectiveSessionRestoreOptions {
-  replay: SessionRestoreReplaySelection;
-}
-
-export interface SessionRestoreReplayPage {
-  records: ChatRecord[];
-  gaps: HistoryGap[];
-  hasMore: boolean;
-  anchorRecordId?: string;
-  replay?: unknown;
-  branchPointsByAssistantUuid?: Readonly<Record<string, string>>;
-  goalRecoverySourceUuid?: string;
-  goalBootstrapRecords?: GoalRecoveryRecord[];
-}
-
-export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
-  apiHistory: Content[];
-  completedToolCallIds?: string[];
-  resumeTokenCounts?: ResumeTokenCounts;
-  uiTelemetryEvents: UiEvent[];
-  /** Original conversation clock, retained after the outer projection is consumed. */
-  conversationStartTime?: string;
-  attributionSnapshot?: AttributionSnapshot;
-  historyGaps?: HistoryGap[];
-  recording: TelemetryDeletionIds & {
-    lastCompletedUuid: string;
-    turnParentUuids: Array<string | null>;
-    turnPromptIds?: Array<string | undefined>;
-    turnDaemonPromptIds?: Array<string | undefined>;
-    customTitle?: string;
-    titleSource?: TitleSource;
-    parentSessionId?: string;
-    sourceType?: string;
-    sourceId?: string;
-    sessionModel?: SessionModelRecordPayload;
-    sessionApprovalMode?: SessionApprovalModeRecordPayload;
-    sessionWorkflowMode?: SessionWorkflowModeRecordPayload;
-    lastAssistantModel?: string;
-    executionEngine?: SessionExecutionEngine;
-  };
-  fileHistorySnapshots?: FileHistorySnapshot[];
-  artifactSnapshot?: RebuiltSessionArtifactSnapshot;
-  /** Damage warnings from the artifact rebuild, present even when no
-   * readable record produced a snapshot (an all-refused journal). The
-   * first-open seed gates on these like the load funnel does. */
-  artifactJournalWarnings?: readonly string[];
-  /** Whether the transcript read completed (no torn tail). The first-open
-   * projection seed gates on this exactly like the load seed's
-   * sourceReadComplete; sourcesUnavailable is broader (it also flags a
-   * damaged sources snapshot, which does not narrow artifact delivery). */
-  sourceReadComplete?: boolean;
-  goalRecords: GoalRecoveryRecord[];
-  goalRecoverySourceUuid?: string;
-  initialTurn: number;
-  backgroundNotificationTaskIds: string[];
-  pendingBackgroundNotificationTaskIds?: string[];
-}
-
-export interface SessionRestoreProjection {
-  sessionId: string;
-  filePath: string;
-  startTime: string;
-  lastUpdated: string;
-  runtime: SessionRuntimeResumeState;
-  executionEngine?: SessionExecutionEngineState;
-  replay?: SessionRestoreReplayPage;
-}
 
 interface ManagedSessionRestoreProjectionInput {
   readonly sessionId: string;
@@ -581,36 +389,6 @@ function buildManagedSessionRestoreProjection(
     executionEngine: input.executionEngine,
     ...(replay ? { replay } : {}),
   };
-}
-
-export interface SessionLiveRestoreProjection
-  extends SessionSourcesRestoreState {
-  sessionId: string;
-  startTime: string;
-  lastUpdated: string;
-  replay?: SessionRestoreReplayPage;
-  artifactSnapshot?: RebuiltSessionArtifactSnapshot;
-  goalRecords?: GoalRecoveryRecord[];
-  goalRecoverySourceUuid?: string;
-}
-
-interface RestoreProjectionReadOptions {
-  validateFirstRecord?: (record: ChatRecord) => boolean | Promise<boolean>;
-  signal?: AbortSignal;
-}
-
-interface LastUserPromptReadOptions {
-  preferCache?: boolean;
-  signal?: AbortSignal;
-  allowSidecarWrite?: boolean;
-  validateFirstRecord?: (
-    record: Pick<ChatRecord, 'sessionId' | 'cwd'>,
-  ) => boolean | Promise<boolean>;
-}
-
-interface LastUserPromptSnapshot {
-  lastUserPromptAt?: string;
-  firstRecordOwner?: Pick<ChatRecord, 'sessionId' | 'cwd'>;
 }
 
 interface CachedPhysicalLine {
@@ -2945,11 +2723,13 @@ function newIndexEntry(
 ): UuidIndexEntry {
   const navigationKind = navigationKindForRecord(record);
   return {
+    substantive: isSubstantiveSessionRecord(record),
     parentUuid: record.parentUuid,
     lastUserPromptAt: userPromptTimestamp(record),
     sessionIdMatchesFile: record.sessionId === sessionId,
     type: record.type,
     ...(record.subtype !== undefined ? { subtype: record.subtype } : {}),
+    realUser: record.provenance === 'real_user',
     inherited: record.forkedFrom !== undefined,
     sideTaskSource:
       record.type === 'system' &&
@@ -3279,6 +3059,7 @@ async function buildIndex(params: {
           acc.estimatedIndexBytes +=
             INDEX_CONTAINER_SLOT_BYTES + INDEX_SEGMENT_BYTES;
           target.sessionIdMatchesFile &&= record.sessionId === sessionId;
+          target.substantive ||= isSubstantiveSessionRecord(fragmentRecord);
           target.navigationKind ??= navigationKindForRecord(fragmentRecord);
           target.assistantPreviewCandidate ||=
             isAssistantPreviewCandidate(fragmentRecord);
@@ -4227,6 +4008,62 @@ function selectArtifactUuids(index: TranscriptIndex): string[] {
   );
 }
 
+async function readSessionNotesState(
+  index: TranscriptIndex,
+  readContext?: AggregatedRecordReadContext,
+): Promise<SessionNotesState> {
+  const firstSubstantive = index.runtimeUuids.find(
+    (uuid) => index.byUuid.get(uuid)?.substantive,
+  );
+  const sourceLeafUuid = lastUuidMatching(index, (entry) => entry.substantive);
+  const compressionUuid = lastUuidMatching(
+    index,
+    (entry) => entry.apiHistoryCompressionCandidate,
+  );
+  const notesUuid = lastUuidMatching(
+    index,
+    (entry) => entry.type === 'system' && entry.subtype === 'session_notes',
+  );
+  const userUuid = lastUuidMatching(
+    index,
+    (entry) =>
+      entry.substantive &&
+      entry.type === 'user' &&
+      (entry.realUser ||
+        entry.subtype === undefined ||
+        entry.subtype === 'mid_turn_user_message'),
+  );
+  const state: SessionNotesState = {
+    windowId: compressionUuid ?? firstSubstantive,
+    sourceLeafUuid,
+  };
+  const selected = [notesUuid, userUuid].filter(
+    (uuid): uuid is string => uuid !== undefined,
+  );
+  await forEachAggregatedRecord(
+    index,
+    selected,
+    (record) => {
+      if (record.uuid === notesUuid) {
+        const payload = parseSessionNotesPayload(record.systemPayload);
+        if (
+          payload &&
+          index.runtimeUuids.includes(payload.sourceLeafUuid) &&
+          index.runtimeUuids.includes(payload.windowId)
+        ) {
+          state.notes = { ...payload, revision: record.uuid };
+        }
+      } else {
+        const userState: SessionNotesState = {};
+        applySessionNotesRecord(userState, record);
+        state.latestUser = userState.latestUser;
+      }
+    },
+    readContext,
+  );
+  return state;
+}
+
 // Null prototype: record uuids are untrusted, and '__proto__' would silently
 // drop the entry on a plain object.
 function branchPointsForRecords(
@@ -4247,27 +4084,6 @@ function indexHasManagedHeader(index: TranscriptIndex): boolean {
   return index.physicalRecords.some(
     (record) => record.subtype === MANAGED_SESSION_HEADER_SUBTYPE,
   );
-}
-
-function assertManagedProjectedBodyBudget(
-  records: readonly ChatRecord[],
-  sessionId: string,
-  snapshotSize: number,
-  maxBodyBytes: number | undefined,
-): void {
-  if (maxBodyBytes === undefined) return;
-  let total = 0;
-  for (const record of records) {
-    total += Buffer.byteLength(JSON.stringify(record), 'utf8');
-    if (total > maxBodyBytes) {
-      throw new SessionTranscriptTooLargeError(
-        sessionId,
-        snapshotSize,
-        maxBodyBytes,
-        { dimension: 'replay', measuredBytes: total },
-      );
-    }
-  }
 }
 
 function assertManagedAllReplayBudget(
@@ -5684,6 +5500,180 @@ export class SessionTranscriptReader {
     );
   }
 
+  async readNotesState(
+    sessionId: string,
+    leafUuid?: string,
+  ): Promise<SessionNotesState> {
+    const filePath = this.getSessionFilePath(sessionId);
+    const stats = await fsp.stat(filePath);
+    const index = await getCachedIndex({
+      filePath,
+      fileIdentity: fileIdentityFromStats(stats),
+      snapshotSize: stats.size,
+      lastUpdated: new Date(stats.mtimeMs).toISOString(),
+    }).catch((error: unknown) => {
+      if (error instanceof EmptySessionTranscriptError) return undefined;
+      throw error;
+    });
+    if (!index) {
+      if (leafUuid)
+        throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+      return {};
+    }
+    const end = leafUuid
+      ? index.runtimeUuids.indexOf(leafUuid)
+      : index.runtimeUuids.length - 1;
+    if (end < 0 && leafUuid)
+      throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+    const state = await readSessionNotesState({
+      ...index,
+      runtimeUuids: index.runtimeUuids.slice(0, end + 1),
+    });
+    await assertIndexSnapshotUnchanged(index, sessionId);
+    return state;
+  }
+
+  async readContextHistory(
+    sessionId: string,
+    options: {
+      snapshot?: string;
+      offset?: number;
+      recordId?: string;
+      limit?: number;
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<{
+    records: ChatRecord[];
+    snapshot: string;
+    startOffset?: number;
+    omittedOversizedRecords?: number;
+    nextOffset?: number;
+    gaps: HistoryGap[];
+  }> {
+    signal?.throwIfAborted();
+    const filePath = this.getSessionFilePath(sessionId);
+    const stats = await fsp.stat(filePath);
+    const fileIdentity = fileIdentityFromStats(stats);
+    const current = await getCachedIndex({
+      filePath,
+      fileIdentity,
+      snapshotSize: stats.size,
+      lastUpdated: new Date(stats.mtimeMs).toISOString(),
+    }).catch((error: unknown) => {
+      if (error instanceof EmptySessionTranscriptError) return undefined;
+      throw error;
+    });
+    const frozen = options.snapshot
+      ? this.decodeSnapshot(options.snapshot)
+      : undefined;
+    if (
+      frozen &&
+      (frozen.sessionId !== sessionId ||
+        !sameFileIdentity(frozen.fileIdentity, fileIdentity) ||
+        frozen.snapshotSize > stats.size ||
+        (frozen.leafUuid !== '' &&
+          !current?.runtimeUuids.includes(frozen.leafUuid)))
+    ) {
+      throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+    }
+    const index = frozen
+      ? await getCachedIndex({ filePath, ...frozen }).catch(
+          (error: unknown) => {
+            if (error instanceof EmptySessionTranscriptError) return undefined;
+            throw error;
+          },
+        )
+      : current;
+    if (frozen && frozen.leafUuid !== (index?.leafUuid ?? '')) {
+      throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+    }
+    if (!index) {
+      if (options.recordId || (options.offset ?? 0) !== 0)
+        throw new InvalidSessionTranscriptCursorError();
+      signal?.throwIfAborted();
+      return {
+        records: [],
+        gaps: [],
+        snapshot:
+          options.snapshot ??
+          this.encodeSnapshot({
+            v: SESSION_TRANSCRIPT_TURN_INDEX_VERSION,
+            kind: 'turn_index',
+            sessionId,
+            fileIdentity,
+            snapshotSize: stats.size,
+            leafUuid: '',
+            startTime: new Date(stats.mtimeMs).toISOString(),
+            lastUpdated: new Date(stats.mtimeMs).toISOString(),
+          }),
+      };
+    }
+    const snapshot =
+      options.snapshot ??
+      this.encodeSnapshot({
+        v: SESSION_TRANSCRIPT_TURN_INDEX_VERSION,
+        kind: 'turn_index',
+        sessionId,
+        fileIdentity,
+        snapshotSize: stats.size,
+        leafUuid: index.leafUuid,
+        startTime: index.startTime,
+        lastUpdated: index.lastUpdated,
+      });
+    const offset = options.recordId
+      ? index.runtimeUuids.indexOf(options.recordId)
+      : (options.offset ?? 0);
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      offset > index.runtimeUuids.length
+    ) {
+      throw new InvalidSessionTranscriptCursorError();
+    }
+    const limit = options.recordId
+      ? 1
+      : Math.min(normalizeLimit(options.limit), 100);
+    const uuids: string[] = [];
+    let bytes = 0;
+    let startOffset = offset;
+    let omittedOversizedRecords = 0;
+    for (const uuid of index.runtimeUuids.slice(offset, offset + limit)) {
+      const size = recordSegmentBytes(index, uuid);
+      if (
+        uuids.length === 0 &&
+        size > SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES
+      ) {
+        if (options.recordId) {
+          throw new SessionTranscriptPageTooLargeError(
+            sessionId,
+            size,
+            SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES,
+          );
+        }
+        startOffset++;
+        omittedOversizedRecords++;
+        continue;
+      }
+      if (uuids.length > 0 && bytes + size > SESSION_TRANSCRIPT_MAX_PAGE_BYTES)
+        break;
+      uuids.push(uuid);
+      bytes += size;
+    }
+    signal?.throwIfAborted();
+    const records = await readAggregatedRecords(index, uuids);
+    signal?.throwIfAborted();
+    await assertIndexSnapshotUnchanged(current ?? index, sessionId);
+    const nextOffset = startOffset + uuids.length;
+    return {
+      records,
+      snapshot,
+      startOffset,
+      ...(omittedOversizedRecords ? { omittedOversizedRecords } : {}),
+      ...(nextOffset < index.runtimeUuids.length ? { nextOffset } : {}),
+      gaps: index.gaps,
+    };
+  }
+
   private async readTurnIndexSnapshot(
     sessionId: string,
     encodedSnapshot?: string,
@@ -6290,7 +6280,10 @@ export class SessionTranscriptReader {
     );
     const selectedReadsStartedAt = performance.now();
     const selectedReadSet = new Set(preReadUuids);
-    let goalRecovery: { selectedGoalRecovery: GoalRecoverySelection };
+    let goalRecovery: {
+      selectedGoalRecovery: GoalRecoverySelection;
+      sessionNotes: SessionNotesState;
+    };
     try {
       goalRecovery = await withAggregatedRecordReadContext(
         index,
@@ -6382,7 +6375,10 @@ export class SessionTranscriptReader {
             readContext,
           );
 
-          return { selectedGoalRecovery };
+          return {
+            selectedGoalRecovery,
+            sessionNotes: await readSessionNotesState(index, readContext),
+          };
         },
       );
     } finally {
@@ -6475,6 +6471,7 @@ export class SessionTranscriptReader {
       ...(attributionSnapshot ? { attributionSnapshot } : {}),
       ...(index.gaps.length > 0 ? { historyGaps: index.gaps } : {}),
       recording: {
+        sessionNotes: goalRecovery.sessionNotes,
         lastCompletedUuid: index.leafUuid,
         turnParentUuids: turnStateValue.turnParentUuids,
         turnPromptIds: turnStateValue.turnPromptIds,

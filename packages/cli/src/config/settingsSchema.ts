@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { modelContextSettings } from './model-context-settings.js';
 import {
   DEFAULT_WORKTREE_ROOT,
   validateWorktreeRoot,
@@ -14,7 +15,6 @@ import type {
   TelemetrySettings,
   OutboundCorrelationSettings,
   AuthType,
-  ChatCompressionSettings,
   ModelProvidersConfig,
   ProviderProtocolConfig,
 } from '@qwen-code/qwen-code-core';
@@ -2131,24 +2131,7 @@ const SETTINGS_SCHEMA = {
           'Maximum sub-agent nesting depth (1-based levels: a top-level sub-agent is level 1). 1 keeps sub-agents available but disables nesting; the default 5 allows nesting up to five levels deep. Values clamp to the range 1-100; non-finite values fall back to the default. Teammates, forks, and workflow-spawned agents never nest regardless of this setting. Overridable via --max-subagent-depth.',
         showInDialog: false,
       },
-      chatCompression: {
-        type: 'object',
-        label: 'Chat Compression',
-        category: 'Model',
-        requiresRestart: false,
-        default: undefined as ChatCompressionSettings | undefined,
-        description: 'Chat compression settings.',
-        showInDialog: false,
-      },
-      sessionTokenLimit: {
-        type: 'number',
-        label: 'Session Token Limit',
-        category: 'Model',
-        requiresRestart: false,
-        default: undefined as number | undefined,
-        description: 'The maximum number of tokens allowed in a session.',
-        showInDialog: false,
-      },
+      ...modelContextSettings,
       skipNextSpeakerCheck: {
         type: 'boolean',
         label: 'Skip Next Speaker Check',

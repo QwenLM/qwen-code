@@ -99,6 +99,8 @@ describe('SessionService.moveSessionToProject', () => {
 
   it('moves the transcript and sidecars so only the target lists it', async () => {
     const sourcePath = writeTranscript();
+    const sourceNotes = sourcePath.replace(/\.jsonl$/, '.notes.md');
+    writeFileSync(sourceNotes, 'Retained session notes\n', { mode: 0o600 });
     const original = readFileSync(sourcePath, 'utf8');
     const lastActivity = new Date('2026-01-02T03:04:05.000Z');
     utimesSync(sourcePath, lastActivity, lastActivity);
@@ -122,6 +124,13 @@ describe('SessionService.moveSessionToProject', () => {
     expect(await listedIds(source)).toEqual([]);
     expect(await listedIds(target)).toEqual([SESSION_ID]);
     expect(existsSync(sourcePath)).toBe(false);
+    expect(existsSync(sourceNotes)).toBe(false);
+    const targetNotes = target
+      .getSessionTranscriptPath(SESSION_ID)
+      .replace(/\.jsonl$/, '.notes.md');
+    expect(readFileSync(targetNotes, 'utf8')).toBe('Retained session notes\n');
+    if (process.platform !== 'win32')
+      expect(statSync(targetNotes).mode & 0o777).toBe(0o600);
     const moved = readFileSync(
       target.getSessionTranscriptPath(SESSION_ID),
       'utf8',

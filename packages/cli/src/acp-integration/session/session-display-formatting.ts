@@ -20,6 +20,9 @@ export function formatCompressionDiagnostic(
   // API-reported figure on a different scale than a later banner.
   const formatCount = (count?: number, isEstimated?: boolean) =>
     count === undefined ? 'unknown' : isEstimated ? `~${count}` : String(count);
+  if (info.strategy === 'notes') {
+    return `Started a new context from local notes (${formatCount(info.originalTokenCount, info.originalTokenCountIsEstimated)} to ${formatCount(info.newTokenCount, info.newTokenCountIsEstimated)} tokens). Earlier evidence remains available in session history.${warningSuffix}`;
+  }
   return (
     `IMPORTANT: This conversation ${reasonClause}. ` +
     `A compressed context will be sent for future messages (compressed from: ` +

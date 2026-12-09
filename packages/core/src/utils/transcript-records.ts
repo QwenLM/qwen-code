@@ -125,6 +125,7 @@ export const NON_CONVERSATION_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
 ]);
 
 const KNOWN_RECORD_SUBTYPES = new Set([
+  'session_notes',
   'chat_compression',
   'memory_catalog_snapshot',
   'permission_context_snapshot',

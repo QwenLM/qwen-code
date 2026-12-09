@@ -105,6 +105,8 @@ function makeSampleIndex(
         navigationKind: 'prompt' as const,
         navigationOrdinal: 0,
         navigationTextSuppressed: false,
+        substantive: true,
+        realUser: true,
         assistantPreviewCandidate: false,
         turnResultPromptId: 'trp-1',
         daemonPromptId: 'dp-1',
@@ -126,6 +128,8 @@ function makeSampleIndex(
         goalRecoveryCandidate: false,
         turnHint: { countsAsUserPrompt: false },
         navigationTextSuppressed: false,
+        substantive: true,
+        realUser: false,
         assistantPreviewCandidate: true,
         segments: [
           { offset: 512, length: 512, sequence: 1, fragmentIndex: 0 },
@@ -149,6 +153,8 @@ function makeSampleIndex(
         goalRecoveryCandidate: false,
         turnHint: { countsAsUserPrompt: false },
         navigationTextSuppressed: false,
+        substantive: false,
+        realUser: false,
         assistantPreviewCandidate: false,
         segments: [
           { offset: 1280, length: 256, sequence: 3, fragmentIndex: 0 },

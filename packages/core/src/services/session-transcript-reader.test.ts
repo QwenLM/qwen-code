@@ -6745,6 +6745,67 @@ describe('SessionTranscriptReader', () => {
     ).toBe('TAMPR');
   });
 
+  it('preserves notes state on exact and appended disk-index hits', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const filePath = await writeRecords([
+      record('u1', null, 'First prompt'),
+      { ...record('u2', 'u1', 'Explicit human input'), subtype: 'cron' },
+      {
+        ...record('u3', 'u2', 'Synthetic scheduled input'),
+        subtype: 'cron',
+        provenance: undefined,
+      },
+      record('a1', 'u3', 'Answer'),
+    ]);
+    const initialSize = (await fs.stat(filePath)).size;
+    const reader = newReader();
+    const modes: TranscriptIndexBuildModeEvent[] = [];
+    setSessionTranscriptIndexBuildModeHookForTest((event) => modes.push(event));
+    const restoreNotes = async () =>
+      (await reader.readRestoreProjection(sessionId, NONE))?.runtime.recording
+        .sessionNotes;
+
+    const notes = {
+      windowId: 'u1',
+      sourceLeafUuid: 'a1',
+      latestUser: { uuid: 'u2', text: 'Explicit human input' },
+    };
+    expect(await restoreNotes()).toEqual(notes);
+    expect(modes).toHaveLength(1);
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    mockAddDaemonRequestAttribute.mockClear();
+    expect(await restoreNotes()).toEqual(notes);
+    expectRestoreAttribute('index_cache_state', 'disk_hit');
+    expect(modes).toHaveLength(1);
+
+    await appendRecords(filePath, {
+      ...record('a2', 'a1', 'Internal thought'),
+      message: {
+        role: 'model',
+        parts: [{ thought: true, text: 'Internal thought' }],
+      },
+    });
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    expect(await restoreNotes()).toEqual(notes);
+    expect(modes).toHaveLength(2);
+    expect(modes[1]).toMatchObject({
+      mode: 'incremental',
+      startOffset: initialSize,
+    });
+
+    // Old filenames are ignored and reconstructed from the source transcript.
+    const current = getSessionTranscriptPersistedIndexCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    await fs.rename(current, current.replace(/\.v\d+\.json$/, '.v3.json'));
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    expect(await restoreNotes()).toEqual(notes);
+    expect(modes).toHaveLength(3);
+    expect(modes[2]).toMatchObject({ mode: 'full', startOffset: 0 });
+  });
+
   it('reuses persisted physical index for Managed restore while keeping ownership and mid-flight guards', async () => {
     setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
     const { file, authority, commit } = await openManagedFixture([

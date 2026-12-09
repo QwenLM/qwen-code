@@ -154,6 +154,7 @@ import {
   getEnclosingFenceInfo,
 } from '../utils/markdown-utilities.js';
 import { fitPendingSlice } from '../utils/pending-rendered-height.js';
+import { formatChatCompressionNotice } from '../utils/compression-text.js';
 import { useStateAndRef } from './useStateAndRef.js';
 import { normalizePartList } from '../../utils/normalize-part-list.js';
 import { isInlineModelOverrideAllowed } from '../../utils/acpModelUtils.js';
@@ -3040,32 +3041,10 @@ export const useLlmStream = (
         setPendingHistoryItem(null);
       }
       const activeModel = modelOverrideRef.current ?? config.getModel();
-      const reasonClause =
-        eventValue?.triggerReason === 'image_overflow'
-          ? `accumulated enough tool screenshots to trigger compaction for ${activeModel}`
-          : eventValue?.triggerReason === 'payload_overflow'
-            ? `exceeded the endpoint request-body limit for ${activeModel}`
-            : `approached the input token limit for ${activeModel}`;
-      const warningSuffix = eventValue?.warning
-        ? `\n⚠️ ${eventValue.warning}`
-        : '';
-      // Estimated counts (#9309) get a '~' prefix so the notice doesn't read
-      // as an API-reported figure on a different scale than a later banner.
-      const formatCount = (count?: number, isEstimated?: boolean) =>
-        count === undefined
-          ? 'unknown'
-          : isEstimated
-            ? `~${count}`
-            : String(count);
       return addItem(
         {
           type: 'info',
-          text:
-            `IMPORTANT: This conversation ${reasonClause}. ` +
-            `A compressed context will be sent for future messages (compressed from: ` +
-            `${formatCount(eventValue?.originalTokenCount, eventValue?.originalTokenCountIsEstimated)} to ` +
-            `${formatCount(eventValue?.newTokenCount, eventValue?.newTokenCountIsEstimated)} tokens).` +
-            warningSuffix,
+          text: formatChatCompressionNotice(eventValue, activeModel),
         },
         Date.now(),
       );

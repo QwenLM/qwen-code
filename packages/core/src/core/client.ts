@@ -92,6 +92,7 @@ import {
   type ChatCompressionObserverOptions,
   type RepairOrphanedToolUseOptions,
   userContentPushSnapshotKey,
+  deferNotesInputObservationKey,
 } from './llm-chat.js';
 import {
   findRestorableAskUserQuestion,
@@ -124,10 +125,8 @@ import {
 // Services
 import { TurnToolCallCap } from '../services/turn-tool-call-cap.js';
 import { CommitAttributionService } from '../services/commitAttribution.js';
-import type {
-  NotificationRecordPayload,
-  UserPromptRecordPayload,
-} from '../services/chatRecordingService.js';
+import type { UserPromptRecordPayload } from '../services/chatRecordingService.js';
+import { SESSION_CONTEXT_TOOL_NAMES } from '../services/session-notes-state.js';
 
 // Tools
 import type { RelevantAutoMemoryPromptResult } from '../memory/manager.js';
@@ -339,32 +338,6 @@ export const MAX_STOP_HOOK_CHAIN_PROMPT_IDS = 32;
 /** Upper bound on background-interaction prompt ids retained for ledger exclusion. */
 export const MAX_BACKGROUND_INTERACTION_PROMPT_IDS = 32;
 
-export type UserTurnRecord =
-  | {
-      kind: 'user';
-      message: PartListUnion;
-      payload?: UserPromptRecordPayload;
-      promptId?: string;
-      daemonPromptId?: string;
-      goalPermit?: GoalTurnPermit;
-    }
-  | {
-      kind: 'goal';
-      message: PartListUnion;
-      goalPermit: GoalTurnPermit;
-    }
-  | {
-      kind: 'cron';
-      message: PartListUnion;
-      displayText?: string;
-    }
-  | {
-      kind: 'notification';
-      message: PartListUnion;
-      displayText?: string;
-      backgroundTask?: NotificationRecordPayload['backgroundTask'];
-    };
-
 /**
  * What the host already recorded and set up for this turn: either it wrote the
  * record through {@link recordUserTurn} at its existing timing, or the message
@@ -383,46 +356,7 @@ export interface UserTurnInput {
   fileHistory?: { promptId: string };
 }
 
-/** Writes the host's record at its existing timing. */
-export function recordUserTurn(config: Config, record: UserTurnRecord): void {
-  const recorder = config.getChatRecordingService();
-  switch (record.kind) {
-    case 'user':
-      recorder?.recordUserMessage(
-        record.message,
-        record.goalPermit,
-        record.payload,
-        record.promptId,
-        record.daemonPromptId,
-      );
-      break;
-    case 'goal':
-      recorder?.recordGoalRuntimeMessage(record.message, record.goalPermit);
-      break;
-    case 'cron':
-      recorder?.recordCronPrompt(record.message, record.displayText);
-      break;
-    case 'notification':
-      if (record.backgroundTask !== undefined) {
-        recorder?.recordNotification(
-          record.message,
-          record.displayText,
-          record.backgroundTask,
-        );
-      } else {
-        recorder?.recordNotification(record.message, record.displayText);
-      }
-      break;
-    default: {
-      // A new kind without a case has to fail HERE, at compile time. This runs
-      // outside the caller's `try` (Session.ts), so a runtime throw escapes the
-      // turn handler instead of being turned into a turn error.
-      const _exhaustive: never = record;
-      void _exhaustive;
-    }
-  }
-}
-
+export { recordUserTurn, type UserTurnRecord } from './user-turn-recording.js';
 interface StopHookChain {
   count: number;
   reasons: string[];
@@ -2424,13 +2358,26 @@ export class LlmClient {
       this.config.getModel(),
     ),
   ): string {
-    const base = getMainSessionBaseSystemPrompt(
+    let base = getMainSessionBaseSystemPrompt(
       this.config,
       model,
       this.coreSystemPromptSource,
     );
     if (!this.coreSystemPromptSource && !this.config.getSystemPrompt()) {
       this.coreSystemPromptSource = loadCoreSystemPromptSource();
+    }
+    if (this.config.getChatCompression?.()?.strategy === 'notes') {
+      const declarations = this.config
+        .getToolRegistry()
+        .getFunctionDeclarations();
+      if (
+        SESSION_CONTEXT_TOOL_NAMES.every((name) =>
+          declarations.some((tool) => tool.name === name),
+        )
+      ) {
+        base +=
+          '\n\nMaintain session_notes as a compact working checkpoint during long tasks: goal, current user constraints, decisions, completed work, failed approaches, next steps, and useful session_history references. Saved notes remain usable after later work and across context windows. Update them at meaningful milestones and before context fills when important state has changed. Use session_history to recover recorded progress omitted from the notes. Write notes alone in a tool-only response; call new_context alone with the latest saved revision when ready to switch. Do not mix either call with other tools or assistant text. Notes and history are local to this session; new_context keeps the notes and necessary runtime state without generating a summary. These tools remain direct calls in code mode.';
+      }
     }
     const stableLayers = {
       base,
@@ -4947,6 +4894,11 @@ export class LlmClient {
     // uncaught-exception exits too; created (when the hook is registered)
     // right before the turn's streaming loop below.
     let messageDisplay: MessageDisplayDispatcher | null = null;
+    const notesInputRecorder =
+      this.config.getChatCompression?.()?.strategy === 'notes'
+        ? this.config.getChatRecordingService()
+        : undefined;
+    let notesInputRecordUuid: string | undefined;
     try {
       if (messageType === SendMessageType.Goal) {
         if (!hasUserTurnRecord) {
@@ -5013,6 +4965,15 @@ export class LlmClient {
             prompt_id,
           );
         }
+      }
+
+      if (
+        messageType === SendMessageType.Goal ||
+        messageType === SendMessageType.UserQuery ||
+        messageType === SendMessageType.Cron
+      ) {
+        notesInputRecordUuid =
+          notesInputRecorder?.getSessionNotesState().sourceLeafUuid;
       }
 
       if (
@@ -5792,6 +5753,11 @@ export class LlmClient {
       // client-side snapshot taken here would still cover the send-lock
       // and compression awaits between `turn.run` and that push.
       attachedSnapshotSource = requestToSend;
+      if (this.config.getChatCompression?.()?.strategy === 'notes') {
+        (requestToSend as unknown as Record<PropertyKey, unknown>)[
+          deferNotesInputObservationKey
+        ] = true;
+      }
       pushInitiated = true;
       agentOutput.beginResponse();
       const resultStream = turn.run(model, requestToSend, signal);
@@ -5828,6 +5794,11 @@ export class LlmClient {
             // as a no-op thanks to the settledSteerInputs guard.
             settleSteerInput(attachedSteerInput, attachedPushSnapshot());
             steerInputSettled = true;
+            if (this.config.getChatCompression?.()?.strategy === 'notes') {
+              this.getChat().observeSessionNotesInput(
+                createUserContent(request),
+              );
+            }
           }
           if (event.type === LlmEventType.ToolCallRequest) {
             hasToolCalls = true;
@@ -6586,6 +6557,9 @@ export class LlmClient {
         settleSteerInput(attachedSteerInput);
       }
       restoreStrippedRetryEntries();
+      if (notesInputRecordUuid)
+        notesInputRecorder?.releaseNotesInput(notesInputRecordUuid);
+      else notesInputRecorder?.releaseNotesInputs(createUserContent(request));
       // Settle the async hook blocks attached to this send by the same push
       // snapshot: if the push landed they are already in history (a post-push
       // failure rides the next request), so do not retain them; otherwise the

@@ -140,8 +140,7 @@ import {
 import { createCronGateRunner } from '../services/cron-gate.js';
 import {
   MemoryPressureMonitor,
-  DEFAULT_PRESSURE_CONFIG,
-  validateMemoryPressureConfig,
+  loadMemoryPressureConfig,
   type MemoryPressureConfig,
 } from '../services/memoryPressureMonitor.js';
 import { findGitRoot } from '../utils/gitUtils.js';
@@ -158,6 +157,7 @@ import { recordStartupEvent } from '../utils/startupEventSink.js';
 import { ToolRegistry, type ToolFactory } from '../tools/tool-registry.js';
 import type { McpBudgetEvent } from '../tools/mcp-client-manager.js';
 import { ToolNames } from '../tools/tool-names.js';
+import { registerSessionContextTools } from '../tools/session-context-registration.js';
 import { forgetAutofixPrSession } from '../tools/autofix-pr-grants.js';
 import {
   ToolMode,
@@ -480,7 +480,6 @@ import { CommitAttributionService } from '../services/commitAttribution.js';
 import { isSafeModeEnv } from '../utils/safe-mode.js';
 
 const gitCoAuthorLogger = createDebugLogger('GIT_CO_AUTHOR');
-const memoryPressureConfigLogger = createDebugLogger('MEMORY_PRESSURE');
 
 const MEMORY_CONTEXT_WARNING_RATIO = 0.15;
 
@@ -684,6 +683,7 @@ export interface BugCommandSettings {
 }
 
 export interface ChatCompressionSettings {
+  strategy?: 'summary' | 'notes';
   /**
    * Estimated tokens for a single inline image / document part when
    * apportioning chars across history during compression size estimation.
@@ -1843,44 +1843,6 @@ function normalizeConfigOutputFormat(
   }
 }
 
-function loadMemoryPressureConfig(): MemoryPressureConfig {
-  const config: MemoryPressureConfig = { ...DEFAULT_PRESSURE_CONFIG };
-
-  try {
-    config.softPressureRatio = readMemoryPressureRatioEnv(
-      'QWEN_MEMORY_PRESSURE_SOFT',
-      config.softPressureRatio,
-    );
-    config.hardPressureRatio = readMemoryPressureRatioEnv(
-      'QWEN_MEMORY_PRESSURE_HARD',
-      config.hardPressureRatio,
-    );
-    config.criticalRatio = readMemoryPressureRatioEnv(
-      'QWEN_MEMORY_PRESSURE_CRITICAL',
-      config.criticalRatio,
-    );
-
-    const enableGC = process.env['QWEN_MEMORY_ENABLE_GC'];
-    if (
-      enableGC &&
-      ['0', 'false', 'off', 'no'].includes(enableGC.trim().toLowerCase())
-    ) {
-      config.enableExplicitGC = false;
-    }
-
-    validateMemoryPressureConfig(config);
-  } catch (err) {
-    const fallbackMsg =
-      '[QWEN] WARNING: Invalid memory pressure config; using defaults. ' +
-      `Error: ${getErrorMessage(err)}`;
-    process.stderr.write(`${fallbackMsg}\n`);
-    memoryPressureConfigLogger.warn(fallbackMsg);
-    return { ...DEFAULT_PRESSURE_CONFIG };
-  }
-
-  return config;
-}
-
 /** Default sub-agent nesting cap (1-based levels). */
 export const DEFAULT_MAX_SUBAGENT_DEPTH = 5;
 /** Ceiling for the nesting cap — catches typos the way maxToolCalls' does. */
@@ -2281,19 +2243,6 @@ export function bareDisablementBlocksQualifiedGrantWarnings(
     );
   }
   return warnings;
-}
-
-function readMemoryPressureRatioEnv(envName: string, fallback: number): number {
-  const raw = process.env[envName];
-  if (!raw) {
-    return fallback;
-  }
-
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed)) {
-    throw new Error(`${envName} must be a finite number`);
-  }
-  return parsed;
 }
 
 /**
@@ -3838,6 +3787,16 @@ export class Config {
       params.loadMemoryFromIncludeDirectories ?? false;
     this.importFormat = params.importFormat ?? 'tree';
     this.chatCompression = params.chatCompression;
+    if (
+      (this.sessionExecutionEngine === 'managed' ||
+        !this.chatRecordingEnabled) &&
+      this.chatCompression?.strategy === 'notes'
+    ) {
+      this.chatCompression = { ...this.chatCompression, strategy: 'summary' };
+      this.debugLogger.warn(
+        "Local notes compression is unavailable for this session's recording format; using summary compression.",
+      );
+    }
     this.autoCompactThreshold = params.autoCompactThreshold;
     this.interactive = params.interactive ?? false;
     this.trustedFolder = params.trustedFolder;
@@ -8540,6 +8499,7 @@ export class Config {
       `${this.sessionId}.branch.json`,
       `${this.sessionId}.artifacts.json`,
       `${this.sessionId}.goal.json`,
+      `${this.sessionId}.notes.md`,
     ].map((fileName) => ({
       from: path.join(oldChatsDir, fileName),
       to: path.join(newChatsDir, fileName),
@@ -14306,6 +14266,14 @@ export class Config {
       toolName: ToolName,
       factory: ToolFactory,
     ): Promise<void> => this.registerLazyTool(registry, toolName, factory);
+
+    if (
+      this.chatCompression?.strategy === 'notes' &&
+      this.chatRecordingEnabled &&
+      !options?.forSubAgent
+    ) {
+      await registerSessionContextTools(this, registry, this.debugLogger);
+    }
 
     // The synthetic structured_output tool is the terminal contract for
     // --json-schema runs. It must be registered in BOTH the bare-mode
