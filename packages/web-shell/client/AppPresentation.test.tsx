@@ -6079,4 +6079,101 @@ describe('App mobile composer collapse', () => {
       ).not.toBeNull(),
     );
   });
+
+  it('activates the multi-slot collapsed capsule, stacks /btw clearance, and auto-expands without focusing on collapsed dictation insert', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    const { container } = renderApp();
+    await flush();
+
+    // Collapse idle composer with neither voice nor live available -> single FAB.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    await flush();
+    const bar = container.querySelector(
+      '[data-web-shell-collapsed-composer-fab]',
+    )!;
+    expect(bar.getAttribute('data-collapsed-multi-slot')).toBeNull();
+    const liveSlot = container.querySelector(
+      '[data-web-shell-collapsed-live-slot]',
+    );
+    const voiceSlot = container.querySelector(
+      '[data-web-shell-collapsed-voice-slot]',
+    );
+    expect(liveSlot).not.toBeNull();
+    expect(voiceSlot).not.toBeNull();
+    expect(testState.latestChatEditorProps?.liveVoicePortalContainer).toBe(
+      liveSlot,
+    );
+    expect(
+      testState.latestChatEditorProps?.collapsedVoice?.livePortalVariant,
+    ).toBe('collapsed');
+    expect(
+      testState.latestChatEditorProps?.collapsedVoice?.voicePortalContainer,
+    ).toBe(voiceSlot);
+
+    // Open a /btw card while solo Expand FAB is active -> no stacked multi-slot class yet.
+    const shell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'shell-stack-test',
+      label: 'npm test',
+      description: 'npm test',
+      status: 'running',
+      startTime: 1,
+      runtimeMs: 10,
+      command: 'npm test',
+      cwd: '/tmp/project',
+    };
+    await act(async () => {
+      testState.latestTaskChipsOnExplainTask?.(shell);
+      await Promise.resolve();
+    });
+    await flush();
+    const btwBefore = container.querySelector('[class*="btwPanel"]')!;
+    expect(btwBefore.className).not.toContain('btwPanelCollapsedStacked');
+
+    // Enabling voice + live switches the bar into multi-slot capsule mode and
+    // marks /btw with the stacked narrow-viewport clearance class.
+    act(() => {
+      testState.latestChatEditorProps?.collapsedVoice?.onStateChange?.({
+        voiceAvailable: true,
+        voiceActive: true,
+        liveAvailable: true,
+        liveActive: true,
+      });
+    });
+    await flush();
+    expect(bar.getAttribute('data-collapsed-multi-slot')).toBe('true');
+    expect(bar.getAttribute('data-collapsed-voice-active')).toBe('true');
+    expect(bar.getAttribute('data-collapsed-live-active')).toBe('true');
+    expect(bar.className).toContain('collapsedComposerBarCapsule');
+    expect(bar.className).toContain('collapsedComposerBarVoiceActive');
+    expect(bar.className).toContain('collapsedComposerBarLiveActive');
+    const btwAfter = container.querySelector('[class*="btwPanel"]')!;
+    expect(btwAfter.className).toContain('btwPanelCollapsedStacked');
+
+    // Collapsed dictation completion expands the composer without pulling focus.
+    editorFocus.mockClear();
+    act(() => {
+      testState.latestChatEditorProps?.collapsedVoice?.onTranscriptInserted?.();
+    });
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(
+      testState.latestChatEditorProps?.liveVoicePortalContainer,
+    ).toBeNull();
+    expect(
+      testState.latestChatEditorProps?.collapsedVoice?.voicePortalContainer,
+    ).toBeNull();
+    expect(
+      testState.latestChatEditorProps?.collapsedVoice?.livePortalVariant,
+    ).toBe('sidebar');
+    expect(editorFocus).not.toHaveBeenCalled();
+  });
 });
