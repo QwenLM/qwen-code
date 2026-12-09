@@ -697,16 +697,23 @@ describe('verify-pr-bwrap-host unit tests', () => {
       }),
     ).toThrow(/sensitive host path.*credential-path/);
 
-    // R4-2 & R5-2: /home parent is refused on Linux, where bwrap runs.
-    // macOS resolves /home through auto_home to /System/Volumes/Data/home, so
-    // the literal check cannot fire there; temp-rooted mkdtemp parents
+    // R4-2 & R5-2: a real home-parent directory is always refused. The guard
+    // rejects /home, /Users and /root, but each platform can only express the
+    // spelling whose realpath is itself: macOS resolves /home through
+    // auto_home to /System/Volumes/Data/home (so only /Users fires there),
+    // while Linux fires on /home and /root. Temp-rooted mkdtemp parents
     // (e.g. /tmp/vbw-plan-xxx) do not false-positive regular clones.
-    if (process.platform === 'linux') {
+    for (const homeParent of process.platform === 'darwin'
+      ? ['/Users']
+      : ['/home', '/root']) {
+      if (!existsSync(homeParent) || realpathSync(homeParent) !== homeParent) {
+        continue;
+      }
       expect(() =>
         buildBwrapLaunchPlan({
-          runId: 'bw-home-parent',
+          runId: `bw-home-parent-${homeParent.slice(1)}`,
           prCloneDir: prClone,
-          artifactDir: '/home',
+          artifactDir: homeParent,
           command: ['/usr/bin/true'],
           prlimitPath: '/usr/bin/prlimit',
           hostHome: fakeHome,
@@ -4053,8 +4060,20 @@ assert mod.is_os_env(sys.argv[3]) is False, "multicall sibling true must NOT mat
         ],
         // A chain deeper than the bound is refused, and must not hang.
         ['deep-env-chain-runs', [deepEnvChain], true, 0],
-        ['direct-chain-within-kernel-bound', [directChainOk], true, 0],
-        ['direct-chain-past-kernel-bound', [directChainTooDeep], false, null],
+        // Direct `#!` chains recurse inside one execve only on Linux; XNU
+        // refuses a second level of interpretation, so the within/past-bound
+        // cells run only where the kernel recurses the chain.
+        ...(process.platform === 'linux'
+          ? [
+              ['direct-chain-within-kernel-bound', [directChainOk], true, 0],
+              [
+                'direct-chain-past-kernel-bound',
+                [directChainTooDeep],
+                false,
+                null,
+              ],
+            ]
+          : []),
         // Kernel-observed execve runs perl `-w -T` without hand-rolled
         // over-refusal, alongside combined `-wT`.
         ...(existsSync('/usr/bin/perl')
