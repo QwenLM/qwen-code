@@ -1136,6 +1136,9 @@ pub(crate) fn p_emit_kv(out: &mut Vec<u8>, first: &mut bool, key: &[u8], val: &[
     out.extend_from_slice(val);
 }
 
+/// Strictly parses RFC-3339 / ES ISO-8601 timestamps matching
+/// `YYYY-MM-DDTHH:MM:SS(.d{1,3})?(Z|[+-]HH:MM)` for years 1970..=9999.
+/// Anything outside this grammar returns `None` so callers fall back to V8 `Date.parse`.
 pub(crate) fn parse_strict_iso8601_ms(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() < 20 {

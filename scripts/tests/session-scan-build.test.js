@@ -107,6 +107,11 @@ describe('session-scan Cargo source tree digest', () => {
     expect(files).toContain('src/ledger.rs');
     expect(files).toContain('src/artifacts.rs');
     expect(files).toContain('src/pr_commands.rs');
+    expect(files).toContain('src/export.rs');
+    expect(files).toContain('src/prompt_time.rs');
+    // 14 modules + Cargo.toml + Cargo.lock. A subset check cannot see a module
+    // folded back into main.rs, which is the structure this crate exists to keep.
+    expect(files).toHaveLength(16);
     expect(files.some((f) => f.startsWith('target/'))).toBe(false);
     expect(files.some((f) => f.includes('x64-linux'))).toBe(false);
 
@@ -403,6 +408,8 @@ describe('session-scan Cargo source tree digest', () => {
     const isolatedTmp = createTempDir('qwen-session-scan-isolated-tmp-');
     const stubDir = createTempDir('qwen-session-scan-cargo-stub-');
     const outPath = path.join(stubDir, 'out-bin');
+    const sentinel = Buffer.from('committed-helper-sentinel');
+    writeFileSync(outPath, sentinel);
     let cargoStub = process.execPath;
     if (process.platform !== 'win32') {
       cargoStub = path.join(stubDir, 'fake-cargo.sh');
@@ -437,7 +444,74 @@ describe('session-scan Cargo source tree digest', () => {
       name.startsWith('qwen-session-scan-build-'),
     );
     expect(leftovers).toEqual([]);
+    // The committed helper must survive a failed build untouched, and no staged
+    // sibling may be left behind next to it.
+    expect(fs.existsSync(outPath)).toBe(true);
+    expect(readFileSync(outPath).equals(sentinel)).toBe(true);
+    expect(
+      readdirSync(stubDir).filter((name) => name.startsWith('out-bin.tmp.')),
+    ).toEqual([]);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps the committed helper when cargo succeeds but the binary header is rejected',
+    () => {
+      const isolatedTmp = createTempDir('qwen-session-scan-badheader-tmp-');
+      const stubDir = createTempDir('qwen-session-scan-badheader-stub-');
+      const outPath = path.join(stubDir, 'out-bin');
+      const sentinel = Buffer.from('committed-helper-sentinel');
+      writeFileSync(outPath, sentinel);
+      const cargoStub = path.join(stubDir, 'fake-cargo.sh');
+      // cargo exits 0 but writes a file that is not a valid helper header.
+      writeFileSync(
+        cargoStub,
+        [
+          '#!/bin/sh',
+          'td=""',
+          'while [ $# -gt 0 ]; do',
+          '  case "$1" in',
+          '    --target-dir) td="$2"; shift 2 ;;',
+          '    *) shift ;;',
+          '  esac',
+          'done',
+          'mkdir -p "$td/x86_64-unknown-linux-gnu/release"',
+          'printf not-an-elf > "$td/x86_64-unknown-linux-gnu/release/qwen-session-scan"',
+          'exit 0',
+          '',
+        ].join('\n'),
+      );
+      chmodSync(cargoStub, 0o755);
+
+      const res = spawnSync(
+        process.execPath,
+        [buildScriptPath, 'x64-linux', outPath],
+        {
+          cwd: repoRoot,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            CARGO: cargoStub,
+            TMPDIR: isolatedTmp,
+            TEMP: isolatedTmp,
+            TMP: isolatedTmp,
+          },
+        },
+      );
+
+      expect(res.error).toBeUndefined();
+      expect(res.status).not.toBe(0);
+      expect(fs.existsSync(outPath)).toBe(true);
+      expect(readFileSync(outPath).equals(sentinel)).toBe(true);
+      expect(
+        readdirSync(stubDir).filter((name) => name.startsWith('out-bin.tmp.')),
+      ).toEqual([]);
+      expect(
+        readdirSync(isolatedTmp).filter((name) =>
+          name.startsWith('qwen-session-scan-build-'),
+        ),
+      ).toEqual([]);
+    },
+  );
 
   it.skipIf(process.platform === 'win32')(
     'overrides an ambient CARGO_BUILD_TARGET so the artifact is found where cargo wrote it',
@@ -497,6 +571,14 @@ describe('session-scan Cargo source tree digest', () => {
           `ambient=${ambient ?? '<unset>'}: ${res.stderr}`,
         ).toBe(0);
         expect(readFileSync(outPath).length).toBe(64);
+        // A 0644 install is a permanent EACCES at spawn time that silently
+        // falls back to the JS scanner, so the execute bit is load-bearing.
+        expect(fs.statSync(outPath).mode & 0o111).toBe(0o111);
+        expect(
+          readdirSync(stubDir).filter((name) =>
+            name.startsWith('out-bin.tmp.'),
+          ),
+        ).toEqual([]);
         expect(
           readdirSync(isolatedTmp).filter((name) =>
             name.startsWith('qwen-session-scan-build-'),

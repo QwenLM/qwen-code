@@ -53,7 +53,7 @@
 依赖方向严格分层且无环：
 
 - `main.rs` -> 各子命令模块（`catalog`、`prune`、`verify_prefix`、`search`、`usage`、`ledger`、`artifacts`、`export`、`pr_commands`、`prompt_time`）及共享辅助（`platform::default_threads`、`sha256::*`）。
-- 各子命令模块仅依赖共享底座（`platform`、`json`、`sha256`）；任意两个子命令模块之间互不引用。被第二个子命令需要的辅助函数按原文下沉到共享底座，而非跨子命令互相引用：`p_emit_kv`、`parse_strict_iso8601_ms` 及其数字/日历辅助、`BorrowedOrOwnedStr`、`a_*` JSON 字符串解码器、`SearchTextValue` 与 `find_json_string_special` 下沉到 `json.rs`（解析器自身返回前者并调用后者）；`BatchMemoryBudget`、`BatchWorkerGuard` 与 SWAR 换行查找器下沉到 `platform.rs`。
+- 各子命令模块仅依赖共享底座（`platform`、`json`、`sha256`）；生产代码中任意两个子命令模块之间互不引用。底座之外仅有的跨模块引用都只出现在测试中：`crate::test_support::RecordingWriter`（`main.rs` 内的 `#[cfg(test)]` 模块），以及 prompt-time 测试对 `prune::DEFAULT_MAX_LINE_BYTES` 的 `#[cfg(test)]` 引用。被第二个子命令需要的辅助函数按原文下沉到共享底座，而非跨子命令互相引用：`p_emit_kv`、`parse_strict_iso8601_ms` 及其数字/日历辅助、`BorrowedOrOwnedStr`、`a_*` JSON 字符串解码器、`SearchTextValue` 与 `find_json_string_special` 下沉到 `json.rs`（解析器自身返回前者并调用后者）；`BatchMemoryBudget`、`BatchWorkerGuard` 与 SWAR 换行查找器下沉到 `platform.rs`。
 - `json` 与 `sha256` 不依赖 `platform` 或任何子命令模块。
 
 ### 2. 确定性源码树 SHA-256 与构建脚本
@@ -86,13 +86,13 @@
 
 - **多平台二进制同步：** 本机 Linux 可同步重编 `x64-linux` 与 `riscv64-linux`；`arm64-linux` 与 `arm64-darwin` 预编译二进制需在合并前从 `.github/workflows/verify-session-scan-helper.yml` CI 产物同步回分支，确保全部 4 个平台与新 Cargo 源码树摘要一致。
 - **跨平台 `#[cfg]` 告警风险：** 拆分模块后，`#[cfg(unix)]`、`#[cfg(not(unix))]`、`#[cfg(target_arch = "x86_64")]` 下的未使用导入会在 `-D warnings` 门禁下暴露；通过本机与 CI 覆盖全部 5 个 rustup target 的 `cargo check` 消除隐患。
-- **向前合并上游扫描器改动：** #19571、#19618、#19612、#19624、#19623 与 #19613 均已落地 `main`。每次向前合并都要把上游单文件的新增行按原文搬入对应模块（`export.rs`、`prompt_time.rs`、`search.rs`）并把此时被第二个模块需要的辅助函数重新下沉。由于脚本化搬运可能静默丢弃多行 `#[cfg]` 门、`#[inline]` 提示与文档注释，每次合并后都要对新合入的单文件重跑验收标准中列出的五项机械审计。
+- **向前合并上游扫描器改动：** #19618、#19612、#19624、#19623 与 #19613 均已落地 `main`；#19571 仍开放，其改写**尚未**移植。每次向前合并都要把上游单文件的新增行按原文搬入对应模块（`export.rs`、`prompt_time.rs`、`search.rs`）并把此时被第二个模块需要的辅助函数重新下沉。由于脚本化搬运可能静默丢弃多行 `#[cfg]` 门、`#[inline]` 提示与文档注释，每次合并后都要跑 `node scripts/session-scan-split-audit.mjs --monolith <新合并基线 rev>`，且必须退出 0。
 
 ## 验证计划与验收标准
 
 1. **无损拆分与全目标 Rust 编译：**
    - 原 `qwen-session-scan.rs`（**以合并基线上的版本为准**）每一行逻辑均无损归入 14 个模块，零逻辑变更。
-   - 搬运由五项机械审计把关，每项都配一条证明其可失败的反向对照：去缩进行多重集比对（缺失 = 0）；覆盖顶层条目/`impl` 方法/内部条目的逐条目属性栈比对（差异 = 0）；以缩进锚定闭合花括号（避免字符串字面量内的花括号移动边界）的逐函数有序正文比对（312 个正文相同）；「单体导入的每个 `std`/`core` 名仍被某个模块导入」的导入名检查；以及对每个能力模块的有序子列检查——排除 import 块与属性行，因为二者分别已由导入名审计与属性栈审计覆盖（约 13,541 行承载顺序的行）。
+   - 搬运由五项机械审计把关，已落为 `scripts/session-scan-split-audit.mjs`，调用方式 `node scripts/session-scan-split-audit.mjs --monolith <合并基线 rev>`（单文件从 git 读取，因为本拆分已将其删除）。有任何差异即非零退出；`scripts/tests/session-scan-split-audit.test.js` 用「丢弃多行 `#[cfg]` 门 / `#[inline]` 提示 / `///` 契约注释」以及「注释仍在但挂到错误条目」的夹具钉住每个比较器。每个比较器另配一条证明其可失败的反向对照：去缩进行多重集比对（缺失 = 0）；覆盖顶层条目/`impl` 方法/内部条目的逐条目属性栈比对（差异 = 0）；以缩进锚定闭合花括号（避免字符串字面量内的花括号移动边界）的逐函数有序正文比对（此处所测合并基线上 312 个正文相同；每次向前合并后需重测）；「单体导入的每个 `std`/`core` 名仍被某个模块导入」的导入名检查；以及对每个能力模块的有序子列检查——排除 import 块与属性行，因为二者分别已由导入名审计与属性栈审计覆盖（约 13,541 行承载顺序的行）。
    - 全部 5 个目标（`x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`、`riscv64gc-unknown-linux-musl`、`aarch64-apple-darwin`、`x86_64-pc-windows-msvc`）均在 `-D warnings` 下通过 `cargo check --release --frozen` 与 `cargo check --release --frozen --tests`。
    - `cargo test --release --frozen` 通过全部 29 项同模块 Rust 单元测试。拆分本身不新增用例：原拆分落地时已有 20 项，4 项 `prompt_time` 用例属于上游 #19623，5 项预筛/搜索文本用例属于上游 #19613，均由向前合并带入。
 2. **相对原单文件基线的 A/B 行为一致性：**

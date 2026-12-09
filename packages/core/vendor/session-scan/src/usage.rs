@@ -23,9 +23,6 @@ const MAX_USAGE_LINE_BYTES: usize = 64 * 1024 * 1024;
 const USAGE_READ_BUF_SIZE: usize = 256 * 1024;
 const MAX_TRACKED_EXECUTION_IDS: usize = 10_000;
 
-/// Strictly parses RFC-3339 / ES ISO-8601 timestamps matching
-/// `YYYY-MM-DDTHH:MM:SS(.d{1,3})?(Z|[+-]HH:MM)` for years 1970..=9999.
-/// Anything outside this grammar returns `None` so callers fall back to V8 `Date.parse`.
 fn is_js_object_prototype_prop(name: &str) -> bool {
     matches!(
         name,
