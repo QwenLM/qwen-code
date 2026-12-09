@@ -2345,7 +2345,9 @@ export class ExtensionStore {
     );
     // Detach host-local bindings so uninstall cannot resurrect an older slot.
     const staleBindings = bindings
-      .filter(([, policy]) => Object.hasOwn(policy.workspaceOverrides, workspace))
+      .filter(([, policy]) =>
+        Object.hasOwn(policy.workspaceOverrides, workspace),
+      )
       .map(([id, policy]) => ({ id, name: policy.name }));
     // A declaration can have skill overrides without an activation binding.
     const staleSkillBindings = bindings
