@@ -11,6 +11,6 @@ publish = false
 opt-level = 2
 debug = 0
 strip = "symbols"
-# Splitting the monolith into modules costs ~17 kB of cross-module inlining at
-# the default 16 codegen units; one unit lets LLVM see the whole crate again.
+# Module boundaries lose cross-module inlining at the default 16 codegen units;
+# one unit lets LLVM see the whole crate again. Measured per merge in the design doc.
 codegen-units = 1
