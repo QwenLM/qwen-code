@@ -20,4 +20,6 @@ SDK and Serve expose `session_recency_sort`, propagate recency through summaries
 
 ## Validation and acceptance
 
+This change uses the [file-size ratchet's explicit ceiling-review exception](2026-12-03-ts-file-size-ratchet.md#ratchet-discipline) for four integration owners: the core client (6937 lines), recorder (5933), session service (7569), and daemon client (11160). The standalone storage implementation is already extracted. The remaining additions connect turn admission, private writer/archival ownership, session lifecycle, and capability negotiation to that implementation; splitting those existing owners solely to meet a line count would widen this fix. Each pin is set to the exact measured size with no spare headroom; the global ceiling and other pins stay unchanged.
+
 Verify new turns advance monotonically once; recovery, internal retry, steering, tool results and completion do not. Verify cold legacy recovery and maintenance stability, fork and archive/move/delete lifecycle, concurrent initialization, SDK capability and cursor compatibility, Web Shell old-server fallback and live reordering. Run focused core/bridge/Serve/SDK/Web Shell tests, build, typecheck and bundle. The public API probe uses isolated runtime data; fixture results are not real-model or Windows acceptance.
