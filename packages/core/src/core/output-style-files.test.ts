@@ -828,7 +828,11 @@ describe('loadOutputStyleCatalog', () => {
       .map((call) => String(call[0]))
       .find((m) => m.includes('notes.md'));
     expect(refusal).toContain('resolves outside');
-    expect(refusal).toContain(await fs.realpath(relocated));
+    // Exact, not substring: the message echoes the refused file path, which
+    // already carries the relocated root, so `toContain` survives losing it.
+    expect(refusal?.split('resolves outside ')[1]).toBe(
+      await fs.realpath(relocated),
+    );
     expect(refusal).not.toContain('ENOENT');
   });
 
