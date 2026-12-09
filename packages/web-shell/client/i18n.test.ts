@@ -230,15 +230,17 @@ describe('web-shell i18n catalog', () => {
   });
 
   it('translates the loop-wakeup keys in every catalog that translates the surfaces', () => {
-    // The four loop-wakeup strings plus the partial-read note render inside
-    // surfaces that are otherwise translated in zh-CN, zh-TW, ru and ar; a
-    // missing entry would fall back to EN mid-surface. Compare against the EN
-    // string, not the raw key (the translator falls back to EN for a missing
-    // entry, so a raw-key comparison would pass if an entry were deleted).
+    // The loop-wakeup strings (pending rows, the active-loop note, the
+    // partial-read note) render inside surfaces that are otherwise
+    // translated in zh-CN, zh-TW, ru and ar; a missing entry would fall
+    // back to EN mid-surface. Compare against the EN string, not the raw
+    // key (the translator falls back to EN for a missing entry, so a
+    // raw-key comparison would pass if an entry were deleted).
     const keys = [
       'scheduledTasks.loopWakeups',
       'scheduledTasks.loopWakeupNextTick',
       'scheduledTasks.loopWakeupsSkipped',
+      'scheduledTasks.loopWakeupActive',
       'sidebar.loopWakeup',
       'chatHeader.loopNextTick',
     ] as const;

@@ -145,6 +145,7 @@ async function mount(
       }
     >;
     loopWakeupSessionNames?: Map<string, string>;
+    loopWakeupSkipped?: number;
     workspaces?: Array<{
       id: string;
       cwd: string;
@@ -217,6 +218,7 @@ async function mount(
               autofixPrWatchesAvailable={nextOpts.autofixPrWatchesAvailable}
               loopWakeups={nextOpts.loopWakeups}
               loopWakeupSessionNames={nextOpts.loopWakeupSessionNames}
+              loopWakeupSkipped={nextOpts.loopWakeupSkipped}
               workspaces={nextOpts.workspaces}
               lockedWorkspace={nextOpts.lockedWorkspace}
               liveWorkspaces={nextOpts.liveWorkspaces}
@@ -4816,6 +4818,51 @@ describe('ScheduledTasksDialog loop wakeups', () => {
     );
   });
 
+  it('names a partial read instead of claiming the page is empty', async () => {
+    // Every polled session was skipped: there are no rows to render, but
+    // the section must still appear with the partial-read note, and the
+    // empty state must stay suppressed — the skipped sessions may hold
+    // armed loops the page simply could not read.
+    await mount([], {
+      loopWakeups: new Map(),
+      loopWakeupSkipped: 2,
+    });
+
+    expect(section()).not.toBeNull();
+    expect(section()!.textContent).toContain('2 sessions could not be read');
+    expect(document.body.textContent).not.toContain(
+      'No scheduled tasks yet. Create one to get started.',
+    );
+  });
+
+  it('keeps the section visible while a fired wakeup awaits the next poll', async () => {
+    // The entry fired (fireAtMs in the past) but stays in the map until
+    // the next poll retires it: no future row exists, yet the armed loop
+    // must still be named — and the empty state stays suppressed.
+    const fired = makeWakeup({ fireAtMs: Date.now() - 1_000 });
+    await mount([], {
+      loopWakeups: new Map([[fired.sessionId, fired]]),
+    });
+
+    expect(section()).not.toBeNull();
+    expect(section()!.textContent).toContain(
+      'Loop active: next wakeup pending',
+    );
+    expect(section()!.textContent).not.toContain('fired');
+    expect(document.body.textContent).not.toContain(
+      'No scheduled tasks yet. Create one to get started.',
+    );
+  });
+
+  it('keeps the section absent when no wakeup data is available', async () => {
+    await mount([]);
+
+    expect(section()).toBeNull();
+    expect(document.body.textContent).toContain(
+      'No scheduled tasks yet. Create one to get started.',
+    );
+  });
+
   it("lists only the locked workspace's wakeups on a locked page", async () => {
     const primaryWakeup = makeWakeup({
       sessionId: 'aaaaaaaa-0000-4000-8000-000000000001',
@@ -4982,13 +5029,25 @@ describe('ScheduledTasksDialog loop wakeups', () => {
       const base = Date.now();
       const wakeup = makeWakeup({ fireAtMs: base + 500 });
       await mount([], { loopWakeups: new Map([[wakeup.sessionId, wakeup]]) });
-      expect(section()).not.toBeNull();
+      const pending = section()!;
+      expect(pending).not.toBeNull();
+      // The row is visible while the wakeup is still in the future.
+      expect(pending.textContent).toContain('check the docker slot');
 
       await act(async () => {
         vi.advanceTimersByTime(1_100);
       });
       // The row expired with the clock tick — no second timer of its own.
-      expect(section()).toBeNull();
+      // The fired entry stays in the map until the next poll, so the
+      // section keeps the "loop active" note instead of dropping away
+      // (R5-1 fired window: blank for up to 30 s was the bug).
+      const fired = section()!;
+      expect(fired).not.toBeNull();
+      expect(fired.textContent).not.toContain('check the docker slot');
+      expect(fired.textContent).toContain('Loop active: next wakeup pending');
+      expect(document.body.textContent).not.toContain(
+        'No scheduled tasks yet. Create one to get started.',
+      );
     } finally {
       vi.useRealTimers();
     }

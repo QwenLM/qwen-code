@@ -2037,6 +2037,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'scheduledTasks.loopWakeups': '待處理的循環喚醒（僅存活會話）',
   'scheduledTasks.loopWakeupNextTick': (v) => `下次觸發 ${v?.time ?? ''}`,
   'scheduledTasks.loopWakeupsSkipped': (v) => `${v?.count ?? 0} 個會話無法讀取`,
+  'scheduledTasks.loopWakeupActive': '循環啟用中：等待下次喚醒',
   'scheduledTasks.create': '建立',
   'scheduledTasks.creating': '建立中…',
   'scheduledTasks.cancel': '取消',

@@ -1017,6 +1017,17 @@ function noteLoopWakeupSkips(
  * sessions are reported through `wakeupsSkipped` like any unreadable one. */
 const LOOP_WAKEUPS_AGGREGATION_DEADLINE_MS = 8_000;
 
+/** Test hook: the production deadline is fixed below the bridge's 10 s
+ * per-call timeout; tests shrink it so a wedged read expires in real time
+ * instead of faking the clock around the route's HTTP round-trip. */
+let loopWakeupsAggregationDeadlineMs = LOOP_WAKEUPS_AGGREGATION_DEADLINE_MS;
+export function setLoopWakeupsAggregationDeadlineForTesting(
+  ms: number | undefined,
+): void {
+  loopWakeupsAggregationDeadlineMs =
+    ms === undefined ? LOOP_WAKEUPS_AGGREGATION_DEADLINE_MS : ms;
+}
+
 async function collectLoopWakeups(
   bridge: AcpSessionBridge | undefined,
   workspaceCwd: string,
@@ -1025,55 +1036,56 @@ async function collectLoopWakeups(
   const summaries = bridge.listWorkspaceSessions(workspaceCwd);
   const wakeups: ScheduledTaskWakeupView[] = [];
   const skippedSessions: string[] = [];
-  const aggregation = (async () => {
-    for (let i = 0; i < summaries.length; i += 8) {
-      const chunk = summaries.slice(i, i + 8);
-      const settled = await Promise.allSettled(
-        chunk.map((summary) =>
+  const deadlineAt = Date.now() + loopWakeupsAggregationDeadlineMs;
+  for (let i = 0; i < summaries.length; i += 8) {
+    const chunk = summaries.slice(i, i + 8);
+    // Bound each call by the remaining deadline, not the chunk: a wedged
+    // sibling then loses only itself, and the chunk's allSettled still
+    // resolves with every result that did come back. The per-call bound
+    // also makes the serial loop self-bounded, so there is no outer
+    // deadline to race against it — an outer timer registered before
+    // later chunks' per-call timers would win on same-instant firing and
+    // discard siblings that settled in the same tick.
+    const settled = await Promise.allSettled(
+      chunk.map((summary) =>
+        Promise.race([
           bridge.getSessionWakeupStatus(summary.sessionId),
-        ),
-      );
-      settled.forEach((result, idx) => {
-        const sessionId = chunk[idx].sessionId;
-        if (result.status === 'fulfilled') {
-          // A session that reads cleanly again gets a fresh first-occurrence
-          // line if it breaks again later.
-          loopWakeupSkipWarned.delete(skipWarningKey(workspaceCwd, sessionId));
-        }
-        const pending =
-          result.status === 'fulfilled' ? result.value.pendingWakeup : null;
-        if (result.status === 'rejected') skippedSessions.push(sessionId);
-        if (pending === null) return;
-        wakeups.push({
-          sessionId,
-          fireAtMs: pending.fireAtMs,
-          createdAt: pending.createdAt,
-          prompt: pending.prompt,
-          ...(pending.todoWorkChainId
-            ? { todoWorkChainId: pending.todoWorkChainId }
-            : {}),
-        });
-      });
-    }
-  })();
-  const deadline = new Promise<null>((resolve) => {
-    const timer = setTimeout(
-      () => resolve(null),
-      LOOP_WAKEUPS_AGGREGATION_DEADLINE_MS,
+          new Promise<null>((resolve) => {
+            const remaining = Math.max(deadlineAt - Date.now(), 0);
+            const timer = setTimeout(() => resolve(null), remaining);
+            timer.unref?.();
+          }),
+        ]),
+      ),
     );
-    timer.unref?.();
-  });
-  if ((await Promise.race([aggregation, deadline])) === null) {
-    // The deadline cut the serial loop short: every session that was never
-    // read counts as skipped, so the client sees a partial read instead of
-    // an open-ended hang.
-    const read = new Set([
-      ...wakeups.map((entry) => entry.sessionId),
-      ...skippedSessions,
-    ]);
-    for (const summary of summaries) {
-      if (!read.has(summary.sessionId)) skippedSessions.push(summary.sessionId);
-    }
+    settled.forEach((result, idx) => {
+      const sessionId = chunk[idx].sessionId;
+      if (result.status === 'rejected') {
+        skippedSessions.push(sessionId);
+        return;
+      }
+      const status = result.value;
+      // A per-call deadline timeout resolves to null: the read never
+      // completed, so the session counts as unread.
+      if (status === null) {
+        skippedSessions.push(sessionId);
+        return;
+      }
+      // A session that reads cleanly again gets a fresh first-occurrence
+      // line if it breaks again later.
+      loopWakeupSkipWarned.delete(skipWarningKey(workspaceCwd, sessionId));
+      const pending = status.pendingWakeup;
+      if (pending === null) return;
+      wakeups.push({
+        sessionId,
+        fireAtMs: pending.fireAtMs,
+        createdAt: pending.createdAt,
+        prompt: pending.prompt,
+        ...(pending.todoWorkChainId
+          ? { todoWorkChainId: pending.todoWorkChainId }
+          : {}),
+      });
+    });
   }
   noteLoopWakeupSkips(workspaceCwd, skippedSessions);
   return { wakeups, skipped: skippedSessions.length };

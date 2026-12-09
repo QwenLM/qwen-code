@@ -36,6 +36,7 @@ import {
   createScheduledTaskWithExistingSession,
   scheduledTaskSessionName,
   resetLoopWakeupSkipWarningsForTesting,
+  setLoopWakeupsAggregationDeadlineForTesting,
 } from './scheduled-tasks.js';
 import type {
   WorkspaceRegistry,
@@ -388,6 +389,7 @@ describe('scheduled-tasks routes', () => {
   beforeEach(async () => {
     stderrLines.length = 0;
     resetLoopWakeupSkipWarningsForTesting();
+    setLoopWakeupsAggregationDeadlineForTesting(undefined);
     h = await makeHarness();
   });
 
@@ -4839,6 +4841,59 @@ describe('scheduled-tasks routes', () => {
     expect(stderrLines.filter((line) => line.includes('sess-c'))).toHaveLength(
       1,
     );
+  });
+
+  it('a wedged sibling loses only itself when the deadline cuts the sweep', async () => {
+    // Nine instantly-read sessions (no pending wakeup) plus one armed
+    // session sharing a chunk with a session whose status call never
+    // settles. The route must report exactly the wedged session as
+    // skipped, keep the armed sibling's wakeup in the response, and log
+    // one first-occurrence line — the clean reads must not be
+    // reclassified as skipped, and the settled sibling must not be
+    // discarded with its wedged chunk.
+    await teardown(h);
+    h = await makeHarness(true);
+    for (let i = 1; i <= 8; i += 1) {
+      addLiveSession(h.bridge, `clean-${i}`, h.workspace);
+    }
+    addLiveSession(h.bridge, 'wedged', h.workspace);
+    addLiveSession(h.bridge, 'armed', h.workspace);
+    h.bridge.wakeupBySession.set('armed', {
+      id: 'wake-armed',
+      fireAtMs: 1_700_000_060_000,
+      createdAt: 1_700_000_000_000,
+      prompt: 'loop tick',
+    });
+    const realStatus = h.bridge.getSessionWakeupStatus.bind(h.bridge);
+    h.bridge.getSessionWakeupStatus = (sessionId) =>
+      sessionId === 'wedged'
+        ? new Promise<never>(() => {
+            /* wedged forever */
+          })
+        : realStatus(sessionId);
+    // Shrink the aggregation deadline so the wedged read expires in real
+    // time; faking the clock would race the route's own HTTP round-trip.
+    setLoopWakeupsAggregationDeadlineForTesting(300);
+    try {
+      const res = await request(h.app).get('/scheduled-tasks?view=wakeups');
+      expect(res.status).toBe(200);
+      expect(res.body.wakeups).toEqual([
+        {
+          sessionId: 'armed',
+          fireAtMs: 1_700_000_060_000,
+          createdAt: 1_700_000_000_000,
+          prompt: 'loop tick',
+        },
+      ]);
+      expect(res.body.wakeupsSkipped).toBe(1);
+      const skipLines = stderrLines.filter((line) =>
+        line.includes('wakeup status unreadable'),
+      );
+      expect(skipLines).toHaveLength(1);
+      expect(skipLines[0]).toContain('wedged');
+    } finally {
+      setLoopWakeupsAggregationDeadlineForTesting(undefined);
+    }
   });
 
   it('reports wakeups: [] when no live sessions exist', async () => {

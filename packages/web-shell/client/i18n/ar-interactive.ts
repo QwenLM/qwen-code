@@ -1718,6 +1718,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'scheduledTasks.loopWakeupNextTick': (v) => `التالي ${v?.time ?? ''}`,
   'scheduledTasks.loopWakeupsSkipped': (v) =>
     `تعذّرت قراءة ${v?.count ?? 0} جلسة`,
+  'scheduledTasks.loopWakeupActive':
+    'الحلقة نشطة: الاستيقاظ التالي قيد الانتظار',
   'scheduledTasks.create': 'إنشاء',
   'scheduledTasks.creating': 'جارٍ الإنشاء…',
   'scheduledTasks.cancel': 'إلغاء',

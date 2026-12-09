@@ -2215,6 +2215,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.loopWakeupNextTick': (v) => `next tick ${v?.time ?? ''}`,
   'scheduledTasks.loopWakeupsSkipped': (v) =>
     `${v?.count ?? 0} session${Number(v?.count) === 1 ? '' : 's'} could not be read`,
+  'scheduledTasks.loopWakeupActive': 'Loop active: next wakeup pending',
   'scheduledTasks.create': 'Create',
   'scheduledTasks.creating': 'Creating…',
   'scheduledTasks.cancel': 'Cancel',

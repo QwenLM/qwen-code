@@ -283,6 +283,8 @@ export const RU_PART3: Record<
     `следующий запуск ${v?.time ?? ''}`,
   'scheduledTasks.loopWakeupsSkipped': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'сессия', 'сессии', 'сессий')} не удалось прочитать`,
+  'scheduledTasks.loopWakeupActive':
+    'Цикл активен: следующее пробуждение в ожидании',
   'scheduledTasks.create': 'Создать',
   'scheduledTasks.creating': 'Создание…',
   'scheduledTasks.cancel': 'Отмена',

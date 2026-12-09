@@ -2378,12 +2378,15 @@ export function ScheduledTasksDialog({
       {tasks !== null &&
         tasks.length === 0 &&
         !hasScopedWakeup &&
+        (loopWakeupSkipped ?? 0) === 0 &&
         !loadError && (
           // Gated on in-scope wakeups (not on the future-only rows): the
           // wakeup section renders independently below, and "no scheduled
           // tasks" would be wrong on a page whose only pending work is a
           // session-only wakeup — including the window right after its tick
-          // fired and before the next poll retires it.
+          // fired and before the next poll retires it. Also suppressed for
+          // a partial read: skipped sessions may hold armed loops the page
+          // simply could not see.
           <div className={styles.empty}>{t('scheduledTasks.empty')}</div>
         )}
 
@@ -2645,8 +2648,13 @@ export function ScheduledTasksDialog({
 
       {/* Session-only one-shot wakeups are not tasks: they expire on their
        * own (the 1s tick above), so they get a quiet section below the
-       * durable list rather than task cards. */}
-      {wakeupRows.length > 0 && (
+       * durable list rather than task cards. Gated on the in-scope state,
+       * not the future-only rows: a partial read (every polled session
+       * skipped) and the window right after a tick fired must still render
+       * their notes instead of a heading-less blank. */}
+      {(wakeupRows.length > 0 ||
+        (loopWakeupSkipped ?? 0) > 0 ||
+        hasScopedWakeup) && (
         <div
           className={styles.loopWakeupsSection}
           data-testid="scheduled-tasks-loop-wakeups"
@@ -2661,6 +2669,13 @@ export function ScheduledTasksDialog({
               {t('scheduledTasks.loopWakeupsSkipped', {
                 count: loopWakeupSkipped ?? 0,
               })}
+            </div>
+          )}
+          {wakeupRows.length === 0 && hasScopedWakeup && (
+            // A fired entry stays in the map until the next poll retires it:
+            // no future row, but the loop is still armed.
+            <div className={styles.loopWakeupsSkippedNote}>
+              {t('scheduledTasks.loopWakeupActive')}
             </div>
           )}
           {wakeupRows.map((wakeup) => {

@@ -2163,6 +2163,7 @@ export const ZH: Messages = {
   'scheduledTasks.loopWakeups': '待处理的循环唤醒（仅存活会话）',
   'scheduledTasks.loopWakeupNextTick': (v) => `下次触发 ${v?.time ?? ''}`,
   'scheduledTasks.loopWakeupsSkipped': (v) => `${v?.count ?? 0} 个会话无法读取`,
+  'scheduledTasks.loopWakeupActive': '循环激活中：等待下次唤醒',
   'scheduledTasks.create': '创建',
   'scheduledTasks.creating': '创建中…',
   'scheduledTasks.cancel': '取消',
