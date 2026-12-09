@@ -44,12 +44,6 @@ if (process.env.HTTPS_PROXY || process.env.HTTP_PROXY) {
     process.exit(1);
   }
 }
-const ALLOWED_ENDPOINTS = new Map([
-  ['/chat/completions', '/chat/completions'],
-  ['/v1/chat/completions', '/chat/completions'],
-  ['/responses', '/responses'],
-  ['/v1/responses', '/responses'],
-]);
 const server = http.createServer(async (req, res) => {
   const incoming = URL.parse(req.url || '/', 'http://127.0.0.1');
   if (!incoming || incoming.origin !== 'http://127.0.0.1') {
@@ -62,11 +56,10 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   const target = new URL(base.origin);
-  const upstreamSuffix =
-    req.method === 'POST'
-      ? ALLOWED_ENDPOINTS.get(incoming.pathname)
-      : undefined;
-  if (!upstreamSuffix) {
+  if (
+    req.method !== 'POST' ||
+    !['/chat/completions', '/v1/chat/completions'].includes(incoming.pathname)
+  ) {
     res.writeHead(403);
     res.end();
     return;
@@ -76,7 +69,7 @@ const server = http.createServer(async (req, res) => {
     res.end();
     return;
   }
-  target.pathname = `${basePath}${upstreamSuffix}`;
+  target.pathname = `${basePath}/chat/completions`;
   const headers = new Headers();
   for (const name of ['accept', 'content-type']) {
     if (typeof req.headers[name] === 'string')
