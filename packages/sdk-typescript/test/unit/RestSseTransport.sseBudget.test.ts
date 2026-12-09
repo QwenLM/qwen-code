@@ -185,13 +185,15 @@ describe('RestSseTransport SSE budget', () => {
     // Pane E reconnects with a cursor: 4 slots are held, so it must not
     // open a 5th persistent stream. Instead it does a catch-up cycle
     // (replay from id 5) and the temporary connection is closed after
-    // the replay boundary (the boundary itself is swallowed — it must
-    // not reach the consumer as a live reconnect marker).
+    // the replay boundary. The demotion period's FIRST boundary reaches
+    // the consumer (it leaves the consumer in replay mode); pulling it
+    // through ends the cycle, which then parks on the retry wait.
     const itE = transport.subscribeEvents('E', { lastEventId: 5 });
-    const got = await pump(itE, 7); // ids 6..12, boundary swallowed
+    const got = await pump(itE, 7); // ids 6..12
     expect(got.map((e) => e.id)).toEqual([6, 7, 8, 9, 10, 11, 12]);
-    // Resume the cycle: the catch-up generator breaks at the boundary,
-    // cancels the body, then parks on the retry wait.
+    const rBoundary = await itE.next();
+    expect(rBoundary.done).toBe(false);
+    expect(rBoundary.value?.type).toBe('replay_complete');
     void itE.next();
     await drain();
 
@@ -222,8 +224,8 @@ describe('RestSseTransport SSE budget', () => {
     // E (no cursor): catch-up cycle — a cursorless catch-up sends
     // Last-Event-ID 0, so the fake daemon replays the whole ring
     // (ids 1..12). The cycle lock is held until E's replay body
-    // closes: the consumer pulls the (swallowed) boundary through,
-    // the next (empty) cycle ends, and E parks on the retry wait.
+    // closes: the consumer pulls the (forwarded first) boundary
+    // through, and E parks on the retry wait.
     const itE = transport.subscribeEvents('E');
     await pump(itE, 12);
     void itE.next();
@@ -649,7 +651,7 @@ describe('RestSseTransport SSE budget retries and boundaries', () => {
     }
   });
 
-  it('catch-up boundaries are swallowed; the promoted live stream forwards its boundary', async () => {
+  it('the demotion period forwards its first replay boundary; the promoted live stream forwards its own', async () => {
     vi.useFakeTimers();
     try {
       setSseBudgetFocus(null);
@@ -664,12 +666,19 @@ describe('RestSseTransport SSE budget retries and boundaries', () => {
       await pump(itC, 1);
       await pump(itD, 1);
 
-      // The replay boundary (after id 12) must not reach the consumer:
-      // forwarding it would make every catch-up cycle look like a live
-      // reconnect (turn-index polling, assistant-block splits).
+      // Replay ids 6..12, then the demotion period's FIRST boundary
+      // (after id 12) must reach the consumer: it is what leaves the
+      // consumer in replay mode (initial config read, turn
+      // settlements). Later catch-up boundaries stay swallowed —
+      // forwarding them would make every catch-up cycle look like a
+      // live reconnect (turn-index polling, assistant-block splits).
       const itE = transport.subscribeEvents('E', { lastEventId: 5 });
       const got = await pump(itE, 7);
       expect(got.map((e) => e.id)).toEqual([6, 7, 8, 9, 10, 11, 12]);
+      const rFirst = await itE.next();
+      expect(rFirst.done).toBe(false);
+      expect(rFirst.value?.type).toBe('replay_complete');
+      expect(rFirst.value?.id).toBeUndefined();
 
       // A slot frees: E is promoted LIVE from cursor 12 — that
       // connection's `replay_complete` is the live-path reconnect
@@ -875,5 +884,207 @@ describe('RestSseTransport SSE budget activation and opt-out', () => {
     ]);
     expect(late).not.toBe('timeout');
     expect((late as IteratorResult<DaemonEvent>).value?.id).toBe(13);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// R6 round: turn-await exemption, stream readiness, epoch write-back
+// ---------------------------------------------------------------------------
+
+describe('RestSseTransport SSE budget turn await, readiness, epoch', () => {
+  it('an exempt subscription stays live when the budget is full (SDK turn await)', async () => {
+    setSseBudgetFocus(null);
+    const { fetch, connections } = makeFakeDaemon();
+    const transport = new RestSseTransport('http://daemon', undefined, fetch);
+    const gens = ['A', 'B', 'C', 'D'].map((id) =>
+      transport.subscribeEvents(id),
+    );
+    for (const gen of gens) await pump(gen, 1);
+
+    // The blocking prompt's turn-await subscription is budget-exempt:
+    // it opens its (temporary) live stream from the admission cursor
+    // even though all four slots are held — a demotion would end the
+    // stream mid-turn and reject the prompt while the daemon is still
+    // generating.
+    const itP = transport.subscribeEvents('E', {
+      lastEventId: 5,
+      budgetExempt: true,
+    });
+    const rP = await itP.next();
+    expect(rP.done).toBe(false);
+    expect(rP.value?.id).toBe(6);
+    const pConns = connsFor(connections, 'E');
+    expect(pConns).toHaveLength(1);
+    expect(pConns[0].lastEventId).toBe(5);
+    expect(pConns[0].closed).toBe(false);
+    // ...occupies no budget slot of its own...
+    expect(getSseBudgetRegistry().holderCount).toBe(4);
+    // ...and its teardown leaves every pane holder untouched.
+    await itP.return();
+    expect(getSseBudgetRegistry().holderCount).toBe(4);
+    for (const id of ['A', 'B', 'C', 'D']) {
+      expect(connsFor(connections, id)[0].closed).toBe(false);
+    }
+  });
+
+  it('a demoted pane with an empty replay signals stream readiness after its first catch-up cycle', async () => {
+    // The pane's cursor is at the ring tail: the catch-up replays
+    // nothing, so the subscription never delivers an event while
+    // parked. Without readiness callbacks `waitForEventStream` would
+    // outlive its 30 s timeout and the pane could not submit.
+    setSseBudgetFocus(null);
+    const boundaryFrame =
+      'data: ' +
+      JSON.stringify({
+        v: 1,
+        type: 'replay_complete',
+        data: { replayedCount: 0 },
+      }) +
+      '\n\n';
+    const { fetch } = makeFakeDaemon({
+      override: (sessionId) =>
+        sessionId === 'E'
+          ? new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode(boundaryFrame));
+                },
+              }),
+              {
+                status: 200,
+                headers: { 'content-type': 'text/event-stream' },
+              },
+            )
+          : undefined,
+    });
+    const transport = new RestSseTransport('http://daemon', undefined, fetch);
+    const gens = ['A', 'B', 'C', 'D'].map((id) =>
+      transport.subscribeEvents(id),
+    );
+    for (const gen of gens) await pump(gen, 1);
+
+    let readyFired = false;
+    let acceptedFired = false;
+    const itE = transport.subscribeEvents('E', {
+      lastEventId: 5,
+      onEventStreamReady: () => {
+        readyFired = true;
+      },
+      onSseStreamAccepted: () => {
+        acceptedFired = true;
+      },
+    });
+    expect(readyFired).toBe(false);
+
+    // The only frame is the (forwarded) first boundary; no session
+    // event ever arrives for the parked pane.
+    const rB = await itE.next();
+    expect(rB.done).toBe(false);
+    expect(rB.value?.type).toBe('replay_complete');
+    // The boundary pull ends the cycle: readiness fires with it.
+    void itE.next();
+    await drain();
+    expect(readyFired).toBe(true);
+    expect(acceptedFired).toBe(true);
+  });
+
+  it('a catch-up-learned epoch rides on every later request (cycle and promotion)', async () => {
+    vi.useFakeTimers();
+    try {
+      setSseBudgetFocus(null);
+      const encoder = new TextEncoder();
+      const requests: Array<{
+        lastEventId: string | null;
+        epoch: string | null;
+      }> = [];
+      // A fake daemon that always reports `epoch-7` in the response
+      // (a daemon that was restarted after the caller's cursor was
+      // minted) and records what every request carries.
+      const fetchImpl = (async (
+        input: RequestInfo | URL,
+        init?: RequestInit,
+      ) => {
+        const h = new Headers(init?.headers);
+        const url = typeof input === 'string' ? input : input.toString();
+        const match = url.match(/\/session\/([^/]+)\/events/);
+        requests.push({
+          lastEventId: h.get('last-event-id'),
+          epoch: h.get('x-qwen-event-epoch'),
+        });
+        const leRaw = h.get('last-event-id');
+        const lastEventId = leRaw === null ? undefined : Number(leRaw);
+        const frames: string[] = [];
+        for (let id = (lastEventId ?? 0) + 1; id <= 12; id++) {
+          frames.push(
+            `data: ${JSON.stringify({ v: 1, type: 'session_update', data: {}, id })}\n\n`,
+          );
+        }
+        if (lastEventId !== undefined) {
+          frames.push(
+            `data: ${JSON.stringify({ v: 1, type: 'replay_complete', data: { replayedCount: 0 } })}\n\n`,
+          );
+        }
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const frame of frames) {
+              controller.enqueue(encoder.encode(frame));
+            }
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: {
+            'content-type': 'text/event-stream',
+            'x-qwen-event-epoch': 'epoch-7',
+          },
+        });
+      }) as typeof globalThis.fetch;
+      const transport = new RestSseTransport(
+        'http://daemon',
+        undefined,
+        fetchImpl,
+      );
+      const itA = transport.subscribeEvents('A');
+      const itB = transport.subscribeEvents('B');
+      const itC = transport.subscribeEvents('C');
+      const itD = transport.subscribeEvents('D');
+      await pump(itA, 1);
+      await pump(itB, 1);
+      await pump(itC, 1);
+      await pump(itD, 1);
+
+      // Cycle 1: the caller knew no epoch, so the request carries
+      // none…
+      const itE = transport.subscribeEvents('E', { lastEventId: 5 });
+      await pump(itE, 7); // ids 6..12
+      // …but the response carries epoch-7, which must be written back
+      // into the request headers. The next cycle (after the retry
+      // wait) replays from cursor 12 WITH the learned epoch — without
+      // the write-back the daemon would force a whole-ring replay and
+      // a state_resync_required on every cycle.
+      void itE.next(); // forwarded first boundary → cycle end → wait
+      await vi.advanceTimersByTimeAsync(SSE_CATCH_UP_RETRY_DELAY_MS + 1);
+      expect(requests.at(-1)).toEqual({
+        lastEventId: '12',
+        epoch: 'epoch-7',
+      });
+
+      // A slot frees: the promoted LIVE request carries the same
+      // pair (the headers object is reused for the live fetch).
+      await itA.return();
+      const rE = await Promise.race([
+        itE.next(),
+        vi
+          .advanceTimersByTimeAsync(3 * SSE_CATCH_UP_RETRY_DELAY_MS)
+          .then(() => 'TIMEOUT' as const),
+      ]);
+      expect(rE).not.toBe('TIMEOUT');
+      expect(requests.at(-1)).toEqual({
+        lastEventId: '12',
+        epoch: 'epoch-7',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

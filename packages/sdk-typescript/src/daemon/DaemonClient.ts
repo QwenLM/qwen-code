@@ -1048,6 +1048,11 @@ export interface SubscribeOptions {
    * `DaemonTransportSubscribeOptions.replayAvailable`.
    */
   replayAvailable?: boolean;
+  /**
+   * Opt out of the REST/SSE live-stream budget. See
+   * `DaemonTransportSubscribeOptions.budgetExempt`.
+   */
+  budgetExempt?: boolean;
 }
 
 export class DaemonClient {
@@ -7781,6 +7786,11 @@ export class DaemonClient {
         // restart between the 202 and this subscribe is detected as an
         // epoch mismatch instead of silently mis-resuming (DAEMON-001).
         ...(eventEpoch !== undefined ? { epoch: eventEpoch } : {}),
+        // Temporary SDK-internal subscription: it must stay live for
+        // the whole turn. A budget demotion would end the stream the
+        // moment another view takes the slot over, and the prompt
+        // would reject while the daemon is still generating.
+        budgetExempt: true,
         signal: composedSignal,
       });
       for await (const event of events) {
@@ -7889,6 +7899,7 @@ export class DaemonClient {
       onEventStreamReady: opts.onEventStreamReady,
       subscriberId: opts.subscriberId,
       replayAvailable: opts.replayAvailable,
+      budgetExempt: opts.budgetExempt,
       signal: opts.signal,
       connectTimeoutMs: this.fetchTimeoutMs || undefined,
     });

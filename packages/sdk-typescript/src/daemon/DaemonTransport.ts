@@ -90,6 +90,15 @@ export interface DaemonTransportSubscribeOptions {
    * timed. `0` or `undefined` = no connect timeout.
    */
   connectTimeoutMs?: number;
+  /**
+   * Opt out of the REST/SSE live-stream budget. For temporary
+   * SDK-internal subscriptions (the blocking turn await in
+   * `DaemonClient.prompt`): they must never be parked in catch-up
+   * cycles, because their consumer rejects the moment the stream
+   * ends — a demotion would surface as a prompt failure while the
+   * daemon is still generating. Ignored by ACP transports.
+   */
+  budgetExempt?: boolean;
 }
 
 /** Transport type discriminant. */

@@ -166,11 +166,47 @@ export class RestSseTransport implements DaemonTransport {
       // pane parked in catch-up would lose every event emitted between
       // cycles. Such subscriptions stay continuous instead.
       const replayAvailable = opts.replayAvailable !== false;
+      // The SDK's internal turn-await subscription (DaemonClient's
+      // blocking prompt path) opts out of the budget: it is temporary
+      // (one turn) and must never be parked in catch-up — its consumer
+      // rejects the moment the stream ends, so a demotion would
+      // surface as a prompt failure while the daemon is still
+      // generating.
+      const budgetExempt = opts.budgetExempt === true;
       const catchUpCursor: SseCatchUpCursor = { value: opts.lastEventId };
       let demoted = false;
+      // One-shot stream readiness: a demoted subscription signals
+      // readiness after its first completed catch-up cycle, so
+      // `waitForEventStream` (and the pane's submission path) does not
+      // outlive the 30 s timeout while the pane is parked — an empty
+      // replay never delivers an event, and the live callbacks would
+      // otherwise never fire.
+      let streamReadyFired = false;
+      const fireStreamReady = (streamId?: string) => {
+        if (streamReadyFired) return;
+        streamReadyFired = true;
+        opts.onSseStreamAccepted?.(streamId);
+        opts.onEventStreamReady?.();
+      };
+      // Pair the resume cursor with the daemon's current bus epoch on
+      // every subsequent request (DAEMON-001): without the write-back,
+      // a daemon restart during a demotion would force a whole-ring
+      // replay — and a `state_resync_required` — on every catch-up
+      // cycle.
+      const noteEpoch = (epoch: string) => {
+        headers['X-Qwen-Event-Epoch'] = epoch;
+        opts.onEpoch?.(epoch);
+      };
+      // The demotion period's FIRST replay boundary is forwarded to
+      // the consumer: it leaves replay mode (initial config read, turn
+      // settlements) as soon as the pane has caught up once. Later
+      // boundaries stay swallowed — forwarding them would make every
+      // catch-up cycle look like a live reconnect (a turn-index REST
+      // refresh and an assistant-block split per demoted cycle).
+      let catchUpBoundaryForwarded = false;
       for (;;) {
         if (fetchSignal.aborted) return;
-        if (!replayAvailable) break;
+        if (budgetExempt || !replayAvailable) break;
         const focused = budget.focus === null || budget.focus === sessionId;
         if (
           budget.acquire(
@@ -204,15 +240,15 @@ export class RestSseTransport implements DaemonTransport {
             headers,
             fetchSignal,
             catchUpCursor,
-            (epoch) => opts.onEpoch?.(epoch),
+            noteEpoch,
           )) {
-            // A catch-up cycle's own replay boundary is not a live
-            // replay boundary: forwarding it makes the consumer treat
-            // every catch-up cycle as a reconnect (a turn-index REST
-            // refresh and an assistant-block split per demoted cycle).
-            if (event && event.type === 'replay_complete') continue;
+            if (event && event.type === 'replay_complete') {
+              if (catchUpBoundaryForwarded) continue;
+              catchUpBoundaryForwarded = true;
+            }
             yield event;
           }
+          fireStreamReady(undefined);
         } catch (error) {
           if (fetchSignal.aborted) return;
           // A transient catch-up failure (5xx, a proxy blip, the
@@ -319,7 +355,7 @@ export class RestSseTransport implements DaemonTransport {
       }
 
       const responseStreamId = res.headers.get('x-qwen-sse-stream-id');
-      opts.onSseStreamAccepted?.(
+      fireStreamReady(
         responseStreamId && SSE_STREAM_ID_RE.test(responseStreamId)
           ? responseStreamId.toLowerCase()
           : undefined,
@@ -329,18 +365,17 @@ export class RestSseTransport implements DaemonTransport {
       // with its resume cursor on the next reconnect (DAEMON-001).
       const responseEpoch = res.headers.get('x-qwen-event-epoch');
       if (responseEpoch) {
-        opts.onEpoch?.(responseEpoch);
+        noteEpoch(responseEpoch);
       }
 
-      opts.onEventStreamReady?.();
       for await (const event of parseSseStream(res.body, fetchSignal)) {
         // Keep the LRU ordering honest: a pane that is actively
         // delivering frames is the last one the budget evicts.
-        budget.touch(budgetKey);
+        if (!budgetExempt) budget.touch(budgetKey);
         yield event;
       }
     } finally {
-      budget.release(budgetKey);
+      if (!budgetExempt) budget.release(budgetKey);
       requestCtrl.abort();
       this.activeSseRequests.delete(requestCtrl);
     }

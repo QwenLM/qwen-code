@@ -53,12 +53,23 @@ const CATCH_UP_CONNECT_TIMEOUT_MS = 8000;
 const CATCH_UP_FRAME_WINDOW_MS = 5000;
 
 /**
- * After a same-session takeover demotes a holder, that subscription
- * may not take the session's slot back for this long. Without the
- * cooldown the two views of one session (main view + split pane)
- * would trade the slot on every 2.5 s catch-up probe.
+ * After a same-session takeover between two IDENTITY-LESS views demotes
+ * a holder, that subscription may not take the session's slot back for
+ * this long. Without the cooldown the two views of one session would
+ * trade the slot on every 2.5 s catch-up probe. Identified takeovers
+ * are deterministic by rank/id and need no cooldown.
  */
 const SAME_SESSION_DEDUPE_COOLDOWN_MS = 30_000;
+
+/**
+ * Same-session tiebreak rank: lower wins. Identified non-`main` views
+ * (split panes) outrank `main` — in the default split layout the pane
+ * is the view the user is actually looking at while the main provider
+ * may be hidden — and `main` outranks identity-less callers.
+ */
+function subscriberRank(id: string | undefined): number {
+  return id === undefined ? 2 : id === 'main' ? 1 : 0;
+}
 
 /**
  * Replay cursor carried across catch-up cycles. `value` is the highest
@@ -183,9 +194,12 @@ export class SseBudgetRegistry {
    *     single live stream. A new subscription for an already-held
    *     session takes the slot over — the previous holder is demoted
    *     to catch-up — when its {@link SseBudgetHolder.subscriberId}
-   *     is lower than the holder's (a deterministic, reconnect-stable
-   *     priority), or when neither side carries an identity (then the
-   *     session cooldown is the brake).
+   *     ranks lower than the holder's (split panes outrank `main`,
+   *     `main` outranks identity-less callers; equal ranks fall back
+   *     to the lexicographically lower id), when exactly one side
+   *     carries an identity (the identified side always wins), or when
+   *     neither side carries one (then the session cooldown is the
+   *     brake).
    *   - A slot is granted while fewer than `max` are held.
    *   - A focused session may evict the least-recently active
    *     NON-focused holder (its live request is aborted with an
@@ -238,9 +252,23 @@ export class SseBudgetRegistry {
       if (cooldownUntil !== 0) {
         this.sameSessionCooldownUntil.delete(sessionId);
       }
-      const incomingWins = hasStableIdentity
-        ? subscriberId < sameSession.subscriberId!
-        : true;
+      let incomingWins: boolean;
+      if (hasStableIdentity) {
+        const rankIn = subscriberRank(subscriberId);
+        const rankOut = subscriberRank(sameSession.subscriberId!);
+        incomingWins =
+          rankIn !== rankOut
+            ? rankIn < rankOut
+            : subscriberId < sameSession.subscriberId!;
+      } else {
+        // Mixed or unpaired: the identified side always wins, so an
+        // identity-less newcomer (side panel, subagent detail) can
+        // never demote an identified view; with no identities at all
+        // the incoming subscription wins and the cooldown below is
+        // the brake.
+        incomingWins =
+          subscriberId !== undefined || sameSession.subscriberId === undefined;
+      }
       if (!incomingWins) {
         return false;
       }
@@ -252,7 +280,14 @@ export class SseBudgetRegistry {
         /* holder already gone */
       }
       this.holders.delete(sameSession.key);
-      if (!hasStableIdentity) {
+      // Only the identity-less pair trades nondeterministically. The
+      // identified outcomes above are stable across reconnects, so no
+      // brake is needed — a mixed-pair cooldown would instead block
+      // the identified view's own takeover for 30 s.
+      if (
+        sameSession.subscriberId === undefined &&
+        subscriberId === undefined
+      ) {
         this.sameSessionCooldownUntil.set(
           sessionId,
           now + SAME_SESSION_DEDUPE_COOLDOWN_MS,
@@ -457,10 +492,14 @@ export class SseBudgetRegistry {
         } catch {
           /* body already consumed or no body */
         }
+        // A 200 with the wrong content-type (a captive portal, a proxy
+        // error page) is TRANSIENT, not fatal: the catch-up classifier
+        // treats status < 500 as a session-gone error and would tear
+        // the whole subscription down over a recoverable misroute.
         throw new DaemonHttpError(
-          res.status,
+          503,
           contentType,
-          `GET /session/:id/events: expected content-type text/event-stream, got "${contentType}"`,
+          `GET /session/:id/events: expected content-type text/event-stream, got "${contentType}" (HTTP ${res.status})`,
         );
       }
 

@@ -385,6 +385,14 @@ export function SplitView({
       setPaneFocusId(activeId ?? null);
     }
   }, [paneIds, activeId, activePaneId]);
+  // Activate the SDK's SSE budget on mount (the first call arms the
+  // dormant registry) and keep its focus in sync with the derived
+  // active pane: on coarse-pointer devices the browser suppresses the
+  // focusin events the per-pane focus hook relies on, so without this
+  // the cap would never engage on touch layouts.
+  useEffect(() => {
+    setSseBudgetFocus(activeId ?? null);
+  }, [activeId]);
   // Keep report identity stable across parent renders: consumers may store it
   // in state, which would otherwise retrigger the reporting effect below.
   const pendingIds = useMemo(
@@ -1020,9 +1028,10 @@ export function SplitView({
                     // tab's panes) for the same session, so the attachments don't
                     // collide on one client identity.
                     clientId={`split-pane:${instanceId}:${sessionId}`}
-                    // Pane subscribers sort below the main view's `main` id, so
-                    // on a budget overrun the pane is demoted first, not the
-                    // session the user is actually typing in.
+                    // Pane subscribers outrank the main view's `main` id in
+                    // the SDK's same-session tiebreak, so while a pane of
+                    // this session is open the pane keeps the live stream
+                    // and the (often hidden) main view does catch-up.
                     subscriberId={`pane:${sessionId}`}
                     historyPageSize={historyPageSize}
                     subagentTranscriptMode="summary"

@@ -535,7 +535,11 @@ describe('SseBudgetRegistry.catchUp', () => {
     cancelSpy.mockRestore();
   });
 
-  it('throws DaemonHttpError when the response is not text/event-stream', async () => {
+  it('throws a TRANSIENT (503) DaemonHttpError when the response is not text/event-stream', async () => {
+    // A 200 with the wrong content-type (a captive portal, a proxy
+    // error page) is a recoverable misroute, not a session-gone
+    // error: the catch-up classifier treats status < 500 as fatal and
+    // would tear the whole subscription down.
     const reg = new SseBudgetRegistry(4);
     const response = new Response('<html>proxy</html>', {
       status: 200,
@@ -554,9 +558,19 @@ describe('SseBudgetRegistry.catchUp', () => {
       new AbortController().signal,
       { value: 5 },
     );
-    await expect(collect(gen)).rejects.toThrow(
+    let error: unknown;
+    try {
+      await collect(gen);
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(DaemonHttpError);
+    expect((error as DaemonHttpError).status).toBe(503);
+    expect((error as DaemonHttpError).message).toContain(
       'expected content-type text/event-stream',
     );
+    // The actual status stays in the message for diagnostics.
+    expect((error as DaemonHttpError).message).toContain('HTTP 200');
     // The mis-typed body must be released by the cycle before the
     // error propagates — a held body would pin the connection.
     expect(cancelSpy).toHaveBeenCalled();
@@ -863,37 +877,66 @@ describe('SseBudgetRegistry same-session takeover', () => {
     }
   });
 
-  it('stable subscriber identities decide the takeover (no cooldown needed)', () => {
+  it('pane identities outrank `main` in the tiebreak (no cooldown needed)', () => {
     const reg = new SseBudgetRegistry(1);
     const paneCtrl = new AbortController();
     expect(reg.acquire('pane-1', 'S', false, paneCtrl, 'pane:S')).toBe(true);
-    // Main's id sorts below the pane's: main takes the slot over, and no
-    // cooldown is armed — the identities, not the clock, decide.
+    // The pane holds the session the user is looking at (in the
+    // default split layout the main view of it is hidden): main
+    // LOSES the tiebreak and must be denied — no cooldown is armed,
+    // the identities, not the clock, decide.
     const mainCtrl = new AbortController();
-    expect(reg.acquire('main-1', 'S', false, mainCtrl, 'main')).toBe(true);
-    expect(paneCtrl.signal.aborted).toBe(true);
+    expect(reg.acquire('main-1', 'S', false, mainCtrl, 'main')).toBe(false);
+    expect(paneCtrl.signal.aborted).toBe(false);
 
-    // The demoted pane reconnects under a fresh key: its identity still
-    // loses to main's, so it is denied on every probe — the views can
-    // never trade the slot back and forth.
+    // Main's probes keep losing; a duplicate of the pane's own
+    // subscription (a transport re-created before the old one tore
+    // down) ties on identity and keeps the slot…
+    expect(
+      reg.acquire('main-2', 'S', false, new AbortController(), 'main'),
+    ).toBe(false);
     expect(
       reg.acquire('pane-2', 'S', false, new AbortController(), 'pane:S'),
     ).toBe(false);
-    expect(
-      reg.acquire('pane-3', 'S', false, new AbortController(), 'pane:S'),
-    ).toBe(false);
-    expect(mainCtrl.signal.aborted).toBe(false);
-
-    // A duplicate of main's own subscription (a transport re-created
-    // before the old one tore down) does not evict the live one…
-    expect(
-      reg.acquire('main-2', 'S', false, new AbortController(), 'main'),
-    ).toBe(false);
+    expect(paneCtrl.signal.aborted).toBe(false);
     // …and when the live holder tears down, the same identity retakes
-    // the slot freely.
-    reg.release('main-1');
+    // the slot freely, as does the lower-priority main view.
+    reg.release('pane-1');
     expect(
-      reg.acquire('main-2', 'S', false, new AbortController(), 'main'),
+      reg.acquire('pane-2', 'S', false, new AbortController(), 'pane:S'),
     ).toBe(true);
+    reg.release('pane-2');
+    expect(reg.acquire('main-1', 'S', false, mainCtrl, 'main')).toBe(true);
+  });
+
+  it('the identified side always wins a mixed-pair takeover (no cooldown)', () => {
+    // Identity-less holder, identified incoming: the pane takes the
+    // slot over…
+    const reg = new SseBudgetRegistry(1);
+    const anonCtrl = new AbortController();
+    expect(reg.acquire('anon-1', 'S', false, anonCtrl)).toBe(true);
+    const paneCtrl = new AbortController();
+    expect(reg.acquire('pane-1', 'S', false, paneCtrl, 'pane:S')).toBe(true);
+    expect(anonCtrl.signal.aborted).toBe(true);
+    // …and the identity-less side keeps losing on every probe — the
+    // tiebreak itself is deterministic, so no session cooldown is
+    // needed to stop the slot trading.
+    expect(reg.acquire('anon-2', 'S', false, new AbortController())).toBe(
+      false,
+    );
+    expect(paneCtrl.signal.aborted).toBe(false);
+    expect(reg.holderCount).toBe(1);
+
+    // Identified holder, identity-less incoming: the holder KEEPS the
+    // slot (pre-fix, the newcomer aborted it and armed the 30 s
+    // cooldown that then blocked every takeover for half a minute).
+    const reg2 = new SseBudgetRegistry(1);
+    const mainCtrl = new AbortController();
+    expect(reg2.acquire('main-1', 'S', false, mainCtrl, 'main')).toBe(true);
+    expect(reg2.acquire('anon-1', 'S', false, new AbortController())).toBe(
+      false,
+    );
+    expect(mainCtrl.signal.aborted).toBe(false);
+    expect(reg2.holderCount).toBe(1);
   });
 });
