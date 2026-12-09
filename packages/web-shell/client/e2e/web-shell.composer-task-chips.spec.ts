@@ -1026,3 +1026,180 @@ test('a finished workflow leaves no chip behind', async ({
   await expect(page.locator('[data-workflow-dispatch="tests"]')).toBeVisible();
   await expect(page.getByTestId('composer-task-chips')).toHaveCount(0);
 });
+
+test('streaming status and background shell chips share a single row on wide viewports and wrap cleanly on narrow viewports', async ({
+  page,
+}, testInfo) => {
+  const firstShell: DaemonSessionShellTaskStatus = {
+    kind: 'shell',
+    id: 'shell-row-1',
+    label: 'npm test',
+    description: 'npm test',
+    status: 'running',
+    startTime: Date.now() - 8_000,
+    runtimeMs: 8_000,
+    command: 'npm test',
+    cwd: '/workspace',
+  };
+  const secondShell: DaemonSessionShellTaskStatus = {
+    ...firstShell,
+    id: 'shell-row-2',
+    label: 'npm run build',
+    description: 'npm run build',
+    command: 'npm run build',
+  };
+  const events: DaemonEvent[] = [
+    userTextEvent('Run tests in background and keep working.', { id: 1 }),
+    toolCallEvent(
+      'shell-row-call',
+      'run_shell_command',
+      { command: 'npm test', is_background: true },
+      { id: 2 },
+    ),
+    turnCompleteEvent('shell-setup', { id: 3 }),
+  ];
+  const scenario = createWebShellDaemonScenario({
+    workflowTasks: [firstShell],
+    events,
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto(`/session/${scenario.sessionId}?theme=dark`);
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: scenario.sessionId,
+      replayedCount: events.length,
+    }),
+  );
+
+  const statusRow = page.getByTestId('composer-status-row');
+  const streaming = page.locator('[data-web-shell-streaming-status]');
+  const chips = page.getByTestId('composer-task-chips');
+  const shellChip = chips.getByRole('button', { name: '1 shell' });
+  await expect(shellChip).toBeVisible();
+  await expect(streaming).toHaveCount(0);
+  const idleBeforeStreamBox = await chips.boundingBox();
+  expect(idleBeforeStreamBox).not.toBeNull();
+
+  // Start streaming: StreamingStatus and the shell chip share a single row and
+  // the chip stays anchored horizontally without shifting under the pointer.
+  let nextEventId = 4;
+  const keepStreaming = (text: string) =>
+    daemon.sendEvent(
+      assistantTextEvent(text, {
+        id: nextEventId++,
+        sessionId: scenario.sessionId,
+      }),
+    );
+  await keepStreaming('Streaming while a background shell runs...');
+  await expect(streaming).toBeVisible();
+
+  const [rowBox, streamBox, chipsBox] = await Promise.all([
+    statusRow.boundingBox(),
+    streaming.boundingBox(),
+    chips.boundingBox(),
+  ]);
+  expect(rowBox).not.toBeNull();
+  expect(streamBox).not.toBeNull();
+  expect(chipsBox).not.toBeNull();
+  // Both sit on the same horizontal line (single row, ~26-30px tall) instead
+  // of stacking into two rows (~60px+).
+  expect(Math.abs(streamBox!.y - chipsBox!.y)).toBeLessThanOrEqual(4);
+  expect(chipsBox!.x).toBeGreaterThan(streamBox!.x + streamBox!.width);
+  expect(rowBox!.height).toBeLessThanOrEqual(36);
+  expect(Math.abs(chipsBox!.x - idleBeforeStreamBox!.x)).toBeLessThanOrEqual(2);
+  await testInfo.attach('wide-single-row', {
+    body: await page.screenshot(),
+    contentType: 'image/png',
+  });
+
+  // Expanding a multi-task shell list renders full-width above the shared row
+  // without shifting the shell chip horizontally.
+  scenario.workflowTasks = [firstShell, secondShell];
+  const multiShellChip = chips.getByRole('button', { name: '2 shells' });
+  await expect(multiShellChip).toBeVisible();
+  await keepStreaming(' Checking both shells...');
+  await expect(streaming).toBeVisible();
+  const chipBeforeOpen = await multiShellChip.boundingBox();
+  expect(chipBeforeOpen).not.toBeNull();
+
+  await multiShellChip.click();
+  const list = page.getByTestId('composer-task-list');
+  await expect(list).toBeVisible();
+  const [listBox, streamWhileOpen, chipWhileOpen] = await Promise.all([
+    list.boundingBox(),
+    streaming.boundingBox(),
+    multiShellChip.boundingBox(),
+  ]);
+  expect(listBox).not.toBeNull();
+  expect(streamWhileOpen).not.toBeNull();
+  expect(chipWhileOpen).not.toBeNull();
+  expect(listBox!.y + listBox!.height).toBeLessThanOrEqual(
+    streamWhileOpen!.y + 1,
+  );
+  expect(Math.abs(streamWhileOpen!.y - chipWhileOpen!.y)).toBeLessThanOrEqual(
+    4,
+  );
+  expect(Math.abs(chipWhileOpen!.x - chipBeforeOpen!.x)).toBeLessThanOrEqual(2);
+  await testInfo.attach('wide-expanded-list', {
+    body: await page.screenshot(),
+    contentType: 'image/png',
+  });
+
+  await multiShellChip.click();
+  await expect(list).toHaveCount(0);
+
+  // On narrow viewports where both cannot fit on one line, chips wrap onto a
+  // second row cleanly without horizontal overflow.
+  scenario.workflowTasks = [firstShell, secondShell, workflowTask()];
+  await expect(chips.getByRole('button', { name: '1 workflow' })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await keepStreaming(' Still running on narrow viewport...');
+  await expect(streaming).toBeVisible();
+  const [narrowStreamBox, narrowChipsBox] = await Promise.all([
+    streaming.boundingBox(),
+    chips.boundingBox(),
+  ]);
+  expect(narrowStreamBox).not.toBeNull();
+  expect(narrowChipsBox).not.toBeNull();
+  expect(narrowChipsBox!.y).toBeGreaterThanOrEqual(
+    narrowStreamBox!.y + narrowStreamBox!.height,
+  );
+  const overflow = await page.evaluate(
+    () =>
+      document.documentElement.scrollWidth -
+      document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+  await testInfo.attach('narrow-wrapped', {
+    body: await page.screenshot(),
+    contentType: 'image/png',
+  });
+
+  // Once the turn finishes (idle), the chips keep their inline-end anchor so
+  // ending a turn never shifts a chip horizontally under the user's pointer.
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await keepStreaming(' Wrapping up.');
+  await expect(streaming).toBeVisible();
+  const [restoredStreamBox, chipsBeforeIdle] = await Promise.all([
+    streaming.boundingBox(),
+    chips.boundingBox(),
+  ]);
+  expect(restoredStreamBox).not.toBeNull();
+  expect(chipsBeforeIdle).not.toBeNull();
+  expect(
+    Math.abs(restoredStreamBox!.y - chipsBeforeIdle!.y),
+  ).toBeLessThanOrEqual(4);
+  await daemon.sendEvent(
+    turnCompleteEvent('row-test', {
+      id: nextEventId++,
+      sessionId: scenario.sessionId,
+    }),
+  );
+  await expect(streaming).toHaveCount(0);
+  const idleChipsBox = await chips.boundingBox();
+  expect(idleChipsBox).not.toBeNull();
+  expect(Math.abs(idleChipsBox!.x - chipsBeforeIdle!.x)).toBeLessThanOrEqual(2);
+});

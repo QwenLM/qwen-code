@@ -1145,6 +1145,50 @@
   margin-bottom: 8px;
 }
 
+.composerTaskListSlot {
+  margin-bottom: 6px;
+}
+
+.composerTaskListSlot:empty {
+  display: none;
+}
+
+.composerStatusRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 4px;
+  min-width: 0;
+}
+
+.composerStatusRow:empty {
+  display: none;
+}
+
+.composerStatusRow:has(> [data-web-shell-composer-task-chips]) {
+  margin-bottom: 6px;
+}
+
+.composerStatusRow > [data-web-shell-streaming-status] {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.composerStatusRow:has(> [data-web-shell-composer-task-chips])
+  > [data-web-shell-streaming-status] {
+  padding-block: 2px;
+}
+
+/* Anchor chips to the inline-end edge so toggling streaming status never shifts
+   a chip horizontally under the user's pointer. */
+.composerStatusRow > [data-web-shell-composer-task-chips] {
+  width: auto;
+  max-width: 100%;
+  margin-inline-start: auto;
+  margin-bottom: 0;
+}
+
 .customFooter {
   flex-shrink: 0;
 }
