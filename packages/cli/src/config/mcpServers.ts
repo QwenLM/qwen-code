@@ -72,7 +72,14 @@ export function getDisplayMcpServerConfig(
     .find((ext) => ext.config.name === server.extensionName)?.config
     .mcpServers?.[serverName];
   if (!authored) {
-    return server;
+    return {
+      ...server,
+      command: undefined,
+      args: undefined,
+      httpUrl: undefined,
+      url: undefined,
+      cwd: undefined,
+    };
   }
   return {
     ...server,

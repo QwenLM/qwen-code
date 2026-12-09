@@ -139,4 +139,30 @@ describe('getDisplayMcpServerConfig', () => {
     const server: MCPServerConfig = { command: 'node', args: ['index.js'] };
     expect(getDisplayMcpServerConfig(undefined, 'local', server)).toBe(server);
   });
+
+  it('strips hydrated display fields when authored extension config is unavailable', () => {
+    const hydrated: MCPServerConfig = {
+      command: '/ext/server',
+      args: ['--token', 'hunter2'],
+      httpUrl: 'https://api.example.com/mcp?token=hunter2',
+      cwd: '/resolved/secret-dir',
+      extensionName: 'missing-ext',
+      oauth: { enabled: true },
+      description: 'kept',
+    };
+    const config = {
+      getActiveExtensions: () => [],
+    };
+
+    const display = getDisplayMcpServerConfig(config as never, 'api', hydrated);
+
+    expect(display.command).toBeUndefined();
+    expect(display.args).toBeUndefined();
+    expect(display.httpUrl).toBeUndefined();
+    expect(display.url).toBeUndefined();
+    expect(display.cwd).toBeUndefined();
+    expect(display.extensionName).toBe('missing-ext');
+    expect(display.description).toBe('kept');
+    expect(display.oauth).toEqual({ enabled: true });
+  });
 });
