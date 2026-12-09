@@ -12,7 +12,6 @@ import { QWEN_DIR } from '../utils/paths.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { realPathWithin } from './gemini-converter.js';
 import { canonicalizeWorkspacePath } from './extension-store.js';
-import { computeVersionKey } from './extension-version-key.js';
 
 export const WORKSPACE_EXTENSIONS_FILENAME = 'extensions.json';
 export const WORKSPACE_EXTENSIONS_SCHEMA_VERSION = 1;
@@ -50,7 +49,6 @@ export interface WorkspaceExtensionDeclaration {
   source: WorkspaceExtensionDeclaredSource;
   versionKey: string;
   enabled?: boolean;
-  settings?: Record<string, string>;
 }
 
 export interface WorkspaceExtensionsManifest {
@@ -178,26 +176,6 @@ function parseDeclaredSource(
   };
 }
 
-function parseNonSensitiveSettings(
-  raw: unknown,
-  extName: string,
-): Record<string, string> | undefined {
-  if (raw === undefined) return undefined;
-  if (!isPlainRecord(raw)) {
-    throw new Error(`extensions["${extName}"].settings must be an object.`);
-  }
-  const result: Record<string, string> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (typeof value !== 'string') {
-      throw new Error(
-        `extensions["${extName}"].settings["${key}"] must be a string.`,
-      );
-    }
-    result[key] = value;
-  }
-  return Object.keys(result).length > 0 ? result : undefined;
-}
-
 export function validateWorkspaceExtensionsManifest(
   raw: unknown,
 ): WorkspaceExtensionsManifest {
@@ -244,12 +222,10 @@ export function validateWorkspaceExtensionsManifest(
       throw new Error(`extensions["${name}"].enabled must be a boolean.`);
     }
     const source = parseDeclaredSource(entry['source'], name);
-    const settings = parseNonSensitiveSettings(entry['settings'], name);
     extensions[name] = {
       source,
       versionKey: versionKey.trim(),
       ...(enabled !== undefined ? { enabled } : {}),
-      ...(settings ? { settings } : {}),
     };
   }
   return {
@@ -347,19 +323,14 @@ export function resolveDeclaredInstallMetadata(
 ): ExtensionInstallMetadata {
   const { source } = declaration;
   if (source.type === 'link' && !path.isAbsolute(source.source)) {
-    const resolvedSource = canonicalizeWorkspacePath(
-      path.resolve(workspaceDir, source.source),
-    );
-    const linkMetadata: ExtensionInstallMetadata = {
-      ...source,
-      source: resolvedSource,
-    };
-    const versionKey =
-      computeVersionKey({ name, version: '' }, linkMetadata) ??
-      declaration.versionKey;
+    // Preserve the declared exact version key for relative links, matching
+    // every other source type: the recorded key is the selection identity.
     return {
-      ...linkMetadata,
-      versionKey,
+      ...source,
+      source: canonicalizeWorkspacePath(
+        path.resolve(workspaceDir, source.source),
+      ),
+      versionKey: declaration.versionKey,
     };
   }
   if (source.type === 'local' && !path.isAbsolute(source.source)) {

@@ -17,6 +17,7 @@ import {
 import {
   getWorkspaceExtensionsManifestPath,
   readWorkspaceExtensionsManifest,
+  resolveDeclaredInstallMetadata,
   validateWorkspaceExtensionsManifest,
   writeWorkspaceExtensionsManifest,
   type WorkspaceExtensionsManifest,
@@ -74,7 +75,6 @@ describe('workspace-extension-manifest', () => {
           },
           versionKey: 'npm:https://registry.npmjs.org:my-ext@2.1.0',
           enabled: true,
-          settings: { API_BASE_URL: 'https://api.example.com' },
         },
       },
     };
@@ -167,6 +167,28 @@ describe('workspace-extension-manifest', () => {
     await expect(
       writeWorkspaceExtensionsManifest(ws, { version: 1, extensions: {} }),
     ).rejects.toThrow(/symlink outside the workspace/i);
+  });
+
+  it('preserves the declared versionKey when resolving a relative link source across worktrees', () => {
+    const declaration = {
+      source: { type: 'link' as const, source: './tools/my-ext' },
+      versionKey: 'link:portable-identity',
+    };
+    const main = resolveDeclaredInstallMetadata(
+      'my-ext',
+      declaration,
+      '/repo/main',
+    );
+    const worktree = resolveDeclaredInstallMetadata(
+      'my-ext',
+      declaration,
+      '/repo/worktree',
+    );
+    expect(main.versionKey).toBe('link:portable-identity');
+    expect(worktree.versionKey).toBe('link:portable-identity');
+    expect(main.source).not.toBe(worktree.source);
+    expect(path.isAbsolute(main.source)).toBe(true);
+    expect(path.isAbsolute(worktree.source)).toBe(true);
   });
 });
 
@@ -372,5 +394,36 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(mgrUntrusted.getWorkspaceExtensionDiagnostics()).toEqual([]);
     expect(mgrUntrusted.getLoadedExtensions()).toHaveLength(1);
     expect(mgrUntrusted.getLoadedExtensions()[0]!.id).toBe(v1.id);
+  });
+
+  it('fails closed on an invalid manifest instead of falling back to the global primary', async () => {
+    const { sourcesDir, wsMain, wsWorktree, makeManager } =
+      await setupHarness();
+    const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+
+    const mgrMain = await makeManager(wsMain);
+    await mgrMain.installExtension(
+      { type: 'local', source: srcV1 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      { scope: 'user' },
+    );
+
+    await fs.mkdir(path.join(wsWorktree, '.qwen'), { recursive: true });
+    await fs.writeFile(
+      getWorkspaceExtensionsManifestPath(wsWorktree),
+      JSON.stringify({ version: 2, extensions: {} }),
+    );
+
+    const mgrWorktree = await makeManager(wsWorktree, true);
+    expect(mgrWorktree.getLoadedExtensions()).toEqual([]);
+    expect(mgrWorktree.getWorkspaceExtensionDiagnostics()).toEqual([
+      expect.objectContaining({ kind: 'invalid_manifest' }),
+    ]);
+
+    const catalog = await mgrWorktree.refreshCatalogSnapshot();
+    expect(catalog.extensions).toEqual([]);
   });
 });
