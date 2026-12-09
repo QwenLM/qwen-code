@@ -334,26 +334,36 @@ describe('loadOutputStylesFromDir', () => {
       .map((call) => String(call[0]))
       .find((m) => m.includes('a.md'));
     expect(noRoots).toContain('resolves outside any configured root');
+  });
 
-    // An empty root beside an unresolvable one must be filtered out, not left
-    // as a dangling separator; a repeated root must be named once.
+  // Named separately from the case above so a failure of either clause reports
+  // under its own name instead of hiding inside a broader one.
+  it('filters an empty root out of the fallback list', async () => {
+    await writeFiles(dir, { 'a.md': 'Style A' });
+    const missingA = path.join(dir, 'missing-a');
+
     styleDebugLogger.warn.mockClear();
     expect(await loadOutputStylesFromDir(dir, 'user', ['', missingA])).toEqual(
       [],
     );
-    const withEmpty = styleDebugLogger.warn.mock.calls
+    const refusal = styleDebugLogger.warn.mock.calls
       .map((call) => String(call[0]))
       .find((m) => m.includes('a.md'));
-    expect(withEmpty?.split('resolves outside ')[1]).toBe(missingA);
+    expect(refusal?.split('resolves outside ')[1]).toBe(missingA);
+  });
+
+  it('names a repeated unresolvable root once in the fallback list', async () => {
+    await writeFiles(dir, { 'a.md': 'Style A' });
+    const missingA = path.join(dir, 'missing-a');
 
     styleDebugLogger.warn.mockClear();
     expect(
       await loadOutputStylesFromDir(dir, 'user', [missingA, missingA]),
     ).toEqual([]);
-    const repeated = styleDebugLogger.warn.mock.calls
+    const refusal = styleDebugLogger.warn.mock.calls
       .map((call) => String(call[0]))
       .find((m) => m.includes('a.md'));
-    expect(repeated?.split('resolves outside ')[1]).toBe(missingA);
+    expect(refusal?.split('resolves outside ')[1]).toBe(missingA);
   });
 
   it('loads *.md files in name order and skips everything else', async () => {
