@@ -36,6 +36,10 @@ on:
     # PRs don't need an A/B either.
     paths:
       - 'packages/cli/src/serve/**'
+      # #19476 moves serve to packages/serve, and first the CLI modules it
+      # uses, many of them under config/. The daemon must answer as before.
+      - 'packages/cli/src/config/**'
+      - 'packages/serve/**'
       # The registry decides the /capabilities body this lane diffs; a
       # registry-only edit in the SDK must trigger the A/B too.
       - 'packages/sdk-typescript/src/daemon/capabilities.ts'

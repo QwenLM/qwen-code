@@ -2,7 +2,7 @@
 
 [English](2026-12-04-rust-session-search.md) | [简体中文](2026-12-04-rust-session-search.zh-CN.md)
 
-- **Status:** Implemented (merged via PR #19167 in `4e48cc22f75e`; `x64-linux`, `arm64-linux`, and `arm64-darwin` binaries synced to `cc4dd3cf9c25`)
+- **Status:** Implemented (merged via PR #19167 in `4e48cc22f75e`; `x64-linux`, `arm64-linux`, `riscv64-linux`, and `arm64-darwin` binaries verified by `.github/workflows/verify-session-scan-helper.yml`)
 - **Date:** 2026-12-04
 - **Related PRs / Issues:** PR #19167 (merged `4e48cc22f75e`), follow-up issue #19200; follow-up to PR #19011 (`qwen-session-scan` directory scanner); orthogonal to PR #19163 (transcript indexing)
 
@@ -100,7 +100,7 @@ To comply with `scripts/ts-file-size-ratchet.json` (lowering the `sessionService
 
 ## Constraints and Risks
 
-- **Multi-platform prebuilt binaries**: `x64-linux`, `arm64-linux`, and `arm64-darwin` prebuilt binaries are all synced to the current source digest and verified by `.github/workflows/verify-session-scan-helper.yml` (unsupported or stale targets automatically fall back to JS, and incompatible exit-2 helpers are retired after one warning log).
+- **Multi-platform prebuilt binaries**: `x64-linux`, `arm64-linux`, `riscv64-linux`, and `arm64-darwin` prebuilt binaries are all synced to the current source digest and verified by `.github/workflows/verify-session-scan-helper.yml` (unsupported or stale targets automatically fall back to JS, and incompatible exit-2 helpers are retired after one warning log).
 - **No-progress inactivity fallback**: A 30 s helper-only inactivity timer runs only while waiting for the next parsed helper stream event or helper exit (paused during TS confirmation/ownership I/O and disarmed as soon as the helper exits), so neither streaming progress on slow disks nor slow TS confirmation I/O prematurely aborts a healthy helper; only a silent 30 s helper stall terminates the helper, logs a debug warning, and falls back to JS.
 - **Concurrent PR #19163 coordination**: Both PRs touch `qwen-session-scan.rs`, `verify-session-scan-helper.yml`, `.github/workflows/.size-baseline`, and prebuilt binaries; keeping `search-sessions` self-contained in `qwen-session-scan.rs` minimizes conflict to the `main()` dispatch match arm and a binary rebuild after merge.
 - **Symlink/FIFO safety**: Both Rust and JS tracks refuse symlinks, non-regular files (`O_NOFOLLOW | O_NONBLOCK` + `isFile()`), and `EUNVERIFIABLE` file identities fail-closed without re-opening by path.
