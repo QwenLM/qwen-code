@@ -12,11 +12,26 @@ import { createTranscriptReplayMachine } from '@qwen-code/acp-bridge/transcriptR
 import type { DaemonEvent } from '../types.js';
 import { normalizeDaemonEvent } from './normalizer.js';
 import {
+  applyOfflineDaemonTranscriptEvents,
   createDaemonTranscriptState,
   finalizeOfflineDaemonTranscriptState,
-  reduceDaemonTranscriptEvents,
 } from './transcript.js';
 import type { DaemonTranscriptBlock } from './types.js';
+
+const ASYNC_PROJECTION_YIELD_BUDGET_MS = 12;
+
+function yieldEventLoopTurn(): Promise<void> {
+  return new Promise((resolve) => {
+    const schedule = (
+      globalThis as { setImmediate?: (cb: () => void) => unknown }
+    ).setImmediate;
+    if (typeof schedule === 'function') {
+      schedule(resolve);
+    } else {
+      setTimeout(resolve, 0);
+    }
+  });
+}
 
 export interface ChatRecordTranscriptOptions {
   readonly leafUuid?: string;
@@ -56,10 +71,10 @@ export class TranscriptProjectionInputError extends TypeError {
   }
 }
 
-export function projectChatRecordsToDaemonTranscript(
+function initChatRecordProjection(
   records: readonly unknown[],
-  options: ChatRecordTranscriptOptions = {},
-): ChatRecordTranscriptProjection {
+  options: ChatRecordTranscriptOptions,
+) {
   if (!Array.isArray(records)) {
     throw new TranscriptProjectionInputError(
       'invalid_records',
@@ -150,26 +165,62 @@ export function projectChatRecordsToDaemonTranscript(
         data: { update: emission.update },
       };
       const uiEvents = normalizeDaemonEvent(event);
-      state = reduceDaemonTranscriptEvents(state, uiEvents, {
+      state = applyOfflineDaemonTranscriptEvents(state, uiEvents, {
         maxBlocks,
         now: 0,
       });
     }
   };
 
-  for (const record of prepared.records) consume(machine.project(record));
-  consume(machine.finalize());
-  state = finalizeOfflineDaemonTranscriptState(state);
+  const finalize = (): ChatRecordTranscriptProjection => {
+    consume(machine.finalize());
+    state = finalizeOfflineDaemonTranscriptState(state);
 
-  const complete =
-    !truncated &&
-    !diagnostics.some((diagnostic) => diagnostic.affectsCompleteness);
-  return {
-    blocks: state.blocks,
-    diagnostics,
-    complete,
-    truncated,
+    const complete =
+      !truncated &&
+      !diagnostics.some((diagnostic) => diagnostic.affectsCompleteness);
+    return {
+      blocks: state.blocks,
+      diagnostics,
+      complete,
+      truncated,
+    };
   };
+
+  return {
+    records: prepared.records,
+    projectRecord: (record: (typeof prepared.records)[number]) =>
+      consume(machine.project(record)),
+    finalize,
+  };
+}
+
+export function projectChatRecordsToDaemonTranscript(
+  records: readonly unknown[],
+  options: ChatRecordTranscriptOptions = {},
+): ChatRecordTranscriptProjection {
+  const projection = initChatRecordProjection(records, options);
+  for (const record of projection.records) projection.projectRecord(record);
+  return projection.finalize();
+}
+
+export async function projectChatRecordsToDaemonTranscriptAsync(
+  records: readonly unknown[],
+  options: ChatRecordTranscriptOptions = {},
+): Promise<ChatRecordTranscriptProjection> {
+  const projection = initChatRecordProjection(records, options);
+  let sliceStart = Date.now();
+  for (let index = 0; index < projection.records.length; index += 1) {
+    projection.projectRecord(projection.records[index]!);
+    if (Date.now() - sliceStart >= ASYNC_PROJECTION_YIELD_BUDGET_MS) {
+      await yieldEventLoopTurn();
+      sliceStart = Date.now();
+    }
+  }
+  if (projection.records.length > 0) {
+    await yieldEventLoopTurn();
+  }
+  return projection.finalize();
 }
 
 function diagnosticKey(diagnostic: TranscriptProjectionDiagnostic): string {

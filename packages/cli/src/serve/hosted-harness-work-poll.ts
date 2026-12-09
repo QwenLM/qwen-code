@@ -15,6 +15,8 @@ import {
 } from './hosted-harness-contract.js';
 import type { HostedHarnessHealthReporter } from './hosted-harness-health.js';
 import type { HostedHarnessLocalDispatch } from './hosted-harness-local-dispatch.js';
+import { HOSTED_TURN_RECEIVED_HEADER } from './hosted-turn-timing.js';
+import { isServeDebugMode } from './debug-mode.js';
 import { isLoopbackBind } from './loopback-binds.js';
 
 const POLL_PATH = '/internal/managed-harness-work/v1/poll';
@@ -22,6 +24,12 @@ const REPLY_PATH = '/internal/managed-harness-work/v1/requests/';
 const ABANDON_PATH = '/internal/managed-harness-work/v1/claims:abandon';
 // The control plane holds a poll at most this long.
 const WAIT_MILLIS = 20_000;
+// While no Turn slot is free, or claim loads take every cold-open slot, the
+// control plane learns of the next one only from a poll, so a full Harness
+// polls this often.
+const FULL_WAIT_MILLIS = 250;
+// The control plane delivers a Turn start only into a reported free slot.
+const TURN_START = /^\/session\/[^/?]+\/prompt$/u;
 // How long a Session-free answer may take to post, even while stopping.
 const REPLY_TIMEOUT_MS = 10_000;
 // Well inside the control plane's 30-second push fallback, so polling
@@ -66,6 +74,8 @@ interface WorkRequest {
   readonly headers: Readonly<Record<string, string>>;
   /** Base64 request body, or null when the exchange has none. */
   readonly body: string | null;
+  /** Epoch ms after which the control plane refuses replies, when sent. */
+  readonly deadline?: number;
 }
 
 type PollOutcome =
@@ -132,7 +142,8 @@ function isRequest(value: unknown): value is WorkRequest {
     request.headers !== null &&
     !Array.isArray(request.headers) &&
     Object.values(request.headers).every((v) => typeof v === 'string') &&
-    (request.body === null || typeof request.body === 'string')
+    (request.body === null || typeof request.body === 'string') &&
+    (request.deadline === undefined || Number.isSafeInteger(request.deadline))
   );
 }
 
@@ -171,6 +182,11 @@ export function startHostedHarnessWorkPoll(options: {
   readonly freeSlots: () => number;
   /** Package preparations this Harness would admit now; 0 while draining. */
   readonly preparationSlots?: () => number;
+  /**
+   * Turns this Harness can start now, given the Sessions whose delivered
+   * prompt it has not answered yet; undefined when prompts are not held back.
+   */
+  readonly turnSlots?: (delivering: ReadonlySet<string>) => number | undefined;
   /** Whether a Session is resident here or opening. */
   readonly owns: (sessionId: string) => boolean;
   /** Stops a resident Session's writer renewal, so its lease lapses. */
@@ -206,6 +222,8 @@ export function startHostedHarnessWorkPoll(options: {
   // the control plane reaches them only through this poll.
   const held = new Set<string>();
   const inFlightRequests = new Set<Promise<void>>();
+  // The Session of each delivered prompt not yet answered, by request.
+  const delivering = new Map<string, string>();
   // Whether the last reply with claims carried a placement-only one, whose
   // create can arrive only through a poll.
   let awaitingCreate = false;
@@ -317,7 +335,21 @@ export function startHostedHarnessWorkPoll(options: {
       });
   };
 
+  const skipExpired = (request: WorkRequest): boolean => {
+    if (
+      request.sessionId === null ||
+      request.deadline === undefined ||
+      request.deadline > Date.now()
+    )
+      return false;
+    writeStderrLineSafe(
+      `qwen serve: skipped expired request ${request.requestId} for Session ${request.sessionId}`,
+    );
+    return true;
+  };
+
   const execute = async (request: WorkRequest): Promise<void> => {
+    const receivedAt = Date.now();
     // A caller woken by the reservation can deliver a channel request while
     // this process's own claim load is still opening the Session; wait for
     // that local open so the request hits the resident Session rather than
@@ -329,9 +361,12 @@ export function startHostedHarnessWorkPoll(options: {
     // Session-free work still answers below, so its caller need not wait out
     // the item's deadline.
     if (stopping.signal.aborted && request.sessionId !== null) return;
+    if (skipExpired(request)) return;
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(request.headers))
       if (!LOCAL_HEADERS.has(name.toLowerCase())) headers[name] = value;
+    if (isServeDebugMode() && TURN_START.test(request.path))
+      headers[HOSTED_TURN_RECEIVED_HEADER] = String(receivedAt);
     let reply: Record<string, unknown>;
     try {
       const response = await options.dispatch({
@@ -445,6 +480,8 @@ export function startHostedHarnessWorkPoll(options: {
   const poll = async (
     freeSlots: number,
     preparationSlots: number,
+    turnSlots: number | undefined,
+    waitMillis: number,
     document: Record<string, unknown>,
   ): Promise<PollOutcome> => {
     try {
@@ -461,7 +498,8 @@ export function startHostedHarnessWorkPoll(options: {
           features: contract.features,
           freeSlots,
           preparationSlots,
-          waitMillis: WAIT_MILLIS,
+          ...(turnSlots === undefined ? {} : { turnSlots }),
+          waitMillis,
           capabilities: document,
           startedClaims: [...offered.values()]
             .filter((claim) => claim.load !== null)
@@ -473,7 +511,7 @@ export function startHostedHarnessWorkPoll(options: {
         }),
         signal: AbortSignal.any([
           stopping.signal,
-          AbortSignal.timeout(WAIT_MILLIS + 10_000),
+          AbortSignal.timeout(waitMillis + 10_000),
         ]),
       });
       const raw: unknown = await response.json().catch(() => ({}));
@@ -505,6 +543,7 @@ export function startHostedHarnessWorkPoll(options: {
     let capabilitiesRetryMs = Math.min(pauseMs, CAPABILITIES_RETRY_MS);
     while (!stopping.signal.aborted) {
       const freeSlots = options.freeSlots();
+      const loadsFillSlots = freeSlots <= 0 && loading.size > 0;
       const preparationSlots =
         unanswered.size > 0 ? 0 : (options.preparationSlots?.() ?? 0);
       // A claim's load takes a cold-open slot, so without one even a
@@ -524,7 +563,16 @@ export function startHostedHarnessWorkPoll(options: {
         capabilitiesRetryMs = Math.min(capabilitiesRetryMs * 2, pauseMs);
         continue;
       }
-      const outcome = await poll(freeSlots, preparationSlots, document);
+      const turnSlots = options.turnSlots?.(new Set(delivering.values()));
+      const waitMillis =
+        turnSlots === 0 || loadsFillSlots ? FULL_WAIT_MILLIS : WAIT_MILLIS;
+      const outcome = await poll(
+        freeSlots,
+        preparationSlots,
+        turnSlots,
+        waitMillis,
+        document,
+      );
       if (stopping.signal.aborted) return;
       if ('refused' in outcome) {
         // The Harness and the control plane disagree on the contract.
@@ -550,16 +598,23 @@ export function startHostedHarnessWorkPoll(options: {
       for (const claim of outcome.claims) {
         const key = `${claim.sessionId}:${claim.placementEpoch}`;
         keys.set(key, claim);
-        if (claim.load === null) continue;
         if (freeSlots <= 0 || offered.has(key) || loading.has(key)) continue;
         fresh += 1;
-        load(claim, claim.load, key);
+        if (claim.load !== null) load(claim, claim.load, key);
       }
       for (const request of outcome.requests) {
         if (request.sessionId !== null) held.add(request.sessionId);
+        if (skipExpired(request)) continue;
+        if (
+          request.sessionId !== null &&
+          request.method === 'POST' &&
+          TURN_START.test(request.path)
+        )
+          delivering.set(request.requestId, request.sessionId);
         const answered = execute(request).finally(() => {
           inFlightRequests.delete(answered);
           unanswered.delete(answered);
+          delivering.delete(request.requestId);
         });
         inFlightRequests.add(answered);
         if (request.sessionId === null) unanswered.add(answered);

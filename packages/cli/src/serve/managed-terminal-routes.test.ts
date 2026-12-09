@@ -55,7 +55,12 @@ const fixtures = JSON.parse(
   }>;
 };
 
-const IDENTITY = { token: 'test-token', leaseId: 'lease-1', epoch: 7 };
+const IDENTITY = {
+  token: 'test-token',
+  leaseId: 'lease-1',
+  epoch: 7,
+  tenantId: 'tenant-a',
+};
 const AUTH_HEADERS = {
   Authorization: 'Bearer test-token',
   'Cache-Control': 'no-store',

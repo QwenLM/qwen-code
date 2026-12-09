@@ -43,11 +43,7 @@ export const isTestFile = (file) =>
   /(^|\/)(__tests__|__snapshots__)\//.test(file);
 
 // Root-level files and the shared build scripts every workspace build reads.
-const NON_BUILD_ROOT_DOCS = new Set([
-  'CONTRIBUTING.md',
-  'HOSTED_SHELL_UNICODE_E2E.md',
-  'SECURITY.md',
-]);
+const NON_BUILD_ROOT_DOCS = new Set(['CONTRIBUTING.md', 'SECURITY.md']);
 
 export const isGlobalInput = (file) =>
   (!file.includes('/') && !NON_BUILD_ROOT_DOCS.has(file)) ||

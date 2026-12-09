@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.RuntimeAttestation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
@@ -66,6 +67,11 @@ final class RuntimeBindingProvisioning {
     private final Function<RuntimeBindingRecord, BindingRenewal> renewals;
     private final RuntimeProvisionFailureHandler provisionFailureHandler;
     private final RuntimeProvisionLostRecovery lostRecovery;
+    private final RuntimeProvisionTracing provisionTracing = new RuntimeProvisionTracing();
+
+    void configureTracer(ManagedTracer tracer) {
+        provisionTracing.configureTracer(tracer);
+    }
 
     RuntimeBindingProvisioning(RuntimeBindingRegistry bindingRegistry,
             RuntimeBindingRepository bindingRepository,
@@ -188,15 +194,16 @@ final class RuntimeBindingProvisioning {
         if (existing != null) {
             return existing;
         }
-        safeStage(() -> provisionBinding(record, request.getScope().getLifecycleAuthority())).whenComplete(
-                (context, error) -> {
-                    bindingRegistry.finishBindingOperation(record.getBindingId(), created);
-                    if (error == null) {
-                        created.complete(context);
-                    } else {
-                        created.completeExceptionally(unwrap(error));
-                    }
-                });
+        provisionTracing.trace(record, request,
+                () -> provisionBinding(record, request.getScope().getLifecycleAuthority())).whenComplete(
+                    (context, error) -> {
+                        bindingRegistry.finishBindingOperation(record.getBindingId(), created);
+                        if (error == null) {
+                            created.complete(context);
+                        } else {
+                            created.completeExceptionally(unwrap(error));
+                        }
+                    });
         return created;
     }
 

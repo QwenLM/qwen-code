@@ -21,6 +21,7 @@ import { registerChatViewProviders } from './webview/providers/chatViewRegistrat
 import { registerNewCommands } from './commands/index.js';
 import { ReadonlyFileSystemProvider } from './services/readonlyFileSystemProvider.js';
 import { isWindows } from './utils/platform.js';
+import { getCliNodeExecutable } from './utils/nodeRuntime.js';
 
 // Keep the dormant daemon IDE adapter on the VSIX bundle path without wiring it
 // into the active extension flow yet.
@@ -411,7 +412,6 @@ export async function activate(context: vscode.ExtensionContext) {
             'qwen-cli',
             'cli.js',
           ).fsPath;
-          const execPath = process.execPath;
 
           const terminalOptions: vscode.TerminalOptions = {
             name: `Qwen Code (${selectedFolder.name})`,
@@ -438,11 +438,19 @@ export async function activate(context: vscode.ExtensionContext) {
             terminalOptions.shellPath = process.env.ComSpec;
           } else {
             // macOS/Linux: All VSCode-like IDEs (VSCode, Cursor, Windsurf, etc.)
-            // are Electron-based, so we always need ELECTRON_RUN_AS_NODE=1
-            // to run Node.js scripts using the IDE's bundled runtime.
-            const quotePosix = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
-            const baseCmd = `${quotePosix(execPath)} ${quotePosix(cliEntry)}`;
-            qwenCmd = `ELECTRON_RUN_AS_NODE=1 ${baseCmd}`;
+            // are Electron-based, so running a Node.js script through the IDE's
+            // own binary needs ELECTRON_RUN_AS_NODE=1. On Linux a system Node
+            // is preferred instead (#19263), and then that variable is noise.
+            const nodeExecutable = getCliNodeExecutable();
+            // Single quotes stop $, backtick and backslash expansion that
+            // double quotes leave active; a Node under a space-containing
+            // path (common with nvm) would otherwise word-split.
+            const quotePosix = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+            const baseCmd = `${quotePosix(nodeExecutable)} ${quotePosix(cliEntry)}`;
+            qwenCmd =
+              nodeExecutable === process.execPath
+                ? `ELECTRON_RUN_AS_NODE=1 ${baseCmd}`
+                : baseCmd;
           }
 
           const terminal = vscode.window.createTerminal(terminalOptions);

@@ -379,6 +379,14 @@ describe('tokenLimit', () => {
       expect(tokenLimit('MiniMax-M3')).toBe(1000000);
     });
 
+    it('should return 1M for MiniMax-M4', () => {
+      expect(tokenLimit('MiniMax-M4')).toBe(1000000);
+    });
+
+    it('should return 131072 output for MiniMax-M4', () => {
+      expect(tokenLimit('MiniMax-M4', 'output')).toBe(131072);
+    });
+
     it('should return 196608 for MiniMax-M2.5 (latest)', () => {
       expect(tokenLimit('MiniMax-M2.5')).toBe(196608);
     });

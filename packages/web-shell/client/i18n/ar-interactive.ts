@@ -1015,6 +1015,13 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'composerMobile.advancedMode': 'التبديل إلى الوضع المتقدم',
   'composerMobile.simpleMode': 'التبديل إلى الوضع البسيط',
   'composerMobile.hideKeyboard': 'إخفاء لوحة المفاتيح',
+  'composerMobile.collapseComposer': 'إخفاء حقل الإدخال',
+  'composerMobile.expandComposer': 'إظهار حقل الإدخال',
+  'composerMobile.expandComposerWithDraft':
+    'إظهار حقل الإدخال (توجد مسودة غير مُرسلة)',
+  'composerMobile.expandComposerRunning': 'إظهار حقل الإدخال (جارٍ إنشاء الرد)',
+  'composerMobile.expandComposerRunningWithDraft':
+    'إظهار حقل الإدخال (جارٍ إنشاء الرد، توجد مسودة غير مُرسلة)',
   'composerMobile.done': 'تم',
   'composerMobile.photos': 'الصور',
   'composerMobile.camera': 'التقاط صورة',
@@ -1175,6 +1182,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
 
 اكتب الشرح كملف HTML واحد ذاتي الاحتواء (CSS مضمّن، دون موارد خارجية). متطلب اللغة: اكتب الصفحة بأكملها باللغة العربية الفصحى — كل عنوان وجملة متن وعنصر قائمة وتسمية يجب أن تكون بالعربية؛ لا تخلط لغة أخرى. استلهم قواعد الصياغة المنضبطة ASD-STE100: فكرة واحدة لكل جملة، مبني للمعلوم، جمل قصيرة (نحو 20 كلمة كحد أقصى)، مصطلح واحد لكل مفهوم، الشروط قبل الإجراءات، قوائم لثلاثة عناصر فأكثر، بلا استعارات أو علامات تعجب. أبقِ الشيفرة والأوامر والمسارات ومفاتيح الإعداد حرفيًا كما هي. غطِّ خلفية كل سؤال، ومعنى كل خيار، والفروق، والأثر والمخاطر، وتوصية مع الأسباب. لا تُجب عن الأسئلة نيابةً عني ولا تغيّر الجلسة الرئيسية. احفظ الملف ضمن .qwen/tmp/ (مثل .qwen/tmp/ask-details.html)، ثم ردّ بمساره وملخص من جملة واحدة.`,
   'askUser.multiHint': 'اختيار متعدد',
+  'askUser.recommended': 'موصى به',
   'askUser.progress': (v) =>
     `${v?.['current'] ?? 0}/${v?.['total'] ?? 0} أسئلة`,
   'askUser.selectAnswer': 'اختر إجابة',
@@ -2402,12 +2410,21 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPr': (v) => `طلب السحب #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `طلب السحب #${v?.['number'] ?? ''} (${v?.['count'] ?? 0} إجمالًا)`,
+  'sidebar.sessionPrStateDraft': 'مسودة',
   'sidebar.sessionPrStateMerged': 'مدمج',
   'sidebar.sessionPrStateClosed': 'مغلق',
   'sidebar.sessionPrConflict': 'تعارض دمج',
   'sidebar.sessionPrCiFailed': 'فشل CI',
   'sidebar.sessionPrCiFailedCount': (v) => `فشل CI (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} المزيد`,
+  'sidebar.sessionPrCiPending': 'الفحوصات معلقة',
+  'sidebar.sessionPrUnresolvedThreads': (v) =>
+    `سلاسل مراجعة غير محلولة: ${v?.['count'] ?? 0}`,
+  'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
+    `سلاسل مراجعة غير محلولة: ${v?.['count'] ?? 0}+`,
+  'sidebar.sessionPrReadyToMerge': 'جاهز للدمج',
+  'sidebar.sessionPrBehindBase': 'الفرع متأخر عن الفرع الأساسي',
+  'sidebar.sessionPrMergeBlocked': 'محظور بقواعد الدمج',
   'sidebar.sessionPrApproved': 'موافق عليه',
   'sidebar.sessionPrChangesRequested': 'مطلوب تعديلات',
   'sidebar.sessionPrReviewRequired': 'مطلوب مراجعة',

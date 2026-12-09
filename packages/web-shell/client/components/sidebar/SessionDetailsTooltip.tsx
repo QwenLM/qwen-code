@@ -215,8 +215,8 @@ export function SessionDetailsContent({
         </div>
       )}
       {prs.map((pr, index) => {
-        const stateLabel = sessionPrStateLabel(t, pr.state);
         const attention = derivePrAttention(session.sessionId, pr);
+        const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
         const described = describePrAttention(attention, t);
         const srSuffix = [stateLabel, ...described.ariaLabels]
           .filter(Boolean)
@@ -232,7 +232,10 @@ export function SessionDetailsContent({
             data-web-shell-session-pr-group={pr.number}
           >
             <div className={styles.sessionDetailsRow}>
-              <SessionPrStateIcon state={pr.state} />
+              <SessionPrStateIcon
+                state={pr.state}
+                isDraft={attention.isDraft}
+              />
               <a
                 className="inline-flex items-center gap-1"
                 href={pr.url}
@@ -267,6 +270,12 @@ export function SessionDetailsContent({
                   prUrl={pr.url}
                   prState={pr.state}
                   workspaceCwd={session.workspaceCwd}
+                  targetSession={{
+                    sessionId: session.sessionId,
+                    isArchived: session.isArchived === true,
+                    worktreeRemoved:
+                      session.worktree?.worktreeRemoved !== undefined,
+                  }}
                   compact
                   tabIndex={actionTabIndex}
                   onTriggered={onActionTriggered}
