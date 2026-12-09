@@ -5,12 +5,12 @@
  */
 
 import type { Application } from 'express';
-import { getGitWorkingTreeStatus } from '@qwen-code/qwen-code-core';
+import { getGitWorkingTreeStatus } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import type { WorkspaceGitState } from '../workspace-git-state.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
-import { parseCallerSuppliedSessionId } from '../../config/session-id.js';
+import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import {
   isBranchWorktreeCreationSupported,

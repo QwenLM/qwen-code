@@ -16,6 +16,8 @@ export const SIDEBAR_SESSION_PREVIEW_LIMIT = 5;
 export const SIDEBAR_SESSION_EXPAND_STEP = 10;
 export const SESSION_ORGANIZATION_FEATURE = 'session_organization';
 export const SESSION_LIVE_STATE_FEATURE = 'workspace_session_live_state';
+export const SESSION_LIVE_STATE_BATCH_FEATURE =
+  'workspace_session_live_state_batch';
 export const SESSION_TRANSCRIPT_PAGINATION_FEATURE =
   'session_transcript_pagination';
 export const SESSION_TURN_NAVIGATION_FEATURE = 'session_turn_navigation';

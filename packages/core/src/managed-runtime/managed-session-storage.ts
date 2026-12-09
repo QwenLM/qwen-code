@@ -230,8 +230,9 @@ export interface ManagedSessionResourceStore {
    * mints a fresh identity.
    *
    * `nestedRefs`, when given, must be exactly the refs the commit closure
-   * would read from `bytes`. A store may use them instead of parsing bytes it
-   * still holds staged, or ignore them.
+   * would read from `bytes`. A store may use them instead of parsing those
+   * bytes, including when a later transaction commits the resource again, or
+   * ignore them.
    */
   publish(
     kind: string,
