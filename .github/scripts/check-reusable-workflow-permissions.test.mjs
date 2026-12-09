@@ -410,6 +410,19 @@ function checkReusableWorkflowPermissions(dir) {
   return { checked, skipped, errors };
 }
 
+function countLocalReusableWorkflowCalls(dir) {
+  let count = 0;
+  for (const file of readdirSync(dir).sort()) {
+    if (!/\.ya?ml$/.test(file)) continue;
+    for (const line of readFileSync(join(dir, file), 'utf8').split(/\r?\n/)) {
+      if (/^\s+uses\s*:\s*['"]?\.\/\.github\/workflows\//.test(line)) {
+        count++;
+      }
+    }
+  }
+  return count;
+}
+
 describe('reusable workflow permissions contract', () => {
   it('ensures every local reusable workflow caller grants a superset of callee permissions', () => {
     const { checked, skipped, errors } =
@@ -426,7 +439,7 @@ describe('reusable workflow permissions contract', () => {
     );
     assert.equal(
       checked.length,
-      15,
+      countLocalReusableWorkflowCalls(workflowsDir),
       'the sweep must visit every local reusable workflow caller; a shorter checked list means a caller was silently dropped',
     );
     assert.deepEqual(
