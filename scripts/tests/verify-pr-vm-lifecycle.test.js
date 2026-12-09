@@ -854,4 +854,75 @@ describe('verify-pr-vm-lifecycle finalize -> verify-pr-check end-to-end', () => 
       });
     },
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'finalizes backend=bwrap execution-record with mode:bwrap and refuses live bwrap worker PIDs',
+    () => {
+      const root = makeTmpDir('verify-pr-bwrap-lc-');
+      const launcherDir = join(root, 'launcher');
+      const artifactDir = join(root, 'artifact');
+      const snap = makePrepareSnapshot({
+        trustClassification: {
+          prTrust: 'collaborator',
+          executionClass: 'trusted-shared-kernel',
+          escalationReasons: [],
+          headRefOid: HEAD_OID,
+        },
+      });
+      const baseBwrapRecord = buildExecutionRecord({
+        contextSnapshot: snap,
+        contextSha256: SHA('7'),
+        runId: 'bw-lc-01',
+        backend: 'bwrap',
+        backendVersion: '0.4.0',
+        platform: 'linux-x64',
+        startedAt: '2026-12-01T10:00:00.000Z',
+        endedAt: '2026-12-01T10:00:10.000Z',
+        destroyedAt: '2026-12-01T10:00:11.000Z',
+        outputStatus: 'complete',
+        teardownStatus: 'destroyed',
+        diskDestroyed: true,
+        tokenRevoked: true,
+        launchPolicyDigest: SHA('4'),
+        trustedInputDigest: SHA('5'),
+        workerPid: 999999,
+        workerExe: '/usr/bin/bwrap',
+        workerExitEvidence: 'absent',
+        bwrapIsolation: {
+          namespacesUnshared: ['user', 'mnt', 'pid', 'net', 'ipc', 'uts'],
+          minimalRoot: true,
+          credentialFreeEnv: true,
+          seccompNestedUsernsBlocked: true,
+          resourceBudgetMode: 'prlimit-only',
+        },
+      });
+      const ok = writeExecutionRecordAndBoundary({
+        record: baseBwrapRecord,
+        launcherDir,
+        artifactDir,
+        verifyLivePid: false,
+      });
+      expect(ok.ok, ok.errors.join('; ')).toBe(true);
+      expect(ok.boundary.mode).toBe('bwrap');
+      expect(ok.boundary.backend).toBe('bwrap');
+      expect(ok.boundary.executionClass).toBe('trusted-shared-kernel');
+      expect(ok.boundary.writtenAfterTeardown).toBe(true);
+
+      // Live worker PID must fail closed when verifyLivePid is true.
+      const liveWorker = spawnSleeper('bwrap-live-worker');
+      const liveLauncher = join(root, 'launcher-live');
+      const liveArtifact = join(root, 'artifact-live');
+      const liveOut = writeExecutionRecordAndBoundary({
+        record: { ...baseBwrapRecord, workerPid: liveWorker.pid },
+        launcherDir: liveLauncher,
+        artifactDir: liveArtifact,
+        verifyLivePid: true,
+      });
+      expect(liveOut.ok).toBe(false);
+      expect(liveOut.boundaryPath).toBeNull();
+      expect(liveOut.errors.join('\n')).toMatch(
+        new RegExp(`worker-still-alive:${liveWorker.pid}`),
+      );
+    },
+  );
 });

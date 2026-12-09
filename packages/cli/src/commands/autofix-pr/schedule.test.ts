@@ -368,6 +368,26 @@ describe('runSchedule', () => {
     expect(state().watch).toBeUndefined();
   });
 
+  it('clears saved lastWatch settings once a new watch is scheduled', () => {
+    write({
+      lastWatch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'old',
+      },
+    });
+    runSchedule({ pr: 7, every: 5, noReply: true, noResolve: true });
+    expect(state().watch).toEqual({
+      every: 5,
+      reply: false,
+      resolve: false,
+      instructions: '',
+      task: expect.stringMatching(TASK),
+    });
+    expect(state().lastWatch).toBeUndefined();
+  });
+
   it("refuses another session's watch", () => {
     process.env['QWEN_CODE_SESSION_ID'] = 'session-b';
     expect(() => runSchedule({ pr: 7 })).toThrow(/watched by another session/);

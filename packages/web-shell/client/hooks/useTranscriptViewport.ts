@@ -22,6 +22,7 @@ import type { Message } from '../adapters/types';
 import {
   provisionalTurnAt,
   type ConversationSearchHit,
+  type ConversationSearchMatch,
 } from '../daemon/session/turn-navigation-store';
 
 export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
@@ -52,7 +53,11 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
     | { direction: 'older' | 'newer' }
     | undefined
   >(undefined);
-  const [target, setTarget] = useState<{ blockId: string; token: number }>();
+  const [target, setTarget] = useState<{
+    blockId: string;
+    token: number;
+    searchMatch?: ConversationSearchMatch;
+  }>();
   const pinnedPage = useRef<string | undefined>(undefined);
   const range =
     view?.revision === state.revision
@@ -164,7 +169,11 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
           store.setViewportAnchor(viewportId);
           setView(undefined);
         }
-        setTarget({ blockId: location.blockId, token });
+        setTarget({
+          blockId: location.blockId,
+          token,
+          searchMatch: hit && hit.matchEnd > hit.matchStart ? hit : undefined,
+        });
         return true;
       } catch {
         if (!request.isCurrent()) return 'cancelled' as const;
@@ -187,9 +196,9 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
   );
 
   const continueLive = useCallback(
-    (blockId?: string) => {
+    (blockId?: string, searchMatch?: ConversationSearchMatch) => {
       returnToLive();
-      if (blockId) setTarget({ blockId, token: intent.current });
+      if (blockId) setTarget({ blockId, token: intent.current, searchMatch });
     },
     [returnToLive],
   );

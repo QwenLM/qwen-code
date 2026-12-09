@@ -43,7 +43,10 @@ import { markToolCallArgumentsIncomplete } from '../incomplete-tool-call-args.js
 import {
   clampReasoningEffort,
   getGptReasoningCapabilities,
+  isPositiveReasoningBudget,
   isReasoningEffortPlaceholder,
+  mandatoryReasoningLadder,
+  normalizeMandatoryReasoning,
   REASONING_EFFORT_TIERS,
   type ReasoningEffort,
 } from '../reasoning-effort.js';
@@ -196,6 +199,111 @@ function profileReasoning(
   }
 }
 
+function resolveProfilelessEffort(
+  capabilities: ResolvedReasoning,
+  requested: unknown,
+  model: unknown,
+): ReasoningEffort | undefined {
+  if (capabilities.toggleOnly || !Array.isArray(capabilities.efforts)) {
+    return undefined;
+  }
+  const direct = capabilities.efforts.find(
+    (candidate) => candidate === requested,
+  );
+  if (direct) return direct;
+  // qwen4-max's documented contract clamps legacy tiers onto the declared
+  // ladder (medium -> high, max -> xhigh) instead of dropping them to the
+  // server default. Other profile-less declarations (including other qwen4*
+  // routes) keep their shipped drop semantics (the legacy no-re-tier contract).
+  if (
+    typeof requested === 'string' &&
+    REASONING_EFFORT_TIERS.includes(requested as ReasoningEffort) &&
+    String(model ?? '')
+      .toLowerCase()
+      .startsWith('qwen4-max')
+  ) {
+    return clampReasoningEffort(
+      requested as ReasoningEffort,
+      capabilities.efforts,
+    );
+  }
+  return undefined;
+}
+
+function restoreReasoningDefaults(
+  request: Record<string, unknown>,
+  reasoning: Exclude<ContentGeneratorConfig['reasoning'], false | undefined>,
+  capabilities: ResolvedReasoning | undefined,
+  isOpenRouter: boolean,
+): void {
+  if (!capabilities) return;
+  let defaults: Record<string, unknown>;
+  if (capabilities.profile) {
+    defaults = profileReasoning(
+      capabilities.profile,
+      reasoning,
+      capabilities.disableField,
+    );
+  } else {
+    const effort = resolveProfilelessEffort(
+      capabilities,
+      reasoning.effort,
+      request['model'],
+    );
+    if (!effort) return;
+    defaults = isOpenRouter
+      ? { reasoning: { ...reasoning, effort } }
+      : { reasoning_effort: effort };
+  }
+  const flatEffort = request['reasoning_effort'];
+  const nested = asObject(request['reasoning']);
+  const nestedEffort =
+    nested &&
+    !isReasoningEffortPlaceholder(nested['effort']) &&
+    nested['effort'] !== 'none'
+      ? nested['effort']
+      : undefined;
+  const hasNestedMaxTokens = isPositiveReasoningBudget(nested?.['max_tokens']);
+  for (const [field, value] of Object.entries(defaults)) {
+    if (field === 'reasoning' && !isReasoningEffortPlaceholder(flatEffort)) {
+      continue;
+    }
+    if (
+      field === 'reasoning_effort' &&
+      (!isReasoningEffortPlaceholder(flatEffort) ||
+        nestedEffort !== undefined ||
+        hasNestedMaxTokens)
+    ) {
+      continue;
+    }
+    const current = asObject(request[field]);
+    const fallback = asObject(value);
+    if (current && fallback) {
+      if (field === 'reasoning') {
+        const nextCurrent = normalizeMandatoryReasoning(
+          current,
+          mandatoryReasoningLadder(
+            String(request['model'] ?? ''),
+            capabilities,
+          ),
+        );
+        if (hasNestedMaxTokens) {
+          // OpenRouter rejects or ignores mixed `effort` + `max_tokens`;
+          // the surviving budget wins over both tiers.
+          const { effort: _effort, ...fallbackSiblings } = fallback;
+          request[field] = { ...fallbackSiblings, ...nextCurrent };
+        } else {
+          request[field] = { ...fallback, ...nextCurrent };
+        }
+      } else {
+        request[field] = { ...fallback, ...current };
+      }
+    } else if (isReasoningEffortPlaceholder(request[field])) {
+      request[field] = value;
+    }
+  }
+}
+
 function applyConfiguredReasoningEffort(
   request: OpenAI.Chat.ChatCompletionCreateParams,
   capabilities: ResolvedReasoning | undefined,
@@ -225,27 +333,11 @@ function applyConfiguredReasoningEffort(
   const reasoning = asObject(loose['reasoning']);
   if (!reasoning || !('effort' in reasoning)) return request;
 
-  const requested = reasoning['effort'];
-  let effort = capabilities.efforts.find(
-    (candidate) => candidate === requested,
+  const effort = resolveProfilelessEffort(
+    capabilities,
+    reasoning['effort'],
+    loose['model'],
   );
-  // qwen4-max's documented contract clamps legacy tiers onto the declared
-  // ladder (medium -> high, max -> xhigh) instead of dropping them to the
-  // server default. Other profile-less declarations (including other qwen4*
-  // routes) keep their shipped drop semantics (the legacy no-re-tier contract).
-  if (
-    !effort &&
-    typeof requested === 'string' &&
-    REASONING_EFFORT_TIERS.includes(requested as ReasoningEffort) &&
-    String(loose['model'] ?? '')
-      .toLowerCase()
-      .startsWith('qwen4-max')
-  ) {
-    effort = clampReasoningEffort(
-      requested as ReasoningEffort,
-      capabilities.efforts,
-    );
-  }
   // GPT flattens after raw overrides merge in the provider.
   if (effort && getGptReasoningCapabilities(loose['model'] as string))
     return request;
@@ -543,6 +635,9 @@ export class NonSSEResponseError extends Error {
  */
 const PROVIDER_OUTPUT_BUDGET_KEYS = ['max_completion_tokens', 'max_new_tokens'];
 
+/** Output tokens a capped subscription thinking_budget leaves for the answer. */
+const SUBSCRIPTION_ANSWER_TOKENS = 8192;
+
 function hasProviderOutputBudgetKey(samplingParams: {
   [key: string]: unknown;
 }): boolean {
@@ -607,6 +702,7 @@ export class ContentGenerationPipeline {
   client: OpenAI;
   private contentGeneratorConfig: ContentGeneratorConfig;
   private readonly requiredThinkingModels = new Set<string>();
+  private readonly reasoningRewriteWarnedModels = new Set<string>();
   // Resolved once (config field > env > default) so the env read + any
   // invalid-value warning happen per pipeline, not per streaming request.
   private readonly streamIdleTimeoutMs: number;
@@ -1787,14 +1883,20 @@ export class ContentGenerationPipeline {
 
     if (thinkingMandatory) {
       const typed = providerRequest as unknown as Record<string, unknown>;
+      const isOpenRouter = isOpenRouterHostname(this.contentGeneratorConfig);
+      let shouldRestoreReasoning = false;
+      let strippedDisable = false;
       if (typed['enable_thinking'] === false) {
         delete typed['enable_thinking'];
+        strippedDisable = true;
       }
       // `reasoning_effort: 'none'` is the tiered family's canonical disable
       // shape (the provider canonicalizes the extra_body escape hatch into
       // it); a thinking-mandatory model rejects it like the boolean shapes.
       if (typed['reasoning_effort'] === 'none') {
         delete typed['reasoning_effort'];
+        shouldRestoreReasoning = true;
+        strippedDisable = true;
       }
       const thinking = asObject(typed['thinking']);
       if (thinking?.['type'] === 'disabled') {
@@ -1802,6 +1904,7 @@ export class ContentGenerationPipeline {
         delete remaining['type'];
         if (Object.keys(remaining).length > 0) typed['thinking'] = remaining;
         else delete typed['thinking'];
+        strippedDisable = true;
       }
       const chatTemplateKwargs = typed['chat_template_kwargs'] as
         | Record<string, unknown>
@@ -1814,6 +1917,45 @@ export class ContentGenerationPipeline {
         } else {
           delete typed['chat_template_kwargs'];
         }
+        strippedDisable = true;
+      }
+      if (request.config?.thinkingConfig?.includeThoughts !== false) {
+        const reasoning = asObject(typed['reasoning']);
+        const hasDisabledReasoning =
+          typed['reasoning'] === false ||
+          reasoning?.['enabled'] === false ||
+          reasoning?.['effort'] === 'none';
+        if (hasDisabledReasoning) {
+          const remaining = normalizeMandatoryReasoning(
+            reasoning ?? {},
+            mandatoryReasoningLadder(
+              String(typed['model'] ?? ''),
+              reasoningCapabilities,
+            ),
+          );
+          if (Object.keys(remaining).length > 0) {
+            typed['reasoning'] = remaining;
+          } else {
+            delete typed['reasoning'];
+          }
+          shouldRestoreReasoning = true;
+          strippedDisable = true;
+        }
+      }
+      if (
+        shouldRestoreReasoning &&
+        effectiveReasoning &&
+        request.config?.thinkingConfig?.includeThoughts !== false
+      ) {
+        restoreReasoningDefaults(
+          typed,
+          effectiveReasoning,
+          reasoningCapabilities,
+          isOpenRouter,
+        );
+      }
+      if (strippedDisable) {
+        this.warnMandatoryReasoningRewrite(typed);
       }
     }
 
@@ -1849,6 +1991,7 @@ export class ContentGenerationPipeline {
 
     // The subscription gateway uses budget fields, including after the generic
     // Qwen disable path above has selected a chat-template switch.
+    let injectedThinkingBudget = false;
     if (
       this.contentGeneratorConfig.authType === 'qwen-subscription' &&
       (reasoningDisabled || effectiveReasoning !== undefined)
@@ -1872,6 +2015,7 @@ export class ContentGenerationPipeline {
         effectiveReasoning.effort &&
         typed['thinking_budget'] === undefined
       ) {
+        injectedThinkingBudget = true;
         // qwen4-max's thinking_budget ladder differs from qwen3.8: the server
         // maps 1-4096->low, 4097-131072->high, 131073-262144->xhigh. Scoped to
         // qwen4-max so other qwen4* and qwen3.8 subscription models keep their
@@ -1945,6 +2089,28 @@ export class ContentGenerationPipeline {
         providerRequest.max_tokens = limit;
       }
       delete typed['max_output_tokens'];
+    }
+    // From qwen4 on, max_tokens caps thinking plus answer and the gateway
+    // rejects a thinking_budget above it (400). The window clamp can push
+    // max_tokens below the ladder budget before compaction runs (#17258), so
+    // fit the injected budget under the final output cap, keeping room for
+    // the answer.
+    const outputBudget = getWireOutputBudget(providerRequest);
+    const injectedBudget = typed['thinking_budget'];
+    if (
+      injectedThinkingBudget &&
+      model.startsWith('qwen4') &&
+      typeof injectedBudget === 'number' &&
+      outputBudget !== undefined
+    ) {
+      const answerRoom = Math.min(
+        SUBSCRIPTION_ANSWER_TOKENS,
+        Math.floor(outputBudget / 2),
+      );
+      typed['thinking_budget'] = Math.min(
+        injectedBudget,
+        outputBudget - answerRoom,
+      );
     }
     // An empty generated object can mark thinking as enabled internally. Any
     // provider-specific enable flag has been encoded by this point.
@@ -2058,17 +2224,25 @@ export class ContentGenerationPipeline {
         ...configSamplingParams,
         ...this.contentGeneratorConfig.extra_body,
       }['reasoning_effort'];
-      const samplingParams =
-        getGptReasoningCapabilities(
-          request.model || this.contentGeneratorConfig.model,
-        ) &&
+      // Both the OpenRouter sibling-preservation path and the GPT default path
+      // spread the same computed defaults under the raw sampling params, so
+      // resolve them at most once per request.
+      const needsReasoningDefaults =
         configSamplingParams['reasoning'] === undefined &&
-        (isReasoningEffortPlaceholder(
-          configSamplingParams['reasoning_effort'],
-        ) ||
-          isReasoningEffortPlaceholder(rawEffort))
-          ? { ...this.buildReasoningConfig(request), ...configSamplingParams }
-          : configSamplingParams;
+        (this.hasExplicitOpenRouterEffort(request.model) ||
+          (getGptReasoningCapabilities(
+            request.model || this.contentGeneratorConfig.model,
+          ) &&
+            (isReasoningEffortPlaceholder(
+              configSamplingParams['reasoning_effort'],
+            ) ||
+              isReasoningEffortPlaceholder(rawEffort))));
+      const samplingParams = {
+        ...(needsReasoningDefaults
+          ? this.buildReasoningConfig(request)
+          : undefined),
+        ...configSamplingParams,
+      };
       const requestMaxTokens = request.config?.maxOutputTokens;
       const maxTokens =
         reconcileMaxTokens(configSamplingParams.max_tokens, requestMaxTokens) ??
@@ -2115,6 +2289,27 @@ export class ContentGenerationPipeline {
     return params;
   }
 
+  /** Reports a stripped disable shape once per wire model, naming what ships. */
+  private warnMandatoryReasoningRewrite(
+    request: Record<string, unknown>,
+  ): void {
+    const model = String(request['model'] ?? this.contentGeneratorConfig.model);
+    if (this.reasoningRewriteWarnedModels.has(model)) return;
+    this.reasoningRewriteWarnedModels.add(model);
+    const nested = asObject(request['reasoning']);
+    const effort = nested?.['effort'] ?? request['reasoning_effort'];
+    const budget = nested?.['max_tokens'];
+    const outcome =
+      typeof effort === 'string' && effort
+        ? `reasoning effort '${effort}'`
+        : isPositiveReasoningBudget(budget)
+          ? `a reasoning budget of ${String(budget)} tokens`
+          : "the model's mandatory reasoning default";
+    debugLogger.warn(
+      `reasoning disable shape removed for ${model}: request uses ${outcome}`,
+    );
+  }
+
   private hasExplicitOpenRouterEffort(model?: string): boolean {
     return hasOpenRouterReasoningEffortOverride(
       this.config.cliConfig,
@@ -2140,27 +2335,40 @@ export class ContentGenerationPipeline {
     // configured reasoning object when explicitly enabled. This keeps provider- and
     // model-specific semantics intact while honoring request-level opt-out.
 
-    if (
-      request.config?.thinkingConfig?.includeThoughts === false ||
-      this.hasExplicitOpenRouterEffort(request.model)
-    ) {
+    if (request.config?.thinkingConfig?.includeThoughts === false) {
       return {};
     }
 
+    const model = request.model || this.contentGeneratorConfig.model;
+    const resolved = resolveReasoningForModel(
+      this.config.cliConfig,
+      this.contentGeneratorConfig,
+      request.model,
+    );
     const reasoning = getEffectiveReasoning(
-      {
-        ...this.contentGeneratorConfig,
-        model: request.model || this.contentGeneratorConfig.model,
-      },
-      resolveReasoningForModel(
-        this.config.cliConfig,
-        this.contentGeneratorConfig,
-        request.model,
-      ),
+      { ...this.contentGeneratorConfig, model },
+      resolved,
     );
 
     if (reasoning === false || reasoning === undefined) {
       return {};
+    }
+
+    if (this.hasExplicitOpenRouterEffort(request.model)) {
+      const flatEffort = {
+        ...this.contentGeneratorConfig.samplingParams,
+        ...this.contentGeneratorConfig.extra_body,
+      }['reasoning_effort'];
+      // Only a resolved capability knows which siblings this route accepts;
+      // a flat disable must not ship reasoning data that contradicts it.
+      if (
+        (!resolved && !getGptReasoningCapabilities(model)) ||
+        flatEffort === 'none' ||
+        getBuiltinDeepSeekReasoning({ ...this.contentGeneratorConfig, model })
+      )
+        return {};
+      const { effort: _effort, ...siblings } = reasoning;
+      return Object.keys(siblings).length ? { reasoning: siblings } : {};
     }
 
     return { reasoning };
