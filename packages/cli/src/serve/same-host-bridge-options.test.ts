@@ -1,0 +1,737 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const workflowReadGate = vi.hoisted(() => ({ hang: false }));
+vi.mock(
+  '@qwen-code/qwen-code-core/agents/workflow-snapshot.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/agents/workflow-snapshot.js')
+      >();
+    return {
+      ...actual,
+      listWorkflowSnapshotsInDir: ((
+        ...args: Parameters<typeof actual.listWorkflowSnapshotsInDir>
+      ) =>
+        workflowReadGate.hang
+          ? new Promise<never>(() => {})
+          : actual.listWorkflowSnapshotsInDir(
+              ...args,
+            )) as typeof actual.listWorkflowSnapshotsInDir,
+    };
+  },
+);
+import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import type { WorkflowSnapshot } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
+// Preload during Vitest collection so the first dynamic import inside
+// readLocalTranscriptPage does not spend the test timeout transforming the
+// replay graph under load (already allowlisted by check:serve-boundary).
+import '../acp-integration/session/history-replay-page.js';
+import {
+  createSameHostBridgeOptions,
+  mapLocalTranscriptReadError,
+} from './same-host-bridge-options.js';
+
+describe('createSameHostBridgeOptions', () => {
+  const dirsToCleanup: string[] = [];
+
+  afterEach(async () => {
+    for (const dir of dirsToCleanup.splice(0)) {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  async function makeTempDir(prefix: string): Promise<string> {
+    const dir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), prefix)),
+    );
+    dirsToCleanup.push(dir);
+    return dir;
+  }
+
+  function makeFakeFsFactory(sshWorkspace?: {
+    host: string;
+    directory: string;
+  }) {
+    return {
+      forContext: vi.fn(),
+      ...(sshWorkspace ? { sshWorkspace } : {}),
+    } as unknown as Parameters<
+      typeof createSameHostBridgeOptions
+    >[0]['fsFactory'];
+  }
+
+  it('disables same-host offload for SSH workspaces and injected custom fs factories', () => {
+    const sshOpts = createSameHostBridgeOptions({
+      workspaceCwd: '/tmp/ssh-ws',
+      fsFactory: makeFakeFsFactory({ host: 'remote', directory: '/srv/app' }),
+      allowSameHostToolWritesOutsideWorkspace: true,
+      isWorkspaceTrusted: () => true,
+      sessionRuntimeBaseDir: '/tmp/runtime',
+    });
+    expect(sshOpts.delegateReadTextFileToClient).toBe(false);
+    expect(sshOpts.stageLargeSameHostWrites).toBeUndefined();
+    expect(sshOpts.readLocalTranscriptPage).toBeUndefined();
+    expect(sshOpts.readLocalWorkflowHistory).toBeUndefined();
+
+    const customFsOpts = createSameHostBridgeOptions({
+      workspaceCwd: '/tmp/local-ws',
+      fsFactory: makeFakeFsFactory(),
+      allowSameHostToolWritesOutsideWorkspace: false,
+      isWorkspaceTrusted: () => true,
+      sessionRuntimeBaseDir: '/tmp/runtime',
+    });
+    expect(customFsOpts.stageLargeSameHostWrites).toBeUndefined();
+    expect(customFsOpts.readLocalTranscriptPage).toBeUndefined();
+    expect(customFsOpts.readLocalWorkflowHistory).toBeUndefined();
+  });
+
+  it('reads local transcript pages from disk and maps missing sessions to SessionNotFoundError', async () => {
+    const workspaceCwd = await makeTempDir('qws-same-host-ws-');
+    const runtimeBaseDir = await makeTempDir('qws-same-host-rt-');
+    const sessionId = '11111111-2222-4333-8444-555555555555';
+
+    const storage = new Storage(workspaceCwd, runtimeBaseDir);
+    const chatsDir = path.join(storage.getProjectDir(), 'chats');
+    await fs.mkdir(chatsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(chatsDir, `${sessionId}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'rec-1',
+        parentUuid: null,
+        sessionId,
+        timestamp: '2026-12-09T00:00:00.000Z',
+        type: 'user',
+        cwd: workspaceCwd,
+        version: '0.29.6',
+        message: { role: 'user', parts: [{ text: 'hello local transcript' }] },
+      })}\n`,
+      'utf8',
+    );
+
+    const opts = createSameHostBridgeOptions({
+      workspaceCwd,
+      fsFactory: makeFakeFsFactory(),
+      allowSameHostToolWritesOutsideWorkspace: true,
+      isWorkspaceTrusted: () => true,
+      sessionRuntimeBaseDir: runtimeBaseDir,
+    });
+    expect(opts.stageLargeSameHostWrites).toBe(true);
+    expect(opts.readLocalTranscriptPage).toBeDefined();
+
+    const page = await opts.readLocalTranscriptPage!({
+      sessionId,
+      direction: 'backward',
+      limit: 10,
+    });
+    expect(page.v).toBe(1);
+    expect(page.sessionId).toBe(sessionId);
+    expect(page.events.length).toBeGreaterThan(0);
+    expect(JSON.stringify(page.events)).toContain('hello local transcript');
+
+    await expect(
+      opts.readLocalTranscriptPage!({
+        sessionId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+        direction: 'backward',
+        limit: 10,
+      }),
+    ).rejects.toBeInstanceOf(SessionNotFoundError);
+  }, 30_000);
+
+  it('reads, anchors, caches, and invalidates local workflow history snapshots', async () => {
+    const workspaceCwd = await makeTempDir('qws-wf-ws-');
+    const effectiveCwd = await makeTempDir('qws-wf-eff-');
+    const runtimeBaseDir = await makeTempDir('qws-wf-rt-');
+
+    const wsWorkflowsDir = new Storage(
+      workspaceCwd,
+      runtimeBaseDir,
+    ).getWorkflowRunsDir();
+    const effWorkflowsDir = new Storage(
+      effectiveCwd,
+      runtimeBaseDir,
+    ).getWorkflowRunsDir();
+    await fs.mkdir(wsWorkflowsDir, { recursive: true });
+    await fs.mkdir(effWorkflowsDir, { recursive: true });
+
+    const makeSnapshot = (
+      runId: string,
+      description: string,
+      startTime: number,
+    ): WorkflowSnapshot => ({
+      runId,
+      workflowName: runId,
+      description,
+      meta: null,
+      status: 'completed',
+      script: '',
+      startTime,
+      endTime: startTime + 100,
+      phases: ['p1'],
+      phaseVisits: [],
+      dispatches: [],
+      agentsDispatched: 0,
+      agentsCompleted: 0,
+      agentsRespawned: 0,
+      tokensSpent: 0,
+      tokenBudgetTotal: null,
+      perPhaseTokens: [],
+      recentLogs: [],
+      events: [],
+    });
+
+    const wsFile = path.join(wsWorkflowsDir, 'wf_ws1.json');
+    const effFile = path.join(effWorkflowsDir, 'wf_eff1.json');
+    await fs.writeFile(
+      wsFile,
+      JSON.stringify(makeSnapshot('wf_ws1', 'workspace-run', 1000)),
+      'utf8',
+    );
+    await fs.writeFile(
+      effFile,
+      JSON.stringify(makeSnapshot('wf_eff1', 'effective-run', 2000)),
+      'utf8',
+    );
+
+    const opts = createSameHostBridgeOptions({
+      workspaceCwd,
+      fsFactory: makeFakeFsFactory(),
+      allowSameHostToolWritesOutsideWorkspace: true,
+      isWorkspaceTrusted: () => true,
+      sessionRuntimeBaseDir: runtimeBaseDir,
+    });
+
+    const firstWs = await opts.readLocalWorkflowHistory!({
+      workspaceCwd,
+      effectiveCwd,
+      anchor: 'workspace',
+    });
+    expect(firstWs.map((t) => t.id)).toEqual(['wf_ws1']);
+    expect(firstWs[0]?.isHistorical).toBe(true);
+
+    // Cache hit returns the exact cached array when disk signature is unchanged.
+    const secondWs = await opts.readLocalWorkflowHistory!({
+      workspaceCwd,
+      effectiveCwd,
+      anchor: 'workspace',
+    });
+    expect(secondWs).toBe(firstWs);
+
+    // Effective anchor resolves its distinct storage directory.
+    const effTasks = await opts.readLocalWorkflowHistory!({
+      workspaceCwd,
+      effectiveCwd,
+      anchor: 'effective',
+    });
+    expect(effTasks.map((t) => t.id)).toEqual(['wf_eff1']);
+
+    // Adding a file invalidates the cache immediately.
+    await fs.writeFile(
+      path.join(wsWorkflowsDir, 'wf_ws2.json'),
+      JSON.stringify(makeSnapshot('wf_ws2', 'workspace-run-2', 3000)),
+      'utf8',
+    );
+    const updatedWs = await opts.readLocalWorkflowHistory!({
+      workspaceCwd,
+      effectiveCwd,
+      anchor: 'workspace',
+    });
+    expect(updatedWs).not.toBe(firstWs);
+    expect(updatedWs.map((t) => t.id)).toEqual(['wf_ws2', 'wf_ws1']);
+
+    // Atomic same-size / same-mtime rename replacement (different inode) invalidates cache.
+    const sameLenOrig = makeSnapshot('wf_ws1', 'workspace-run-A', 1000);
+    const sameLenNext = makeSnapshot('wf_ws1', 'workspace-run-B', 1000);
+    const origJson = JSON.stringify(sameLenOrig);
+    const nextJson = JSON.stringify(sameLenNext);
+    expect(Buffer.byteLength(nextJson, 'utf8')).toBe(
+      Buffer.byteLength(origJson, 'utf8'),
+    );
+    await fs.writeFile(wsFile, origJson, 'utf8');
+    const origStat = await fs.stat(wsFile);
+    const beforeIno = await opts.readLocalWorkflowHistory!({
+      workspaceCwd,
+      effectiveCwd,
+      anchor: 'workspace',
+    });
+    expect(beforeIno.find((t) => t.id === 'wf_ws1')?.description).toBe(
+      'workspace-run-A',
+    );
+    const tempReplacement = path.join(wsWorkflowsDir, '.wf_ws1.tmp');
+    await fs.writeFile(tempReplacement, nextJson, 'utf8');
+    await fs.utimes(tempReplacement, origStat.atime, origStat.mtime);
+    await fs.rename(tempReplacement, wsFile);
+    const afterStat = await fs.stat(wsFile);
+    expect(afterStat.ino).not.toBe(origStat.ino);
+    expect(afterStat.size).toBe(origStat.size);
+    const afterIno = await opts.readLocalWorkflowHistory!({
+      workspaceCwd,
+      effectiveCwd,
+      anchor: 'workspace',
+    });
+    expect(afterIno).not.toBe(beforeIno);
+    expect(afterIno.find((t) => t.id === 'wf_ws1')?.description).toBe(
+      'workspace-run-B',
+    );
+
+    // Transient non-ENOENT readdir error (real EACCES on POSIX non-root) preserves cached tasks.
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      await fs.chmod(wsWorkflowsDir, 0o000);
+      try {
+        const onTransientError = await opts.readLocalWorkflowHistory!({
+          workspaceCwd,
+          effectiveCwd,
+          anchor: 'workspace',
+        });
+        expect(onTransientError).toBe(afterIno);
+      } finally {
+        await fs.chmod(wsWorkflowsDir, 0o700);
+      }
+    }
+
+    // Deleting all files clears cache and returns empty array.
+    await fs.rm(wsFile);
+    await fs.rm(path.join(wsWorkflowsDir, 'wf_ws2.json'));
+    const emptyWs = await opts.readLocalWorkflowHistory!({
+      workspaceCwd,
+      effectiveCwd,
+      anchor: 'workspace',
+    });
+    expect(emptyWs).toEqual([]);
+  });
+
+  it('preserves child error taxonomy (ENOENT with cursor/snapshot -> -32010, invalid cursor -> -32602) and honors shouldFinalizeDangling double-sampling', async () => {
+    const workspaceCwd = await makeTempDir('qws-err-tax-ws-');
+    const runtimeBaseDir = await makeTempDir('qws-err-tax-rt-');
+    const sessionId = '33333333-4444-4555-8666-777777777777';
+
+    const opts = createSameHostBridgeOptions({
+      workspaceCwd,
+      fsFactory: makeFakeFsFactory(),
+      allowSameHostToolWritesOutsideWorkspace: true,
+      isWorkspaceTrusted: () => true,
+      sessionRuntimeBaseDir: runtimeBaseDir,
+    });
+
+    const storage = new Storage(workspaceCwd, runtimeBaseDir);
+    const chatsDir = path.join(storage.getProjectDir(), 'chats');
+    await fs.mkdir(chatsDir, { recursive: true });
+    const jsonlPath = path.join(chatsDir, `${sessionId}.jsonl`);
+    await fs.writeFile(
+      jsonlPath,
+      [
+        JSON.stringify({
+          uuid: 'u-1',
+          parentUuid: null,
+          sessionId,
+          timestamp: '2026-12-09T00:00:00.000Z',
+          type: 'user',
+          cwd: workspaceCwd,
+          version: '0.29.7',
+          message: { role: 'user', parts: [{ text: 'run tool' }] },
+        }),
+        JSON.stringify({
+          uuid: 'a-1',
+          parentUuid: 'u-1',
+          sessionId,
+          timestamp: '2026-12-09T00:00:01.000Z',
+          type: 'assistant',
+          cwd: workspaceCwd,
+          version: '0.29.7',
+          message: {
+            role: 'model',
+            parts: [
+              {
+                functionCall: {
+                  id: 'call-dangling-1',
+                  name: 'read_file',
+                  args: { file_path: '/tmp/a.txt' },
+                },
+              },
+            ],
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    // Invalid cursor maps to -32602 invalid_transcript_cursor.
+    await expect(
+      opts.readLocalTranscriptPage!({
+        sessionId,
+        cursor: 'not-a-valid-cursor',
+        limit: 10,
+      }),
+    ).rejects.toMatchObject({
+      code: -32602,
+      data: { errorKind: 'invalid_transcript_cursor' },
+    });
+
+    // Double-sample guard: returning true before read and false after read
+    // must keep the dangling tool_call non-finalized (kills single-sample mutant).
+    let sampleCount = 0;
+    const midTurnPage = await opts.readLocalTranscriptPage!(
+      { sessionId, direction: 'backward', limit: 10 },
+      {
+        shouldFinalizeDangling: () => {
+          sampleCount += 1;
+          return sampleCount === 1;
+        },
+      },
+    );
+    expect(sampleCount).toBe(2);
+    const midTurnHasFailedUpdate = midTurnPage.events.some((e) => {
+      const data = e.data as Record<string, unknown>;
+      return (
+        data?.['sessionUpdate'] === 'tool_call_update' &&
+        data?.['toolCallId'] === 'call-dangling-1' &&
+        data?.['status'] === 'failed'
+      );
+    });
+    expect(midTurnHasFailedUpdate).toBe(false);
+
+    // R2-7: the mirrored pair (false -> true) is what kills a reduction to
+    // the after-sample alone — a tool call settling between the samples must
+    // not be finalized on this page either.
+    let mirroredCount = 0;
+    const mirroredPage = await opts.readLocalTranscriptPage!(
+      { sessionId, direction: 'backward', limit: 10 },
+      {
+        shouldFinalizeDangling: () => {
+          mirroredCount += 1;
+          return mirroredCount !== 1;
+        },
+      },
+    );
+    expect(mirroredCount).toBe(2);
+    expect(
+      mirroredPage.events.some((e) => {
+        const data = e.data as Record<string, unknown>;
+        return (
+          data?.['sessionUpdate'] === 'tool_call_update' &&
+          data?.['toolCallId'] === 'call-dangling-1'
+        );
+      }),
+    ).toBe(false);
+
+    // Positive control: returning true on both samples finalizes the dangling tool_call.
+    const idlePage = await opts.readLocalTranscriptPage!(
+      { sessionId, direction: 'backward', limit: 10 },
+      { shouldFinalizeDangling: () => true },
+    );
+    const idleHasFailedUpdate = idlePage.events.some((e) => {
+      const data = e.data as Record<string, unknown>;
+      return (
+        data?.['sessionUpdate'] === 'tool_call_update' &&
+        data?.['toolCallId'] === 'call-dangling-1' &&
+        data?.['status'] === 'failed'
+      );
+    });
+    expect(idleHasFailedUpdate).toBe(true);
+
+    // R1-2: lightweight replay config populates tool_call kind !== 'other'
+    // and non-empty locations from the built-in tool registry.
+    const toolCallEvent = idlePage.events.find((e) => {
+      const data = e.data as Record<string, unknown>;
+      return (
+        data?.['sessionUpdate'] === 'tool_call' &&
+        data?.['toolCallId'] === 'call-dangling-1'
+      );
+    });
+    expect(toolCallEvent).toBeDefined();
+    const toolCallData = toolCallEvent!.data as Record<string, unknown>;
+    expect(toolCallData['kind']).toBe('read');
+    expect(toolCallData['locations']).toEqual([
+      { path: '/tmp/a.txt', line: null },
+    ]);
+
+    // R1-9: two-page cursor pagination advances to record #2 without duplicating page #1.
+    const firstPage = await opts.readLocalTranscriptPage!({
+      sessionId,
+      limit: 1,
+    });
+    expect(firstPage.nextCursor).toBeDefined();
+    expect(JSON.stringify(firstPage.events)).toContain('run tool');
+    const secondPage = await opts.readLocalTranscriptPage!({
+      sessionId,
+      cursor: firstPage.nextCursor!,
+      limit: 1,
+    });
+    expect(JSON.stringify(secondPage.events)).toContain('call-dangling-1');
+    expect(JSON.stringify(secondPage.events)).not.toContain('run tool');
+
+    // Obtain a real signed pagination cursor, remove the transcript file to trigger real ENOENT,
+    // and assert cursor-bearing ENOENT maps to -32010 transcript_snapshot_unavailable while
+    // anchor-less ENOENT still maps to SessionNotFoundError.
+    await fs.rm(jsonlPath);
+
+    await expect(
+      opts.readLocalTranscriptPage!({
+        sessionId,
+        cursor: firstPage.nextCursor!,
+        limit: 1,
+      }),
+    ).rejects.toMatchObject({
+      code: -32010,
+      data: { errorKind: 'transcript_snapshot_unavailable', sessionId },
+    });
+
+    await expect(
+      opts.readLocalTranscriptPage!({
+        sessionId,
+        direction: 'backward',
+        limit: 1,
+      }),
+    ).rejects.toBeInstanceOf(SessionNotFoundError);
+  });
+});
+
+describe('mapLocalTranscriptReadError', () => {
+  const sessionId = '99999999-8888-4777-8666-555555555555';
+
+  async function makeDeps() {
+    const reader = await import(
+      '@qwen-code/qwen-code-core/services/session-transcript-reader.js'
+    );
+    const sdk = await import('@agentclientprotocol/sdk');
+    const errors = await import('@qwen-code/acp-bridge/bridgeErrors');
+    return {
+      reader,
+      deps: {
+        ...reader,
+        RequestError: sdk.RequestError,
+        SessionNotFoundError: errors.SessionNotFoundError,
+      },
+    };
+  }
+
+  it('maps every error class to its own code and errorKind', async () => {
+    const { reader, deps } = await makeDeps();
+    const req = { sessionId };
+    const map = (error: unknown) =>
+      mapLocalTranscriptReadError(
+        error,
+        req,
+        deps as unknown as Parameters<typeof mapLocalTranscriptReadError>[2],
+      );
+
+    expect(map(new reader.InvalidSessionTranscriptCursorError())).toMatchObject(
+      {
+        code: -32602,
+        data: { errorKind: 'invalid_transcript_cursor' },
+      },
+    );
+    expect(
+      map(new reader.InvalidSessionTranscriptTurnAnchorError()),
+    ).toMatchObject({
+      code: -32602,
+      data: { errorKind: 'invalid_turn_anchor' },
+    });
+    expect(map(new RangeError('limit out of range'))).toMatchObject({
+      code: -32602,
+      data: { errorKind: 'invalid_transcript_limit' },
+    });
+    expect(
+      map(new reader.SessionTranscriptSnapshotUnavailableError(sessionId)),
+    ).toMatchObject({
+      code: -32010,
+      data: { errorKind: 'transcript_snapshot_unavailable', sessionId },
+    });
+    expect(
+      map(new reader.SessionTranscriptTooLargeError(sessionId, 900, 500)),
+    ).toMatchObject({
+      code: -32011,
+      data: {
+        errorKind: 'transcript_too_large',
+        snapshotSize: 900,
+        maxBytes: 500,
+      },
+    });
+    // Non-default dimension carries the conditional wire fields the client
+    // uses for retry / re-anchor guidance; checked-in producers throw this
+    // shape (index + measuredBytes + retryable), not the snapshot default.
+    expect(
+      map(
+        new reader.SessionTranscriptTooLargeError(sessionId, 900, 500, {
+          dimension: 'index',
+          measuredBytes: 250,
+          retryable: true,
+        }),
+      ),
+    ).toMatchObject({
+      code: -32011,
+      data: {
+        errorKind: 'transcript_too_large',
+        dimension: 'index',
+        measuredBytes: 250,
+        retryable: true,
+      },
+    });
+    expect(
+      map(new reader.SessionTranscriptPageTooLargeError(sessionId, 800, 400)),
+    ).toMatchObject({
+      code: -32012,
+      data: {
+        errorKind: 'transcript_page_too_large',
+        pageBytes: 800,
+        maxBytes: 400,
+      },
+    });
+  });
+
+  it('splits ENOENT by anchor: cursor and snapshot re-anchor, unanchored is a missing session', async () => {
+    const { deps } = await makeDeps();
+    const enoent = Object.assign(new Error('missing'), { code: 'ENOENT' });
+    const map = (req: {
+      sessionId: string;
+      cursor?: string;
+      snapshot?: string;
+    }) =>
+      mapLocalTranscriptReadError(
+        enoent,
+        req,
+        deps as unknown as Parameters<typeof mapLocalTranscriptReadError>[2],
+      );
+
+    expect(map({ sessionId, cursor: 'c1' })).toMatchObject({
+      code: -32010,
+      data: { errorKind: 'transcript_snapshot_unavailable' },
+    });
+    // Snapshot-only anchoring must re-anchor too; dropping the snapshot term
+    // from the mapper turns this into SessionNotFoundError.
+    expect(map({ sessionId, snapshot: 's1' })).toMatchObject({
+      code: -32010,
+      data: { errorKind: 'transcript_snapshot_unavailable' },
+    });
+    expect(map({ sessionId })).toBeInstanceOf(SessionNotFoundError);
+  });
+});
+
+describe('local workflow history read bound', () => {
+  it('fails on the bound instead of hanging when the workflow directory read stalls', async () => {
+    const workspaceCwd = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-hang-ws-')),
+    );
+    const runtimeBaseDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-hang-rt-')),
+    );
+    try {
+      const storage = new Storage(workspaceCwd, runtimeBaseDir);
+      const wfDir = storage.getWorkflowRunsDir();
+      await fs.mkdir(wfDir, { recursive: true });
+      await fs.writeFile(
+        path.join(wfDir, 'wf_aa000000.json'),
+        JSON.stringify({ runId: 'wf_aa000000' }),
+        'utf8',
+      );
+      const opts = createSameHostBridgeOptions({
+        workspaceCwd,
+        fsFactory: (() => {}) as never,
+        allowSameHostToolWritesOutsideWorkspace: true,
+        isWorkspaceTrusted: () => true,
+        sessionRuntimeBaseDir: runtimeBaseDir,
+      });
+      workflowReadGate.hang = true;
+      vi.useFakeTimers();
+      try {
+        let captured: unknown;
+        const pending = opts.readLocalWorkflowHistory!({
+          workspaceCwd,
+          effectiveCwd: workspaceCwd,
+          anchor: 'workspace',
+        }).catch((error: unknown) => {
+          captured = error;
+        });
+        await vi.advanceTimersByTimeAsync(60_000);
+        await pending;
+        expect(captured).toMatchObject({
+          data: { errorKind: 'workflow_history_timeout' },
+        });
+      } finally {
+        vi.useRealTimers();
+        workflowReadGate.hang = false;
+      }
+    } finally {
+      await fs.rm(workspaceCwd, { recursive: true, force: true });
+      await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('local workflow history cache vs readability', () => {
+  it('re-reads a snapshot that was skipped while unreadable once it becomes readable', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const workspaceCwd = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-mode-ws-')),
+    );
+    const runtimeBaseDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-mode-rt-')),
+    );
+    const wfDir = new Storage(
+      workspaceCwd,
+      runtimeBaseDir,
+    ).getWorkflowRunsDir();
+    await fs.mkdir(wfDir, { recursive: true });
+    const file = path.join(wfDir, 'wf_aa000001.json');
+    await fs.writeFile(
+      file,
+      JSON.stringify({
+        runId: 'wf_aa000001',
+        workflowName: 'mode-flip',
+        description: 'mode-flip',
+        meta: null,
+        status: 'completed',
+        script: '',
+        startTime: 1,
+        endTime: 2,
+        phases: [],
+        phaseVisits: [],
+        dispatches: [],
+        agentsDispatched: 0,
+        agentsCompleted: 0,
+        agentsRespawned: 0,
+        tokensSpent: 0,
+        tokenBudgetTotal: null,
+        perPhaseTokens: [],
+        recentLogs: [],
+        events: [],
+      }),
+      'utf8',
+    );
+    const opts = createSameHostBridgeOptions({
+      workspaceCwd,
+      fsFactory: (() => {}) as never,
+      allowSameHostToolWritesOutsideWorkspace: true,
+      isWorkspaceTrusted: () => true,
+      sessionRuntimeBaseDir: runtimeBaseDir,
+    });
+    const read = () =>
+      opts.readLocalWorkflowHistory!({
+        workspaceCwd,
+        effectiveCwd: workspaceCwd,
+        anchor: 'workspace',
+      });
+    try {
+      await fs.chmod(file, 0o000);
+      expect(await read()).toEqual([]);
+      // ino/mtimeNs/size are unchanged by chmod; only ctime moves.
+      await fs.chmod(file, 0o644);
+      const after = await read();
+      expect(after.map((t) => t.id)).toContain('wf_aa000001');
+    } finally {
+      await fs.chmod(file, 0o644).catch(() => {});
+      await fs.rm(workspaceCwd, { recursive: true, force: true });
+      await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+    }
+  });
+});

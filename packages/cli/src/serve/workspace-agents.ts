@@ -22,7 +22,7 @@ import { SubagentManager } from '@qwen-code/qwen-code-core/subagents/subagent-ma
 import {
   redactMcpServersSetting,
   restoreRedactedMcpServersSetting,
-} from '../config/mcp-server-secrets.js';
+} from '@qwen-code/serve/support/config/mcp-server-secrets.js';
 import { loadSettings } from '../config/settings.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 import { isServeDebugMode } from './debug-mode.js';

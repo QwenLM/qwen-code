@@ -77,7 +77,7 @@ const laterTurns = Array.from({ length: 6 }, (_, index) =>
 async function openSession(
   page: Page,
   testInfo: TestInfo,
-  tasks: DaemonSessionWorkflowTaskStatus[],
+  tasks: Array<DaemonSessionWorkflowTaskStatus | DaemonSessionShellTaskStatus>,
   events: DaemonEvent[] = [
     userTextEvent('Review my change and fix what you find.', { id: 1 }),
     toolCallEvent(

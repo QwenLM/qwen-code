@@ -478,6 +478,27 @@ import {
 } from '../memory/prompt.js';
 import { CommitAttributionService } from '../services/commitAttribution.js';
 import { isSafeModeEnv } from '../utils/safe-mode.js';
+import {
+  GOAL_MAX_ACTIVE_MINUTES_CAP,
+  GOAL_MAX_TURNS_CAP,
+  isValidGoalMaxActiveMinutes,
+  isValidGoalMaxTurns,
+  isValidGoalTokenBudget,
+  normalizeGoalMaxActiveMinutes,
+  normalizeGoalMaxTurns,
+  normalizeGoalTokenBudget,
+} from './goal-limits.js';
+export {
+  GOAL_MAX_ACTIVE_MINUTES_CAP,
+  GOAL_MAX_TURNS_CAP,
+  GOAL_TOKEN_BUDGET_CAP,
+  isValidGoalMaxActiveMinutes,
+  isValidGoalMaxTurns,
+  isValidGoalTokenBudget,
+  normalizeGoalMaxActiveMinutes,
+  normalizeGoalMaxTurns,
+  normalizeGoalTokenBudget,
+} from './goal-limits.js';
 
 const gitCoAuthorLogger = createDebugLogger('GIT_CO_AUTHOR');
 const memoryPressureConfigLogger = createDebugLogger('MEMORY_PRESSURE');
@@ -944,6 +965,8 @@ export interface ExtensionInstallMetadata {
     | 'archive-url'
     | 'snapshot';
   installId?: string;
+  /** Deterministic version locator key for multi-version store entries. */
+  versionKey?: string;
   credentialPersistence?: 'stored';
   originSource?: ExtensionOriginSource;
   releaseTag?: string; // Only present for github-release and npm installs.
@@ -1917,121 +1940,6 @@ export function validateMaxSessionTurns(value: number | undefined): number {
     );
   }
   return resolved;
-}
-
-/**
- * Resolves the operator's Goal token budget setting to the grant the Goal
- * runtime arms on each new Goal.
- *
- * A positive integer is the grant. `0` opts out -- the runtime treats a
- * non-finite grant as "arm nothing", and a Goal with no `tokenBudget` field
- * runs unbounded, so the opt-out never has to persist `Infinity`. `-1` is an
- * alias for `0`, matching the sibling budget settings where `-1` means
- * unlimited. Anything else (absent, other negative, fractional, NaN,
- * non-number) is the default; the caller decides whether that deserves a
- * warning via `isValidGoalTokenBudget`.
- */
-export function normalizeGoalTokenBudget(value: unknown): number {
-  if (value === 0 || value === -1) return Number.POSITIVE_INFINITY;
-  return isValidGoalTokenBudget(value) ? value : GOAL_DEFAULT_TOKEN_BUDGET;
-}
-
-/**
- * Largest accepted `model.goalTokenBudget`: 10x the built-in default.
- *
- * The bound is a typo guard, not a policy on long runs. The population for
- * this setting is exactly "people typing zeros into a safety bound", and a
- * silent extra zero disarms the runaway-spend guard the setting exists for;
- * an operator who genuinely wants more autonomy than 300M tokens per window
- * has the explicit opt-out (`0`/`-1`) instead. Values above the cap fall
- * back to the default and land in the debug log like every other invalid
- * value.
- */
-export const GOAL_TOKEN_BUDGET_CAP = 10 * GOAL_DEFAULT_TOKEN_BUDGET;
-
-/**
- * True for the values `normalizeGoalTokenBudget` honours (`-1` as the
- * opt-out alias for `0`, positives up to `GOAL_TOKEN_BUDGET_CAP`); false for
- * the values that fall back to the default.
- */
-export function isValidGoalTokenBudget(value: unknown): value is number {
-  return (
-    typeof value === 'number' &&
-    Number.isInteger(value) &&
-    (value === -1 || (value >= 0 && value <= GOAL_TOKEN_BUDGET_CAP))
-  );
-}
-
-/**
- * Largest accepted `model.goalMaxTurns`.
- *
- * A typo guard on the same reasoning as `GOAL_TOKEN_BUDGET_CAP`, sized well
- * above any cadence a user would ask for by hand: a Goal that genuinely
- * wants more turns than this wants no turn ceiling, which is the default.
- */
-export const GOAL_MAX_TURNS_CAP = 10_000;
-
-/**
- * Largest accepted `model.goalMaxActiveMinutes`: one week of active time.
- *
- * Active time accrues while the Goal stays active in a running process, so a
- * week of it is already far past any single authorization a user would grant
- * deliberately.
- */
-export const GOAL_MAX_ACTIVE_MINUTES_CAP = 7 * 24 * 60;
-
-/**
- * True for the values `normalizeGoalMaxTurns` honours: `0` and its alias `-1`
- * for no ceiling, or a positive integer up to `GOAL_MAX_TURNS_CAP`.
- */
-export function isValidGoalMaxTurns(value: unknown): value is number {
-  return (
-    typeof value === 'number' &&
-    Number.isInteger(value) &&
-    (value === -1 || (value >= 0 && value <= GOAL_MAX_TURNS_CAP))
-  );
-}
-
-/**
- * Resolves the operator's Goal turn budget to the grant the runtime arms.
- *
- * Unlike the token budget, the default is no ceiling: a turn budget is a
- * cadence a user asks for, not a runaway-spend guard every Goal needs, so an
- * absent or invalid setting arms nothing rather than falling back to a
- * number nobody chose. Direct Config embedders may use `0` or `-1` as an
- * opt-out; the CLI rejects `0` as a likely typo before this layer. The runtime
- * spells "arm nothing" as a non-finite grant.
- */
-export function normalizeGoalMaxTurns(value: unknown): number {
-  if (!isValidGoalMaxTurns(value) || value === -1 || value === 0) {
-    return Number.POSITIVE_INFINITY;
-  }
-  return value;
-}
-
-/**
- * True for the values `normalizeGoalMaxActiveMinutes` honours: `0` and its
- * alias `-1` for no ceiling, or a positive integer up to
- * `GOAL_MAX_ACTIVE_MINUTES_CAP`.
- */
-export function isValidGoalMaxActiveMinutes(value: unknown): value is number {
-  return (
-    typeof value === 'number' &&
-    Number.isInteger(value) &&
-    (value === -1 || (value >= 0 && value <= GOAL_MAX_ACTIVE_MINUTES_CAP))
-  );
-}
-
-/**
- * Resolves the host's Goal active-time budget to the grant the runtime arms,
- * in milliseconds. Defaults to no ceiling, exactly like
- * `normalizeGoalMaxTurns`.
- */
-export function normalizeGoalMaxActiveMinutes(value: unknown): number {
-  if (!isValidGoalMaxActiveMinutes(value) || value === -1 || value === 0) {
-    return Number.POSITIVE_INFINITY;
-  }
-  return value * 60_000;
 }
 
 function validateMaxToolCallsPerTurn(value: number | undefined): number {
@@ -3467,6 +3375,9 @@ export class Config {
   private readonly approvalModeChangeListeners = new Set<
     (mode: ApprovalMode, prePlanMode: ApprovalMode | undefined) => void
   >();
+  // True on the Config that first claimed the process-global
+  // QWEN_CODE_SESSION_ID slot; only it may rotate that env in startNewSession.
+  private readonly ownsSessionEnvSlot: boolean = false;
   // True on the Config that claimed the process-global QWEN_CODE_MODEL slot
   // (first in this process); gates the global write in publishModelEnv so no
   // other instance updates it. Per-session publishing is not gated on it.
@@ -3509,6 +3420,7 @@ export class Config {
     if (!sessionEnvClaimed && process.env) {
       process.env['QWEN_CODE_SESSION_ID'] = this.sessionId;
       sessionEnvClaimed = true;
+      this.ownsSessionEnvSlot = true;
     }
     this.sessionData = params.sessionData;
     this.sessionRestoreProjectionSource = params.sessionRestoreProjectionSource;
@@ -6862,17 +6774,25 @@ export class Config {
       logSessionEnd(this);
     }
     this.sessionId = nextSessionId;
-    // Unconditional: startNewSession is only called on the canonical Config
-    // instance (the one that already claimed via sessionEnvClaimed), so this
-    // correctly updates the env var to reflect the new active session.
-    if (process.env) {
+    // Only the Config that claimed the process-global slot outside any daemon
+    // `sessionIdContext` may rotate `process.env.QWEN_CODE_SESSION_ID`; daemon
+    // sessions resolve their id via `sessionIdContext` so rotating one session
+    // must not clobber the process-wide fallback seen by sibling sessions.
+    if (
+      this.ownsSessionEnvSlot &&
+      process.env &&
+      sessionIdContext.getStore() === undefined
+    ) {
       process.env['QWEN_CODE_SESSION_ID'] = this.sessionId;
     }
-    // Re-key the per-session model registry onto the new session id. Without
-    // this the entry stays keyed on the outgoing id, so after /clear (or
-    // /reset, /new, /resume) a non-owner Config's subprocesses resolve the
-    // model by the new id, miss, and fall back to another session's value.
-    // Drop the orphaned entry too — shutdown only unregisters the current id.
+    // Re-key the per-session project-dir and model registries onto the new
+    // session id, else after /clear (/reset, /new, /resume) subprocesses of a
+    // non-owner Config miss and fall back to a sibling's values. Drop the
+    // orphaned entries too: shutdown only unregisters the current id.
+    if (this.sessionProjectDirRegistered) {
+      unregisterSessionProjectDir(previousSessionId);
+      registerSessionProjectDir(this.sessionId, this.storage.getProjectDir());
+    }
     unregisterSessionModel(previousSessionId);
     this.publishModelEnv();
     this.sessionData = sessionData;
@@ -7245,11 +7165,10 @@ export class Config {
         // folder this session left. Unlike the /clear path, `name`
         // follows: it is derived from the directory's basename, which is
         // exactly what changed here.
+        const projectRoot = this.storage.getProjectRoot();
+        const name = deriveSessionName(workDir, sessionId);
         await patchSessionRecord(
-          {
-            cwd: workDir,
-            name: deriveSessionName(workDir, sessionId),
-          },
+          { cwd: workDir, projectRoot, name },
           this.sessionRegistrySlot,
         );
       });
@@ -9438,20 +9357,20 @@ export class Config {
     const mcpServers = { ...(this.mcpServers || {}) };
     const extensions = this.getActiveExtensions();
     for (const extension of extensions) {
-      Object.entries(extension.config.mcpServers || {}).forEach(
-        ([key, server]) => {
-          if (mcpServers[key]) return;
-          mcpServers[key] = {
-            ...server,
-            extensionName: extension.config.name,
-            ...(extension.artifactGeneration !== undefined
-              ? {
-                  extensionArtifactRevision: `${extension.id}:${extension.artifactGeneration}`,
-                }
-              : {}),
-          };
-        },
-      );
+      Object.entries(
+        this.extensionManager.getRuntimeMcpServers(extension) ?? {},
+      ).forEach(([key, server]) => {
+        if (mcpServers[key]) return;
+        mcpServers[key] = {
+          ...server,
+          extensionName: extension.config.name,
+          ...(extension.artifactGeneration !== undefined
+            ? {
+                extensionArtifactRevision: `${extension.id}:${extension.artifactGeneration}`,
+              }
+            : {}),
+        };
+      });
     }
 
     // T2.8 — runtime layer wins over settings + extensions (shadow semantics)

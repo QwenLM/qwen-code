@@ -123,7 +123,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const showFooter =
     !!content &&
     !blankAgentReply &&
-    (!isStreaming || hookTurn !== undefined) &&
+    !isStreaming &&
     (showFooterActions ||
       hookTurn !== undefined ||
       (turnSources?.length ?? 0) > 0) &&

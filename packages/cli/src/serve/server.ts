@@ -71,7 +71,7 @@ import type {
   DeviceFlowProvider,
   DeviceFlowRegistry,
 } from './auth/device-flow.js';
-import { createBridgeFileSystemAdapter } from './bridge-file-system-adapter.js';
+import { createSameHostBridgeOptions } from './same-host-bridge-options.js';
 import { createDaemonStatusProvider } from './daemon-status-provider.js';
 import { createWorkspaceProvidersStatusProvider } from './workspace-providers-status.js';
 import { createWorkspaceSkillsStatusProvider } from './workspace-skills-status.js';
@@ -458,7 +458,7 @@ import { registerA2ATransportRoutes } from './routes/a2a.js';
 import type {
   ChannelDeliveryAccepted,
   ChannelDeliveryRequest,
-} from '../runtime/channel-delivery-ipc.js';
+} from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
 import type { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 import {
   parseChannelWebhookConfigLenient,
@@ -1669,12 +1669,12 @@ export function createServeApp(
         // Wire the production status provider so direct embeds / tests
         // that don't inject `deps.bridge` get daemon env + preflight cells.
         statusProvider,
-        delegateReadTextFileToClient: false,
-        // Final ACP text writes remain delegated. Workspace writes use WFS;
-        // marked same-host tool writes may use the factory's host writer.
-        // Unexpected delegated reads still fail closed at the WFS boundary.
-        fileSystem: createBridgeFileSystemAdapter(fsFactory, {
+        ...createSameHostBridgeOptions({
+          workspaceCwd: boundWorkspace,
+          fsFactory,
           allowSameHostToolWritesOutsideWorkspace: deps.fsFactory === undefined,
+          isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+          sessionRuntimeBaseDir: Storage.getRuntimeBaseDir(),
         }),
         // Reverse tool channel: answer the child's `client_mcp/message`
         // ext-method by reaching the WS connection that hosts the named server.
@@ -2827,6 +2827,16 @@ export function createServeApp(
     opts.profile === 'hosted-harness'
       ? createHostedHarnessContract(opts.hostedHarnessCapabilityDigest!)
       : undefined;
+  // Must precede the Hosted routes: a Hosted turn's trace parent is this span.
+  app.use(
+    daemonTelemetryMiddleware(
+      createDaemonTelemetryWorkspaceResolver(
+        workspaceRegistry,
+        primaryBoundWorkspace,
+      ),
+      deps.recordDaemonRequest,
+    ),
+  );
   installHostedHarnessContractMiddleware(app, hostedHarness);
   let stopHostedPackagePreparation: (() => Promise<void>) | undefined;
   let stopHostedWorkPoll: (() => Promise<void>) | undefined;
@@ -2995,16 +3005,6 @@ export function createServeApp(
     requireAuth: opts.requireAuth === true,
     trustedLoopbackMode,
   });
-
-  app.use(
-    daemonTelemetryMiddleware(
-      createDaemonTelemetryWorkspaceResolver(
-        workspaceRegistry,
-        primaryBoundWorkspace,
-      ),
-      deps.recordDaemonRequest,
-    ),
-  );
 
   const buildWorkspaceCtx = createBuildWorkspaceCtx(primaryBoundWorkspace);
   registerSshWorkspaceBoundary(app, workspaceRegistry);

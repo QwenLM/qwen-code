@@ -35,6 +35,7 @@ import {
 import { ChatEditor, type ComposerToolbarAction } from './ChatEditor';
 import type { ComposerIntegrations } from './composer/composer-integrations';
 import styles from './ChatEditor.module.css';
+import type { LiveVoiceButtonHandle } from '../live/LiveVoiceButton';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
   WebShellUnavailableModel,
@@ -219,6 +220,15 @@ const uploadWorkspaceState = vi.hoisted(() => ({
 
 const voiceButtonState = vi.hoisted(() => ({
   onActiveChange: undefined as ((active: boolean) => void) | undefined,
+  onAvailableChange: undefined as ((available: boolean) => void) | undefined,
+  onInsert: undefined as
+    | ((text: string, options?: { focus?: boolean }) => void)
+    | undefined,
+  onSend: undefined as (() => void) | undefined,
+  onSendTranscript: undefined as ((text: string) => void) | undefined,
+  sessionKey: undefined as string | undefined,
+  portalContainer: undefined as HTMLElement | null | undefined,
+  portalVariant: undefined as 'collapsed' | undefined,
   flush: vi.fn(async () => ''),
 }));
 
@@ -359,7 +369,12 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
   };
 });
 
-const liveVoiceState = { supported: false };
+const liveVoiceState = {
+  supported: false,
+  active: false,
+  portalVariant: undefined as 'sidebar' | 'collapsed' | undefined,
+  prepareOpenFromGesture: vi.fn(),
+};
 
 const TestBranchPickerPopover: NonNullable<
   ComposerIntegrations['BranchPickerPopover']
@@ -376,21 +391,54 @@ const TestBranchPickerPopover: NonNullable<
 const TestVoiceButton = forwardRef<
   VoiceButtonHandle,
   ComponentProps<NonNullable<ComposerIntegrations['VoiceButton']>>
->(function TestVoiceButton({ onActiveChange }, ref) {
+>(function TestVoiceButton(
+  {
+    onActiveChange,
+    onAvailableChange,
+    onInsert,
+    onSend,
+    onSendTranscript,
+    sessionKey,
+    portalContainer,
+    portalVariant,
+  },
+  ref,
+) {
   voiceButtonState.onActiveChange = onActiveChange;
+  voiceButtonState.onAvailableChange = onAvailableChange;
+  voiceButtonState.onInsert = onInsert;
+  voiceButtonState.onSend = onSend;
+  voiceButtonState.onSendTranscript = onSendTranscript;
+  voiceButtonState.sessionKey = sessionKey;
+  voiceButtonState.portalContainer = portalContainer;
+  voiceButtonState.portalVariant = portalVariant;
   useImperativeHandle(ref, () => ({ flush: voiceButtonState.flush }), []);
   return <span data-testid="voice-button" />;
 });
 
-const TestLiveVoiceButton: NonNullable<
-  ComposerIntegrations['LiveVoiceButton']
-> = ({ open, onSupportedChange }) => {
+const TestLiveVoiceButton = forwardRef<
+  LiveVoiceButtonHandle,
+  ComponentProps<NonNullable<ComposerIntegrations['LiveVoiceButton']>>
+>(function TestLiveVoiceButton(
+  { open, onSupportedChange, onActiveChange, portalVariant },
+  ref,
+) {
   const supported = liveVoiceState.supported;
+  const active = liveVoiceState.active;
+  liveVoiceState.portalVariant = portalVariant;
+  useImperativeHandle(
+    ref,
+    () => ({ prepareOpenFromGesture: liveVoiceState.prepareOpenFromGesture }),
+    [],
+  );
   useEffect(() => {
     onSupportedChange?.(supported);
   }, [onSupportedChange, supported]);
+  useEffect(() => {
+    onActiveChange?.(supported && active);
+  }, [onActiveChange, active, supported]);
   return <span data-testid="live-voice-button" data-open={open} />;
-};
+});
 
 const TEST_COMPOSER_INTEGRATIONS: ComposerIntegrations = {
   BranchPickerPopover: TestBranchPickerPopover,
@@ -441,8 +489,18 @@ afterEach(() => {
   composerCoreState.imageDragActive = false;
   composerCoreState.onFileUploadRequest = undefined;
   voiceButtonState.onActiveChange = undefined;
+  voiceButtonState.onAvailableChange = undefined;
+  voiceButtonState.onInsert = undefined;
+  voiceButtonState.onSend = undefined;
+  voiceButtonState.onSendTranscript = undefined;
+  voiceButtonState.sessionKey = undefined;
+  voiceButtonState.portalContainer = undefined;
+  voiceButtonState.portalVariant = undefined;
   voiceButtonState.flush.mockReset().mockResolvedValue('');
   liveVoiceState.supported = false;
+  liveVoiceState.active = false;
+  liveVoiceState.portalVariant = undefined;
+  liveVoiceState.prepareOpenFromGesture.mockReset();
   for (const { root, container, portalRoot } of mounted.splice(0)) {
     act(() => root.unmount());
     container.remove();
@@ -5936,7 +5994,13 @@ describe('ChatEditor slash command popovers', () => {
         query: '',
         selectedIndex: 0,
         items: [
-          { id: name, label: `/${name}`, apply: `/${name} `, detail: 'Chat' },
+          {
+            id: name,
+            label: `/${name}`,
+            apply: `/${name} `,
+            detail: 'Chat',
+            category: 'skill',
+          },
         ],
       };
       renderChatEditor({
@@ -5985,7 +6049,9 @@ describe('ChatEditor slash command popovers', () => {
       to: 1,
       query: '',
       selectedIndex: 0,
-      items: [{ id: name, label: `/${name}`, apply: `/${name} ` }],
+      items: [
+        { id: name, label: `/${name}`, apply: `/${name} `, category: 'skill' },
+      ],
     };
     renderChatEditor({
       commands: [{ name, description: '', source: 'skill' }],
@@ -6008,6 +6074,40 @@ describe('ChatEditor slash command popovers', () => {
       detail?.querySelector(`.${styles.slashDetailExtensionName}`)?.textContent,
     ).toBe('suite');
     expect(detail?.querySelector(`.${styles.slashDetailText}`)).toBeNull();
+  });
+
+  it('uses the host command label in details when a same-named Skill exists', () => {
+    composerCoreState.slashMenu = {
+      kind: 'command',
+      from: 0,
+      to: 1,
+      query: '',
+      selectedIndex: 0,
+      items: [
+        {
+          id: 'account',
+          label: 'Account',
+          detail: 'Manage your account',
+          apply: '/account ',
+          category: 'custom',
+        },
+      ],
+    };
+    renderChatEditor({
+      skills: [{ name: 'account', description: 'Account Skill' }],
+    });
+
+    const option = document.querySelector(
+      '[data-web-shell-slash-menu] [role="option"]',
+    );
+    act(() =>
+      option?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })),
+    );
+    expect(
+      document.querySelector(
+        `[data-web-shell-slash-detail] .${styles.slashDetailCommand}`,
+      )?.textContent,
+    ).toBe('Account');
   });
 
   it('strips the Extension prefix in /skills subcommand rows while leaving other subcommands intact', () => {
@@ -6079,7 +6179,13 @@ describe('ChatEditor slash command popovers', () => {
         query: '',
         selectedIndex: 0,
         items: [
-          { id: name, label: `/${name}`, apply: `/${name} `, detail: 'Report' },
+          {
+            id: name,
+            label: `/${name}`,
+            apply: `/${name} `,
+            detail: 'Report',
+            category: isSkill ? 'skill' : 'custom',
+          },
         ],
       };
       renderChatEditor({
@@ -6588,18 +6694,24 @@ describe('ChatEditor mobile composer actions', () => {
       option.dispatchEvent(new Event('touchend', { bubbles: true }));
     });
     composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
     await clickButton('Hide keyboard');
     expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
 
     // Expanding the mobile editor or opening AddMenu closes an open slash menu.
     composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
     await clickButton('Expand editor');
     expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
     await clickButton('Done');
 
     composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
     await clickButton('Add to message');
     expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
   });
 
   it('caps mobile slash panel max-height to visible room above composer using visualViewport', () => {
@@ -6782,7 +6894,10 @@ describe('ChatEditor mobile composer actions', () => {
       document
         .querySelector('[data-web-shell-mobile-editing-actions]')!
         .querySelectorAll('button'),
-    ).toHaveLength(7);
+    ).toHaveLength(8);
+    const insertAtButton = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Insert @"]',
+    )!;
     const historyButton = document.querySelector<HTMLButtonElement>(
       'button[aria-label="Input history"]',
     )!;
@@ -6811,6 +6926,7 @@ describe('ChatEditor mobile composer actions', () => {
       expect(mouseDown.defaultPrevented).toBe(true);
     };
 
+    expectMousedownPrevented(insertAtButton);
     expectMousedownPrevented(historyButton);
     expectMousedownPrevented(shellButton);
 
@@ -7022,7 +7138,7 @@ describe('ChatEditor mobile composer actions', () => {
     }
   });
 
-  it('reuses slot 6 for Hide input when blurred with onCollapseComposer, stays enabled when disabled, and closes open composer overlays without refocusing', async () => {
+  it('reuses the keyboard slot for Hide input when blurred, stays enabled when disabled, and closes open composer overlays without refocusing', async () => {
     const backend = mobileComposer('draft');
     const onCollapseComposer = vi.fn();
     const container = renderChatEditor({
@@ -7031,7 +7147,7 @@ describe('ChatEditor mobile composer actions', () => {
       disabled: true,
     });
 
-    // Blurred + callback provided -> slot 6 renders enabled Hide input button
+    // Blurred + callback provided -> the slot renders enabled Hide input button
     // even while the composer itself is disabled.
     const collapseButton = () =>
       container.querySelector<HTMLButtonElement>(
@@ -7048,9 +7164,9 @@ describe('ChatEditor mobile composer actions', () => {
     expect(
       container.querySelectorAll('[data-web-shell-mobile-editing-keys] button')
         .length,
-    ).toBe(7);
+    ).toBe(8);
 
-    // Focused -> slot 6 switches to Hide keyboard; blurring returns Hide input
+    // Focused -> the slot switches to Hide keyboard; blurring returns Hide input
     // as a distinct DOM node (separate React keys prevent click-through).
     rerenderChatEditor(container, {
       sessionId: 'a',
@@ -7109,7 +7225,7 @@ describe('ChatEditor mobile composer actions', () => {
     expect(onCollapseComposer).toHaveBeenCalledOnce();
     expect(composerCoreState.closeSearch).not.toHaveBeenCalled();
 
-    // Without onCollapseComposer, blurred slot 6 reverts to the hidden
+    // Without onCollapseComposer, the blurred slot reverts to the hidden
     // Hide keyboard placeholder.
     rerenderChatEditor(container, {
       sessionId: 'a',
@@ -7551,7 +7667,7 @@ describe('ChatEditor mobile composer actions', () => {
           '[data-web-shell-mobile-editing-actions]',
         )!;
 
-      // Wide (iPad): inline workspace + full git branch alongside the 7 keys.
+      // Wide (iPad): inline workspace + full git branch alongside the keys.
       expect(actions().getAttribute('data-mobile-layout')).toBe('wide');
       expect(
         actions().querySelector('[class*="mobileContextRow"]'),
@@ -7583,7 +7699,7 @@ describe('ChatEditor mobile composer actions', () => {
         container.querySelector('[data-web-shell-composer-context-row]'),
       ).toBeNull();
 
-      // Narrow (phone 3A): top row has only the 7 editing keys; workspace + git
+      // Narrow (phone 3A): top row has only the editing keys; workspace + git
       // move below the composer while blurred and hide while focused.
       containerWidth = 390;
       act(() => fireResize(observers, surface));
@@ -7820,7 +7936,7 @@ describe('ChatEditor mobile composer actions', () => {
     ).toBe('Accept suggestion');
   });
 
-  it('wires the editing-row direction and slash keys to the composer core', async () => {
+  it('wires the editing-row direction and completion keys to the composer core', async () => {
     mobileComposer('draft');
     const container = renderChatEditor({ visibleToolbarActions: [] });
     for (const [hook, key] of [
@@ -7828,6 +7944,7 @@ describe('ChatEditor mobile composer actions', () => {
       ['[data-web-shell-mobile-caret-down]', 'down'],
       ['[data-web-shell-mobile-caret-right]', 'right'],
       ['[data-web-shell-mobile-insert-slash]', 'slash'],
+      ['[data-web-shell-mobile-insert-at]', 'at'],
     ] as const) {
       const button = container.querySelector<HTMLButtonElement>(hook)!;
       expect(button).not.toBeNull();
@@ -7836,7 +7953,7 @@ describe('ChatEditor mobile composer actions', () => {
       });
       expect(composerCoreState.pressEditingKey).toHaveBeenCalledWith(key);
     }
-    expect(composerCoreState.pressEditingKey).toHaveBeenCalledTimes(4);
+    expect(composerCoreState.pressEditingKey).toHaveBeenCalledTimes(5);
   });
 
   it('announces the accept on the right key exactly when a completion matches', () => {
@@ -9816,5 +9933,119 @@ describe('ChatEditor composerIntegrations boundary', () => {
     act(() => entry.root.unmount());
     mounted.splice(mounted.indexOf(entry), 1);
     expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('bridges collapsed voice availability, inserts without focusing to auto-expand, and keeps Direct Send collapsed via flush', async () => {
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    const onStateChange = vi.fn();
+    const onTranscriptInserted = vi.fn();
+    liveVoiceState.supported = true;
+    liveVoiceState.active = true;
+
+    renderChatEditor({
+      sessionId: 'session-collapsed-1',
+      visibleToolbarActions: ['voice'],
+      composerIntegrations: TEST_COMPOSER_INTEGRATIONS,
+      liveVoicePortalContainer: slot,
+      collapsedVoice: {
+        livePortalVariant: 'collapsed',
+        voicePortalContainer: slot,
+        onStateChange,
+        onTranscriptInserted,
+      },
+    });
+    const entry = mounted[mounted.length - 1]!;
+
+    expect(liveVoiceState.portalVariant).toBe('collapsed');
+    expect(voiceButtonState.portalContainer).toBe(slot);
+    expect(voiceButtonState.portalVariant).toBe('collapsed');
+
+    act(() => {
+      voiceButtonState.onAvailableChange?.(true);
+      voiceButtonState.onActiveChange?.(true);
+    });
+    expect(onStateChange).toHaveBeenLastCalledWith({
+      voiceAvailable: true,
+      voiceActive: true,
+      liveAvailable: true,
+      liveActive: true,
+    });
+
+    // Normal dictation stop while collapsed: insert text WITHOUT focusing the
+    // textarea and invoke onTranscriptInserted to expand the composer.
+    composerCoreState.focus.mockClear();
+    composerCoreState.insertText.mockClear();
+    act(() => voiceButtonState.onInsert?.('hello from collapsed mic'));
+    expect(composerCoreState.insertText).toHaveBeenCalledWith(
+      'hello from collapsed mic ',
+    );
+    expect(composerCoreState.focus).not.toHaveBeenCalled();
+    expect(onTranscriptInserted).toHaveBeenCalledOnce();
+
+    // Collapsed Direct Send: calls core.submitText, and prepareSubmit flushes
+    // without focusing or expanding.
+    onTranscriptInserted.mockClear();
+    composerCoreState.focus.mockClear();
+    composerCoreState.insertText.mockClear();
+    voiceButtonState.flush.mockResolvedValue('direct send phrase');
+    act(() => voiceButtonState.onSend?.());
+    expect(composerCoreState.submitText).toHaveBeenCalledOnce();
+    const prepareSubmit = latestComposerCoreOptions.current?.prepareSubmit as
+      | (() => Promise<void>)
+      | undefined;
+    expect(prepareSubmit).toBeTypeOf('function');
+    await act(async () => {
+      await prepareSubmit!();
+    });
+    expect(voiceButtonState.flush).toHaveBeenCalledOnce();
+    expect(composerCoreState.insertText).toHaveBeenCalledWith(
+      'direct send phrase ',
+    );
+    expect(composerCoreState.focus).not.toHaveBeenCalled();
+    expect(onTranscriptInserted).not.toHaveBeenCalled();
+
+    // Collapsed Review Card Send: inserts without focusing or expanding and submits directly.
+    composerCoreState.submitText.mockClear();
+    composerCoreState.focus.mockClear();
+    composerCoreState.insertText.mockClear();
+    onTranscriptInserted.mockClear();
+    act(() => voiceButtonState.onSendTranscript?.('reviewed collapsed prompt'));
+    expect(composerCoreState.insertText).toHaveBeenCalledWith(
+      'reviewed collapsed prompt ',
+    );
+    expect(composerCoreState.submitText).toHaveBeenCalledOnce();
+    expect(composerCoreState.focus).not.toHaveBeenCalled();
+    expect(onTranscriptInserted).not.toHaveBeenCalled();
+
+    // Switching sessions mid-flush discards the stale flushed transcript instead of inserting into the new session.
+    let resolveStaleFlush!: (text: string) => void;
+    voiceButtonState.flush.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveStaleFlush = resolve;
+        }),
+    );
+    composerCoreState.insertText.mockClear();
+    const staleFlushPending = prepareSubmit!();
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      sessionId: 'session-collapsed-2',
+      visibleToolbarActions: ['voice'],
+      composerIntegrations: TEST_COMPOSER_INTEGRATIONS,
+      liveVoicePortalContainer: slot,
+      collapsedVoice: {
+        livePortalVariant: 'collapsed',
+        voicePortalContainer: slot,
+        onStateChange,
+        onTranscriptInserted,
+      },
+    });
+    await act(async () => {
+      resolveStaleFlush('must not insert into session 2');
+      await staleFlushPending;
+    });
+    expect(composerCoreState.insertText).not.toHaveBeenCalled();
+
+    slot.remove();
   });
 });

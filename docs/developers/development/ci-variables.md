@@ -39,6 +39,7 @@ this page in the same change.
 | `QWEN_RELEASE_VITEST_RETRY`              | `2`     | `release.yml`           | Retry count for the release workspace test shards                                                 |
 | `QWEN_RELEASE_WORKSPACE_TIMEOUT_MINUTES` | `45`    | `release.yml`           | Job timeout of each release workspace test shard                                                  |
 | `QWEN_CI_VITEST_MAX_WORKERS`             | `4`     | `ci.yml`, `release.yml` | Worker cap for main CI unit tests and release workspace/quality tests on reserved runners         |
+| `QWEN_RELEASE_INTEGRATION_MAX_FORKS`     | `2`     | `release.yml`           | Max Vitest forks for the release no-sandbox and Docker integration jobs                           |
 
 ### Retry counts
 
@@ -173,14 +174,17 @@ test regression.
 The variable is exported only by the main CI workspace-test step and the
 release `workspace_tests` and `quality_scripts` steps; other
 integration tests running Vitest that land on the same reserved pool in the CI
-and release workflows do not consume it; they use their own Vitest limits.
+and release workflows do not consume it. The release `integration_none` and
+`integration_docker` jobs have their own fork cap,
+`QWEN_RELEASE_INTEGRATION_MAX_FORKS` (default `2`), exported as
+`VITEST_MAX_FORKS`.
 The web-shell E2E smoke runs on the ARM64 pool with its own two Playwright
 workers, so the cap does not apply to it. On GitHub-hosted runners
 the variable is ignored and Vitest uses its own defaults.
 
 Each Vitest run applies the cap on its own. The main CI workspace-test step
 runs two lanes at once (`.github/scripts/ci/run-unit-test-lanes.sh`): the main
-lane runs the CLI and core suites at the cap, and the side lane runs the other
+lane runs the CLI, serve, and core suites at the cap, and the side lane runs the other
 workspaces' suites and `npm run test:scripts:unit` at half the cap, at least 1,
 so at its peak the step runs the cap plus that half. On GitHub-hosted runners
 the side lane's Vitest runs use 2 workers.
@@ -196,9 +200,10 @@ pass.
 `scripts/ci-build-cache.mjs`: a pull request restores the build its base
 commit's `main` push saved (`key --at <base>`), falling back to the newest
 cached build, and rebuilds only the workspaces whose inputs changed: a
-workspace's tracked files other than tests, the root files, `patches/` and
-`scripts/` outside `scripts/tests/`, and the workspaces it depends on. A push
-to `main` always builds from scratch and saves that build. The cache key
+workspace's tracked files other than tests, the allowlisted root files,
+`tsconfig*.json`, `patches/`, the allowlisted build scripts, and the workspaces
+it depends on. A push to `main` always builds from scratch and saves that
+build. The cache key
 carries no CPU architecture: the x64-labelled pool includes ARM64 hosts, and
 the only architecture-specific output, the bundle's opentui native library,
 is recopied for the host after every restore and unpack

@@ -41,7 +41,7 @@ import {
   NATIVE_PLATFORM_SPECS,
   NATIVE_VENDOR_TOOLS,
 } from '../release-packages.mjs';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 
 const realReadFileSync = fs.readFileSync;
 const realReaddirSync = fs.readdirSync;
@@ -656,7 +656,7 @@ describe('package asset scripts', () => {
     ).toBe(true);
   });
 
-  it('copies the HTML export renderer into the published package', () => {
+  it('does not publish the OSS-hosted HTML export renderer', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
     writeFile(
@@ -676,61 +676,23 @@ describe('package asset scripts', () => {
     preparePackage({ rootDir, requireNativeAudioCapture: false });
 
     expect(
-      readFileSync(
-        path.join(rootDir, 'dist', 'export-transcript-document.js'),
-        'utf8',
-      ),
-    ).toBe('window.QwenExportRenderer = true;');
+      existsSync(path.join(rootDir, 'dist', 'export-transcript-document.js')),
+    ).toBe(false);
     expect(
-      readFileSync(
-        path.join(rootDir, 'dist', 'export-transcript-document.css'),
-        'utf8',
-      ),
-    ).toBe('body{color:red}');
+      existsSync(path.join(rootDir, 'dist', 'export-transcript-document.css')),
+    ).toBe(false);
     const distPackageJson = JSON.parse(
       readFileSync(path.join(rootDir, 'dist', 'package.json'), 'utf8'),
     );
-    expect(distPackageJson.files).toContain('export-transcript-document.js');
-    expect(distPackageJson.files).toContain('export-transcript-document.css');
+    expect(distPackageJson.files).not.toContain(
+      'export-transcript-document.js',
+    );
+    expect(distPackageJson.files).not.toContain(
+      'export-transcript-document.css',
+    );
     expect(distPackageJson.files).toContain('execution-worker.js');
     expect(distPackageJson.files).toContain('mem0');
     expect(distPackageJson.files).toContain('generated-ui');
-  });
-
-  it('names the missing stylesheet when only the renderer JS was built', () => {
-    const rootDir = createFixtureRoot();
-    writeFile(
-      rootDir,
-      'packages/web-templates/src/export-html/dist/export-transcript-document.js',
-      'window.QwenExportRenderer = true;',
-    );
-    stubConsole();
-
-    copyBundleAssets({ root: rootDir });
-
-    const warning = console.warn.mock.calls
-      .map(([message]) => String(message))
-      .find((message) => message.includes('HTML export renderer assets'));
-    // The reachable way into that branch with the JS present is a stale
-    // web-templates build, so the warning has to name the CSS that is actually
-    // missing rather than send the operator looking for a JS file that exists.
-    expect(warning).toContain(
-      path.join(
-        rootDir,
-        'packages',
-        'web-templates',
-        'src',
-        'export-html',
-        'dist',
-        'export-transcript-document.css',
-      ),
-    );
-    expect(warning).not.toContain('export-transcript-document.js');
-    // All-or-nothing stays: prepare-package.js requires both artifacts, so the
-    // renderer JS that *was* found must not be half-published into dist/.
-    expect(
-      existsSync(path.join(rootDir, 'dist', 'export-transcript-document.js')),
-    ).toBe(false);
   });
 
   it.each([
@@ -744,7 +706,6 @@ describe('package asset scripts', () => {
     'sandboxBwrapRelay.js',
     'sandboxLandlockRelay.js',
     'sandboxFileWorker.js',
-    'export-transcript-document.css',
   ])('fails packaging when the published %s is missing', (missingArtifact) => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
@@ -2917,16 +2878,6 @@ syncBuiltinESMExports();
     mkdirSync(path.join(rootDir, 'dist', 'web-shell', 'assets'), {
       recursive: true,
     });
-    writeFile(
-      rootDir,
-      'dist/export-transcript-document.js',
-      'window.QwenExportRenderer = true;\n',
-    );
-    writeFile(
-      rootDir,
-      'dist/export-transcript-document.css',
-      'body{color:red}\n',
-    );
   }
 
   function writeFile(rootDir, relativePath, content) {

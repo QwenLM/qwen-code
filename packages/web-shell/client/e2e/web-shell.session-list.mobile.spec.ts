@@ -1165,19 +1165,74 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
       if (await showMore.isVisible()) await showMore.tap();
       await goal.click({ trial: true });
       await pr.click({ trial: true });
+      // Trial clicks leave the synthetic mouse over the PR badge; move off it
+      // and pump pointermove until Radix's hoverable tooltip grace-area
+      // listener closes any opened tooltip so it cannot cover More actions or
+      // force a Playwright retry scroll that shifts the sidebar body.
+      let clearHoverAttempts = 0;
+      await page.mouse.move(0, 0);
+      await expect
+        .poll(async () => {
+          const count = await page
+            .locator('[data-web-shell-pr-badge-tooltip]')
+            .count();
+          if (count > 0) {
+            clearHoverAttempts += 1;
+            if (clearHoverAttempts % 2 === 0) {
+              await pr.dispatchEvent('pointerleave', {
+                clientX: 240,
+                clientY: 700,
+              });
+            }
+            await page.mouse.move(clearHoverAttempts % 2, 0);
+          }
+          return count;
+        })
+        .toBe(0);
       await candidateMore.tap();
       const sheet = page.locator('[data-web-shell-session-action-sheet]');
       await expect(
         sheet.getByRole('button', { name: 'Pin', exact: true }),
       ).toBeVisible();
+      expect(
+        await sheet.evaluate((element) => {
+          const sheetStyle = getComputedStyle(element);
+          const overlay = document.querySelector('[data-vaul-overlay]');
+          const overlayStyle = overlay ? getComputedStyle(overlay) : null;
+          return {
+            sheetAnimation: sheetStyle.animationName,
+            sheetDuration: sheetStyle.animationDuration,
+            sheetTransition: sheetStyle.transitionDuration,
+            overlayAnimation: overlayStyle?.animationName ?? null,
+            overlayDuration: overlayStyle?.animationDuration ?? null,
+            overlayTransition: overlayStyle?.transitionDuration ?? null,
+          };
+        }),
+      ).toEqual({
+        sheetAnimation: 'none',
+        sheetDuration: '0s',
+        sheetTransition: '0s',
+        overlayAnimation: 'none',
+        overlayDuration: '0s',
+        overlayTransition: '0s',
+      });
       await closeMenuWithEscape(sheet);
       await expect(sheet).toHaveCount(0);
       await expect(candidateMore).toBeFocused();
+      await candidateRow.scrollIntoViewIfNeeded();
+      const [currentTitleBox, currentMoreBox] = await Promise.all([
+        candidateRow.locator('[data-web-shell-session-title]').boundingBox(),
+        candidateMore.boundingBox(),
+      ]);
+      if (!currentTitleBox || !currentMoreBox)
+        throw new Error(
+          `${metadata.sessionId} is not laid out after closing the action sheet.`,
+        );
       const titlePoint = {
-        x: titleBox.x + titleBox.width - 2,
-        y: titleBox.y + titleBox.height / 2,
+        x: currentTitleBox.x + currentTitleBox.width - 2,
+        y: currentTitleBox.y + currentTitleBox.height / 2,
       };
-      expect(titlePoint.x).toBeLessThan(moreBox.x);
+      expect(titlePoint.x).toBeLessThan(currentMoreBox.x);
       const titleHit = await page.evaluate(({ x, y }) => {
         const target = document.elementFromPoint(x, y);
         return {
@@ -1191,7 +1246,12 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
         };
       }, titlePoint);
       await testInfo.attach(`crowded-${metadata.sessionId}-title-hit-check`, {
-        body: JSON.stringify({ titlePoint, titleBox, moreBox, titleHit }),
+        body: JSON.stringify({
+          titlePoint,
+          titleBox: currentTitleBox,
+          moreBox: currentMoreBox,
+          titleHit,
+        }),
         contentType: 'application/json',
       });
       expect(titleHit.insideTitle).toBe(true);

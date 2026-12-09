@@ -11,6 +11,16 @@ import {
   parseSessionStartupConfig,
   type SessionStartupConfig,
 } from './session-startup-config.js';
+import { createTranscriptPageReader } from './local-transcript-read.js';
+import {
+  createSameHostStagingManager,
+  discardStagedLoadReplayState,
+  resolveStagedLoadReplayState,
+} from './same-host-staging.js';
+import {
+  resolveSessionTasksStatus,
+  type SessionTasksResponseWithAnchor,
+} from './workflow-history.js';
 import {
   SessionRetirementError,
   SessionRetirementLedger,
@@ -108,13 +118,13 @@ import {
   type ServeSessionResourcesStatus,
   type ServeSessionSavedWorkflowStatus,
   type ServeSessionTaskRuntimeStatus,
-  type ServeSessionTasksStatus,
   type ServeSessionWorkflowTaskStatus,
   type ServeWorkspaceMcpResourcesStatus,
   type ServeWorkspaceMcpStatus,
   type ServeWorkspaceMcpToolsStatus,
   type ServeWorkspaceSkillsRefreshResult,
 } from './status.js';
+import { SessionStatsCache } from './session-stats-cache.js';
 import {
   BranchWhilePromptActiveError,
   CdWhilePromptActiveError,
@@ -2014,6 +2024,9 @@ function advanceTurnActivity(entry: SessionEntry): void {
     previous === undefined ? Date.now() : Math.max(Date.now(), previous + 1);
 }
 
+// Re-presenting a persisted question is not activity until a user responds.
+const unansweredRestorePrompts = new WeakSet<PendingPromptEntry>();
+
 /**
  * Best-effort ledger append: a failure must never block prompt execution
  * or teardown, so it is logged and swallowed. Synchronous by design — the
@@ -2124,7 +2137,9 @@ function publishPromptTerminal(
     // terminal and then starts a live-state request cannot read a stale
     // watermark. A queued-only terminal is not conversation activity and
     // leaves the watermark alone.
-    advanceTurnActivity(entry);
+    if (!unansweredRestorePrompts.has(pendingEntry)) {
+      advanceTurnActivity(entry);
+    }
   }
   if (!mutateTurnState && entry.turnErrorEvent) {
     // A queued terminal is still a turn boundary on the bus: ingesting it
@@ -2636,6 +2651,8 @@ export function createSessionControlPlane(
   // would let a second `initialize` site drift away from it.
   const delegateReadTextFileToClient =
     opts.delegateReadTextFileToClient ?? true;
+  const stagingEnabled = opts.stageLargeSameHostWrites === true;
+  const staging = createSameHostStagingManager(stagingEnabled);
   // `undefined` → default 32 (intentionally tight to avoid resource cliffs).
   // `0` → explicitly unlimited (operator opt-out).
   // `Infinity` → unlimited (programmatic opt-out — accepted as a
@@ -3017,6 +3034,7 @@ export function createSessionControlPlane(
   const boundWorkspace = opts.boundWorkspace;
   const persistApprovalMode = opts.persistApprovalMode;
   const telemetry = opts.telemetry ?? NOOP_BRIDGE_TELEMETRY;
+  const sessionStatsCache = new SessionStatsCache();
 
   // Per-workspace bridge model: the bridge hosts AT MOST one
   // ATTACH-AVAILABLE channel per engine and one default attach-target entry.
@@ -3705,6 +3723,7 @@ export function createSessionControlPlane(
           entry.activeWorkCloseFailures = 0;
           entry.activeWorkCloseRetryAt = null;
         }
+        sessionStatsCache.invalidate(entry);
         void maybeCloseIdleSession(
           entry,
           reported.has(sessionId) ? 'child_idle' : 'child_dropped',
@@ -4112,6 +4131,7 @@ export function createSessionControlPlane(
       if (ended) return;
       ended = true;
       entry.sideRequestCount = Math.max(0, entry.sideRequestCount - 1);
+      sessionStatsCache.invalidate(entry);
       drainQuarantinedChannelFor(entry);
       void maybeCloseIdleSession(entry, 'side_request_settled');
     };
@@ -5180,6 +5200,7 @@ export function createSessionControlPlane(
       (sessionId) => {
         const entry = byId.get(sessionId);
         if (entry?.channel !== channel) return;
+        sessionStatsCache.invalidate(entry);
         settleMidTurnQueueAfterAutomaticTurn(sessionId);
         drainQuarantinedChannelFor(entry);
       },
@@ -5251,6 +5272,7 @@ export function createSessionControlPlane(
         }).setLastUserPromptAt(entry.sessionId, timestamp);
       },
       opts.onResolveSubSessionWorkspace,
+      () => staging.getDir(),
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5462,6 +5484,9 @@ export function createSessionControlPlane(
     initialRuntimeEpoch,
     runtimeEpochSource,
     delegateReadTextFileToClient,
+    ...(stagingEnabled
+      ? { getSameHostStaging: () => staging.getCapability() }
+      : {}),
     isExternalToolGuardRequired: () => !!opts.externalToolGuard,
     isShuttingDown: () => shuttingDown,
     isRuntimeStopping: () => runtimeStop !== undefined,
@@ -8348,7 +8373,7 @@ export function createSessionControlPlane(
     return harness.withWorkspaceControl(ci.harness, () => fn(ci));
   }
 
-  async function requestSessionTranscriptPage(
+  async function requestSessionTranscriptPageViaChannel(
     req: BridgeSessionTranscriptPageRequest,
   ): Promise<BridgeSessionTranscriptPage> {
     try {
@@ -8373,6 +8398,13 @@ export function createSessionControlPlane(
       throw err;
     }
   }
+
+  const requestSessionTranscriptPage = createTranscriptPageReader({
+    lookup: (id) => byId.get(id),
+    readLocal: opts.readLocalTranscriptPage,
+    viaChannel: requestSessionTranscriptPageViaChannel,
+    timeoutMs: Math.max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS),
+  });
 
   async function requestSessionTurnIndexPage(
     req: BridgeSessionTurnIndexPageRequest,
@@ -9627,6 +9659,7 @@ export function createSessionControlPlane(
                 resolve(value);
                 return;
               }
+              void discardStagedLoadReplayState(value, staging.getDir());
               void settleAbandonedRestore(restoreChannel, 'success');
             },
             (error: unknown) => {
@@ -9642,6 +9675,7 @@ export function createSessionControlPlane(
         try {
           assertEngineReceipt(state, engine);
         } catch (error) {
+          await discardStagedLoadReplayState(state, staging.getDir());
           restoreLifecycle.phase = 'abandoned';
           restoreChannel.pendingRestoreIds.delete(req.sessionId);
           restoreChannel.client.markRestoreAbandoned(req.sessionId);
@@ -9652,6 +9686,7 @@ export function createSessionControlPlane(
           throw error;
         }
         if (action === 'load' && historyReplay === 'response') {
+          state = await resolveStagedLoadReplayState(state, staging.getDir());
           const extracted = extractLoadReplayResponse(state);
           state = extracted.state;
           replayUpdates = extracted.updates;
@@ -11872,6 +11907,7 @@ export function createSessionControlPlane(
         if (promptSlotReleased) return;
         promptSlotReleased = true;
         entry.pendingPromptCount = Math.max(0, entry.pendingPromptCount - 1);
+        sessionStatsCache.invalidate(entry);
       };
       // Track this prompt in the pending queue for observability. Only
       // publish an SSE `pending_prompt_added` event when the prompt is
@@ -11913,6 +11949,9 @@ export function createSessionControlPlane(
         state: isQueued ? 'queued' : 'running',
       };
       entry.pendingPromptList.push(pendingEntry);
+      if (context?.restoreAskUserQuestion === true) {
+        unansweredRestorePrompts.add(pendingEntry);
+      }
       // Dispatch marker: capture the transcript tail uuid before the
       // write-ahead `in_flight` lands so cold-load reconciliation can
       // require visible writes beyond it (identity-based attribution,
@@ -13037,6 +13076,11 @@ export function createSessionControlPlane(
           ? response.outcome.optionId
           : CANCEL_VOTE_SENTINEL;
       const voterMetadata = extractPermissionResponseMetadata(response);
+      const answersQuestion =
+        entry.pendingInteractions.get(requestId)?.kind === 'user_question';
+      const activePrompt = entry.pendingPromptList.find(
+        (pending) => pending.state === 'running',
+      );
       const outcome = permissionMediator.vote({
         requestId,
         sessionId,
@@ -13048,6 +13092,14 @@ export function createSessionControlPlane(
       });
       switch (outcome.kind) {
         case 'resolved':
+          if (
+            answersQuestion &&
+            activePrompt &&
+            !context?.abandonedPermission
+          ) {
+            unansweredRestorePrompts.delete(activePrompt);
+          }
+          return true;
         case 'recorded': // consensus-policy intermediate vote
           return true;
         case 'already_resolved':
@@ -14998,12 +15050,20 @@ export function createSessionControlPlane(
       );
     },
 
-    async getSessionTasksStatus(sessionId, opts) {
-      return requestSessionStatus<ServeSessionTasksStatus>(
-        sessionId,
-        SERVE_STATUS_EXT_METHODS.sessionTasks,
-        { includeWorkflows: opts?.includeWorkflows === true },
-      );
+    async getSessionTasksStatus(sessionId, reqOpts) {
+      const entry = byId.get(sessionId);
+      return resolveSessionTasksStatus({
+        includeWorkflows: reqOpts?.includeWorkflows === true,
+        request: (p) =>
+          requestSessionStatus<SessionTasksResponseWithAnchor>(
+            sessionId,
+            SERVE_STATUS_EXT_METHODS.sessionTasks,
+            p,
+          ),
+        readLocalWorkflowHistory: opts.readLocalWorkflowHistory,
+        workspaceCwd: entry?.workspaceCwd ?? boundWorkspace,
+        effectiveCwd: entry?.effectiveCwd ?? boundWorkspace,
+      });
     },
 
     async getSessionTaskRuntime(sessionId, taskId) {
@@ -15131,12 +15191,11 @@ export function createSessionControlPlane(
     },
 
     async flushSessionTranscript(sessionId) {
-      // The child flushes before every backward page; a one-record page is the
-      // existing read-only barrier without adding another ACP extension.
-      await requestSessionTranscriptPage({
+      await requestSessionTranscriptPageViaChannel({
         sessionId,
         direction: 'backward',
         limit: 1,
+        flushOnly: true,
       });
     },
 
@@ -15373,9 +15432,17 @@ export function createSessionControlPlane(
     },
 
     async getSessionStatsStatus(sessionId) {
-      return requestSessionStatus<ServeSessionStatsStatus>(
-        sessionId,
-        SERVE_STATUS_EXT_METHODS.sessionStats,
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      const info = channelInfoForEntry(entry);
+      if (!info || info.harness.isDying) {
+        throw new SessionNotFoundError(sessionId);
+      }
+      return sessionStatsCache.get(entry, () =>
+        requestSessionStatus<ServeSessionStatsStatus>(
+          sessionId,
+          SERVE_STATUS_EXT_METHODS.sessionStats,
+        ),
       );
     },
 
@@ -17092,8 +17159,12 @@ export function createSessionControlPlane(
         return response;
       });
       const settled = result.then(
-        () => undefined,
-        () => undefined,
+        () => {
+          sessionStatsCache.invalidate(entry);
+        },
+        () => {
+          sessionStatsCache.invalidate(entry);
+        },
       );
       entry.promptQueue = settled;
       entry.rewindTail = settled;
@@ -17448,8 +17519,12 @@ export function createSessionControlPlane(
         };
       });
       const rewindSettled = rewindResult.then(
-        () => undefined,
-        () => undefined,
+        () => {
+          sessionStatsCache.invalidate(entry);
+        },
+        () => {
+          sessionStatsCache.invalidate(entry);
+        },
       );
       entry.promptQueue = rewindSettled;
       entry.rewindTail = rewindSettled;
@@ -18261,6 +18336,7 @@ export function createSessionControlPlane(
           ...inFlightRestoreAwaits,
           ...abandonedNewSessionAwaits,
           ...inFlightChannelAwaits,
+          staging.cleanup(),
         ]);
         const teardownFailures = teardownResults.flatMap((result) =>
           result.status === 'rejected' ? [result.reason] : [],

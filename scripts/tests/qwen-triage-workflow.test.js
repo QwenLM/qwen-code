@@ -27,7 +27,7 @@ import { basename, join } from 'node:path';
 import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 import { bracketOf } from './workflow-helpers.js';
 
 const workflow = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
