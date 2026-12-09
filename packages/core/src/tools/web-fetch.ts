@@ -44,9 +44,12 @@ import type { PermissionDecision } from '../permissions/types.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
 import { isPreapprovedUrl } from './web-fetch-preapproved.js';
+import { rewriteGitHubBlobUrl } from './web-fetch-url.js';
 import { createDebugLogger, type DebugLogger } from '../utils/debugLogger.js';
 import { parsePositiveIntegerEnv } from '../utils/env.js';
 import { getErrorMessage } from '../utils/errors.js';
+
+export { rewriteGitHubBlobUrl };
 
 // Full-transfer budget: headers AND body must complete within this window.
 const FETCH_TIMEOUT_MS = 60_000;
@@ -158,36 +161,6 @@ function getTurndownService(): Promise<HtmlToMarkdownConverter> {
 }
 
 const USER_AGENT_SUFFIX = `(${process.platform}; ${process.arch})`;
-
-/**
- * GitHub blob pages are HTML wrappers; the raw host serves the file itself.
- * This rewrite is applied at invocation-BUILD time (not fetch time) so that
- * permission rules, the confirmation dialog, preapproval, and the network
- * request all see the same destination host — an ask/deny rule for
- * raw.githubusercontent.com must match the request that actually goes there.
- * Matching is on the parsed hostname (github.com, or its www form) and an
- * /owner/repo/blob/... path shape: a lookalike host merely containing
- * "github.com" as a substring, or "github.com"/"/blob/" appearing in the
- * path or query of an unrelated URL, must never trigger the rewrite.
- */
-export function rewriteGitHubBlobUrl(url: string): string {
-  try {
-    const parsed = new URL(url);
-    const host = parsed.hostname.toLowerCase();
-    if (host !== 'github.com' && host !== 'www.github.com') {
-      return url;
-    }
-    const rawPath = parsed.pathname.replace(/^(\/[^/]+\/[^/]+)\/blob\//, '$1/');
-    if (rawPath === parsed.pathname) {
-      return url;
-    }
-    parsed.hostname = 'raw.githubusercontent.com';
-    parsed.pathname = rawPath;
-    return parsed.toString();
-  } catch {
-    return url;
-  }
-}
 
 function hostnameOf(url: string): string {
   try {

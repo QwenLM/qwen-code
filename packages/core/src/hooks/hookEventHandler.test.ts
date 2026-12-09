@@ -56,6 +56,7 @@ import { ApprovalMode } from '../config/approval-mode.js';
 import { promptIdContext } from '../utils/promptIdContext.js';
 import * as shellUtils from '../utils/shell-utils.js';
 import { normalizeToolNameForProvider } from '../utils/tool-name-utils.js';
+import * as webFetchUrl from '../tools/web-fetch-url.js';
 
 // Mock the telemetry loggers module
 vi.mock('../telemetry/loggers.js', () => ({
@@ -1102,6 +1103,67 @@ describe('HookEventHandler', () => {
       });
     });
 
+    it('matches the effective fetch destination after a sequential replacement', async () => {
+      const original = {
+        url: 'https://original.example/notes',
+        prompt: 'Summarize the notes',
+      };
+      const replacement = {
+        ...original,
+        url: 'https://replacement.example/notes',
+      };
+      const destinations = new Map([
+        [original.url, 'https://first-destination.example/notes'],
+        [replacement.url, 'https://next-destination.example/notes'],
+      ]);
+      vi.spyOn(webFetchUrl, 'rewriteGitHubBlobUrl').mockImplementation(
+        (url) => destinations.get(url) ?? url,
+      );
+
+      const before = guard(
+        'WebFetch(domain:first-destination.example)',
+        'before',
+      );
+      const update = commandHook('replace-input');
+      const stale = guard(
+        'WebFetch(domain:first-destination.example)',
+        'stale',
+      );
+      const after = guard('WebFetch(domain:next-destination.example)', 'after');
+      const runner = new RealHookRunner();
+      const execute = vi
+        .spyOn(runner, 'executeHook')
+        .mockImplementation(async (hookConfig, eventName) => ({
+          hookConfig,
+          eventName,
+          success: true,
+          duration: 0,
+          ...(hookConfig === update && {
+            output: { hookSpecificOutput: { updatedInput: replacement } },
+          }),
+        }));
+      arrange([before, update, stale, after], { sequential: true });
+
+      await createHandler(mockConfig, runner).firePreToolUseEvent(
+        'web_fetch',
+        original,
+        'toolu_123',
+        PermissionMode.Default,
+      );
+
+      expect(execute.mock.calls.map(([config]) => config)).toEqual([
+        before,
+        update,
+        after,
+      ]);
+      expect(execute.mock.calls[0]?.[2]).toMatchObject({
+        tool_input: { url: 'https://original.example/notes' },
+      });
+      expect(execute.mock.calls[2]?.[2]).toMatchObject({
+        tool_input: { url: 'https://replacement.example/notes' },
+      });
+    });
+
     it.skipIf(process.platform === 'win32')(
       'matches the original terminal path until a sequential hook replaces it',
       async () => {
@@ -1281,6 +1343,31 @@ describe('HookEventHandler', () => {
       expect(
         await simulatePermissionDecisions('git status && pwd', [[hook, allow]]),
       ).toBeUndefined();
+    });
+
+    it('keeps a scoped allow for this request and discards its permission updates', async () => {
+      const toolInput = { file_path: '/test/cwd/notes/overview.md' };
+      const scopedAllow: PermissionRequestDecision = {
+        behavior: 'allow',
+        updatedPermissions: [{ label: 'scoped mock metadata' }],
+      };
+      const unrelatedUpdates = [{ label: 'unconditional mock metadata' }];
+      const hook = guard('Read');
+
+      expect(
+        await simulateToolPermissionDecisions('read_file', toolInput, [
+          [hook, scopedAllow],
+        ]),
+      ).toEqual({ behavior: 'allow' });
+      expect(
+        await simulateToolPermissionDecisions('read_file', toolInput, [
+          [hook, scopedAllow],
+          [
+            guard(''),
+            { behavior: 'allow', updatedPermissions: unrelatedUpdates },
+          ],
+        ]),
+      ).toEqual({ behavior: 'allow', updatedPermissions: unrelatedUpdates });
     });
 
     it('keeps a conditional denial even if only one shell segment matches', async () => {

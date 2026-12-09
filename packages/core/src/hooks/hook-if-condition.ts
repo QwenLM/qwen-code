@@ -19,6 +19,7 @@ import type {
   PermissionRule,
 } from '../permissions/types.js';
 import { ToolNames } from '../tools/tool-names.js';
+import { rewriteGitHubBlobUrl } from '../tools/web-fetch-url.js';
 import { resolvePath, unescapePath } from '../utils/paths.js';
 import {
   hasShellSubstitution,
@@ -173,6 +174,14 @@ export function hookIfMatches(
     (input.tool_input !== null && typeof input.tool_input === 'object'
       ? (input.tool_input as Record<string, unknown>)
       : {});
+  const url = toolInput['url'];
+  if (
+    eventName === HookEventName.PreToolUse &&
+    toolName === ToolNames.WEB_FETCH &&
+    typeof url === 'string'
+  ) {
+    toolInput = { ...toolInput, url: rewriteGitHubBlobUrl(url) };
+  }
   const pathParameter = FILE_TOOL_PATH_PARAMETERS.get(toolName);
   const toolPath = pathParameter ? toolInput[pathParameter] : undefined;
   const filePath =
@@ -271,18 +280,15 @@ export function restrictPermissionRequestApprovals(
       return result;
     }
     const hookSpecificOutput = { ...output.hookSpecificOutput };
-    if (decision.behavior === 'allow') {
-      if (
-        !hasReplacement &&
-        typeof hookConfig.if === 'string' &&
-        matches(hookConfig.if)
-      ) {
-        return result;
-      }
+    if (
+      decision.behavior === 'allow' &&
+      (hasReplacement ||
+        typeof hookConfig.if !== 'string' ||
+        !matches(hookConfig.if))
+    ) {
       delete hookSpecificOutput['decision'];
     } else {
-      // Unrecognized decisions can carry metadata that another hook's allow
-      // would otherwise cause the caller to apply.
+      // A conditional decision applies only to the checked request.
       const decisionWithoutUpdates = { ...decision };
       delete decisionWithoutUpdates.updatedInput;
       delete decisionWithoutUpdates.updatedPermissions;

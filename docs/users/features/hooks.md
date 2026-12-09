@@ -681,7 +681,7 @@ In Code Mode (`tools.mode` set to `code_mode` or `repl`), a call made from an `e
 - In ACP sessions, `"ask"` is still treated as `"deny"` even with a replacement.
 - Tool calls run through a managed tool runtime, and fixed-policy calls made by an orchestrator, do not support `updatedInput` yet. A replacement stops the call with an error instead of running either input.
 
-A PermissionRequest hook with `if` can approve the original input only when its rule covers the whole request. For a shell command pattern, every Bash segment must match. A partial or unverified match can still run the hook and reject the request. When the condition specifies a file path, including a Grep or Glob search path, an allow decision leaves the request in the usual permission flow. If a hook with `if` asks to approve a replacement, Qwen Code ignores that approval and its replacement.
+A PermissionRequest hook with `if` can approve the original input only when its rule covers the whole request. For a shell command pattern, every Bash segment must match. A partial or unverified match can still run the hook and reject the request. When the condition specifies a file path, including a Grep or Glob search path, an allow decision leaves the request in the usual permission flow. An approval from a hook with a nonempty `if` applies only to that request. Qwen Code ignores its `updatedPermissions` and discards any approval that requests a replacement input.
 
 For a PermissionRequest hook without `if`, `decision.updatedInput` must be a JSON object or the call stops. A replacement is validated and checked against the permission rules before it runs, and the hook's `"allow"` approves that replacement. A replacement that needs an answer from the user goes to the approval prompt. ACP sessions skip running such replacements. In AUTO mode, a replacement is reviewed again before it runs.
 
@@ -1378,7 +1378,7 @@ To keep a session from being compacted while a long-running task is in progress:
 }
 ```
 
-**Adding permission rules**: when the hook allows the call, each `updatedPermissions` entry of type `addRules` adds rules the same way an "Always allow" choice does, so later matching calls are decided without asking again:
+**Adding permission rules**: when an unconditional hook allows the call, each `updatedPermissions` entry of type `addRules` adds rules the same way an "Always allow" choice does, so later matching calls are decided without asking again:
 
 ```json
 {

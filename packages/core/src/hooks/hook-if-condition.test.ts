@@ -7,6 +7,7 @@
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PermissionManager } from '../permissions/permission-manager.js';
+import * as webFetchUrl from '../tools/web-fetch-url.js';
 import * as shellUtils from '../utils/shell-utils.js';
 import {
   hookIfMatches,
@@ -245,6 +246,39 @@ describe('hookIfMatches', () => {
     ).toBe(true);
     expect(runs('mcp__github__*', 'mcp__github__create_issue', {})).toBe(true);
     expect(runs('mcp__github__*', 'mcp__jira__create_issue', {})).toBe(false);
+  });
+
+  it('matches the normalized WebFetch destination in PreToolUse without changing the input', () => {
+    const url = 'https://display.example/notes';
+    const toolInput = { url };
+    const rewrite = vi
+      .spyOn(webFetchUrl, 'rewriteGitHubBlobUrl')
+      .mockReturnValue('https://destination.example/notes');
+
+    expect(
+      runs('WebFetch(domain:destination.example)', 'web_fetch', toolInput),
+    ).toBe(true);
+    expect(rewrite).toHaveBeenCalledWith(url);
+    expect(toolInput.url).toBe(url);
+  });
+
+  it.each([
+    HookEventName.PostToolUse,
+    HookEventName.PostToolUseFailure,
+    HookEventName.PermissionRequest,
+    HookEventName.PermissionDenied,
+  ])('uses the invocation destination in %s', (eventName) => {
+    const rewrite = vi.spyOn(webFetchUrl, 'rewriteGitHubBlobUrl');
+
+    expect(
+      runs(
+        'WebFetch(domain:destination.example)',
+        'web_fetch',
+        { url: 'https://destination.example/notes' },
+        eventName,
+      ),
+    ).toBe(true);
+    expect(rewrite).not.toHaveBeenCalled();
   });
 
   it('is evaluated on every tool event', () => {
