@@ -8,9 +8,14 @@ import { describe, expect, it, vi } from 'vitest';
 import type { RequestPermissionResponse } from '@agentclientprotocol/sdk';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 
-describe.each(['loadSession', 'resumeSession'] as const)(
-  '%s restored question activity',
-  (entrypoint) => {
+describe.each([
+  ['loadSession', false],
+  ['resumeSession', false],
+  ['loadSession', true],
+  ['resumeSession', true],
+] as const)(
+  '%s restored question activity (existing watermark: %s)',
+  (entrypoint, hasPreviousActivity) => {
     it.each([
       'complete',
       'error',
@@ -18,6 +23,8 @@ describe.each(['loadSession', 'resumeSession'] as const)(
       'timeout',
       'answer',
       'decline',
+      'abandon',
+      'other_permission',
     ] as const)(
       'preserves activity until a user responds (%s)',
       async (scenario) => {
@@ -48,7 +55,9 @@ describe.each(['loadSession', 'resumeSession'] as const)(
                   toolCall: {
                     toolCallId: 'original-question',
                     title: 'Choose one',
-                    _meta: { qwenInteractionKind: 'user_question' },
+                    ...(scenario !== 'other_permission'
+                      ? { _meta: { qwenInteractionKind: 'user_question' } }
+                      : {}),
                   },
                   options: [
                     { optionId: 'allow', name: 'Answer', kind: 'allow_once' },
@@ -69,13 +78,40 @@ describe.each(['loadSession', 'resumeSession'] as const)(
             sessionId: 'restored-question',
             workspaceCwd: WS_A,
             clientId: 'client',
+            deferRestoreAskUserQuestionPrompt: hasPreviousActivity,
           });
+          let previousUpdatedAt: string | undefined;
+          if (hasPreviousActivity) {
+            await bridge.sendPrompt(
+              session.sessionId,
+              {
+                sessionId: session.sessionId,
+                prompt: [{ type: 'text', text: 'Earlier request' }],
+              },
+              undefined,
+              { clientId: session.clientId },
+            );
+            previousUpdatedAt = bridge.getSessionSummary(
+              session.sessionId,
+            ).updatedAt;
+            expect(previousUpdatedAt).toBeDefined();
+            expect(
+              bridge.fireDeferredRestoreAskUserQuestionPrompt?.(
+                session.sessionId,
+                session.clientId,
+              ),
+            ).toBe(true);
+          }
           await vi.waitFor(() =>
-            expect(handle.agent.promptCalls).toHaveLength(1),
+            expect(handle.agent.promptCalls).toHaveLength(
+              hasPreviousActivity ? 2 : 1,
+            ),
           );
-          expect(handle.agent.promptCalls[0].prompt).toEqual([]);
           expect(
-            handle.agent.promptCalls[0]._meta?.[
+            handle.agent.promptCalls[hasPreviousActivity ? 1 : 0].prompt,
+          ).toEqual([]);
+          expect(
+            handle.agent.promptCalls[hasPreviousActivity ? 1 : 0]._meta?.[
               'qwen.daemon.restoreAskUserQuestion'
             ],
           ).toBe(true);
@@ -84,13 +120,15 @@ describe.each(['loadSession', 'resumeSession'] as const)(
           if (
             scenario === 'cancel' ||
             scenario === 'answer' ||
-            scenario === 'decline'
+            scenario === 'decline' ||
+            scenario === 'abandon' ||
+            scenario === 'other_permission'
           ) {
             await vi.waitFor(() =>
               expect(bridge.pendingPermissionCount).toBe(1),
             );
             const before = bridge.getSessionSummary(session.sessionId);
-            expect(before.updatedAt).toBeUndefined();
+            expect(before.updatedAt).toBe(previousUpdatedAt);
             if (scenario === 'cancel') {
               await bridge.cancelSession(session.sessionId);
             } else {
@@ -100,11 +138,16 @@ describe.each(['loadSession', 'resumeSession'] as const)(
                   before.pendingInteractions![0].requestId,
                   {
                     outcome:
-                      scenario === 'answer'
+                      scenario === 'answer' || scenario === 'other_permission'
                         ? { outcome: 'selected', optionId: 'allow' }
                         : { outcome: 'cancelled' },
                   },
-                  { clientId: session.clientId },
+                  {
+                    clientId: session.clientId,
+                    ...(scenario === 'abandon'
+                      ? { abandonedPermission: true as const }
+                      : {}),
+                  },
                 ),
               ).toBe(true);
             }
@@ -119,13 +162,16 @@ describe.each(['loadSession', 'resumeSession'] as const)(
           ).updatedAt;
           if (scenario === 'answer' || scenario === 'decline') {
             expect(updatedAt).toBeDefined();
+            expect(updatedAt).not.toBe(previousUpdatedAt);
             expect(questionResponse?.outcome.outcome).toBe(
               scenario === 'answer' ? 'selected' : 'cancelled',
             );
           } else {
-            expect(updatedAt).toBeUndefined();
+            expect(updatedAt).toBe(previousUpdatedAt);
           }
-          expect(handle.agent.promptCalls).toHaveLength(1);
+          expect(handle.agent.promptCalls).toHaveLength(
+            hasPreviousActivity ? 2 : 1,
+          );
           await bridge.sendPrompt(
             session.sessionId,
             {

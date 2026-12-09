@@ -13067,7 +13067,11 @@ export function createSessionControlPlane(
       });
       switch (outcome.kind) {
         case 'resolved':
-          if (answersQuestion && activePrompt) {
+          if (
+            answersQuestion &&
+            activePrompt &&
+            !context?.abandonedPermission
+          ) {
             unansweredRestorePrompts.delete(activePrompt);
           }
           return true;
