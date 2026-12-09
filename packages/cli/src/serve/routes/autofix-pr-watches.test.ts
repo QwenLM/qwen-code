@@ -50,6 +50,20 @@ import {
   resolveGitCommonDirAsync,
 } from './autofix-pr-watches.js';
 
+// `realpath` is a named import in the route, so only a module mock can observe
+// it: record every call and pass through, leaving all other behavior intact.
+const realpathProbe = vi.hoisted(() => ({ calls: [] as string[] }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    realpath: async (p: Parameters<typeof actual.realpath>[0]) => {
+      realpathProbe.calls.push(String(p));
+      return actual.realpath(p);
+    },
+  };
+});
+
 const HEAD = 'a'.repeat(40);
 
 function runtime(
@@ -1612,6 +1626,29 @@ describe('autofix-pr watch routes', () => {
       const second = await listAutofixPrWatches(root);
       expect(second.watches.map((w) => w.pr)).toEqual([7, 19]);
       expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  it('skips the realpath fan-out entirely when the scan is not cacheable', async () => {
+    const linked = join(dirname(root), `${basename(root)}-uncacheable`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const origRunStatusAsync = autofixPrStatus.runStatusAsync;
+    vi.spyOn(autofixPrStatus, 'runStatusAsync').mockImplementationOnce(
+      async (args) => {
+        const snapshot = await origRunStatusAsync(args);
+        // Reachable refusal state: an observed watch file whose stat failed.
+        return { ...snapshot, cacheable: false };
+      },
+    );
+    try {
+      realpathProbe.calls.length = 0;
+      const view = await listAutofixPrWatches(root);
+      expect(view.watches.map((w) => w.pr)).toEqual([7]);
+      // The cheap guards must refuse before any worktree realpath fan-out.
+      expect(realpathProbe.calls.filter((p) => p === linked)).toEqual([]);
     } finally {
       git(root, 'worktree', 'remove', '--force', linked);
       rmSync(linked, { recursive: true, force: true });
