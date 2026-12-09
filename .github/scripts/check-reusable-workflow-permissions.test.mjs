@@ -189,6 +189,16 @@ function parseWorkflowPermissions(source, file) {
         const rawUses = stripComment(
           line.slice(4).replace(/^(['"]?)uses\1\s*:/, ''),
         );
+        // Fail closed on `uses` shapes this dependency-free parser cannot
+        // resolve: block scalars (`uses: >-` / `uses: |`) and anchors/aliases
+        // (`uses: *precheck`) are valid YAML that GitHub folds into a real
+        // local call, but only the indicator is captured here, so the value
+        // would otherwise silently drop out of checked/skipped/errors.
+        if (!rawUses || /^[|>&*]/.test(rawUses)) {
+          throw new Error(
+            `${file}: unsupported uses value '${rawUses || ''}' in job '${currentJob.name}'`,
+          );
+        }
         currentJob.uses = unquote(rawUses);
       }
     }
@@ -268,7 +278,6 @@ function checkReusableWorkflowPermissions(dir) {
     for (const job of wf.jobs.values()) {
       if (!job.uses || !job.uses.startsWith('./.github/workflows/')) continue;
       const calleeFile = job.uses.slice('./.github/workflows/'.length);
-      checked.push(`${callerFile}:${job.name}->${calleeFile}`);
 
       const callerPerm = job.permissions ?? wf.topPermissions;
       // When neither the caller job nor the caller workflow sets explicit
@@ -280,6 +289,7 @@ function checkReusableWorkflowPermissions(dir) {
         skipped.push(`${callerFile}:${job.name}->${calleeFile}`);
         continue;
       }
+      checked.push(`${callerFile}:${job.name}->${calleeFile}`);
 
       const required = requiredFor(calleeFile);
       if (callerPerm.kind === 'all') {
@@ -327,13 +337,11 @@ describe('reusable workflow permissions contract', () => {
       checked.includes('qwen-triage.yml:approval-gate->approval-gate.yml'),
       'expected qwen-triage.yml -> approval-gate.yml call to be checked',
     );
-    assert.deepEqual(errors, []);
     assert.ok(
-      skipped.includes(
-        'release.yml:audio_capture_prebuilds->audio-capture-prebuilds.yml',
-      ),
-      'expected callers without explicit permissions to be reported as unverified',
+      !skipped.includes('qwen-triage.yml:approval-gate->approval-gate.yml'),
+      'qwen-triage.yml -> approval-gate.yml call must not be reported as unverified',
     );
+    assert.deepEqual(errors, []);
   });
 
   it('catches the #19687/#19721 startup_failure when a caller omits a permission added to the callee', (t) => {
@@ -531,6 +539,158 @@ describe('reusable workflow permissions contract', () => {
     assert.throws(
       () => checkReusableWorkflowPermissions(dir),
       /unsupported inline mapping for job 'inline'/,
+    );
+  });
+
+  it('reports callers without explicit permissions as unverified instead of checked', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-unverified-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'callee.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'permissions:',
+        "  contents: 'read'",
+        'jobs:',
+        '  gate:',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  unverified:',
+        '    uses: ./.github/workflows/callee.yml',
+      ].join('\n') + '\n',
+    );
+    const { checked, skipped, errors } = checkReusableWorkflowPermissions(dir);
+    assert.deepEqual(errors, []);
+    assert.ok(
+      skipped.includes('caller.yml:unverified->callee.yml'),
+      'expected the unverified caller to be reported as skipped',
+    );
+    assert.ok(
+      !checked.includes('caller.yml:unverified->callee.yml'),
+      'unverified caller must not be reported as checked',
+    );
+  });
+
+  it('fails closed on uses values the dependency-free parser cannot resolve', (t) => {
+    const cases = [
+      ['folded_caller', ['    uses: >-', '      ./.github/workflows/leaf.yml']],
+      ['alias_caller', ['    uses: *precheck']],
+    ];
+    for (const [jobName, usesLines] of cases) {
+      const dir = mkdtempSync(
+        join(tmpdir(), `reusable-perms-uses-${jobName}-`),
+      );
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      writeFileSync(
+        join(dir, 'leaf.yml'),
+        [
+          'on:',
+          '  workflow_call:',
+          'jobs:',
+          '  gate:',
+          '    runs-on: ubuntu-latest',
+        ].join('\n') + '\n',
+      );
+      writeFileSync(
+        join(dir, 'caller.yml'),
+        ['on:', '  push:', 'jobs:', `  ${jobName}:`, ...usesLines].join('\n') +
+          '\n',
+      );
+      assert.throws(
+        () => checkReusableWorkflowPermissions(dir),
+        /unsupported uses value/,
+        `${jobName} should fail closed`,
+      );
+    }
+  });
+
+  it('enforces read-all and write-all callee requirements, including transitive aggregation', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-alllevel-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'read-all-callee.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'permissions: read-all',
+        'jobs:',
+        '  gate:',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'write-all-leaf.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'permissions: write-all',
+        'jobs:',
+        '  gate:',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'middle.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  delegate:',
+        '    uses: ./.github/workflows/write-all-leaf.yml',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  read_all_callee:',
+        '    permissions: { contents: read }',
+        '    uses: ./.github/workflows/read-all-callee.yml',
+        '  write_all_callee:',
+        '    permissions: read-all',
+        '    uses: ./.github/workflows/write-all-leaf.yml',
+        '  transitive_write_all:',
+        '    permissions: { contents: read }',
+        '    uses: ./.github/workflows/middle.yml',
+      ].join('\n') + '\n',
+    );
+    const { errors } = checkReusableWorkflowPermissions(dir);
+    assert.ok(
+      errors.some(
+        (e) =>
+          e.includes("job 'read_all_callee'") &&
+          e.includes(
+            'requires read-all, but caller declares an explicit permission map',
+          ),
+      ),
+    );
+    assert.ok(
+      errors.some(
+        (e) =>
+          e.includes("job 'write_all_callee'") &&
+          e.includes('requires write-all, but caller only grants read-all'),
+      ),
+    );
+    assert.ok(
+      errors.some(
+        (e) =>
+          e.includes("job 'transitive_write_all'") &&
+          e.includes(
+            'requires write-all, but caller declares an explicit permission map',
+          ),
+      ),
     );
   });
 
