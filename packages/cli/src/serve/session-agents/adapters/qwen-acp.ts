@@ -54,7 +54,7 @@ import type {
   AcpSessionBridge,
   BridgeClientRequestContext,
 } from '../../acp-session-bridge.js';
-import { AGENT_SESSION_SOURCE_TYPE } from '../../../runtime/agent-session-source.js';
+import { AGENT_SESSION_SOURCE_TYPE } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 
 /** Idle time after which a hidden agent session is closed. */
 export const QWEN_AGENT_SESSION_IDLE_CLOSE_MS = 10 * 60_000;

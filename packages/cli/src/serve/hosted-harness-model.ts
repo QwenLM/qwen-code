@@ -515,8 +515,14 @@ export async function runHostedHarnessTextTurn(input: {
     // The Hosted store owns this ID, independently of local transcripts.
     sessionIdGenerated: true,
   } as CliArgs;
+  // The startup context lists this Harness's cwd, never the Session's
+  // Workspace. The Session's history replaces it below, but compaction within
+  // the Turn would build it again and send it.
   const config = await loadCliConfig(
-    settings.merged,
+    {
+      ...settings.merged,
+      model: { ...settings.merged.model, skipStartupContext: true },
+    },
     argv,
     input.cwd,
     undefined,

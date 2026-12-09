@@ -179,5 +179,5 @@ refresh 的 slim listing 已知每个被列出 PR 的 state。在同一门控下
 
 ## 开放问题
 
-- 继承自主设计（手动 push 账本）；此处均不决定。默认开启时机与 `cancelled`/`stale` CI 谓词已于 2026-11-14 定案：默认关闭，保留 core 的谓词。
+- 继承自主设计（手动 push 账本）；此处均不决定。默认开启时机与 `cancelled`/`stale` CI 谓词原于 2026-11-14 定案（默认关闭，保留旧 core 谓词）；CI 谓词已于 **2026-12-08 取代**：core 的 `aggregateChecks` 与 `parseGhPrView` 现排除 `CANCELLED`/`STALE` 并按检查项收敛重跑（详见主设计决策 5）。
 - `gh` hosts 枚举是否应跨 tick 缓存。拟议：每次构建 deps 时读一次，因为 daemon 运行期间新增主机是运维动作，重启已覆盖；若 PR B 的别名需要实时 channel 托管变化再议。

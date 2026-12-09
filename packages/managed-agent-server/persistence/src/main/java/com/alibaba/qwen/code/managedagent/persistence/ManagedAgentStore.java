@@ -209,11 +209,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Override
-    public String findChildWorkspaceCwd(String tenantId, String parentSessionId, String childRunId) {
-        return sessionQueries.findChildWorkspaceCwd(tenantId, parentSessionId, childRunId);
-    }
-
-    @Override
     @Transactional
     public Admission insertPublicChildSessionCommand(String tenantId, String parentSessionId,
             String idempotencyKey, String requestDigest, String title, List<Map<String, Object>> input,
@@ -227,11 +222,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String parentSessionId, String idempotencyKey,
             String requestDigest) {
         return sessionAdmissions.replayChildSessionCommand(tenantId, parentSessionId, idempotencyKey, requestDigest);
-    }
-
-    @Override
-    public StoreModels.SessionLineage findChildLineage(String tenantId, String sessionId) {
-        return sessionQueries.findChildLineage(tenantId, sessionId);
     }
 
     @Override
@@ -249,6 +239,12 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     @Override
     public boolean hasMcpServers(SessionRecord session) {
         return sessionPolicies.hasMcpServers(session);
+    }
+
+    @Override
+    @Transactional
+    public String requireIdleForUserShell(String tenantId, String sessionId, String executionId) {
+        return UserShellAdmission.requireIdleForUserShell(sessionPolicies, tenantId, sessionId, executionId);
     }
 
     @Override
