@@ -694,6 +694,60 @@ describe('cleanupEmptyProjectDirs', () => {
     expect(fs.lstatSync(chatsDir).isSymbolicLink()).toBe(true);
   });
 
+  it('rejects an intermediate symlink that stays inside projectsDir, where realpath containment still passes', async () => {
+    // Decoy lives INSIDE the managed root and holds a file, so it is preserved
+    // as non-empty and its empty archive/ subdir must survive too. Because the
+    // swap target resolves inside projectsDir, the realpath parent-containment
+    // clause passes and only the per-component symlink check can reject it.
+    const decoy = mkProjectTree(
+      projectsDir,
+      '-home-decoy-with-file',
+      ['archive'],
+      oldDate,
+    );
+    fs.writeFileSync(path.join(decoy, 'keep.jsonl'), '{"type":"user"}\n');
+    setDirMtimeRecursive(decoy, oldDate);
+    const decoyArchive = path.join(decoy, 'archive');
+
+    const projectDir = mkProjectTree(
+      projectsDir,
+      '-tmp-inside-root-swap',
+      ['chats/archive'],
+      oldDate,
+    );
+    const chatsDir = path.join(projectDir, 'chats');
+    const archiveDir = path.join(chatsDir, 'archive');
+
+    const realReaddir = fs.promises.readdir.bind(fs.promises);
+    let swapped = false;
+    vi.spyOn(fs.promises, 'readdir').mockImplementation((async (
+      target: fs.PathLike,
+      options?: unknown,
+    ) => {
+      const entries = await realReaddir(target, options as never);
+      if (!swapped && String(target) === archiveDir) {
+        swapped = true;
+        fs.rmSync(chatsDir, { recursive: true, force: true });
+        fs.symlinkSync(decoy, chatsDir);
+      }
+      return entries;
+    }) as typeof fs.promises.readdir);
+
+    const result = await cleanupEmptyProjectDirs({ projectsDir });
+
+    expect(swapped).toBe(true);
+    expect(result).toEqual({
+      scanned: 2,
+      removed: 0,
+      skipped: 2,
+      errors: 0,
+      completed: true,
+    });
+    expect(fs.existsSync(decoyArchive)).toBe(true);
+    expect(fs.existsSync(path.join(decoy, 'keep.jsonl'))).toBe(true);
+    expect(fs.lstatSync(chatsDir).isSymbolicLink()).toBe(true);
+  });
+
   it('fails closed on subtrees deeper than the depth cap or wider than the dir cap', async () => {
     const deep = mkProjectTree(
       projectsDir,

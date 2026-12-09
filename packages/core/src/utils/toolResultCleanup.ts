@@ -8,6 +8,7 @@ import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { createDebugLogger } from './debugLogger.js';
 import { getErrnoCode } from './errors.js';
+import { safeRealpath, verifyNoSymlinkAncestors } from './fs-safety.js';
 
 const debugLogger = createDebugLogger('TOOL_RESULT_CLEANUP');
 const PROJECT_TEMP_HASH_RE = /^[0-9a-f]{64}$/;
@@ -17,62 +18,6 @@ export interface CleanupResult {
   bytesFreed: number;
   dirsRemoved: number;
   errors: number;
-}
-
-async function safeRealpath(targetPath: string): Promise<string | undefined> {
-  try {
-    return await fs.realpath(targetPath);
-  } catch {
-    return undefined;
-  }
-}
-
-async function verifyNoSymlinkAncestors(
-  managedRoot: string,
-  realManagedRoot: string | undefined,
-  targetDir: string,
-): Promise<'ok' | 'missing' | 'unsafe' | 'error'> {
-  const rel = path.relative(managedRoot, targetDir);
-  if (
-    !rel ||
-    rel === '.' ||
-    rel === '..' ||
-    rel.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(rel)
-  ) {
-    return 'unsafe';
-  }
-
-  let cur = managedRoot;
-  for (const segment of rel.split(path.sep)) {
-    cur = path.join(cur, segment);
-    let st;
-    try {
-      st = await fs.lstat(cur);
-    } catch (error) {
-      return getErrnoCode(error) === 'ENOENT' ? 'missing' : 'error';
-    }
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      return 'unsafe';
-    }
-  }
-
-  if (realManagedRoot) {
-    const realParent = await safeRealpath(path.dirname(targetDir));
-    if (!realParent) {
-      return 'missing';
-    }
-    const parentRel = path.relative(realManagedRoot, realParent);
-    if (
-      parentRel === '..' ||
-      parentRel.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(parentRel)
-    ) {
-      return 'unsafe';
-    }
-  }
-
-  return 'ok';
 }
 
 export async function cleanupOldToolResults(
