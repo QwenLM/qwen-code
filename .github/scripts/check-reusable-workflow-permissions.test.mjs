@@ -410,14 +410,19 @@ function checkReusableWorkflowPermissions(dir) {
   return { checked, skipped, errors };
 }
 
+// Derive the expected caller count from the same parser the sweep uses so a
+// quoted `uses` key (e.g. `"uses":`) or a `uses:`-shaped line inside a block
+// scalar cannot make the coverage assertion disagree with the checked list.
 function countLocalReusableWorkflowCalls(dir) {
   let count = 0;
   for (const file of readdirSync(dir).sort()) {
     if (!/\.ya?ml$/.test(file)) continue;
-    for (const line of readFileSync(join(dir, file), 'utf8').split(/\r?\n/)) {
-      if (/^\s+uses\s*:\s*['"]?\.\/\.github\/workflows\//.test(line)) {
-        count++;
-      }
+    const parsed = parseWorkflowPermissions(
+      readFileSync(join(dir, file), 'utf8'),
+      file,
+    );
+    for (const job of parsed.jobs.values()) {
+      if (job.uses && job.uses.startsWith('./.github/workflows/')) count++;
     }
   }
   return count;
@@ -448,6 +453,70 @@ describe('reusable workflow permissions contract', () => {
       'every local reusable workflow caller must declare explicit permissions; unresolved callers cannot be verified against repository defaults',
     );
     assert.deepEqual(errors, []);
+  });
+
+  it('counts and checks a quoted uses mapping key identically to an unquoted one', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-quoted-uses-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'callee.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'permissions:',
+        "  contents: 'read'",
+        'jobs:',
+        '  gate:',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  caller:',
+        '    permissions: { contents: read }',
+        '    "uses": ./.github/workflows/callee.yml',
+      ].join('\n') + '\n',
+    );
+    assert.equal(
+      countLocalReusableWorkflowCalls(dir),
+      1,
+      'the coverage counter must recognize a quoted uses mapping key',
+    );
+    const { checked, skipped, errors } = checkReusableWorkflowPermissions(dir);
+    assert.deepEqual(errors, []);
+    assert.ok(
+      checked.includes('caller.yml:caller->callee.yml'),
+      'expected the quoted-uses caller to be checked',
+    );
+    assert.deepEqual(skipped, []);
+  });
+
+  it('does not count uses references inside block scalar step content', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-block-scalar-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - run: |',
+        '          echo "uses: ./.github/workflows/callee.yml"',
+        '          uses: ./.github/workflows/callee.yml',
+      ].join('\n') + '\n',
+    );
+    assert.equal(
+      countLocalReusableWorkflowCalls(dir),
+      0,
+      'the coverage counter must ignore uses-shaped lines inside block scalars',
+    );
   });
 
   it('catches the #19687/#19721 startup_failure when a caller omits a permission added to the callee', (t) => {
