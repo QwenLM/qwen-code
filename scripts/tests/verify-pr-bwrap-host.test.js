@@ -4060,19 +4060,14 @@ assert mod.is_os_env(sys.argv[3]) is False, "multicall sibling true must NOT mat
         ],
         // A chain deeper than the bound is refused, and must not hang.
         ['deep-env-chain-runs', [deepEnvChain], true, 0],
-        // Direct `#!` chains recurse inside one execve only on Linux; XNU
-        // refuses a second level of interpretation, so the within/past-bound
-        // cells run only where the kernel recurses the chain.
+        // A direct `#!` chain within the kernel's recursion bound runs (marker
+        // + exit 0) only on Linux, which recurses the chain inside one execve;
+        // XNU refuses a second level of interpretation. The past-bound cell
+        // asserts the refusal (no marker, non-zero exit), which both kernels
+        // produce for a chain past the bound, so it runs on both.
+        ['direct-chain-past-kernel-bound', [directChainTooDeep], false, null],
         ...(process.platform === 'linux'
-          ? [
-              ['direct-chain-within-kernel-bound', [directChainOk], true, 0],
-              [
-                'direct-chain-past-kernel-bound',
-                [directChainTooDeep],
-                false,
-                null,
-              ],
-            ]
+          ? [['direct-chain-within-kernel-bound', [directChainOk], true, 0]]
           : []),
         // Kernel-observed execve runs perl `-w -T` without hand-rolled
         // over-refusal, alongside combined `-wT`.
