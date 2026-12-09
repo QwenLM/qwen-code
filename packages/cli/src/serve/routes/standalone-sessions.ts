@@ -27,6 +27,7 @@ import { InvalidCursorError } from '../server/session-list.js';
 import {
   parseSessionExportFormat,
   sessionExportFormatValues,
+  writeSessionExportBody,
 } from '../server/session-export.js';
 import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
 
@@ -553,7 +554,8 @@ export function registerStandaloneSessionRoutes(
         'Content-Disposition',
         `attachment; filename="${exported.filename}"`,
       );
-      res.status(200).send(exported.content);
+      res.status(200);
+      await writeSessionExportBody(res, exported);
     }),
   );
 

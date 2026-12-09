@@ -951,6 +951,7 @@ export class StandaloneSessionService {
           archiveState: durable.location,
           runtimeBaseDir: runtime.sessionRuntimeBaseDir,
           config: { getChannel: () => this.options.exportChannel },
+          preferStream: true,
         });
       });
     });

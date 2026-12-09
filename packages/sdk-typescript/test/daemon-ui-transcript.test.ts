@@ -1488,3 +1488,106 @@ describe('tool name carried only by the lifecycle metadata', () => {
     expect(state.blocks).toHaveLength(0);
   });
 });
+
+describe('incremental trimmed tool and permission eviction', () => {
+  it('caps TRIMMED_TOOL_BLOCK_ID sentinels in FIFO order, clears dangling parentBlockId, and matches deserialized fallback', () => {
+    const maxBlocks = 4;
+    let fast = createDaemonTranscriptState({
+      maxBlocks,
+      retainSubagentBlocks: true,
+      now: 0,
+    });
+    // Build a parent tool block (call-0), a child tool block referencing it (call-1),
+    // then push enough tool calls to evict call-0 and overflow maxBlocks trimmed entries.
+    const events = [
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-0',
+        title: 'parent',
+        status: 'completed' as const,
+      },
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-1',
+        title: 'child',
+        status: 'completed' as const,
+        parentToolCallId: 'call-0',
+      },
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        type: 'tool.update' as const,
+        toolCallId: `call-${idx + 2}`,
+        title: `tool-${idx + 2}`,
+        status: 'completed' as const,
+      })),
+    ];
+
+    // Feed events one by one (driving repeated trimTranscriptState evictions).
+    for (let i = 0; i < events.length; i += 1) {
+      fast = reduceDaemonTranscriptEvents(fast, [events[i]!], {
+        maxBlocks,
+        retainSubagentBlocks: true,
+        now: i + 1,
+      });
+      if (i === 1) {
+        const child = fast.blocks.find(
+          (b) => b.kind === 'tool' && b.toolCallId === 'call-1',
+        );
+        expect(child?.kind).toBe('tool');
+        expect(
+          child?.kind === 'tool' ? child.parentBlockId : undefined,
+        ).toBeDefined();
+      }
+      if (i === 4) {
+        // Right after call-0 is evicted while call-1 still survives,
+        // call-1's dangling parentBlockId must be cleared.
+        const child = fast.blocks.find(
+          (b) => b.kind === 'tool' && b.toolCallId === 'call-1',
+        );
+        expect(child?.kind).toBe('tool');
+        expect(
+          child?.kind === 'tool' ? child.parentBlockId : 'missing',
+        ).toBeUndefined();
+      }
+    }
+
+    expect(fast.blocks).toHaveLength(maxBlocks);
+    // Live entries: call-10..call-13 (4). Trimmed sentinels capped to maxBlocks (4): call-6..call-9.
+    const trimmedCallIds = Object.entries(fast.toolBlockByCallId)
+      .filter(([, blockId]) => blockId === '__trimmed_tool_block__')
+      .map(([callId]) => callId);
+    expect(trimmedCallIds).toEqual(['call-6', 'call-7', 'call-8', 'call-9']);
+    expect(fast.toolBlockByCallId['call-0']).toBeUndefined();
+    expect(fast.toolBlockByCallId['call-5']).toBeUndefined();
+
+    // Deserialized state (no WeakMap entry) falls back to full scan and yields identical trimming.
+    const deserialized = JSON.parse(JSON.stringify(fast)) as typeof fast;
+    const afterDeserializedTrim = reduceDaemonTranscriptEvents(
+      deserialized,
+      [
+        {
+          type: 'tool.update',
+          toolCallId: 'call-14',
+          title: 'tool-14',
+          status: 'completed',
+        },
+      ],
+      { maxBlocks, now: 99 },
+    );
+    const afterFastTrim = reduceDaemonTranscriptEvents(
+      fast,
+      [
+        {
+          type: 'tool.update',
+          toolCallId: 'call-14',
+          title: 'tool-14',
+          status: 'completed',
+        },
+      ],
+      { maxBlocks, now: 99 },
+    );
+    expect(afterFastTrim.toolBlockByCallId).toEqual(
+      afterDeserializedTrim.toolBlockByCallId,
+    );
+    expect(afterFastTrim.blocks).toEqual(afterDeserializedTrim.blocks);
+  });
+});

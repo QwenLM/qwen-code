@@ -12,8 +12,14 @@ import { SessionNotFoundError } from '../acp-session-bridge.js';
 import {
   collectSessionData,
   collectSessionMetadata,
+  createStreamingHtmlExporter,
   generateExportFilename,
+  iterateJsonChunks,
+  iterateJsonlChunks,
+  iterateMarkdownChunks,
   normalizeSessionData,
+  SessionMetadataAccumulator,
+  StreamingExportCollector,
   toHtmlAsync,
   toJson,
   toJsonl,
@@ -22,9 +28,23 @@ import {
   type ExportSessionData,
 } from '../../ui/utils/export/index.js';
 
-// Archived export materializes the full transcript in memory, so it stays
-// bounded at 256 MiB rather than inheriting the 1 GiB streaming index ceiling.
+// Archived export stays bounded at 256 MiB rather than inheriting the 1 GiB
+// streaming index ceiling, preserving the documented 413 contract.
 export const ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES = 256 * 1024 * 1024;
+const STREAM_YIELD_BUDGET_MS = 12;
+
+function yieldEventLoop(): Promise<void> {
+  return new Promise((resolve) => {
+    const schedule = (
+      globalThis as { setImmediate?: (cb: () => void) => unknown }
+    ).setImmediate;
+    if (typeof schedule === 'function') {
+      schedule(resolve);
+    } else {
+      setTimeout(resolve, 0);
+    }
+  });
+}
 
 const SESSION_EXPORT_FORMATS = ['html', 'md', 'json', 'jsonl'] as const;
 
@@ -42,6 +62,7 @@ interface ExportFormatDefinition {
     data: ExportSessionData,
     records: readonly unknown[],
   ) => string | Promise<string>;
+  iterateChunks?: (data: ExportSessionData) => Iterable<string>;
 }
 
 const EXPORT_FORMATS: Record<SessionExportFormat, ExportFormatDefinition> = {
@@ -52,14 +73,17 @@ const EXPORT_FORMATS: Record<SessionExportFormat, ExportFormatDefinition> = {
   md: {
     mimeType: 'text/markdown; charset=utf-8',
     render: toMarkdown,
+    iterateChunks: iterateMarkdownChunks,
   },
   json: {
     mimeType: 'application/json; charset=utf-8',
     render: toJson,
+    iterateChunks: iterateJsonChunks,
   },
   jsonl: {
     mimeType: 'application/jsonl; charset=utf-8',
     render: toJsonl,
+    iterateChunks: iterateJsonlChunks,
   },
 };
 
@@ -68,6 +92,7 @@ export interface SessionExportResult {
   filename: string;
   mimeType: string;
   content: string;
+  streamChunks?: () => Iterable<string>;
 }
 
 export function parseSessionExportFormat(
@@ -84,6 +109,227 @@ export function sessionExportFormatValues(): SessionExportFormat[] {
   return [...SESSION_EXPORT_FORMATS];
 }
 
+export async function writeSessionExportBody(
+  res: {
+    destroyed?: boolean;
+    writableEnded?: boolean;
+    headersSent?: boolean;
+    send: (body: string) => unknown;
+    write: (chunk: string) => boolean;
+    end: () => unknown;
+    destroy?: () => unknown;
+    once: (event: string, listener: (...args: unknown[]) => void) => unknown;
+    off?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+    removeListener?: (
+      event: string,
+      listener: (...args: unknown[]) => void,
+    ) => unknown;
+  },
+  result: SessionExportResult,
+): Promise<void> {
+  if (!result.streamChunks) {
+    res.send(result.content);
+    return;
+  }
+  const detach = (event: string, fn: (...args: unknown[]) => void): void => {
+    if (typeof res.off === 'function') {
+      res.off(event, fn);
+    } else {
+      res.removeListener?.(event, fn);
+    }
+  };
+  let wroteChunk = false;
+  try {
+    for (const chunk of result.streamChunks()) {
+      if (res.destroyed || res.writableEnded) return;
+      if (!chunk) continue;
+      wroteChunk = true;
+      if (!res.write(chunk)) {
+        await new Promise<void>((resolve, reject) => {
+          const cleanup = (): void => {
+            detach('drain', onDrain);
+            detach('close', onClose);
+            detach('error', onError);
+          };
+          const onDrain = (): void => {
+            cleanup();
+            resolve();
+          };
+          const onClose = (): void => {
+            cleanup();
+            resolve();
+          };
+          const onError = (err: unknown): void => {
+            cleanup();
+            reject(err);
+          };
+          res.once('drain', onDrain);
+          res.once('close', onClose);
+          res.once('error', onError);
+        });
+      }
+    }
+    if (!res.destroyed && !res.writableEnded) {
+      res.end();
+    }
+  } catch (err) {
+    if (wroteChunk || res.headersSent) {
+      if (!res.destroyed && !res.writableEnded) {
+        if (typeof res.destroy === 'function') {
+          res.destroy();
+        } else {
+          res.end();
+        }
+      }
+      return;
+    }
+    throw err;
+  }
+}
+
+async function tryStreamProjectedExport(
+  service: SessionService,
+  params: {
+    sessionId: string;
+    format: SessionExportFormat;
+    archiveState: SessionArchiveState;
+    exportConfig: ExportConfig;
+    preferStream: boolean;
+    signal?: AbortSignal;
+  },
+): Promise<SessionExportResult | undefined> {
+  const { sessionId, format, archiveState, exportConfig, preferStream } =
+    params;
+  const formatDefinition = EXPORT_FORMATS[format];
+  const maxBytes =
+    archiveState === 'archived'
+      ? ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES
+      : undefined;
+
+  if (format === 'html') {
+    let metadataAcc: SessionMetadataAccumulator | undefined;
+    let htmlExporter:
+      | ReturnType<typeof createStreamingHtmlExporter>
+      | undefined;
+    let sliceStart = Date.now();
+
+    const outcome = await service.streamSessionForExport(sessionId, {
+      archiveState,
+      ...(maxBytes !== undefined ? { maxBytes } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
+      onHeader: (header) => {
+        metadataAcc = new SessionMetadataAccumulator(
+          header.sessionId,
+          header.firstTimestamp,
+          exportConfig,
+        );
+        htmlExporter = createStreamingHtmlExporter();
+        sliceStart = Date.now();
+      },
+      onRecord: async (record) => {
+        metadataAcc!.add(record);
+        htmlExporter!.addRecord(record);
+        if (Date.now() - sliceStart >= STREAM_YIELD_BUDGET_MS) {
+          await yieldEventLoop();
+          sliceStart = Date.now();
+        }
+      },
+    });
+
+    if (outcome.status === 'not_found') {
+      throw new SessionNotFoundError(sessionId);
+    }
+    if (outcome.status === 'aborted') {
+      const err = new Error('Session export aborted.');
+      err.name = 'AbortError';
+      throw err;
+    }
+    if (outcome.status !== 'ok' || !metadataAcc || !htmlExporter) {
+      return undefined;
+    }
+
+    htmlExporter.addExcludedInternalSystemCount(
+      outcome.header.excludedInternalSystemCount,
+    );
+    const metadata = await metadataAcc.finish();
+    const exportData: ExportSessionData = {
+      sessionId: outcome.header.sessionId,
+      startTime: outcome.header.firstTimestamp,
+      messages: [],
+      metadata,
+    };
+    if (preferStream) {
+      const chunks = await htmlExporter.finishChunks(exportData);
+      return {
+        format,
+        filename: generateExportFilename(format),
+        mimeType: formatDefinition.mimeType,
+        content: '',
+        streamChunks: () => chunks,
+      };
+    }
+    return {
+      format,
+      filename: generateExportFilename(format),
+      mimeType: formatDefinition.mimeType,
+      content: await htmlExporter.finish(exportData),
+    };
+  }
+
+  let collector: StreamingExportCollector | undefined;
+  let sliceStart = Date.now();
+  const outcome = await service.streamSessionForExport(sessionId, {
+    archiveState,
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
+    onHeader: (header) => {
+      collector = new StreamingExportCollector(
+        header.sessionId,
+        header.firstTimestamp,
+        exportConfig,
+      );
+      sliceStart = Date.now();
+    },
+    onRecord: async (record) => {
+      await collector!.addRecord(record);
+      if (Date.now() - sliceStart >= STREAM_YIELD_BUDGET_MS) {
+        await yieldEventLoop();
+        sliceStart = Date.now();
+      }
+    },
+  });
+
+  if (outcome.status === 'not_found') {
+    throw new SessionNotFoundError(sessionId);
+  }
+  if (outcome.status === 'aborted') {
+    const err = new Error('Session export aborted.');
+    err.name = 'AbortError';
+    throw err;
+  }
+  if (outcome.status !== 'ok' || !collector) {
+    return undefined;
+  }
+
+  const exportData = await collector.finish();
+  if (preferStream && formatDefinition.iterateChunks) {
+    const iterate = formatDefinition.iterateChunks;
+    return {
+      format,
+      filename: generateExportFilename(format),
+      mimeType: formatDefinition.mimeType,
+      content: '',
+      streamChunks: () => iterate(exportData),
+    };
+  }
+  return {
+    format,
+    filename: generateExportFilename(format),
+    mimeType: formatDefinition.mimeType,
+    content: await formatDefinition.render(exportData, []),
+  };
+}
+
 export async function exportSessionTranscript(params: {
   workspaceCwd: string;
   sessionId: string;
@@ -92,6 +338,8 @@ export async function exportSessionTranscript(params: {
   config?: ExportConfig;
   runtimeBaseDir?: string;
   worktreeRoot?: string;
+  preferStream?: boolean;
+  signal?: AbortSignal;
 }): Promise<SessionExportResult> {
   const { workspaceCwd, sessionId, format } = params;
   const service = new SessionService(workspaceCwd, {
@@ -102,8 +350,24 @@ export async function exportSessionTranscript(params: {
       ? { worktreeRoot: params.worktreeRoot }
       : {}),
   });
+  const exportConfig = params.config ?? {};
+  const archiveState: SessionArchiveState = params.archiveState ?? 'active';
+  const preferStream = params.preferStream === true;
+
+  const streamed = await tryStreamProjectedExport(service, {
+    sessionId,
+    format,
+    archiveState,
+    exportConfig,
+    preferStream,
+    ...(params.signal ? { signal: params.signal } : {}),
+  });
+  if (streamed) {
+    return streamed;
+  }
+
   const sessionData =
-    params.archiveState === 'archived'
+    archiveState === 'archived'
       ? await service.loadArchivedSession(sessionId, {
           maxBytes: ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES,
         })
@@ -112,7 +376,6 @@ export async function exportSessionTranscript(params: {
     throw new SessionNotFoundError(sessionId);
   }
 
-  const exportConfig = params.config ?? {};
   const formatDefinition = EXPORT_FORMATS[format];
   // HTML projects directly from `sessionData.conversation.messages` and only
   // reads `startTime` and `metadata`, so skip full HistoryReplayer replay +
@@ -133,6 +396,16 @@ export async function exportSessionTranscript(params: {
           sessionData.conversation.messages,
           exportConfig,
         );
+  if (preferStream && formatDefinition.iterateChunks) {
+    const iterate = formatDefinition.iterateChunks;
+    return {
+      format,
+      filename: generateExportFilename(format),
+      mimeType: formatDefinition.mimeType,
+      content: '',
+      streamChunks: () => iterate(exportData),
+    };
+  }
   return {
     format,
     filename: generateExportFilename(format),
