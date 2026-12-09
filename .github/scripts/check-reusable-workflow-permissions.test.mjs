@@ -253,9 +253,10 @@ function checkReusableWorkflowPermissions(dir) {
     }
     stack.add(file);
     const req = { allLevel: null, scopes: {} };
-    mergeRequired(req, wf.topPermissions);
     for (const job of wf.jobs.values()) {
-      mergeRequired(req, job.permissions);
+      // Job-level permissions override (not augment) workflow-level defaults,
+      // so a job only contributes its effective permission set.
+      mergeRequired(req, job.permissions ?? wf.topPermissions);
       if (job.uses && job.uses.startsWith('./.github/workflows/')) {
         const nested = requiredFor(
           job.uses.slice('./.github/workflows/'.length),
@@ -444,18 +445,15 @@ describe('reusable workflow permissions contract', () => {
       ].join('\n') + '\n',
     );
     const { errors } = checkReusableWorkflowPermissions(dir);
-    assert.equal(errors.length, 3);
+    // `middle.yml`'s `delegate` job declares `permissions: { statuses: write }`,
+    // which overrides the workflow-level `contents: read` rather than
+    // augmenting it, so the callee only requires `statuses: write`.
+    assert.equal(errors.length, 2);
     assert.ok(
       errors.some(
         (e) =>
           e.includes("job 'inherited_read_all'") &&
           e.includes('statuses: write'),
-      ),
-    );
-    assert.ok(
-      errors.some(
-        (e) =>
-          e.includes("job 'explicit_empty'") && e.includes('contents: read'),
       ),
     );
     assert.ok(
@@ -520,6 +518,51 @@ describe('reusable workflow permissions contract', () => {
       ),
     );
     assert.ok(!errors.some((e) => e.includes("job 'sufficient'")));
+  });
+
+  it('uses job-level precedence when a callee job narrows its workflow-level permissions', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-narrow-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'narrow-callee.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'permissions:',
+        '  contents: write',
+        'jobs:',
+        '  build:',
+        '    permissions:',
+        '      contents: read',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  sufficient_read:',
+        '    permissions: { contents: read }',
+        '    uses: ./.github/workflows/narrow-callee.yml',
+        '  insufficient_none:',
+        '    permissions: { contents: none }',
+        '    uses: ./.github/workflows/narrow-callee.yml',
+      ].join('\n') + '\n',
+    );
+    const { errors } = checkReusableWorkflowPermissions(dir);
+    // The callee's only job narrows workflow-level `contents: write` down to
+    // `read`, so a caller granting `read` is sufficient; only the caller
+    // granting `none` is rejected.
+    assert.equal(errors.length, 1);
+    assert.ok(
+      errors.some(
+        (e) =>
+          e.includes("job 'insufficient_none'") && e.includes('contents: read'),
+      ),
+    );
+    assert.ok(!errors.some((e) => e.includes("job 'sufficient_read'")));
   });
 
   it('fails closed on unsupported inline job mappings instead of silently skipping them', (t) => {
