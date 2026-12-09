@@ -6,7 +6,7 @@
 
 import { lookup } from 'node:dns';
 import type { Agent } from 'undici';
-import { loadUndici } from '../utils/load-undici.js';
+import { loadUndici } from '@qwen-code/serve/support/utils/load-undici.js';
 import { daemonLinkUrl, type DaemonLink } from './daemon-links.js';
 import { isLoopbackAddress, isLoopbackBind } from './loopback-binds.js';
 
