@@ -6,7 +6,6 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
-import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -117,7 +116,18 @@ final class JournalResourceReads {
         JournalStoreRows.validateScope(tenantId, workspaceId, sessionId);
         fencing.requireCredential(tenantId, workspaceId, sessionId, writerToken);
         JournalStoreRows.validateStableId(resourceId, "resourceId");
-        return readResource(tenantId, workspaceId, sessionId, resourceId, writerToken);
+        JournalStoreRows.HeadRow head = storeRows.requireHead(tenantId, sessionId);
+        storeRows.requireHeadScope(head, tenantId, workspaceId, sessionId);
+        fencing.requireReadGrant(head, writerToken);
+        JournalStoreRows.ResourceRow row = storeRows.findResource(tenantId, sessionId, resourceId, LockMode.NONE);
+        if (row == null || !"MYSQL_INLINE".equals(row.storageKind())) {
+            return readResource(tenantId, workspaceId, sessionId, resourceId, writerToken);
+        }
+        JournalStoreRows.requireResourceScope(row, tenantId, workspaceId, sessionId, resourceId);
+        storeRows.verifyStoredResource(row);
+        // The row carried the whole body, so no read lease has to hold off its collection.
+        ToolPublicationRetentionStore.requireLive(jdbc, tenantId, sessionId);
+        return new StoredResource(resourceId, row.kind(), row.schemaVersion(), row.byteLength(), row.digest(), row.bytes());
     }
 
     List<StoredResource> readOwnerMessageBatch(String tenantId, String workspaceId,
@@ -144,31 +154,27 @@ final class JournalResourceReads {
         keys.add(tenantId);
         keys.add(sessionId);
         keys.addAll(resourceIds);
-        try (var lease = outputRetention.read(tenantId, sessionId)) {
-            var byId = new HashMap<String, JournalStoreRows.ResourceRow>();
-            findMessageBatch(predicate, keys.toArray())
-                    .forEach(row -> byId.put(row.resourceId(), row));
-            var result = new ArrayList<StoredResource>(resourceIds.size());
-            for (String id : resourceIds) {
-                var row = byId.get(id);
-                if (row == null) {
-                    throw new ManagedAgentException(404, ManagedSessionStoreModels.ERROR_RESOURCE_NOT_FOUND,
-                            "The Managed Session resource does not exist.");
-                }
-                JournalStoreRows.requireResourceScope(row, tenantId, workspaceId, sessionId, id);
-                if (!"managed-message".equals(row.kind()) || !"MYSQL_INLINE".equals(row.storageKind())
-                        || row.byteLength() > ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES) {
-                    throw JournalStoreRows.conflict(ManagedSessionStoreModels.ERROR_MESSAGE_READ_BATCH_UNSUPPORTED,
-                            "The batch requires inline Managed message resources.");
-                }
-                storeRows.verifyStoredResource(row);
-                result.add(new StoredResource(id, row.kind(), row.schemaVersion(), row.byteLength(), row.digest(), row.bytes()));
+        var byId = new HashMap<String, JournalStoreRows.ResourceRow>();
+        findMessageBatch(predicate, keys.toArray())
+                .forEach(row -> byId.put(row.resourceId(), row));
+        var result = new ArrayList<StoredResource>(resourceIds.size());
+        for (String id : resourceIds) {
+            var row = byId.get(id);
+            if (row == null) {
+                throw new ManagedAgentException(404, ManagedSessionStoreModels.ERROR_RESOURCE_NOT_FOUND,
+                        "The Managed Session resource does not exist.");
             }
-            jdbc.update("UPDATE ma_resource SET last_verified_at = " + ManagedSchemaTime.SQL_NOW
-                    + " WHERE " + predicate, keys.toArray());
-            lease.check();
-            return result;
+            JournalStoreRows.requireResourceScope(row, tenantId, workspaceId, sessionId, id);
+            if (!"managed-message".equals(row.kind()) || !"MYSQL_INLINE".equals(row.storageKind())
+                    || row.byteLength() > ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES) {
+                throw JournalStoreRows.conflict(ManagedSessionStoreModels.ERROR_MESSAGE_READ_BATCH_UNSUPPORTED,
+                        "The batch requires inline Managed message resources.");
+            }
+            storeRows.verifyStoredResource(row);
+            result.add(new StoredResource(id, row.kind(), row.schemaVersion(), row.byteLength(), row.digest(), row.bytes()));
         }
+        ToolPublicationRetentionStore.requireLive(jdbc, tenantId, sessionId);
+        return result;
     }
 
     private List<JournalStoreRows.ResourceRow> findMessageBatch(String predicate, Object[] keys) {

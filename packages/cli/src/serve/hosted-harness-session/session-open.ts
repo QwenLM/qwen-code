@@ -46,6 +46,7 @@ import {
   sanitizeDaemonLogLine,
   writeStderrLineSafe,
 } from '../../utils/stdioHelpers.js';
+import { isServeDebugMode } from '../debug-mode.js';
 import {
   hostedApprovalResumeShapeRefusal,
   hostedCommandStepResumeShapeRefusal,
@@ -147,6 +148,7 @@ import {
   readHostedSkills,
   sameSessionSkillsRef,
 } from '../hosted-skill-catalog.js';
+import { readHostedSkillActivations } from '../hosted-skill-grants.js';
 import { HostedTeamSession } from '../hosted-team-session.js';
 import {
   hostedApprovalDefinition,
@@ -155,6 +157,7 @@ import {
   readHostedApprovalDefinition,
 } from '../hosted-tool-approval.js';
 import { hasHostedCleanupDebt } from '../hosted-turn-cleanup.js';
+import { hostedTurnStoreFetch } from '../hosted-turn-timing.js';
 import {
   HostedWorkspaceBroker,
   type HostedWorkspaceBrokerOptions,
@@ -1299,11 +1302,14 @@ export function registerHostedSessionOpenRoutes({
     // apart from the Broker acquire, which is idempotent under the same
     // Runtime Session identity. A passive load takes the stricter resident
     // path below, which validates the store and the tool profile first.
-    if (resident !== undefined && driveRecovery && !passiveRecovery) {
-      if (resident.hooks) {
-        error(res, 409, 'hosted_session_already_attached');
-        return;
-      }
+    // A claim load already ran the Hook recovery lane. Its resident reply
+    // goes through the profile checks below without rerunning those effects.
+    if (
+      resident !== undefined &&
+      driveRecovery &&
+      !passiveRecovery &&
+      !resident.hooks
+    ) {
       const parked = unsettledPromptId(resident);
       if (parked === undefined) {
         // No single parked Turn: the first load's answer still holds, so the
@@ -1594,8 +1600,8 @@ export function registerHostedSessionOpenRoutes({
           error(res, 409, 'hosted_turn_recovery_required', 'inputs_unsettled');
           return;
         }
-        if (parked) {
-          if (!resident.toolProfile || !brokerOptions || resident.hooks) {
+        if (parked && !resident.hooks) {
+          if (!resident.toolProfile || !brokerOptions) {
             error(
               res,
               409,
@@ -1728,6 +1734,7 @@ export function registerHostedSessionOpenRoutes({
         ...(store.allowInsecureHttp === undefined
           ? {}
           : { allowInsecureHttp: store.allowInsecureHttp }),
+        ...(isServeDebugMode() ? { fetchFn: hostedTurnStoreFetch } : {}),
       });
     } catch (cause) {
       debugLogger.warn('managed session store descriptor refused:', cause);
@@ -2310,7 +2317,11 @@ export function registerHostedSessionOpenRoutes({
             (name) =>
               (agent.tools && !agent.tools.includes(name)) ||
               agent.disallowedTools?.includes(name),
-          )
+          ) ||
+          (agent.maxTurns !== undefined &&
+            (typeof agent.maxTurns !== 'number' ||
+              !Number.isSafeInteger(agent.maxTurns) ||
+              agent.maxTurns <= 0))
         )
           throw new Error('Child extension descriptor changed.');
         session.extensionAgentTools = descriptor.toolNames;
@@ -2318,6 +2329,8 @@ export function registerHostedSessionOpenRoutes({
           agent.systemPrompt,
           descriptor.pin.extensionId,
         );
+        if (agent.maxTurns !== undefined)
+          session.extensionAgentMaxTurns = agent.maxTurns;
         session.extensionAgentPins = source.packages.map((entry) => entry.pin);
         if (!passiveRecovery)
           await extensionManagement.bootstrap(
@@ -2388,6 +2401,7 @@ export function registerHostedSessionOpenRoutes({
           extensionBundle,
           await extensionManagement.packages(extensionBundle),
         );
+      session.skillActivations = await readHostedSkillActivations(managed);
       if (session.extensionAgentPrompt)
         session.extensionContext = `${session.extensionContext ?? ''}\n\n${session.extensionAgentPrompt}`;
       if (extensionManagement?.pending) session.blocked = true;

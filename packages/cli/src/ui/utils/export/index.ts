@@ -15,6 +15,7 @@ export { normalizeSessionData } from './normalize.js';
 export { toMarkdown } from './formatters/markdown.js';
 export {
   toHtml,
+  toHtmlAsync,
   injectDocumentIntoHtmlTemplate,
   renderExportTranscriptDocumentToHtml,
 } from './formatters/html.js';

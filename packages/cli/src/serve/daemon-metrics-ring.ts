@@ -509,3 +509,64 @@ function percentile(samples: readonly number[], q: number): number {
   const idx = Math.min(sorted.length - 1, Math.max(0, rank - 1));
   return sorted[idx];
 }
+
+export interface DaemonPipeDirectionStats {
+  count: number;
+  totalBytes: number;
+  maxBytes: number;
+}
+
+export interface DaemonPromptQueueWaitStats {
+  count: number;
+  totalMs: number;
+  maxMs: number;
+  lastMs: number | null;
+}
+
+export function createDaemonPerfCounters(): {
+  pipeStats: {
+    inbound: DaemonPipeDirectionStats;
+    outbound: DaemonPipeDirectionStats;
+  };
+  promptQueueWaitStats: DaemonPromptQueueWaitStats;
+} {
+  return {
+    pipeStats: {
+      inbound: { count: 0, totalBytes: 0, maxBytes: 0 },
+      outbound: { count: 0, totalBytes: 0, maxBytes: 0 },
+    },
+    promptQueueWaitStats: { count: 0, totalMs: 0, maxMs: 0, lastMs: null },
+  };
+}
+
+export function buildDaemonPerfSnapshot<TEventLoop, TPipe>(
+  eventLoop: TEventLoop,
+  promptQueueWait: DaemonPromptQueueWaitStats,
+  pipe: { inbound: TPipe; outbound: TPipe },
+): {
+  eventLoop: TEventLoop;
+  promptQueueWait: {
+    count: number;
+    meanMs: number;
+    maxMs: number;
+    lastMs: number | null;
+  };
+  pipe: { inbound: TPipe; outbound: TPipe };
+} {
+  return {
+    eventLoop,
+    promptQueueWait: {
+      count: promptQueueWait.count,
+      meanMs:
+        promptQueueWait.count === 0
+          ? 0
+          : promptQueueWait.totalMs / promptQueueWait.count,
+      maxMs: promptQueueWait.maxMs,
+      lastMs: promptQueueWait.lastMs,
+    },
+    pipe: {
+      inbound: { ...pipe.inbound },
+      outbound: { ...pipe.outbound },
+    },
+  };
+}

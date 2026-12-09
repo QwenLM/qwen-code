@@ -325,7 +325,7 @@ class HostedHarnessMySqlIT {
                     """, 202).path("id").asText();
             var resident = HarnessClaimWait.awaiting(() -> original.createOrLoad(tenant, id, false));
             assertThat(resident.bootId()).isNotBlank();
-            assertThat(jdbc.queryForObject("SELECT harness_boot_id FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+            assertThat(jdbc.queryForObject("SELECT harness_owner_boot_id FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                     String.class, tenant, id)).isEqualTo(resident.bootId());
             assertThat(cold.attachedSessions()).isEmpty();
 
@@ -336,6 +336,8 @@ class HostedHarnessMySqlIT {
             await(() -> api("GET", sessions + "/" + id + "/events", null, null, 200)
                     .path("data").toString().contains("\"turn.completed\""),
                     SETTLEMENT_POLL_SECONDS, "First Turn from the cold replica");
+            assertThat(jdbc.queryForObject("SELECT harness_boot_id FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                    String.class, tenant, id)).isEqualTo(resident.bootId());
             assertThat(cold.attachedSessions()).anyMatch(attachment -> id.equals(attachment.sessionId()));
             assertThat(modelRequests).hasSize(1);
             assertThat(jdbc.queryForObject("SELECT writer_generation FROM ma_session_head WHERE tenant_id = ? AND session_id = ? AND head_kind = 'MANAGED_SESSION'",

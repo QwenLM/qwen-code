@@ -84,7 +84,6 @@ class HostedShellLifecycleRecoveryIT {
         private final CountDownLatch firstPrepare = new CountDownLatch(1);
         private final CountDownLatch releaseFirst = new CountDownLatch(1);
         private final CountDownLatch secondPrepare = new CountDownLatch(1);
-        private final CountDownLatch releaseSecond = new CountDownLatch(1);
         private final AtomicReference<HostedLifecycleRelay.Request> oldRequest = new AtomicReference<>();
         private final AtomicReference<HostedLifecycleRelay.Request> newRequest = new AtomicReference<>();
         private final AtomicReference<JsonNode> heldNewItem = new AtomicReference<>();
@@ -124,6 +123,9 @@ class HostedShellLifecycleRecoveryIT {
 
         private void run() throws Exception {
             startSpring();
+            // The relay snapshots the fault when a poll begins. Install it before
+            // the Harness starts so an already open poll cannot deliver the first prepare.
+            installFault();
             startHarness();
             WorkspaceTestStorage.prepareNativeRoot(root.resolve("workspace"));
             var storageRegistrationProperties = new com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties();
@@ -210,7 +212,6 @@ class HostedShellLifecycleRecoveryIT {
             await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(jdbc.queryForObject(
                     "SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                     String.class, tenant, companion)).isEqualTo("ACTIVE"));
-            installFault();
             boolean web = cut.equals("detach-ack");
             var admitted = web ? request("POST", "/api/agent/web-shell/v1/sessions/delete",
                     Map.of("sessionId", session, "idempotencyKey", "delete"), "delete", 202)
@@ -481,6 +482,8 @@ class HostedShellLifecycleRecoveryIT {
             });
             assertThat(writerIdentity()).isEqualTo(writer);
             if (cut.equals("spring-kill")) {
+                var originalEpoch = jdbc.queryForObject("SELECT harness_placement_epoch FROM ma_session"
+                        + " WHERE tenant_id = ? AND session_id = ?", Long.class, tenant, session);
                 Process first = springs.getFirst();
                 first.destroyForcibly();
                 assertThat(first.waitFor(10, TimeUnit.SECONDS)).isTrue();
@@ -497,6 +500,8 @@ class HostedShellLifecycleRecoveryIT {
                 assertThat(nextGeneration).isGreaterThan(oldGeneration);
                 assertThat(jdbc.queryForObject("SELECT claim_generation FROM ma_operation WHERE operation_id = ?",
                         Long.class, operation)).isEqualTo(nextGeneration);
+                assertThat(jdbc.queryForObject("SELECT harness_placement_epoch FROM ma_session"
+                        + " WHERE tenant_id = ? AND session_id = ?", Long.class, tenant, session)).isEqualTo(originalEpoch);
                 assertThat(writerIdentity()).isEqualTo(writer);
                 assertThat(liveWriter()).isTrue();
                 long revision = jdbc.queryForObject("SELECT journal_revision FROM ma_session_head"
@@ -511,7 +516,6 @@ class HostedShellLifecycleRecoveryIT {
                 JsonNode releaseItem = heldNewItem.getAndSet(null);
                 assertThat(releaseItem).as("withheld second prepare item").isNotNull();
                 injectedRequests.add(releaseItem);
-                releaseSecond.countDown();
             } else {
                 releaseFirst.countDown();
             }
@@ -786,7 +790,6 @@ class HostedShellLifecycleRecoveryIT {
         @Override
         public void close() throws Exception {
             releaseFirst.countDown();
-            releaseSecond.countDown();
             var cleanup = new ArrayList<org.junit.jupiter.api.function.Executable>();
             for (Process process : springs) {
                 cleanup.add(() -> {

@@ -25,6 +25,16 @@ import {
 } from './hosted-question-wait.js';
 import { probeNeverStarted } from './hosted-never-started-reconcile.js';
 import {
+  childAgentAdmissionsEnabled,
+  childRunAdmissionsEnabled,
+  childWorkflowAdmissionsEnabled,
+  monitorRunAdmissionsEnabled,
+  sessionCommandAdmissionsEnabled,
+  sessionMessageAdmissionsEnabled,
+  teamAdmissionsEnabled,
+  teamPlanAdmissionsEnabled,
+} from './hosted-tool-admissions.js';
+import {
   RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
   isMeasuredWorkspaceCapability,
 } from './managed-workspace-activation.js';
@@ -120,7 +130,6 @@ import {
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/config/config.js';
 import type { ClassifierResult } from '@qwen-code/qwen-code-core/permissions/classifier.js';
-import { evaluateHostedPermissionRules } from './hosted-permission-policy.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { enforceFunctionResponseBudget } from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
 import { hostedSkillDiagnostic } from './hosted-skill-diagnostics.js';
@@ -152,8 +161,6 @@ import {
   type ToolResultEnvelope,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import {
-  assertManagedSessionChildRunKindEnabled,
-  assertManagedSessionDomainEnabled,
   assertManagedSessionDurableRef,
   assertManagedSessionStableId,
   ManagedSessionAppendUnsettledError,
@@ -199,6 +206,7 @@ import {
 import { MANAGED_WORKSPACE_CONTEXT_FILES } from './managed-runtime-provider-protocol.js';
 import type { HostedMcpSession } from './hosted-mcp-session.js';
 import type { HostedClientFilesSession } from './hosted-client-files-session.js';
+import { clientFilesResultParts } from './hosted-client-files-result.js';
 import type {
   HostedHookSession,
   HostedPromptHookRunner,
@@ -294,6 +302,8 @@ import {
   HOSTED_TOOL_INPUT_ORDER,
   HostedHookInputConflictError,
   hostedHookOccurrenceId,
+  readHostedHookInput,
+  readHostedHookPlanInput,
   recordedToolHookFields,
   semanticInputDigest,
 } from './hosted-hook-session.js';
@@ -307,6 +317,12 @@ import {
   HOSTED_SKILL_BATCH_REFUSAL,
   type HostedSkillCatalog,
 } from './hosted-skill-catalog.js';
+import {
+  activateHostedSkillResponse,
+  evaluateHostedPermissionWithSkillGrants,
+  evaluateHostedPreparedRequestPermission,
+  type HostedSkillGrantRuntime,
+} from './hosted-skill-grants.js';
 import {
   expandHostedExtensionCommand,
   HostedCommandExpansionRefusedError,
@@ -482,104 +498,12 @@ function unreservableBatchFit(
     : undefined;
 }
 
-// H3: background admissions exist only while the child_run domain's shell
-// kind is enabled for commits; otherwise the turn keeps its foreground
-// refusals. The domain itself never joins the plain enabled list — its
-// admission is per kind — so this reads the kind gate (#13856).
-function childRunAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionChildRunKindEnabled('shell');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// H3: Monitor admissions exist only while the monitor_run domain is
-// enabled for commits; otherwise the turn keeps its monitor refusals.
-function monitorRunAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionDomainEnabled('monitor_run');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// H4b: child-agent admissions exist only while the child_run domain's
-// child_agent kind is enabled for commits; H3's shell keeps its own gate,
-// so this never reads the plain domain list.
-function childAgentAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionChildRunKindEnabled('child_agent');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// H4d-b: session message admissions exist only while the session_message
-// domain is enabled for commits.
-function sessionMessageAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionDomainEnabled('session_message');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// #13803 (K1/K4): workflow-child admissions exist only while the
-// child_run domain's workflow kind is enabled for commits — its own
-// reader beside the child agent's, so the two kinds' enablement stays
-// decoupled in code even while the gate lists both.
-function childWorkflowAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionChildRunKindEnabled('workflow');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// H4e-b3: the member board tools exist only while the session_command
-// domain is enabled for commits.
-function sessionCommandAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionDomainEnabled('session_command');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * H4e-b3 decision 4: a command's wait bound, measured from the outbound
  * entry's own commit — well inside the Turn deadline and the relay's
  * inactivity bound.
  */
 export const COMMAND_WAIT_MS = 120_000;
-
-function teamPlanAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionDomainEnabled('team_plan');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// H4e-b1: the team tools, and the agent tool's `name`, exist only while
-// both lead-side team domains are enabled for commits.
-function teamAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionDomainEnabled('team_state');
-    assertManagedSessionDomainEnabled('team_task');
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Walk one `args` value for nesting the launch could not commit. The
@@ -2109,35 +2033,6 @@ function convertToFunctionResponse(
   return parts;
 }
 
-/** Converts an MCP tool result's content array into model response parts. */
-function clientFilesResultParts(result: { content?: unknown[] }): Part[] {
-  const parts: Part[] = [];
-  for (const item of result.content ?? []) {
-    if (!item || typeof item !== 'object') continue;
-    const entry = item as {
-      type?: string;
-      text?: string;
-      data?: string;
-      mimeType?: string;
-    };
-    if (entry.type === 'text' && typeof entry.text === 'string') {
-      parts.push({ text: entry.text });
-    } else if (
-      entry.type === 'image' &&
-      typeof entry.data === 'string' &&
-      typeof entry.mimeType === 'string'
-    ) {
-      parts.push({
-        inlineData: { mimeType: entry.mimeType, data: entry.data },
-      });
-    } else {
-      parts.push({ text: JSON.stringify(item) });
-    }
-  }
-  if (parts.length === 0) parts.push({ text: '' });
-  return parts;
-}
-
 export class HostedWorkspaceToolTurn {
   setPermissionClassifier(
     classify: (
@@ -2242,6 +2137,7 @@ export class HostedWorkspaceToolTurn {
   private readonly wakeKick?: () => void;
   private readonly backgroundLane?: HostedShellTurnOptions;
   private readonly childAgents?: HostedChildAgentSession;
+  private readonly childWait: () => () => void;
   private childModelRoute?: { modelId: string; route: PublicChildModelRoute };
   private readonly publicChildren: boolean;
   private readonly childLaunchEnabled: () => boolean;
@@ -2250,6 +2146,7 @@ export class HostedWorkspaceToolTurn {
     model: string,
     route: PublicChildModelRoute,
     extensionAgent?: PublicChildExtensionAgent,
+    extensionApprovalMode?: string,
   ) => Promise<PublicChildLaunchSnapshot>;
   private childModelResolver?: (
     model: string,
@@ -2257,6 +2154,7 @@ export class HostedWorkspaceToolTurn {
   private readonly extensionAgents: ReadonlyArray<{
     name: string;
     model?: string;
+    approvalMode?: string;
     tools?: readonly string[];
     disallowedTools?: readonly string[];
     descriptor: PublicChildExtensionAgent;
@@ -2271,6 +2169,7 @@ export class HostedWorkspaceToolTurn {
   /** H4e-b3: the member's command funnel to its parent, beside its messages. */
   private readonly commands?: HostedSessionCommandSession;
   private readonly skills?: HostedSkillCatalog;
+  private readonly skillGrants?: HostedSkillGrantRuntime;
   private readonly extensionConfig?: HostedExtensionToolConfig;
   private toolOutputBudget = DEFAULT_TOOL_OUTPUT_BATCH_BUDGET;
   /** b3b: whether this Session's run carries a member preamble (once read). */
@@ -2298,7 +2197,7 @@ export class HostedWorkspaceToolTurn {
       model: string,
       identity?: Pick<
         ChatRecord,
-        'uuid' | 'timestamp' | 'clientInitiatedSkills'
+        'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
       >,
       diagnostics?: readonly ManagedInvocationObservation[],
     ) => Promise<string>,
@@ -2341,6 +2240,7 @@ export class HostedWorkspaceToolTurn {
           model: string,
           route: PublicChildModelRoute,
           extensionAgent?: PublicChildExtensionAgent,
+          extensionApprovalMode?: string,
         ) => Promise<PublicChildLaunchSnapshot>;
         readonly depth: number;
         /** #13753 I2: the host serves child Workspaces. */
@@ -2348,15 +2248,19 @@ export class HostedWorkspaceToolTurn {
         /** #13753 I3: the host serves read-only snapshots too. */
         readonly childSnapshots?: boolean;
         readonly queueConsumption: (childRunId: string) => void;
+        /** Marks the Turn as waiting for a child; returns the end of the wait. */
+        readonly childWait?: () => () => void;
       };
       messages?: HostedSessionMessageSession;
       teams?: HostedTeamSession;
       commands?: HostedSessionCommandSession;
       skills?: HostedSkillCatalog;
+      skillGrants?: HostedSkillGrantRuntime;
       extensionConfig?: HostedExtensionToolConfig;
       extensionAgents?: ReadonlyArray<{
         name: string;
         model?: string;
+        approvalMode?: string;
         tools?: readonly string[];
         disallowedTools?: readonly string[];
         descriptor: PublicChildExtensionAgent;
@@ -2399,6 +2303,7 @@ export class HostedWorkspaceToolTurn {
           extras!.teams,
           extras!.commands,
           extras!.extensionConfig,
+          extras!.skillGrants,
           extras!.allowedToolNames,
         ].some((lane) => lane !== undefined) ||
         (extras!.extensionAgents?.length ?? 0) > 0 ||
@@ -2447,10 +2352,12 @@ export class HostedWorkspaceToolTurn {
       this.childWorkspaces && extras?.childAgents?.childSnapshots === true;
     this.childConsumption =
       extras?.childAgents?.queueConsumption ?? (() => undefined);
+    this.childWait = extras?.childAgents?.childWait ?? (() => () => undefined);
     this.messages = this.foregroundOnly ? undefined : extras?.messages;
     this.teams = this.foregroundOnly ? undefined : extras?.teams;
     this.commands = this.foregroundOnly ? undefined : extras?.commands;
     this.skills = extras?.skills;
+    this.skillGrants = this.foregroundOnly ? undefined : extras?.skillGrants;
     this.extensionAgents = extras?.extensionAgents ?? [];
     this.allowedToolNames = extras?.allowedToolNames;
     this.memberPlanMode = extras?.memberPlanMode === true;
@@ -3588,17 +3495,16 @@ export class HostedWorkspaceToolTurn {
               );
               if (!marker) return undefined;
               const record = parseHookExecution(marker.record);
-              const [inputBytes, resultBytes] = await Promise.all([
-                this.session.resources.read(record.inputRef),
+              const [original, resultBytes] = await Promise.all([
+                readHostedHookInput<{
+                  tool_input?: Record<string, unknown>;
+                  tool_use_id?: string;
+                  tool_name?: string;
+                }>(this.session.resources, record.inputRef),
                 record.resultRef
                   ? this.session.resources.read(record.resultRef)
                   : undefined,
               ]);
-              const original = JSON.parse(inputBytes.toString()) as {
-                tool_input?: Record<string, unknown>;
-                tool_use_id?: string;
-                tool_name?: string;
-              };
               const saved = resultBytes
                 ? (JSON.parse(resultBytes.toString()) as {
                     output?: HookOutput;
@@ -4008,17 +3914,22 @@ export class HostedWorkspaceToolTurn {
     const plan = JSON.parse(
       (await this.session.resources.read(record.planRef)).toString(),
     ) as {
-      input: Record<string, unknown>;
+      input?: Record<string, unknown>;
+      inputRef?: ManagedSessionDurableRef;
       refusedInputDigest?: string;
       toolInputOrder?: unknown;
     };
+    const input = await readHostedHookPlanInput<Record<string, unknown>>(
+      this.session.resources,
+      plan,
+    );
     const saved = record.resultRef
       ? (JSON.parse(
           (await this.session.resources.read(record.resultRef)).toString(),
         ) as { output?: HookOutput })
       : undefined;
     return {
-      input: plan.input,
+      input,
       refusedInputDigest: plan.refusedInputDigest,
       toolInputOrder: plan.toolInputOrder,
       output: saved?.output,
@@ -4299,7 +4210,20 @@ export class HostedWorkspaceToolTurn {
             return [fact];
           })
         : undefined;
-    return this.commitRecord(type, parts, model, identity, facts);
+    return this.commitRecord(
+      type,
+      parts,
+      model,
+      identity ??
+        (type === 'assistant'
+          ? {
+              uuid: randomUUID(),
+              timestamp: new Date().toISOString(),
+              hostedModelRound: this.logicalRound,
+            }
+          : undefined),
+      facts,
+    );
   }
 
   private async refuseBatch(
@@ -5910,6 +5834,7 @@ export class HostedWorkspaceToolTurn {
     let renewTimer: NodeJS.Timeout | undefined;
     let renewInFlight: Promise<void> | null = null;
     let renewGrants: (() => Promise<void>) | undefined;
+    let lastGrantRenewedAt = 0;
     let messageId: string;
     let refusals: Array<string | undefined>;
     const inputRefs = new Map<number, ManagedSessionDurableRef>(
@@ -6167,6 +6092,7 @@ export class HostedWorkspaceToolTurn {
     // Set once the batch's first call may run; every reservation is made
     // before that.
     let executing = false;
+    let firstPublicationRefusal: HostedWorkspaceBrokerRejection | undefined;
     try {
       const bindings = [];
       for (const [ordinal, request] of requests.entries()) {
@@ -6570,9 +6496,9 @@ export class HostedWorkspaceToolTurn {
             throw new Error('Tool publication reservation was not confirmed.');
           saved.originalBinding = parseToolPublicationBinding(binding);
         }
-        renewGrants = () => {
-          if (renewInFlight) return renewInFlight;
-          const pending = (async () => {
+        if (!restored) lastGrantRenewedAt = Date.now();
+        renewGrants = () =>
+          (renewInFlight ??= (async () => {
             const writer = await this.publication!.owner.owner();
             for (const saved of shellBindings.values()) {
               await this.publication!.owner.request(
@@ -6587,12 +6513,10 @@ export class HostedWorkspaceToolTurn {
                 saved.publicationToken,
               );
             }
-          })();
-          renewInFlight = pending.finally(() => {
+            lastGrantRenewedAt = Date.now();
+          })().finally(() => {
             renewInFlight = null;
-          });
-          return renewInFlight;
-        };
+          }));
         renewTimer = setInterval(() => {
           void renewGrants!().catch((cause: unknown) => {
             writeStderrLineSafe(
@@ -7135,7 +7059,7 @@ export class HostedWorkspaceToolTurn {
         if ((request.isShell || request.monitoring) && this.publication) {
           const saved = shellBindings.get(executionCallId);
           if (!saved) throw new Error('Original Shell publication is missing.');
-          await renewGrants!();
+          if (Date.now() - lastGrantRenewedAt >= 5_000) await renewGrants!();
           let result: ToolResultEnvelope;
           try {
             result = await this.broker.executeV3(
@@ -7146,6 +7070,17 @@ export class HostedWorkspaceToolTurn {
               signal,
             );
           } catch (failure) {
+            // Only the first call's publication-open refusal is in scope.
+            // Native tools may commit effects without a Broker record.
+            if (
+              index === 0 &&
+              failure instanceof HostedWorkspaceBrokerRejection &&
+              failure.status === 409 &&
+              failure.code === 'managed_runtime_publication_closed'
+            ) {
+              firstPublicationRefusal = failure;
+              throw failure;
+            }
             if (
               !(failure instanceof HostedWorkspaceBrokerRejection) ||
               failure.status !== 409 ||
@@ -7365,14 +7300,17 @@ export class HostedWorkspaceToolTurn {
       // never dispatched.
       const limitRefusal =
         !executing && isPublicationLimitRefusal(cause) ? cause : undefined;
+      const startRefusal = signal.aborted ? undefined : firstPublicationRefusal;
       const undispatched = new Set<string>();
-      if (limitRefusal)
+      if (limitRefusal || startRefusal) {
         for (const id of reservedIds)
           if (
+            (limitRefusal || !shellBindings.has(id)) &&
             (await this.broker.status(id).catch(() => undefined))?.state ===
-            'prepared'
+              'prepared'
           )
             undispatched.add(id);
+      }
       const cancellationBarriers = new Set<string>();
       const cancellationResults = await Promise.allSettled(
         reservedIds.map((id) => this.broker.cancel(id)),
@@ -7402,6 +7340,8 @@ export class HostedWorkspaceToolTurn {
       // The ids whose child run or monitor record (when the call has one)
       // settled as never started.
       const recordsSettled = new Set<string>();
+      const closedNotStarted = new Set<string>();
+      const probeProven = new Set<string>();
       const settleNeverStarted = async (
         executionCallId: string,
         request: (typeof requests)[number] | undefined,
@@ -7477,6 +7417,7 @@ export class HostedWorkspaceToolTurn {
             );
         }
         if (grantOwnerState === 'NOT_STARTED') {
+          closedNotStarted.add(executionCallId);
           await settleNeverStarted(executionCallId, request, false);
           continue;
         }
@@ -7510,6 +7451,7 @@ export class HostedWorkspaceToolTurn {
         // The original process ledger proved the background Shell never
         // started. Publication absence alone proves nothing.
         await settleNeverStarted(executionCallId, request, true);
+        probeProven.add(executionCallId);
       }
       if (
         limitRefusal &&
@@ -7566,6 +7508,45 @@ export class HostedWorkspaceToolTurn {
           );
         } catch (answerCause) {
           throw new HostedToolRecoveryRequiredError(answerCause);
+        }
+      }
+      if (
+        startRefusal &&
+        !signal.aborted &&
+        reservedIds.every(
+          (id) =>
+            cancellationBarriers.has(id) &&
+            (shellBindings.has(id)
+              ? recordsSettled.has(id) &&
+                (closedNotStarted.has(id) || probeProven.has(id))
+              : undispatched.has(id)),
+        )
+      ) {
+        const unstartedExecution = await this.settledNeverStarted(
+          reservedIds,
+          new Set(shellBindings.keys()),
+        );
+        if (
+          !signal.aborted &&
+          reservedIds.every((id) => unstartedExecution.has(id))
+        ) {
+          const detail = startRefusal.reason ?? startRefusal.message;
+          writeStderrLineSafe(
+            `qwen serve: Tool execution batch ${messageId} was proven not started after start failure: ${detail}`,
+          );
+          const failureReason = `This call was not started: ${detail}`;
+          try {
+            return await this.answerUnstartedBatch(
+              requests,
+              refusal,
+              reserved,
+              paths,
+              model,
+              () => failureReason,
+            );
+          } catch (answerCause) {
+            throw new HostedToolRecoveryRequiredError(answerCause);
+          }
         }
       }
       // Any other failure leaves some reserved call's outcome unproven: it
@@ -8423,6 +8404,7 @@ export class HostedWorkspaceToolTurn {
           childModel?.modelId ?? model,
           childModel!.route,
           descriptor,
+          extensionAgent?.approvalMode,
         )))
       : undefined;
     if (
@@ -9330,13 +9312,20 @@ export class HostedWorkspaceToolTurn {
     }
   }
 
+  private async awaitChildToolResult(
+    ...wait: Parameters<HostedWorkspaceToolTurn['pollChildToolResult']>
+  ): Promise<Part[]> {
+    const end = this.childWait();
+    return this.pollChildToolResult(...wait).finally(end);
+  }
+
   /**
    * The foreground arm: the call's answer always re-derives from the
    * committed chain — a crashed Session resumes into this same wait and
    * answers from the settled run and its acceptance, never from relay
    * memory. A failed or cancelled child is read and told, never revived.
    */
-  private async awaitChildToolResult(
+  private async pollChildToolResult(
     children: HostedChildAgentSession,
     request: { call: Pick<ToolCallRequestInfo, 'name' | 'callId'> },
     childRunId: string,
@@ -10257,10 +10246,20 @@ export class HostedWorkspaceToolTurn {
     signal: AbortSignal,
   ): Promise<Part[]> {
     const command = this.skills!.command(call.args);
-    if (!command)
-      return convertToFunctionResponse(call.name, call.callId, [
-        { text: this.skills!.response(call.args) },
-      ]);
+    if (!command) {
+      try {
+        const text = await activateHostedSkillResponse({
+          skill: this.skills!.skill(call.args),
+          text: this.skills!.response(call.args),
+          skillGrants: this.skillGrants,
+          promptId: this.promptId,
+          callId: call.callId,
+        });
+        return convertToFunctionResponse(call.name, call.callId, [{ text }]);
+      } catch (cause) {
+        throw new HostedToolRecoveryRequiredError(cause);
+      }
+    }
     if (!this.extensionConfig)
       throw new Error('The command has no pinned extension configuration.');
     try {
@@ -10402,9 +10401,10 @@ export class HostedWorkspaceToolTurn {
     if (hostedShellInputError(name, call.args))
       return { ...result, input: call.args };
     const mustAsk = pre !== undefined && new PreToolUseHookOutput(pre).isAsk();
-    let policy = await evaluateHostedPermissionRules(
-      settings.permissionRules,
+    let policy = await evaluateHostedPermissionWithSkillGrants(
+      settings,
       call,
+      this.skillGrants,
     );
     if (policy === 'deny') return { ...result, input: call.args };
     let hookAllowed =
@@ -10434,9 +10434,10 @@ export class HostedWorkspaceToolTurn {
     }
     if (hostedShellInputError(name, call.args))
       return { ...result, input: call.args, permissionHookOccurrence };
-    policy = await evaluateHostedPermissionRules(
-      settings.permissionRules,
+    policy = await evaluateHostedPermissionWithSkillGrants(
+      settings,
       call,
+      this.skillGrants,
     );
     if (policy === 'deny')
       return { ...result, input: call.args, permissionHookOccurrence };
@@ -10894,49 +10895,13 @@ export class HostedWorkspaceToolTurn {
     request: HostedPreparedRequest,
     settings?: HostedApprovalSettings,
   ) {
-    const selected = settings ?? (await this.readApprovalSettings());
-    if (!selected.permissionRules) return 'default';
-    const input = request.mcp
-      ? (request.input as unknown as import('@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js').ManagedMcpInvoke)
-      : undefined;
-    const clientFilesTool = request.clientFiles
-      ? this.clientFiles?.resolve(request.call.name)
-      : undefined;
-    const identity =
-      input?.request.kind === 'tool_call'
-        ? { serverName: input.serverId, serverToolName: input.request.name }
-        : clientFilesTool
-          ? {
-              serverName: this.clientFiles!.catalogs()[0].serverId,
-              serverToolName: clientFilesTool.name,
-            }
-          : undefined;
-    const identities = [
-      ...(this.mcp?.getCatalogs().flatMap((catalog) =>
-        catalog.tools.map((tool) => ({
-          serverName: catalog.serverId,
-          serverToolName: tool.name,
-        })),
-      ) ?? []),
-      ...(this.clientFiles?.catalogs().flatMap((catalog) =>
-        catalog.tools.map((tool) => ({
-          serverName: catalog.serverId,
-          serverToolName: tool.name,
-        })),
-      ) ?? []),
-    ];
-    return evaluateHostedPermissionRules(
-      selected.permissionRules,
-      {
-        ...request.call,
-        args:
-          input?.request.kind === 'tool_call'
-            ? input.request.arguments
-            : request.input,
-      },
-      identity,
-      identities,
-    );
+    return evaluateHostedPreparedRequestPermission({
+      settings: settings ?? (await this.readApprovalSettings()),
+      request,
+      skillGrants: this.skillGrants,
+      mcp: this.mcp,
+      clientFiles: this.clientFiles,
+    });
   }
 
   private async readApprovalSettings(): Promise<HostedApprovalSettings> {

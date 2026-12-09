@@ -386,16 +386,17 @@ Replace `${FIRECRAWL_API_KEY}` with your actual API key, or set it as an environ
 
 ### SerpApi
 
-The official hosted MCP server by SerpApi, providing real-time structured search results from Google, Baidu, Bing and other search engines through a single tool. Search queries and their parameters are sent to SerpApi.
+The official hosted MCP server by SerpApi, providing real-time structured search results from Google, Bing, Baidu and other search engines, as well as page extraction, website mapping and crawling. Search queries, their parameters and the URLs you ask it to read are sent to SerpApi.
 
 - **Documentation:** https://serpapi.com/integrations/mcp
 - **Cost:** Paid (free plan available)
 - **Get API Key:** https://serpapi.com/manage-api-key
-- **Best for:** Structured results from a broad choice of search engines
+- **Best for:** Structured results from a broad choice of search engines, and web page extraction
 
 #### Available Tools
 
 - `search` — Web search, optionally returning results as Markdown
+- `extract` — Extract a single web page, map a website's URLs, or crawl and extract multiple pages
 
 #### Setup
 
@@ -423,7 +424,7 @@ qwen mcp add serpapi \
 }
 ```
 
-Replace `${SERPAPI_API_KEY}` with your actual API key, or set it as an environment variable. The key is only needed for searches. Without a valid API key, the server still connects and lists its tools, but `search` returns an error.
+Replace `${SERPAPI_API_KEY}` with your actual API key, or set it as an environment variable. Without a valid API key, the server still connects and lists its tools, but `search` and `extract` return an error.
 
 ---
 
