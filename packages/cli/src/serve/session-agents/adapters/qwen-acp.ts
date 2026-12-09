@@ -362,7 +362,10 @@ export function createQwenAcpAdapter(
             sessionId,
             requestId,
             { outcome: { outcome: 'cancelled' } },
-            options.permissionVoteContext?.(requestId),
+            {
+              ...options.permissionVoteContext?.(requestId),
+              abandonedPermission: true,
+            },
           );
         } catch {
           // Already resolved, or the session is gone.
