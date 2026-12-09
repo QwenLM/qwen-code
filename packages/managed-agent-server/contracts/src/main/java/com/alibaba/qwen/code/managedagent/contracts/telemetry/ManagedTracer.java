@@ -33,6 +33,14 @@ public interface ManagedTracer {
 
     Optional<TraceContext> currentContext();
 
+    /**
+     * Activates an extracted remote {@link TraceContext} on the current thread so downstream spans
+     * inherit its trace and parent identifiers even when no upstream HTTP observation filter ran.
+     */
+    default Scope makeCurrent(TraceContext context) {
+        return () -> {};
+    }
+
     default TraceContext extract(Function<String, String> headerGetter) {
         if (headerGetter == null || !isEnabled()) {
             return null;
