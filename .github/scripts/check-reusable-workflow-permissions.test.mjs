@@ -53,7 +53,7 @@ function unquote(value) {
 
 function parsePermissionLevel(raw, context) {
   const level = unquote(stripComment(raw));
-  if (!(level in PERMISSION_RANK)) {
+  if (!Object.hasOwn(PERMISSION_RANK, level)) {
     throw new Error(`${context}: unsupported permission level '${level}'`);
   }
   return level;
@@ -260,6 +260,19 @@ function parseWorkflowPermissions(source, file) {
           );
         }
         currentJob.uses = unquote(rawUses);
+        // A reusable workflow spelled in a non-local form (a pinned same-repo
+        // `owner/repo/.github/workflows/x.yml@<ref>` or a remote reusable
+        // workflow) resolves to a workflow whose permissions this checker
+        // cannot read from the working tree, so dropping it would certify an
+        // unverified caller. Fail closed.
+        if (
+          currentJob.uses.includes('.github/workflows/') &&
+          !currentJob.uses.startsWith('./.github/workflows/')
+        ) {
+          throw new Error(
+            `${file}: unsupported reusable workflow reference '${currentJob.uses}' in job '${currentJob.name}'`,
+          );
+        }
       } else {
         // `with`, `env`, `secrets`, `outputs` and `services` map arbitrary
         // child names, so a bare `uses`/`permissions` key at the next
@@ -410,6 +423,11 @@ describe('reusable workflow permissions contract', () => {
         'release.yml:audio_capture_prebuilds->audio-capture-prebuilds.yml',
       ),
       'expected release.yml -> audio-capture-prebuilds.yml call to be checked',
+    );
+    assert.equal(
+      checked.length,
+      15,
+      'the sweep must visit every local reusable workflow caller; a shorter checked list means a caller was silently dropped',
     );
     assert.deepEqual(
       skipped,
@@ -763,6 +781,121 @@ describe('reusable workflow permissions contract', () => {
         () => checkReusableWorkflowPermissions(dir),
         /unsupported uses value/,
         `${jobName} should fail closed`,
+      );
+    }
+  });
+
+  it('fails closed on prototype-chain permission levels instead of accepting them', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-level-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'leaf.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'permissions:',
+        '  statuses: constructor',
+        'jobs:',
+        '  gate:',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'permissions:',
+        "  contents: 'read'",
+        'jobs:',
+        '  caller:',
+        '    uses: ./.github/workflows/leaf.yml',
+      ].join('\n') + '\n',
+    );
+    assert.throws(
+      () => checkReusableWorkflowPermissions(dir),
+      /unsupported permission level 'constructor'/,
+    );
+  });
+
+  it('fails closed on pinned same-repo reusable workflow references', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-pinned-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'leaf.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'permissions:',
+        '  statuses: write',
+        'jobs:',
+        '  gate:',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  caller:',
+        '    permissions:',
+        '      contents: read',
+        '    uses: QwenLM/qwen-code/.github/workflows/leaf.yml@abc',
+      ].join('\n') + '\n',
+    );
+    assert.throws(
+      () => checkReusableWorkflowPermissions(dir),
+      /unsupported reusable workflow reference/,
+    );
+  });
+
+  it('fails closed on permission and jobs shapes the parser cannot model', (t) => {
+    const cases = [
+      {
+        label: 'bare_permissions_level',
+        workflow: [
+          'on:',
+          '  push:',
+          'permissions: read',
+          'jobs:',
+          '  build:',
+          '    runs-on: ubuntu-latest',
+        ],
+        pattern: /unsupported permissions value 'read'/,
+      },
+      {
+        label: 'list_permissions_line',
+        workflow: [
+          'on:',
+          '  push:',
+          'permissions:',
+          '  - contents: read',
+          'jobs:',
+          '  build:',
+          '    runs-on: ubuntu-latest',
+        ],
+        pattern: /unsupported permissions line/,
+      },
+      {
+        label: 'inline_jobs_mapping',
+        workflow: [
+          'on:',
+          '  push:',
+          'jobs: { build: { runs-on: ubuntu-latest } }',
+        ],
+        pattern: /unsupported inline jobs mapping/,
+      },
+    ];
+    for (const { label, workflow, pattern } of cases) {
+      const dir = mkdtempSync(join(tmpdir(), `reusable-perms-shape-${label}-`));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      writeFileSync(join(dir, 'caller.yml'), workflow.join('\n') + '\n');
+      assert.throws(
+        () => checkReusableWorkflowPermissions(dir),
+        pattern,
+        `${label} should fail closed`,
       );
     }
   });
@@ -1218,6 +1351,41 @@ describe('reusable workflow permissions contract', () => {
           ),
       ),
     );
+  });
+
+  it('accepts a read-all caller calling a read-only callee', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-read-all-ok-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'leaf.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  gate:',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  reader:',
+        '    permissions: read-all',
+        '    uses: ./.github/workflows/leaf.yml',
+      ].join('\n') + '\n',
+    );
+    const { checked, skipped, errors } = checkReusableWorkflowPermissions(dir);
+    assert.deepEqual(errors, []);
+    assert.ok(
+      checked.includes('caller.yml:reader->leaf.yml'),
+      'expected the read-all caller to be checked',
+    );
+    assert.deepEqual(skipped, []);
   });
 
   it('registers check-reusable-workflow-permissions.test.mjs in both HELPER_TESTS lists in ci.yml', () => {
