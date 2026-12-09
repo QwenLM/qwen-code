@@ -205,6 +205,7 @@ interface AdmittedHostedPrompt {
   readonly input?: ReturnType<typeof parseHostedInput>;
   readonly modelSelection?: HostedModelSelection;
   readonly approvalSelection?: HostedApprovalSelection;
+  readonly hostActions?: readonly HostedTurnHostActionSpec[];
 }
 
 export async function hostedApprovalForTurn(
@@ -868,7 +869,9 @@ export async function executeHostedTurn(
         // surface belongs to model turns.
         const turnHostActions =
           workflowLaunch === undefined
-            ? await readHostedTurnHostActions(session.managed, promptId)
+            ? admitted
+              ? admitted.hostActions
+              : await readHostedTurnHostActions(session.managed, promptId)
             : undefined;
         toolTurn =
           workflowLaunch === undefined &&
@@ -1941,7 +1944,12 @@ export function registerHostedPromptRoute({
               undefined,
               undefined,
               workflowLaunch,
-              { input: promptInput, modelSelection, approvalSelection },
+              {
+                input: promptInput,
+                modelSelection,
+                approvalSelection,
+                hostActions,
+              },
             ),
           (result) => {
             const state = (
