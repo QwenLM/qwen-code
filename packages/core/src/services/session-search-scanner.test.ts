@@ -2043,4 +2043,294 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       vi.useRealTimers();
     }
   });
+
+  it.skipIf(!hasLocalScanner)(
+    'parallelizes >8 MiB transcripts identically across thread counts without falling back on truncated lines or lone surrogates',
+    async () => {
+      const headerLine = JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'h0',
+          type: 'system',
+          subtype: 'session_source',
+        }),
+      );
+      const attrPayload = 'p'.repeat(32 * 1024);
+      const attrLine = JSON.stringify({
+        ...makeRecord(SESSION_1, {
+          uuid: 'attr',
+          type: 'system',
+          subtype: 'attribution_snapshot',
+        }),
+        systemPayload: {
+          snapshot: { type: 'attribution-snapshot', body: attrPayload },
+        },
+      });
+      const toolResultLine = JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'tr',
+          type: 'tool_result',
+          message: {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  name: 'read',
+                  response: { output: attrPayload },
+                },
+              },
+            ],
+          },
+        }),
+      );
+
+      // Build a >9 MiB transcript spanning the 2 MiB probe + multiple 4 MiB parallel tail chunks.
+      // Place:
+      //  - a crash-truncated unterminated line in chunk 0 (must be skipped with 0 fallback),
+      //  - a lone-surrogate assistant line (must match cleanly without fallback or bridging),
+      //  - two matching lines in different tail chunks so earliest-match ordering is verified.
+      const chunks: string[] = [];
+      let bytes = 0;
+      const pushLine = (line: string): { start: number; end: number } => {
+        const start = bytes;
+        chunks.push(line);
+        bytes += Buffer.byteLength(line) + 2; // joined with \r\n
+        return { start, end: bytes - 2 };
+      };
+      pushLine(headerLine);
+      // Pad right up to the 2 MiB probe boundary with non-searchable attribution_snapshot & tool_result lines.
+      let idx = 0;
+      while (bytes < 2 * 1024 * 1024 - 40 * 1024) {
+        pushLine(idx % 2 === 0 ? attrLine : toolResultLine);
+        idx++;
+      }
+      // Line straddling the 2 MiB probe boundary ending with CRLF.
+      const padTo2M = Math.max(64, 2 * 1024 * 1024 - bytes + 1024);
+      const boundaryLine = JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'b2m',
+          type: 'assistant',
+          message: {
+            role: 'model',
+            parts: [{ text: `${'z'.repeat(padTo2M)} boundary-2m-needle` }],
+          },
+        }),
+      );
+      const boundarySpan = pushLine(boundaryLine);
+      expect(boundarySpan.start).toBeLessThan(2 * 1024 * 1024);
+      expect(boundarySpan.end).toBeGreaterThan(2 * 1024 * 1024);
+
+      // Crash-truncated unterminated line (matches 'truncated-token' in raw bytes, zero balanced objects).
+      pushLine(
+        `{"uuid":"trunc","sessionId":"${SESSION_1}","type":"assistant","text":"unterminated truncated-token`,
+      );
+      // Lone UTF-16 surrogate in assistant text (must not trigger whole-file fallback).
+      pushLine(
+        `{"uuid":"ls1","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"loneBefore\\uD800loneAfter"}]}}`,
+      );
+
+      // Pad inside tail chunk 0 ([2 MiB, 6 MiB)) and emit the EARLIER tail match.
+      while (bytes < 4.5 * 1024 * 1024) {
+        pushLine(attrLine);
+      }
+      const earlySpan = pushLine(
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'early-tail',
+            type: 'assistant',
+            message: {
+              role: 'model',
+              parts: [{ text: 'first multi-chunk-needle in chunk 0' }],
+            },
+          }),
+        ),
+      );
+      expect(earlySpan.start).toBeGreaterThanOrEqual(2 * 1024 * 1024);
+      expect(earlySpan.start).toBeLessThan(6 * 1024 * 1024);
+
+      // Pad past 6 MiB (into tail chunk 1, >= 9 MiB total) and emit a LATER match for the same query.
+      while (bytes < 9.2 * 1024 * 1024) {
+        pushLine(toolResultLine);
+      }
+      const lateSpan = pushLine(
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'late-tail',
+            type: 'assistant',
+            message: {
+              role: 'model',
+              parts: [{ text: 'second multi-chunk-needle in chunk 1' }],
+            },
+          }),
+        ),
+      );
+      expect(lateSpan.start).toBeGreaterThanOrEqual(6 * 1024 * 1024);
+      expect(bytes).toBeGreaterThan(9 * 1024 * 1024);
+
+      writeRawSession(SESSION_1, chunks.join('\r\n') + '\r\n');
+
+      // 1. Earliest match across parallel tail chunks matches JS with 0 fallbacks.
+      const multiHits = await runParity('multi-chunk-needle');
+      expect(multiHits).toHaveLength(1);
+      expect(multiHits[0].snippet).toContain('first multi-chunk-needle');
+
+      // 2. Boundary-straddling line at 2 MiB probe edge matches JS with 0 fallbacks.
+      const boundaryHits = await runParity('boundary-2m-needle');
+      expect(boundaryHits).toHaveLength(1);
+      expect(boundaryHits[0].snippet).toContain('boundary-2m-needle');
+
+      // 3. Truncated unterminated line does NOT trigger fallback even when query appears in it.
+      expect(await runParity('truncated-token')).toEqual([]);
+
+      // 4. Lone surrogate line matches segments cleanly without fallback and never bridges across \uD800.
+      const loneHits = await runParity('loneAfter');
+      expect(loneHits).toHaveLength(1);
+      expect(await runParity('loneBeforeloneAfter')).toEqual([]);
+
+      // 5. Direct CLI parity: --threads 1 and --threads 4 must be byte-for-byte identical.
+      const bin = resolveSessionScanner()!;
+      for (const q of [
+        'multi-chunk-needle',
+        'boundary-2m-needle',
+        'loneAfter',
+        'no-such-token-99999',
+      ]) {
+        const out1 = execFileSync(
+          bin,
+          [
+            'search-sessions',
+            chatsDir(),
+            '--query-stdin',
+            '--max-files',
+            '20',
+            '--threads',
+            '1',
+          ],
+          { input: q, encoding: 'utf8' },
+        );
+        const out4 = execFileSync(
+          bin,
+          [
+            'search-sessions',
+            chatsDir(),
+            '--query-stdin',
+            '--max-files',
+            '20',
+            '--threads',
+            '4',
+          ],
+          { input: q, encoding: 'utf8' },
+        );
+        expect(out4).toBe(out1);
+      }
+    },
+  );
+
+  it.skipIf(!hasLocalScanner)(
+    'prefilter never misses \\uXXXX escapes, U+0130 (İ), U+212A (K), 256 KiB read-boundary splits, or glued records',
+    async () => {
+      const filler = JSON.stringify({
+        ...makeRecord(SESSION_1, {
+          uuid: 'fill',
+          type: 'system',
+          subtype: 'attribution_snapshot',
+        }),
+        systemPayload: { snapshot: { body: 'q'.repeat(64 * 1024) } },
+      });
+      // Pad > 512 KiB so lines span multiple 256 KiB read buffers.
+      const headLines = [
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'u0',
+            type: 'user',
+            message: { role: 'user', parts: [{ text: 'head' }] },
+          }),
+        ),
+        filler,
+        filler,
+        filler,
+        filler,
+        // \uXXXX-escaped ASCII needle
+        `{"uuid":"esc","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"escaped \\u0062\\u0072\\u0069\\u0064\\u0067\\u0065 token"}]}}`,
+        // U+0130 (İ) -> lowercases to i\u0307 (no ASCII 'i'/'I' in message; exercises has_i prefilter)
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'doti',
+            type: 'assistant',
+            message: {
+              role: 'model',
+              parts: [{ text: 'metro \u0130' }],
+            },
+          }),
+        ),
+        // U+212A (K Kelvin sign) -> lowercases to 'k' (exercises has_k prefilter)
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'kelv',
+            type: 'assistant',
+            message: { role: 'model', parts: [{ text: 'temp \u212Aelvin' }] },
+          }),
+        ),
+      ];
+      // Add a line whose needle straddles the 256 KiB read buffer boundary.
+      const prefixBytes = Buffer.byteLength(headLines.join('\n') + '\n');
+      const nextBoundary = Math.ceil(prefixBytes / (256 * 1024)) * (256 * 1024);
+      const linePrefix = `{"uuid":"split","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:02:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"`;
+      const padLen = Math.max(
+        16,
+        nextBoundary - prefixBytes - Buffer.byteLength(linePrefix) - 5,
+      );
+      const splitNeedle = 'split256k-needle';
+      const splitLine = `${linePrefix}${'m'.repeat(padLen)}${splitNeedle}"}]}}`;
+      const needleStart = prefixBytes + Buffer.byteLength(linePrefix) + padLen;
+      expect(needleStart).toBeLessThan(nextBoundary);
+      expect(needleStart + splitNeedle.length).toBeGreaterThan(nextBoundary);
+      headLines.push(splitLine);
+
+      writeRawSession(SESSION_1, headLines.join('\n') + '\n');
+
+      expect(await runParity('bridge')).toHaveLength(1);
+      expect(await runParity('i\u0307')).toHaveLength(1);
+      expect(await runParity('kelvin')).toHaveLength(1);
+      expect(await runParity('split256k-needle')).toHaveLength(1);
+
+      // Session 2: non-searchable system prefix glued to a searchable user object on the same line.
+      const sysHead = JSON.stringify({
+        ...makeRecord(SESSION_2, {
+          uuid: 's0',
+          type: 'system',
+          subtype: 'attribution_snapshot',
+        }),
+        systemPayload: { snapshot: { body: 'w'.repeat(4096) } },
+      });
+      const gluedUser = JSON.stringify(
+        makeRecord(SESSION_2, {
+          uuid: 'g1',
+          type: 'user',
+          message: {
+            role: 'user',
+            parts: [{ text: 'glued-after-system-hit' }],
+          },
+        }),
+      );
+      writeRawSession(
+        SESSION_2,
+        [
+          JSON.stringify(
+            makeRecord(SESSION_2, {
+              uuid: 'h2',
+              type: 'user',
+              message: { role: 'user', parts: [{ text: 'init' }] },
+            }),
+          ),
+          `${sysHead}${gluedUser}`,
+        ].join('\n') + '\n',
+      );
+
+      expect(
+        await runParity('glued-after-system-hit', undefined, {
+          allowHelperFallback: true,
+        }),
+      ).toHaveLength(1);
+    },
+  );
 });

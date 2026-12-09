@@ -483,13 +483,28 @@ describe.each(SEARCH_MODES)(
       writeSession(SESSION_A, records);
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 20);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      if (mode.expectRustOnLargeDir) {
+        // The native scanner finishes 25 MiB faster than a fixed wall-clock timer,
+        // so fire abort deterministically once the helper process has spawned.
+        setSessionSearchSpawnForTesting(((
+          command: string,
+          args: readonly string[],
+          spawnOpts: SpawnOptions,
+        ) => {
+          const child = spawn(command, args, spawnOpts);
+          child.once('spawn', () => controller.abort());
+          return child;
+        }) as unknown as SessionSearchSpawn);
+      } else {
+        timer = setTimeout(() => controller.abort(), 20);
+      }
       try {
         await expect(
           search('needle', { signal: controller.signal }),
         ).rejects.toThrow();
       } finally {
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
       }
     });
 
