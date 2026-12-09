@@ -28,6 +28,17 @@ const ACCESS_LOG_REJECT_REFILL_PER_SECOND = 1;
 const ROUTE_MAX_BYTES = 2 * 1024;
 const SESSION_ID_MAX_BYTES = 256;
 const CLIENT_ID_MAX_BYTES = 256;
+// Steady-state conditional polling is aggregated instead of logged per
+// request: an idle Web Shell revalidates the same handful of routes every
+// few seconds, and one record per poll consumes the rotating log's retained
+// window without adding diagnostics. The window is flushed lazily by the
+// next poll after it elapses, so no timer is added to the daemon, and the
+// seal flushes whatever is left.
+const NOT_MODIFIED_WINDOW_MS = 60_000;
+// Distinct routes tracked per window. Beyond this the polls fold into one
+// overflow line, so a client walking unbounded paths cannot grow the map.
+const NOT_MODIFIED_MAX_ROUTES = 32;
+const NOT_MODIFIED_OVERFLOW_ROUTE = '(other routes)';
 
 export const ACCESS_LOG_CONTROLLER_LOCAL = 'accessLogController';
 
@@ -60,6 +71,7 @@ export function markAccessLogError(
 }
 
 export interface AccessLogController {
+  /** Seals the middleware and flushes every pending access-log aggregate. */
   sealAndFlushSuppressed(): void;
 }
 
@@ -132,6 +144,9 @@ export function installAccessLogMiddleware(
   let rejectRefillBaseline = refillBaseline;
   const suppressed = emptySuppressedCounts();
   const suppressedRejects = emptySuppressedCounts();
+  const notModified = new Map<string, number>();
+  let notModifiedOverflow = 0;
+  let notModifiedWindowStart = monotonicNow();
 
   const refill = (): void => {
     const now = Math.max(monotonicNow(), refillBaseline);
@@ -163,6 +178,35 @@ export function installAccessLogMiddleware(
     return true;
   };
 
+  const flushNotModified = (windowMs: number): void => {
+    if (!daemonLog || (notModified.size === 0 && notModifiedOverflow === 0)) {
+      return;
+    }
+    context.with(ROOT_CONTEXT, () => {
+      for (const [route, polls] of notModified) {
+        daemonLog.info(
+          'access polls aggregated',
+          { route, polls, status: 304, windowMs },
+          { accessLog: true },
+        );
+      }
+      if (notModifiedOverflow > 0) {
+        daemonLog.info(
+          'access polls aggregated',
+          {
+            route: NOT_MODIFIED_OVERFLOW_ROUTE,
+            polls: notModifiedOverflow,
+            status: 304,
+            windowMs,
+          },
+          { accessLog: true },
+        );
+      }
+    });
+    notModified.clear();
+    notModifiedOverflow = 0;
+  };
+
   const controller: AccessLogController = {
     sealAndFlushSuppressed: () => {
       if (sealed) return;
@@ -170,6 +214,9 @@ export function installAccessLogMiddleware(
       try {
         flushSuppressed(suppressed);
         flushSuppressed(suppressedRejects);
+        flushNotModified(
+          Math.max(0, Math.round(monotonicNow() - notModifiedWindowStart)),
+        );
       } catch {
         // Diagnostic logging must not prevent daemon shutdown.
       }
@@ -193,6 +240,27 @@ export function installAccessLogMiddleware(
         if (sealed) return;
         const status = res.statusCode;
         if (method === 'GET' && reqPath.endsWith('/events') && status === 200) {
+          return;
+        }
+        if (status === 304) {
+          // Aggregated before the budgets: a revalidation is not a
+          // diagnostic the operator competes for, so it neither spends a
+          // token nor counts as rate-limit suppression.
+          const now = monotonicNow();
+          const elapsed = now - notModifiedWindowStart;
+          if (elapsed >= NOT_MODIFIED_WINDOW_MS) {
+            flushNotModified(Math.round(elapsed));
+            notModifiedWindowStart = now;
+          }
+          const pollRoute = truncateUtf8(
+            `${method} ${reqPath}`,
+            ROUTE_MAX_BYTES,
+          ).value;
+          const seen = notModified.get(pollRoute);
+          if (seen !== undefined) notModified.set(pollRoute, seen + 1);
+          else if (notModified.size < NOT_MODIFIED_MAX_ROUTES) {
+            notModified.set(pollRoute, 1);
+          } else notModifiedOverflow += 1;
           return;
         }
         refill();

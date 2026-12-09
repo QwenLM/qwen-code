@@ -391,4 +391,106 @@ describe('installAccessLogMiddleware', () => {
       expect.objectContaining({ suppressed: 62 }),
     );
   });
+
+  it('aggregates 304 polls per route and flushes on the next window', () => {
+    const h = harness();
+    for (let i = 0; i < 3; i += 1) {
+      h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+    }
+    for (let i = 0; i < 2; i += 1) {
+      h.begin({ path: '/daemon/status', status: 304 }).response.emit('finish');
+    }
+    // Nothing per request while the window is open.
+    expect(h.logger.info).not.toHaveBeenCalled();
+
+    h.setNow(1_000 + 60_000);
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+
+    expect(h.logger.info).toHaveBeenCalledTimes(2);
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({
+        route: 'GET /capabilities',
+        polls: 3,
+        status: 304,
+        windowMs: 60_000,
+      }),
+      { accessLog: true },
+    );
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({ route: 'GET /daemon/status', polls: 2 }),
+      { accessLog: true },
+    );
+
+    // The triggering poll belongs to the new window, not the flushed one.
+    h.controller.sealAndFlushSuppressed();
+    expect(h.logger.info).toHaveBeenLastCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({ route: 'GET /capabilities', polls: 1 }),
+      { accessLog: true },
+    );
+  });
+
+  it('never spends the operator budget or counts suppression for 304s', () => {
+    const h = harness();
+    for (let i = 0; i < 80; i += 1) {
+      h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+    }
+    h.begin({ path: '/operator', status: 200 }).response.emit('finish');
+
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'request completed',
+      expect.objectContaining({ route: 'GET /operator', status: 200 }),
+      { accessLog: true },
+    );
+    expect(h.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('flushes the open 304 window once at seal', () => {
+    const h = harness();
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+    h.setNow(1_000 + 5_000);
+
+    h.controller.sealAndFlushSuppressed();
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({
+        route: 'GET /capabilities',
+        polls: 1,
+        windowMs: 5_000,
+      }),
+      { accessLog: true },
+    );
+
+    h.controller.sealAndFlushSuppressed();
+    expect(h.logger.info).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds distinct 304 routes and folds the rest into one overflow line', () => {
+    const h = harness();
+    for (let i = 0; i < 40; i += 1) {
+      h.begin({ path: `/r${i}`, status: 304 }).response.emit('finish');
+    }
+    h.setNow(1_000 + 60_000);
+    h.begin({ path: '/trigger', status: 304 }).response.emit('finish');
+
+    expect(h.logger.info).toHaveBeenCalledTimes(33);
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({ route: '(other routes)', polls: 8 }),
+      { accessLog: true },
+    );
+  });
+
+  it('still logs non-304 redirects per request', () => {
+    const h = harness();
+    h.begin({ path: '/redirect', status: 302 }).response.emit('finish');
+
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'request completed',
+      expect.objectContaining({ route: 'GET /redirect', status: 302 }),
+      { accessLog: true },
+    );
+  });
 });
