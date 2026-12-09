@@ -362,7 +362,7 @@ it('gives the shared Linux test lane one ceiling on both pools', () => {
   // Each shard runs half of it, beside one build of the tree.
   for (const runner of [ECS_RUNNER, HOSTED_RUNNER, '']) {
     expect(timeoutMinutesOn('test_build', runner)).toBe(45);
-    expect(timeoutMinutesOn('test', runner)).toBe(60);
+    expect(timeoutMinutesOn('test', runner)).toBe(75);
   }
   expect(ci.jobs.test.strategy['fail-fast']).toBe(false);
   expect(ci.jobs.test.strategy.matrix.shard).toEqual([1, 2]);

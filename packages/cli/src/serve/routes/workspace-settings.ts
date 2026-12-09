@@ -43,7 +43,7 @@ import {
   findUnregisteredAllowlistDrop,
   isAuxModelSelectorSettingKey,
   publicAuxModelSelectorValue,
-} from '../../utils/aux-model-selector.js';
+} from '@qwen-code/serve/support/utils/aux-model-selector.js';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
@@ -58,7 +58,7 @@ import {
   ACP_ROUTE_ID_PREFIX,
   parseAcpModelOption,
   resolveAcpFastModelSelector,
-} from '../../utils/acpModelUtils.js';
+} from '@qwen-code/serve/support/utils/acpModelUtils.js';
 
 const TUI_ONLY_SETTINGS = new Set([
   'general.vimMode',

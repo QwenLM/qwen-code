@@ -50,8 +50,8 @@ import {
   getCurrentAcpModelId,
   parseAcpBaseModelId,
   sanitizeProviderBaseUrl,
-} from '../utils/acpModelUtils.js';
-import { publicAuxModelSelectorValue } from '../utils/aux-model-selector.js';
+} from '@qwen-code/serve/support/utils/acpModelUtils.js';
+import { publicAuxModelSelectorValue } from '@qwen-code/serve/support/utils/aux-model-selector.js';
 import {
   buildModelReasoningRoutePreview,
   getGptReasoningOverrideState,

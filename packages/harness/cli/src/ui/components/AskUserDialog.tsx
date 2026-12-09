@@ -19,6 +19,7 @@ import { Box, Text } from 'ink';
 import { theme } from '../semantic-colors.js';
 import {
   type Question,
+  type QuestionOption,
   type QuestionAnnotation,
   type EditorType,
   NOTES_ONLY_ANSWER,
@@ -330,17 +331,58 @@ interface AskUserDialogProps {
 interface ReviewViewProps {
   questions: Question[];
   answers: { [questionText: string]: string };
+  choiceStates: Record<string, ChoiceState>;
   onSubmit: () => void;
   onCancel: () => void;
+}
+
+/**
+ * Renders a review answer through the same projection that produced it, so a
+ * multi-select join keeps its badge and typed custom text that happens to equal
+ * a recommended label is never decorated.
+ *
+ * choiceStates holds the live draft, which runs ahead of the confirmed answer on
+ * single-select choice questions: only decorate while the two agree, otherwise
+ * the review must keep showing the confirmed answer, not the edited draft.
+ *
+ * Preview questions never dispatch choice state, so their picked option has to
+ * be recovered by exact label (PreviewQuestionView answers with option.label and
+ * keeps notes in the annotation). Their other answer shape is NOTES_ONLY_ANSWER,
+ * which is not a picked option and must never be decorated even if an option
+ * happens to carry that same label. Choice questions must not use this lookup.
+ */
+function reviewAnswerDisplay(
+  question: Question,
+  answer: string,
+  state: ChoiceState | undefined,
+): string {
+  if (!state) {
+    if (!isPreviewQuestion(question) || answer === NOTES_ONLY_ANSWER)
+      return answer;
+    const option = question.options.find((o) => o.label === answer);
+    return option
+      ? formatRecommendedLabel(option.label, option.recommended)
+      : answer;
+  }
+  if (choiceAnswer(question, state) !== answer) return answer;
+  return choiceAnswer(question, state, (option) =>
+    formatRecommendedLabel(option?.label ?? '', option?.recommended),
+  );
 }
 
 const ReviewView: React.FC<ReviewViewProps> = ({
   questions,
   answers,
+  choiceStates,
   onSubmit,
   onCancel,
 }) => {
-  const hasUnanswered = questions.some((q) => !answers[q.question]);
+  // Question text is model-supplied and only checked for uniqueness, so it can
+  // be an Object.prototype key. A plain read would report "constructor" as
+  // answered, hide the warning and render a row with no answer.
+  const answerOf = (q: Question): string =>
+    Object.hasOwn(answers, q.question) ? answers[q.question] : '';
+  const hasUnanswered = questions.some((q) => !answerOf(q));
   const [selectedAction, setSelectedAction] = useState<'submit' | 'cancel'>(
     'submit',
   );
@@ -388,7 +430,7 @@ const ReviewView: React.FC<ReviewViewProps> = ({
 
       <Box flexDirection="column">
         {questions
-          .filter((q) => !!answers[q.question])
+          .filter((q) => !!answerOf(q))
           .map((q) => (
             <Box
               key={q.question}
@@ -399,7 +441,14 @@ const ReviewView: React.FC<ReviewViewProps> = ({
               <Text color={theme.text.primary}>{q.question}</Text>
               <Box marginLeft={2}>
                 <Text color={theme.status.success}>
-                  → {answers[q.question]}
+                  →{' '}
+                  {reviewAnswerDisplay(
+                    q,
+                    answerOf(q),
+                    Object.hasOwn(choiceStates, q.question)
+                      ? choiceStates[q.question]
+                      : undefined,
+                  )}
                 </Text>
               </Box>
             </Box>
@@ -467,12 +516,22 @@ interface ChoiceState {
 }
 const EMPTY_CHOICE_STATE: ChoiceState = { selected: [], text: '' };
 
-function choiceAnswer(question: Question, state: ChoiceState): string {
+/**
+ * Single projection from selection indices to the answer string. The default
+ * undecorated form is the submitted value; the review row passes a formatter so
+ * the badge cannot drift out of sync with what the guard compares against.
+ */
+function choiceAnswer(
+  question: Question,
+  state: ChoiceState,
+  formatLabel: (option: QuestionOption | undefined) => string = (option) =>
+    option?.label ?? '',
+): string {
   return state.selected
     .map((index) =>
       index === question.options.length
         ? state.text
-        : question.options[index]?.label,
+        : formatLabel(question.options[index]),
     )
     .filter((value): value is string => !!value?.trim())
     .join(', ');
@@ -1297,6 +1356,7 @@ export const AskUserDialog: React.FC<AskUserDialogProps> = ({
         <ReviewView
           questions={questions}
           answers={answers}
+          choiceStates={choiceStates}
           onSubmit={handleReviewSubmit}
           onCancel={onCancel}
         />
@@ -1334,7 +1394,13 @@ export const AskUserDialog: React.FC<AskUserDialogProps> = ({
         onChat={() => handleChat('')}
         onChatFocusChange={handleChatFocusChange}
         getPreferredEditor={getPreferredEditor}
-        state={choiceStates[currentQuestion.question] ?? EMPTY_CHOICE_STATE}
+        state={
+          // Model-supplied question text can be an Object.prototype key, and a
+          // plain read would hand a prototype member to the view as its state.
+          (Object.hasOwn(choiceStates, currentQuestion.question)
+            ? choiceStates[currentQuestion.question]
+            : undefined) ?? EMPTY_CHOICE_STATE
+        }
         onStateChange={handleChoiceStateChange}
         isLastQuestion={currentQuestionIndex === questions.length - 1}
         onEditingCustomOption={handleEditingCustomOption}

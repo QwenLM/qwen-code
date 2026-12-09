@@ -26,7 +26,7 @@ import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
-import { buildAcpModelOptions } from '../../utils/acpModelUtils.js';
+import { buildAcpModelOptions } from '@qwen-code/serve/support/utils/acpModelUtils.js';
 
 vi.mock('../../config/settings.js', async (importOriginal) => {
   const actual =
