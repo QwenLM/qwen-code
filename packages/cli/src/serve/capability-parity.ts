@@ -277,6 +277,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   autofix_pr_watches: NO_MANAGED_EQUIVALENT(
     'no /autofix-pr watch in a Managed workspace',
   ),
+  autofix_pr_watches_batch: NO_MANAGED_EQUIVALENT(
+    'no /autofix-pr watch in a Managed workspace',
+  ),
   session_monitor_tool_correlation: {
     standing: 'managed',
     evidence: 'tool:monitor',
@@ -298,6 +301,10 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_archive_idle_guard: {
     standing: 'managed',
     evidence: 'surface:SESSION_UNARCHIVE',
+  },
+  session_delete_idle_guard: {
+    standing: 'managed',
+    evidence: 'surface:SESSION_DELETE',
   },
   session_storage_conflict_repair: NO_MANAGED_EQUIVALENT(
     'durable store owns storage conflicts',
@@ -599,6 +606,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   extension_git_credentials: NO_MANAGED_EQUIVALENT(
     'Managed packages use a separate Session-pinned lifecycle contract',
   ),
+  local_extension_atomic_update_v1: NO_MANAGED_EQUIVALENT(
+    'Managed packages use a separate Session-pinned lifecycle contract',
+  ),
   extension_local_path_install: NO_MANAGED_EQUIVALENT(
     'Managed packages use a separate Session-pinned lifecycle contract',
   ),
@@ -740,6 +750,7 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'PUB_STREAM_SEAL',
   'STORE_APPROVAL_QUERY',
   'STORE_MODEL_CONFIG_QUERY',
+  'STORE_SKILL_GRANTS_QUERY',
   'STORE_MEMORY_QUERY',
   'STORE_USER_MESSAGE_CLAIM',
   'STORE_EVENT_INGEST',

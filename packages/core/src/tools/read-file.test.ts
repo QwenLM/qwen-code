@@ -200,6 +200,36 @@ describe('ReadFileTool', () => {
     await fsp.rm(tempRootDir, { recursive: true, force: true });
   });
 
+  it('reads the following page at the returned zero-based offset', async () => {
+    const file_path = await put('pages.txt', 'first\nsecond\nthird');
+    const page = (offset: number) =>
+      runWithToolCallSource({ kind: 'code_mode' }, () =>
+        read({ file_path, offset, limit: 2 }),
+      );
+    const first = await page(0);
+    const data = first.codeModeData;
+    if (!data || !('fields' in data)) throw new Error('missing page');
+    expect(data.fields).toEqual({
+      startLine: 1,
+      endLine: 2,
+      totalLines: 3,
+      totalLinesExact: true,
+      truncated: true,
+      nextOffset: 2,
+    });
+    const second = await page(data.fields['nextOffset'] as number);
+    expect(second.llmContent).toContain('third');
+    expect(second.codeModeData).toEqual({
+      fields: {
+        startLine: 3,
+        endLine: 3,
+        totalLines: 3,
+        totalLinesExact: true,
+        truncated: true,
+      },
+    });
+  });
+
   describe('trusted media limits', () => {
     const limits = {
       maxInlineMediaBase64Bytes: 768 * 1024,
@@ -452,7 +482,12 @@ describe('ReadFileTool', () => {
       const mediaTool = boundedTool({
         getEffectiveInputModalities: () => ({ image: true }),
       });
-      const prefix = await read(file, mediaTool);
+      const prefix = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        read(file, mediaTool),
+      );
+      expect(prefix.codeModeData).toEqual({
+        fields: { firstPage: 1, lastPage: 1, nextPage: 2, morePages: 'known' },
+      });
       expect(prefix.error).toBeUndefined();
       expect(JSON.stringify(prefix.llmContent)).toContain(
         'later pages were omitted',
@@ -1372,12 +1407,29 @@ describe('ReadFileTool', () => {
     );
 
     it('should handle text file with lines exceeding maximum length', async () => {
-      const longLine = 'a'.repeat(2500); // Exceeds MAX_LINE_LENGTH_TEXT_FILE (2000)
+      const longLine = 'a'.repeat(5000);
       const filePath = await put(
         'longlines.txt',
         `Short line\n${longLine}\nAnother short line`,
       );
-      const result = await read(filePath);
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        read(filePath),
+      );
+      expect(result.codeModeData).toMatchObject({
+        fields: { startLine: 1, endLine: 2, nextOffset: 1 },
+      });
+      const next = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        read({ file_path: filePath, offset: 1 }),
+      );
+      expect(next.codeModeData).toEqual({
+        fields: {
+          startLine: 2,
+          endLine: 2,
+          totalLines: 3,
+          totalLinesExact: true,
+          truncated: true,
+        },
+      });
       expect(result.returnDisplay).toContain(
         'Read lines 1-2 of 3 from longlines.txt (truncated)',
       );
@@ -1492,14 +1544,24 @@ describe('ReadFileTool', () => {
       });
 
       it('replaces candidate images with an untrusted transcription before returning', async () => {
-        const result = await readCandidate({
-          parts: [
-            {
-              text: '[Untrusted transcription]\nPage 20: heading\nPages 24-25 exist but were not transcribed; call read_file on the original PDF with a later page range to continue.',
-            },
-          ],
-        });
+        const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+          readCandidate({
+            parts: [
+              {
+                text: '[Untrusted transcription]\nPage 20: heading\nPages 24-25 exist but were not transcribed; call read_file on the original PDF with a later page range to continue.',
+              },
+            ],
+          }),
+        );
 
+        expect(result.codeModeData).toEqual({
+          fields: {
+            firstPage: 20,
+            lastPage: 23,
+            nextPage: 24,
+            morePages: 'known',
+          },
+        });
         expect(result.error).toBeUndefined();
         const serialized = JSON.stringify(result.llmContent);
         expect(serialized).not.toContain('inlineData');
@@ -1749,6 +1811,30 @@ describe('ReadFileTool', () => {
       expect(cachedEntry(nbPath).lastReadWasFull).toBe(true);
     });
 
+    it('keeps unrecognized notebook cell types out of the programmatic result', async () => {
+      const file_path = await put(
+        'malformed.ipynb',
+        JSON.stringify({
+          cells: [
+            {
+              id: 'cell-1',
+              cell_type: { private: 'internal' },
+              source: 'visible',
+            },
+          ],
+        }),
+      );
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        read({ file_path }),
+      );
+      expect(result.llmContent).not.toContain('internal');
+      expect(result.codeModeData).toEqual({
+        fields: {
+          cells: [{ id: 'cell-1', type: 'unknown' }],
+          truncated: false,
+        },
+      });
+    });
     it('records truncated notebook reads as not full', async () => {
       const cells = Array.from({ length: 200 }, (_, i) =>
         codeCell('x = ' + 'a'.repeat(600) + '\n', i + 1, 'result '.repeat(100)),

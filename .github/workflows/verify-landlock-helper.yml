@@ -9,6 +9,7 @@ on:
       - 'scripts/tests/stdio-relay.test.py'
       - 'scripts/tests/sandbox-stdio.test.py'
       - 'scripts/tests/native-sandbox-cli.mjs'
+      - 'scripts/tests/managed-private-root-bwrap-linux.test.mjs'
       - 'packages/core/src/sandbox/**'
       - 'packages/cli/src/commands/sandbox*'
       - 'packages/cli/src/config/**'
@@ -23,6 +24,11 @@ on:
       - 'scripts/prepare.js'
       - 'package.json'
       - 'pnpm-lock.yaml'
+      - '!**/*.md'
+      - '!packages/**/*.test.*'
+      - '!packages/**/*.spec.*'
+      - '!packages/**/__tests__/**'
+      - '!packages/**/__snapshots__/**'
   push:
     branches:
       - 'main'
@@ -33,6 +39,7 @@ on:
       - 'scripts/tests/stdio-relay.test.py'
       - 'scripts/tests/sandbox-stdio.test.py'
       - 'scripts/tests/native-sandbox-cli.mjs'
+      - 'scripts/tests/managed-private-root-bwrap-linux.test.mjs'
       - 'packages/core/src/sandbox/**'
       - 'packages/cli/src/commands/sandbox*'
       - 'packages/cli/src/config/**'
@@ -47,10 +54,19 @@ on:
       - 'scripts/prepare.js'
       - 'package.json'
       - 'pnpm-lock.yaml'
+      - '!**/*.md'
+      - '!packages/**/*.test.*'
+      - '!packages/**/*.spec.*'
+      - '!packages/**/__tests__/**'
+      - '!packages/**/__snapshots__/**'
   workflow_dispatch:
 
 permissions:
   contents: 'read'
+
+concurrency:
+  group: '${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}'
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
 jobs:
   cli:
@@ -66,15 +82,17 @@ jobs:
       - name: 'Enable runner user namespaces'
         run: |-
           sudo apt-get update -qq
-          sudo apt-get install -y bubblewrap
+          sudo apt-get install -y bubblewrap busybox-static binutils
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: 'Build CLI'
         run: 'corepack pnpm install --frozen-lockfile'
       - name: 'Verify stdin transport ownership'
         working-directory: 'packages/core'
         run: 'npx vitest run src/sandbox/bwrap-relay.test.ts'
-      - name: 'Verify public CLI and ordinary agent tool boundaries'
-        run: 'node --import tsx/esm scripts/tests/native-sandbox-cli.mjs --linux'
+      - name: 'Verify Linux sandbox'
+        run: |-
+          node --test scripts/tests/managed-private-root-bwrap-linux.test.mjs
+          node --import tsx/esm scripts/tests/native-sandbox-cli.mjs --linux
       - name: 'Upload native CLI evidence'
         if: 'always()'
         uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' # v4.6.2

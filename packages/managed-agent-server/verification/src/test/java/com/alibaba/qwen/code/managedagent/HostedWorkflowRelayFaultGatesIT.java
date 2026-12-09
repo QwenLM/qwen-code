@@ -73,7 +73,6 @@ import java.util.stream.Collectors;
 import java.util.stream.LongStream;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.camel;
-import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
@@ -171,7 +170,6 @@ class HostedWorkflowRelayFaultGatesIT {
     private HostedSessionRelayForwardingProxy storeProxy;
     private HostedSessionRelayForwardingProxy publicProxy;
     private int port;
-    private int harnessPort;
     private int brokerPort;
     private Path casesRoot;
 
@@ -1388,9 +1386,7 @@ class HostedWorkflowRelayFaultGatesIT {
                     temporary.resolve("workspace-" + i));
             Files.createDirectory(workspace.resolve("child"));
         }
-        // Spring binds an ephemeral port read back after boot; the Harness
-        // port is picked ahead because Spring's connector is configured with it.
-        harnessPort = reservePort();
+        // Spring binds an ephemeral port read back after boot.
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         modelThreads = Executors.newCachedThreadPool();
         model.setExecutor(modelThreads);
@@ -1544,10 +1540,10 @@ class HostedWorkflowRelayFaultGatesIT {
                         Map.of("openai", List.of(Map.of("id", "fg10-fixture",
                                 "envKey", "OPENAI_API_KEY", "baseUrl",
                                 modelUrl))))));
+        Path healthFile = home.resolve("hosted-harness-health.json");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
                 "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--hostname", "127.0.0.1", "--port",
-                Integer.toString(harnessPort), "--require-auth", "--no-web",
+                "--require-auth", "--no-web",
                 "--workspace", temporary.resolve("harness-decoy").toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:"
                         + brokerPort,
@@ -1565,6 +1561,7 @@ class HostedWorkflowRelayFaultGatesIT {
                 "USERPROFILE", home.toString(),
                 "QWEN_HOME", config.toString(),
                 "QWEN_RUNTIME_DIR", temporary.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
                 "OPENAI_API_KEY", "fake-local-key",
                 "OPENAI_BASE_URL", modelUrl,
                 "QWEN_SERVER_TOKEN", TOKEN,
@@ -1582,26 +1579,7 @@ class HostedWorkflowRelayFaultGatesIT {
                     temporary.resolve(name + ".json").toString());
         }
         harness = builder.start();
-        waiting().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
-            if (!harness.isAlive()) {
-                throw new IllegalStateException(
-                        "Hosted Harness exited: "
-                                + Files.readString(harnessLog));
-            }
-            int status;
-            try {
-                HttpResponse<String> ready = http.send(
-                        HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
-                                + harnessPort + "/health"))
-                                .header("authorization", "Bearer " + TOKEN)
-                                .build(),
-                        HttpResponse.BodyHandlers.ofString());
-                status = ready.statusCode();
-            } catch (IOException ignored) {
-                status = -1;
-            }
-            assertThat(status).isEqualTo(200);
-        });
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
         HostedGateTestSupport.awaitHarnessContract(spring);
     }
 

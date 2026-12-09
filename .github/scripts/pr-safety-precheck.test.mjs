@@ -485,6 +485,7 @@ for (const path of [
   'eslint.config.js',
   'eslint.legacy-filenames.mjs',
   'eslint.legacy-core-barrel-imports.mjs',
+  '.oxlintrc.json',
   'copilot-instructions.md',
   'esbuild.config.js',
   'vitest.config.ts',

@@ -316,6 +316,11 @@ function ResourcesSnapshot({ value }: { value: ManagedDiagnosticResources }) {
                 {t(server.origin)}
                 {server.extensionId ? ` · ${server.extensionId}` : ''}
               </p>
+              {server.description && (
+                <p className="text-sm text-muted-foreground">
+                  {server.description}
+                </p>
+              )}
               <Field label={t('selectedRevision')}>
                 {server.serverRevision}
               </Field>

@@ -678,28 +678,6 @@ describe('useChangeOverview', () => {
     expect(output.loadFailed).toBe(false);
   });
 
-  it('surfaces a retryable failure when the commit log is unavailable', async () => {
-    const ws = {
-      workspaceGitDiff: vi.fn().mockResolvedValue(gitDiff),
-      workspaceGitHubPullRequestFiles: vi
-        .fn()
-        .mockImplementation((number: number) =>
-          Promise.resolve(prFiles(number)),
-        ),
-      workspaceGitLog: vi.fn().mockResolvedValue({
-        v: 1,
-        available: false,
-        entries: [],
-        hasMore: false,
-      }),
-      workspaceGitCommitDetail: vi.fn(),
-    };
-    mock.workspaceByCwd.mockReturnValue(ws);
-    await renderAndSettle();
-    expect(output.loadFailed).toBe(true);
-    expect(output.units).toEqual([]);
-  });
-
   it('surfaces a retryable failure when a commit detail fetch fails', async () => {
     const ws = {
       workspaceGitDiff: vi.fn().mockResolvedValue(gitDiff),

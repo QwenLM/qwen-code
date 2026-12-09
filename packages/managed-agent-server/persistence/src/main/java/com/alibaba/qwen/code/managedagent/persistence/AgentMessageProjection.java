@@ -290,7 +290,7 @@ final class AgentMessageProjection {
     /** Advances only through readable message coverage, retaining active-Turn evidence. */
     ReplayWindow advanceReplayFloor(String tenantId, String sessionId,
             long floorSequence) {
-        storeRows.requireSessionForUpdate(tenantId, sessionId);
+        storeRows.requireSessionWithStreamForUpdate(tenantId, sessionId);
         ReplayWindow window = findReplayWindow(tenantId, sessionId);
         long floor = Math.min(floorSequence, window.snapshotThroughSequence());
         Long activeStart =
@@ -330,11 +330,10 @@ final class AgentMessageProjection {
 
     MaterializationResult materializeNextBatch(String tenantId,
             String sessionId, int limit) {
-        SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
+        SessionRecord session = storeRows.requireSessionWithStreamForUpdate(tenantId, sessionId);
         Long covered = jdbc.queryForObject(
                         "SELECT covered_sequence FROM ma_event_stream WHERE tenant_id = ? AND"
-                            + " session_id = ? AND stream_kind = 'SESSION' AND stream_id = '' FOR"
-                            + " UPDATE",
+                            + " session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''",
                 Long.class, tenantId, sessionId);
         if (covered == null) {
             throw new IllegalStateException(
@@ -440,8 +439,7 @@ final class AgentMessageProjection {
         Long covered =
                 jdbc.queryForObject(
                         "SELECT covered_sequence FROM ma_event_stream WHERE tenant_id = ? AND"
-                            + " session_id = ? AND stream_kind = 'SESSION' AND stream_id = '' FOR"
-                            + " UPDATE",
+                            + " session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''",
                         Long.class,
                         tenantId,
                         sessionId);
@@ -449,7 +447,7 @@ final class AgentMessageProjection {
         jdbc.query(
                 "SELECT item_id, parts_json, body_resource_ref FROM ma_message WHERE tenant_id = ?"
                         + " AND session_id = ? AND turn_id = ? AND item_role = 'assistant' AND"
-                        + " item_type = 'message' FOR UPDATE",
+                        + " item_type = 'message'",
                 (RowCallbackHandler)
                         row -> {
                             var retained =
@@ -775,7 +773,7 @@ final class AgentMessageProjection {
             Map<String, Object> previous =
                     jdbc.queryForMap(
                             "SELECT revision, body_resource_ref FROM ma_message WHERE tenant_id = ?"
-                                    + " AND session_id = ? AND item_id = ? FOR UPDATE",
+                                    + " AND session_id = ? AND item_id = ?",
                             tenantId,
                             sessionId,
                             item);
@@ -878,7 +876,7 @@ final class AgentMessageProjection {
         List<List<ItemPartRecord>> rows =
                 jdbc.query(
                         "SELECT parts_json, body_resource_ref FROM ma_message WHERE tenant_id = ?"
-                                + " AND session_id = ? AND item_id = ? FOR UPDATE",
+                                + " AND session_id = ? AND item_id = ?",
                         (row, index) -> readParts(row.getString(1), row.getString(2), tenantId, sessionId),
                         tenantId,
                         sessionId,

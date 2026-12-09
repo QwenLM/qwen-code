@@ -14,6 +14,7 @@ import {
   parseManagedConfigInstallRecord,
   type ManagedConfigBinding,
 } from './managed-config-install.js';
+import { assertManagedSessionDomainRecordContent } from './managed-skill-activation.js';
 import type { SessionWriterLease } from '../services/session-writer-lease.js';
 import { managedToolDigest } from '../tools/managed-tool-protocol.js';
 import { LocalJsonlManagedSessionJournalStore } from './local-jsonl-managed-session-journal-store.js';
@@ -74,7 +75,6 @@ import {
   assertManagedSessionTransaction,
   boundedString,
   createManagedSessionEventInterner,
-  managedSessionDomainCarriesRecord,
   managedSessionEventsDigest,
   managedSessionKeysEqual,
   managedSessionReaderFacingBody,
@@ -1199,6 +1199,12 @@ export class LocalManagedSessionAuthority {
     return this.receiptsByExecutionCall.get(executionCallId);
   }
 
+  /** Whether the message had already streamed when this event committed. */
+  hasMessageDeltaBefore(messageId: string, sequence: number): boolean {
+    const first = this.streamedDeltaFirstSequence.get(messageId);
+    return first !== undefined && first < sequence;
+  }
+
   private indexCommittedEvent(event: ManagedSessionEvent): void {
     const previous = this.latestByKind.get(event.kind);
     if (previous === undefined || event.sequence >= previous.sequence) {
@@ -2104,20 +2110,11 @@ export class LocalManagedSessionAuthority {
       // Refused before publishing, so a retry loop leaves no body behind.
       this.assertCommandWritable(command);
       this.assertExpectedSequence(command);
-      if (managedSessionDomainCarriesRecord(request.domain)) {
-        // The fence in commit() stays the backstop for the event channels;
-        // validating the record here keeps a refused domain commit from
-        // leaving a published envelope no event will ever reference.
-        const validated = validateManagedReaderFacingRecord(
-          request.content['record'],
-          this.sessionKey.sessionId,
-        );
-        if ('error' in validated) {
-          throw new ManagedSessionRecordError(
-            `${request.domain} record contains an invalid reader-facing record: ${validated.error}`,
-          );
-        }
-      }
+      assertManagedSessionDomainRecordContent(
+        request.domain,
+        request.content,
+        this.sessionKey.sessionId,
+      );
       const previous = this.domainRecords.get(request.domain);
       if (request.domain === 'config_install') {
         if (isManagedExtensionConfig(request.content)) {

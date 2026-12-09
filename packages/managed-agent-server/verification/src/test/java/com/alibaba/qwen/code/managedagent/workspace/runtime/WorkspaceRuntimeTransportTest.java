@@ -207,6 +207,73 @@ class WorkspaceRuntimeTransportTest {
     }
 
     @Test
+    void confinedSessionsRefusePublisherChangesBeforeContactingTheWorker() {
+        var scope = new RuntimeScope("tenant", "workspace", "7", "/workspace",
+                WorkspaceExecutionProfile.PRIVATE_ROOT_CAPABILITY_DIGEST, "session");
+        var session = new RuntimeSession("harness", "turn", "continuation", scope);
+        var lease = new RuntimeLease("runtime", URI.create("http://127.0.0.1:1"), "token", "lease", 1);
+        var http = mock(HttpRuntimeTransport.class);
+        var ownership = mock(JdbcWorkspaceExecutionStore.class);
+        var bindings = mock(RuntimeBindingRepository.class);
+        var sessions = mock(RuntimeSessionRepository.class);
+        var transport = new WorkspaceRuntimeTransport(http, ownership, bindings, sessions, ignored -> null);
+
+        assertThatThrownBy(() -> transport.installPublisher(lease, session, Map.of(), 1L))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("managed_runtime_confinement_denied"));
+        assertThatThrownBy(() -> transport.detachPublisher(lease, session, 1L))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("managed_runtime_confinement_denied"));
+        verifyNoInteractions(http, ownership, bindings, sessions);
+    }
+
+    @Test
+    void confinedReleaseNeedsPhysicalProofOnlyWhenAnInstallationCanStillBeOwed() {
+        var scope = new RuntimeScope("tenant", "workspace", "7", "/workspace",
+                WorkspaceExecutionProfile.PRIVATE_ROOT_CAPABILITY_DIGEST, "session");
+        var session = new RuntimeSession("harness", "turn", "continuation", scope);
+        var seed = new RuntimeProvisionSeed("provision", "binding-a", "incarnation", "lease", 1, "token");
+        var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:1"), seed.getToken(),
+                seed.getLeaseId(), seed.getEpoch());
+        var request = new RuntimeProvisionRequest(scope, "harness", "local-process", "storage");
+        var runtime = new RuntimeBindingRecord("binding-a", request, seed, 1, RuntimeBindingRecord.State.READY,
+                lease, new RuntimeResourceHandle("local-process", 3, Map.of("fixture", "confined")),
+                3, false, null, null, 0, 1, null, Instant.now(), Instant.now());
+        var record = new RuntimeSessionRecord(session, "binding-a", 1, RuntimeSessionRecord.State.RELEASING, 1, Instant.now());
+        var context = new ContextBinding("tenant", "workspace", 7, "storage", ".", "config", 1);
+        var bindings = mock(RuntimeBindingRepository.class);
+        when(bindings.findById("binding-a")).thenReturn(runtime);
+        var sessions = mock(RuntimeSessionRepository.class);
+        when(sessions.findById(scope, session.getRuntimeSessionId())).thenReturn(record);
+        var http = mock(HttpRuntimeTransport.class);
+        var ownership = mock(JdbcWorkspaceExecutionStore.class);
+        var transport = new WorkspaceRuntimeTransport(http, ownership, bindings, sessions, ignored -> context);
+        var refusal = new RuntimeBrokerException(409, "workspace_writer_unproven", "Original worker is not alone", false);
+        var proof = new CompletableFuture<Void>();
+        var evidence = List.of(CompletableFuture.<Void>failedFuture(refusal), proof).iterator();
+        transport.configureConfinedHandback(original -> {
+            assertThat(original).isSameAs(runtime);
+            return evidence.next();
+        });
+
+        assertThat(transport.release(lease, session).toCompletableFuture().join()).isTrue();
+        verifyNoInteractions(http);
+
+        when(ownership.isHeld(context, record)).thenReturn(true);
+        when(http.activateWorkspace(runtime, record, context, false)).thenReturn(CompletableFuture.completedFuture(null));
+        assertThatThrownBy(() -> transport.release(lease, session).toCompletableFuture().join()).hasCause(refusal);
+        verify(http).activateWorkspace(runtime, record, context, false);
+        verify(ownership, never()).releaseConfined(context, record, runtime);
+
+        var heldRelease = transport.release(lease, session).toCompletableFuture();
+        assertThat(heldRelease).isNotDone();
+        verify(ownership, never()).releaseConfined(context, record, runtime);
+        proof.complete(null);
+        assertThat(heldRelease.join()).isTrue();
+        verify(ownership).releaseConfined(context, record, runtime);
+    }
+
+    @Test
     void releaseRetiredClearsTheHolderWithAMatchingReceipt() throws Exception {
         var fixture = sshAcquisitionFixture();
         var runtime = fixture.runtime();
@@ -220,6 +287,45 @@ class WorkspaceRuntimeTransportTest {
         assertThat(fixture.transport().releaseRetired(fixture.lease(), fixture.session())
                 .toCompletableFuture().join()).isTrue();
         verify(fixture.ownership()).release(any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void cgroupRetirementClearsTheSessionMemberOnlyWithItsStopReceipt(boolean confined) throws Exception {
+        var fixture = sshAcquisitionFixture(confined ? WorkspaceExecutionProfile.PRIVATE_ROOT_CAPABILITY_DIGEST
+                : WorkspaceExecutionProfile.CAPABILITY_DIGEST);
+        var runtime = fixture.runtime();
+        var request = new RuntimeProvisionRequest(runtime.getRequest().getScope(), fixture.session().getHarnessSessionId(),
+                "local-process", runtime.getRequest().getStorageId());
+        var handle = new RuntimeResourceHandle("local-process", 3, Map.of("fixture", "cgroup"));
+        var draining = new RuntimeBindingRecord(runtime.getBindingId(), request, runtime.getProvisionSeed(),
+                runtime.getGeneration(), RuntimeBindingRecord.State.DRAINING, fixture.lease(), handle,
+                3, true, null, null, 0, 1, null, Instant.now(), Instant.now());
+        var retired = fixture.record().withState(RuntimeSessionRecord.State.RELEASED, Instant.now());
+        var binding = fixture.resolver().savedBinding(fixture.session().getHarnessSessionId());
+        when(fixture.sessions().findById(fixture.session().getScope(), fixture.session().getRuntimeSessionId()))
+                .thenReturn(retired);
+        when(fixture.bindings().findById(runtime.getBindingId())).thenReturn(draining);
+
+        assertThat(fixture.transport().releaseRetired(fixture.lease(), fixture.session())
+                .toCompletableFuture().join()).isFalse();
+        verify(fixture.ownership(), never()).release(any(), any());
+
+        var receipt = new RuntimeDrainReceipt(runtime.getBindingId(), runtime.getGeneration(),
+                runtime.getProvisionSeed().getProvisionRequestId(), handle, Instant.now());
+        var stopped = draining.withDrainReceipt(receipt);
+        when(fixture.bindings().findById(runtime.getBindingId())).thenReturn(stopped);
+        when(fixture.sessions().findById(fixture.session().getScope(), fixture.session().getRuntimeSessionId()))
+                .thenReturn(fixture.record(), retired);
+        assertThat(fixture.transport().releaseRetired(fixture.lease(), fixture.session())
+                .toCompletableFuture().join()).isFalse();
+        verify(fixture.ownership(), never()).release(any(), any());
+
+        when(fixture.ownership().hasHolder(stopped)).thenReturn(true);
+        assertThat(fixture.transport().releaseRetired(fixture.lease(), fixture.session())
+                .toCompletableFuture().join()).isTrue();
+        verify(fixture.ownership()).release(binding, retired);
+        verifyNoInteractions(fixture.http());
     }
 
     @Test
@@ -295,6 +401,41 @@ class WorkspaceRuntimeTransportTest {
         fixture.transport().acknowledgeV2(fixture.lease(), fixture.session(), Map.of("callId", "original")).toCompletableFuture().join();
         verify(fixture.ownership()).assertOriginalExternal(any(), any(), any(), any());
         verify(fixture.http()).acknowledgeV2(fixture.lease(), fixture.session(), Map.of("callId", "original"));
+    }
+
+    @Test
+    void recoveryReclaimsAnOrdinaryLocalMountDuringPrivateRootOptIn() throws Exception {
+        var fixture = fixture("local-process");
+        var session = fixture.session();
+        var scope = session.getScope();
+        var binding = fixture.resolver().savedBinding(session.getHarnessSessionId());
+        when(fixture.resolver().privateRootEnabled()).thenReturn(true);
+        when(fixture.resolver().resolve(session.getHarnessSessionId(), null))
+                .thenThrow(WorkspaceExecutionProfile.confinementDenied());
+
+        assertThatThrownBy(() -> fixture.transport().reclaimMount(fixture.lease(), session))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error ->
+                        assertThat(error.getCode()).isEqualTo("managed_runtime_confinement_denied"));
+        verifyNoInteractions(fixture.ownership());
+
+        fixture.transport().reclaimRecoveryMount(fixture.lease(), session).toCompletableFuture().join();
+        var order = inOrder(fixture.resolver(), fixture.ownership());
+        order.verify(fixture.resolver()).requireMountCurrent(scope, binding.getStorageId());
+        order.verify(fixture.ownership()).claim(binding, fixture.record());
+        verifyNoInteractions(fixture.http());
+    }
+
+    @Test
+    void ordinaryRecoveryKeepsOwnershipUnchangedWhenTheOriginalMountCannotBeVerified() throws Exception {
+        var fixture = fixture("local-process");
+        var session = fixture.session();
+        var binding = fixture.resolver().savedBinding(session.getHarnessSessionId());
+        when(fixture.resolver().privateRootEnabled()).thenReturn(true);
+        doThrow(com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable())
+                .when(fixture.resolver()).requireMountCurrent(session.getScope(), binding.getStorageId());
+
+        unavailable(() -> fixture.transport().reclaimRecoveryMount(fixture.lease(), session));
+        verifyNoInteractions(fixture.ownership(), fixture.http());
     }
 
     @Test
@@ -520,14 +661,18 @@ class WorkspaceRuntimeTransportTest {
     }
 
     private static Fixture fixture() throws Exception {
+        return fixture("ssh-process");
+    }
+
+    private static Fixture fixture(String provisionerKind) throws Exception {
         var scope = new RuntimeScope("tenant-a", "workspace-a", "7", "/runtime/workspaces/workspace-a",
                 WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
         var session = new RuntimeSession("session-a", "runtime-session-a", "continuation", scope);
         var seed = new RuntimeProvisionSeed("provision-01", "runtime-01", "boot-01", "lease-01", 4, "fixture-token");
         var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:1"), seed.getToken(), seed.getLeaseId(), seed.getEpoch());
-        var provision = new RuntimeProvisionRequest(scope, null, "ssh-process", "storage://workspace-a");
+        var provision = new RuntimeProvisionRequest(scope, null, provisionerKind, "storage://workspace-a");
         var runtime = new RuntimeBindingRecord("binding-a", provision, seed, 9, RuntimeBindingRecord.State.DRAINING,
-                lease, new RuntimeResourceHandle("ssh-process", 1, Map.of("fixture", "wrapper-only")),
+                lease, new RuntimeResourceHandle(provisionerKind, 1, Map.of("fixture", "wrapper-only")),
                 3, true, null, null, 0, 1, null, Instant.now(), Instant.now());
         var record = new RuntimeSessionRecord(session, "binding-a", 9, RuntimeSessionRecord.State.READY, 1, Instant.now());
         var binding = new ContextBinding(scope.getTenantId(), scope.getWorkspaceId(), 7, provision.getStorageId(), ".", "config-a", 1);

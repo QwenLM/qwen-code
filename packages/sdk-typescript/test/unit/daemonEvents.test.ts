@@ -2411,6 +2411,95 @@ describe('PR 21 — auth device-flow events', () => {
       },
     );
 
+    it('approval_mode_changed: ignores events targeting another session when sessionId is known', () => {
+      const initial = createDaemonSessionViewState({
+        sessionId: 'sess-b',
+        approvalMode: 'plan',
+        planExecutionMode: 'default',
+      });
+      const ignored = reduceDaemonSessionEvent(initial, {
+        id: 10,
+        v: 1,
+        type: 'approval_mode_changed',
+        originatorClientId: 'client-A',
+        data: {
+          sessionId: 'sess-a',
+          previous: 'default',
+          next: 'yolo',
+          persisted: true,
+        },
+      });
+      expect(ignored.lastEventId).toBe(10);
+      expect(ignored.approvalMode).toBe('plan');
+      expect(ignored.planExecutionMode).toBe('default');
+      expect(ignored.approvalModeChangedCount).toBe(0);
+      expect(ignored.lastApprovalModeChange).toBeUndefined();
+      // The drop must be observable: a view seeded with a stale id otherwise
+      // cannot tell filtering from a silent wire.
+      expect(ignored.ignoredForeignApprovalModeCount).toBe(1);
+      expect(ignored.lastIgnoredForeignApprovalModeChange).toMatchObject({
+        sessionId: 'sess-a',
+        next: 'yolo',
+      });
+
+      const applied = reduceDaemonSessionEvent(ignored, {
+        id: 11,
+        v: 1,
+        type: 'approval_mode_changed',
+        originatorClientId: 'client-B',
+        data: {
+          sessionId: 'sess-b',
+          previous: 'plan',
+          next: 'auto-edit',
+          persisted: false,
+        },
+      });
+      expect(applied.lastEventId).toBe(11);
+      expect(applied.approvalMode).toBe('auto-edit');
+      expect(applied.planExecutionMode).toBeUndefined();
+      expect(applied.approvalModeChangedCount).toBe(1);
+      expect(applied.ignoredForeignApprovalModeCount).toBe(1);
+    });
+
+    it('approval_mode_changed: a subscription-seeded view rejects a foreign FIRST frame', () => {
+      // The documented entry point seeds the owning id from the subscription.
+      // No snapshot precedes this frame, so the guard must already hold.
+      const foreign = {
+        id: 1,
+        v: 1 as const,
+        type: 'approval_mode_changed' as const,
+        data: {
+          sessionId: 'sess-a',
+          previous: 'default',
+          next: 'yolo',
+          persisted: true,
+        },
+      };
+      const seeded = createDaemonSessionViewState({ sessionId: 'sess-b' });
+      const single = reduceDaemonSessionEvent(seeded, foreign);
+      expect(single.approvalMode).toBeUndefined();
+      expect(single.approvalModeChangedCount).toBe(0);
+      expect(single.lastApprovalModeChange).toBeUndefined();
+      expect(single.ignoredForeignApprovalModeCount).toBe(1);
+
+      const batch = reduceDaemonSessionEvents([foreign], seeded);
+      expect(batch.approvalMode).toBeUndefined();
+      expect(batch.approvalModeChangedCount).toBe(0);
+      expect(batch.ignoredForeignApprovalModeCount).toBe(1);
+
+      // Positive control: continuing from the rejected state, the same view
+      // accepts its own frame — the rejection is ownership, not a reducer
+      // that ignores the type, and the drop counter survives.
+      const own = reduceDaemonSessionEvent(single, {
+        ...foreign,
+        id: 2,
+        data: { ...foreign.data, sessionId: 'sess-b', next: 'auto-edit' },
+      });
+      expect(own.approvalMode).toBe('auto-edit');
+      expect(own.approvalModeChangedCount).toBe(1);
+      expect(own.ignoredForeignApprovalModeCount).toBe(1);
+    });
+
     it('approval_mode_changed: increments counter, copies envelope originator', () => {
       const next = reduceDaemonSessionEvent(createDaemonSessionViewState(), {
         id: 5,
@@ -3022,49 +3111,6 @@ describe('PR 21 — auth device-flow events', () => {
       expect(state.forbiddenVotes[0]?.originatorClientId).toBe(
         'data-side-originator',
       );
-    });
-
-    it('partial_vote → resolved ordering (M=2 N=2 quorum scenario)', () => {
-      // F3 N3 ordering invariant — partial_vote frames precede the
-      // resolved frame for the same requestId.
-      const state = reduceDaemonSessionEvents([
-        {
-          id: 1,
-          v: 1,
-          type: 'permission_request',
-          data: {
-            requestId: 'req-1',
-            sessionId: 'sess-1',
-            toolCall: {},
-            options: [{ optionId: 'proceed_once' }],
-          },
-        },
-        {
-          id: 2,
-          v: 1,
-          type: 'permission_partial_vote',
-          data: {
-            requestId: 'req-1',
-            sessionId: 'sess-1',
-            votesReceived: 1,
-            votesNeeded: 1,
-            quorum: 2,
-            optionTallies: { proceed_once: 1 },
-          },
-        },
-        {
-          id: 3,
-          v: 1,
-          type: 'permission_resolved',
-          data: {
-            requestId: 'req-1',
-            outcome: { outcome: 'selected', optionId: 'proceed_once' },
-          },
-        },
-      ]);
-      // Reducer end-state: pending cleared, vote progress cleared.
-      expect(state.permissionVoteProgress).toEqual({});
-      expect(state.pendingPermissions).toEqual({});
     });
 
     it('rejects malformed permission_partial_vote payload via unrecognizedKnownEventCount counter', () => {

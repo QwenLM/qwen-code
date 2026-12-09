@@ -13,6 +13,8 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -48,6 +50,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -518,10 +521,16 @@ public final class HostedGateTestSupport {
     // Spring holds no attachment to it.
     static HarnessSessionRef attachment(HarnessConnector connector,
             String sessionId) {
+        return attachment(connector, sessionId, null);
+    }
+
+    static HarnessSessionRef attachment(HarnessConnector connector,
+            String sessionId, String requiredBootId) {
         for (Map<?, ?> map : attachmentMapsOf(connector)) {
             for (Object value : map.values()) {
                 if (value instanceof HarnessSessionRef ref
-                        && sessionId.equals(ref.getHarnessSessionId())) {
+                        && sessionId.equals(ref.getHarnessSessionId())
+                        && (requiredBootId == null || requiredBootId.equals(ref.getHarnessBootId()))) {
                     return ref;
                 }
             }
@@ -559,6 +568,72 @@ public final class HostedGateTestSupport {
         for (Map<?, ?> map : attachmentMapsOf(connector)) {
             map.clear();
         }
+    }
+
+    static JsonNode readHarnessHealth(Path healthFile) {
+        if (healthFile == null || !Files.isRegularFile(healthFile)) {
+            return null;
+        }
+        try {
+            JsonNode health = JSON.readTree(Files.readString(healthFile));
+            return "qwen-hosted-harness-health/1".equals(health.path("format").asText())
+                    ? health : null;
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    static JsonNode awaitHarnessHealth(Process harness, Path healthFile, Path log)
+            throws Exception {
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (System.nanoTime() < deadline) {
+            if (!harness.isAlive()) {
+                String output = log != null && Files.exists(log) ? Files.readString(log) : "";
+                throw new AssertionError("Hosted Harness exited before writing health file: " + output);
+            }
+            JsonNode health = readHarnessHealth(healthFile);
+            if (health != null
+                    && health.path("pid").asLong(-1L) == harness.pid()
+                    && !health.path("bootId").asText("").isBlank()) {
+                return health;
+            }
+            Thread.sleep(50);
+        }
+        String output = log != null && Files.exists(log) ? Files.readString(log) : "";
+        throw new AssertionError("Hosted Harness did not write health file " + healthFile
+                + " within 30s: " + output);
+    }
+
+    static HarnessRequestStore.Reply sendPullSessionRequest(
+            ConfigurableApplicationContext spring, String tenant, String sessionId,
+            String requiredBootId, String method, String path,
+            Map<String, String> headers, byte[] body, Duration timeout) throws Exception {
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        var requests = spring.getBean(HarnessRequestStore.class);
+        var placement = placements.get(tenant, sessionId);
+        if (placement == null || placement.bootId() == null) {
+            return null;
+        }
+        if (requiredBootId != null && !requiredBootId.equals(placement.bootId())) {
+            return null;
+        }
+        String requestId = UUID.randomUUID().toString();
+        requests.enqueue(placement, requestId,
+                new HarnessRequestStore.Exchange(method, path, headers, body), timeout.toMillis());
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            var outcome = requests.find(tenant, requestId);
+            if (outcome == null || outcome.state() == HarnessRequestStore.State.EXPIRED) {
+                return null;
+            }
+            if (outcome.state() == HarnessRequestStore.State.ANSWERED) {
+                return outcome.reply();
+            }
+            Thread.sleep(50);
+        }
+        var closed = requests.close(tenant, requestId);
+        return closed != null && closed.state() == HarnessRequestStore.State.ANSWERED
+                ? closed.reply() : null;
     }
 
     static void awaitHarnessContract(ConfigurableApplicationContext spring) {

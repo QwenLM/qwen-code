@@ -157,6 +157,8 @@ function evalExpression(
       /needs\.(?:precheck-pr|authorize)\.outputs\.verified_write_permission == 'true'/,
       String(verifiedWrite),
     ],
+    // review-trust classifies the resolved PR head, including on comment events.
+    [/needs\.review-trust\.outputs\.untrusted != 'true'/, String(sameRepo)],
     [/github\.event\.pull_request(?!\.)/, String(hasPullRequestPayload)],
     [
       /contains\(fromJSON\('\["OWNER","MEMBER","COLLABORATOR"\]'\), github\.event\.pull_request\.author_association\)/,
@@ -3907,7 +3909,8 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
     const reviewJob = String(reviewDoc.jobs['review-pr']['runs-on']);
     const triageAuth = String(triageDoc.jobs.authorize['runs-on']);
 
-    // Write-verified fork pull_request_target reaches ECS on all three gates.
+    // Write verification admits fork requests to authorization, but their
+    // review still runs on a GitHub-hosted runner.
     assert.deepEqual(
       evalRunsOn(reviewAuth, {
         ecsDisabled: false,
@@ -3924,7 +3927,7 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
         sameRepo: false,
         verifiedWrite: true,
       }),
-      REVIEW_LABELS,
+      HOSTED_LABELS,
     );
     assert.deepEqual(
       evalRunsOn(triageAuth, {
@@ -3949,7 +3952,7 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
       );
     }
 
-    // Review/comment triggers on fork PRs reach ECS on review authorize + review-pr.
+    // Authorization can use ECS for these events regardless of the PR head.
     for (const eventName of [
       'issue_comment',
       'pull_request_review',
@@ -3973,8 +3976,18 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
           sameRepo: false,
           verifiedWrite: false,
         }),
+        HOSTED_LABELS,
+        `review-pr must isolate fork heads on ${eventName}`,
+      );
+      assert.deepEqual(
+        evalRunsOn(reviewJob, {
+          ecsDisabled: false,
+          eventName,
+          sameRepo: true,
+          verifiedWrite: false,
+        }),
         REVIEW_LABELS,
-        `review-pr must route ${eventName} to ecs-review`,
+        `review-pr must route same-repository heads to ecs-review on ${eventName}`,
       );
       assert.deepEqual(
         evalRunsOn(reviewAuth, {

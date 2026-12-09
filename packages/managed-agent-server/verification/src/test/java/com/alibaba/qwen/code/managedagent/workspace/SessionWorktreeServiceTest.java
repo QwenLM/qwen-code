@@ -8,6 +8,8 @@ import com.alibaba.qwen.code.managedagent.config.ManagedArtifactConfiguration;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.SessionWorktreeOperations;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.event.MessageMaterializer;
+import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionWorktreeStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
@@ -69,6 +71,7 @@ class SessionWorktreeServiceTest {
                 TaskSchedulingAutoConfiguration.class,
                 ManagedArtifactConfiguration.class);
         context.registerBean(ManagedAgentProperties.class, ManagedAgentProperties::new);
+        context.registerBean(HarnessRules.class, SdkHarnessRules::new);
         context.registerBean(MessageMaterializer.class, () -> mock(MessageMaterializer.class));
         context.registerBean(WorktreeFiles.class, LocalWorktreeFiles::new);
         context.registerBean(SessionWorktreeOperations.Factory.class,

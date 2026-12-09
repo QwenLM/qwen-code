@@ -212,7 +212,6 @@ const SKILL_DESCRIPTION_KEYS: Record<string, string> = {
   'extension-creator': 'skilldesc.extensionCreator',
   'goal-draft': 'skilldesc.goalDraft',
   loop: 'skilldesc.loop',
-  'new-app': 'skilldesc.newApp',
   'qc-helper': 'skilldesc.qcHelper',
   review: 'skilldesc.review',
   simplify: 'skilldesc.simplify',

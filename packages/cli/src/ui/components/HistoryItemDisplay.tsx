@@ -29,6 +29,8 @@ import {
   ThinkMessageContent,
 } from './messages/ConversationMessages.js';
 import { ToolGroupMessage } from './messages/ToolGroupMessage.js';
+import { CompactToolCallList } from './messages/CompactToolGroupDisplay.js';
+import { isProcessToolGroup } from '../utils/process-history.js';
 import { CompressionMessage } from './messages/CompressionMessage.js';
 import { SummaryMessage } from './messages/SummaryMessage.js';
 import {
@@ -40,7 +42,7 @@ import {
   SuccessMessage,
   AwayRecapMessage,
 } from './messages/StatusMessages.js';
-import { Box, Text, useStdout } from 'ink';
+import { Box, Text, getFrameController, useStdout } from 'ink';
 import { theme } from '../semantic-colors.js';
 import {
   MarkdownDisplay,
@@ -114,6 +116,7 @@ interface HistoryItemDisplayProps {
    * Default false (main view stays at the #5661 partition baseline).
    */
   fullDetail?: boolean;
+  isProcessMember?: boolean;
   /**
    * Head id of the thought group this item belongs to (the `gemini_thought`
    * head id for both the head and its `gemini_thought_content` continuations).
@@ -136,6 +139,7 @@ interface HistoryItemDisplayProps {
 const ClickableThinkMessage: React.FC<{
   text: string;
   isPending: boolean;
+  isFocused: boolean;
   expanded: boolean;
   availableTerminalHeight?: number;
   contentWidth: number;
@@ -144,6 +148,7 @@ const ClickableThinkMessage: React.FC<{
 }> = ({
   text,
   isPending,
+  isFocused,
   expanded,
   availableTerminalHeight,
   contentWidth,
@@ -162,7 +167,7 @@ const ClickableThinkMessage: React.FC<{
   // Quiet while the context menu owns the pointer so a click on the menu
   // overlay can't also toggle the thought underneath it.
   const { menu: contextMenu } = useContextMenu();
-  const isActive = !isPending && contextMenu === null;
+  const isActive = !isPending && isFocused && contextMenu === null;
 
   useMouseEvents(
     useCallback(
@@ -198,7 +203,12 @@ const ClickableThinkMessage: React.FC<{
         }
         const press = pressRef.current;
         pressRef.current = null;
-        if (isInside && press?.col === event.col && press.row === event.row) {
+        if (
+          isInside &&
+          press?.col === event.col &&
+          press.row === event.row &&
+          !getFrameController(stdout)?.getSelection()
+        ) {
           // 鼠标事件广播给所有订阅者：单击落在 OSC 8 链接上时，
           // ContentMouseController 负责打开链接，这里不再切换折叠，
           // 否则一次单击会既折叠思考块又打开链接。
@@ -232,7 +242,7 @@ const ClickableThinkMessage: React.FC<{
   );
 };
 
-function hasRequiredToolInteraction(
+function mustShowToolDetails(
   props: React.ComponentProps<typeof ToolGroupMessage>,
 ): boolean {
   if (props.isUserInitiated) return true;
@@ -248,7 +258,16 @@ function hasRequiredToolInteraction(
   }
 
   return props.toolCalls.some((tool) => {
-    if (tool.status === ToolCallStatus.Confirming) return true;
+    if (
+      tool.status === ToolCallStatus.Confirming ||
+      tool.status === ToolCallStatus.Error ||
+      tool.status === ToolCallStatus.Canceled ||
+      tool.images?.length ||
+      tool.omittedImageCount ||
+      tool.visionBridgeNotice
+    ) {
+      return true;
+    }
     const display = tool.resultDisplay;
     return (
       typeof display === 'object' &&
@@ -292,8 +311,9 @@ export const CollapsibleToolGroupMessage: React.FC<
   const canToggle =
     settings.merged.ui?.showToolCallDetails === false &&
     !props.fullDetail &&
-    !hasRequiredToolInteraction(props);
-  const isActive = canToggle && contextMenu === null;
+    !mustShowToolDetails(props);
+  const isActive =
+    canToggle && contextMenu === null && props.isFocused !== false;
   const expanded = expansionKey
     ? expandedBatchIds.has(expansionKey)
     : locallyExpanded;
@@ -417,6 +437,10 @@ export const CollapsibleToolGroupMessage: React.FC<
         pressRef.current = null;
         if (isInside && press?.col === point.x && press.row === point.y) {
           if (lastClickRef.current?.count !== 1) return;
+          if (getFrameController(stdout)?.getSelection()) {
+            lastClickRef.current = null;
+            return;
+          }
           if (props.isPending && expanded) return;
           const url = hyperlinkAtCell(
             getScreenBuffer(stdout)?.frame ?? null,
@@ -446,20 +470,41 @@ export const CollapsibleToolGroupMessage: React.FC<
     { isActive: isActive && clickable },
   );
 
+  const compact =
+    canToggle &&
+    isProcessToolGroup({
+      id: props.groupId,
+      type: 'tool_group',
+      tools: props.toolCalls,
+      isUserInitiated: props.isUserInitiated,
+    });
+
   return (
     <Box ref={!collapsed && isActive ? ref : undefined} flexDirection="column">
       <ToolGroupMessage
         {...props}
-        hideDetails={collapsed}
+        hideDetails={collapsed || compact}
         expandHint={
           collapsed
             ? clickable
               ? 'click to expand'
               : 'ctrl+o to expand'
-            : undefined
+            : compact
+              ? clickable
+                ? 'click to collapse · ctrl+o for details'
+                : 'ctrl+o for details'
+              : undefined
         }
         summaryRef={collapsed ? ref : undefined}
       />
+      {compact && expanded && (
+        <Box paddingLeft={2}>
+          <CompactToolCallList
+            toolCalls={props.toolCalls}
+            contentWidth={Math.max(1, props.contentWidth - 2)}
+          />
+        </Box>
+      )}
     </Box>
   );
 };
@@ -513,10 +558,12 @@ const HistoryItemDisplayComponent: React.FC<HistoryItemDisplayProps> = ({
   sourceCopyIndexOffsets,
   thoughtExpanded,
   fullDetail = false,
+  isProcessMember = false,
   thoughtHeadId,
   modSessionId,
   isInViewport = false,
 }) => {
+  const compactProcessMember = isProcessMember && !fullDetail;
   const marginTop = getHistoryItemMarginTop(item);
   const {
     allExpanded,
@@ -597,15 +644,15 @@ const HistoryItemDisplayComponent: React.FC<HistoryItemDisplayProps> = ({
       ),
     [item, modProps, isThought],
   );
-  const contentWidth = terminalWidth - 4;
+  const contentWidth = terminalWidth - (compactProcessMember ? 6 : 4);
   const boxWidth = mainAreaWidth || contentWidth;
 
   return (
     <Box
       flexDirection="column"
       key={itemForDisplay.id}
-      marginTop={marginTop}
-      marginLeft={2}
+      marginTop={compactProcessMember ? 0 : marginTop}
+      marginLeft={compactProcessMember ? 4 : 2}
       marginRight={2}
     >
       {/* Render standard message types */}
@@ -660,30 +707,33 @@ const HistoryItemDisplayComponent: React.FC<HistoryItemDisplayProps> = ({
           sourceCopyText={sourceCopyText}
         />
       )}
-      {itemForDisplay.type === 'gemini_thought' && (
-        <ClickableThinkMessage
-          text={itemForDisplay.text.trimEnd()}
-          isPending={isPending && itemForDisplay.isStreaming !== false}
-          expanded={resolvedThoughtExpanded}
-          availableTerminalHeight={
-            availableTerminalHeightLlm ?? availableTerminalHeight
-          }
-          contentWidth={contentWidth}
-          durationMs={itemForDisplay.durationMs}
-          onToggle={() => toggleThought(thoughtGroupHeadId)}
-        />
-      )}
-      {itemForDisplay.type === 'gemini_thought_content' && (
-        <ThinkMessageContent
-          text={itemForDisplay.text.trimEnd()}
-          isPending={isPending && itemForDisplay.isStreaming !== false}
-          expanded={resolvedThoughtExpanded}
-          availableTerminalHeight={
-            availableTerminalHeightLlm ?? availableTerminalHeight
-          }
-          contentWidth={contentWidth}
-        />
-      )}
+      {itemForDisplay.type === 'gemini_thought' &&
+        (!compactProcessMember || resolvedThoughtExpanded) && (
+          <ClickableThinkMessage
+            text={itemForDisplay.text.trimEnd()}
+            isFocused={isFocused}
+            isPending={isPending && itemForDisplay.isStreaming !== false}
+            expanded={resolvedThoughtExpanded}
+            availableTerminalHeight={
+              availableTerminalHeightLlm ?? availableTerminalHeight
+            }
+            contentWidth={contentWidth}
+            durationMs={itemForDisplay.durationMs}
+            onToggle={() => toggleThought(thoughtGroupHeadId)}
+          />
+        )}
+      {itemForDisplay.type === 'gemini_thought_content' &&
+        (!compactProcessMember || resolvedThoughtExpanded) && (
+          <ThinkMessageContent
+            text={itemForDisplay.text.trimEnd()}
+            isPending={isPending && itemForDisplay.isStreaming !== false}
+            expanded={resolvedThoughtExpanded}
+            availableTerminalHeight={
+              availableTerminalHeightLlm ?? availableTerminalHeight
+            }
+            contentWidth={contentWidth}
+          />
+        )}
       {itemForDisplay.type === 'info' && (
         <InfoMessage
           text={itemForDisplay.text}
@@ -734,23 +784,29 @@ const HistoryItemDisplayComponent: React.FC<HistoryItemDisplayProps> = ({
           width={boxWidth}
         />
       )}
-      {itemForDisplay.type === 'tool_group' && (
-        <CollapsibleToolGroupMessage
-          toolCalls={itemForDisplay.tools}
-          groupId={itemForDisplay.id}
-          availableTerminalHeight={availableTerminalHeight}
-          contentWidth={contentWidth}
-          isFocused={isFocused}
-          isPending={isPending}
-          activeShellPtyId={activeShellPtyId}
-          embeddedShellFocused={embeddedShellFocused}
-          memoryWriteCount={itemForDisplay.memoryWriteCount}
-          memoryReadCount={itemForDisplay.memoryReadCount}
-          isUserInitiated={itemForDisplay.isUserInitiated}
-          fullDetail={fullDetail}
-          expansionKey={itemForDisplay.batchId}
-        />
-      )}
+      {itemForDisplay.type === 'tool_group' &&
+        (compactProcessMember ? (
+          <CompactToolCallList
+            toolCalls={itemForDisplay.tools}
+            contentWidth={contentWidth}
+          />
+        ) : (
+          <CollapsibleToolGroupMessage
+            toolCalls={itemForDisplay.tools}
+            groupId={itemForDisplay.id}
+            availableTerminalHeight={availableTerminalHeight}
+            contentWidth={contentWidth}
+            isFocused={isFocused}
+            isPending={isPending}
+            activeShellPtyId={activeShellPtyId}
+            embeddedShellFocused={embeddedShellFocused}
+            memoryWriteCount={itemForDisplay.memoryWriteCount}
+            memoryReadCount={itemForDisplay.memoryReadCount}
+            isUserInitiated={itemForDisplay.isUserInitiated}
+            fullDetail={fullDetail}
+            expansionKey={itemForDisplay.batchId}
+          />
+        ))}
       {itemForDisplay.type === 'tool_use_summary' && (
         <Box flexDirection="row">
           <Box width={2} flexShrink={0}>

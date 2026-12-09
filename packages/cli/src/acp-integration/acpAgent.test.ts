@@ -1408,6 +1408,7 @@ import {
   CHANNEL_STARTUP_PROFILE_VERSION,
   MID_TURN_SEND_NOW_METHOD,
   PROMPT_CANCEL_METHOD,
+  SESSION_INITIAL_CWD_META_KEY,
   SESSION_INITIALIZATION_DEADLINE_META_KEY,
   SESSION_INITIALIZATION_TIMEOUT_ERROR_KIND,
   TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
@@ -9434,6 +9435,126 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     mockConnectionState.resolve();
     await agentPromise;
   });
+
+  it('initializes directly in validated initialCwd from a trusted parent without deferring MCP', async () => {
+    const previousServeEnv = process.env['QWEN_CODE_SERVE'];
+    delete process.env['QWEN_CODE_SERVE'];
+    const tmpRoot = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-acp-init-cwd-')),
+    );
+    const wtRoot = path.join(tmpRoot, '.qwen', 'worktrees');
+    const wtDir = path.join(wtRoot, 'one-step');
+    await fs.mkdir(wtDir, { recursive: true });
+    try {
+      const innerConfig = await setupSessionMocks('worktree-one-step-session');
+      const { agent, agentPromise } = await bootInitializedAcpAgent(
+        makeSessionSettings(),
+        'trusted-parent-cap',
+      );
+      const { loadCliConfig } = await import('../config/config.js');
+      vi.mocked(loadCliConfig).mockClear();
+
+      const resp = await agent.newSession({
+        cwd: tmpRoot,
+        mcpServers: [],
+        _meta: {
+          [WORKTREE_MCP_DEFER_META_KEY]: true,
+          [SESSION_INITIAL_CWD_META_KEY]: {
+            path: wtDir,
+            allowedRoots: [wtRoot],
+          },
+        },
+      });
+
+      expect(vi.mocked(loadCliConfig)).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        tmpRoot,
+        undefined,
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        undefined,
+        true,
+        expect.objectContaining({ initialWorkingDir: wtDir }),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(innerConfig.initialize).toHaveBeenCalledWith(
+        expect.not.objectContaining({ skipMcpDiscovery: true }),
+      );
+      expect(resp).toMatchObject({
+        _meta: {
+          [SESSION_INITIAL_CWD_META_KEY]: wtDir,
+        },
+      });
+
+      mockConnectionState.resolve();
+      await agentPromise;
+    } finally {
+      if (previousServeEnv === undefined) delete process.env['QWEN_CODE_SERVE'];
+      else process.env['QWEN_CODE_SERVE'] = previousServeEnv;
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    {
+      label: 'restrictive sandbox',
+      patch: { isRestrictiveSandbox: () => true },
+      expected: { code: -32003, data: { errorKind: 'restrictive_sandbox' } },
+    },
+    {
+      label: 'remote execution environment',
+      patch: { getExecutionEnvironment: () => ({ type: 'ssh' }) },
+      expected: {
+        message: expect.stringContaining('remote execution environment'),
+      },
+    },
+  ])(
+    'rejects initialCwd inside newSession before config.initialize when $label is active',
+    async ({ patch, expected }) => {
+      const previousServeEnv = process.env['QWEN_CODE_SERVE'];
+      delete process.env['QWEN_CODE_SERVE'];
+      const tmpRoot = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-acp-init-deny-')),
+      );
+      const wtRoot = path.join(tmpRoot, '.qwen', 'worktrees');
+      const wtDir = path.join(wtRoot, 'blocked');
+      await fs.mkdir(wtDir, { recursive: true });
+      try {
+        const innerConfig = await setupSessionMocks('worktree-blocked-session');
+        Object.assign(innerConfig, patch);
+        const { agent, agentPromise } = await bootInitializedAcpAgent(
+          makeSessionSettings(),
+          'trusted-parent-cap',
+        );
+
+        await expect(
+          agent.newSession({
+            cwd: tmpRoot,
+            mcpServers: [],
+            _meta: {
+              [SESSION_INITIAL_CWD_META_KEY]: {
+                path: wtDir,
+                allowedRoots: [wtRoot],
+              },
+            },
+          }),
+        ).rejects.toMatchObject(expected);
+        expect(innerConfig.initialize).not.toHaveBeenCalled();
+
+        mockConnectionState.resolve();
+        await agentPromise;
+      } finally {
+        if (previousServeEnv === undefined)
+          delete process.env['QWEN_CODE_SERVE'];
+        else process.env['QWEN_CODE_SERVE'] = previousServeEnv;
+        await fs.rm(tmpRoot, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('dispatches BTW generation through its context-aware helper and actual child deadline', async () => {
     const sessionId = 'btw-positive-dispatch';
@@ -34885,10 +35006,6 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
     expect(lastSessionMock?.replayHistory).not.toHaveBeenCalled();
     expect(lastSessionMock?.primeTurnState).toHaveBeenCalledWith(0, []);
     expect(mockHistoryReplay).toHaveBeenCalledTimes(1);
-    expect(mockAddDaemonRequestAttribute).toHaveBeenCalledWith(
-      'qwen-code.daemon.session_restore.partial_replay',
-      false,
-    );
     expect(mockAddDaemonRequestAttribute).toHaveBeenCalledWith(
       'qwen-code.daemon.session_restore.partial_replay',
       false,

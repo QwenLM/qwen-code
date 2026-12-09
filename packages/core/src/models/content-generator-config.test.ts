@@ -542,6 +542,29 @@ describe('buildAgentContentGeneratorConfig', () => {
         expect(result.extra_body).toBeUndefined();
       });
 
+      it('does not inherit a Responses proxy key on an explicit OpenAI route', () => {
+        vi.stubEnv('DASHSCOPE_PROXY_BASE_URL', gateway);
+        vi.stubEnv('PARENT_KEY_ENV', undefined);
+        expect(
+          buildAtPrefix(
+            responses,
+            undefined,
+            responses,
+            DEFAULT_OPENAI_BASE_URL,
+            'PARENT_KEY_ENV',
+          ).apiKey,
+        ).toBeUndefined();
+        expect(
+          buildAtPrefix(
+            responses,
+            undefined,
+            responses,
+            gateway,
+            'PARENT_KEY_ENV',
+          ).apiKey,
+        ).toBe(parentConfig.apiKey);
+      });
+
       it('does not share the primary default key when the Responses wire adds a distinct path', () => {
         expect(() => buildAtPrefix(chat, gateway, responses, gateway)).toThrow(
           'cannot use the primary model',

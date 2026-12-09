@@ -26,7 +26,7 @@ const MCP = /^mcp__[A-Za-z0-9_.:-]+(?:__[A-Za-z0-9_.:-]+)?\*?$/u;
 const DOMAIN = /^domain:(?:\*\.)?[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/u;
 const encoder = new TextEncoder();
 
-function validRule(rule: string): boolean {
+export function isValidManagedPermissionRule(rule: string): boolean {
   if (
     !rule ||
     rule !== rule.trim() ||
@@ -46,6 +46,8 @@ function validRule(rule: string): boolean {
     (SHELL.has(tool) || (WEB.has(tool) && DOMAIN.test(specifier)))
   );
 }
+
+const validRule = isValidManagedPermissionRule;
 
 export function parseManagedPermissionRules(
   value: unknown,
