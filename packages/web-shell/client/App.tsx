@@ -612,6 +612,12 @@ import {
 } from './hooks/useMessages';
 import { useSessionSources } from './hooks/useSessionSources';
 import { useContextCompressionReconcile } from './hooks/useContextCompressionReconcile';
+import {
+  useLeaveStandaloneForDelete,
+  type CreateNewSessionOptions,
+  type NewSessionIntent,
+  type SessionActionsWithCreate,
+} from './hooks/use-leave-standalone-for-delete';
 import { useSubscriptionLogout } from './hooks/useSubscriptionLogout';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
 import { useSessionArtifacts } from './hooks/useSessionArtifacts';
@@ -1992,39 +1998,6 @@ interface AppProps extends WebShellProps {
   restartSseOnPrompt?: boolean;
   historyPageSize?: number;
 }
-
-type SessionActionsWithCreate = {
-  createSession: (options?: {
-    workspaceCwd?: string;
-    getCurrentWorkspaceCwd?: () => string | undefined;
-    sessionContext?: DaemonProductSessionContext;
-    approvalMode?: string;
-    sourceType?: string;
-    worktree?: { slug?: string };
-    branch?: { name: string };
-  }) => Promise<{
-    sessionId: string;
-    worktree?: { slug: string; path: string; branch: string };
-    branch?: { name: string; baseBranch: string };
-  }>;
-  attachSession: () => Promise<void>;
-  clearSession: (options?: { dropSessionContext?: boolean }) => Promise<void>;
-  releaseSession: (sessionId: string) => Promise<void>;
-};
-
-type NewSessionIntent =
-  | { kind: 'global' }
-  /**
-   * Stay in the current context. From a Live chat that means a fresh Live
-   * conversation, unless `leaveLive` sends the new chat to the trusted
-   * primary workspace the way a cold draft starts (or to a standalone draft
-   * when there is no trusted primary, or to a plain cwd-less draft when the
-   * daemon offers neither). Leaving also drops the connection's live session
-   * context, so the resulting draft does not inherit Live on its first
-   * prompt.
-   */
-  | { kind: 'inherit'; leaveLive?: boolean }
-  | { kind: 'workspace'; cwd: string };
 
 /**
  * Result of creating the session a submitted prompt owns. `detachedSession`
@@ -10677,6 +10650,10 @@ export function App({
   const [isStartingNewSessionSuggestion, setIsStartingNewSessionSuggestion] =
     useState(false);
   const streamingState = useStreamingState();
+  const currentSessionRunning =
+    sessionHasActivePrompt ||
+    sessionActiveWorkState === 'active' ||
+    streamingState !== 'idle';
   const failedPromptRetryIsCurrent = Boolean(
     failedPromptRetry &&
       retryOwnerMatchesCurrent(
@@ -18729,27 +18706,12 @@ export function App({
     [],
   );
   const createNewSession = useCallback(
-    async (
-      intent: NewSessionIntent,
-      /** Preserve the current full-page view and/or active panel while clearing. */
-      opts?: {
-        keepView?: boolean;
-        keepPanel?: boolean;
-        // A directory recovery reset clears local state; a later prompt
-        // still observes fresh-child admission independently.
-        allowRecoveryReset?: boolean;
-        /**
-         * Git mode the new workspace draft starts with. Set here, in the same
-         * synchronous step that resets the previous intent, so the first
-         * prompt sees it even while the clear is still in flight.
-         */
-        gitIntent?: SessionGitIntent;
-        carryManualTitle?: string;
-      },
-    ) => {
+    async (intent: NewSessionIntent, opts?: CreateNewSessionOptions) => {
       if (
         overloadPausedRef.current &&
         !managedModeRef.current &&
+        // Leaving for deletion clears only this tab. The next prompt still checks admission.
+        !opts?.requireDetachSessionId &&
         !(opts?.allowRecoveryReset && intent.kind !== 'inherit')
       ) {
         pushToast(
@@ -18880,7 +18842,12 @@ export function App({
             : undefined;
         }
       }
-      if (sessionOpenInvocationRef.current !== invocation) return false;
+      if (sessionOpenInvocationRef.current !== invocation) {
+        if (opts?.requireDetachSessionId) {
+          pushToast('warning', t('sidebar.standaloneDeleteCancelled'));
+        }
+        return false;
+      }
       const targetWorkspaceCwd =
         nextContext?.kind === 'workspace' ? nextContext.cwd : undefined;
       const previousPendingContext = pendingSessionContextRef.current;
@@ -18944,10 +18911,21 @@ export function App({
         const clearPromise = (
           sessionActions as typeof sessionActions & SessionActionsWithCreate
         ).clearSession(
-          dropSessionContextOnClear ? { dropSessionContext: true } : undefined,
+          opts?.requireDetachSessionId
+            ? { requireDetachSessionId: opts.requireDetachSessionId }
+            : dropSessionContextOnClear
+              ? { dropSessionContext: true }
+              : undefined,
         );
         focusRequest = scheduleChatFocus(() => editorRef.current?.focus());
         await clearPromise;
+        if (
+          opts?.requireDetachSessionId &&
+          sessionOpenInvocationRef.current !== invocation
+        ) {
+          pushToast('warning', t('sidebar.standaloneDeleteCancelled'));
+          return false;
+        }
         if (
           sessionOpenInvocationRef.current === invocation &&
           !opts?.keepView &&
@@ -18971,7 +18949,12 @@ export function App({
         if (composerFocusRequestRef.current === focusRequest) {
           composerFocusRequestRef.current += 1;
         }
-        reportError(error, 'Failed to start a new chat');
+        if (opts?.requireDetachSessionId) {
+          const message = t('sidebar.standaloneLeaveFailed');
+          reportError(new Error(message, { cause: error }), message);
+        } else {
+          reportError(error, 'Failed to start a new chat');
+        }
         return false;
       }
     },
@@ -18993,6 +18976,13 @@ export function App({
       workspace.status,
     ],
   );
+  const leaveCurrentStandaloneForDelete = useLeaveStandaloneForDelete({
+    connectionRef,
+    currentSessionRunning,
+    createNewSession,
+    pushToast,
+    t,
+  });
   /**
    * Serializes workspace intent. An active session keeps its owner and is
    * replaced by a fresh chat; a draft only changes its next-session target.
@@ -28128,6 +28118,10 @@ export function App({
                   onNewStandaloneSession={() =>
                     createNewSession({ kind: 'global' })
                   }
+                  onLeaveCurrentStandaloneForDelete={
+                    leaveCurrentStandaloneForDelete
+                  }
+                  currentSessionRunning={currentSessionRunning}
                   standaloneSessionsReloadToken={standaloneSessionsReloadToken}
                   onLoadSession={(
                     sessionId,

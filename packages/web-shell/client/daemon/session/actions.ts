@@ -47,6 +47,7 @@ import {
   isStaleBranchPointError,
   type PromptResult,
 } from '@qwen-code/sdk/daemon';
+import { getConnectionAfterSessionClear } from './session-clear-state.js';
 import { isDefinitelyRejectedPromptAdmission } from '../../utils/promptAdmission.js';
 import {
   extractHttpStatus,
@@ -278,7 +279,8 @@ export interface CreateDaemonSessionActionsArgs {
   sessionConfigGeneration: SessionConfigSyncMap;
   sessionRecoveryGeneration: WeakMap<DaemonSessionClient, number>;
   heartbeatSupportedRef: RefBox<boolean>;
-  manualSessionClearRef: RefBox<boolean>;
+  manualSessionClearRef: RefBox<boolean | Promise<void>>;
+  pendingStrictDetachRef: RefBox<Promise<void> | undefined>;
   skipNextCleanupDetachSessionRef: RefBox<DaemonSessionClient | undefined>;
   passiveAssistantDoneTimerRef: TimerRef;
   /**
@@ -374,20 +376,6 @@ export interface CreateDaemonSessionActionsArgs {
   ) => void;
 }
 
-export function getWorkspaceModelsAfterSessionClear(
-  current: DaemonConnectionState,
-): DaemonConnectionState['models'] {
-  if (
-    current.sessionContext !== undefined &&
-    current.sessionContext.kind !== 'workspace'
-  ) {
-    return undefined;
-  }
-  return current.providers
-    ? mapProviderStatus(current.providers).models
-    : current.models;
-}
-
 export function withPersistedReasoningPreview(
   providers: DaemonConnectionState['providers'],
   modelId: string | undefined,
@@ -431,84 +419,6 @@ export function withPersistedReasoningPreview(
   return changed ? { ...providers, providers: nextProviders } : providers;
 }
 
-export function getConnectionAfterSessionClear(
-  current: DaemonConnectionState,
-  clearedSessionId: string | undefined,
-  preserveWorkspaceMetadata = current.sessionContext === undefined ||
-    current.sessionContext.kind === 'workspace',
-  dropSessionContext = false,
-): DaemonConnectionState {
-  const next = { ...current };
-  if (!clearedSessionId || current.sessionId === clearedSessionId) {
-    delete next.sessionId;
-    delete next.runtimeStopped;
-    delete next.runtimeStopPersistenceUnconfirmed;
-    delete next.capacityRecovery;
-    delete next.clientId;
-    delete next.displayName;
-    delete next.titleSource;
-    delete next.tokenUsage;
-    delete next.tokenCount;
-    delete next.goalState;
-    delete next.restoredArtifacts;
-    delete next.restoredArtifactsSessionId;
-    delete next.artifactCountHint;
-    delete next.artifactCountHintSessionId;
-    delete next.backgroundTurn;
-    delete next.finishedBackgroundTurnId;
-    delete next.backgroundTurnObservedAt;
-    delete next.standaloneSession;
-    // Drop the session-scoped raw snapshots (both carry the cleared
-    // sessionId), which also makes the effect's canReuseSessionMetadata
-    // check refetch fresh data for the next session.
-    delete next.supportedCommands;
-    delete next.context;
-    delete next.reasoning;
-    delete next.workflowMode;
-    delete next.workflowModePending;
-    next.workflowModeStatus = 'unbound';
-    if (dropSessionContext) {
-      // Leaving a context (Live, in practice) has to be a real state change.
-      // An undefined pending session context means "inherit from the
-      // connection" downstream, so a cleared connection that still advertises
-      // the old context sends the next prompt straight back into it —
-      // `createSession` then rejects a live context (#12620).
-      delete next.sessionContext;
-    }
-    if (preserveWorkspaceMetadata) {
-      // Keep `commands`/`skills`: they are workspace-scoped (skills, custom,
-      // MCP-prompt and workflow slash commands all live at the workspace/config
-      // level, not the session), so they stay valid after the session is
-      // cleared. Clearing starts a fresh deferred session that is not created
-      // until the first prompt (#6066); preserving these keeps skill-backed
-      // slash commands like /review autocompleting in that window — the same
-      // guarantee #6153 added for the initial deferred connect. The next
-      // session's available_commands_update refreshes them once it lands.
-      next.models = getWorkspaceModelsAfterSessionClear(current);
-    } else {
-      delete next.commands;
-      delete next.skills;
-      delete next.models;
-      delete next.currentModel;
-      delete next.currentMode;
-      delete next.planExecutionMode;
-      delete next.contextWindow;
-      delete next.providers;
-      delete next.gitBranch;
-      delete next.gitStatus;
-    }
-  }
-  return {
-    ...next,
-    status: 'connected',
-    loadingTranscript: undefined,
-    catchingUp: undefined,
-    error: undefined,
-    errorStatus: undefined,
-    missingSession: false,
-  };
-}
-
 export function advanceSessionRecoveryGeneration(
   generations: WeakMap<DaemonSessionClient, number>,
   session: DaemonSessionClient,
@@ -530,6 +440,7 @@ export function createDaemonSessionActions({
   sessionRecoveryGeneration,
   heartbeatSupportedRef,
   manualSessionClearRef,
+  pendingStrictDetachRef,
   skipNextCleanupDetachSessionRef,
   passiveAssistantDoneTimerRef,
   daemonActivePromptRef,
@@ -3420,14 +3331,71 @@ export function createDaemonSessionActions({
       return loadPromise;
     },
 
-    async clearSession(options?: { dropSessionContext?: boolean }) {
+    async clearSession(options?: {
+      dropSessionContext?: boolean;
+      requireDetachSessionId?: string;
+    }) {
       const session = sessionRef.current;
-      manualSessionClearRef.current = true;
-      if (session) onGeneratedUiInvalidated?.(session, 'cleared');
+      const requiredSessionId = options?.requireDetachSessionId;
+      let strictClearOwnsSession = false;
+      if (!requiredSessionId) {
+        manualSessionClearRef.current = true;
+        if (session) onGeneratedUiInvalidated?.(session, 'cleared');
+      }
       if (pendingPersistedReasoningAction) {
         await pendingPersistedReasoningAction.catch(() => undefined);
       }
-      if (sessionRef.current === session) {
+      if (requiredSessionId) {
+        const connection = getConnection();
+        if (
+          !session ||
+          session.sessionId !== requiredSessionId ||
+          sessionRef.current !== session ||
+          connection.sessionId !== requiredSessionId
+        ) {
+          throw new Error('Current session changed before detach');
+        }
+        if (!session.clientId || connection.clientId !== session.clientId) {
+          throw new Error('Current session attachment is not ready for detach');
+        }
+        const detach = withActionTimeout(
+          session.detach(),
+          'Clear session timed out',
+        );
+        // Recovery may discard the handle. Only this intent may undo itself;
+        // a later clear or navigation replaces it with its own boolean intent.
+        manualSessionClearRef.current = detach;
+        pendingStrictDetachRef.current = detach;
+        try {
+          await detach;
+          strictClearOwnsSession =
+            manualSessionClearRef.current === detach &&
+            (!sessionRef.current || sessionRef.current === session);
+          if (manualSessionClearRef.current === detach) {
+            manualSessionClearRef.current = strictClearOwnsSession;
+          }
+          if (!strictClearOwnsSession) {
+            throw new Error('Current session changed during detach');
+          }
+        } catch (error) {
+          if (manualSessionClearRef.current === detach) {
+            manualSessionClearRef.current = false;
+          }
+          throw error;
+        } finally {
+          if (pendingStrictDetachRef.current === detach) {
+            pendingStrictDetachRef.current = undefined;
+          }
+        }
+      }
+      if (
+        requiredSessionId
+          ? strictClearOwnsSession
+          : sessionRef.current === session
+      ) {
+        if (requiredSessionId && session) {
+          onGeneratedUiInvalidated?.(session, 'cleared');
+        }
         const refreshStandaloneOptions =
           getConnection().sessionContext?.kind === 'standalone';
         clearActiveSessionState();
@@ -3444,7 +3412,7 @@ export function createDaemonSessionActions({
           setRestoreSessionNonce((nonce) => nonce + 1);
         }
       }
-      if (session) {
+      if (session && !requiredSessionId) {
         try {
           await withActionTimeout(session.detach(), 'Clear session timed out');
         } catch (error) {

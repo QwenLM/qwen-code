@@ -1,6 +1,6 @@
 {
   "largeFileThreshold": 5000,
-  "globalMaxLines": 31414,
+  "globalMaxLines": 31401,
   "pins": {
     "packages/acp-bridge/src/session-control-plane.ts": 18364,
     "packages/channels/base/src/ChannelBase.ts": 8599,
@@ -30,12 +30,12 @@
     "packages/core/src/tools/shell.ts": 7311,
     "packages/sdk-typescript/src/daemon/DaemonClient.ts": 11143,
     "packages/sdk-typescript/src/daemon/types.ts": 6991,
-    "packages/web-shell/client/App.tsx": 31414,
+    "packages/web-shell/client/App.tsx": 31401,
     "packages/web-shell/client/components/ChatEditor.tsx": 6100,
     "packages/web-shell/client/components/MessageList.tsx": 7324,
     "packages/web-shell/client/components/artifacts/ArtifactPanel.tsx": 5751,
     "packages/web-shell/client/components/sidebar/WebShellSidebar.tsx": 12129,
-    "packages/web-shell/client/daemon/session/DaemonSessionProvider.tsx": 7647,
+    "packages/web-shell/client/daemon/session/DaemonSessionProvider.tsx": 7607,
     "packages/web-shell/client/hooks/useComposerCore.ts": 7482
   }
 }

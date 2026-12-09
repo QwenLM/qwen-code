@@ -1052,6 +1052,9 @@ const {
       latestTaskChipsOnExplainTask: null as
         | ((task: DaemonSessionTaskWithWorkflowStatus) => void)
         | null,
+      latestLeaveCurrentStandaloneForDelete: null as
+        | ((sessionId: string) => Promise<boolean>)
+        | null,
       latestTaskChipsOnReturnToInput: null as ((text?: string) => void) | null,
       openTurnCalls: undefined as
         | ((
@@ -2254,6 +2257,10 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       splitSessionIds?: readonly string[];
       onMobileClose?: () => void;
       onNewSession?: (workspaceCwd?: string) => Promise<boolean> | boolean;
+      onLeaveCurrentStandaloneForDelete?: (
+        sessionId: string,
+      ) => Promise<boolean>;
+      currentSessionRunning?: boolean;
       onNewWorktreeSession?: (
         workspaceCwd?: string,
       ) => Promise<boolean> | boolean | void;
@@ -2301,6 +2308,8 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onSearchQueryChange?: (query: string) => void;
       currentSessionActive?: boolean;
     }) => {
+      testState.latestLeaveCurrentStandaloneForDelete =
+        props.onLeaveCurrentStandaloneForDelete ?? null;
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
       // The real menu is not rendered here, so capture the context App provides
       // to let tests drive the production in-session dispatch and its catch.
@@ -2312,6 +2321,9 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
         {
           'data-testid': 'sidebar',
           'data-collapsed': String(Boolean(props.collapsed)),
+          'data-current-session-running': String(
+            Boolean(props.currentSessionRunning),
+          ),
           'data-active-page': props.activePage,
           'data-show-session-source-switch': String(
             props.showSessionSourceSwitch,
@@ -4244,6 +4256,7 @@ beforeEach(() => {
   testState.latestTaskChipsOnSelectTask = null;
   testState.latestTaskChipsIsTaskOpen = null;
   testState.latestTaskChipsOnExplainTask = null;
+  testState.latestLeaveCurrentStandaloneForDelete = null;
   testState.latestTaskChipsOnReturnToInput = null;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
