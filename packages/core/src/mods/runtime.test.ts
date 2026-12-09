@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import type { Worker } from 'node:worker_threads';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  MOD_WORKER_CLOSURE,
   ModRuntime,
   resolveDevModWorkerEntry,
   type ModPromptQueue,
@@ -3449,19 +3450,6 @@ describe('ModRuntime with the real QuickJS worker', () => {
   });
 
   describe('resolveDevModWorkerEntry', () => {
-    const closure = [
-      'mods/mod-worker',
-      'mods/claude-events',
-      'mods/dispatch',
-      'mods/guest',
-      'mods/module-loader',
-      'mods/render-tree',
-      'mods/tool-dialect',
-      'mods/tool-events',
-      'mods/types',
-      'tools/tool-names',
-    ];
-
     function scaffoldTree(
       srcTimeSec: number,
       distTimeSec: number,
@@ -3473,7 +3461,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
       const root = mkdtempSync(join(tmpdir(), 'qwen-mod-worker-resolve-'));
       const srcRoot = join(root, 'src');
       const distSrcRoot = join(root, 'dist', 'src');
-      for (const rel of closure) {
+      for (const rel of MOD_WORKER_CLOSURE) {
         const srcFile = join(srcRoot, `${rel}.ts`);
         const distFile = join(distSrcRoot, `${rel}.js`);
         mkdirSync(join(srcFile, '..'), { recursive: true });
@@ -3520,6 +3508,37 @@ describe('ModRuntime with the real QuickJS worker', () => {
         expect(
           resolveDevModWorkerEntry(srcRoot, distSrcRoot, {}),
         ).toBeUndefined();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to tsx when a source file in the closure is missing', () => {
+      const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
+      try {
+        rmSync(join(srcRoot, 'mods/types.ts'));
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {}),
+        ).toBeUndefined();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('re-evaluates freshness on successive resolutions', () => {
+      const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
+      try {
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {})?.href,
+        ).toMatch(/\/dist\/src\/mods\/mod-worker\.js$/);
+        utimesSync(join(srcRoot, 'mods/dispatch.ts'), 3000, 3000);
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {}),
+        ).toBeUndefined();
+        utimesSync(join(distSrcRoot, 'mods/dispatch.js'), 4000, 4000);
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {})?.href,
+        ).toMatch(/\/dist\/src\/mods\/mod-worker\.js$/);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
