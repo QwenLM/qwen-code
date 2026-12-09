@@ -34,7 +34,7 @@ import {
 import {
   hostsEquivalent,
   normalizeSegment,
-} from '../../commands/review/lib/remote-match.js';
+} from '@qwen-code/serve/support/commands/review/lib/remote-match.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import {
   AONE_MAX_MR_VIEW_CALLS_PER_RUN,

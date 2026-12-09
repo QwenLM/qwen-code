@@ -20,6 +20,9 @@ import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import org.apache.commons.codec.digest.DigestUtils;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -31,6 +34,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
@@ -62,6 +66,9 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     static final int MAX_PLACEMENTS = 1024;
     protected static final int HANDLE_VERSION = 1;
     private static final int BOOT_LIMIT = 32 * 1024;
+    // This build's Maven version. The Managed runtime release sets it to the
+    // CLI version, so the provider can start the worker from the same release.
+    static final String WORKER_VERSION = workerVersion();
     private final ExternalRuntimeClient client;
     private final String providerId;
     private final Duration startupTimeout;
@@ -184,6 +191,7 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
             body.put("scope", scope(request));
             body.put("boot", bootDocument(request, seed));
             body.put("handle", saved.handle().getValue().get("provider"));
+            body.put("workerVersion", WORKER_VERSION);
             Map<String, Object> response;
             try {
                 response = call(client.provision(Map.copyOf(body)));
@@ -444,6 +452,16 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         // GONE, or anything the contract does not name, blocks adoption: a vanished
         // external worker is never silently replaced under the original identity.
         throw conflict();
+    }
+
+    private static String workerVersion() {
+        Properties properties = new Properties();
+        try (InputStream in = ExternalRuntimeProvisioner.class.getResourceAsStream("worker-version.properties")) {
+            properties.load(in);
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+        return properties.getProperty("version");
     }
 
     /**

@@ -58,6 +58,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -328,7 +329,8 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         CompletableFuture<HttpResponse<BoundedBody>> exchange = client
                 .sendAsync(request(lease, body),
                         info -> new BoundedBodySubscriber(BODY_LIMIT_BYTES));
-        exchange.whenComplete((response, error) -> {
+        // Resume the caller's trace on the HTTP client thread that completes this.
+        exchange.whenCompleteAsync((response, error) -> {
             if (error != null) {
                 result.completeExceptionally(unavailable(unwrap(error)));
                 return;
@@ -339,7 +341,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             } catch (RuntimeException exception) {
                 result.completeExceptionally(exception);
             }
-        });
+        }, tracer.inCurrentContext());
         CompletableFuture<RuntimeAttestation> returned = result
                 .orTimeout(requestTimeout.toMillis(), TimeUnit.MILLISECONDS)
                 .handle((value, error) -> {
@@ -689,6 +691,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 }
             }
         });
+        Executor inCaller = tracer.inCurrentContext();
         Runnable sendExchange = () -> {
             if (result.isDone()) {
                 return;
@@ -700,7 +703,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                     exchange.cancel(true);
                     return;
                 }
-                exchange.whenComplete((response, failure) -> {
+                exchange.whenCompleteAsync((response, failure) -> {
                     if (failure != null) {
                         result.completeExceptionally(unavailable(unwrap(failure)));
                         return;
@@ -725,7 +728,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                     } catch (RuntimeException invalid) {
                         result.completeExceptionally(invalid);
                     }
-                });
+                }, inCaller);
             } catch (RuntimeException failure) {
                 result.completeExceptionally(failure);
             }
@@ -2132,6 +2135,9 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     private CompletionStage<byte[]> post(RuntimeLease lease, String path,
             byte[] encoded, int responseLimit, String expectedIncarnation, Duration timeout) {
         URI target = endpoint(lease).resolve(path);
+        // Dependent stages run on the HTTP client thread that completes the
+        // exchange; resume the caller's trace there, not this call's span.
+        Executor inCaller = tracer.inCurrentContext();
         ManagedTracer.SpanHandle span = tracer.spanBuilder("managed_agent.runtime.worker_call")
                 .kind(ManagedTracer.SpanKind.CLIENT)
                 .attribute("http.request.method", "POST")
@@ -2162,7 +2168,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             throw error;
         }
         CompletableFuture<byte[]> result = new CompletableFuture<>();
-        exchange.whenComplete((response, error) -> {
+        exchange.whenCompleteAsync((response, error) -> {
             if (error != null) {
                 result.completeExceptionally(unavailable(unwrap(error)));
                 return;
@@ -2210,7 +2216,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 return;
             }
             result.complete(responseBody.bytes());
-        });
+        }, inCaller);
         AtomicBoolean spanEnded = new AtomicBoolean();
         CompletableFuture<byte[]> returned = result
                 .orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS)
