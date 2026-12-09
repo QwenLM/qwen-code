@@ -6559,6 +6559,28 @@ describe('Server Config (config.ts)', () => {
       expect(refreshExtensions).toHaveBeenCalledTimes(1);
     });
 
+    it('re-runs LSP discovery after the extension cache loads', async () => {
+      const result = reconcile({ added: ['tsserver'] });
+      const reinitialize = vi.fn().mockResolvedValue(result);
+      const config = makeConfig({
+        lsp: { enabled: true },
+        lspClient: { stop: vi.fn(), reinitialize } as never,
+      });
+      const refreshExtensions = vi
+        .spyOn(config.getExtensionManager(), 'refreshCache')
+        .mockResolvedValue(undefined);
+
+      await config.initialize(SKIP_ALL_INIT);
+
+      // Load order matters: discovery in loadCliConfig runs before this cache
+      // exists, so extension-declared servers only become visible afterwards.
+      expect(refreshExtensions).toHaveBeenCalledTimes(1);
+      expect(reinitialize).toHaveBeenCalledTimes(1);
+      expect(reinitialize.mock.invocationCallOrder[0]).toBeGreaterThan(
+        refreshExtensions.mock.invocationCallOrder[0],
+      );
+    });
+
     it.each([
       ['the default', { usageStatisticsEnabled: true }, true],
       [
