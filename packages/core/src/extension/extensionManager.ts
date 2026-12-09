@@ -4087,7 +4087,8 @@ export class ExtensionManager {
     if (
       !declaration ||
       initialActivation.scope !== 'workspace' ||
-      initialActivation.skipManifestWrite
+      initialActivation.skipManifestWrite ||
+      !this.isWorkspaceTrusted
     ) {
       return;
     }

@@ -48,6 +48,13 @@ export interface ExtensionPolicy {
   versionSlot?: string;
   artifactGeneration?: number;
   declarationOnly?: true;
+  /**
+   * The slot is owned by a workspace `.qwen/extensions.json` declaration rather
+   * than by host-global workspace references. Pruning must not reclaim it from
+   * reference counting, because the store cannot enumerate every workspace that
+   * may still reference the declaration.
+   */
+  declarationOwned?: true;
   preserveActivationOnNextInstall?: true;
   defaultActivation: ExtensionActivation;
   workspaceOverrides: Record<string, WorkspaceActivation>;
@@ -697,6 +704,8 @@ function parseState(
           parsed.artifactGeneration >= 0)) &&
       (parsed.declarationOnly === undefined ||
         parsed.declarationOnly === true) &&
+      (parsed.declarationOwned === undefined ||
+        parsed.declarationOwned === true) &&
       (parsed.preserveActivationOnNextInstall === undefined ||
         parsed.preserveActivationOnNextInstall === true) &&
       (parsed.defaultActivation === 'enabled' ||
@@ -1520,6 +1529,14 @@ export class ExtensionStore {
       if (isIdempotentReuse) {
         const initial = input.initialActivation!;
         if (initial.scope === 'workspace' && initial.declarationOwned) {
+          const targetSnapshot = structuredClone(snapshot);
+          const policy = targetSnapshot.extensions[input.identity.id]!;
+          if (!policy.declarationOwned) {
+            policy.declarationOwned = true;
+            targetSnapshot.generation = snapshot.generation + 1;
+            await this.writeSnapshotUnlocked(targetSnapshot);
+            return targetSnapshot;
+          }
           return snapshot;
         }
         const targetSnapshot = structuredClone(snapshot);
@@ -1645,6 +1662,12 @@ export class ExtensionStore {
           delete policy.artifactDirectory;
           policy.name = input.identity.name;
           policy.artifactGeneration = targetSnapshot.generation + 1;
+          if (
+            input.initialActivation?.scope === 'workspace' &&
+            input.initialActivation.declarationOwned
+          ) {
+            policy.declarationOwned = true;
+          }
           if (versionedPolicyIsRestorable) {
             policy.versionSlot = versionSlot;
             const initial = input.initialActivation!;
@@ -1677,6 +1700,9 @@ export class ExtensionStore {
             defaultActivation:
               initial.scope === 'user' ? 'enabled' : 'disabled',
             workspaceOverrides: {},
+            ...(initial.scope === 'workspace' && initial.declarationOwned
+              ? { declarationOwned: true }
+              : {}),
             ...(rules.length > 0 ? { legacyPathRules: [...rules] } : {}),
           };
           if (initial.scope === 'workspace') {
@@ -2088,7 +2114,12 @@ export class ExtensionStore {
       const pruned: PrunedExtensionVersion[] = [];
       for (const [id, policy] of Object.entries(targetSnapshot.extensions)) {
         if (uninstall) continue;
-        if (!policy.versionSlot || policy.declarationOnly) continue;
+        if (
+          !policy.versionSlot ||
+          policy.declarationOnly ||
+          policy.declarationOwned
+        )
+          continue;
         if (options.protectedIds?.has(id)) continue;
         const hasWorkspaceRefs =
           Object.keys(policy.workspaceOverrides).length > 0;
