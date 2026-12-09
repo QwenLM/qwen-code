@@ -3,9 +3,10 @@
 [English](2026-12-08-serve-package.md) | [简体中文](2026-12-08-serve-package.zh-CN.md)
 
 Status: in progress, tracked in #19476. Done: the boundary check
-(`scripts/check-serve-boundary.mjs`) and the split of the argument parser out of
-`packages/cli/src/config/config.ts` (#19477). In progress: block L, starting
-with the package itself. The rest is proposed.
+(`scripts/check-serve-boundary.mjs`) and its rules for moved modules (#19509);
+the split of the argument parser out of `packages/cli/src/config/config.ts`
+(#19477); the package with its first module (#19498). In progress: block L,
+moving `runtime/`. The rest is proposed.
 
 ## Problem
 
@@ -110,10 +111,14 @@ path mappings of `packages/cli/tsconfig.json`, which esbuild also reads when it
 bundles; the aliases of `packages/cli/vitest.config.ts`; and the loader that
 `scripts/dev.js` writes, which `npm run dev:daemon` also goes through. Neither
 the CLI tests nor a dev run need a build of the package. Its own `tsconfig.json`
-copies the `acp-bridge` entries of `packages/cli/tsconfig.json`, so a bridge
-module resolves to the same file from either package and the bundle holds one
-copy of it; when those entries change, both files change together. A package
-for the settings layer (block T) can be set up the same way.
+copies the core and `acp-bridge` entries of `packages/cli/tsconfig.json`, so a
+core or bridge module resolves to the same file from either package and the
+bundle holds one copy of it; when those entries change, both files change
+together. `scripts/tests/core-subpath-exports-resolution.test.js` bundles the
+core subpaths from the package as it does from the CLI, and fails when one
+resolves to core's build output. The package's own tests read core and the
+bridge from source, so they need no build either. A package for the settings
+layer (block T) can be set up the same way.
 
 `acp-integration` keeps importing moved modules through the re-exports at their
 old paths. Its lint rule from #8084 rejects every specifier with a `serve`
