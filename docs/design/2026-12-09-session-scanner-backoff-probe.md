@@ -1,0 +1,78 @@
+# Session Scanner Progressive Backoff & Background Health Probe
+
+[English](2026-12-09-session-scanner-backoff-probe.md) | [简体中文](2026-12-09-session-scanner-backoff-probe.zh-CN.md)
+
+- **Status:** Implemented (issue #19691, split out of #19601 expected-result 1)
+- **Date:** 2026-12-09
+- **Related Prior Art:** [Rust Dual-Track Session Directory Scanner](2026-12-03-rust-session-scanner.md) (PR #19011), the empty-output `SIGKILL` circuit breaker (PR #19620), issue #19601 (macOS EDR stall measurements)
+
+## Problem Statement
+
+The native session scanner (`qwen-session-scan`) is shared by session listing, session content search, and session recovery. When the helper fails transiently — it stalls until its own `30 s` timeout, or exits on a signal other than the empty-output `SIGKILL` case — the existing cooldown (PR #19011 / #19372) short-circuits requests to the JavaScript scanner for a fixed `60 s`, but the **first request after each cooldown expiry re-runs the helper on that request's own path**. On a host where the helper is persistently slow, that request blocks for up to the scanner's `30 s` stall budget, and the pattern repeats every minute for the whole life of the daemon.
+
+Measured on a macOS host with enterprise EDR cloud scanning (#19601, `v0.29.7`, a workspace with 724 session transcripts):
+
+- 31 of 185 session-list requests (16.8%) took ≥ 5 s in a 30-minute window, max 11,679 ms, accounting for ~88% of total request time across all daemon routes.
+- Across three rotated daemon logs, that one workspace accumulated 2,379 stalls ≥ 5 s (max 22,008 ms, total 27,134.8 s).
+- Session recovery averaged 10.1 s (max 15.75 s).
+
+PR #19620 removed the recurring stall for consecutive empty-output `SIGKILL` exits by retiring the helper for the rest of the process. Every other transient failure still retried on the request path, so the stall remained reachable whenever the helper is slow rather than killed outright.
+
+## Goals
+
+1. **Progressive backoff:** grow the wait between retries instead of retrying on a fixed `60 s` cadence forever, so a persistently slow helper is not retried at full cost every minute.
+2. **Background health probe:** determine whether the helper is usable again off the request path, with a short budget. A user request either uses a helper already known to be healthy, or falls back to the JavaScript scanner immediately — never waits out a full scan attempt just to discover the helper is still slow.
+
+## Non-Goals
+
+- Permanent disablement of a helper that is still worth using. The empty-output `SIGKILL` circuit breaker (PR #19620) already handles helpers that should be retired; this change is about cheap recovery for helpers that are merely slow.
+- Changing the per-`(resolvedBinary, subcommand, targetDir)` cooldown scoping, the `256`-entry bound, the `SIGKILL` streak window, or caller-abort semantics. Those are preserved exactly.
+
+## Design Decisions
+
+### Lazy background probe, not a persistent timer
+
+Recovery is driven by the **first request that arrives after a cooldown expires**, not by a standing timer. That request still falls back to JS immediately (it never runs the helper), and as a side effect launches a single detached health probe. Alternatives considered:
+
+- _Persistent per-key timer_: would keep the event loop alive and spawn probes for workspaces nobody is querying, wasting budget on idle directories. Rejected.
+- _On-request-path probe (the previous design)_: the triggering request waits out the probe. Even with a short probe budget this couples request latency to helper health. Rejected — the issue explicitly requires the request never to wait.
+
+The lazy probe is `unref`'ed so it never holds the event loop, and at most one probe runs per key at a time (owner-token guard). If no request arrives after expiry, no probe runs — recovery is purely demand-driven.
+
+### Probe shape: `--source-sha256`, 3 s budget
+
+The probe runs the helper with `--source-sha256` (a cheap, side-effect-free invocation that exercises spawn + startup without scanning a directory) under a `3 s` timeout and the prune stderr buffer bound. A healthy exit proves the helper can spawn and run; it does not need to scan real transcripts. `3 s` is well below the `30 s` scan stall budget, so a slow helper is detected cheaply.
+
+### Exponential backoff: 60 s × 2, capped at 10 min
+
+The initial cooldown after `2` consecutive transient failures stays `60 s`. Each **failed background probe** doubles the wait (`60 → 120 → 240 → 480 → 600 s`), capped at `10 min`. A persistently slow helper is therefore probed at most once per `10 min` rather than once per minute, while a helper that recovers is detected on the first post-expiry request. The cap bounds the worst-case recovery latency at `10 min` plus one probe budget.
+
+## Mechanism
+
+`TransientFailureState` gains a `backoffMs` field (the current cooldown duration for that key). The request path (`runSessionScanner`) and the probe (`maybeStartBackgroundProbe`) behave as follows:
+
+- **Request path:** if a state exists with `probeOwner !== undefined` (probe in flight) **or** `cooldownUntil > 0` (cooldown armed, expired or not), the request calls `maybeStartBackgroundProbe` and returns `undefined` immediately — the JS fallback. A failure-count-only state (`cooldownUntil === 0`, no probe) still runs the helper so a healthy scan can reset the streak. Caller `AbortSignal` aborts still reject on the request path and never arm cooldown.
+- **Probe admission:** `maybeStartBackgroundProbe` returns without spawning if there is no state, a probe already owns the key, or `Date.now() < cooldownUntil` (still cooling). Otherwise it claims an owner token and spawns the detached probe.
+- **Probe healthy:** clears **every** transient cooldown for that binary (`deleteTransientStatesForBinary`, across subcommands and workspaces) and resets its `SIGKILL` streak, then logs `health probe healthy`. The next request runs the helper normally.
+- **Probe failed:** a transient failure, a non-retired empty-`SIGKILL`, or an unclassified non-zero exit re-arms the cooldown with `nextBackoff = min(backoffMs × 2, 10 min)`, bumps the epoch, and logs `health probe failed … cooldown re-armed`. A non-retired empty-`SIGKILL` also keeps counting toward the `SIGKILL` retirement streak; a non-`SIGKILL` failure resets that streak (matching the healthy-path classifier).
+- **Probe permanent spawn error** (`ENOENT`/`EACCES`/`ENOEXEC`/`EPERM`/`126`/`127`): retires the binary for the process.
+- **Probe synchronous exec throw:** caught internally, releases the probe slot without arming cooldown so the next request can probe again. The triggering request never rejects.
+- **Stale-completion guards:** a stale pre-cooldown healthy-path failure cannot clobber a live probe's `probeOwner` (the arming block is skipped when `probeOwner !== undefined`); a stale probe completion whose owner token no longer matches is ignored; a healthy-path success only clears a failure-count-only state when its epoch still matches the observed epoch.
+
+## Preserved Invariants
+
+- Cooldown scoping per `(resolvedBinary, subcommand, targetDir)` and the `256`-entry bounded map (with the same eviction order) are unchanged.
+- The empty-output `SIGKILL` circuit breaker (`2` consecutive within `5 min` → permanent retirement) is unchanged; the probe participates in the same streak via `recordEmptyOutputSigkill`.
+- Caller aborts never count toward cooldown or retirement.
+- A healthy probe clearing all of a binary's transient entries cannot affect a sibling binary, even when one resolved path is a literal prefix of another (the `\0`-delimited key prefix prevents cross-binary clearing).
+
+## Acceptance & Verification
+
+- Unit coverage in `packages/core/src/services/session-scanner.test.ts`: immediate request-path fallback during and after cooldown; exponential progression `60 → 120 → 240 → 480 s` and the `10 min` cap pinned by spawn-timing bounds; detached `3 s` `--source-sha256` probe with `unref` and no persistent timer; cross-workspace/subcommand cooldown clearing on probe success; permanent-spawn retirement via probe; stale in-flight completions unable to clobber a live probe; synchronous-throw slot release; and the preserved `SIGKILL` non-retirement negatives.
+- Mutation witnesses: disabling the lazy fallback, the `probeOwner` guard, the doubling, the cap, the `unref`, the cross-key clearing, and the empty-`SIGKILL` fall-through re-arm each kill at least one test (7/7 killed).
+- Real-environment verification against the vendored helper and a real filesystem/spawn (see the PR test report).
+
+## Risks & Trade-offs
+
+- A helper that recovers just after a probe fails is not used again until the next cooldown expiry (up to `10 min` at the cap). This is the intended trade-off: bounded recovery latency in exchange for never paying a full scan stall on the request path.
+- The probe exercises spawn/startup (`--source-sha256`), not a real directory scan. A helper that spawns cleanly but stalls only on large directories would pass the probe and then stall on the next real request; that request still falls back to JS via the normal transient-failure cooldown, so the regression is bounded to one cooldown cycle.

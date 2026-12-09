@@ -88,6 +88,8 @@ const SCAN_TRANSIENT_FAILURE_THRESHOLD = 2;
 const SCAN_CONSECUTIVE_SIGKILL_RETIRE_THRESHOLD = 2;
 const SCAN_SIGKILL_STREAK_WINDOW_MS = 5 * 60_000;
 const SCAN_TRANSIENT_COOLDOWN_MS = 60_000;
+const SCAN_TRANSIENT_COOLDOWN_MAX_MS = 10 * 60_000;
+const SCAN_HEALTH_PROBE_TIMEOUT_MS = 3_000;
 const MAX_TRANSIENT_FAILURE_ENTRIES = 256;
 const PRUNE_IDLE_TIMEOUT_MS = 30_000;
 const PRUNE_MS_PER_MIB = 2_000;
@@ -148,6 +150,7 @@ interface TransientFailureState {
   cooldownUntil: number;
   probeOwner?: symbol;
   epoch: number;
+  backoffMs: number;
 }
 
 const transientFailureStates = new Map<string, TransientFailureState>();
@@ -608,30 +611,19 @@ function runSessionScanner(
   const stateKey = transientStateKey(binary, args);
   const existingState = transientFailureStates.get(stateKey);
   const observedEpoch = existingState?.epoch ?? 0;
-  let probeToken: symbol | undefined;
-  if (existingState) {
-    const now = Date.now();
-    if (
-      existingState.probeOwner !== undefined ||
-      existingState.cooldownUntil > now
-    ) {
-      debugLogger.debug(
-        `session-scan cooldown short-circuit (${subcommand} ${targetDir}, ${existingState.probeOwner !== undefined ? 'probe in flight' : `${existingState.cooldownUntil - now}ms remaining`})`,
-      );
-      return Promise.resolve(undefined);
-    }
-    if (existingState.cooldownUntil > 0) {
-      probeToken = Symbol('scan-probe');
-      existingState.probeOwner = probeToken;
-    }
+  if (
+    existingState &&
+    (existingState.probeOwner !== undefined || existingState.cooldownUntil > 0)
+  ) {
+    // A cooled-down helper is never re-run on the request path: fall back to
+    // the JavaScript scanner immediately and let a short-budget background
+    // probe decide recovery off the request path (issue #19691). The request
+    // never waits out a scan attempt just to discover the helper is still slow.
+    // A failure-count-only state (cooldownUntil === 0, no probe) still runs the
+    // helper so a healthy scan can reset the streak.
+    maybeStartBackgroundProbe(binary, stateKey, subcommand, targetDir);
+    return Promise.resolve(undefined);
   }
-  const releaseProbe = () => {
-    if (probeToken === undefined) return;
-    const current = transientFailureStates.get(stateKey);
-    if (current?.probeOwner === probeToken) {
-      current.probeOwner = undefined;
-    }
-  };
   return new Promise((resolve, reject) => {
     try {
       execFileImpl(
@@ -648,13 +640,11 @@ function runSessionScanner(
             if (!error) {
               consecutiveSigkillCounts.delete(binary);
             }
-            releaseProbe();
             reject(signal.reason);
             return;
           }
           if (error) {
             if (failedBinaryReasons.has(binary)) {
-              releaseProbe();
               resolve(undefined);
               return;
             }
@@ -679,21 +669,18 @@ function runSessionScanner(
               consecutiveSigkillCounts.delete(binary);
             }
             if (isTransientScanFailure(error)) {
-              const cur = transientFailureStates.get(stateKey);
-              // Leave state ownership to a newer live probe if a stale
-              // pre-probe call finishes late.
-              if (
-                cur?.probeOwner === undefined ||
-                cur.probeOwner === probeToken
-              ) {
-                releaseProbe();
-                const latest = transientFailureStates.get(stateKey);
+              const latest = transientFailureStates.get(stateKey);
+              // A stale healthy-path completion must not clobber a background
+              // probe that now owns recovery for this key.
+              if (latest?.probeOwner === undefined) {
                 const consecutiveFailures =
                   (latest?.consecutiveFailures ?? 0) + 1;
                 const shouldCooldown =
                   consecutiveFailures >= SCAN_TRANSIENT_FAILURE_THRESHOLD;
+                const backoffMs =
+                  latest?.backoffMs ?? SCAN_TRANSIENT_COOLDOWN_MS;
                 const cooldownUntil = shouldCooldown
-                  ? Date.now() + SCAN_TRANSIENT_COOLDOWN_MS
+                  ? Date.now() + backoffMs
                   : (latest?.cooldownUntil ?? 0);
                 const epoch = shouldCooldown
                   ? (latest?.epoch ?? 0) + 1
@@ -702,44 +689,21 @@ function runSessionScanner(
                   consecutiveFailures,
                   cooldownUntil,
                   epoch,
+                  backoffMs,
                 });
                 if (shouldCooldown) {
                   debugLogger.debug(
-                    `session-scan cooldown armed for ${SCAN_TRANSIENT_COOLDOWN_MS}ms (${subcommand} ${targetDir}) after ${consecutiveFailures} consecutive transient failures (${String(code ?? error.signal ?? 'killed')})`,
+                    `session-scan cooldown armed for ${backoffMs}ms (${subcommand} ${targetDir}) after ${consecutiveFailures} consecutive transient failures (${String(code ?? error.signal ?? 'killed')})`,
                   );
                 }
               }
-            } else if (probeToken !== undefined) {
-              // Post-cooldown probe failed with an unclassified exit/error
-              // (e.g. exit 1): re-arm cooldown immediately so subsequent calls
-              // do not spawn one probe per request.
-              releaseProbe();
-              const latest = transientFailureStates.get(stateKey);
-              setTransientFailureState(stateKey, {
-                consecutiveFailures: Math.max(
-                  latest?.consecutiveFailures ?? 0,
-                  SCAN_TRANSIENT_FAILURE_THRESHOLD,
-                ),
-                cooldownUntil: Date.now() + SCAN_TRANSIENT_COOLDOWN_MS,
-                epoch: (latest?.epoch ?? 0) + 1,
-              });
-              debugLogger.debug(
-                `session-scan cooldown re-armed for ${SCAN_TRANSIENT_COOLDOWN_MS}ms (${subcommand} ${targetDir}) after unclassified probe failure (${String(code ?? error.signal ?? 'error')})`,
-              );
             }
             resolve(undefined);
             return;
           }
           consecutiveSigkillCounts.delete(binary);
           const cur = transientFailureStates.get(stateKey);
-          if (probeToken !== undefined) {
-            if (cur?.probeOwner === probeToken) {
-              transientFailureStates.delete(stateKey);
-              debugLogger.debug(
-                `session-scan cooldown cleared (${subcommand} ${targetDir}) after healthy probe`,
-              );
-            }
-          } else if (
+          if (
             cur !== undefined &&
             cur.probeOwner === undefined &&
             cur.cooldownUntil === 0 &&
@@ -751,10 +715,104 @@ function runSessionScanner(
         },
       );
     } catch (err) {
-      releaseProbe();
       reject(err);
     }
   });
+}
+
+// Lazily launches a single short-budget health probe off the request path once
+// a cooldown has expired. Requests during cooldown fall back to JS immediately;
+// the first request after expiry triggers this detached probe (no persistent
+// timer). A healthy probe clears every transient cooldown for the binary; a
+// failed probe re-arms with exponential backoff capped at
+// SCAN_TRANSIENT_COOLDOWN_MAX_MS (issue #19691).
+function maybeStartBackgroundProbe(
+  binary: string,
+  stateKey: string,
+  subcommand: string,
+  targetDir: string,
+): void {
+  const state = transientFailureStates.get(stateKey);
+  if (state === undefined || state.probeOwner !== undefined) return;
+  if (Date.now() < state.cooldownUntil) return;
+  const token = Symbol('scan-health-probe');
+  state.probeOwner = token;
+  const release = () => {
+    const cur = transientFailureStates.get(stateKey);
+    if (cur?.probeOwner === token) cur.probeOwner = undefined;
+  };
+  try {
+    const child = execFileImpl(
+      binary,
+      ['--source-sha256'],
+      {
+        encoding: 'utf8',
+        maxBuffer: MAX_PRUNE_STDERR_BYTES,
+        timeout: SCAN_HEALTH_PROBE_TIMEOUT_MS,
+      },
+      (error, stdout) => {
+        const cur = transientFailureStates.get(stateKey);
+        // Ignore a stale probe whose state was replaced or cleared meanwhile.
+        if (cur?.probeOwner !== token) return;
+        if (failedBinaryReasons.has(binary)) {
+          release();
+          return;
+        }
+        if (!error) {
+          consecutiveSigkillCounts.delete(binary);
+          deleteTransientStatesForBinary(binary);
+          debugLogger.debug(
+            `session-scan health probe healthy (${subcommand} ${targetDir}); cleared transient cooldowns for binary`,
+          );
+          return;
+        }
+        const code = (error as NodeJS.ErrnoException).code as
+          | string
+          | number
+          | undefined;
+        if (isPermanentSpawnErrorCode(code)) {
+          retireSessionScannerBinary(
+            binary,
+            `permanent spawn error (${String(code)})`,
+          );
+          release();
+          return;
+        }
+        if (isEmptyOutputSigkillFailure(error, stdout)) {
+          // A non-retired empty SIGKILL is still a transient failure: keep the
+          // retirement streak and fall through to re-arm the cooldown so the
+          // next request does not launch another probe immediately.
+          if (recordEmptyOutputSigkill(binary, subcommand)) {
+            release();
+            return;
+          }
+        } else {
+          consecutiveSigkillCounts.delete(binary);
+        }
+        const latest = transientFailureStates.get(stateKey);
+        const nextBackoff = Math.min(
+          (latest?.backoffMs ?? SCAN_TRANSIENT_COOLDOWN_MS) * 2,
+          SCAN_TRANSIENT_COOLDOWN_MAX_MS,
+        );
+        setTransientFailureState(stateKey, {
+          consecutiveFailures: Math.max(
+            latest?.consecutiveFailures ?? 0,
+            SCAN_TRANSIENT_FAILURE_THRESHOLD,
+          ),
+          cooldownUntil: Date.now() + nextBackoff,
+          epoch: (latest?.epoch ?? 0) + 1,
+          backoffMs: nextBackoff,
+        });
+        debugLogger.debug(
+          `session-scan health probe failed (${subcommand} ${targetDir}); cooldown re-armed for ${nextBackoff}ms (${String(code ?? error.signal ?? 'error')})`,
+        );
+      },
+    );
+    // Detached: never keep the event loop alive for a background probe.
+    child?.unref?.();
+  } catch {
+    release();
+  }
 }
 
 function parseTitleSidecar(raw: unknown): RustCatalogTitleSidecar | undefined {
