@@ -131,18 +131,19 @@ function parseWorkflowPermissions(source, file) {
     }
     if (/^\s*#/.test(line)) continue;
 
-    // Fail closed on explicit YAML tags attached to the structural keys this
-    // parser consumes. A tag on a key never reaches the per-key regexes below
-    // (`!!str uses:` fails the `uses` key regex, `!!str <job>:` fails the job
-    // regex, `!!str jobs:` fails the top-level jobs regex), so the tagged key
-    // would otherwise silently drop its caller or permission declaration out
-    // of checked/skipped/errors instead of being reported.
+    // Fail closed on explicit YAML node properties (tags `!`/`!!str` and
+    // anchors `&a`) attached to the structural keys this parser consumes. A
+    // tag or anchor on a key never reaches the per-key regexes below
+    // (`!!str uses:` fails the `uses` key regex, `&a <job>:` fails the job
+    // regex, `!!str jobs:` fails the top-level jobs regex), so the decorated
+    // key would otherwise silently drop its caller or permission declaration
+    // out of checked/skipped/errors instead of being reported.
     if (
-      /^ {0,4}!+\S*\s+(?:jobs|permissions|uses)\s*:/.test(line) ||
-      (inJobs && /^ {2}!+\S*\s+[\w-]+\s*:/.test(line))
+      /^ {0,4}(?:[&!]\S*\s+)+(?:jobs|permissions|uses)\s*:/.test(line) ||
+      (inJobs && /^ {2}(?:[&!]\S*\s+)+[\w-]+\s*:/.test(line))
     ) {
       throw new Error(
-        `${file}: unsupported tagged mapping key '${stripComment(line).trim()}'`,
+        `${file}: unsupported tag or anchor on mapping key '${stripComment(line).trim()}'`,
       );
     }
 
@@ -781,7 +782,64 @@ describe('reusable workflow permissions contract', () => {
       writeFileSync(join(dir, 'caller.yml'), caller.join('\n') + '\n');
       assert.throws(
         () => checkReusableWorkflowPermissions(dir),
-        /unsupported tagged mapping key/,
+        /unsupported tag or anchor on mapping key/,
+        `${label} should fail closed`,
+      );
+    }
+  });
+
+  it('fails closed on anchored mapping keys instead of silently dropping them', (t) => {
+    const cases = [
+      {
+        label: 'anchored_uses_key',
+        caller: [
+          'on:',
+          '  push:',
+          'jobs:',
+          '  caller:',
+          '    &a uses: ./.github/workflows/leaf.yml',
+        ],
+      },
+      {
+        label: 'anchored_job_key',
+        caller: [
+          'on:',
+          '  push:',
+          'jobs:',
+          '  &a caller:',
+          '    uses: ./.github/workflows/leaf.yml',
+        ],
+      },
+      {
+        label: 'anchored_jobs_key',
+        caller: [
+          'on:',
+          '  push:',
+          '&a jobs:',
+          '  caller:',
+          '    uses: ./.github/workflows/leaf.yml',
+        ],
+      },
+    ];
+    for (const { label, caller } of cases) {
+      const dir = mkdtempSync(
+        join(tmpdir(), `reusable-perms-anchor-${label}-`),
+      );
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      writeFileSync(
+        join(dir, 'leaf.yml'),
+        [
+          'on:',
+          '  workflow_call:',
+          'jobs:',
+          '  gate:',
+          '    runs-on: ubuntu-latest',
+        ].join('\n') + '\n',
+      );
+      writeFileSync(join(dir, 'caller.yml'), caller.join('\n') + '\n');
+      assert.throws(
+        () => checkReusableWorkflowPermissions(dir),
+        /unsupported tag or anchor on mapping key/,
         `${label} should fail closed`,
       );
     }
