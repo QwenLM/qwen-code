@@ -54,6 +54,7 @@ import {
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { HostedToolSpanTracker } from './hosted-workspace-tool-tracing.js';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   HOSTED_PAGED_READ_FILE_TOOL,
   HOSTED_WORKSPACE_FILE_TOOLS,
@@ -4299,6 +4300,10 @@ export class HostedWorkspaceToolTurn {
 
   setToolOutputBudget(budget: number): void {
     this.toolOutputBudget = budget;
+  }
+
+  setTelemetryConfig(config: Config): void {
+    this.toolSpans.setConfig(config);
   }
 
   setModelRound(round: number): void {

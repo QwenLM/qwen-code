@@ -1064,6 +1064,10 @@
     "qwen.managed-agent.runtime-broker.web-terminal": {
       "en": "Whether newly resolved ordinary local Workspace bindings select the terminal-capable measured profile (managed-workspace-execution/2 plus web-terminal/1), whose worker serves the interactive user-terminal upgrade route. Defaults to false and requires tool-measurements. The capability digest is a frozen binding input: deploy matching control-plane, Harness and Runtime artifacts together before enabling. SSH, extension and external-scratch placements keep their existing profiles. See the [Managed Web Terminal design](../design/2026-11-10-managed-web-terminal.md).",
       "zh": "是否让新解析的普通本地 Workspace binding 选择带终端能力的测量 profile（managed-workspace-execution/2 加 web-terminal/1），其 worker 提供交互式用户终端 upgrade 路由。默认 false，且要求开启 tool-measurements。capability digest 是冻结的 binding 输入：启用前先协同部署配套的控制平面、Harness 与 Runtime 制品。SSH、extension 与 external-scratch 放置保留现有 profile。参见 [Managed Web 终端设计](../design/2026-11-10-managed-web-terminal.zh-CN.md)。"
+    },
+    "qwen.managed-agent.runtime-broker.external-user-shell": {
+      "en": "Whether external Shell workers (hosted-workspace-external-shell/1 and developer-capability hosted-workspace-shell/1) admit direct user-initiated `!cmd` shell commands. Defaults to false. Kept distinct from `qwen.managed-agent.runtime-broker.web-terminal` so external hosts opt in without exposing interactive WebSocket PTYs; the two switches stay independent. See the [Managed session user shell design](../design/2026-12-08-managed-user-shell.md).",
+      "zh": "外部 Shell Worker（hosted-workspace-external-shell/1 与 developer-capability hosted-workspace-shell/1）是否接受用户直接发起的 `!cmd` shell 命令。默认 false。与 `qwen.managed-agent.runtime-broker.web-terminal` 分开，使外部宿主在显式开启的同时不暴露交互式 WebSocket PTY；两个开关彼此独立。参见 [Managed 会话用户 Shell 设计](../design/2026-12-08-managed-user-shell.zh-CN.md)。"
     }
   }
 }

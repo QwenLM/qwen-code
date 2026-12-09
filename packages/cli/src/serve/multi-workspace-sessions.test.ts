@@ -67,7 +67,7 @@ import {
   workspaceTranscriptCursorExceedsLimitForTesting,
 } from './routes/session.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
-import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 const telemetryMocks = vi.hoisted(() => ({
   span: vi.fn(),

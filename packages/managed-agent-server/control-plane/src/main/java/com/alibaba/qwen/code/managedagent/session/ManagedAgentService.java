@@ -161,7 +161,9 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     private BooleanSupplier sideQueriesEnabled = () -> false;
     private BooleanSupplier terminalEnabled = () -> false;
+    private BooleanSupplier externalUserShellEnabled = () -> false;
     private Predicate<SessionRecord> terminalPlacementCapable = session -> false;
+    private Predicate<SessionRecord> externalUserShellPlacementCapable = session -> false;
 
     @Autowired
     void configureSideQueries(ManagedAgentSettings properties) {
@@ -172,6 +174,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     @Autowired
     void configureTerminal(ManagedAgentSettings properties) {
         terminalEnabled = () -> properties.getRuntimeBroker().isWebTerminal();
+        externalUserShellEnabled = () -> properties.getRuntimeBroker().isExternalUserShell();
     }
 
     @Autowired(required = false)
@@ -181,6 +184,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         var resolver = resolvers.getIfAvailable();
         if (resolver != null) {
             terminalPlacementCapable = resolver::terminalCapable;
+            externalUserShellPlacementCapable = resolver::externalUserShellCapable;
         }
     }
 
@@ -2538,6 +2542,15 @@ public class ManagedAgentService implements UserMessagePolicy {
         approvalExecutable = approvalExecutable && (approvalSelection == null
                 || (!"auto".equals(approvalSelection.mode()) || harness.supportsAutoApproval())
                 && (approvalSelection.permissionRules() == null || harness.supportsPermissionRules()));
+        Boolean foregroundShell = foregroundShell(session, worktree);
+        boolean shellAllowed = maySubmit && Boolean.TRUE.equals(foregroundShell);
+        Boolean terminal = terminalEnabled.getAsBoolean()
+                ? shellAllowed && terminalPlacementCapable.test(session) : null;
+        Boolean userShell = terminal;
+        if (externalUserShellEnabled.getAsBoolean()) {
+            userShell = Boolean.TRUE.equals(terminal)
+                    || shellAllowed && externalUserShellPlacementCapable.test(session);
+        }
         return new WebShellSession(
                 session.sessionId(),
                 session.title(),
@@ -2557,9 +2570,9 @@ public class ManagedAgentService implements UserMessagePolicy {
                         hasArtifacts(session),
                         hasActions(session), maySubmit && approvalExecutable, close, keep, keep,
                         visible && lifecycleOwner && supportsDelete(session, retention),
-                        false, foregroundShell(session, worktree),
+                        false, foregroundShell,
                         visible && session.modelConfigDigest() == null && modelSelectionSupported && mayChangeContext,
-                        visible && approvalSupported && mayChangeContext && !Boolean.FALSE.equals(foregroundShell(session, worktree)),
+                        visible && approvalSupported && mayChangeContext && !Boolean.FALSE.equals(foregroundShell),
                         // Unbound Turns skip the Workspace admission conjuncts
                         // (requireSubmitterFacts only enforces them when bound),
                         // so an ACTIVE unbound Session advertises attachments
@@ -2573,14 +2586,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                         childAgentsCapability(session, worktree),
                         (session.workspace() == null || maySubmit) && supportsSideQueries(session),
                         (session.workspace() == null || maySubmit) && supportsSideQueries(session),
-                        // UI hint only; the relay re-runs the full admission on attach.
-                        // Null while the opt-in is off so both surfaces omit it alike.
-                        // Only advertise it for placements that can actually attach
-                        // (local-mount measured), not ssh/resident/extension ones.
-                        terminalEnabled.getAsBoolean()
-                                ? maySubmit && Boolean.TRUE.equals(foregroundShell(session, worktree))
-                                        && terminalPlacementCapable.test(session)
-                                : null,
+                        terminal, userShell,
                         // Registration refuses a Workspace-less Session (mayExecute
                         // requires a bound Workspace), so the capability must not
                         // advertise it there.

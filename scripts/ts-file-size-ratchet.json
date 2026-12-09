@@ -17,7 +17,7 @@
     "packages/cli/src/serve/server.ts": 5002,
     "packages/cli/src/ui/AppContainer.tsx": 5900,
     "packages/cli/src/ui/hooks/use-llm-stream.ts": 8587,
-    "packages/core/src/config/config.ts": 15108,
+    "packages/core/src/config/config.ts": 15109,
     "packages/core/src/core/client.ts": 6899,
     "packages/core/src/core/coreToolScheduler.ts": 9591,
     "packages/core/src/core/llm-chat.ts": 8530,

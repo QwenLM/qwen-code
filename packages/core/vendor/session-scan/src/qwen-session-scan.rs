@@ -7,6 +7,10 @@
 // malformed, or race-mutated file is marked `"fallback"` so TypeScript runs the
 // authoritative legacy reader without semantic drift.
 
+#[cfg(unix)]
+use std::cmp::Reverse;
+#[cfg(unix)]
+use std::collections::BinaryHeap;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
@@ -15,7 +19,7 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(unix)]
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Condvar};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -257,6 +261,21 @@ impl<'a> JsonParser<'a> {
     /// Parses and unescapes a JSON string. Fails on lone UTF-16 surrogates or
     /// malformed escapes so JS `JSON.parse` handles those edge cases identically.
     fn parse_string(&mut self) -> Result<String, ()> {
+        match self.parse_string_inner(false)? {
+            SearchTextValue::Clean(s) => Ok(s),
+            SearchTextValue::Segments(_) => Err(()),
+        }
+    }
+
+    /// Parses a JSON string for search text matching, splitting at lone UTF-16
+    /// surrogates into clean UTF-8 segments. Because Rust search only runs for
+    /// surrogate-free queries, no match can ever span across a lone surrogate.
+    fn parse_search_text_value(&mut self) -> Result<SearchTextValue, ()> {
+        self.parse_string_inner(true)
+    }
+
+    #[inline(always)]
+    fn parse_string_inner(&mut self, split_lone_surrogates: bool) -> Result<SearchTextValue, ()> {
         self.skip_ws();
         if self.peek() != Some(b'"') {
             return Err(());
@@ -264,23 +283,16 @@ impl<'a> JsonParser<'a> {
         self.i += 1;
         let start = self.i;
         // Fast path: no backslash before closing quote.
-        let mut scan = start;
-        while scan < self.b.len() {
-            let c = self.b[scan];
-            if c == b'"' {
-                let s = std::str::from_utf8(&self.b[start..scan]).map_err(|_| ())?;
-                self.i = scan + 1;
-                return Ok(s.to_string());
-            }
-            if c == b'\\' {
-                break;
-            }
-            if c < 0x20 {
-                return Err(());
-            }
-            scan += 1;
-        }
+        let scan = find_json_string_special(self.b, start);
         if scan >= self.b.len() {
+            return Err(());
+        }
+        if self.b[scan] == b'"' {
+            let s = std::str::from_utf8(&self.b[start..scan]).map_err(|_| ())?;
+            self.i = scan + 1;
+            return Ok(SearchTextValue::Clean(s.to_string()));
+        }
+        if self.b[scan] < 0x20 {
             return Err(());
         }
 
@@ -288,12 +300,19 @@ impl<'a> JsonParser<'a> {
         let prefix = std::str::from_utf8(&self.b[start..scan]).map_err(|_| ())?;
         out.push_str(prefix);
         self.i = scan;
+        let mut segments: Option<Vec<String>> = None;
 
         while self.i < self.b.len() {
             let c = self.b[self.i];
             if c == b'"' {
                 self.i += 1;
-                return Ok(out);
+                return match segments {
+                    None => Ok(SearchTextValue::Clean(out)),
+                    Some(mut segs) => {
+                        segs.push(out);
+                        Ok(SearchTextValue::Segments(segs))
+                    }
+                };
             }
             if c == b'\\' {
                 self.i += 1;
@@ -337,25 +356,40 @@ impl<'a> JsonParser<'a> {
                         self.i += 1;
                         let code = self.parse_hex4()?;
                         if (0xD800..=0xDBFF).contains(&code) {
-                            // High surrogate: must be followed by \uXXXX low surrogate.
-                            if self.i + 2 > self.b.len()
-                                || self.b[self.i] != b'\\'
-                                || self.b[self.i + 1] != b'u'
+                            let saved_i = self.i;
+                            let mut paired = None;
+                            if self.i + 6 <= self.b.len()
+                                && self.b[self.i] == b'\\'
+                                && self.b[self.i + 1] == b'u'
                             {
+                                self.i += 2;
+                                if let Ok(low) = self.parse_hex4() {
+                                    if (0xDC00..=0xDFFF).contains(&low) {
+                                        let cp = 0x10000
+                                            + (((code as u32 - 0xD800) << 10)
+                                                | (low as u32 - 0xDC00));
+                                        paired = char::from_u32(cp);
+                                    }
+                                }
+                            }
+                            if let Some(ch) = paired {
+                                out.push(ch);
+                            } else if split_lone_surrogates {
+                                self.i = saved_i;
+                                segments
+                                    .get_or_insert_with(Vec::new)
+                                    .push(std::mem::take(&mut out));
+                            } else {
                                 return Err(());
                             }
-                            self.i += 2;
-                            let low = self.parse_hex4()?;
-                            if !(0xDC00..=0xDFFF).contains(&low) {
-                                return Err(());
-                            }
-                            let cp =
-                                0x10000 + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
-                            let ch = char::from_u32(cp).ok_or(())?;
-                            out.push(ch);
                         } else if (0xDC00..=0xDFFF).contains(&code) {
-                            // Lone low surrogate -> fall back to JS.
-                            return Err(());
+                            if split_lone_surrogates {
+                                segments
+                                    .get_or_insert_with(Vec::new)
+                                    .push(std::mem::take(&mut out));
+                            } else {
+                                return Err(());
+                            }
                         } else {
                             let ch = char::from_u32(code as u32).ok_or(())?;
                             out.push(ch);
@@ -366,15 +400,8 @@ impl<'a> JsonParser<'a> {
             } else if c < 0x20 {
                 return Err(());
             } else {
-                // Copy run of plain UTF-8 bytes up to next quote, backslash, or control byte.
                 let run_start = self.i;
-                while self.i < self.b.len() {
-                    let b = self.b[self.i];
-                    if b == b'"' || b == b'\\' || b < 0x20 {
-                        break;
-                    }
-                    self.i += 1;
-                }
+                self.i = find_json_string_special(self.b, self.i);
                 let seg = std::str::from_utf8(&self.b[run_start..self.i]).map_err(|_| ())?;
                 out.push_str(seg);
             }
@@ -408,6 +435,10 @@ impl<'a> JsonParser<'a> {
         }
         self.i += 1;
         while self.i < self.b.len() {
+            self.i = find_json_string_special(self.b, self.i);
+            if self.i >= self.b.len() {
+                return Err(());
+            }
             let c = self.b[self.i];
             if c == b'"' {
                 self.i += 1;
@@ -426,10 +457,8 @@ impl<'a> JsonParser<'a> {
                     }
                     _ => return Err(()),
                 }
-            } else if c < 0x20 {
-                return Err(());
             } else {
-                self.i += 1;
+                return Err(());
             }
         }
         Err(())
@@ -5240,6 +5269,13 @@ fn cmd_verify_prefix(
 
 const SEARCH_READ_BUF_SIZE: usize = 256 * 1024;
 const MAX_SEARCH_LINE_BYTES: usize = 64 * 1024 * 1024;
+const PREFILTER_MAX_NEEDLE_BYTES: usize = 64;
+#[cfg(unix)]
+const SEARCH_PARALLEL_FILE_MIN_BYTES: u64 = 8 * 1024 * 1024;
+#[cfg(unix)]
+const SEARCH_PROBE_BYTES: u64 = 2 * 1024 * 1024;
+#[cfg(unix)]
+const SEARCH_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 const USER_PROMPT_SUBMIT_CONTEXT_OPEN: &str = "<qwen:user-prompt-submit-context>";
 const USER_PROMPT_SUBMIT_CONTEXT_CLOSE: &str = "</qwen:user-prompt-submit-context>";
 
@@ -5354,6 +5390,44 @@ fn has_zero_byte(x: u64) -> bool {
 }
 
 #[inline(always)]
+fn eq_byte_mask_u64(w: u64, splat: u64) -> u64 {
+    let x = w ^ splat;
+    x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
+}
+
+/// Finds the next `"`, `\`, or control byte `< 0x20` inside a JSON string using 8-byte SWAR.
+#[inline(always)]
+fn find_json_string_special(b: &[u8], mut i: usize) -> usize {
+    const QUOTE_MASK: u64 = 0x2222_2222_2222_2222;
+    const SLASH_MASK: u64 = 0x5C5C_5C5C_5C5C_5C5C;
+    const CTRL_SUB: u64 = 0x2020_2020_2020_2020;
+    const HIGH_BITS: u64 = 0x8080_8080_8080_8080;
+    let len = b.len();
+    while i + 8 <= len {
+        let chunk = u64::from_ne_bytes([
+            b[i], b[i + 1], b[i + 2], b[i + 3], b[i + 4], b[i + 5], b[i + 6], b[i + 7],
+        ]);
+        // Any byte >= 0x20 cannot borrow when subtracting 0x20, so the
+        // control-byte test has zero false positives or false negatives.
+        if has_zero_byte(chunk ^ QUOTE_MASK)
+            || has_zero_byte(chunk ^ SLASH_MASK)
+            || (chunk.wrapping_sub(CTRL_SUB) & !chunk & HIGH_BITS) != 0
+        {
+            break;
+        }
+        i += 8;
+    }
+    while i < len {
+        let c = b[i];
+        if c == b'"' || c == b'\\' || c < 0x20 {
+            return i;
+        }
+        i += 1;
+    }
+    len
+}
+
+#[inline(always)]
 fn find_byte_swar(b: &[u8], mut i: usize, target: u8) -> Option<usize> {
     let mask = u64::from_ne_bytes([target; 8]);
     let len = b.len();
@@ -5451,6 +5525,795 @@ fn find_line_break(b: &[u8], mut i: usize) -> usize {
     len
 }
 
+#[inline(always)]
+fn find_last_line_break(b: &[u8]) -> Option<usize> {
+    const LF_MASK: u64 = 0x0A0A_0A0A_0A0A_0A0A;
+    const CR_MASK: u64 = 0x0D0D_0D0D_0D0D_0D0D;
+    let mut i = b.len();
+    while i >= 8 {
+        let s = i - 8;
+        let chunk = u64::from_ne_bytes([
+            b[s], b[s + 1], b[s + 2], b[s + 3], b[s + 4], b[s + 5], b[s + 6], b[s + 7],
+        ]);
+        if has_zero_byte(chunk ^ LF_MASK) || has_zero_byte(chunk ^ CR_MASK) {
+            break;
+        }
+        i = s;
+    }
+    while i > 0 {
+        i -= 1;
+        let c = b[i];
+        if c == b'\n' || c == b'\r' {
+            return Some(i);
+        }
+    }
+    None
+}
+
+// ---------- Sound Byte-Level Prefilter (Zero False Negatives) ----------
+
+/// Exhaustively verified across all 1,114,112 Unicode code points against V8
+/// `toLowerCase()` + `ς → σ`: no distinct code point folds into these ranges,
+/// and no non-`\u` JSON escape can synthesize printable ASCII outside `"`, `\`, `/`.
+#[inline]
+fn is_safe_prefilter_char(c: char) -> bool {
+    if c.is_ascii() {
+        let b = c as u8;
+        return (0x21..=0x7E).contains(&b) && b != b'"' && b != b'\\' && b != b'/';
+    }
+    let cp = c as u32;
+    matches!(
+        cp,
+        0x3040..=0x309F
+            | 0x30A0..=0x30FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7A3
+            | 0x1F300..=0x1FAFF
+    )
+}
+
+#[inline]
+fn prefilter_byte_rarity(b: u8) -> usize {
+    if b >= 0x80 {
+        return 100;
+    }
+    match b {
+        b'e' | b't' | b'a' | b'o' | b'i' | b'n' | b's' | b'r' => 10,
+        b'u' | b'c' | b'l' | b'd' | b'h' => 22,
+        b'a'..=b'z' => 42,
+        _ => 65,
+    }
+}
+
+#[inline(always)]
+fn matches_needle_at(hay: &[u8], start: usize, needle: &[u8], is_alpha: &[bool]) -> bool {
+    let nlen = needle.len();
+    if start + nlen > hay.len() {
+        return false;
+    }
+    let slice = &hay[start..start + nlen];
+    for j in 0..nlen {
+        let b = slice[j];
+        let want = needle[j];
+        if is_alpha[j] {
+            if (b | 0x20) != want {
+                return false;
+            }
+        } else if b != want {
+            return false;
+        }
+    }
+    true
+}
+
+fn prefilter_may_match_scalar(
+    hay: &[u8],
+    needle: &[u8],
+    is_alpha: &[bool],
+    has_i: bool,
+    has_k: bool,
+) -> bool {
+    let len = hay.len();
+    let nlen = needle.len();
+    let n0 = needle[0];
+    let n0_alpha = is_alpha[0];
+    let mut i = 0usize;
+    while i < len {
+        let b = hay[i];
+        if b == b'\\' && i + 1 < len && hay[i + 1] == b'u' {
+            return true;
+        }
+        if has_i && b == 0xC4 && i + 1 < len && hay[i + 1] == 0xB0 {
+            return true;
+        }
+        if has_k && b == 0xE2 && i + 2 < len && hay[i + 1] == 0x84 && hay[i + 2] == 0xAA {
+            return true;
+        }
+        let head_ok = if n0_alpha { (b | 0x20) == n0 } else { b == n0 };
+        if head_ok && i + nlen <= len && matches_needle_at(hay, i, needle, is_alpha) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn prefilter_may_match_swar(
+    hay: &[u8],
+    needle: &[u8],
+    is_alpha: &[bool],
+    anchor0: usize,
+    has_i: bool,
+    has_k: bool,
+) -> bool {
+    let len = hay.len();
+    let nlen = needle.len();
+    if len < 8 {
+        return prefilter_may_match_scalar(hay, needle, is_alpha, has_i, has_k);
+    }
+
+    const BS_MASK: u64 = 0x5C5C_5C5C_5C5C_5C5C;
+    const U_MASK: u64 = 0x7575_7575_7575_7575;
+    const OR20: u64 = 0x2020_2020_2020_2020;
+    const C4_MASK: u64 = 0xC4C4_C4C4_C4C4_C4C4;
+    const B0_MASK: u64 = 0xB0B0_B0B0_B0B0_B0B0;
+    const E2_MASK: u64 = 0xE2E2_E2E2_E2E2_E2E2;
+    const B84_MASK: u64 = 0x8484_8484_8484_8484;
+
+    let a0_splat = u64::from_le_bytes([needle[anchor0]; 8]);
+    let a0_alpha = is_alpha[anchor0];
+    let has_pair = nlen >= 2;
+    let a1_splat = if has_pair {
+        u64::from_le_bytes([needle[anchor0 + 1]; 8])
+    } else {
+        0
+    };
+    let a1_alpha = if has_pair { is_alpha[anchor0 + 1] } else { false };
+
+    let mut prev_bs = false;
+    let mut prev_a0 = false;
+    let mut prev_c4 = false;
+    let mut prev_e2 = false;
+    let mut i = 0usize;
+
+    while i + 8 <= len {
+        let w = u64::from_le_bytes([
+            hay[i], hay[i + 1], hay[i + 2], hay[i + 3], hay[i + 4], hay[i + 5], hay[i + 6],
+            hay[i + 7],
+        ]);
+
+        let m_bs = eq_byte_mask_u64(w, BS_MASK);
+        let m_u = eq_byte_mask_u64(w, U_MASK);
+        if ((m_bs << 8) | if prev_bs { 0x80 } else { 0 }) & m_u != 0 {
+            return true;
+        }
+        prev_bs = (m_bs >> 56) != 0;
+
+        if has_i {
+            let m_c4 = eq_byte_mask_u64(w, C4_MASK);
+            let m_b0 = eq_byte_mask_u64(w, B0_MASK);
+            if ((m_c4 << 8) | if prev_c4 { 0x80 } else { 0 }) & m_b0 != 0 {
+                return true;
+            }
+            prev_c4 = (m_c4 >> 56) != 0;
+        }
+
+        if has_k {
+            let m_e2 = eq_byte_mask_u64(w, E2_MASK);
+            let m_84 = eq_byte_mask_u64(w, B84_MASK);
+            let mut mk = ((m_e2 << 8) | if prev_e2 { 0x80 } else { 0 }) & m_84;
+            prev_e2 = (m_e2 >> 56) != 0;
+            while mk != 0 {
+                let lane = (mk.trailing_zeros() / 8) as usize;
+                let pos84 = i + lane;
+                if pos84 + 1 < len && hay[pos84 + 1] == 0xAA {
+                    return true;
+                }
+                mk &= mk - 1;
+            }
+        }
+
+        let w0 = if a0_alpha { w | OR20 } else { w };
+        let m0 = eq_byte_mask_u64(w0, a0_splat);
+        if !has_pair {
+            if m0 != 0 {
+                return true;
+            }
+        } else {
+            let w1 = if a1_alpha { w | OR20 } else { w };
+            let m1 = eq_byte_mask_u64(w1, a1_splat);
+            let mut mp = ((m0 << 8) | if prev_a0 { 0x80 } else { 0 }) & m1;
+            prev_a0 = (m0 >> 56) != 0;
+            while mp != 0 {
+                let lane = (mp.trailing_zeros() / 8) as usize;
+                let pos1 = i + lane;
+                if pos1 >= anchor0 + 1 {
+                    let cand = pos1 - (anchor0 + 1);
+                    if cand + nlen <= len && matches_needle_at(hay, cand, needle, is_alpha) {
+                        return true;
+                    }
+                }
+                mp &= mp - 1;
+            }
+        }
+
+        i += 8;
+    }
+
+    let overlap = nlen.max(3) - 1;
+    let tail_start = i.saturating_sub(overlap);
+    prefilter_may_match_scalar(&hay[tail_start..], needle, is_alpha, has_i, has_k)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn prefilter_may_match_avx2(
+    hay: &[u8],
+    needle: &[u8],
+    is_alpha: &[bool],
+    anchor0: usize,
+    has_i: bool,
+    has_k: bool,
+) -> bool {
+    use std::arch::x86_64::*;
+
+    let len = hay.len();
+    let nlen = needle.len();
+    if len < 32 {
+        return prefilter_may_match_swar(hay, needle, is_alpha, anchor0, has_i, has_k);
+    }
+
+    let v_bs = _mm256_set1_epi8(b'\\' as i8);
+    let v_u = _mm256_set1_epi8(b'u' as i8);
+    let v_20 = _mm256_set1_epi8(0x20);
+    let v_zero = _mm256_setzero_si256();
+    let v_a0 = _mm256_set1_epi8(needle[anchor0] as i8);
+    let v_or0 = if is_alpha[anchor0] { v_20 } else { v_zero };
+
+    let mut i = 0usize;
+    if nlen >= 2 && !has_i && !has_k {
+        let v_a1 = _mm256_set1_epi8(needle[anchor0 + 1] as i8);
+        let v_or1 = if is_alpha[anchor0 + 1] { v_20 } else { v_zero };
+        let mut prev_bs = 0u32;
+        let mut prev_a0 = 0u32;
+
+        while i + 32 <= len {
+            let chunk = _mm256_loadu_si256(hay.as_ptr().add(i) as *const __m256i);
+            let m_bs = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_bs)) as u32;
+            let m_u = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_u)) as u32;
+            let m_bsu = ((m_bs << 1) | prev_bs) & m_u;
+            prev_bs = m_bs >> 31;
+
+            let m0 =
+                _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_or_si256(chunk, v_or0), v_a0)) as u32;
+            let m1 =
+                _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_or_si256(chunk, v_or1), v_a1)) as u32;
+            let mut mp = ((m0 << 1) | prev_a0) & m1;
+            prev_a0 = m0 >> 31;
+
+            if (m_bsu | mp) != 0 {
+                if m_bsu != 0 {
+                    return true;
+                }
+                while mp != 0 {
+                    let tz = mp.trailing_zeros() as usize;
+                    let pos1 = i + tz;
+                    if pos1 >= anchor0 + 1 {
+                        let cand = pos1 - (anchor0 + 1);
+                        if cand + nlen <= len && matches_needle_at(hay, cand, needle, is_alpha) {
+                            return true;
+                        }
+                    }
+                    mp &= mp - 1;
+                }
+            }
+            i += 32;
+        }
+    } else if nlen >= 2 {
+        let v_a1 = _mm256_set1_epi8(needle[anchor0 + 1] as i8);
+        let v_or1 = if is_alpha[anchor0 + 1] { v_20 } else { v_zero };
+        let v_c4 = _mm256_set1_epi8(0xC4u8 as i8);
+        let v_b0 = _mm256_set1_epi8(0xB0u8 as i8);
+        let v_e2 = _mm256_set1_epi8(0xE2u8 as i8);
+        let v_84 = _mm256_set1_epi8(0x84u8 as i8);
+        let mut prev_bs = 0u32;
+        let mut prev_a0 = 0u32;
+        let mut prev_c4 = 0u32;
+        let mut prev_e2 = 0u32;
+
+        while i + 32 <= len {
+            let chunk = _mm256_loadu_si256(hay.as_ptr().add(i) as *const __m256i);
+            let m_bs = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_bs)) as u32;
+            let m_u = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_u)) as u32;
+            let m_bsu = ((m_bs << 1) | prev_bs) & m_u;
+            prev_bs = m_bs >> 31;
+
+            let m_i = if has_i {
+                let m_c4 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_c4)) as u32;
+                let m_b0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_b0)) as u32;
+                let r = ((m_c4 << 1) | prev_c4) & m_b0;
+                prev_c4 = m_c4 >> 31;
+                r
+            } else {
+                0
+            };
+
+            let mut mk = if has_k {
+                let m_e2 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_e2)) as u32;
+                let m_84 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_84)) as u32;
+                let r = ((m_e2 << 1) | prev_e2) & m_84;
+                prev_e2 = m_e2 >> 31;
+                r
+            } else {
+                0
+            };
+
+            let m0 =
+                _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_or_si256(chunk, v_or0), v_a0)) as u32;
+            let m1 =
+                _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_or_si256(chunk, v_or1), v_a1)) as u32;
+            let mut mp = ((m0 << 1) | prev_a0) & m1;
+            prev_a0 = m0 >> 31;
+
+            if (m_bsu | m_i | mk | mp) != 0 {
+                if (m_bsu | m_i) != 0 {
+                    return true;
+                }
+                while mk != 0 {
+                    let tz = mk.trailing_zeros() as usize;
+                    let pos84 = i + tz;
+                    if pos84 + 1 < len && hay[pos84 + 1] == 0xAA {
+                        return true;
+                    }
+                    mk &= mk - 1;
+                }
+                while mp != 0 {
+                    let tz = mp.trailing_zeros() as usize;
+                    let pos1 = i + tz;
+                    if pos1 >= anchor0 + 1 {
+                        let cand = pos1 - (anchor0 + 1);
+                        if cand + nlen <= len && matches_needle_at(hay, cand, needle, is_alpha) {
+                            return true;
+                        }
+                    }
+                    mp &= mp - 1;
+                }
+            }
+            i += 32;
+        }
+    } else {
+        let v_c4 = _mm256_set1_epi8(0xC4u8 as i8);
+        let v_b0 = _mm256_set1_epi8(0xB0u8 as i8);
+        let v_e2 = _mm256_set1_epi8(0xE2u8 as i8);
+        let v_84 = _mm256_set1_epi8(0x84u8 as i8);
+        let mut prev_bs = 0u32;
+        let mut prev_c4 = 0u32;
+        let mut prev_e2 = 0u32;
+
+        while i + 32 <= len {
+            let chunk = _mm256_loadu_si256(hay.as_ptr().add(i) as *const __m256i);
+            let m_bs = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_bs)) as u32;
+            let m_u = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_u)) as u32;
+            let m_bsu = ((m_bs << 1) | prev_bs) & m_u;
+            prev_bs = m_bs >> 31;
+
+            let m0 =
+                _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_or_si256(chunk, v_or0), v_a0)) as u32;
+            if (m_bsu | m0) != 0 {
+                return true;
+            }
+            if has_i {
+                let m_c4 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_c4)) as u32;
+                let m_b0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_b0)) as u32;
+                if (((m_c4 << 1) | prev_c4) & m_b0) != 0 {
+                    return true;
+                }
+                prev_c4 = m_c4 >> 31;
+            }
+            if has_k {
+                let m_e2 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_e2)) as u32;
+                let m_84 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_84)) as u32;
+                let mut mk = ((m_e2 << 1) | prev_e2) & m_84;
+                prev_e2 = m_e2 >> 31;
+                while mk != 0 {
+                    let tz = mk.trailing_zeros() as usize;
+                    let pos84 = i + tz;
+                    if pos84 + 1 < len && hay[pos84 + 1] == 0xAA {
+                        return true;
+                    }
+                    mk &= mk - 1;
+                }
+            }
+            i += 32;
+        }
+    }
+
+    let overlap = nlen.max(3) - 1;
+    let tail_start = i.saturating_sub(overlap);
+    prefilter_may_match_scalar(&hay[tail_start..], needle, is_alpha, has_i, has_k)
+}
+
+/// Single-pass check returning `true` iff `tail` contains `\u`, OR contains BOTH
+/// `"type"` and (`"user"` or `"assistant"`). Used to skip `verify_disqualified_tail`
+/// on ~98% of non-searchable `system:*` and `tool_result` lines in one memory pass.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn tail_may_override_or_glue_avx2(tail: &[u8]) -> bool {
+    use std::arch::x86_64::*;
+
+    let len = tail.len();
+    let v_bs = _mm256_set1_epi8(b'\\' as i8);
+    let v_u = _mm256_set1_epi8(b'u' as i8);
+    let v_a = _mm256_set1_epi8(b'a' as i8);
+    let v_s = _mm256_set1_epi8(b's' as i8);
+    let v_t = _mm256_set1_epi8(b't' as i8);
+    let v_y = _mm256_set1_epi8(b'y' as i8);
+
+    let mut prev_bs = 0u32;
+    let mut prev_ua = 0u32;
+    let mut prev_t = 0u32;
+    let mut saw_ua = false;
+    let mut saw_type = false;
+    let mut i = 0usize;
+
+    while i + 32 <= len {
+        let chunk = _mm256_loadu_si256(tail.as_ptr().add(i) as *const __m256i);
+        let m_bs = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_bs)) as u32;
+        let m_u = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_u)) as u32;
+        let m_bsu = ((m_bs << 1) | prev_bs) & m_u;
+        prev_bs = m_bs >> 31;
+
+        let m_ua = if saw_ua {
+            0
+        } else {
+            let m_a = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_a)) as u32;
+            let m_s = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_s)) as u32;
+            let m_u_or_a = m_u | m_a;
+            let r = ((m_u_or_a << 1) | prev_ua) & m_s;
+            prev_ua = m_u_or_a >> 31;
+            r
+        };
+
+        let m_ty = if saw_type {
+            0
+        } else {
+            let m_t = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_t)) as u32;
+            let m_y = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, v_y)) as u32;
+            let r = ((m_t << 1) | prev_t) & m_y;
+            prev_t = m_t >> 31;
+            r
+        };
+
+        if (m_bsu | m_ua | m_ty) != 0 {
+            if m_bsu != 0 {
+                return true;
+            }
+            let mut m = m_ua;
+            while m != 0 {
+                let pos_s = i + m.trailing_zeros() as usize;
+                if pos_s >= 2 {
+                    let cand = pos_s - 2;
+                    if (cand + 6 <= len && &tail[cand..cand + 6] == b"\"user\"")
+                        || (cand + 11 <= len && &tail[cand..cand + 11] == b"\"assistant\"")
+                    {
+                        saw_ua = true;
+                        if saw_type {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+                m &= m - 1;
+            }
+            let mut mt = m_ty;
+            while mt != 0 {
+                let pos_y = i + mt.trailing_zeros() as usize;
+                if pos_y >= 2 {
+                    let cand = pos_y - 2;
+                    if cand + 6 <= len && &tail[cand..cand + 6] == b"\"type\"" {
+                        saw_type = true;
+                        if saw_ua {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+                mt &= mt - 1;
+            }
+        }
+        i += 32;
+    }
+
+    let rem = &tail[i.saturating_sub(10)..];
+    if contains_bytes_anchored(rem, b"\\u", 0) {
+        return true;
+    }
+    if !saw_ua
+        && (contains_bytes_anchored(rem, b"\"user\"", 1)
+            || contains_bytes_anchored(rem, b"\"assistant\"", 1))
+    {
+        saw_ua = true;
+    }
+    if !saw_type && contains_bytes_anchored(rem, b"\"type\"", 1) {
+        saw_type = true;
+    }
+    saw_ua && saw_type
+}
+
+fn tail_may_override_or_glue_swar(tail: &[u8]) -> bool {
+    let len = tail.len();
+    const BS_MASK: u64 = 0x5C5C_5C5C_5C5C_5C5C;
+    const U_MASK: u64 = 0x7575_7575_7575_7575;
+    const A_MASK: u64 = 0x6161_6161_6161_6161;
+    const S_MASK: u64 = 0x7373_7373_7373_7373;
+    const T_MASK: u64 = 0x7474_7474_7474_7474;
+    const Y_MASK: u64 = 0x7979_7979_7979_7979;
+
+    let mut prev_bs = false;
+    let mut prev_ua = false;
+    let mut prev_t = false;
+    let mut saw_ua = false;
+    let mut saw_type = false;
+    let mut i = 0usize;
+
+    while i + 8 <= len {
+        let w = u64::from_le_bytes([
+            tail[i], tail[i + 1], tail[i + 2], tail[i + 3], tail[i + 4], tail[i + 5], tail[i + 6],
+            tail[i + 7],
+        ]);
+        let m_bs = eq_byte_mask_u64(w, BS_MASK);
+        let m_u = eq_byte_mask_u64(w, U_MASK);
+        if ((m_bs << 8) | if prev_bs { 0x80 } else { 0 }) & m_u != 0 {
+            return true;
+        }
+        prev_bs = (m_bs >> 56) != 0;
+
+        if !saw_ua {
+            let m_u_or_a = m_u | eq_byte_mask_u64(w, A_MASK);
+            let m_s = eq_byte_mask_u64(w, S_MASK);
+            let mut m = ((m_u_or_a << 8) | if prev_ua { 0x80 } else { 0 }) & m_s;
+            prev_ua = (m_u_or_a >> 56) != 0;
+            while m != 0 {
+                let pos_s = i + (m.trailing_zeros() / 8) as usize;
+                if pos_s >= 2 {
+                    let cand = pos_s - 2;
+                    if (cand + 6 <= len && &tail[cand..cand + 6] == b"\"user\"")
+                        || (cand + 11 <= len && &tail[cand..cand + 11] == b"\"assistant\"")
+                    {
+                        saw_ua = true;
+                        if saw_type {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+                m &= m - 1;
+            }
+        }
+
+        if !saw_type {
+            let m_t = eq_byte_mask_u64(w, T_MASK);
+            let m_y = eq_byte_mask_u64(w, Y_MASK);
+            let mut mt = ((m_t << 8) | if prev_t { 0x80 } else { 0 }) & m_y;
+            prev_t = (m_t >> 56) != 0;
+            while mt != 0 {
+                let pos_y = i + (mt.trailing_zeros() / 8) as usize;
+                if pos_y >= 2 {
+                    let cand = pos_y - 2;
+                    if cand + 6 <= len && &tail[cand..cand + 6] == b"\"type\"" {
+                        saw_type = true;
+                        if saw_ua {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+                mt &= mt - 1;
+            }
+        }
+        i += 8;
+    }
+
+    let rem = &tail[i.saturating_sub(10)..];
+    if contains_bytes_anchored(rem, b"\\u", 0) {
+        return true;
+    }
+    if !saw_ua
+        && (contains_bytes_anchored(rem, b"\"user\"", 1)
+            || contains_bytes_anchored(rem, b"\"assistant\"", 1))
+    {
+        saw_ua = true;
+    }
+    if !saw_type && contains_bytes_anchored(rem, b"\"type\"", 1) {
+        saw_type = true;
+    }
+    saw_ua && saw_type
+}
+
+#[inline]
+fn tail_may_override_or_glue(tail: &[u8], use_avx2: bool) -> bool {
+    if tail.len() < 2 {
+        return false;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if use_avx2 && tail.len() >= 32 {
+        return unsafe { tail_may_override_or_glue_avx2(tail) };
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = use_avx2;
+    tail_may_override_or_glue_swar(tail)
+}
+
+enum QueryPrefilter {
+    None {
+        use_avx2: bool,
+    },
+    Needle {
+        bytes: Vec<u8>,
+        is_alpha: Vec<bool>,
+        anchor0: usize,
+        has_i: bool,
+        has_k: bool,
+        use_avx2: bool,
+    },
+}
+
+impl QueryPrefilter {
+    fn from_folded_query(folded_query: &str) -> Self {
+        #[cfg(target_arch = "x86_64")]
+        let use_avx2 = std::is_x86_feature_detected!("avx2");
+        #[cfg(not(target_arch = "x86_64"))]
+        let use_avx2 = false;
+
+        let mut best_bytes: Vec<u8> = Vec::new();
+        let mut best_score: usize = 0;
+
+        let mut cur_bytes: Vec<u8> = Vec::new();
+        let consider = |run: &[u8], best_bytes: &mut Vec<u8>, best_score: &mut usize| {
+            if run.is_empty() {
+                return;
+            }
+            let pair_bonus = if run.len() >= 2 {
+                let mut best_pair = 0usize;
+                for k in 0..run.len() - 1 {
+                    let r = prefilter_byte_rarity(run[k]) + prefilter_byte_rarity(run[k + 1]);
+                    if r > best_pair {
+                        best_pair = r;
+                    }
+                }
+                1000 + best_pair
+            } else {
+                prefilter_byte_rarity(run[0])
+            };
+            let score = pair_bonus + run.len().min(12) * 12;
+            if score > *best_score {
+                *best_score = score;
+                best_bytes.clear();
+                best_bytes.extend_from_slice(run);
+            }
+        };
+
+        for token in folded_query.split(' ') {
+            cur_bytes.clear();
+            let mut ch_buf = [0u8; 4];
+            for c in token.chars() {
+                if is_safe_prefilter_char(c) {
+                    let enc = c.encode_utf8(&mut ch_buf).as_bytes();
+                    if cur_bytes.len() + enc.len() > PREFILTER_MAX_NEEDLE_BYTES {
+                        consider(&cur_bytes, &mut best_bytes, &mut best_score);
+                        cur_bytes.clear();
+                    }
+                    cur_bytes.extend_from_slice(enc);
+                } else {
+                    consider(&cur_bytes, &mut best_bytes, &mut best_score);
+                    cur_bytes.clear();
+                }
+            }
+            consider(&cur_bytes, &mut best_bytes, &mut best_score);
+        }
+
+        if best_bytes.is_empty() {
+            return QueryPrefilter::None { use_avx2 };
+        }
+
+        let is_alpha: Vec<bool> = best_bytes
+            .iter()
+            .map(|&b| b.is_ascii_lowercase())
+            .collect();
+        let has_i = best_bytes.contains(&b'i');
+        let has_k = best_bytes.contains(&b'k');
+        let mut anchor0 = 0usize;
+        if best_bytes.len() >= 2 {
+            let mut best_pair = 0usize;
+            for k in 0..best_bytes.len() - 1 {
+                let r = prefilter_byte_rarity(best_bytes[k])
+                    + prefilter_byte_rarity(best_bytes[k + 1]);
+                if r > best_pair {
+                    best_pair = r;
+                    anchor0 = k;
+                }
+            }
+        }
+
+        QueryPrefilter::Needle {
+            bytes: best_bytes,
+            is_alpha,
+            anchor0,
+            has_i,
+            has_k,
+            use_avx2,
+        }
+    }
+
+    #[inline]
+    fn is_active(&self) -> bool {
+        matches!(self, QueryPrefilter::Needle { .. })
+    }
+
+    #[inline]
+    fn use_avx2(&self) -> bool {
+        match self {
+            QueryPrefilter::None { use_avx2 } | QueryPrefilter::Needle { use_avx2, .. } => {
+                *use_avx2
+            }
+        }
+    }
+
+    #[inline]
+    fn overlap_bytes(&self) -> usize {
+        match self {
+            QueryPrefilter::None { .. } => 0,
+            QueryPrefilter::Needle { bytes, .. } => bytes.len().max(3) - 1,
+        }
+    }
+
+    #[inline]
+    fn may_match(&self, hay: &[u8]) -> bool {
+        match self {
+            QueryPrefilter::None { .. } => true,
+            QueryPrefilter::Needle {
+                bytes,
+                is_alpha,
+                anchor0,
+                has_i,
+                has_k,
+                use_avx2,
+            } => {
+                if hay.is_empty() {
+                    return false;
+                }
+                #[cfg(target_arch = "x86_64")]
+                if *use_avx2 && hay.len() >= 32 {
+                    return unsafe {
+                        prefilter_may_match_avx2(hay, bytes, is_alpha, *anchor0, *has_i, *has_k)
+                    };
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                let _ = use_avx2;
+                prefilter_may_match_swar(hay, bytes, is_alpha, *anchor0, *has_i, *has_k)
+            }
+        }
+    }
+
+    #[inline]
+    fn boundary_may_match(&self, prefix: &[u8], suffix: &[u8]) -> bool {
+        let overlap = self.overlap_bytes();
+        if overlap == 0 {
+            return true;
+        }
+        if prefix.is_empty() || suffix.is_empty() {
+            return false;
+        }
+        let p_len = prefix.len().min(overlap);
+        let s_len = suffix.len().min(overlap);
+        let mut buf = [0u8; PREFILTER_MAX_NEEDLE_BYTES * 2];
+        buf[..p_len].copy_from_slice(&prefix[prefix.len() - p_len..]);
+        buf[p_len..p_len + s_len].copy_from_slice(&suffix[..s_len]);
+        self.may_match(&buf[..p_len + s_len])
+    }
+}
+
 /// Verifies that the remainder of a JSON object line (starting inside top-level
 /// depth 1 right after a disqualifying `"type"` or `"subtype"` value) is a single
 /// top-level object with no trailing glued objects and no duplicate/escaped
@@ -5529,10 +6392,66 @@ fn verify_disqualified_tail(b: &[u8], start: usize) -> bool {
     false
 }
 
+/// Mirrors `recoverObjectsFromLine` in `jsonl-utils.ts`: returns `false` only
+/// when no balanced top-level `{...}` object exists in `b`, guaranteeing that
+/// `jsonl.parseLineTolerant` yields `[]`.
+fn line_has_complete_top_level_object(b: &[u8]) -> bool {
+    let mut depth: isize = 0;
+    let mut in_string = false;
+    let mut escape = false;
+    let mut start_set = false;
+    let mut i = 0usize;
+    let len = b.len();
+
+    while i < len {
+        if in_string {
+            if escape {
+                escape = false;
+                i += 1;
+                continue;
+            }
+            i = find_quote_or_backslash(b, i);
+            if i >= len {
+                break;
+            }
+            if b[i] == b'\\' {
+                escape = true;
+            } else {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        let c = b[i];
+        match c {
+            b'"' => in_string = true,
+            b'{' => {
+                if depth == 0 {
+                    start_set = true;
+                }
+                depth += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                if depth == 0 && start_set {
+                    return true;
+                } else if depth < 0 {
+                    depth = 0;
+                    start_set = false;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Fast zero-allocation reject for non-searchable lines (`system`, `tool_result`,
-/// or records with `subtype`), which account for ~95% of real transcript bytes.
-/// Returns `true` only when the line is provably a single non-searchable object.
-fn try_fast_skip_non_searchable(trimmed: &[u8]) -> bool {
+/// or records with `subtype`), which account for ~96% of real transcript bytes.
+/// Returns `true` only when the line cannot yield any searchable `user`/`assistant`
+/// record under `jsonl.parseLineTolerant`.
+fn try_fast_skip_non_searchable(trimmed: &[u8], use_avx2: bool) -> bool {
     if trimmed.len() < 2 || trimmed[0] != b'{' || trimmed[trimmed.len() - 1] != b'}' {
         return false;
     }
@@ -5588,6 +6507,13 @@ fn try_fast_skip_non_searchable(trimmed: &[u8]) -> bool {
         }
 
         if disqualified {
+            let tail = &trimmed[p.i..];
+            // A disqualified record can only yield a searchable user/assistant record
+            // (via duplicate/escaped "type" override or a glued second object) if the
+            // remaining bytes contain `\u` OR both `"type"` and `"user"`/`"assistant"`.
+            if !tail_may_override_or_glue(tail, use_avx2) {
+                return true;
+            }
             return verify_disqualified_tail(trimmed, p.i);
         }
 
@@ -5600,6 +6526,11 @@ fn try_fast_skip_non_searchable(trimmed: &[u8]) -> bool {
     false
 }
 
+enum SearchTextValue {
+    Clean(String),
+    Segments(Vec<String>),
+}
+
 #[derive(Default)]
 struct SearchRecord {
     session_id: Option<String>,
@@ -5608,14 +6539,19 @@ struct SearchRecord {
     has_subtype: bool,
     system_payload_is_object: bool,
     system_payload_has_hook_context_str: bool,
-    system_payload_display_text: Option<String>,
+    system_payload_display_text: Option<SearchTextValue>,
     total_parts: usize,
-    text_parts: Vec<(usize, String)>,
+    text_parts: Vec<(usize, SearchTextValue)>,
+}
+
+enum ParseSearchErr {
+    DepthLimit,
+    Malformed,
 }
 
 fn parse_search_system_payload(
     p: &mut JsonParser<'_>,
-) -> Result<(bool, bool, Option<String>), ()> {
+) -> Result<(bool, bool, Option<SearchTextValue>), ()> {
     p.skip_ws();
     if p.peek() != Some(b'{') {
         p.skip_value(1)?;
@@ -5623,7 +6559,7 @@ fn parse_search_system_payload(
     }
     p.i += 1;
     let mut has_hook_context_str = false;
-    let mut display_text: Option<String> = None;
+    let mut display_text: Option<SearchTextValue> = None;
     p.skip_ws();
     if p.peek() == Some(b'}') {
         p.i += 1;
@@ -5645,7 +6581,7 @@ fn parse_search_system_payload(
             }
             "displayText" => {
                 if p.peek() == Some(b'"') {
-                    display_text = Some(p.parse_string()?);
+                    display_text = Some(p.parse_search_text_value()?);
                 } else {
                     display_text = None;
                     p.skip_value(2)?;
@@ -5667,7 +6603,7 @@ fn parse_search_system_payload(
 
 fn parse_search_message_parts(
     p: &mut JsonParser<'_>,
-) -> Result<(usize, Vec<(usize, String)>), ()> {
+) -> Result<(usize, Vec<(usize, SearchTextValue)>), ()> {
     p.skip_ws();
     if p.peek() != Some(b'{') {
         p.skip_value(1)?;
@@ -5675,7 +6611,7 @@ fn parse_search_message_parts(
     }
     p.i += 1;
     let mut total_parts = 0usize;
-    let mut text_parts: Vec<(usize, String)> = Vec::new();
+    let mut text_parts: Vec<(usize, SearchTextValue)> = Vec::new();
     p.skip_ws();
     if p.peek() == Some(b'}') {
         p.i += 1;
@@ -5700,7 +6636,7 @@ fn parse_search_message_parts(
                         p.skip_ws();
                         if p.peek() == Some(b'{') {
                             p.i += 1;
-                            let mut part_text: Option<String> = None;
+                            let mut part_text: Option<SearchTextValue> = None;
                             p.skip_ws();
                             if p.peek() == Some(b'}') {
                                 p.i += 1;
@@ -5711,7 +6647,7 @@ fn parse_search_message_parts(
                                     p.skip_ws();
                                     if pk == "text" {
                                         if p.peek() == Some(b'"') {
-                                            part_text = Some(p.parse_string()?);
+                                            part_text = Some(p.parse_search_text_value()?);
                                         } else {
                                             part_text = None;
                                             p.skip_value(4)?;
@@ -5765,104 +6701,189 @@ fn parse_search_message_parts(
     }
 }
 
-fn parse_search_record(line: &[u8]) -> Result<SearchRecord, ()> {
+fn parse_search_record(line: &[u8]) -> Result<SearchRecord, ParseSearchErr> {
     let mut p = JsonParser::new(line);
-    p.skip_ws();
-    if p.peek() != Some(b'{') {
-        return Err(());
-    }
-    p.i += 1;
-    let mut rec = SearchRecord::default();
-    p.skip_ws();
-    if p.peek() == Some(b'}') {
+    let res = (|| -> Result<SearchRecord, ()> {
+        p.skip_ws();
+        if p.peek() != Some(b'{') {
+            return Err(());
+        }
         p.i += 1;
+        let mut rec = SearchRecord::default();
+        p.skip_ws();
+        if p.peek() == Some(b'}') {
+            p.i += 1;
+            p.ensure_eof()?;
+            return Ok(rec);
+        }
+        loop {
+            let key = p.parse_key()?;
+            p.expect_byte(b':')?;
+            p.skip_ws();
+            match key.as_str() {
+                "sessionId" => {
+                    if p.peek() == Some(b'"') {
+                        rec.session_id = Some(p.parse_string()?);
+                    } else {
+                        rec.session_id = None;
+                        p.skip_value(1)?;
+                    }
+                }
+                "cwd" => {
+                    if p.peek() == Some(b'"') {
+                        rec.cwd = Some(p.parse_string()?);
+                    } else {
+                        rec.cwd = None;
+                        p.skip_value(1)?;
+                    }
+                }
+                "type" => {
+                    if p.peek() == Some(b'"') {
+                        rec.rec_type = Some(p.parse_string()?);
+                    } else {
+                        rec.rec_type = None;
+                        p.skip_value(1)?;
+                    }
+                }
+                "subtype" => {
+                    rec.has_subtype = true;
+                    p.skip_value(1)?;
+                }
+                "systemPayload" => {
+                    let (is_obj, has_hc, dt) = parse_search_system_payload(&mut p)?;
+                    rec.system_payload_is_object = is_obj;
+                    rec.system_payload_has_hook_context_str = has_hc;
+                    rec.system_payload_display_text = dt;
+                }
+                "message" => {
+                    let (total_parts, text_parts) = parse_search_message_parts(&mut p)?;
+                    rec.total_parts = total_parts;
+                    rec.text_parts = text_parts;
+                }
+                _ => p.skip_value(1)?,
+            }
+            p.skip_ws();
+            match p.peek() {
+                Some(b',') => p.i += 1,
+                Some(b'}') => {
+                    p.i += 1;
+                    break;
+                }
+                _ => return Err(()),
+            }
+        }
         p.ensure_eof()?;
-        return Ok(rec);
-    }
-    loop {
-        let key = p.parse_key()?;
-        p.expect_byte(b':')?;
-        p.skip_ws();
-        match key.as_str() {
-            "sessionId" => {
-                if p.peek() == Some(b'"') {
-                    rec.session_id = Some(p.parse_string()?);
-                } else {
-                    rec.session_id = None;
-                    p.skip_value(1)?;
-                }
+        Ok(rec)
+    })();
+    match res {
+        Ok(rec) => Ok(rec),
+        Err(()) => {
+            if p.hit_depth_limit {
+                Err(ParseSearchErr::DepthLimit)
+            } else {
+                Err(ParseSearchErr::Malformed)
             }
-            "cwd" => {
-                if p.peek() == Some(b'"') {
-                    rec.cwd = Some(p.parse_string()?);
-                } else {
-                    rec.cwd = None;
-                    p.skip_value(1)?;
-                }
-            }
-            "type" => {
-                if p.peek() == Some(b'"') {
-                    rec.rec_type = Some(p.parse_string()?);
-                } else {
-                    rec.rec_type = None;
-                    p.skip_value(1)?;
-                }
-            }
-            "subtype" => {
-                rec.has_subtype = true;
-                p.skip_value(1)?;
-            }
-            "systemPayload" => {
-                let (is_obj, has_hc, dt) = parse_search_system_payload(&mut p)?;
-                rec.system_payload_is_object = is_obj;
-                rec.system_payload_has_hook_context_str = has_hc;
-                rec.system_payload_display_text = dt;
-            }
-            "message" => {
-                let (total_parts, text_parts) = parse_search_message_parts(&mut p)?;
-                rec.total_parts = total_parts;
-                rec.text_parts = text_parts;
-            }
-            _ => p.skip_value(1)?,
-        }
-        p.skip_ws();
-        match p.peek() {
-            Some(b',') => p.i += 1,
-            Some(b'}') => {
-                p.i += 1;
-                break;
-            }
-            _ => return Err(()),
         }
     }
-    p.ensure_eof()?;
-    Ok(rec)
 }
 
-fn search_record_matches(rec: &SearchRecord, folded_query: &str, folded_buf: &mut String) -> bool {
+fn is_user_prompt_submit_context_part_value(val: &SearchTextValue) -> Result<bool, ()> {
+    match val {
+        SearchTextValue::Clean(s) => Ok(is_user_prompt_submit_context_part_text(s)),
+        SearchTextValue::Segments(segs) => {
+            if segs.first().is_some_and(|s| {
+                s.trim_start_matches(is_js_whitespace)
+                    .starts_with(USER_PROMPT_SUBMIT_CONTEXT_OPEN)
+            }) {
+                Err(())
+            } else {
+                Ok(false)
+            }
+        }
+    }
+}
+
+fn fold_search_text_value_and_check(
+    val: &SearchTextValue,
+    folded_query: &str,
+    folded_buf: &mut String,
+    pending_space: &mut bool,
+) -> bool {
+    match val {
+        SearchTextValue::Clean(s) => {
+            fold_js_string_into(s, folded_buf, pending_space);
+            false
+        }
+        SearchTextValue::Segments(segs) => {
+            if segs.is_empty() {
+                return false;
+            }
+            fold_js_string_into(&segs[0], folded_buf, pending_space);
+            if !folded_buf.is_empty() && folded_buf.contains(folded_query) {
+                return true;
+            }
+            for seg in &segs[1..segs.len() - 1] {
+                folded_buf.clear();
+                *pending_space = false;
+                fold_js_string_into(seg, folded_buf, pending_space);
+                if !folded_buf.is_empty() && folded_buf.contains(folded_query) {
+                    return true;
+                }
+            }
+            if segs.len() >= 2 {
+                folded_buf.clear();
+                *pending_space = false;
+                fold_js_string_into(&segs[segs.len() - 1], folded_buf, pending_space);
+            }
+            false
+        }
+    }
+}
+
+fn search_record_matches(
+    rec: &SearchRecord,
+    folded_query: &str,
+    folded_buf: &mut String,
+) -> Result<bool, ()> {
     if rec.has_subtype {
-        return false;
+        return Ok(false);
     }
     let rec_type = match rec.rec_type.as_deref() {
         Some("user") => "user",
         Some("assistant") => "assistant",
-        _ => return false,
+        _ => return Ok(false),
     };
 
     folded_buf.clear();
     let mut pending_space = false;
 
     if rec_type == "user" {
-        let has_final_hook_context = rec.total_parts > 1
-            && rec.text_parts.last().is_some_and(|(idx, t)| {
-                *idx == rec.total_parts - 1 && is_user_prompt_submit_context_part_text(t)
-            });
+        let has_final_hook_context = if rec.total_parts > 1 {
+            if let Some((idx, t)) = rec.text_parts.last() {
+                if *idx == rec.total_parts - 1 {
+                    is_user_prompt_submit_context_part_value(t)?
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         let is_user_prompt_payload = rec.system_payload_is_object
             && (rec.system_payload_has_hook_context_str || has_final_hook_context);
         if is_user_prompt_payload {
             if let Some(ref display_text) = rec.system_payload_display_text {
-                fold_js_string_into(display_text, folded_buf, &mut pending_space);
-                return !folded_buf.is_empty() && folded_buf.contains(folded_query);
+                if fold_search_text_value_and_check(
+                    display_text,
+                    folded_query,
+                    folded_buf,
+                    &mut pending_space,
+                ) {
+                    return Ok(true);
+                }
+                return Ok(!folded_buf.is_empty() && folded_buf.contains(folded_query));
             }
         }
         let strip_last = !rec.system_payload_is_object && has_final_hook_context;
@@ -5875,18 +6896,22 @@ fn search_record_matches(rec: &SearchRecord, folded_query: &str, folded_buf: &mu
             if idx > 0 && !folded_buf.is_empty() {
                 pending_space = true;
             }
-            fold_js_string_into(t, folded_buf, &mut pending_space);
+            if fold_search_text_value_and_check(t, folded_query, folded_buf, &mut pending_space) {
+                return Ok(true);
+            }
         }
     } else {
         for (idx, (_, t)) in rec.text_parts.iter().enumerate() {
             if idx > 0 && !folded_buf.is_empty() {
                 pending_space = true;
             }
-            fold_js_string_into(t, folded_buf, &mut pending_space);
+            if fold_search_text_value_and_check(t, folded_query, folded_buf, &mut pending_space) {
+                return Ok(true);
+            }
         }
     }
 
-    !folded_buf.is_empty() && folded_buf.contains(folded_query)
+    Ok(!folded_buf.is_empty() && folded_buf.contains(folded_query))
 }
 
 enum FileSearchResult {
@@ -5906,6 +6931,16 @@ enum FileSearchResult {
     },
 }
 
+#[derive(Clone, Copy)]
+enum RangeScanOutcome {
+    NoMatch,
+    Fallback,
+    Match {
+        line_offset: u64,
+        line_length: usize,
+    },
+}
+
 fn file_dev_ino(meta: &fs::Metadata) -> (Option<u64>, Option<u64>) {
     #[cfg(unix)]
     {
@@ -5922,6 +6957,7 @@ fn file_dev_ino(meta: &fs::Metadata) -> (Option<u64>, Option<u64>) {
 struct SearchWorkerScratch {
     read_buf: Vec<u8>,
     line_buf: Vec<u8>,
+    overlap_tail: Vec<u8>,
     folded_buf: String,
 }
 
@@ -5930,15 +6966,458 @@ impl SearchWorkerScratch {
         Self {
             read_buf: vec![0u8; SEARCH_READ_BUF_SIZE],
             line_buf: Vec::with_capacity(64 * 1024),
+            overlap_tail: Vec::with_capacity(PREFILTER_MAX_NEEDLE_BYTES),
             folded_buf: String::with_capacity(64 * 1024),
         }
     }
+}
+
+fn update_overlap_tail(overlap_tail: &mut Vec<u8>, src: &[u8], overlap: usize) {
+    if overlap == 0 || src.is_empty() {
+        return;
+    }
+    if src.len() >= overlap {
+        overlap_tail.clear();
+        overlap_tail.extend_from_slice(&src[src.len() - overlap..]);
+    } else {
+        overlap_tail.extend_from_slice(src);
+        if overlap_tail.len() > overlap {
+            let drop_n = overlap_tail.len() - overlap;
+            overlap_tail.drain(..drop_n);
+        }
+    }
+}
+
+fn enter_discarding_long_line(
+    line_buf: &mut Vec<u8>,
+    overlap_tail: &mut Vec<u8>,
+    seg: &[u8],
+    overlap: usize,
+) {
+    overlap_tail.clear();
+    if seg.len() >= overlap {
+        overlap_tail.extend_from_slice(&seg[seg.len() - overlap..]);
+    } else {
+        let need = overlap - seg.len();
+        let take_start = line_buf.len().saturating_sub(need);
+        overlap_tail.extend_from_slice(&line_buf[take_start..]);
+        overlap_tail.extend_from_slice(seg);
+    }
+    line_buf.clear();
+}
+
+fn outcome_to_file_result(
+    outcome: RangeScanOutcome,
+    name: String,
+    session_id: String,
+    cwd: String,
+    file_size: u64,
+    dev: Option<u64>,
+    ino: Option<u64>,
+) -> FileSearchResult {
+    match outcome {
+        RangeScanOutcome::NoMatch => FileSearchResult::NoMatch,
+        RangeScanOutcome::Fallback => FileSearchResult::Fallback { name },
+        RangeScanOutcome::Match {
+            line_offset,
+            line_length,
+        } => FileSearchResult::Match {
+            name,
+            session_id,
+            cwd,
+            line_offset,
+            line_length,
+            file_size: file_size.max(line_offset.saturating_add(line_length as u64)),
+            dev,
+            ino,
+        },
+    }
+}
+
+enum RangeReader<'a> {
+    Seq(&'a mut File),
+    #[cfg(unix)]
+    Pread(&'a File),
+}
+
+impl<'a> RangeReader<'a> {
+    fn read_next(&mut self, offset: u64, buf: &mut [u8], read_limit: u64) -> io::Result<usize> {
+        #[cfg(not(unix))]
+        let _ = (offset, read_limit);
+        match self {
+            RangeReader::Seq(f) => loop {
+                match f.read(buf) {
+                    Ok(n) => return Ok(n),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            },
+            #[cfg(unix)]
+            RangeReader::Pread(f) => {
+                if offset >= read_limit {
+                    return Ok(0);
+                }
+                let to_read = (read_limit - offset).min(buf.len() as u64) as usize;
+                let n = pread_at_unix(f, offset, &mut buf[..to_read])?;
+                if n == 0 && offset < read_limit {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "file truncated during parallel search",
+                    ));
+                }
+                Ok(n)
+            }
+        }
+    }
+}
+
+fn process_search_line(
+    line_bytes: &[u8],
+    line_offset: u64,
+    folded_query: &str,
+    use_avx2: bool,
+    first_record_found: &mut bool,
+    first_session_id: &mut Option<String>,
+    first_cwd: &mut Option<String>,
+    folded_buf: &mut String,
+) -> Result<Option<(u64, usize)>, ()> {
+    let Some(trimmed) = trim_js_line_bytes(line_bytes) else {
+        return Ok(None);
+    };
+    if *first_record_found && try_fast_skip_non_searchable(trimmed, use_avx2) {
+        return Ok(None);
+    }
+    let rec = match parse_search_record(trimmed) {
+        Ok(rec) => rec,
+        Err(ParseSearchErr::DepthLimit) => return Err(()),
+        Err(ParseSearchErr::Malformed) => {
+            if *first_record_found && !line_has_complete_top_level_object(trimmed) {
+                return Ok(None);
+            }
+            return Err(());
+        }
+    };
+    if !*first_record_found {
+        let (Some(sid), Some(cwd)) = (rec.session_id.clone(), rec.cwd.clone()) else {
+            return Err(());
+        };
+        *first_session_id = Some(sid);
+        *first_cwd = Some(cwd);
+        *first_record_found = true;
+    }
+    if search_record_matches(&rec, folded_query, folded_buf)? {
+        return Ok(Some((line_offset, line_bytes.len())));
+    }
+    Ok(None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_search_range(
+    reader: &mut RangeReader<'_>,
+    range_start: u64,
+    range_end: u64,
+    read_limit: u64,
+    folded_query: &str,
+    prefilter: &QueryPrefilter,
+    stop: &AtomicBool,
+    cancel_chunk: Option<(&AtomicUsize, usize)>,
+    first_record_found: &mut bool,
+    first_session_id: &mut Option<String>,
+    first_cwd: &mut Option<String>,
+    scratch: &mut SearchWorkerScratch,
+) -> RangeScanOutcome {
+    let prefilter_active = prefilter.is_active();
+    let overlap = prefilter.overlap_bytes();
+    let use_avx2 = prefilter.use_avx2();
+
+    let mut file_pos: u64 = range_start;
+    let mut line_start: u64 = range_start;
+    let mut pending_cr = false;
+    let mut current_line_may_match = false;
+    let mut discarding_long_line = false;
+    scratch.line_buf.clear();
+    scratch.overlap_tail.clear();
+
+    let is_cancelled = || -> bool {
+        if stop.load(Ordering::Relaxed) {
+            return true;
+        }
+        if let Some((earliest, my_chunk)) = cancel_chunk {
+            if earliest.load(Ordering::Relaxed) < my_chunk {
+                return true;
+            }
+        }
+        false
+    };
+
+    loop {
+        if is_cancelled() || line_start >= range_end {
+            return RangeScanOutcome::NoMatch;
+        }
+        let n = match reader.read_next(file_pos, &mut scratch.read_buf, read_limit) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => return RangeScanOutcome::Fallback,
+        };
+
+        let mut i = 0usize;
+        if pending_cr {
+            pending_cr = false;
+            if scratch.read_buf[0] == b'\n' {
+                file_pos += 1;
+                line_start = file_pos;
+                i = 1;
+                if line_start >= range_end {
+                    return RangeScanOutcome::NoMatch;
+                }
+            }
+        }
+        if i >= n {
+            continue;
+        }
+
+        // Chunk-level prefilter fast-skip: once the first record header is
+        // known, if neither the chunk nor the boundary spanning from the
+        // pending line prefix can trigger the prefilter, skip directly to
+        // the chunk's final line break without splitting interior lines.
+        if *first_record_found && prefilter_active && !current_line_may_match {
+            let chunk = &scratch.read_buf[i..n];
+            let prefix_src: &[u8] = if discarding_long_line {
+                &scratch.overlap_tail
+            } else {
+                &scratch.line_buf
+            };
+            let chunk_may_match =
+                prefilter.may_match(chunk) || prefilter.boundary_may_match(prefix_src, chunk);
+            if !chunk_may_match {
+                let chunk_base = file_pos;
+                if let Some(last_br) = find_last_line_break(chunk) {
+                    discarding_long_line = false;
+                    scratch.overlap_tail.clear();
+                    scratch.line_buf.clear();
+                    if chunk[last_br] == b'\r' && last_br + 1 == chunk.len() {
+                        pending_cr = true;
+                        file_pos = chunk_base + chunk.len() as u64;
+                        line_start = file_pos;
+                        if line_start >= range_end {
+                            return RangeScanOutcome::NoMatch;
+                        }
+                    } else {
+                        let next_start = chunk_base + (last_br + 1) as u64;
+                        if next_start >= range_end {
+                            return RangeScanOutcome::NoMatch;
+                        }
+                        scratch.line_buf.extend_from_slice(&chunk[last_br + 1..]);
+                        line_start = next_start;
+                        file_pos = chunk_base + chunk.len() as u64;
+                    }
+                } else {
+                    if discarding_long_line {
+                        update_overlap_tail(&mut scratch.overlap_tail, chunk, overlap);
+                    } else if scratch.line_buf.len() + chunk.len() > MAX_SEARCH_LINE_BYTES {
+                        enter_discarding_long_line(
+                            &mut scratch.line_buf,
+                            &mut scratch.overlap_tail,
+                            chunk,
+                            overlap,
+                        );
+                        discarding_long_line = true;
+                    } else {
+                        scratch.line_buf.extend_from_slice(chunk);
+                    }
+                    file_pos = chunk_base + chunk.len() as u64;
+                }
+                continue;
+            }
+        }
+
+        while i < n {
+            if is_cancelled() {
+                return RangeScanOutcome::NoMatch;
+            }
+            let seg_start = i;
+            i = find_line_break(&scratch.read_buf[..n], i);
+            let term = if i < n { Some(scratch.read_buf[i]) } else { None };
+            let seg = &scratch.read_buf[seg_start..i];
+
+            if let Some(t) = term {
+                let mut just_found_first = false;
+                if discarding_long_line {
+                    if !seg.is_empty()
+                        && (!prefilter_active
+                            || prefilter.boundary_may_match(&scratch.overlap_tail, seg)
+                            || prefilter.may_match(seg))
+                    {
+                        return RangeScanOutcome::Fallback;
+                    }
+                    discarding_long_line = false;
+                    scratch.overlap_tail.clear();
+                    current_line_may_match = false;
+                } else {
+                    let prev_empty = scratch.line_buf.is_empty();
+                    let need_eval = !*first_record_found
+                        || !prefilter_active
+                        || current_line_may_match
+                        || prefilter.may_match(seg)
+                        || (!prev_empty && prefilter.boundary_may_match(&scratch.line_buf, seg));
+
+                    if scratch.line_buf.len() + seg.len() > MAX_SEARCH_LINE_BYTES {
+                        if need_eval {
+                            return RangeScanOutcome::Fallback;
+                        }
+                    } else if need_eval {
+                        let was_found = *first_record_found;
+                        let line_slice = if prev_empty {
+                            seg
+                        } else {
+                            scratch.line_buf.extend_from_slice(seg);
+                            scratch.line_buf.as_slice()
+                        };
+                        match process_search_line(
+                            line_slice,
+                            line_start,
+                            folded_query,
+                            use_avx2,
+                            first_record_found,
+                            first_session_id,
+                            first_cwd,
+                            &mut scratch.folded_buf,
+                        ) {
+                            Ok(Some((offset, len))) => {
+                                return RangeScanOutcome::Match {
+                                    line_offset: offset,
+                                    line_length: len,
+                                };
+                            }
+                            Ok(None) => {}
+                            Err(()) => return RangeScanOutcome::Fallback,
+                        }
+                        just_found_first = !was_found && *first_record_found;
+                    }
+                    scratch.line_buf.clear();
+                    current_line_may_match = false;
+                }
+
+                // Advance past delimiter (\r\n counts as one line break).
+                let mut delim_len = 1usize;
+                if t == b'\r' {
+                    if i + 1 < n {
+                        if scratch.read_buf[i + 1] == b'\n' {
+                            delim_len = 2;
+                        }
+                    } else {
+                        pending_cr = true;
+                    }
+                }
+                i += delim_len;
+                file_pos += (seg.len() + delim_len) as u64;
+                line_start = file_pos;
+                if line_start >= range_end {
+                    return RangeScanOutcome::NoMatch;
+                }
+
+                // Immediately fast-skip the remainder of chunk 0 once line 0 is parsed.
+                if just_found_first && prefilter_active && i < n {
+                    let rem = &scratch.read_buf[i..n];
+                    if !prefilter.may_match(rem) {
+                        let rem_base = file_pos;
+                        if let Some(last_br) = find_last_line_break(rem) {
+                            if rem[last_br] == b'\r' && last_br + 1 == rem.len() {
+                                pending_cr = true;
+                                file_pos = rem_base + rem.len() as u64;
+                                line_start = file_pos;
+                                if line_start >= range_end {
+                                    return RangeScanOutcome::NoMatch;
+                                }
+                            } else {
+                                let next_start = rem_base + (last_br + 1) as u64;
+                                if next_start >= range_end {
+                                    return RangeScanOutcome::NoMatch;
+                                }
+                                scratch.line_buf.extend_from_slice(&rem[last_br + 1..]);
+                                line_start = next_start;
+                                file_pos = rem_base + rem.len() as u64;
+                            }
+                        } else {
+                            scratch.line_buf.extend_from_slice(rem);
+                            file_pos = rem_base + rem.len() as u64;
+                        }
+                        break;
+                    }
+                }
+            } else {
+                // End of current read buffer mid-line.
+                if discarding_long_line {
+                    if !prefilter_active
+                        || prefilter.boundary_may_match(&scratch.overlap_tail, seg)
+                        || prefilter.may_match(seg)
+                    {
+                        return RangeScanOutcome::Fallback;
+                    }
+                    update_overlap_tail(&mut scratch.overlap_tail, seg, overlap);
+                } else {
+                    if !current_line_may_match && prefilter_active {
+                        current_line_may_match = prefilter.may_match(seg)
+                            || (!scratch.line_buf.is_empty()
+                                && prefilter.boundary_may_match(&scratch.line_buf, seg));
+                    }
+                    if scratch.line_buf.len() + seg.len() > MAX_SEARCH_LINE_BYTES {
+                        if !*first_record_found || !prefilter_active || current_line_may_match {
+                            return RangeScanOutcome::Fallback;
+                        }
+                        enter_discarding_long_line(
+                            &mut scratch.line_buf,
+                            &mut scratch.overlap_tail,
+                            seg,
+                            overlap,
+                        );
+                        discarding_long_line = true;
+                    } else {
+                        scratch.line_buf.extend_from_slice(seg);
+                    }
+                }
+                file_pos += seg.len() as u64;
+            }
+        }
+    }
+
+    // Flush trailing line without a final newline.
+    if !discarding_long_line && !scratch.line_buf.is_empty() && line_start < range_end {
+        let need_eval = !*first_record_found
+            || !prefilter_active
+            || current_line_may_match
+            || prefilter.may_match(&scratch.line_buf);
+        if need_eval {
+            match process_search_line(
+                &scratch.line_buf,
+                line_start,
+                folded_query,
+                use_avx2,
+                first_record_found,
+                first_session_id,
+                first_cwd,
+                &mut scratch.folded_buf,
+            ) {
+                Ok(Some((offset, len))) => {
+                    return RangeScanOutcome::Match {
+                        line_offset: offset,
+                        line_length: len,
+                    };
+                }
+                Ok(None) => {}
+                Err(()) => return RangeScanOutcome::Fallback,
+            }
+        }
+    }
+
+    RangeScanOutcome::NoMatch
 }
 
 fn scan_one_search_file(
     chats_dir: &Path,
     name: String,
     folded_query: &str,
+    prefilter: &QueryPrefilter,
     stop: &AtomicBool,
     scratch: &mut SearchWorkerScratch,
 ) -> FileSearchResult {
@@ -5962,153 +7441,159 @@ fn scan_one_search_file(
     let mut first_session_id: Option<String> = None;
     let mut first_cwd: Option<String> = None;
     let mut first_record_found = false;
+    let mut reader = RangeReader::Seq(&mut file);
 
-    let mut file_pos: u64 = 0;
-    let mut line_start: u64 = 0;
-    let mut pending_cr = false;
-    scratch.line_buf.clear();
+    let outcome = scan_search_range(
+        &mut reader,
+        0,
+        u64::MAX,
+        u64::MAX,
+        folded_query,
+        prefilter,
+        stop,
+        None,
+        &mut first_record_found,
+        &mut first_session_id,
+        &mut first_cwd,
+        scratch,
+    );
+    outcome_to_file_result(
+        outcome,
+        name,
+        first_session_id.unwrap_or_default(),
+        first_cwd.unwrap_or_default(),
+        file_size,
+        dev,
+        ino,
+    )
+}
 
-    let process_line = |line_bytes: &[u8],
-                        line_offset: u64,
-                        first_record_found: &mut bool,
-                        first_session_id: &mut Option<String>,
-                        first_cwd: &mut Option<String>,
-                        folded_buf: &mut String|
-     -> Result<Option<(u64, usize)>, ()> {
-        let Some(trimmed) = trim_js_line_bytes(line_bytes) else {
-            return Ok(None);
-        };
-        if *first_record_found && try_fast_skip_non_searchable(trimmed) {
-            return Ok(None);
+/// Aligns a chunk's nominal start offset (`nom_start > 0`) to the exact start
+/// byte offset of the first physical line whose start lies in `[nom_start, nom_end)`.
+/// Handles `\n`, `\r\n`, and standalone `\r` across chunk boundaries identically to
+/// sequential scanning.
+#[cfg(unix)]
+fn align_chunk_start_unix(
+    file: &File,
+    nom_start: u64,
+    nom_end: u64,
+    file_size: u64,
+    buf: &mut [u8],
+) -> io::Result<Option<u64>> {
+    if nom_start == 0 {
+        return Ok(Some(0));
+    }
+    if nom_start >= nom_end {
+        return Ok(None);
+    }
+    let mut two = [0u8; 2];
+    let n2 = pread_at_unix(file, nom_start - 1, &mut two)?;
+    if n2 < 2 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "file truncated during chunk alignment",
+        ));
+    }
+    if two[0] == b'\n' {
+        return Ok(Some(nom_start));
+    }
+    if two[0] == b'\r' {
+        if two[1] == b'\n' {
+            let s = nom_start + 1;
+            return Ok(if s < nom_end { Some(s) } else { None });
         }
-        let rec = parse_search_record(trimmed)?;
-        if !*first_record_found {
-            let (Some(sid), Some(cwd)) = (rec.session_id.clone(), rec.cwd.clone()) else {
-                return Err(());
-            };
-            *first_session_id = Some(sid);
-            *first_cwd = Some(cwd);
-            *first_record_found = true;
-        }
-        if search_record_matches(&rec, folded_query, folded_buf) {
-            return Ok(Some((line_offset, line_bytes.len())));
-        }
-        Ok(None)
-    };
+        return Ok(Some(nom_start));
+    }
 
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return FileSearchResult::NoMatch;
+    let mut pos = nom_start;
+    while pos < nom_end {
+        let to_read = (nom_end - pos).min(buf.len() as u64) as usize;
+        let n = pread_at_unix(file, pos, &mut buf[..to_read])?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "file truncated during chunk alignment",
+            ));
         }
-        let n = match file.read(&mut scratch.read_buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return FileSearchResult::Fallback { name },
-        };
-
-        let mut i = 0usize;
-        if pending_cr {
-            pending_cr = false;
-            if scratch.read_buf[0] == b'\n' {
-                file_pos += 1;
-                line_start = file_pos;
-                i = 1;
+        let br = find_line_break(&buf[..n], 0);
+        if br < n {
+            let br_pos = pos + br as u64;
+            if buf[br] == b'\n' {
+                let s = br_pos + 1;
+                return Ok(if s < nom_end { Some(s) } else { None });
             }
-        }
-
-        while i < n {
-            if stop.load(Ordering::Relaxed) {
-                return FileSearchResult::NoMatch;
-            }
-            let seg_start = i;
-            i = find_line_break(&scratch.read_buf[..n], i);
-            let term = if i < n { Some(scratch.read_buf[i]) } else { None };
-            let seg = &scratch.read_buf[seg_start..i];
-            if scratch.line_buf.len() + seg.len() > MAX_SEARCH_LINE_BYTES {
-                return FileSearchResult::Fallback { name };
-            }
-            if let Some(t) = term {
-                let line_slice = if scratch.line_buf.is_empty() {
-                    seg
-                } else {
-                    scratch.line_buf.extend_from_slice(seg);
-                    scratch.line_buf.as_slice()
-                };
-                match process_line(
-                    line_slice,
-                    line_start,
-                    &mut first_record_found,
-                    &mut first_session_id,
-                    &mut first_cwd,
-                    &mut scratch.folded_buf,
-                ) {
-                    Ok(Some((offset, len))) => {
-                        return FileSearchResult::Match {
-                            name,
-                            session_id: first_session_id.unwrap_or_default(),
-                            cwd: first_cwd.unwrap_or_default(),
-                            line_offset: offset,
-                            line_length: len,
-                            file_size: file_size.max(offset.saturating_add(len as u64)),
-                            dev,
-                            ino,
-                        };
-                    }
-                    Ok(None) => {}
-                    Err(()) => return FileSearchResult::Fallback { name },
+            let next_is_lf = if br + 1 < n {
+                buf[br + 1] == b'\n'
+            } else if br_pos + 1 < file_size {
+                let mut b1 = [0u8; 1];
+                if pread_at_unix(file, br_pos + 1, &mut b1)? != 1 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "file truncated during chunk alignment",
+                    ));
                 }
-                scratch.line_buf.clear();
-
-                // Advance past delimiter (\r\n counts as one line break).
-                let mut delim_len = 1usize;
-                if t == b'\r' {
-                    if i + 1 < n {
-                        if scratch.read_buf[i + 1] == b'\n' {
-                            delim_len = 2;
-                        }
-                    } else {
-                        pending_cr = true;
-                    }
-                }
-                i += delim_len;
-                file_pos += (seg.len() + delim_len) as u64;
-                line_start = file_pos;
+                b1[0] == b'\n'
             } else {
-                scratch.line_buf.extend_from_slice(seg);
-                file_pos += seg.len() as u64;
-            }
+                false
+            };
+            let s = br_pos + if next_is_lf { 2 } else { 1 };
+            return Ok(if s < nom_end { Some(s) } else { None });
         }
+        pos += n as u64;
     }
+    Ok(None)
+}
 
-    // Flush trailing line without a final newline.
-    if !scratch.line_buf.is_empty() {
-        match process_line(
-            &scratch.line_buf,
-            line_start,
-            &mut first_record_found,
-            &mut first_session_id,
-            &mut first_cwd,
-            &mut scratch.folded_buf,
-        ) {
-            Ok(Some((offset, len))) => {
-                return FileSearchResult::Match {
-                    name,
-                    session_id: first_session_id.unwrap_or_default(),
-                    cwd: first_cwd.unwrap_or_default(),
-                    line_offset: offset,
-                    line_length: len,
-                    file_size: file_size.max(offset.saturating_add(len as u64)),
-                    dev,
-                    ino,
-                };
-            }
-            Ok(None) => {}
-            Err(()) => return FileSearchResult::Fallback { name },
-        }
+#[cfg(unix)]
+struct TailProgress {
+    results: Vec<Option<RangeScanOutcome>>,
+    emitted: bool,
+}
+
+#[cfg(unix)]
+struct SharedLargeTail {
+    name: String,
+    file: File,
+    file_size: u64,
+    dev: Option<u64>,
+    ino: Option<u64>,
+    session_id: String,
+    cwd: String,
+    probe_end: u64,
+    chunk_size: u64,
+    earliest_hit_chunk: AtomicUsize,
+    progress_mu: Mutex<TailProgress>,
+}
+
+#[cfg(unix)]
+struct TailChunkTask {
+    file_idx: usize,
+    chunk_idx: usize,
+    tail: Arc<SharedLargeTail>,
+}
+
+#[cfg(unix)]
+impl PartialEq for TailChunkTask {
+    fn eq(&self, other: &Self) -> bool {
+        self.file_idx == other.file_idx && self.chunk_idx == other.chunk_idx
     }
+}
 
-    FileSearchResult::NoMatch
+#[cfg(unix)]
+impl Eq for TailChunkTask {}
+
+#[cfg(unix)]
+impl PartialOrd for TailChunkTask {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[cfg(unix)]
+impl Ord for TailChunkTask {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        Reverse((self.file_idx, self.chunk_idx)).cmp(&Reverse((other.file_idx, other.chunk_idx)))
+    }
 }
 
 fn write_search_result_line(out: &mut impl Write, result: &FileSearchResult) -> io::Result<()> {
@@ -6144,6 +7629,56 @@ fn write_search_result_line(out: &mut impl Write, result: &FileSearchResult) -> 
                 write!(out, ",\"dev\":\"{}\",\"ino\":\"{}\"", d, inod)?;
             }
             out.write_all(b"}\n")
+        }
+    }
+}
+
+fn emit_search_file_result(
+    out_state: &Mutex<(
+        BufWriter<io::Stdout>,
+        usize,
+        BTreeMap<usize, FileSearchResult>,
+    )>,
+    stop: &AtomicBool,
+    write_error: &Mutex<Option<io::Error>>,
+    file_idx: usize,
+    res: FileSearchResult,
+) {
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut guard = out_state.lock().unwrap();
+    guard.2.insert(file_idx, res);
+    let mut emitted_any = false;
+    while let Some(ready) = {
+        let next_emit = guard.1;
+        guard.2.remove(&next_emit)
+    } {
+        guard.1 += 1;
+        let is_visible = !matches!(ready, FileSearchResult::NoMatch);
+        if is_visible {
+            emitted_any = true;
+        }
+        if let Err(e) = write_search_result_line(&mut guard.0, &ready) {
+            stop.store(true, Ordering::Relaxed);
+            if e.kind() != io::ErrorKind::BrokenPipe {
+                let mut eg = write_error.lock().unwrap();
+                if eg.is_none() {
+                    *eg = Some(e);
+                }
+            }
+            break;
+        }
+    }
+    if emitted_any && !stop.load(Ordering::Relaxed) {
+        if let Err(e) = guard.0.flush() {
+            stop.store(true, Ordering::Relaxed);
+            if e.kind() != io::ErrorKind::BrokenPipe {
+                let mut eg = write_error.lock().unwrap();
+                if eg.is_none() {
+                    *eg = Some(e);
+                }
+            }
         }
     }
 }
@@ -6184,7 +7719,7 @@ fn cmd_search_sessions(
         return out.flush();
     }
 
-    let mut candidates: Vec<(String, f64)> = Vec::new();
+    let mut candidates: Vec<(String, f64, u64)> = Vec::new();
     for entry in read_dir {
         let Ok(entry) = entry else { continue };
         let Ok(name) = entry.file_name().into_string() else {
@@ -6202,7 +7737,7 @@ fn cmd_search_sessions(
         let Ok(modified) = lmeta.modified() else {
             continue;
         };
-        candidates.push((name, system_time_to_ms(modified)));
+        candidates.push((name, system_time_to_ms(modified), lmeta.len()));
     }
 
     candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -6231,74 +7766,472 @@ fn cmd_search_sessions(
         }
     }
 
+    let prefilter = QueryPrefilter::from_folded_query(&folded_query);
     let total = candidates.len();
-    let next_idx = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
     let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
-    let worker_count = threads.max(1).min(total.max(1));
 
-    thread::scope(|s| {
-        for _ in 0..worker_count {
-            let dir_ref = &chats_dir;
-            let candidates_ref = &candidates;
-            let query_ref = folded_query.as_str();
-            let next_ref = &next_idx;
-            let stop_ref = &stop;
-            let out_ref = &out_state;
-            let err_ref = &write_error;
-            s.spawn(move || {
-                let mut scratch = SearchWorkerScratch::new();
-                loop {
-                    if stop_ref.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                    if idx >= total {
-                        break;
-                    }
-                    let name = candidates_ref[idx].0.clone();
-                    let res = scan_one_search_file(dir_ref, name, query_ref, stop_ref, &mut scratch);
-                    if stop_ref.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let mut guard = out_ref.lock().unwrap();
-                    guard.2.insert(idx, res);
-                    let mut emitted_any = false;
-                    while let Some(ready) = {
-                        let next_emit = guard.1;
-                        guard.2.remove(&next_emit)
-                    } {
-                        guard.1 += 1;
-                        let is_visible = !matches!(ready, FileSearchResult::NoMatch);
-                        if is_visible {
-                            emitted_any = true;
-                        }
-                        if let Err(e) = write_search_result_line(&mut guard.0, &ready) {
-                            stop_ref.store(true, Ordering::Relaxed);
-                            if e.kind() != io::ErrorKind::BrokenPipe {
-                                let mut eg = err_ref.lock().unwrap();
-                                if eg.is_none() {
-                                    *eg = Some(e);
+    #[cfg(unix)]
+    {
+        struct SearchQueueState {
+            next_file: usize,
+            active_probes: usize,
+            continuations: BinaryHeap<TailChunkTask>,
+        }
+
+        enum DequeuedTask {
+            WholeFile(usize),
+            LargeProbe(usize),
+            TailChunk(TailChunkTask),
+        }
+
+        let has_large_file = threads > 1
+            && candidates
+                .iter()
+                .any(|(_, _, sz)| *sz >= SEARCH_PARALLEL_FILE_MIN_BYTES);
+        let worker_count = if has_large_file {
+            threads.max(1)
+        } else {
+            threads.max(1).min(total.max(1))
+        };
+
+        let queue_mu = Mutex::new(SearchQueueState {
+            next_file: 0,
+            active_probes: 0,
+            continuations: BinaryHeap::new(),
+        });
+        let queue_cv = Condvar::new();
+
+        thread::scope(|s| {
+            for _ in 0..worker_count {
+                let dir_ref = &chats_dir;
+                let candidates_ref = &candidates;
+                let query_ref = folded_query.as_str();
+                let prefilter_ref = &prefilter;
+                let queue_mu_ref = &queue_mu;
+                let queue_cv_ref = &queue_cv;
+                let stop_ref = &stop;
+                let out_ref = &out_state;
+                let err_ref = &write_error;
+                s.spawn(move || {
+                    let mut scratch = SearchWorkerScratch::new();
+                    loop {
+                        let task = {
+                            let mut q = queue_mu_ref.lock().unwrap();
+                            loop {
+                                if stop_ref.load(Ordering::Relaxed) {
+                                    break None;
+                                }
+                                if let Some(tc) = q.continuations.pop() {
+                                    break Some(DequeuedTask::TailChunk(tc));
+                                }
+                                if q.next_file < total {
+                                    let file_idx = q.next_file;
+                                    q.next_file += 1;
+                                    if threads > 1
+                                        && candidates_ref[file_idx].2
+                                            >= SEARCH_PARALLEL_FILE_MIN_BYTES
+                                    {
+                                        q.active_probes += 1;
+                                        break Some(DequeuedTask::LargeProbe(file_idx));
+                                    }
+                                    break Some(DequeuedTask::WholeFile(file_idx));
+                                }
+                                if q.active_probes == 0 {
+                                    break None;
+                                }
+                                q = queue_cv_ref.wait(q).unwrap();
+                            }
+                        };
+
+                        let Some(task) = task else {
+                            break;
+                        };
+
+                        match task {
+                            DequeuedTask::WholeFile(file_idx) => {
+                                let name = candidates_ref[file_idx].0.clone();
+                                let res = scan_one_search_file(
+                                    dir_ref,
+                                    name,
+                                    query_ref,
+                                    prefilter_ref,
+                                    stop_ref,
+                                    &mut scratch,
+                                );
+                                emit_search_file_result(out_ref, stop_ref, err_ref, file_idx, res);
+                            }
+                            DequeuedTask::LargeProbe(file_idx) => {
+                                let name = candidates_ref[file_idx].0.clone();
+                                let mut immediate_res: Option<FileSearchResult> = None;
+                                let mut tail_to_spawn: Option<(Arc<SharedLargeTail>, usize)> = None;
+
+                                if !stop_ref.load(Ordering::Relaxed) {
+                                    let file_path = dir_ref.join(&name);
+                                    match open_regular_nofollow(&file_path) {
+                                        SafeOpen::Skip => {
+                                            immediate_res = Some(FileSearchResult::NoMatch);
+                                        }
+                                        SafeOpen::Fallback => {
+                                            immediate_res =
+                                                Some(FileSearchResult::Fallback { name });
+                                        }
+                                        SafeOpen::Opened(mut file, meta) => {
+                                            let file_size = meta.len();
+                                            if file_size == 0 {
+                                                immediate_res = Some(FileSearchResult::NoMatch);
+                                            } else if file_size < SEARCH_PARALLEL_FILE_MIN_BYTES {
+                                                let (dev, ino) = file_dev_ino(&meta);
+                                                let mut first_sid = None;
+                                                let mut first_cwd = None;
+                                                let mut first_found = false;
+                                                let mut reader = RangeReader::Seq(&mut file);
+                                                let out = scan_search_range(
+                                                    &mut reader,
+                                                    0,
+                                                    u64::MAX,
+                                                    u64::MAX,
+                                                    query_ref,
+                                                    prefilter_ref,
+                                                    stop_ref,
+                                                    None,
+                                                    &mut first_found,
+                                                    &mut first_sid,
+                                                    &mut first_cwd,
+                                                    &mut scratch,
+                                                );
+                                                immediate_res = Some(outcome_to_file_result(
+                                                    out,
+                                                    name,
+                                                    first_sid.unwrap_or_default(),
+                                                    first_cwd.unwrap_or_default(),
+                                                    file_size,
+                                                    dev,
+                                                    ino,
+                                                ));
+                                            } else {
+                                                let (dev, ino) = file_dev_ino(&meta);
+                                                let probe_end = SEARCH_PROBE_BYTES.min(file_size);
+                                                let mut reader = RangeReader::Pread(&file);
+                                                let mut first_found = false;
+                                                let mut first_sid = None;
+                                                let mut first_cwd = None;
+                                                let probe_out = scan_search_range(
+                                                    &mut reader,
+                                                    0,
+                                                    probe_end,
+                                                    file_size,
+                                                    query_ref,
+                                                    prefilter_ref,
+                                                    stop_ref,
+                                                    None,
+                                                    &mut first_found,
+                                                    &mut first_sid,
+                                                    &mut first_cwd,
+                                                    &mut scratch,
+                                                );
+                                                match probe_out {
+                                                    RangeScanOutcome::Match { .. }
+                                                    | RangeScanOutcome::Fallback => {
+                                                        immediate_res =
+                                                            Some(outcome_to_file_result(
+                                                                probe_out,
+                                                                name,
+                                                                first_sid.unwrap_or_default(),
+                                                                first_cwd.unwrap_or_default(),
+                                                                file_size,
+                                                                dev,
+                                                                ino,
+                                                            ));
+                                                    }
+                                                    RangeScanOutcome::NoMatch => {
+                                                        let rem = file_size - probe_end;
+                                                        if rem == 0
+                                                            || stop_ref.load(Ordering::Relaxed)
+                                                        {
+                                                            immediate_res =
+                                                                Some(FileSearchResult::NoMatch);
+                                                        } else if first_found {
+                                                            let num_chunks = ((rem
+                                                                + SEARCH_CHUNK_BYTES
+                                                                - 1)
+                                                                / SEARCH_CHUNK_BYTES)
+                                                                .max(1)
+                                                                as usize;
+                                                            let chunk_size = ((rem
+                                                                + num_chunks as u64
+                                                                - 1)
+                                                                / num_chunks as u64)
+                                                                .max(1);
+                                                            let tail = Arc::new(SharedLargeTail {
+                                                                name,
+                                                                file,
+                                                                file_size,
+                                                                dev,
+                                                                ino,
+                                                                session_id: first_sid
+                                                                    .unwrap_or_default(),
+                                                                cwd: first_cwd.unwrap_or_default(),
+                                                                probe_end,
+                                                                chunk_size,
+                                                                earliest_hit_chunk:
+                                                                    AtomicUsize::new(usize::MAX),
+                                                                progress_mu: Mutex::new(
+                                                                    TailProgress {
+                                                                        results: vec![
+                                                                            None;
+                                                                            num_chunks
+                                                                        ],
+                                                                        emitted: false,
+                                                                    },
+                                                                ),
+                                                            });
+                                                            tail_to_spawn =
+                                                                Some((tail, num_chunks));
+                                                        } else {
+                                                            // First 2 MiB contained only blank
+                                                            // lines: finish sequentially so the
+                                                            // first real record header is parsed
+                                                            // before chunking.
+                                                            let mut seq_reader =
+                                                                RangeReader::Pread(&file);
+                                                            let seq_out =
+                                                                match align_chunk_start_unix(
+                                                                    &file,
+                                                                    probe_end,
+                                                                    file_size,
+                                                                    file_size,
+                                                                    &mut scratch.read_buf,
+                                                                ) {
+                                                                    Err(_) => {
+                                                                        RangeScanOutcome::Fallback
+                                                                    }
+                                                                    Ok(None) => {
+                                                                        RangeScanOutcome::NoMatch
+                                                                    }
+                                                                    Ok(Some(aligned_start)) => {
+                                                                        scan_search_range(
+                                                                            &mut seq_reader,
+                                                                            aligned_start,
+                                                                            file_size,
+                                                                            file_size,
+                                                                            query_ref,
+                                                                            prefilter_ref,
+                                                                            stop_ref,
+                                                                            None,
+                                                                            &mut first_found,
+                                                                            &mut first_sid,
+                                                                            &mut first_cwd,
+                                                                            &mut scratch,
+                                                                        )
+                                                                    }
+                                                                };
+                                                            immediate_res =
+                                                                Some(outcome_to_file_result(
+                                                                    seq_out,
+                                                                    name,
+                                                                    first_sid.unwrap_or_default(),
+                                                                    first_cwd.unwrap_or_default(),
+                                                                    file_size,
+                                                                    dev,
+                                                                    ino,
+                                                                ));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Always decrement active_probes and wake waiters if continuations
+                                // were added or no more work remains.
+                                {
+                                    let mut q = queue_mu_ref.lock().unwrap();
+                                    q.active_probes -= 1;
+                                    if let Some((tail, num_chunks)) = tail_to_spawn {
+                                        for chunk_idx in 0..num_chunks {
+                                            q.continuations.push(TailChunkTask {
+                                                file_idx,
+                                                chunk_idx,
+                                                tail: Arc::clone(&tail),
+                                            });
+                                        }
+                                        queue_cv_ref.notify_all();
+                                    } else if q.active_probes == 0
+                                        && q.next_file >= total
+                                        && q.continuations.is_empty()
+                                    {
+                                        queue_cv_ref.notify_all();
+                                    }
+                                }
+
+                                if let Some(res) = immediate_res {
+                                    emit_search_file_result(
+                                        out_ref, stop_ref, err_ref, file_idx, res,
+                                    );
                                 }
                             }
+                            DequeuedTask::TailChunk(tc) => {
+                                let TailChunkTask {
+                                    file_idx,
+                                    chunk_idx,
+                                    tail,
+                                } = tc;
+                                let outcome = if tail.earliest_hit_chunk.load(Ordering::Relaxed)
+                                    < chunk_idx
+                                {
+                                    RangeScanOutcome::NoMatch
+                                } else {
+                                    let nom_start =
+                                        tail.probe_end + (chunk_idx as u64) * tail.chunk_size;
+                                    let nom_end = (tail.probe_end
+                                        + ((chunk_idx as u64 + 1) * tail.chunk_size))
+                                        .min(tail.file_size);
+                                    let out = if nom_start >= tail.file_size {
+                                        RangeScanOutcome::NoMatch
+                                    } else {
+                                        match align_chunk_start_unix(
+                                            &tail.file,
+                                            nom_start,
+                                            nom_end,
+                                            tail.file_size,
+                                            &mut scratch.read_buf,
+                                        ) {
+                                            Err(_) => RangeScanOutcome::Fallback,
+                                            Ok(None) => RangeScanOutcome::NoMatch,
+                                            Ok(Some(aligned_start)) => {
+                                                let mut reader = RangeReader::Pread(&tail.file);
+                                                let mut first_found = true;
+                                                let mut sid = None;
+                                                let mut cwd = None;
+                                                scan_search_range(
+                                                    &mut reader,
+                                                    aligned_start,
+                                                    nom_end,
+                                                    tail.file_size,
+                                                    query_ref,
+                                                    prefilter_ref,
+                                                    stop_ref,
+                                                    Some((&tail.earliest_hit_chunk, chunk_idx)),
+                                                    &mut first_found,
+                                                    &mut sid,
+                                                    &mut cwd,
+                                                    &mut scratch,
+                                                )
+                                            }
+                                        }
+                                    };
+                                    if !matches!(out, RangeScanOutcome::NoMatch) {
+                                        tail.earliest_hit_chunk
+                                            .fetch_min(chunk_idx, Ordering::Relaxed);
+                                    }
+                                    out
+                                };
+
+                                let to_emit = {
+                                    let mut pg = tail.progress_mu.lock().unwrap();
+                                    pg.results[chunk_idx] = Some(outcome);
+                                    if pg.emitted {
+                                        None
+                                    } else {
+                                        let mut resolved: Option<RangeScanOutcome> = None;
+                                        let mut all_done = true;
+                                        for slot in &pg.results {
+                                            match slot {
+                                                None => {
+                                                    all_done = false;
+                                                    break;
+                                                }
+                                                Some(RangeScanOutcome::NoMatch) => {}
+                                                Some(hit_or_fb) => {
+                                                    resolved = Some(*hit_or_fb);
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        if let Some(r_out) = resolved {
+                                            pg.emitted = true;
+                                            Some(outcome_to_file_result(
+                                                r_out,
+                                                tail.name.clone(),
+                                                tail.session_id.clone(),
+                                                tail.cwd.clone(),
+                                                tail.file_size,
+                                                tail.dev,
+                                                tail.ino,
+                                            ))
+                                        } else if all_done {
+                                            pg.emitted = true;
+                                            Some(FileSearchResult::NoMatch)
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                };
+
+                                // Drop Arc<SharedLargeTail> before emitting so the File fd
+                                // closes immediately once the last chunk finishes.
+                                drop(tail);
+                                if let Some(res) = to_emit {
+                                    emit_search_file_result(
+                                        out_ref, stop_ref, err_ref, file_idx, res,
+                                    );
+                                }
+                            }
+                        }
+
+                        if stop_ref.load(Ordering::Relaxed) {
+                            let _q = queue_mu_ref.lock().unwrap();
+                            queue_cv_ref.notify_all();
                             break;
                         }
                     }
-                    if emitted_any && !stop_ref.load(Ordering::Relaxed) {
-                        if let Err(e) = guard.0.flush() {
-                            stop_ref.store(true, Ordering::Relaxed);
-                            if e.kind() != io::ErrorKind::BrokenPipe {
-                                let mut eg = err_ref.lock().unwrap();
-                                if eg.is_none() {
-                                    *eg = Some(e);
-                                }
-                            }
+                });
+            }
+        });
+    }
+
+    #[cfg(not(unix))]
+    {
+        let next_idx = AtomicUsize::new(0);
+        let worker_count = threads.max(1).min(total.max(1));
+
+        thread::scope(|s| {
+            for _ in 0..worker_count {
+                let dir_ref = &chats_dir;
+                let candidates_ref = &candidates;
+                let query_ref = folded_query.as_str();
+                let prefilter_ref = &prefilter;
+                let next_ref = &next_idx;
+                let stop_ref = &stop;
+                let out_ref = &out_state;
+                let err_ref = &write_error;
+                s.spawn(move || {
+                    let mut scratch = SearchWorkerScratch::new();
+                    loop {
+                        if stop_ref.load(Ordering::Relaxed) {
+                            break;
                         }
+                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                        if idx >= total {
+                            break;
+                        }
+                        let name = candidates_ref[idx].0.clone();
+                        let res = scan_one_search_file(
+                            dir_ref,
+                            name,
+                            query_ref,
+                            prefilter_ref,
+                            stop_ref,
+                            &mut scratch,
+                        );
+                        emit_search_file_result(out_ref, stop_ref, err_ref, idx, res);
                     }
-                }
-            });
-        }
-    });
+                });
+            }
+        });
+    }
 
     if let Some(err) = write_error.into_inner().unwrap() {
         return Err(err);
@@ -13437,6 +15370,2323 @@ fn cmd_scan_pr_commands(threads: usize, files_stdin: bool) -> io::Result<()> {
     Ok(())
 }
 
+// ============================================================================
+// scan-prompt-time: fast dual-track last-user-prompt-time & prefix SHA-256
+// ============================================================================
+
+const DEFAULT_MAX_INDEX_BYTES: usize = 512 * 1024 * 1024;
+const PROMPT_TIME_READ_BUF_SIZE: usize = 64 * 1024;
+#[cfg(unix)]
+const PROMPT_TIME_SHA_READ_BUF_SIZE: usize = 256 * 1024;
+#[cfg(unix)]
+const PROMPT_TIME_SINGLE_FILE_MT_MIN_BYTES: u64 = 4 * 1024 * 1024;
+// Exact byte constants matching packages/core/src/services/session-prompt-time-scanner.ts:
+// INDEX_ENTRY_BASE_BYTES (256) + INDEX_CONTAINER_BASE_BYTES * 2 (128) = 384.
+// Kept in lockstep by the cross-language estimatedBytes assertion in
+// session-prompt-time-scanner.test.ts (compareDualTrack).
+const PROMPT_TIME_BASE_ESTIMATE_OVERHEAD: usize = 256 + 64 * 2;
+// INDEX_ENTRY_BASE_BYTES (256) + INDEX_HINT_BASE_BYTES * 2 (128) + INDEX_MAP_ENTRY_BYTES (48) = 432.
+const PROMPT_TIME_NODE_ESTIMATE_OVERHEAD: usize = 256 + 64 * 2 + 48;
+const PROMPT_UUID_BLOOM_MIN_BYTES: usize = 256;
+const PROMPT_UUID_BLOOM_MAX_BYTES: usize = 131_072;
+const PROMPT_UUID_BLOOM_DEFAULT_HASHES: usize = 7;
+const PROMPT_UUID_BLOOM_MAX_ITEMS: usize = 120_000;
+// 9999-12-31T23:59:59.999Z in Unix milliseconds.
+const MAX_4DIGIT_UTC_YEAR_MS: i64 = 253_402_300_799_999;
+
+const PROMPT_FLAG_CONVERSATION: u8 = 1 << 0;
+const PROMPT_FLAG_METADATA_REANCHOR: u8 = 1 << 1;
+const PROMPT_FLAG_MANAGED_HEADER: u8 = 1 << 2;
+const PROMPT_FLAG_SESSION_MISMATCH: u8 = 1 << 3;
+
+struct PromptTimeScanRequest {
+    key: String,
+    path: String,
+    expected_session_id: String,
+    expected_size: u64,
+    expected_dev: Option<u64>,
+    expected_ino: Option<u64>,
+}
+
+struct PromptFirstOwner {
+    session_id: String,
+    cwd: Option<String>,
+}
+
+struct PromptLeanRecord {
+    uuid: Box<str>,
+    parent_uuid: Option<Box<str>>,
+    flags: u8,
+    last_user_prompt_at: Option<Box<str>>,
+    node_estimate_bytes: usize,
+}
+
+struct PromptScanNode {
+    parent_uuid: Option<Box<str>>,
+    conversation: bool,
+    metadata_reanchor: bool,
+    last_user_prompt_at: Option<Box<str>>,
+}
+
+struct PromptUuidBloomEncoded {
+    bits: String,
+    hashes: usize,
+    count: usize,
+}
+
+enum ParsedPromptLine {
+    Blank,
+    Skip,
+    Record(PromptLeanRecord, Option<PromptFirstOwner>),
+    Fallback,
+}
+
+enum PromptTimeScanError {
+    Usage(String),
+    Io(io::Error),
+}
+
+enum FilePromptTimeOutcome {
+    Ok {
+        last_user_prompt_at: Option<String>,
+        leaf_uuid: String,
+        anchor_leaf_uuid: Option<String>,
+        first_owner: PromptFirstOwner,
+        prefix_sha256: String,
+        prefix_uuid_bloom: Option<PromptUuidBloomEncoded>,
+        estimated_bytes: usize,
+    },
+    Managed {
+        leaf_uuid: String,
+        first_owner: PromptFirstOwner,
+        estimated_bytes: usize,
+    },
+    Empty {
+        estimated_bytes: usize,
+    },
+    SessionMismatch {
+        estimated_bytes: usize,
+    },
+    LineTooLarge {
+        measured_bytes: usize,
+        estimated_bytes: usize,
+    },
+    IndexTooLarge {
+        measured_bytes: usize,
+    },
+    Changed,
+    Fallback,
+    Deferred,
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut i = 0usize;
+    while i + 3 <= bytes.len() {
+        let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8) | (bytes[i + 2] as u32);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(TABLE[(n & 0x3f) as usize] as char);
+        i += 3;
+    }
+    let rem = bytes.len() - i;
+    if rem == 1 {
+        let n = (bytes[i] as u32) << 16;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push('=');
+        out.push('=');
+    } else if rem == 2 {
+        let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push('=');
+    }
+    out
+}
+
+#[inline]
+fn hash_uuid_32(uuid: &str, seed: u32) -> u32 {
+    let mut h = seed;
+    for unit in uuid.encode_utf16() {
+        h ^= unit as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85eb_ca6b);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xc2b2_ae35);
+    h ^= h >> 16;
+    h
+}
+
+fn select_prompt_bloom_byte_length(expected_items: usize) -> Option<usize> {
+    if expected_items > PROMPT_UUID_BLOOM_MAX_ITEMS {
+        return None;
+    }
+    // Exact integer equivalent of Math.ceil(expected_items * 1.25).
+    let target_bytes = (expected_items.saturating_mul(5).saturating_add(3)) / 4;
+    let mut bytes = PROMPT_UUID_BLOOM_MIN_BYTES;
+    while bytes < target_bytes && bytes < PROMPT_UUID_BLOOM_MAX_BYTES {
+        bytes <<= 1;
+    }
+    Some(bytes)
+}
+
+fn build_prompt_uuid_bloom<'a>(
+    uuids: impl Iterator<Item = &'a str>,
+    expected_items: usize,
+) -> Option<PromptUuidBloomEncoded> {
+    let byte_len = select_prompt_bloom_byte_length(expected_items)?;
+    let mut buf = vec![0u8; byte_len];
+    let mask = ((byte_len << 3) - 1) as u32;
+    let mut count = 0usize;
+    for uuid in uuids {
+        let h1 = hash_uuid_32(uuid, 0x811c_9dc5);
+        let h2 = hash_uuid_32(uuid, 0x9e37_79b1) | 1;
+        for i in 0..(PROMPT_UUID_BLOOM_DEFAULT_HASHES as u32) {
+            let bit = (h1.wrapping_add(i.wrapping_mul(h2)) & mask) as usize;
+            buf[bit >> 3] |= 1u8 << (bit & 7);
+        }
+        count += 1;
+    }
+    if count > byte_len {
+        return None;
+    }
+    Some(PromptUuidBloomEncoded {
+        bits: base64_encode(&buf),
+        hashes: PROMPT_UUID_BLOOM_DEFAULT_HASHES,
+        count,
+    })
+}
+
+fn format_utc_iso8601_ms(ms: i64) -> String {
+    let total_secs = ms / 1_000;
+    let millis = (ms % 1_000) as u32;
+    let days = total_secs / 86_400;
+    let rem_secs = (total_secs % 86_400) as u32;
+    let hour = rem_secs / 3_600;
+    let minute = (rem_secs % 3_600) / 60;
+    let second = rem_secs % 60;
+    // Howard Hinnant civil_from_days (days since 1970-01-01, valid for ms >= 0).
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        year, m, d, hour, minute, second, millis
+    )
+}
+
+enum PromptTimestampResult {
+    Valid(Box<str>),
+    Fallback,
+}
+
+fn canonicalize_prompt_timestamp(ts_str: &str) -> PromptTimestampResult {
+    let Some(ms) = parse_strict_iso8601_ms(ts_str) else {
+        return PromptTimestampResult::Fallback;
+    };
+    if !(0..=MAX_4DIGIT_UTC_YEAR_MS).contains(&ms) {
+        return PromptTimestampResult::Fallback;
+    }
+    let b = ts_str.as_bytes();
+    if b.len() == 24 && b[19] == b'.' && b[23] == b'Z' {
+        return PromptTimestampResult::Valid(ts_str.into());
+    }
+    PromptTimestampResult::Valid(format_utc_iso8601_ms(ms).into_boxed_str())
+}
+
+fn parse_prompt_time_request_line(line: &[u8]) -> Result<PromptTimeScanRequest, String> {
+    let mut members = Vec::with_capacity(8);
+    let mut stack = Vec::with_capacity(8);
+    if p_parse_object_members_with_stack(line, &mut members, &mut stack).is_none() {
+        return Err("invalid request JSON object".to_string());
+    }
+    let mut key: Option<String> = None;
+    let mut path: Option<String> = None;
+    let mut expected_session_id: Option<String> = None;
+    let mut expected_size: Option<u64> = None;
+    let mut expected_dev: Option<u64> = None;
+    let mut expected_ino: Option<u64> = None;
+
+    for (k, v) in &members {
+        match *k {
+            b"key" => key = Some(a_decode_json_str(v).ok_or("invalid key")?),
+            b"path" => path = Some(a_decode_json_str(v).ok_or("invalid path")?),
+            b"expectedSessionId" => {
+                expected_session_id =
+                    Some(a_decode_json_str(v).ok_or("invalid expectedSessionId")?);
+            }
+            b"expectedSize" => {
+                expected_size = Some(a_parse_u64_val(v).ok_or("invalid expectedSize")?);
+            }
+            b"expectedDev" => {
+                if *v != b"null" {
+                    expected_dev = Some(a_parse_u64_val(v).ok_or("invalid expectedDev")?);
+                }
+            }
+            b"expectedIno" => {
+                if *v != b"null" {
+                    expected_ino = Some(a_parse_u64_val(v).ok_or("invalid expectedIno")?);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(PromptTimeScanRequest {
+        key: key.ok_or("missing key")?,
+        path: path.ok_or("missing path")?,
+        expected_session_id: expected_session_id.ok_or("missing expectedSessionId")?,
+        expected_size: expected_size.ok_or("missing expectedSize")?,
+        expected_dev,
+        expected_ino,
+    })
+}
+
+// The prompt-time member walk has no precomputed escape flag, so derive it here
+// and reuse the shared decoder (same semantics as the pre-refactor cow helper).
+#[inline]
+fn prompt_decode_json_str_cow(raw: &[u8]) -> Option<BorrowedOrOwnedStr<'_>> {
+    a_decode_json_str_cow_known(raw, raw.contains(&b'\\'))
+}
+
+fn parse_prompt_time_physical_line(
+    trimmed_cr: &[u8],
+    expected_session_id: &str,
+    capture_first_owner: bool,
+    stack: &mut Vec<bool>,
+) -> ParsedPromptLine {
+    let Ok(line_str) = std::str::from_utf8(trimmed_cr) else {
+        return ParsedPromptLine::Fallback;
+    };
+    let ascii_trimmed = trim_ascii(trimmed_cr);
+    if ascii_trimmed.is_empty() {
+        return ParsedPromptLine::Blank;
+    }
+    if !(ascii_trimmed[0] == b'{' && ascii_trimmed[ascii_trimmed.len() - 1] == b'}') {
+        if line_str.trim_matches(is_js_whitespace).is_empty() {
+            return ParsedPromptLine::Blank;
+        }
+        return ParsedPromptLine::Fallback;
+    }
+
+    let mut local_members: Vec<(&[u8], &[u8])> = Vec::with_capacity(16);
+    if p_parse_object_members_with_stack(trimmed_cr, &mut local_members, stack).is_none() {
+        return ParsedPromptLine::Fallback;
+    }
+
+    let mut uuid_raw: Option<&[u8]> = None;
+    let mut parent_raw: Option<&[u8]> = None;
+    let mut sid_raw: Option<&[u8]> = None;
+    let mut type_raw: Option<&[u8]> = None;
+    let mut subtype_raw: Option<&[u8]> = None;
+    let mut cwd_raw: Option<&[u8]> = None;
+    let mut ts_raw: Option<&[u8]> = None;
+    let mut has_forked_from = false;
+    let mut has_agent_id = false;
+    let mut is_sidechain_true = false;
+    let mut provenance_raw: Option<&[u8]> = None;
+
+    for &(k, v) in &local_members {
+        match k {
+            b"uuid" => uuid_raw = Some(v),
+            b"parentUuid" => parent_raw = Some(v),
+            b"sessionId" => sid_raw = Some(v),
+            b"type" => type_raw = Some(v),
+            b"subtype" => subtype_raw = Some(v),
+            b"cwd" if capture_first_owner => cwd_raw = Some(v),
+            b"timestamp" => ts_raw = Some(v),
+            b"forkedFrom" => has_forked_from = true,
+            b"agentId" => has_agent_id = true,
+            b"isSidechain" => is_sidechain_true = v == b"true",
+            b"provenance" => provenance_raw = Some(v),
+            _ => {}
+        }
+    }
+
+    // Required identity fields matching parsePromptScanEnvelope:
+    // non-string or empty string => skip line (valid JSON, non-envelope);
+    // string decode error (lone surrogate) => fail-closed Fallback to JS.
+    let Some(uuid_v) = uuid_raw else {
+        return ParsedPromptLine::Skip;
+    };
+    if uuid_v.first() != Some(&b'"') {
+        return ParsedPromptLine::Skip;
+    }
+    let Some(uuid_cow) = prompt_decode_json_str_cow(uuid_v) else {
+        return ParsedPromptLine::Fallback;
+    };
+    let uuid_str = uuid_cow.as_str();
+    if uuid_str.is_empty() {
+        return ParsedPromptLine::Skip;
+    }
+
+    let Some(parent_v) = parent_raw else {
+        return ParsedPromptLine::Skip;
+    };
+    let (parent_uuid, parent_u16): (Option<Box<str>>, usize) = if parent_v == b"null" {
+        (None, 0)
+    } else if parent_v.first() == Some(&b'"') {
+        let Some(p_cow) = prompt_decode_json_str_cow(parent_v) else {
+            return ParsedPromptLine::Fallback;
+        };
+        let p_str = p_cow.as_str();
+        if p_str.is_empty() {
+            return ParsedPromptLine::Fallback;
+        }
+        let u16_len = a_utf16_len(p_str);
+        (Some(p_str.into()), u16_len)
+    } else {
+        return ParsedPromptLine::Skip;
+    };
+
+    let Some(sid_v) = sid_raw else {
+        return ParsedPromptLine::Skip;
+    };
+    if sid_v.first() != Some(&b'"') {
+        return ParsedPromptLine::Skip;
+    }
+    let Some(sid_cow) = prompt_decode_json_str_cow(sid_v) else {
+        return ParsedPromptLine::Fallback;
+    };
+    let sid_str = sid_cow.as_str();
+    if sid_str.is_empty() {
+        return ParsedPromptLine::Skip;
+    }
+
+    let Some(type_v) = type_raw else {
+        return ParsedPromptLine::Skip;
+    };
+    if type_v.first() != Some(&b'"') {
+        return ParsedPromptLine::Skip;
+    }
+    let Some(type_cow) = prompt_decode_json_str_cow(type_v) else {
+        return ParsedPromptLine::Fallback;
+    };
+    let type_str = type_cow.as_str();
+    let is_user = type_str == "user";
+    let is_system = type_str == "system";
+    if !is_user && !is_system && type_str != "assistant" && type_str != "tool_result" {
+        return ParsedPromptLine::Skip;
+    }
+
+    // Optional subtype: non-string becomes None (matching parsePromptScanEnvelope).
+    let subtype_cow: Option<BorrowedOrOwnedStr<'_>> = match subtype_raw {
+        Some(v) if v.first() == Some(&b'"') => match prompt_decode_json_str_cow(v) {
+            Some(c) => Some(c),
+            None => return ParsedPromptLine::Fallback,
+        },
+        _ => None,
+    };
+    let subtype_str = subtype_cow.as_ref().map(|c| c.as_str());
+
+    let mut flags: u8 = 0;
+    if sid_str != expected_session_id {
+        flags |= PROMPT_FLAG_SESSION_MISMATCH;
+    }
+    if subtype_str == Some("managed_session_header_v1") {
+        flags |= PROMPT_FLAG_MANAGED_HEADER;
+    }
+    let is_non_conversation_system = is_system
+        && matches!(
+            subtype_str,
+            Some(
+                "session_artifact_event"
+                    | "session_artifact_snapshot"
+                    | "session_sources_snapshot"
+                    | "generated_ui_state"
+                    | "managed_session_header_v1"
+                    | "managed_session_event_v1"
+                    | "managed_session_commit_v1"
+                    | "managed_session_snapshot_base_v1"
+            )
+        );
+    if !is_non_conversation_system {
+        flags |= PROMPT_FLAG_CONVERSATION;
+    }
+    if is_system && matches!(subtype_str, Some("custom_title" | "session_source")) {
+        flags |= PROMPT_FLAG_METADATA_REANCHOR;
+    }
+
+    // User prompt timestamp (matching userPromptTimestamp in last-user-prompt-time.ts).
+    let mut last_user_prompt_at: Option<Box<str>> = None;
+    let mut prompt_ts_u16: usize = 0;
+    if is_user && !has_forked_from && !has_agent_id && !is_sidechain_true {
+        let subtype_allowed = matches!(
+            subtype_str,
+            None | Some("mid_turn_user_message" | "realtime_message" | "agent_mention")
+        );
+        let provenance_allowed = match provenance_raw {
+            None => true,
+            Some(v) if v.first() == Some(&b'"') => match prompt_decode_json_str_cow(v) {
+                Some(c) => c.as_str() == "real_user",
+                None => return ParsedPromptLine::Fallback,
+            },
+            Some(_) => false,
+        };
+        if subtype_allowed && provenance_allowed {
+            if let Some(ts_v) = ts_raw {
+                if ts_v.first() == Some(&b'"') {
+                    let Some(ts_cow) = prompt_decode_json_str_cow(ts_v) else {
+                        return ParsedPromptLine::Fallback;
+                    };
+                    match canonicalize_prompt_timestamp(ts_cow.as_str()) {
+                        PromptTimestampResult::Valid(iso) => {
+                            prompt_ts_u16 = iso.len(); // canonical ISO-8601 is pure ASCII
+                            last_user_prompt_at = Some(iso);
+                        }
+                        PromptTimestampResult::Fallback => {
+                            return ParsedPromptLine::Fallback;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let first_owner = if capture_first_owner {
+        let cwd = match cwd_raw {
+            Some(v) if v.first() == Some(&b'"') => match a_decode_json_str(v) {
+                Some(s) => Some(s),
+                None => return ParsedPromptLine::Fallback,
+            },
+            _ => None,
+        };
+        Some(PromptFirstOwner {
+            session_id: sid_str.to_string(),
+            cwd,
+        })
+    } else {
+        None
+    };
+
+    let uuid_u16 = a_utf16_len(uuid_str);
+    let node_estimate_bytes = PROMPT_TIME_NODE_ESTIMATE_OVERHEAD
+        .saturating_add(uuid_u16.saturating_mul(4))
+        .saturating_add(parent_u16.saturating_mul(2))
+        .saturating_add(prompt_ts_u16.saturating_mul(2));
+
+    ParsedPromptLine::Record(
+        PromptLeanRecord {
+            uuid: uuid_str.into(),
+            parent_uuid,
+            flags,
+            last_user_prompt_at,
+            node_estimate_bytes,
+        },
+        first_owner,
+    )
+}
+
+fn prompt_time_base_estimate_bytes(path: &str) -> usize {
+    PROMPT_TIME_BASE_ESTIMATE_OVERHEAD.saturating_add(a_utf16_len(path).saturating_mul(2))
+}
+
+fn finalize_prompt_time_from_state(
+    nodes: HashMap<Box<str>, PromptScanNode>,
+    leaf_uuid: Option<String>,
+    first_owner: Option<PromptFirstOwner>,
+    has_managed_header: bool,
+    session_id_mismatch: bool,
+    sha256_hex: Option<String>,
+    estimated_bytes: usize,
+) -> FilePromptTimeOutcome {
+    if session_id_mismatch {
+        return FilePromptTimeOutcome::SessionMismatch { estimated_bytes };
+    }
+    let (Some(leaf_uuid), Some(first_owner)) = (leaf_uuid, first_owner) else {
+        return FilePromptTimeOutcome::Empty { estimated_bytes };
+    };
+    if has_managed_header {
+        return FilePromptTimeOutcome::Managed {
+            leaf_uuid,
+            first_owner,
+            estimated_bytes,
+        };
+    }
+    let Some(prefix_sha256) = sha256_hex else {
+        return FilePromptTimeOutcome::Fallback;
+    };
+
+    // Walk active chain from leafUuid to find newest user prompt timestamp.
+    let mut last_user_prompt_at: Option<String> = None;
+    {
+        let mut visited: HashSet<&str> = HashSet::new();
+        let mut current: Option<&str> = Some(leaf_uuid.as_str());
+        while let Some(curr) = current {
+            if !visited.insert(curr) {
+                break;
+            }
+            let Some(node) = nodes.get(curr) else {
+                break;
+            };
+            if !node.conversation {
+                break;
+            }
+            if let Some(ref ts) = node.last_user_prompt_at {
+                last_user_prompt_at = Some(ts.to_string());
+                break;
+            }
+            current = node.parent_uuid.as_deref();
+        }
+    }
+
+    // Resolve sidecar leaf across trailing custom_title / session_source re-anchors.
+    let (resolved_leaf, anchor_leaf) = {
+        let mut base_leaf = leaf_uuid.as_str();
+        let mut seen: HashSet<&str> = HashSet::new();
+        while seen.insert(base_leaf) {
+            let Some(node) = nodes.get(base_leaf) else {
+                break;
+            };
+            if !node.metadata_reanchor {
+                break;
+            }
+            let Some(parent) = node.parent_uuid.as_deref() else {
+                break;
+            };
+            let Some(parent_node) = nodes.get(parent) else {
+                break;
+            };
+            if !parent_node.conversation {
+                break;
+            }
+            base_leaf = parent;
+        }
+        if base_leaf != leaf_uuid.as_str() {
+            (base_leaf.to_string(), Some(leaf_uuid))
+        } else {
+            (leaf_uuid, None)
+        }
+    };
+
+    let prefix_uuid_bloom =
+        build_prompt_uuid_bloom(nodes.keys().map(|k| k.as_ref()), nodes.len());
+
+    FilePromptTimeOutcome::Ok {
+        last_user_prompt_at,
+        leaf_uuid: resolved_leaf,
+        anchor_leaf_uuid: anchor_leaf,
+        first_owner,
+        prefix_sha256,
+        prefix_uuid_bloom,
+        estimated_bytes,
+    }
+}
+
+fn scan_prompt_time_range_sequential(
+    file: &mut File,
+    req: &PromptTimeScanRequest,
+    max_line_bytes: usize,
+    max_index_bytes: usize,
+    stop: &AtomicBool,
+    mut worker_guard: Option<&mut BatchWorkerGuard<'_>>,
+) -> FilePromptTimeOutcome {
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return FilePromptTimeOutcome::Fallback;
+    }
+    let mut buf = vec![0u8; PROMPT_TIME_READ_BUF_SIZE];
+    let mut pending: Vec<u8> = Vec::new();
+    let mut nodes: HashMap<Box<str>, PromptScanNode> = HashMap::new();
+    let mut leaf_uuid: Option<String> = None;
+    let mut first_owner: Option<PromptFirstOwner> = None;
+    let mut has_managed_header = false;
+    let mut session_id_mismatch = false;
+    let mut estimated_bytes = prompt_time_base_estimate_bytes(&req.path);
+    let mut hasher = Sha256::new();
+    let mut remaining = req.expected_size;
+    let mut stack: Vec<bool> = Vec::with_capacity(32);
+
+    while remaining > 0 {
+        if stop.load(Ordering::Relaxed) {
+            return FilePromptTimeOutcome::Fallback;
+        }
+        let to_read = (remaining as usize).min(PROMPT_TIME_READ_BUF_SIZE);
+        let n = match file.read(&mut buf[..to_read]) {
+            Ok(0) => return FilePromptTimeOutcome::Changed,
+            Ok(n) => n,
+            Err(_) => return FilePromptTimeOutcome::Fallback,
+        };
+        remaining -= n as u64;
+        let chunk = &buf[..n];
+        hasher.update(chunk);
+
+        let mut line_start = 0usize;
+        while line_start < chunk.len() {
+            let Some(rel_nl) = chunk[line_start..].iter().position(|&b| b == b'\n') else {
+                break;
+            };
+            let line_end = line_start + rel_nl;
+            let current = &chunk[line_start..line_end];
+            let total_line_len = pending.len() + current.len();
+            if total_line_len > max_line_bytes {
+                return FilePromptTimeOutcome::LineTooLarge {
+                    measured_bytes: total_line_len,
+                    estimated_bytes,
+                };
+            }
+            let raw_line: &[u8] = if !pending.is_empty() {
+                pending.extend_from_slice(current);
+                &pending
+            } else {
+                current
+            };
+            let trimmed_cr = if raw_line.last() == Some(&b'\r') {
+                &raw_line[..raw_line.len() - 1]
+            } else {
+                raw_line
+            };
+            match parse_prompt_time_physical_line(
+                trimmed_cr,
+                &req.expected_session_id,
+                first_owner.is_none(),
+                &mut stack,
+            ) {
+                ParsedPromptLine::Blank | ParsedPromptLine::Skip => {}
+                ParsedPromptLine::Fallback => return FilePromptTimeOutcome::Fallback,
+                ParsedPromptLine::Record(rec, fo) => {
+                    if first_owner.is_none() {
+                        first_owner = fo;
+                    }
+                    if rec.flags & PROMPT_FLAG_SESSION_MISMATCH != 0 {
+                        session_id_mismatch = true;
+                    }
+                    if rec.flags & PROMPT_FLAG_MANAGED_HEADER != 0 {
+                        has_managed_header = true;
+                    }
+                    let conversation = rec.flags & PROMPT_FLAG_CONVERSATION != 0;
+                    if conversation {
+                        leaf_uuid = Some(rec.uuid.to_string());
+                    }
+                    if !nodes.contains_key(&rec.uuid) {
+                        let delta = rec.node_estimate_bytes;
+                        estimated_bytes = estimated_bytes.saturating_add(delta);
+                        if estimated_bytes > max_index_bytes {
+                            return FilePromptTimeOutcome::IndexTooLarge {
+                                measured_bytes: estimated_bytes,
+                            };
+                        }
+                        if let Some(ref mut guard) = worker_guard {
+                            if !guard.try_reserve(delta, max_index_bytes) {
+                                return FilePromptTimeOutcome::Deferred;
+                            }
+                        }
+                        nodes.insert(
+                            rec.uuid,
+                            PromptScanNode {
+                                parent_uuid: rec.parent_uuid,
+                                conversation,
+                                metadata_reanchor: rec.flags & PROMPT_FLAG_METADATA_REANCHOR != 0,
+                                last_user_prompt_at: rec.last_user_prompt_at,
+                            },
+                        );
+                    } else if estimated_bytes > max_index_bytes {
+                        return FilePromptTimeOutcome::IndexTooLarge {
+                            measured_bytes: estimated_bytes,
+                        };
+                    }
+                }
+            }
+            pending.clear();
+            line_start = line_end + 1;
+        }
+        if line_start < chunk.len() {
+            let tail = &chunk[line_start..];
+            let next_pending = pending.len() + tail.len();
+            if next_pending > max_line_bytes {
+                return FilePromptTimeOutcome::LineTooLarge {
+                    measured_bytes: next_pending,
+                    estimated_bytes,
+                };
+            }
+            pending.extend_from_slice(tail);
+        }
+    }
+
+    if !pending.is_empty() {
+        let trimmed_cr = if pending.last() == Some(&b'\r') {
+            &pending[..pending.len() - 1]
+        } else {
+            &pending
+        };
+        match parse_prompt_time_physical_line(
+            trimmed_cr,
+            &req.expected_session_id,
+            first_owner.is_none(),
+            &mut stack,
+        ) {
+            ParsedPromptLine::Blank | ParsedPromptLine::Skip => {}
+            ParsedPromptLine::Fallback => return FilePromptTimeOutcome::Fallback,
+            ParsedPromptLine::Record(rec, fo) => {
+                if first_owner.is_none() {
+                    first_owner = fo;
+                }
+                if rec.flags & PROMPT_FLAG_SESSION_MISMATCH != 0 {
+                    session_id_mismatch = true;
+                }
+                if rec.flags & PROMPT_FLAG_MANAGED_HEADER != 0 {
+                    has_managed_header = true;
+                }
+                let conversation = rec.flags & PROMPT_FLAG_CONVERSATION != 0;
+                if conversation {
+                    leaf_uuid = Some(rec.uuid.to_string());
+                }
+                if !nodes.contains_key(&rec.uuid) {
+                    let delta = rec.node_estimate_bytes;
+                    estimated_bytes = estimated_bytes.saturating_add(delta);
+                    if estimated_bytes > max_index_bytes {
+                        return FilePromptTimeOutcome::IndexTooLarge {
+                            measured_bytes: estimated_bytes,
+                        };
+                    }
+                    if let Some(ref mut guard) = worker_guard {
+                        if !guard.try_reserve(delta, max_index_bytes) {
+                            return FilePromptTimeOutcome::Deferred;
+                        }
+                    }
+                    nodes.insert(
+                        rec.uuid,
+                        PromptScanNode {
+                            parent_uuid: rec.parent_uuid,
+                            conversation,
+                            metadata_reanchor: rec.flags & PROMPT_FLAG_METADATA_REANCHOR != 0,
+                            last_user_prompt_at: rec.last_user_prompt_at,
+                        },
+                    );
+                } else if estimated_bytes > max_index_bytes {
+                    return FilePromptTimeOutcome::IndexTooLarge {
+                        measured_bytes: estimated_bytes,
+                    };
+                }
+            }
+        }
+    }
+
+    let sha256_hex = if has_managed_header || session_id_mismatch || leaf_uuid.is_none() {
+        None
+    } else {
+        Some(hex_encode(&hasher.finalize()))
+    };
+    finalize_prompt_time_from_state(
+        nodes,
+        leaf_uuid,
+        first_owner,
+        has_managed_header,
+        session_id_mismatch,
+        sha256_hex,
+        estimated_bytes,
+    )
+}
+
+#[cfg(unix)]
+enum PromptPartitionStop {
+    None,
+    LineTooLarge(usize),
+    Changed,
+    Fallback,
+}
+
+#[cfg(unix)]
+struct PromptPartitionResult {
+    records: Vec<PromptLeanRecord>,
+    first_owner: Option<PromptFirstOwner>,
+    stop: PromptPartitionStop,
+    truncated: bool,
+}
+
+#[cfg(unix)]
+fn scan_prompt_time_partition_unix(
+    file: &File,
+    part_start: u64,
+    part_end: u64,
+    expected_session_id: &str,
+    max_line_bytes: usize,
+    max_index_bytes: usize,
+    shared_estimated: &AtomicUsize,
+    stop: &AtomicBool,
+) -> PromptPartitionResult {
+    let mut buf = vec![0u8; PROMPT_TIME_READ_BUF_SIZE];
+    let mut pending: Vec<u8> = Vec::new();
+    let mut records: Vec<PromptLeanRecord> = Vec::new();
+    let mut first_owner: Option<PromptFirstOwner> = None;
+    let mut pos = part_start;
+    let mut stack: Vec<bool> = Vec::with_capacity(32);
+
+    while pos < part_end {
+        if stop.load(Ordering::Relaxed) {
+            return PromptPartitionResult {
+                records,
+                first_owner,
+                stop: PromptPartitionStop::Fallback,
+                truncated: false,
+            };
+        }
+        if shared_estimated.load(Ordering::Relaxed) > max_index_bytes {
+            return PromptPartitionResult {
+                records,
+                first_owner,
+                stop: PromptPartitionStop::None,
+                truncated: true,
+            };
+        }
+        // Align reads to the global 64 KiB grid so cross-chunk max_line_bytes
+        // measurements match sequential forEachLineInSnapshot byte-for-byte.
+        let chunk_rem = PROMPT_TIME_READ_BUF_SIZE - (pos as usize % PROMPT_TIME_READ_BUF_SIZE);
+        let to_read = ((part_end - pos) as usize).min(chunk_rem);
+        let n = match pread_at_unix(file, pos, &mut buf[..to_read]) {
+            Ok(0) => {
+                return PromptPartitionResult {
+                    records,
+                    first_owner,
+                    stop: PromptPartitionStop::Changed,
+                    truncated: false,
+                };
+            }
+            Ok(n) => n,
+            Err(_) => {
+                return PromptPartitionResult {
+                    records,
+                    first_owner,
+                    stop: PromptPartitionStop::Fallback,
+                    truncated: false,
+                };
+            }
+        };
+        pos += n as u64;
+        let chunk = &buf[..n];
+        let mut line_start = 0usize;
+        while line_start < chunk.len() {
+            let Some(rel_nl) = chunk[line_start..].iter().position(|&b| b == b'\n') else {
+                break;
+            };
+            let line_end = line_start + rel_nl;
+            let current = &chunk[line_start..line_end];
+            let total_line_len = pending.len() + current.len();
+            if total_line_len > max_line_bytes {
+                return PromptPartitionResult {
+                    records,
+                    first_owner,
+                    stop: PromptPartitionStop::LineTooLarge(total_line_len),
+                    truncated: false,
+                };
+            }
+            let raw_line: &[u8] = if !pending.is_empty() {
+                pending.extend_from_slice(current);
+                &pending
+            } else {
+                current
+            };
+            let trimmed_cr = if raw_line.last() == Some(&b'\r') {
+                &raw_line[..raw_line.len() - 1]
+            } else {
+                raw_line
+            };
+            match parse_prompt_time_physical_line(
+                trimmed_cr,
+                expected_session_id,
+                first_owner.is_none(),
+                &mut stack,
+            ) {
+                ParsedPromptLine::Blank | ParsedPromptLine::Skip => {}
+                ParsedPromptLine::Fallback => {
+                    return PromptPartitionResult {
+                        records,
+                        first_owner,
+                        stop: PromptPartitionStop::Fallback,
+                        truncated: false,
+                    };
+                }
+                ParsedPromptLine::Record(rec, fo) => {
+                    if first_owner.is_none() {
+                        first_owner = fo;
+                    }
+                    let delta = rec.node_estimate_bytes;
+                    let prev_shared = shared_estimated.fetch_add(delta, Ordering::Relaxed);
+                    records.push(rec);
+                    if prev_shared.saturating_add(delta) > max_index_bytes {
+                        return PromptPartitionResult {
+                            records,
+                            first_owner,
+                            stop: PromptPartitionStop::None,
+                            truncated: true,
+                        };
+                    }
+                }
+            }
+            pending.clear();
+            line_start = line_end + 1;
+        }
+        if line_start < chunk.len() {
+            let tail = &chunk[line_start..];
+            let next_pending = pending.len() + tail.len();
+            if next_pending > max_line_bytes {
+                return PromptPartitionResult {
+                    records,
+                    first_owner,
+                    stop: PromptPartitionStop::LineTooLarge(next_pending),
+                    truncated: false,
+                };
+            }
+            pending.extend_from_slice(tail);
+        }
+    }
+
+    if !pending.is_empty() {
+        let trimmed_cr = if pending.last() == Some(&b'\r') {
+            &pending[..pending.len() - 1]
+        } else {
+            &pending
+        };
+        match parse_prompt_time_physical_line(
+            trimmed_cr,
+            expected_session_id,
+            first_owner.is_none(),
+            &mut stack,
+        ) {
+            ParsedPromptLine::Blank | ParsedPromptLine::Skip => {}
+            ParsedPromptLine::Fallback => {
+                return PromptPartitionResult {
+                    records,
+                    first_owner,
+                    stop: PromptPartitionStop::Fallback,
+                    truncated: false,
+                };
+            }
+            ParsedPromptLine::Record(rec, fo) => {
+                if first_owner.is_none() {
+                    first_owner = fo;
+                }
+                let delta = rec.node_estimate_bytes;
+                let prev_shared = shared_estimated.fetch_add(delta, Ordering::Relaxed);
+                records.push(rec);
+                if prev_shared.saturating_add(delta) > max_index_bytes {
+                    return PromptPartitionResult {
+                        records,
+                        first_owner,
+                        stop: PromptPartitionStop::None,
+                        truncated: true,
+                    };
+                }
+            }
+        }
+    }
+
+    PromptPartitionResult {
+        records,
+        first_owner,
+        stop: PromptPartitionStop::None,
+        truncated: false,
+    }
+}
+
+#[cfg(unix)]
+enum Sha256PrefixOutcome {
+    Done(String),
+    Changed,
+    Aborted,
+    Error,
+}
+
+#[cfg(unix)]
+fn sha256_file_prefix_unix(
+    file: &File,
+    expected_size: u64,
+    stop: &AtomicBool,
+    abort_hash: &AtomicBool,
+) -> Sha256PrefixOutcome {
+    let mut buf = vec![0u8; PROMPT_TIME_SHA_READ_BUF_SIZE];
+    let mut hasher = Sha256::new();
+    let mut pos: u64 = 0;
+    while pos < expected_size {
+        if stop.load(Ordering::Relaxed) || abort_hash.load(Ordering::Relaxed) {
+            return Sha256PrefixOutcome::Aborted;
+        }
+        let to_read = ((expected_size - pos) as usize).min(buf.len());
+        match pread_at_unix(file, pos, &mut buf[..to_read]) {
+            Ok(0) => return Sha256PrefixOutcome::Changed,
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+                pos += n as u64;
+            }
+            Err(_) => return Sha256PrefixOutcome::Error,
+        }
+    }
+    Sha256PrefixOutcome::Done(hex_encode(&hasher.finalize()))
+}
+
+#[cfg(unix)]
+fn scan_prompt_time_single_file_mt_unix(
+    file: &File,
+    req: &PromptTimeScanRequest,
+    max_line_bytes: usize,
+    max_index_bytes: usize,
+    threads: usize,
+    stop: &AtomicBool,
+) -> Option<FilePromptTimeOutcome> {
+    // Cap JSON parser workers at 4 so they stay well ahead of the linear
+    // SHA-256 thread without contending with it on memory bandwidth.
+    let num_parts = threads.clamp(2, 4);
+    let max_probe = (max_line_bytes as u64).saturating_add(PROMPT_TIME_READ_BUF_SIZE as u64);
+    let mut boundaries: Vec<u64> = Vec::with_capacity(num_parts + 1);
+    boundaries.push(0);
+    for k in 1..num_parts {
+        let raw = (req.expected_size / num_parts as u64) * k as u64;
+        if raw <= *boundaries.last().unwrap() {
+            continue;
+        }
+        match find_next_newline_bounded(file, raw, req.expected_size, max_probe) {
+            Ok(Some(nl)) => {
+                let next_start = nl + 1;
+                if next_start < req.expected_size && next_start > *boundaries.last().unwrap() {
+                    boundaries.push(next_start);
+                }
+            }
+            Ok(None) | Err(_) => return None,
+        }
+    }
+    boundaries.push(req.expected_size);
+    let part_count = boundaries.len() - 1;
+    if part_count < 2 {
+        return None;
+    }
+
+    let base_estimate = prompt_time_base_estimate_bytes(&req.path);
+    let shared_estimated = AtomicUsize::new(base_estimate);
+    let abort_hash = AtomicBool::new(false);
+    let mut part_results: Vec<Option<PromptPartitionResult>> =
+        (0..part_count).map(|_| None).collect();
+    let results_mutex = Mutex::new(&mut part_results);
+    let sha_result: Mutex<Option<Sha256PrefixOutcome>> = Mutex::new(None);
+
+    thread::scope(|s| {
+        let sha_ref = &sha_result;
+        let abort_ref = &abort_hash;
+        s.spawn(move || {
+            let outcome = sha256_file_prefix_unix(file, req.expected_size, stop, abort_ref);
+            *sha_ref.lock().unwrap() = Some(outcome);
+        });
+
+        for p in 0..part_count {
+            let p_start = boundaries[p];
+            let p_end = boundaries[p + 1];
+            let res_ref = &results_mutex;
+            let shared_ref = &shared_estimated;
+            s.spawn(move || {
+                let res = scan_prompt_time_partition_unix(
+                    file,
+                    p_start,
+                    p_end,
+                    &req.expected_session_id,
+                    max_line_bytes,
+                    max_index_bytes,
+                    shared_ref,
+                    stop,
+                );
+                if !matches!(res.stop, PromptPartitionStop::None) || res.truncated {
+                    abort_ref.store(true, Ordering::Relaxed);
+                }
+                let mut guard = res_ref.lock().unwrap();
+                guard[p] = Some(res);
+            });
+        }
+    });
+
+    let mut total_records = 0usize;
+    for pr in part_results.iter().flatten() {
+        total_records += pr.records.len();
+    }
+    let mut nodes: HashMap<Box<str>, PromptScanNode> = HashMap::with_capacity(total_records);
+    let mut leaf_uuid: Option<String> = None;
+    let mut first_owner: Option<PromptFirstOwner> = None;
+    let mut has_managed_header = false;
+    let mut session_id_mismatch = false;
+    let mut estimated_bytes = base_estimate;
+
+    for opt_pr in part_results {
+        let Some(pr) = opt_pr else {
+            return Some(FilePromptTimeOutcome::Fallback);
+        };
+        if first_owner.is_none() {
+            first_owner = pr.first_owner;
+        }
+        for rec in pr.records {
+            if rec.flags & PROMPT_FLAG_SESSION_MISMATCH != 0 {
+                session_id_mismatch = true;
+            }
+            if rec.flags & PROMPT_FLAG_MANAGED_HEADER != 0 {
+                has_managed_header = true;
+            }
+            let conversation = rec.flags & PROMPT_FLAG_CONVERSATION != 0;
+            if conversation {
+                leaf_uuid = Some(rec.uuid.to_string());
+            }
+            if !nodes.contains_key(&rec.uuid) {
+                estimated_bytes = estimated_bytes.saturating_add(rec.node_estimate_bytes);
+                if estimated_bytes > max_index_bytes {
+                    return Some(FilePromptTimeOutcome::IndexTooLarge {
+                        measured_bytes: estimated_bytes,
+                    });
+                }
+                nodes.insert(
+                    rec.uuid,
+                    PromptScanNode {
+                        parent_uuid: rec.parent_uuid,
+                        conversation,
+                        metadata_reanchor: rec.flags & PROMPT_FLAG_METADATA_REANCHOR != 0,
+                        last_user_prompt_at: rec.last_user_prompt_at,
+                    },
+                );
+            } else if estimated_bytes > max_index_bytes {
+                return Some(FilePromptTimeOutcome::IndexTooLarge {
+                    measured_bytes: estimated_bytes,
+                });
+            }
+        }
+        match pr.stop {
+            PromptPartitionStop::None => {}
+            PromptPartitionStop::LineTooLarge(measured_bytes) => {
+                return Some(FilePromptTimeOutcome::LineTooLarge {
+                    measured_bytes,
+                    estimated_bytes,
+                });
+            }
+            PromptPartitionStop::Changed => {
+                return Some(FilePromptTimeOutcome::Changed);
+            }
+            PromptPartitionStop::Fallback => {
+                return Some(FilePromptTimeOutcome::Fallback);
+            }
+        }
+        if pr.truncated {
+            // Shared multi-partition budget stopped scanning early; drop all
+            // partition buffers and fall back to sequential scan so exact
+            // error ordering and measuredBytes match JS byte-for-byte.
+            return None;
+        }
+    }
+
+    let sha256_hex = if has_managed_header || session_id_mismatch || leaf_uuid.is_none() {
+        None
+    } else {
+        match sha_result.into_inner().unwrap() {
+            Some(Sha256PrefixOutcome::Done(hex)) => Some(hex),
+            Some(Sha256PrefixOutcome::Changed) => return Some(FilePromptTimeOutcome::Changed),
+            _ => return Some(FilePromptTimeOutcome::Fallback),
+        }
+    };
+
+    Some(finalize_prompt_time_from_state(
+        nodes,
+        leaf_uuid,
+        first_owner,
+        has_managed_header,
+        session_id_mismatch,
+        sha256_hex,
+        estimated_bytes,
+    ))
+}
+
+fn prompt_time_snapshot_stable(
+    before: &FileStamp,
+    after_meta: &fs::Metadata,
+    expected_size: u64,
+) -> bool {
+    let after_len = after_meta.len();
+    if after_len < expected_size || after_len < before.size {
+        return false;
+    }
+    if after_len == before.size {
+        return file_stamp(after_meta) == *before;
+    }
+    // File grew append-only while scanning [0, expected_size), matching
+    // JS hasSnapshotSignature(..., allowAppend = true).
+    true
+}
+
+fn scan_one_prompt_time_file(
+    req: &PromptTimeScanRequest,
+    max_line_bytes: usize,
+    max_index_bytes: usize,
+    single_file_threads: usize,
+    stop: &AtomicBool,
+    worker_guard: Option<&mut BatchWorkerGuard<'_>>,
+) -> FilePromptTimeOutcome {
+    let (mut file, fmeta) = match open_regular_nofollow(Path::new(&req.path)) {
+        SafeOpen::Opened(f, m) => (f, m),
+        SafeOpen::Skip | SafeOpen::Fallback => return FilePromptTimeOutcome::Fallback,
+    };
+
+    if fmeta.len() < req.expected_size {
+        return FilePromptTimeOutcome::Changed;
+    }
+    #[cfg(unix)]
+    {
+        let (dev, ino) = file_dev_ino(&fmeta);
+        if let Some(expected_dev) = req.expected_dev {
+            if dev != Some(expected_dev) {
+                return FilePromptTimeOutcome::Changed;
+            }
+        }
+        if let Some(expected_ino) = req.expected_ino {
+            if ino != Some(expected_ino) {
+                return FilePromptTimeOutcome::Changed;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (&req.expected_dev, &req.expected_ino, single_file_threads);
+    }
+
+    if req.expected_size == 0 {
+        return FilePromptTimeOutcome::Empty {
+            estimated_bytes: prompt_time_base_estimate_bytes(&req.path),
+        };
+    }
+
+    let before_stamp = file_stamp(&fmeta);
+
+    #[cfg(unix)]
+    let outcome = if single_file_threads > 1
+        && req.expected_size >= PROMPT_TIME_SINGLE_FILE_MT_MIN_BYTES
+    {
+        match scan_prompt_time_single_file_mt_unix(
+            &file,
+            req,
+            max_line_bytes,
+            max_index_bytes,
+            single_file_threads,
+            stop,
+        ) {
+            Some(res) => res,
+            None => scan_prompt_time_range_sequential(
+                &mut file,
+                req,
+                max_line_bytes,
+                max_index_bytes,
+                stop,
+                worker_guard,
+            ),
+        }
+    } else {
+        scan_prompt_time_range_sequential(
+            &mut file,
+            req,
+            max_line_bytes,
+            max_index_bytes,
+            stop,
+            worker_guard,
+        )
+    };
+
+    #[cfg(not(unix))]
+    let outcome = scan_prompt_time_range_sequential(
+        &mut file,
+        req,
+        max_line_bytes,
+        max_index_bytes,
+        stop,
+        worker_guard,
+    );
+
+    if matches!(outcome, FilePromptTimeOutcome::Deferred) {
+        return FilePromptTimeOutcome::Deferred;
+    }
+
+    match file.metadata() {
+        Ok(after_meta) if prompt_time_snapshot_stable(&before_stamp, &after_meta, req.expected_size) => {
+            outcome
+        }
+        _ => FilePromptTimeOutcome::Changed,
+    }
+}
+
+fn write_prompt_first_owner(out: &mut impl Write, owner: &PromptFirstOwner) -> io::Result<()> {
+    out.write_all(b"{\"sessionId\":")?;
+    write_json_str(out, &owner.session_id)?;
+    if let Some(ref cwd) = owner.cwd {
+        out.write_all(b",\"cwd\":")?;
+        write_json_str(out, cwd)?;
+    }
+    out.write_all(b"}")
+}
+
+fn write_prompt_time_result_line(
+    out: &mut impl Write,
+    key: &str,
+    outcome: &FilePromptTimeOutcome,
+) -> io::Result<()> {
+    out.write_all(b"{\"type\":\"result\",\"key\":")?;
+    write_json_str(out, key)?;
+    match outcome {
+        FilePromptTimeOutcome::Ok {
+            last_user_prompt_at,
+            leaf_uuid,
+            anchor_leaf_uuid,
+            first_owner,
+            prefix_sha256,
+            prefix_uuid_bloom,
+            estimated_bytes,
+        } => {
+            out.write_all(b",\"status\":\"ok\",\"lastUserPromptAt\":")?;
+            write_opt_json_str(out, last_user_prompt_at.as_deref())?;
+            out.write_all(b",\"leafUuid\":")?;
+            write_json_str(out, leaf_uuid)?;
+            if let Some(ref anchor) = anchor_leaf_uuid {
+                out.write_all(b",\"anchorLeafUuid\":")?;
+                write_json_str(out, anchor)?;
+            }
+            out.write_all(b",\"firstRecordOwner\":")?;
+            write_prompt_first_owner(out, first_owner)?;
+            out.write_all(b",\"prefixSha256\":")?;
+            write_json_str(out, prefix_sha256)?;
+            if let Some(ref bloom) = prefix_uuid_bloom {
+                out.write_all(b",\"prefixUuidBloom\":{\"bits\":")?;
+                write_json_str(out, &bloom.bits)?;
+                write!(out, ",\"hashes\":{},\"count\":{}}}", bloom.hashes, bloom.count)?;
+            }
+            write!(out, ",\"estimatedBytes\":{}}}\n", estimated_bytes)?;
+        }
+        FilePromptTimeOutcome::Managed {
+            leaf_uuid,
+            first_owner,
+            estimated_bytes,
+        } => {
+            out.write_all(b",\"status\":\"managed\",\"leafUuid\":")?;
+            write_json_str(out, leaf_uuid)?;
+            out.write_all(b",\"firstRecordOwner\":")?;
+            write_prompt_first_owner(out, first_owner)?;
+            write!(out, ",\"estimatedBytes\":{}}}\n", estimated_bytes)?;
+        }
+        FilePromptTimeOutcome::Empty { estimated_bytes } => {
+            write!(
+                out,
+                ",\"status\":\"empty\",\"estimatedBytes\":{}}}\n",
+                estimated_bytes
+            )?;
+        }
+        FilePromptTimeOutcome::SessionMismatch { estimated_bytes } => {
+            write!(
+                out,
+                ",\"status\":\"session_mismatch\",\"estimatedBytes\":{}}}\n",
+                estimated_bytes
+            )?;
+        }
+        FilePromptTimeOutcome::LineTooLarge {
+            measured_bytes,
+            estimated_bytes,
+        } => {
+            write!(
+                out,
+                ",\"status\":\"line_too_large\",\"measuredBytes\":{},\"estimatedBytes\":{}}}\n",
+                measured_bytes, estimated_bytes
+            )?;
+        }
+        FilePromptTimeOutcome::IndexTooLarge { measured_bytes } => {
+            write!(
+                out,
+                ",\"status\":\"index_too_large\",\"measuredBytes\":{}}}\n",
+                measured_bytes
+            )?;
+        }
+        FilePromptTimeOutcome::Changed => {
+            out.write_all(b",\"status\":\"changed\"}\n")?;
+        }
+        FilePromptTimeOutcome::Fallback | FilePromptTimeOutcome::Deferred => {
+            out.write_all(b",\"status\":\"fallback\"}\n")?;
+        }
+    }
+    Ok(())
+}
+
+fn cmd_scan_prompt_time(
+    target: &str,
+    threads: usize,
+    max_line_bytes: usize,
+    max_index_bytes: usize,
+) -> Result<(), PromptTimeScanError> {
+    if target != "-" {
+        return Err(PromptTimeScanError::Usage(
+            "scan-prompt-time requires '-' as target and reads NDJSON requests from stdin"
+                .to_string(),
+        ));
+    }
+    let mut stdin_bytes = Vec::new();
+    io::stdin()
+        .read_to_end(&mut stdin_bytes)
+        .map_err(PromptTimeScanError::Io)?;
+
+    let mut requests: Vec<PromptTimeScanRequest> = Vec::new();
+    for raw_line in stdin_bytes.split(|&b| b == b'\n') {
+        let trimmed = trim_ascii(raw_line);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req = parse_prompt_time_request_line(trimmed).map_err(PromptTimeScanError::Usage)?;
+        requests.push(req);
+    }
+
+    let mut writer = BufWriter::with_capacity(64 * 1024, io::stdout());
+    if let Err(e) = writer
+        .write_all(b"{\"version\":1,\"type\":\"header\"}\n")
+        .and_then(|()| writer.flush())
+    {
+        if e.kind() == io::ErrorKind::BrokenPipe {
+            return Ok(());
+        }
+        return Err(PromptTimeScanError::Io(e));
+    }
+
+    if requests.is_empty() {
+        if let Err(e) = writer
+            .write_all(b"{\"type\":\"done\"}\n")
+            .and_then(|()| writer.flush())
+        {
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(PromptTimeScanError::Io(e));
+        }
+        return Ok(());
+    }
+
+    let stop = AtomicBool::new(false);
+
+    if requests.len() == 1 {
+        let req = &requests[0];
+        let outcome = scan_one_prompt_time_file(
+            req,
+            max_line_bytes,
+            max_index_bytes,
+            threads,
+            &stop,
+            None,
+        );
+        if let Err(e) = write_prompt_time_result_line(&mut writer, &req.key, &outcome)
+            .and_then(|()| writer.write_all(b"{\"type\":\"done\"}\n"))
+            .and_then(|()| writer.flush())
+        {
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(PromptTimeScanError::Io(e));
+        }
+        return Ok(());
+    }
+
+    // LPT (largest-file-first) scheduling minimizes tail latency on mixed batches.
+    requests.sort_by(|a, b| b.expected_size.cmp(&a.expected_size));
+
+    let total = requests.len();
+    let worker_count = threads.clamp(1, 32).min(total);
+    let next_idx = AtomicUsize::new(0);
+    let global_retained = AtomicUsize::new(0);
+    let active_workers = AtomicUsize::new(0);
+    let batch_budget = BatchMemoryBudget {
+        global_retained: &global_retained,
+        active_workers: &active_workers,
+    };
+    let deferred: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    let out_mutex = Mutex::new(writer);
+    let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
+
+    thread::scope(|s| {
+        for _ in 0..worker_count {
+            let reqs_ref = &requests;
+            let next_ref = &next_idx;
+            let stop_ref = &stop;
+            let budget_ref = &batch_budget;
+            let deferred_ref = &deferred;
+            let out_ref = &out_mutex;
+            let err_ref = &write_error;
+            s.spawn(move || loop {
+                if stop_ref.load(Ordering::Relaxed) {
+                    break;
+                }
+                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                if idx >= total {
+                    break;
+                }
+                let req = &reqs_ref[idx];
+                let mut worker_guard = BatchWorkerGuard::enter(budget_ref, max_index_bytes);
+                let outcome = scan_one_prompt_time_file(
+                    req,
+                    max_line_bytes,
+                    max_index_bytes,
+                    1,
+                    stop_ref,
+                    Some(&mut worker_guard),
+                );
+                if stop_ref.load(Ordering::Relaxed) {
+                    break;
+                }
+                if matches!(outcome, FilePromptTimeOutcome::Deferred) {
+                    drop(outcome);
+                    drop(worker_guard);
+                    deferred_ref.lock().unwrap().push(idx);
+                    continue;
+                }
+                let mut guard = out_ref.lock().unwrap();
+                if let Err(e) = write_prompt_time_result_line(&mut *guard, &req.key, &outcome)
+                    .and_then(|()| guard.flush())
+                {
+                    stop_ref.store(true, Ordering::Relaxed);
+                    if e.kind() != io::ErrorKind::BrokenPipe {
+                        let mut eg = err_ref.lock().unwrap();
+                        if eg.is_none() {
+                            *eg = Some(e);
+                        }
+                    }
+                    break;
+                }
+                drop(guard);
+                drop(outcome);
+                drop(worker_guard);
+            });
+        }
+    });
+
+    if let Some(err) = write_error.into_inner().unwrap() {
+        return Err(PromptTimeScanError::Io(err));
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+
+    let mut writer = out_mutex.into_inner().unwrap();
+    let deferred_indices = deferred.into_inner().unwrap();
+    for idx in deferred_indices {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let req = &requests[idx];
+        let outcome =
+            scan_one_prompt_time_file(req, max_line_bytes, max_index_bytes, 1, &stop, None);
+        if let Err(e) = write_prompt_time_result_line(&mut writer, &req.key, &outcome)
+            .and_then(|()| writer.flush())
+        {
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(PromptTimeScanError::Io(e));
+        }
+    }
+
+    if let Err(e) = writer
+        .write_all(b"{\"type\":\"done\"}\n")
+        .and_then(|()| writer.flush())
+    {
+        if e.kind() == io::ErrorKind::BrokenPipe {
+            return Ok(());
+        }
+        return Err(PromptTimeScanError::Io(e));
+    }
+    Ok(())
+}
+// ============================================================================
+// Streaming session export projection (project-export)
+// ============================================================================
+
+const EXPORT_READ_BUF_SIZE: usize = 256 * 1024;
+const EXPORT_MAX_LINE_BYTES_DEFAULT: usize = 64 * 1024 * 1024;
+
+#[derive(Debug)]
+enum ProjectExportError {
+    Io(io::Error),
+}
+
+impl std::fmt::Display for ProjectExportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProjectExportError::Io(e) => write!(f, "io error: {}", e),
+        }
+    }
+}
+
+impl From<io::Error> for ProjectExportError {
+    fn from(e: io::Error) -> Self {
+        ProjectExportError::Io(e)
+    }
+}
+
+struct ProjectExportOptions<'a> {
+    expected_session_id: Option<&'a str>,
+    expected_size: Option<u64>,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    expected_dev: Option<u64>,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    expected_ino: Option<u64>,
+    max_bytes: Option<u64>,
+    max_line_bytes: usize,
+}
+
+fn is_export_non_conversation_subtype(subtype: &str) -> bool {
+    matches!(
+        subtype,
+        "session_artifact_event"
+            | "session_artifact_snapshot"
+            | "session_sources_snapshot"
+            | "generated_ui_state"
+            | "managed_session_header_v1"
+            | "managed_session_event_v1"
+            | "managed_session_commit_v1"
+            | "managed_session_snapshot_base_v1"
+    )
+}
+
+fn is_export_kept_system_subtype(subtype: &str) -> bool {
+    matches!(
+        subtype,
+        "slash_command"
+            | "notification"
+            | "cron"
+            | "mid_turn_user_message"
+            | "realtime_message"
+            | "goal_state"
+            | "goal_runtime"
+            | "agent_mention"
+            | "agent_message"
+            | "turn_result"
+            | "background_task_completed"
+            | "agent_session_ready"
+    )
+}
+
+fn is_export_droppable_internal_system_subtype(subtype: &str) -> bool {
+    matches!(
+        subtype,
+        "chat_compression"
+            | "microcompaction"
+            | "memory_catalog_snapshot"
+            | "permission_context_snapshot"
+            | "session_clear"
+            | "ui_telemetry"
+            | "at_command"
+            | "attribution_snapshot"
+            | "background_notification_delivery"
+            | "custom_title"
+            | "parent_session"
+            | "rewind"
+            | "agent_bootstrap"
+            | "agent_launch_prompt"
+            | "agent_retry"
+            | "file_history_snapshot"
+            | "session_source"
+            | "session_model"
+            | "omni_recall"
+            | "session_execution_engine"
+            | "session_approval_mode"
+            | "session_workflow_mode"
+            | "branch_checkpoint"
+            | "goal_turn_end"
+            | "tool_loop_end"
+            | "turn_attempt"
+            | "user_text_elements"
+    )
+}
+
+fn is_export_known_subtype(subtype: &str) -> bool {
+    subtype == "code_mode_tool_result"
+        || is_export_non_conversation_subtype(subtype)
+        || is_export_kept_system_subtype(subtype)
+        || is_export_droppable_internal_system_subtype(subtype)
+}
+
+fn parse_export_json_string(raw: &[u8]) -> Option<String> {
+    let mut parser = JsonParser::new(raw);
+    let parsed = parser.parse_string().ok()?;
+    parser.skip_ws();
+    if parser.i != raw.len() {
+        return None;
+    }
+    Some(parsed)
+}
+
+fn write_export_status<W: Write>(
+    out: &mut W,
+    status: &str,
+    extra: Option<(&str, &str)>,
+    measured_bytes: Option<u64>,
+) -> io::Result<()> {
+    out.write_all(b"s\t{\"status\":")?;
+    write_json_str(out, status)?;
+    if let Some((k, v)) = extra {
+        out.write_all(b",")?;
+        write_json_str(out, k)?;
+        out.write_all(b":")?;
+        write_json_str(out, v)?;
+    }
+    if let Some(bytes) = measured_bytes {
+        write!(out, ",\"measuredBytes\":{}", bytes)?;
+    }
+    out.write_all(b"}\n")?;
+    out.flush()
+}
+
+struct ExportRecordMeta {
+    offset: u64,
+    len: u32,
+    uuid: String,
+    parent_uuid: Option<String>,
+    is_droppable_internal_system: bool,
+}
+
+enum ExportPass1Outcome {
+    Ready {
+        first_session_id: String,
+        first_cwd: Option<String>,
+        first_timestamp: String,
+        records: Vec<ExportRecordMeta>,
+        conv_index_by_uuid: HashMap<String, usize>,
+        last_conv_index: Option<usize>,
+    },
+    Empty,
+    LineTooLarge(u64),
+    Fallback(&'static str),
+}
+
+fn scan_export_index(
+    file: &mut File,
+    max_line_bytes: usize,
+) -> io::Result<ExportPass1Outcome> {
+    let mut read_buf = vec![0u8; EXPORT_READ_BUF_SIZE];
+    let mut line_buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut line_start_offset: u64 = 0;
+    let mut file_pos: u64 = 0;
+    let mut stack: Vec<bool> = Vec::with_capacity(32);
+
+    let mut records: Vec<ExportRecordMeta> = Vec::new();
+    let mut conv_index_by_uuid: HashMap<String, usize> = HashMap::new();
+    let mut last_conv_index: Option<usize> = None;
+    let mut first_session_id: Option<String> = None;
+    let mut first_cwd: Option<String> = None;
+    let mut first_timestamp: Option<String> = None;
+    let mut saw_any_record = false;
+
+    let process_line = |raw_before_lf: &[u8],
+                        raw_start_offset: u64,
+                        stack: &mut Vec<bool>,
+                        records: &mut Vec<ExportRecordMeta>,
+                        conv_index_by_uuid: &mut HashMap<String, usize>,
+                        last_conv_index: &mut Option<usize>,
+                        first_session_id: &mut Option<String>,
+                        first_cwd: &mut Option<String>,
+                        first_timestamp: &mut Option<String>,
+                        saw_any_record: &mut bool|
+     -> Result<(), ExportPass1Outcome> {
+        if raw_before_lf.len() > max_line_bytes {
+            return Err(ExportPass1Outcome::LineTooLarge(raw_before_lf.len() as u64));
+        }
+        let line_no_cr = if raw_before_lf.last() == Some(&b'\r') {
+            &raw_before_lf[..raw_before_lf.len() - 1]
+        } else {
+            raw_before_lf
+        };
+        let trimmed_start = p_skip_ws(line_no_cr, 0);
+        if trimmed_start == line_no_cr.len() {
+            return Ok(());
+        }
+        let trimmed_end = line_no_cr
+            .iter()
+            .rposition(|&b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            .map(|p| p + 1)
+            .unwrap_or(trimmed_start);
+        let trimmed = &line_no_cr[trimmed_start..trimmed_end];
+        if trimmed.len() > u32::MAX as usize {
+            return Err(ExportPass1Outcome::LineTooLarge(trimmed.len() as u64));
+        }
+        if std::str::from_utf8(trimmed).is_err() {
+            return Err(ExportPass1Outcome::Fallback("invalid_utf8"));
+        }
+        let mut members: Vec<(&[u8], &[u8])> = Vec::with_capacity(16);
+        if p_parse_object_members_with_stack(trimmed, &mut members, stack).is_none() {
+            return Err(ExportPass1Outcome::Fallback("invalid_json"));
+        }
+
+        let mut uuid_raw: Option<&[u8]> = None;
+        let mut parent_raw: Option<&[u8]> = None;
+        let mut session_id_raw: Option<&[u8]> = None;
+        let mut type_raw: Option<&[u8]> = None;
+        let mut subtype_raw: Option<&[u8]> = None;
+        let mut timestamp_raw: Option<&[u8]> = None;
+        let mut cwd_raw: Option<&[u8]> = None;
+        let mut has_message = false;
+
+        for &(k, v) in members.iter() {
+            match k {
+                b"uuid" => uuid_raw = Some(v),
+                b"parentUuid" => parent_raw = Some(v),
+                b"sessionId" => session_id_raw = Some(v),
+                b"type" => type_raw = Some(v),
+                b"subtype" => subtype_raw = Some(v),
+                b"timestamp" => timestamp_raw = Some(v),
+                b"cwd" => {
+                    if !*saw_any_record {
+                        cwd_raw = Some(v);
+                    }
+                }
+                b"message" => has_message = true,
+                _ => {}
+            }
+        }
+
+        let uuid = match uuid_raw.and_then(parse_export_json_string) {
+            Some(s) if !s.is_empty() => s,
+            _ => return Err(ExportPass1Outcome::Fallback("invalid_identity")),
+        };
+        let parent_uuid = match parent_raw {
+            Some(b"null") => None,
+            Some(v) => match parse_export_json_string(v) {
+                Some(s) => Some(s),
+                None => return Err(ExportPass1Outcome::Fallback("invalid_identity")),
+            },
+            None => return Err(ExportPass1Outcome::Fallback("invalid_identity")),
+        };
+        let session_id = match session_id_raw.and_then(parse_export_json_string) {
+            Some(s) if !s.is_empty() => s,
+            _ => return Err(ExportPass1Outcome::Fallback("invalid_identity")),
+        };
+        let rec_type = match type_raw.and_then(parse_export_json_string) {
+            Some(s) if matches!(s.as_str(), "user" | "assistant" | "tool_result" | "system") => s,
+            _ => return Err(ExportPass1Outcome::Fallback("unknown_type")),
+        };
+        let subtype = match subtype_raw {
+            None => None,
+            Some(v) => match parse_export_json_string(v) {
+                Some(s) if is_export_known_subtype(&s) => Some(s),
+                _ => return Err(ExportPass1Outcome::Fallback("unknown_subtype")),
+            },
+        };
+        let timestamp_str = match timestamp_raw {
+            None => None,
+            Some(v) => parse_export_json_string(v),
+        };
+        let timestamp_valid_or_absent = match (&timestamp_raw, &timestamp_str) {
+            (None, _) => true,
+            (Some(_), Some(ts)) => parse_strict_iso8601_ms(ts).is_some(),
+            (Some(_), None) => false,
+        };
+
+        if !*saw_any_record {
+            *saw_any_record = true;
+            *first_session_id = Some(session_id.clone());
+            *first_cwd = match cwd_raw {
+                None => None,
+                Some(v) => match parse_export_json_string(v) {
+                    Some(s) => Some(s),
+                    None => return Err(ExportPass1Outcome::Fallback("invalid_first_cwd")),
+                },
+            };
+            *first_timestamp = match timestamp_str {
+                Some(ts) => Some(ts),
+                None => return Err(ExportPass1Outcome::Fallback("missing_first_timestamp")),
+            };
+        } else if first_session_id.as_deref() != Some(session_id.as_str()) {
+            return Err(ExportPass1Outcome::Fallback("mixed_session_ids"));
+        }
+
+        let is_conversation = !(rec_type == "system"
+            && subtype
+                .as_deref()
+                .map_or(false, is_export_non_conversation_subtype));
+        let is_droppable_internal_system = rec_type == "system"
+            && subtype
+                .as_deref()
+                .map_or(false, is_export_droppable_internal_system_subtype)
+            && !has_message
+            && timestamp_valid_or_absent;
+
+        let rec_idx = records.len();
+        if is_conversation {
+            if conv_index_by_uuid.contains_key(&uuid) {
+                return Err(ExportPass1Outcome::Fallback("duplicate_uuid"));
+            }
+            conv_index_by_uuid.insert(uuid.clone(), rec_idx);
+            *last_conv_index = Some(rec_idx);
+        }
+
+        records.push(ExportRecordMeta {
+            offset: raw_start_offset + trimmed_start as u64,
+            len: trimmed.len() as u32,
+            uuid,
+            parent_uuid,
+            is_droppable_internal_system,
+        });
+        Ok(())
+    };
+
+    loop {
+        let n = file.read(&mut read_buf)?;
+        if n == 0 {
+            break;
+        }
+        let chunk = &read_buf[..n];
+        let mut cursor = 0usize;
+        while cursor < chunk.len() {
+            if let Some(rel_nl) = chunk[cursor..].iter().position(|&b| b == b'\n') {
+                let seg = &chunk[cursor..cursor + rel_nl];
+                if line_buf.is_empty() {
+                    if let Err(outcome) = process_line(
+                        seg,
+                        line_start_offset,
+                        &mut stack,
+                        &mut records,
+                        &mut conv_index_by_uuid,
+                        &mut last_conv_index,
+                        &mut first_session_id,
+                        &mut first_cwd,
+                        &mut first_timestamp,
+                        &mut saw_any_record,
+                    ) {
+                        return Ok(outcome);
+                    }
+                } else {
+                    if line_buf.len() + seg.len() > max_line_bytes {
+                        return Ok(ExportPass1Outcome::LineTooLarge(
+                            (line_buf.len() + seg.len()) as u64,
+                        ));
+                    }
+                    line_buf.extend_from_slice(seg);
+                    if let Err(outcome) = process_line(
+                        &line_buf,
+                        line_start_offset,
+                        &mut stack,
+                        &mut records,
+                        &mut conv_index_by_uuid,
+                        &mut last_conv_index,
+                        &mut first_session_id,
+                        &mut first_cwd,
+                        &mut first_timestamp,
+                        &mut saw_any_record,
+                    ) {
+                        return Ok(outcome);
+                    }
+                    line_buf.clear();
+                }
+                cursor += rel_nl + 1;
+                line_start_offset = file_pos + cursor as u64;
+            } else {
+                let seg = &chunk[cursor..];
+                if line_buf.len() + seg.len() > max_line_bytes {
+                    return Ok(ExportPass1Outcome::LineTooLarge(
+                        (line_buf.len() + seg.len()) as u64,
+                    ));
+                }
+                line_buf.extend_from_slice(seg);
+                cursor = chunk.len();
+            }
+        }
+        file_pos += n as u64;
+    }
+
+    if !line_buf.is_empty() {
+        if let Err(outcome) = process_line(
+            &line_buf,
+            line_start_offset,
+            &mut stack,
+            &mut records,
+            &mut conv_index_by_uuid,
+            &mut last_conv_index,
+            &mut first_session_id,
+            &mut first_cwd,
+            &mut first_timestamp,
+            &mut saw_any_record,
+        ) {
+            return Ok(outcome);
+        }
+    }
+
+    if !saw_any_record {
+        return Ok(ExportPass1Outcome::Empty);
+    }
+
+    Ok(ExportPass1Outcome::Ready {
+        first_session_id: first_session_id.unwrap(),
+        first_cwd,
+        first_timestamp: first_timestamp.unwrap(),
+        records,
+        conv_index_by_uuid,
+        last_conv_index,
+    })
+}
+
+fn rewrite_export_record_line(
+    raw: &[u8],
+    expected_uuid: &str,
+    emit_pos: usize,
+    is_droppable_internal_system: bool,
+    prev_emitted_uuid: Option<&str>,
+    stack: &mut Vec<bool>,
+    out: &mut Vec<u8>,
+) -> bool {
+    let mut members: Vec<(&[u8], &[u8])> = Vec::with_capacity(16);
+    if p_parse_object_members_with_stack(raw, &mut members, stack).is_none() {
+        return false;
+    }
+    let mut uuid_matched = false;
+    for &(k, v) in members.iter() {
+        if k == b"uuid" {
+            uuid_matched = parse_export_json_string(v).as_deref() == Some(expected_uuid);
+            break;
+        }
+    }
+    if !uuid_matched {
+        return false;
+    }
+
+    out.clear();
+    out.extend_from_slice(b"r\t{");
+    let mut first = true;
+    for &(k, v) in members.iter() {
+        match k {
+            b"provenance" | b"version" => continue,
+            b"cwd" | b"gitBranch" if emit_pos > 0 => continue,
+            b"systemPayload" if emit_pos == 0 && is_droppable_internal_system => continue,
+            b"parentUuid" if emit_pos > 0 => {
+                if !first {
+                    out.push(b',');
+                }
+                first = false;
+                out.extend_from_slice(b"\"parentUuid\":");
+                let _ = write_opt_json_str(out, prev_emitted_uuid);
+            }
+            _ => p_emit_kv(out, &mut first, k, v),
+        }
+    }
+    out.extend_from_slice(b"}\n");
+    true
+}
+
+fn run_project_export<W: Write>(
+    target: &str,
+    opts: &ProjectExportOptions<'_>,
+    out: &mut W,
+) -> Result<(), ProjectExportError> {
+    let (mut file, before_meta) = match open_regular_nofollow(Path::new(target)) {
+        SafeOpen::Opened(f, m) => (f, m),
+        SafeOpen::Skip => {
+            write_export_status(out, "fallback", Some(("reason", "not_regular")), None)?;
+            return Ok(());
+        }
+        SafeOpen::Fallback => {
+            write_export_status(out, "fallback", Some(("reason", "open_error")), None)?;
+            return Ok(());
+        }
+    };
+
+    let before_stamp = file_stamp(&before_meta);
+    let file_size = before_meta.len();
+
+    if let Some(exp_size) = opts.expected_size {
+        if file_size != exp_size {
+            write_export_status(out, "changed", None, None)?;
+            return Ok(());
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(exp_dev) = opts.expected_dev {
+            if before_meta.dev() != exp_dev {
+                write_export_status(out, "changed", None, None)?;
+                return Ok(());
+            }
+        }
+        if let Some(exp_ino) = opts.expected_ino {
+            if before_meta.ino() != exp_ino {
+                write_export_status(out, "changed", None, None)?;
+                return Ok(());
+            }
+        }
+    }
+
+    if let Some(limit) = opts.max_bytes {
+        if file_size > limit {
+            write_export_status(out, "too_large", None, Some(file_size))?;
+            return Ok(());
+        }
+    }
+
+    if file_size == 0 {
+        write_export_status(out, "empty", None, None)?;
+        return Ok(());
+    }
+
+    let pass1 = scan_export_index(&mut file, opts.max_line_bytes)?;
+    let (
+        first_session_id,
+        first_cwd,
+        first_timestamp,
+        records,
+        conv_index_by_uuid,
+        last_conv_index,
+    ) = match pass1 {
+        ExportPass1Outcome::Ready {
+            first_session_id,
+            first_cwd,
+            first_timestamp,
+            records,
+            conv_index_by_uuid,
+            last_conv_index,
+        } => (
+            first_session_id,
+            first_cwd,
+            first_timestamp,
+            records,
+            conv_index_by_uuid,
+            last_conv_index,
+        ),
+        ExportPass1Outcome::Empty => {
+            write_export_status(out, "empty", None, None)?;
+            return Ok(());
+        }
+        ExportPass1Outcome::LineTooLarge(measured) => {
+            write_export_status(out, "line_too_large", None, Some(measured))?;
+            return Ok(());
+        }
+        ExportPass1Outcome::Fallback(reason) => {
+            write_export_status(out, "fallback", Some(("reason", reason)), None)?;
+            return Ok(());
+        }
+    };
+
+    if let Some(expected_sid) = opts.expected_session_id {
+        if first_session_id != expected_sid {
+            write_export_status(out, "fallback", Some(("reason", "session_id_mismatch")), None)?;
+            return Ok(());
+        }
+    }
+
+    let Some(leaf_idx) = last_conv_index else {
+        write_export_status(out, "empty", None, None)?;
+        return Ok(());
+    };
+
+    // Walk active chain leaf -> root, rejecting cycles and missing parents to JS fallback.
+    let mut active_indices: Vec<usize> = Vec::new();
+    let mut visited: HashSet<usize> = HashSet::new();
+    let mut current_idx = leaf_idx;
+    loop {
+        if !visited.insert(current_idx) {
+            write_export_status(out, "fallback", Some(("reason", "parent_cycle")), None)?;
+            return Ok(());
+        }
+        active_indices.push(current_idx);
+        match records[current_idx].parent_uuid.as_deref() {
+            None => break,
+            Some(parent_uuid) => match conv_index_by_uuid.get(parent_uuid) {
+                Some(&parent_idx) => current_idx = parent_idx,
+                None => {
+                    write_export_status(out, "fallback", Some(("reason", "history_gap")), None)?;
+                    return Ok(());
+                }
+            },
+        }
+    }
+    active_indices.reverse();
+
+    let active_record_count = active_indices.len();
+    let mut emitted_indices: Vec<usize> = Vec::with_capacity(active_record_count);
+    let mut excluded_internal_system_count: usize = 0;
+    for (pos, &rec_idx) in active_indices.iter().enumerate() {
+        if pos > 0 && records[rec_idx].is_droppable_internal_system {
+            excluded_internal_system_count += 1;
+        } else {
+            emitted_indices.push(rec_idx);
+        }
+    }
+
+    // Re-check file stability before emitting header so mid-Pass-1 races don't stream garbage.
+    match file.metadata() {
+        Ok(mid_meta) if file_stamp(&mid_meta) == before_stamp => {}
+        _ => {
+            write_export_status(out, "changed", None, None)?;
+            return Ok(());
+        }
+    }
+
+    out.write_all(b"h\t{\"version\":1,\"sessionId\":")?;
+    write_json_str(out, &first_session_id)?;
+    out.write_all(b",\"firstCwd\":")?;
+    write_opt_json_str(out, first_cwd.as_deref())?;
+    out.write_all(b",\"firstTimestamp\":")?;
+    write_json_str(out, &first_timestamp)?;
+    write!(
+        out,
+        ",\"excludedInternalSystemCount\":{},\"activeRecordCount\":{},\"emittedRecordCount\":{},\"fileSize\":{}}}\n",
+        excluded_internal_system_count,
+        active_record_count,
+        emitted_indices.len(),
+        file_size
+    )?;
+    out.flush()?;
+
+    let mut raw_buf: Vec<u8> = Vec::new();
+    let mut out_buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut stack: Vec<bool> = Vec::with_capacity(32);
+    let mut prev_emitted_uuid: Option<&str> = None;
+
+    for (emit_pos, &rec_idx) in emitted_indices.iter().enumerate() {
+        let rec = &records[rec_idx];
+        let rec_len = rec.len as usize;
+        raw_buf.resize(rec_len, 0);
+        if file.seek(SeekFrom::Start(rec.offset)).is_err()
+            || file.read_exact(&mut raw_buf).is_err()
+        {
+            out.write_all(b"t\t{\"status\":\"changed\"}\n")?;
+            out.flush()?;
+            return Ok(());
+        }
+        if !rewrite_export_record_line(
+            &raw_buf,
+            &rec.uuid,
+            emit_pos,
+            rec.is_droppable_internal_system,
+            prev_emitted_uuid,
+            &mut stack,
+            &mut out_buf,
+        ) {
+            out.write_all(b"t\t{\"status\":\"changed\"}\n")?;
+            out.flush()?;
+            return Ok(());
+        }
+        out.write_all(&out_buf)?;
+        prev_emitted_uuid = Some(&rec.uuid);
+    }
+
+    match file.metadata() {
+        Ok(after_meta) if file_stamp(&after_meta) == before_stamp => {
+            out.write_all(b"t\t{\"status\":\"ok\"}\n")?;
+        }
+        _ => {
+            out.write_all(b"t\t{\"status\":\"changed\"}\n")?;
+        }
+    }
+    out.flush()?;
+    Ok(())
+}
+
+fn cmd_project_export(
+    target: &str,
+    opts: &ProjectExportOptions<'_>,
+) -> Result<(), ProjectExportError> {
+    let stdout = io::stdout();
+    let mut writer = BufWriter::with_capacity(64 * 1024, stdout.lock());
+    run_project_export(target, opts, &mut writer)
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.get(1).map(|s| s.as_str()) == Some("--source-sha256") {
@@ -13444,7 +17694,7 @@ fn main() {
         return;
     }
     if args.len() < 2 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|summarize-usage|aggregate-token-ledger|scan-pr-commands|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
@@ -13456,7 +17706,10 @@ fn main() {
     let mut start_offset: u64 = 0;
     let mut end_offset: u64 = u64::MAX;
     let mut max_line_bytes: usize = DEFAULT_MAX_LINE_BYTES;
+    let mut has_max_line_bytes = false;
     let mut max_retained_bytes: usize = DEFAULT_MAX_RETAINED_BYTES;
+    let mut max_index_bytes: usize = DEFAULT_MAX_INDEX_BYTES;
+    let mut has_max_index_bytes = false;
     let mut query_stdin = false;
     let mut files_stdin = false;
     let mut since_date = String::new();
@@ -13469,6 +17722,11 @@ fn main() {
     let mut expected_chunk_root: Option<String> = None;
     let mut expected_sha256: Option<String> = None;
     let mut require_trailing_newline = false;
+    let mut expected_session_id: Option<String> = None;
+    let mut expected_size: Option<u64> = None;
+    let mut expected_dev: Option<u64> = None;
+    let mut expected_ino: Option<u64> = None;
+    let mut max_bytes: Option<u64> = None;
 
     if subcmd == "summarize-usage" || subcmd == "scan-pr-commands" {
         let mut projects_dir: Option<String> = None;
@@ -13540,7 +17798,7 @@ fn main() {
     }
 
     if args.len() < 3 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|summarize-usage|aggregate-token-ledger|scan-pr-commands|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
@@ -13583,12 +17841,26 @@ fn main() {
                 i += 1;
                 if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
                     max_line_bytes = v;
+                    has_max_line_bytes = true;
                 }
             }
             "--max-retained-bytes" => {
                 i += 1;
                 if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
                     max_retained_bytes = v;
+                }
+            }
+            "--max-index-bytes" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    Some(v) => {
+                        max_index_bytes = v;
+                        has_max_index_bytes = true;
+                    }
+                    None => {
+                        eprintln!("invalid --max-index-bytes");
+                        std::process::exit(2);
+                    }
                 }
             }
             "--query-stdin" => {
@@ -13672,6 +17944,58 @@ fn main() {
             "--require-trailing-newline" => {
                 require_trailing_newline = true;
             }
+            "--expected-session-id" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) if !v.is_empty() && !v.starts_with("--") => {
+                        expected_session_id = Some(v.clone());
+                    }
+                    _ => {
+                        eprintln!("missing value for --expected-session-id");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--expected-size" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    Some(v) => expected_size = Some(v),
+                    None => {
+                        eprintln!("invalid --expected-size");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--expected-dev" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    Some(v) => expected_dev = Some(v),
+                    None => {
+                        eprintln!("invalid --expected-dev");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--expected-ino" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    Some(v) => expected_ino = Some(v),
+                    None => {
+                        eprintln!("invalid --expected-ino");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--max-bytes" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    Some(v) => max_bytes = Some(v),
+                    None => {
+                        eprintln!("invalid --max-bytes");
+                        std::process::exit(2);
+                    }
+                }
+            }
             _ => {
                 eprintln!("unknown option: {}", args[i]);
                 std::process::exit(2);
@@ -13700,6 +18024,10 @@ fn main() {
         );
         std::process::exit(2);
     }
+    if subcmd != "scan-prompt-time" && has_max_index_bytes {
+        eprintln!("--max-index-bytes is only valid for scan-prompt-time");
+        std::process::exit(2);
+    }
     if subcmd != "prune-transcript" && subcmd != "verify-prefix" && has_chunk_size {
         eprintln!("--chunk-size is only valid for prune-transcript or verify-prefix");
         std::process::exit(2);
@@ -13712,6 +18040,44 @@ fn main() {
     {
         eprintln!("invalid --chunk-size");
         std::process::exit(2);
+    }
+
+    if subcmd != "project-export"
+        && (expected_session_id.is_some()
+            || expected_size.is_some()
+            || expected_dev.is_some()
+            || expected_ino.is_some()
+            || max_bytes.is_some())
+    {
+        eprintln!(
+            "--expected-session-id/--expected-size/--expected-dev/--expected-ino/--max-bytes are only valid for project-export"
+        );
+        std::process::exit(2);
+    }
+
+    if subcmd == "project-export" {
+        let export_max_line_bytes = if has_max_line_bytes {
+            max_line_bytes
+        } else {
+            EXPORT_MAX_LINE_BYTES_DEFAULT
+        };
+        match cmd_project_export(
+            target,
+            &ProjectExportOptions {
+                expected_session_id: expected_session_id.as_deref(),
+                expected_size,
+                expected_dev,
+                expected_ino,
+                max_bytes,
+                max_line_bytes: export_max_line_bytes,
+            },
+        ) {
+            Ok(()) => return,
+            Err(e) => {
+                eprintln!("qwen-session-scan: {}", e);
+                std::process::exit(1);
+            }
+        }
     }
 
     if subcmd == "prune-transcript" {
@@ -13751,6 +18117,20 @@ fn main() {
                 std::process::exit(2);
             }
             Err(ArtifactScanError::Io(e)) => {
+                eprintln!("qwen-session-scan: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if subcmd == "scan-prompt-time" {
+        match cmd_scan_prompt_time(target, threads, max_line_bytes, max_index_bytes) {
+            Ok(()) => return,
+            Err(PromptTimeScanError::Usage(msg)) => {
+                eprintln!("qwen-session-scan: {}", msg);
+                std::process::exit(2);
+            }
+            Err(PromptTimeScanError::Io(e)) => {
                 eprintln!("qwen-session-scan: {}", e);
                 std::process::exit(1);
             }
@@ -14408,6 +18788,521 @@ mod tests {
             }
             _ => panic!("expected Ok with unterminated EOF record"),
         }
+    }
+
+    #[test]
+    fn find_json_string_special_swar_matches_scalar_all_bytes_and_lanes() {
+        for byte in 0u8..=255u8 {
+            let is_special = byte == b'"' || byte == b'\\' || byte < 0x20;
+            for pos in 0..16usize {
+                let mut buf = vec![b'x'; 24];
+                buf[pos] = byte;
+                let got = find_json_string_special(&buf, 0);
+                let expected = if is_special { pos } else { buf.len() };
+                assert_eq!(
+                    got, expected,
+                    "byte=0x{byte:02x} pos={pos}: got {got}, expected {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn query_prefilter_unicode_invariants_and_simd_swar_scalar_parity() {
+        // 1. Exhaustive Unicode invariant check across all valid Rust scalar values.
+        for cp in 0u32..=0x10FFFF {
+            let Some(ch) = char::from_u32(cp) else {
+                continue;
+            };
+            let folded: String = ch
+                .to_lowercase()
+                .map(|c| if c == 'ς' { 'σ' } else { c })
+                .collect();
+            let mut orig_buf = [0u8; 4];
+            let orig = ch.encode_utf8(&mut orig_buf);
+            if folded.as_str() == &*orig {
+                continue;
+            }
+            // Skip standard ASCII A..Z -> a..z.
+            if ch.is_ascii_uppercase() && folded.len() == 1 && folded.as_bytes()[0] == (ch as u8) + 32
+            {
+                continue;
+            }
+            for fc in folded.chars() {
+                if is_safe_prefilter_char(fc) {
+                    assert!(
+                        (ch == '\u{0130}' && fc == 'i') || (ch == '\u{212A}' && fc == 'k'),
+                        "unexpected non-standard case-fold collision: U+{cp:04X} -> '{fc}' (U+{:04X})",
+                        fc as u32
+                    );
+                }
+            }
+        }
+
+        // 2. Parity across AVX2, SWAR, and scalar at every byte offset 0..80.
+        let queries = [
+            "a",
+            "9",
+            "i",
+            "k",
+            "verify-pr",
+            "check",
+            "fix issue",
+            "过载诊断",
+            "🚀",
+        ];
+        for q in queries {
+            let folded = normalize_search_query(q);
+            let pf = QueryPrefilter::from_folded_query(&folded);
+            let QueryPrefilter::Needle {
+                ref bytes,
+                ref is_alpha,
+                anchor0,
+                has_i,
+                has_k,
+                ..
+            } = pf
+            else {
+                panic!("expected Needle prefilter for query {q}");
+            };
+
+            let triggers: Vec<Vec<u8>> = {
+                let mut v = vec![
+                    bytes.clone(),
+                    bytes
+                        .iter()
+                        .enumerate()
+                        .map(|(j, &b)| if is_alpha[j] { b.to_ascii_uppercase() } else { b })
+                        .collect(),
+                    b"\\u".to_vec(),
+                ];
+                let expected_has_i = bytes.contains(&b'i');
+                let expected_has_k = bytes.contains(&b'k');
+                assert_eq!(has_i, expected_has_i, "has_i mismatch for query {q}");
+                assert_eq!(has_k, expected_has_k, "has_k mismatch for query {q}");
+                if expected_has_i {
+                    v.push(vec![0xC4, 0xB0]); // İ
+                }
+                if expected_has_k {
+                    v.push(vec![0xE2, 0x84, 0xAA]); // K
+                }
+                v
+            };
+
+            // Negative control (no trigger at all).
+            let neg = vec![b' '; 96];
+            assert!(!prefilter_may_match_scalar(&neg, bytes, is_alpha, has_i, has_k));
+            assert!(!prefilter_may_match_swar(&neg, bytes, is_alpha, anchor0, has_i, has_k));
+            #[cfg(target_arch = "x86_64")]
+            if std::is_x86_feature_detected!("avx2") {
+                assert!(!unsafe {
+                    prefilter_may_match_avx2(&neg, bytes, is_alpha, anchor0, has_i, has_k)
+                });
+            }
+
+            // Positive placement across 8-byte SWAR & 32-byte AVX2 boundaries.
+            for trig in &triggers {
+                for off in 0..=80usize {
+                    let mut hay = vec![b' '; 96];
+                    hay[off..off + trig.len()].copy_from_slice(trig);
+                    assert!(
+                        prefilter_may_match_scalar(&hay, bytes, is_alpha, has_i, has_k),
+                        "scalar miss for q={q} off={off}"
+                    );
+                    assert!(
+                        prefilter_may_match_swar(&hay, bytes, is_alpha, anchor0, has_i, has_k),
+                        "swar miss for q={q} off={off}"
+                    );
+                    #[cfg(target_arch = "x86_64")]
+                    if std::is_x86_feature_detected!("avx2") {
+                        assert!(
+                            unsafe {
+                                prefilter_may_match_avx2(
+                                    &hay, bytes, is_alpha, anchor0, has_i, has_k,
+                                )
+                            },
+                            "avx2 miss for q={q} off={off}"
+                        );
+                    }
+                }
+                // Boundary split test for every split point inside trig.
+                for split in 1..trig.len() {
+                    let mut pfx = vec![b' '; 40];
+                    pfx.extend_from_slice(&trig[..split]);
+                    let mut sfx = trig[split..].to_vec();
+                    sfx.extend_from_slice(&[b' '; 40]);
+                    assert!(
+                        pf.boundary_may_match(&pfx, &sfx),
+                        "boundary_may_match miss for q={q} split={split}"
+                    );
+                }
+            }
+        }
+
+        // Case-foldable non-ASCII query falls back cleanly to QueryPrefilter::None.
+        assert!(!QueryPrefilter::from_folded_query(&normalize_search_query("οδυσσευς")).is_active());
+    }
+
+    #[test]
+    fn tail_may_override_or_glue_simd_swar_parity() {
+        let cases: &[(&[u8], bool)] = &[
+            (br#","subtype":"attribution_snapshot","systemPayload":{"type":"attribution-snapshot"}}"#, false),
+            (br#","message":{"role":"user","parts":[{"functionResponse":{"name":"read"}}]}}"#, false),
+            (br#","x":"esc \u0075ser"}"#, true),
+            (br#","type":"user"}"#, true),
+            (br#","type":"assistant"}"#, true),
+            (br#","role":"user","type":"nested"}"#, true),
+            (br#","type":"nested","role":"assistant"}"#, true),
+        ];
+        for (base, expected) in cases {
+            for pad in 0..=40usize {
+                let mut tail = vec![b' '; pad];
+                tail.extend_from_slice(base);
+                tail.extend_from_slice(&[b' '; 40]);
+                assert_eq!(
+                    tail_may_override_or_glue_swar(&tail),
+                    *expected,
+                    "swar mismatch pad={pad} base={}",
+                    String::from_utf8_lossy(base)
+                );
+                #[cfg(target_arch = "x86_64")]
+                if std::is_x86_feature_detected!("avx2") {
+                    assert_eq!(
+                        unsafe { tail_may_override_or_glue_avx2(&tail) },
+                        *expected,
+                        "avx2 mismatch pad={pad} base={}",
+                        String::from_utf8_lossy(base)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parse_search_text_value_lone_surrogates_and_truncated_line_check() {
+        let mut folded_buf = String::new();
+        let line = br#"{"type":"assistant","sessionId":"s1","cwd":"/tmp","message":{"parts":[{"text":"pre\uD800\u0061fter\uDC00\uD83D\uDE80tail"}]}}"#;
+        let rec = parse_search_record(line).ok().unwrap();
+        assert!(search_record_matches(&rec, "pre", &mut folded_buf).unwrap());
+        assert!(search_record_matches(&rec, "after", &mut folded_buf).unwrap());
+        assert!(search_record_matches(&rec, "🚀tail", &mut folded_buf).unwrap());
+        assert!(!search_record_matches(&rec, "preafter", &mut folded_buf).unwrap());
+        assert!(!search_record_matches(&rec, "after🚀", &mut folded_buf).unwrap());
+
+        // Lone surrogate inside a user hook-context part escalates to Err(()) fallback.
+        let hook_line = br#"{"type":"user","sessionId":"s1","cwd":"/tmp","message":{"parts":[{"text":"hi"},{"text":"<qwen:user-prompt-submit-context>\nbody\uD800\n</qwen:user-prompt-submit-context>"}]}}"#;
+        let hook_rec = parse_search_record(hook_line).ok().unwrap();
+        assert!(search_record_matches(&hook_rec, "hi", &mut folded_buf).is_err());
+
+        // Truncated vs complete/glued line detection.
+        assert!(!line_has_complete_top_level_object(br#"{"uuid":"1","text":"unterminated"#));
+        assert!(!line_has_complete_top_level_object(br#"{"a":{"b":1}"#));
+        assert!(!line_has_complete_top_level_object(br#""just a string""#));
+        assert!(!line_has_complete_top_level_object(br#"[1, 2, 3]"#));
+        assert!(line_has_complete_top_level_object(br#"{"a":1}{"b":2}"#));
+        assert!(line_has_complete_top_level_object(br#"}GARBAGE{"type":"user"}"#));
+        assert!(!line_has_complete_top_level_object(br#"{"a":"}"#));
+        assert!(line_has_complete_top_level_object(br#"{"a":"}"}"#));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn align_chunk_start_unix_partitions_lf_crlf_cr_and_giant_lines_exactly() {
+        let tmp = std::env::temp_dir().join(format!(
+            "qwen-search-align-test-{}.jsonl",
+            std::process::id()
+        ));
+        // Mix of \n, \r\n, standalone \r, blank lines, a giant line spanning >2 chunks, and no final newline.
+        let data = format!(
+            "line0\nline1\r\nline2\rline3\r\n{}\nline5\r\n\nline7",
+            "x".repeat(220)
+        );
+        fs::write(&tmp, data.as_bytes()).unwrap();
+        let file = File::open(&tmp).unwrap();
+        let file_size = data.len() as u64;
+        let _ = fs::remove_file(&tmp);
+
+        // Compute authoritative sequential line starts.
+        let mut expected_starts: Vec<u64> = Vec::new();
+        {
+            let b = data.as_bytes();
+            let mut pos = 0usize;
+            while pos < b.len() {
+                expected_starts.push(pos as u64);
+                let br = find_line_break(b, pos);
+                if br >= b.len() {
+                    break;
+                }
+                pos = if b[br] == b'\r' && br + 1 < b.len() && b[br + 1] == b'\n' {
+                    br + 2
+                } else {
+                    br + 1
+                };
+            }
+        }
+
+        // Test every chunk size from 3 bytes up to 64 bytes (stress-testing split \r\n and multi-chunk lines).
+        let mut scratch_buf = vec![0u8; 32];
+        for chunk_size in 3u64..=64u64 {
+            let mut visited: Vec<u64> = Vec::new();
+            let num_chunks = (file_size + chunk_size - 1) / chunk_size;
+            for c in 0..num_chunks {
+                let nom_start = c * chunk_size;
+                let nom_end = ((c + 1) * chunk_size).min(file_size);
+                let aligned =
+                    align_chunk_start_unix(&file, nom_start, nom_end, file_size, &mut scratch_buf)
+                        .unwrap();
+                let Some(mut pos) = aligned else {
+                    continue;
+                };
+                let b = data.as_bytes();
+                while pos < nom_end {
+                    visited.push(pos);
+                    let br = find_line_break(b, pos as usize);
+                    if br >= b.len() {
+                        break;
+                    }
+                    pos = if b[br] == b'\r' && br + 1 < b.len() && b[br + 1] == b'\n' {
+                        (br + 2) as u64
+                    } else {
+                        (br + 1) as u64
+                    };
+                }
+            }
+            assert_eq!(
+                visited, expected_starts,
+                "partition mismatch at chunk_size={chunk_size}"
+            );
+        }
+    }
+
+    #[test]
+    fn project_export_streams_active_chain_strips_internal_system_and_stitches_parents() {
+        let tmp = std::env::temp_dir().join(format!(
+            "qwen-project-export-basic-{}.jsonl",
+            std::process::id()
+        ));
+        let sid = "11111111-1111-4111-8111-111111111111";
+        let lines = [
+            // index 0 on active chain: droppable internal system record; must stay emitted with cwd/gitBranch preserved and systemPayload stripped
+            format!(
+                r#"{{"uuid":"r0","parentUuid":null,"sessionId":"{sid}","timestamp":"2026-12-09T00:00:00.000Z","type":"system","subtype":"session_source","cwd":"/repo/app","gitBranch":"main","version":"0.29.6","provenance":"internal","systemPayload":{{"sourceType":"default","pad":"xxxx"}}}}"#
+            ),
+            // active user turn
+            format!(
+                r#"{{"uuid":"r1","parentUuid":"r0","sessionId":"{sid}","timestamp":"2026-12-09T00:00:01.000Z","type":"user","cwd":"/repo/app","gitBranch":"main","version":"0.29.6","provenance":"real_user","message":{{"role":"user","parts":[{{"text":"hello"}}]}}}}"#
+            ),
+            // off-chain rewound branch (must be dropped completely)
+            format!(
+                r#"{{"uuid":"dead1","parentUuid":"r1","sessionId":"{sid}","timestamp":"2026-12-09T00:00:02.000Z","type":"assistant","cwd":"/repo/app","message":{{"role":"model","parts":[{{"text":"abandoned"}}]}}}}"#
+            ),
+            // droppable internal system record on active chain (must be counted & omitted)
+            format!(
+                r#"{{"uuid":"sys_attr","parentUuid":"r1","sessionId":"{sid}","timestamp":"2026-12-09T00:00:03.000Z","type":"system","subtype":"attribution_snapshot","systemPayload":{{"snapshot":"huge"}}}}"#
+            ),
+            // another droppable internal system record on active chain
+            format!(
+                r#"{{"uuid":"sys_tel","parentUuid":"sys_attr","sessionId":"{sid}","timestamp":"2026-12-09T00:00:04.000Z","type":"system","subtype":"ui_telemetry","systemPayload":{{"uiEvent":{{"event.name":"tick"}}}}}}"#
+            ),
+            // active assistant turn whose parentUuid must stitch back to r1; preserves backgroundTurn
+            format!(
+                r#"{{"uuid":"r2","parentUuid":"sys_tel","sessionId":"{sid}","timestamp":"2026-12-09T00:00:05.000Z","type":"assistant","cwd":"/repo/app","gitBranch":"main","backgroundTurn":{{"turnId":"bg-1"}},"message":{{"role":"model","parts":[{{"text":"world"}}]}}}}"#
+            ),
+            // non-conversation trailing side artifact (must not become active leaf)
+            format!(
+                r#"{{"uuid":"art1","parentUuid":"r2","sessionId":"{sid}","timestamp":"2026-12-09T00:00:06.000Z","type":"system","subtype":"session_artifact_event","systemPayload":{{"op":"add"}}}}"#
+            ),
+        ];
+        fs::write(&tmp, lines.join("\n") + "\n").unwrap();
+
+        let mut out = Vec::new();
+        run_project_export(
+            tmp.to_str().unwrap(),
+            &ProjectExportOptions {
+                expected_session_id: Some(sid),
+                expected_size: None,
+                expected_dev: None,
+                expected_ino: None,
+                max_bytes: None,
+                max_line_bytes: EXPORT_MAX_LINE_BYTES_DEFAULT,
+            },
+            &mut out,
+        )
+        .unwrap();
+        let _ = fs::remove_file(&tmp);
+
+        let text = String::from_utf8(out).unwrap();
+        let out_lines: Vec<&str> = text.lines().collect();
+        assert_eq!(out_lines.len(), 5, "header + 3 emitted records + trailer: {text}");
+        assert!(out_lines[0].starts_with("h\t"));
+        assert!(out_lines[0].contains("\"excludedInternalSystemCount\":2"));
+        assert!(out_lines[0].contains("\"activeRecordCount\":5"));
+        assert!(out_lines[0].contains("\"emittedRecordCount\":3"));
+        assert!(out_lines[0].contains("\"firstCwd\":\"/repo/app\""));
+
+        // r0 keeps cwd/gitBranch and strips systemPayload/version/provenance
+        assert!(out_lines[1].starts_with("r\t"));
+        assert!(out_lines[1].contains("\"uuid\":\"r0\""));
+        assert!(out_lines[1].contains("\"cwd\":\"/repo/app\""));
+        assert!(out_lines[1].contains("\"gitBranch\":\"main\""));
+        assert!(!out_lines[1].contains("systemPayload"));
+        assert!(!out_lines[1].contains("provenance"));
+        assert!(!out_lines[1].contains("version"));
+
+        // r1 strips cwd/gitBranch/version/provenance
+        assert!(out_lines[2].contains("\"uuid\":\"r1\""));
+        assert!(out_lines[2].contains("\"parentUuid\":\"r0\""));
+        assert!(!out_lines[2].contains("\"cwd\""));
+        assert!(!out_lines[2].contains("\"gitBranch\""));
+
+        // r2 stitched parentUuid back to r1 and preserved backgroundTurn
+        assert!(out_lines[3].contains("\"uuid\":\"r2\""));
+        assert!(out_lines[3].contains("\"parentUuid\":\"r1\""));
+        assert!(out_lines[3].contains("\"backgroundTurn\":{\"turnId\":\"bg-1\"}"));
+
+        // trailer ok
+        assert_eq!(out_lines[4], "t\t{\"status\":\"ok\"}");
+    }
+
+    #[test]
+    fn project_export_fail_closed_fallbacks_and_bounds() {
+        let base = std::env::temp_dir().join(format!("qwen-project-export-fb-{}", std::process::id()));
+        let sid = "22222222-2222-4222-8222-222222222222";
+
+        // 1. max_bytes exceeded -> too_large
+        let p_large = base.with_extension("large.jsonl");
+        let rec = format!(
+            r#"{{"uuid":"u1","parentUuid":null,"sessionId":"{sid}","timestamp":"2026-12-09T00:00:00.000Z","type":"user"}}"#
+        );
+        fs::write(&p_large, format!("{rec}\n")).unwrap();
+        let mut out = Vec::new();
+        run_project_export(
+            p_large.to_str().unwrap(),
+            &ProjectExportOptions {
+                expected_session_id: Some(sid),
+                expected_size: None,
+                expected_dev: None,
+                expected_ino: None,
+                max_bytes: Some(10),
+                max_line_bytes: EXPORT_MAX_LINE_BYTES_DEFAULT,
+            },
+            &mut out,
+        )
+        .unwrap();
+        let _ = fs::remove_file(&p_large);
+        assert!(String::from_utf8(out).unwrap().contains("\"status\":\"too_large\""));
+
+        // 2. history gap -> fallback("history_gap")
+        let p_gap = base.with_extension("gap.jsonl");
+        fs::write(
+            &p_gap,
+            format!(
+                r#"{{"uuid":"u2","parentUuid":"missing","sessionId":"{sid}","timestamp":"2026-12-09T00:00:00.000Z","type":"user"}}"#
+            ) + "\n",
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        run_project_export(
+            p_gap.to_str().unwrap(),
+            &ProjectExportOptions {
+                expected_session_id: Some(sid),
+                expected_size: None,
+                expected_dev: None,
+                expected_ino: None,
+                max_bytes: None,
+                max_line_bytes: EXPORT_MAX_LINE_BYTES_DEFAULT,
+            },
+            &mut out,
+        )
+        .unwrap();
+        let _ = fs::remove_file(&p_gap);
+        assert!(String::from_utf8(out).unwrap().contains("\"reason\":\"history_gap\""));
+
+        // 3. unknown subtype -> fallback("unknown_subtype")
+        let p_unk = base.with_extension("unk.jsonl");
+        fs::write(
+            &p_unk,
+            format!(
+                r#"{{"uuid":"u1","parentUuid":null,"sessionId":"{sid}","timestamp":"2026-12-09T00:00:00.000Z","type":"system","subtype":"future_unknown_subtype"}}"#
+            ) + "\n",
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        run_project_export(
+            p_unk.to_str().unwrap(),
+            &ProjectExportOptions {
+                expected_session_id: Some(sid),
+                expected_size: None,
+                expected_dev: None,
+                expected_ino: None,
+                max_bytes: None,
+                max_line_bytes: EXPORT_MAX_LINE_BYTES_DEFAULT,
+            },
+            &mut out,
+        )
+        .unwrap();
+        let _ = fs::remove_file(&p_unk);
+        assert!(String::from_utf8(out).unwrap().contains("\"reason\":\"unknown_subtype\""));
+
+        // 4. duplicate uuid -> fallback("duplicate_uuid")
+        let p_dup = base.with_extension("dup.jsonl");
+        fs::write(&p_dup, format!("{rec}\n{rec}\n")).unwrap();
+        let mut out = Vec::new();
+        run_project_export(
+            p_dup.to_str().unwrap(),
+            &ProjectExportOptions {
+                expected_session_id: Some(sid),
+                expected_size: None,
+                expected_dev: None,
+                expected_ino: None,
+                max_bytes: None,
+                max_line_bytes: EXPORT_MAX_LINE_BYTES_DEFAULT,
+            },
+            &mut out,
+        )
+        .unwrap();
+        let _ = fs::remove_file(&p_dup);
+        assert!(String::from_utf8(out).unwrap().contains("\"reason\":\"duplicate_uuid\""));
+
+        // 5. glued json objects on one line -> fallback("invalid_json")
+        let p_glued = base.with_extension("glued.jsonl");
+        fs::write(&p_glued, format!("{rec}{rec}\n")).unwrap();
+        let mut out = Vec::new();
+        run_project_export(
+            p_glued.to_str().unwrap(),
+            &ProjectExportOptions {
+                expected_session_id: Some(sid),
+                expected_size: None,
+                expected_dev: None,
+                expected_ino: None,
+                max_bytes: None,
+                max_line_bytes: EXPORT_MAX_LINE_BYTES_DEFAULT,
+            },
+            &mut out,
+        )
+        .unwrap();
+        let _ = fs::remove_file(&p_glued);
+        assert!(String::from_utf8(out).unwrap().contains("\"reason\":\"invalid_json\""));
+
+        // 6. expected_size mismatch -> changed
+        let p_chg = base.with_extension("chg.jsonl");
+        fs::write(&p_chg, format!("{rec}\n")).unwrap();
+        let mut out = Vec::new();
+        run_project_export(
+            p_chg.to_str().unwrap(),
+            &ProjectExportOptions {
+                expected_session_id: Some(sid),
+                expected_size: Some(999999),
+                expected_dev: None,
+                expected_ino: None,
+                max_bytes: None,
+                max_line_bytes: EXPORT_MAX_LINE_BYTES_DEFAULT,
+            },
+            &mut out,
+        )
+        .unwrap();
+        let _ = fs::remove_file(&p_chg);
+        assert!(String::from_utf8(out).unwrap().contains("\"status\":\"changed\""));
     }
 
     #[test]
@@ -15090,6 +19985,197 @@ mod tests {
                 );
             }
             _ => panic!("expected valid multi-byte artifact record"),
+        }
+    }
+
+    #[test]
+    fn canonicalize_prompt_timestamp_handles_utc_offsets_and_bounds() {
+        let expect_valid = |input: &str, expected: &str| match canonicalize_prompt_timestamp(input) {
+            PromptTimestampResult::Valid(got) => assert_eq!(got.as_ref(), expected, "input={input}"),
+            PromptTimestampResult::Fallback => panic!("expected Valid for {input}"),
+        };
+        expect_valid("2026-12-09T02:00:00.123Z", "2026-12-09T02:00:00.123Z");
+        expect_valid("2026-12-09T02:00:00Z", "2026-12-09T02:00:00.000Z");
+        expect_valid("2026-12-09T02:00:00.5Z", "2026-12-09T02:00:00.500Z");
+        expect_valid("2026-12-09T02:00:00.05Z", "2026-12-09T02:00:00.050Z");
+        expect_valid("2026-12-09T10:00:00+08:00", "2026-12-09T02:00:00.000Z");
+        expect_valid("2024-02-29T23:59:59.999+08:00", "2024-02-29T15:59:59.999Z");
+        expect_valid("2024-03-01T01:00:00+02:00", "2024-02-29T23:00:00.000Z");
+        expect_valid("1970-01-01T00:00:00Z", "1970-01-01T00:00:00.000Z");
+        expect_valid("9999-12-31T23:59:59.999Z", "9999-12-31T23:59:59.999Z");
+
+        for fb in [
+            "1970-01-01T00:00:00+01:00",
+            "9999-12-31T23:59:59-01:00",
+            "2026-12-09T02:00:00.123456Z",
+            "2026-02-29T00:00:00Z",
+            "not-a-date",
+            "",
+        ] {
+            assert!(
+                matches!(canonicalize_prompt_timestamp(fb), PromptTimestampResult::Fallback),
+                "expected Fallback for {fb}"
+            );
+        }
+    }
+
+    #[test]
+    fn prompt_uuid_bloom_and_base64_match_spec() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(select_prompt_bloom_byte_length(0), Some(256));
+        assert_eq!(select_prompt_bloom_byte_length(205), Some(512));
+        assert_eq!(select_prompt_bloom_byte_length(120_000), Some(131_072));
+        assert_eq!(select_prompt_bloom_byte_length(120_001), None);
+        let uuids = ["u1", "u2", "emoji-🚀"];
+        let bloom = build_prompt_uuid_bloom(uuids.iter().copied(), uuids.len()).unwrap();
+        assert_eq!(bloom.hashes, 7);
+        assert_eq!(bloom.count, 3);
+        // 256 bytes -> ceil(256/3)*4 = 344 base64 chars
+        assert_eq!(bloom.bits.len(), 344);
+    }
+
+    #[test]
+    fn parse_prompt_time_physical_line_filters_match_ts() {
+        let sid = "11111111-1111-4111-8111-111111111111";
+        let mut stack = Vec::new();
+
+        // Standard user prompt with offset normalizes to UTC ISO-8601.
+        match parse_prompt_time_physical_line(
+            br#"{"uuid":"u1","parentUuid":null,"sessionId":"11111111-1111-4111-8111-111111111111","cwd":"/ws","type":"user","timestamp":"2026-12-09T10:00:00+08:00"}"#,
+            sid,
+            true,
+            &mut stack,
+        ) {
+            ParsedPromptLine::Record(rec, fo) => {
+                assert_eq!(rec.last_user_prompt_at.as_deref(), Some("2026-12-09T02:00:00.000Z"));
+                assert_ne!(rec.flags & PROMPT_FLAG_CONVERSATION, 0);
+                assert_eq!(fo.unwrap().cwd.as_deref(), Some("/ws"));
+            }
+            _ => panic!("expected Record"),
+        }
+
+        // forkedFrom / agentId present even with null excludes prompt timestamp.
+        for extra in [
+            r#","forkedFrom":null"#,
+            r#","agentId":null"#,
+            r#","isSidechain":true"#,
+            r#","provenance":"cron""#,
+            r#","provenance":null"#,
+            r#","subtype":"cron""#,
+        ] {
+            let line = format!(
+                r#"{{"uuid":"u2","parentUuid":"u1","sessionId":"{sid}","type":"user","timestamp":"2026-12-09T02:00:00.000Z"{extra}}}"#
+            );
+            match parse_prompt_time_physical_line(line.as_bytes(), sid, false, &mut stack) {
+                ParsedPromptLine::Record(rec, _) => {
+                    assert_eq!(rec.last_user_prompt_at, None, "must exclude for {extra}");
+                }
+                _ => panic!("expected Record for {extra}"),
+            }
+        }
+
+        // Allowed subtypes, real_user provenance, and isSidechain:false keep prompt timestamp.
+        for extra in [
+            r#","isSidechain":false"#,
+            r#","provenance":"real_user""#,
+            r#","subtype":"mid_turn_user_message""#,
+            r#","subtype":"realtime_message""#,
+            r#","subtype":"agent_mention""#,
+            r#","subtype":null"#,
+        ] {
+            let line = format!(
+                r#"{{"uuid":"u3","parentUuid":"u1","sessionId":"{sid}","type":"user","timestamp":"2026-12-09T02:00:00.000Z"{extra}}}"#
+            );
+            match parse_prompt_time_physical_line(line.as_bytes(), sid, false, &mut stack) {
+                ParsedPromptLine::Record(rec, _) => {
+                    assert_eq!(
+                        rec.last_user_prompt_at.as_deref(),
+                        Some("2026-12-09T02:00:00.000Z"),
+                        "must include for {extra}"
+                    );
+                }
+                _ => panic!("expected Record for {extra}"),
+            }
+        }
+
+        // Non-envelope valid JSON skips; lone surrogate falls back.
+        assert!(matches!(
+            parse_prompt_time_physical_line(br#"{"foo":123}"#, sid, false, &mut stack),
+            ParsedPromptLine::Skip
+        ));
+        assert!(matches!(
+            parse_prompt_time_physical_line(
+                br#"{"uuid":"\uD800","parentUuid":null,"sessionId":"11111111-1111-4111-8111-111111111111","type":"user"}"#,
+                sid,
+                false,
+                &mut stack
+            ),
+            ParsedPromptLine::Fallback
+        ));
+    }
+
+    #[test]
+    fn scan_one_prompt_time_file_handles_rewind_reanchor_and_duplicate_uuid() {
+        let tmp = std::env::temp_dir().join(format!(
+            "qwen-prompt-time-unit-{}.jsonl",
+            std::process::id()
+        ));
+        let sid = "22222222-2222-4222-8222-222222222222";
+        let content = [
+            format!(r#"{{"uuid":"u1","parentUuid":null,"sessionId":"{sid}","cwd":"/proj","type":"user","timestamp":"2026-12-09T01:00:00.000Z"}}"#),
+            format!(r#"{{"uuid":"a1","parentUuid":"u1","sessionId":"{sid}","type":"assistant","timestamp":"2026-12-09T01:00:05.000Z"}}"#),
+            format!(r#"{{"uuid":"u2","parentUuid":"a1","sessionId":"{sid}","type":"user","timestamp":"2026-12-09T02:00:00.000Z"}}"#),
+            // Duplicate uuid u1 later with newer timestamp must NOT overwrite first-wins node!
+            format!(r#"{{"uuid":"u1","parentUuid":null,"sessionId":"{sid}","type":"user","timestamp":"2026-12-09T09:00:00.000Z"}}"#),
+            // Rewind back to a1 (drops u2), then trailing custom_title re-anchor.
+            format!(r#"{{"uuid":"a2","parentUuid":"a1","sessionId":"{sid}","type":"assistant"}}"#),
+            format!(r#"{{"uuid":"t1","parentUuid":"a2","sessionId":"{sid}","type":"system","subtype":"custom_title"}}"#),
+        ]
+        .join("\n")
+            + "\n";
+        fs::write(&tmp, &content).unwrap();
+        let req = PromptTimeScanRequest {
+            key: "k1".to_string(),
+            path: tmp.to_str().unwrap().to_string(),
+            expected_session_id: sid.to_string(),
+            expected_size: content.len() as u64,
+            expected_dev: None,
+            expected_ino: None,
+        };
+        let stop = AtomicBool::new(false);
+        let outcome = scan_one_prompt_time_file(
+            &req,
+            DEFAULT_MAX_LINE_BYTES,
+            DEFAULT_MAX_INDEX_BYTES,
+            1,
+            &stop,
+            None,
+        );
+        let _ = fs::remove_file(&tmp);
+        match outcome {
+            FilePromptTimeOutcome::Ok {
+                last_user_prompt_at,
+                leaf_uuid,
+                anchor_leaf_uuid,
+                first_owner,
+                prefix_sha256,
+                prefix_uuid_bloom,
+                ..
+            } => {
+                assert_eq!(last_user_prompt_at.as_deref(), Some("2026-12-09T01:00:00.000Z"));
+                assert_eq!(leaf_uuid, "a2");
+                assert_eq!(anchor_leaf_uuid.as_deref(), Some("t1"));
+                assert_eq!(first_owner.session_id, sid);
+                assert_eq!(first_owner.cwd.as_deref(), Some("/proj"));
+                let mut h = Sha256::new();
+                h.update(content.as_bytes());
+                assert_eq!(prefix_sha256, hex_encode(&h.finalize()));
+                assert_eq!(prefix_uuid_bloom.unwrap().count, 5);
+            }
+            _ => panic!("expected Ok"),
         }
     }
 }

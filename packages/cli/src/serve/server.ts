@@ -71,7 +71,7 @@ import type {
   DeviceFlowProvider,
   DeviceFlowRegistry,
 } from './auth/device-flow.js';
-import { createBridgeFileSystemAdapter } from './bridge-file-system-adapter.js';
+import { createSameHostBridgeOptions } from './same-host-bridge-options.js';
 import { createDaemonStatusProvider } from './daemon-status-provider.js';
 import { createWorkspaceProvidersStatusProvider } from './workspace-providers-status.js';
 import { createWorkspaceSkillsStatusProvider } from './workspace-skills-status.js';
@@ -1669,12 +1669,12 @@ export function createServeApp(
         // Wire the production status provider so direct embeds / tests
         // that don't inject `deps.bridge` get daemon env + preflight cells.
         statusProvider,
-        delegateReadTextFileToClient: false,
-        // Final ACP text writes remain delegated. Workspace writes use WFS;
-        // marked same-host tool writes may use the factory's host writer.
-        // Unexpected delegated reads still fail closed at the WFS boundary.
-        fileSystem: createBridgeFileSystemAdapter(fsFactory, {
+        ...createSameHostBridgeOptions({
+          workspaceCwd: boundWorkspace,
+          fsFactory,
           allowSameHostToolWritesOutsideWorkspace: deps.fsFactory === undefined,
+          isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+          sessionRuntimeBaseDir: Storage.getRuntimeBaseDir(),
         }),
         // Reverse tool channel: answer the child's `client_mcp/message`
         // ext-method by reaching the WS connection that hosts the named server.

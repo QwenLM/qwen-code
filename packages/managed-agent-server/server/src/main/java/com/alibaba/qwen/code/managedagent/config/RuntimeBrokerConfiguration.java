@@ -42,6 +42,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 
 import javax.sql.DataSource;
 
+import java.net.http.HttpClient;
 import java.util.concurrent.CompletableFuture;
 
 @Configuration
@@ -164,8 +165,10 @@ public class RuntimeBrokerConfiguration {
             ManagedAgentService sessions,
             RuntimeBrokerService broker,
             WorkspaceTerminalRelayService terminal,
-            @Qualifier("managedAgentObjectMapper") ObjectMapper json) {
-        return new WorkspaceUserShellService(sessions, broker, terminal, json);
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json,
+            ObjectProvider<HttpClient> httpClient) {
+        return new WorkspaceUserShellService(sessions, broker, terminal, json,
+                httpClient.getIfAvailable());
     }
 
     @Bean

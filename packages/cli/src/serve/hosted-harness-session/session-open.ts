@@ -163,6 +163,7 @@ import {
   hostedTurnStoreFetch,
   markHostedOpen,
   runHostedOpenTiming,
+  timedHostedJournalStore,
 } from '../hosted-turn-timing.js';
 import {
   HostedWorkspaceBroker,
@@ -335,7 +336,7 @@ export function registerHostedSessionOpenRoutes({
     suspensionStats.coldOpens += 1;
     suspensionStats.coldOpenTotalMs += totalMs;
     suspensionStats.coldOpenStoreMs += storeMs;
-    finishHostedOpenTiming('ended');
+    finishHostedOpenTiming('ended', res.statusCode);
   };
 
   // E2E fault injection only (QWEN_E2E_DROP_LOAD_REPLY=<sessionId>, set by the
@@ -1883,7 +1884,9 @@ export function registerHostedSessionOpenRoutes({
         version: 'hosted-harness/1',
         workerId: contract.bootId,
         activationLeaseDurationMs: store.leaseDurationMs,
-        journalStore: stores.journalStore,
+        journalStore: isServeDebugMode()
+          ? timedHostedJournalStore(stores.journalStore)
+          : stores.journalStore,
         resourceStore: stores.resourceStore,
         ...(refs
           ? { create: refs, requireNew: true }
@@ -1891,10 +1894,14 @@ export function registerHostedSessionOpenRoutes({
       });
       res.locals['coldOpenStoreMs'] = Date.now() - storeRecoveryStart;
       markHostedOpen('recovered');
-      if (stores.supportsModelDiagnostics?.())
+      if (stores.supportsModelDiagnostics?.()) {
         await enableManagedSessionDiagnostics(managed);
-      if (stores.supportsExecutionDiagnostics?.())
+        markHostedOpen('sessionDiagnostics');
+      }
+      if (stores.supportsExecutionDiagnostics?.()) {
         await enableManagedExecutionDiagnostics(managed);
+        markHostedOpen('executionDiagnostics');
+      }
       if (!acceptingWork()) {
         await managed.close();
         error(res, 409, 'hosted_harness_quiescing');

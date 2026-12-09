@@ -110,7 +110,7 @@ import {
 } from './hosted-loop-session.js';
 import { HostedCronSession } from './hosted-cron-session.js';
 import * as hostedPlan from './hosted-plan-mode.js';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import {
   enableManagedExecutionDiagnostics,
   parseManagedExecutionEvidence,

@@ -43,7 +43,10 @@ import {
 import { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
 import { runPrivateRootShell } from './managed-private-root.js';
 import { registerManagedTerminalRoutes } from './managed-terminal-routes.js';
-import { registerManagedUserShellRoutes } from './managed-user-shell-routes.js';
+import {
+  MANAGED_USER_SHELL_WORKER_ROUTE,
+  registerManagedUserShellRoutes,
+} from './managed-user-shell-routes.js';
 import { ManagedShellPublisherRegistry } from './managed-shell-publisher.js';
 import { registerManagedRuntimeToolRoutes } from './managed-runtime-tool-routes.js';
 import { resolveManagedRuntimeWorkerRoutePlan } from './managed-runtime-worker-routes.js';
@@ -434,16 +437,19 @@ export async function startManagedRuntimeAttestationWorker(
   server.headersTimeout = 5_000;
   server.requestTimeout = 5_000;
   server.keepAliveTimeout = 1_000;
-  const terminals =
-    boot.capabilityDigest === MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST
-      ? new ManagedRuntimeTerminals(
-          boot,
-          boot.version === 2 ? boot.mountRoot : boot.workspaceCwd,
-          process.env,
-        )
-      : undefined;
+  const interactiveTerminal =
+    boot.capabilityDigest === MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST;
+  const terminals = routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)
+    ? new ManagedRuntimeTerminals(
+        boot,
+        boot.version === 2 ? boot.mountRoot : boot.workspaceCwd,
+        process.env,
+      )
+    : undefined;
   if (terminals) {
-    terminals.register(server);
+    if (interactiveTerminal) {
+      terminals.register(server);
+    }
     registerManagedTerminalRoutes(app, boot, terminals);
     registerManagedUserShellRoutes(app, boot, terminals);
   }

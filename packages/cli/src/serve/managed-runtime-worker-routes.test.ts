@@ -16,6 +16,7 @@ import {
   type ManagedRuntimeWorkerRouteInput,
 } from './managed-runtime-worker-routes.js';
 import {
+  EXTERNAL_SHELL_CAPABILITY_DIGEST,
   MEASURED_WORKSPACE_CAPABILITY_DIGEST,
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
   RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
@@ -331,6 +332,8 @@ describe('resolveManagedRuntimeWorkerRoutePlan', () => {
       }),
       keys([
         ...MANAGED_CONTEXT_WORKER_ROUTES,
+        MANAGED_TERMINAL_WORKER_ROUTE,
+        MANAGED_USER_SHELL_WORKER_ROUTE,
         ...EXTENSION_ROUTES,
         ...MANAGED_TOOL_RESULT_ROUTES,
         ...EXTERNAL_PUBLICATION_ROUTES,
@@ -338,6 +341,20 @@ describe('resolveManagedRuntimeWorkerRoutePlan', () => {
         MANAGED_SHELL_PUBLISHER_ROUTE,
         MANAGED_SHELL_PUBLISHER_DETACH_ROUTE,
         MANAGED_OBSERVATION_PULL_ROUTE,
+      ]),
+    ],
+    [
+      'external foreground shell with publication',
+      planInput({
+        capabilityDigest: EXTERNAL_SHELL_CAPABILITY_DIGEST,
+        publication: true,
+      }),
+      keys([
+        ...MANAGED_CONTEXT_WORKER_ROUTES,
+        MANAGED_TERMINAL_WORKER_ROUTE,
+        MANAGED_USER_SHELL_WORKER_ROUTE,
+        ...MANAGED_TOOL_RESULT_ROUTES,
+        ...EXTERNAL_PUBLICATION_ROUTES,
       ]),
     ],
     [
