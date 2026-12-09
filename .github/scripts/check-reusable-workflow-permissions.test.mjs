@@ -133,7 +133,7 @@ function parseWorkflowPermissions(source, file) {
     }
 
     if (indent === 2) {
-      const jobMatch = /^  (['"]?)([\w-]+)\1\s*:\s*(?:#.*)?$/.exec(line);
+      const jobMatch = /^ {2}(['"]?)([\w-]+)\1\s*:\s*(?:#.*)?$/.exec(line);
       if (jobMatch) {
         currentJob = { name: jobMatch[2], uses: null, permissions: null };
         jobs.set(currentJob.name, currentJob);
@@ -144,14 +144,14 @@ function parseWorkflowPermissions(source, file) {
     }
 
     if (indent === 4 && currentJob) {
-      if (/^    (['"]?)permissions\1\s*:/.test(line)) {
+      if (/^ {4}(['"]?)permissions\1\s*:/.test(line)) {
         currentJob.permissions = parsePermissionsAt(
           lines,
           i,
           4,
           `${file} job '${currentJob.name}'`,
         );
-      } else if (/^    (['"]?)uses\1\s*:/.test(line)) {
+      } else if (/^ {4}(['"]?)uses\1\s*:/.test(line)) {
         const rawUses = stripComment(
           line.slice(4).replace(/^(['"]?)uses\1\s*:/, ''),
         );
