@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
 import {
   parseManagedDeliveryEntry,
   type ManagedDeliveryEntry,
@@ -441,7 +442,8 @@ export class HostedWorkspaceBroker {
         scope['capabilityDigest'] !==
           MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST &&
         !(
-          scope['capabilityDigest'] === EXTERNAL_SHELL_CAPABILITY_DIGEST &&
+          (scope['capabilityDigest'] === PRIVATE_ROOT_CAPABILITY_DIGEST ||
+            scope['capabilityDigest'] === EXTERNAL_SHELL_CAPABILITY_DIGEST) &&
           scope['isolationClass'] === 'session'
         ) &&
         !(

@@ -182,7 +182,6 @@ const composerCoreState = vi.hoisted(() => ({
   setShellMode: vi.fn(),
   toggleShellMode: vi.fn(),
   submitText: vi.fn(),
-  selectFollowupChip: vi.fn(),
   submitPreparing: false,
   submitBlocked: false,
   onFileUploadRequest: undefined as
@@ -316,7 +315,6 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
         resetVerticalColumn: composerCoreState.resetVerticalColumn,
         setText: composerCoreState.setText,
         submit: vi.fn(),
-        selectFollowupChip: composerCoreState.selectFollowupChip,
         clear: vi.fn(),
         retryLast: vi.fn(),
         replaceEditorText: vi.fn(),
@@ -434,7 +432,6 @@ afterEach(() => {
   composerCoreState.setShellMode.mockReset();
   composerCoreState.toggleShellMode.mockReset();
   composerCoreState.submitText.mockReset();
-  composerCoreState.selectFollowupChip.mockReset();
   composerCoreState.submitPreparing = false;
   composerCoreState.submitBlocked = false;
   composerCoreState.shellMode = false;
@@ -7786,103 +7783,6 @@ describe('ChatEditor mobile composer actions', () => {
     };
   }
 
-  it('renders follow-up chips and submits the clicked one through the composer', () => {
-    const onDismissFollowup = vi.fn();
-    const container = renderChatEditor({
-      followupSuggestions: ['list unpaid policies', 'group by due date'],
-      onDismissFollowup,
-    });
-    const chips = container.querySelectorAll<HTMLButtonElement>(
-      '[data-web-shell-followup-chip]',
-    );
-    expect(chips).toHaveLength(2);
-    expect(chips[0]?.textContent).toBe('list unpaid policies');
-    expect(
-      container
-        .querySelector('[data-web-shell-followup-chips]')
-        ?.getAttribute('aria-label'),
-    ).toBe('You might also ask');
-
-    const mouseDown = new MouseEvent('mousedown', {
-      bubbles: true,
-      cancelable: true,
-    });
-    chips[1]!.dispatchEvent(mouseDown);
-    expect(mouseDown.defaultPrevented).toBe(true);
-
-    act(() => chips[1]!.click());
-    expect(
-      composerCoreState.selectFollowupChip,
-    ).toHaveBeenCalledExactlyOnceWith('group by due date', onDismissFollowup);
-  });
-
-  it('submits a chip once without touching the existing draft or attachments', () => {
-    touchComposer();
-    Object.assign(composerCoreState.mobileComposer as object, {
-      value: 'My existing draft',
-    });
-    const container = renderChatEditor({
-      followupSuggestions: ['Show totals'],
-      pastedFiles: [
-        {
-          name: 'notes.txt',
-          media_type: 'text/plain',
-        },
-      ],
-    });
-    const draft = container.querySelector('textarea');
-    const chip = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-followup-chip]',
-    );
-    expect(draft?.value).toBe('My existing draft');
-    expect(container.textContent).toContain('notes.txt');
-    act(() => chip!.click());
-    act(() => chip!.click());
-    expect(composerCoreState.selectFollowupChip).toHaveBeenCalledOnce();
-    expect(composerCoreState.selectFollowupChip).toHaveBeenCalledWith(
-      'Show totals',
-      expect.any(Function),
-    );
-    expect(draft?.value).toBe('My existing draft');
-    expect(container.textContent).toContain('notes.txt');
-  });
-
-  it('hoists follow-up chips outside the inputRow grid in the simple composer variant', () => {
-    const container = renderChatEditor({
-      customization: { composerVariant: 'simple' },
-      followupSuggestions: ['Show totals', 'Compare by quarter'],
-    });
-    const chips = container.querySelector('[data-web-shell-followup-chips]');
-    const shell = container.querySelector(
-      '[data-web-shell-composer-variant="simple"]',
-    );
-    expect(shell).not.toBeNull();
-    expect(chips).not.toBeNull();
-    // Must sit as a full-width sibling directly before the inputRow grid, not
-    // inside it (otherwise it enters the 3-column grid and pushes the input down).
-    expect(chips?.nextElementSibling?.className).toContain('inputRow');
-    expect(chips?.closest('[class*="inputRow"]')).toBeNull();
-  });
-
-  it('disables the follow-up chips while sending is blocked', () => {
-    const container = renderChatEditor({
-      followupSuggestions: ['list unpaid policies'],
-      disabled: true,
-    });
-    expect(
-      container.querySelector<HTMLButtonElement>(
-        '[data-web-shell-followup-chip]',
-      )?.disabled,
-    ).toBe(true);
-  });
-
-  it('renders no chip row when the list is empty', () => {
-    const container = renderChatEditor({ followupSuggestions: [] });
-    expect(
-      container.querySelector('[data-web-shell-followup-chips]'),
-    ).toBeNull();
-  });
-
   it('shows the follow-up chip bar as the only touch accept surface', () => {
     mobileComposer();
     visibleFollowup();
@@ -9892,5 +9792,29 @@ describe('ChatEditor composerIntegrations boundary', () => {
       '[data-web-shell-composer-submit]',
     )!;
     expect(submitAfter.disabled).toBe(true);
+  });
+
+  it('notifies onSubmitBlockedChange across submitBlocked, submitPreparing, and unmount', () => {
+    const onSubmitBlockedChange = vi.fn();
+    const container = renderChatEditor({ onSubmitBlockedChange });
+    const entry = mounted.find((item) => item.container === container)!;
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(false);
+
+    composerCoreState.submitBlocked = true;
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      onSubmitBlockedChange,
+    });
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(true);
+
+    composerCoreState.submitBlocked = false;
+    composerCoreState.submitPreparing = true;
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      onSubmitBlockedChange,
+    });
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(true);
+
+    act(() => entry.root.unmount());
+    mounted.splice(mounted.indexOf(entry), 1);
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(false);
   });
 });

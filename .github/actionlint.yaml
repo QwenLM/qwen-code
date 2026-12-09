@@ -1,7 +1,7 @@
 self-hosted-runner:
   labels:
     - 'ecs-qwen'
-    # Dedicated /verify-pr pool (hz14-hz16). All 60 runners carry
+    # Dedicated /verify-pr pool (hz14, hz16). All 30 runners carry
     # `ecs-verify-pr` without the default self-hosted/Linux/X64 labels (one
     # runner per host also carries an `ecs-update-hz-N` label for fleet
     # updates), so literal runs-on must use single-label routing. Declared
@@ -18,7 +18,6 @@ self-hosted-runner:
     - 'ecs-update-hz-12'
     - 'ecs-update-hz-13'
     - 'ecs-update-hz-14'
-    - 'ecs-update-hz-15'
     - 'ecs-update-hz-16'
 
 config-variables: null

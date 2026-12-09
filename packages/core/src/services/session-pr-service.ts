@@ -10,7 +10,10 @@ import * as path from 'node:path';
 import lockfile from 'proper-lockfile';
 import { isNodeError } from '../utils/errors.js';
 import { atomicWriteJSON } from '../utils/atomicFileWrite.js';
+import { createDebugLogger } from '../utils/debugLogger.js';
 import { SESSION_PR_ISSUE_LIST_LIMIT } from '../utils/github-pr-issues.js';
+
+const debugLogger = createDebugLogger('SESSION_PR');
 
 /**
  * Persisted GitHub pull request binding for a session. Written by the daemon
@@ -72,6 +75,16 @@ export interface SessionPr {
    * after binding; an empty array means "fetched, none".
    */
   issues?: SessionPrIssue[];
+  /**
+   * Durable evidence that a malformed `issues` snapshot was dropped on read,
+   * so `issues: undefined` here means "unknown", not "never fetched". Without
+   * it the first whole-list write for a sibling entry would sanitize the file
+   * and make the entry indistinguishable from a legacy binding, letting the
+   * refresh sweep retire it with a terminal `issues: []` while GitHub is
+   * unreachable. Cleared by the write that stores a fetched `issues` array;
+   * only consulted while `issues` is absent.
+   */
+  issuesDropped?: true;
 }
 
 export type SessionPrState = 'open' | 'merged' | 'closed';
@@ -137,7 +150,8 @@ function hasControlCharacter(value: string): boolean {
  * bounded, and free of control characters (the bridge interpolates it into
  * a stderr audit line, where a control character would forge log lines).
  * Every writer that persists a caller-supplied url must apply it: the
- * reader fails the WHOLE list closed on one invalid entry. PR and issue
+ * reader fails the WHOLE list closed on one invalid PR url, and drops any
+ * derived `issues` snapshot containing an invalid issue url. PR and issue
  * urls share the rule.
  */
 export function isValidSessionPrUrl(url: string): boolean {
@@ -237,9 +251,28 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
   );
 }
 
-/** Runtime shape check for one entry. */
-function isValidSessionPr(value: unknown): value is SessionPr {
-  if (value === null || typeof value !== 'object') return false;
+function isValidSessionPrIssues(value: unknown): value is SessionPrIssue[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= SESSION_PR_ISSUE_LIST_LIMIT &&
+    value.every(isValidSessionPrIssue)
+  );
+}
+
+/**
+ * Runtime shape check for authoritative binding identity and routing fields
+ * (`number`, `url`, `createdAt`, `role`). Any failure voids the whole
+ * sidecar: an entry whose identity or delivery role is corrupt cannot be
+ * safely attributed or routed, so it must never pass through or look like
+ * an authoritative unbind. Non-routing metadata (`state`, `source`) is
+ * sanitized per entry on read instead — see {@link parseSessionPrListOnRead}.
+ */
+function isValidSessionPrIdentity(
+  value: unknown,
+): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
   const v = value as Record<string, unknown>;
   return (
     typeof v['number'] === 'number' &&
@@ -247,49 +280,172 @@ function isValidSessionPr(value: unknown): value is SessionPr {
     v['number'] > 0 &&
     isValidBindingUrl(v['url']) &&
     typeof v['createdAt'] === 'string' &&
-    (v['state'] === undefined ||
-      v['state'] === 'open' ||
-      v['state'] === 'merged' ||
-      v['state'] === 'closed') &&
-    (v['activity'] === undefined || isValidActivity(v['activity'])) &&
-    (v['source'] === undefined ||
-      v['source'] === 'create' ||
-      v['source'] === 'worktree' ||
-      v['source'] === 'review') &&
-    (v['role'] === undefined || isSessionPrRole(v['role'])) &&
-    (v['issues'] === undefined ||
-      (Array.isArray(v['issues']) &&
-        v['issues'].length <= SESSION_PR_ISSUE_LIST_LIMIT &&
-        v['issues'].every(isValidSessionPrIssue)))
+    (v['role'] === undefined || isSessionPrRole(v['role']))
   );
 }
 
+function isValidSessionPrState(value: unknown): value is SessionPrState {
+  return value === 'open' || value === 'merged' || value === 'closed';
+}
+
+function isValidSessionPrSource(value: unknown): value is SessionPrSource {
+  return value === 'create' || value === 'worktree' || value === 'review';
+}
+
 /**
- * Runtime shape check for a parsed sidecar object. Guards against partial
- * writes and manual edits (same rationale as the worktree sidecar check).
- * An EMPTY list is a valid shape: replaceSessionPrs's explicit empty plan
- * clears the bindings by writing {prs: []}, and that clear must read back
- * as an authoritative "no bindings", not as corruption.
+ * Runtime shape check for authoritative binding fields: identity/routing
+ * plus valid-or-absent `state` and `source`. The strict write validator uses
+ * it so no off-vocabulary value is ever persisted; the read path sanitizes
+ * `state` and `source` per entry rather than voiding the whole list.
  */
-function isValidSessionPrList(value: unknown): value is SessionPrList {
-  if (value === null || typeof value !== 'object') return false;
+function isValidSessionPrCore(
+  value: unknown,
+): value is Record<string, unknown> {
+  if (!isValidSessionPrIdentity(value)) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    (v['state'] === undefined || isValidSessionPrState(v['state'])) &&
+    (v['source'] === undefined || isValidSessionPrSource(v['source']))
+  );
+}
+
+/** Runtime shape check for one entry (strict — used on write boundaries). */
+function isValidSessionPr(value: unknown): value is SessionPr {
+  if (!isValidSessionPrCore(value)) return false;
+  return (
+    (value['activity'] === undefined || isValidActivity(value['activity'])) &&
+    (value['issues'] === undefined ||
+      isValidSessionPrIssues(value['issues'])) &&
+    (value['issuesDropped'] === undefined || value['issuesDropped'] === true)
+  );
+}
+
+export type SessionPrDerivedField = 'activity' | 'issues';
+export type SessionPrDroppedField = SessionPrDerivedField | 'state' | 'source';
+
+export interface DroppedSessionPrSnapshot {
+  number: number;
+  url: string;
+  fields: readonly SessionPrDroppedField[];
+}
+
+export function formatDroppedSessionPrSnapshots(
+  dropped: readonly DroppedSessionPrSnapshot[],
+): string {
+  return dropped
+    .map((entry) => `#${entry.number} (${entry.fields.join(', ')})`)
+    .join('; ');
+}
+
+/**
+ * Runtime shape check for a parsed sidecar object on read. Guards against
+ * partial writes and manual edits (same rationale as the worktree sidecar
+ * check). An EMPTY list is a valid shape: replaceSessionPrs's explicit empty
+ * plan clears the bindings by writing {prs: []}, and that clear must read back
+ * as an authoritative "no bindings", not as corruption.
+ *
+ * Binding identity and routing (`number`, `url`, `createdAt`, `role`) still
+ * fail the whole list closed on any violation. Non-routing metadata
+ * (`state`, `source` — e.g. a hand-written registration stamping
+ * `source: "manual"`) and daemon-derived snapshots (`activity`, `issues`)
+ * degrade gracefully per entry to their absent (legacy) semantics, so one
+ * bad field never voids the other bindings and the next write heals the
+ * sidecar on disk. Voiding the whole list for an unknown `source` or `state`
+ * hands the upsert writers an empty read, and their recovery write silently
+ * replaces the entire binding history with the new candidate. Both clean and
+ * sanitized entries pass through `isValidSessionPr` so any future field
+ * added to the strict validator fails closed until explicitly handled here.
+ */
+function parseSessionPrListOnRead(
+  value: unknown,
+  filePath: string,
+): { prs: SessionPr[]; droppedSnapshots: DroppedSessionPrSnapshot[] } | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
   const prs = (value as Record<string, unknown>)['prs'];
-  return Array.isArray(prs) && prs.every(isValidSessionPr);
+  if (!Array.isArray(prs)) return null;
+  const result: SessionPr[] = [];
+  const droppedSnapshots: DroppedSessionPrSnapshot[] = [];
+  for (const item of prs) {
+    if (isValidSessionPr(item)) {
+      result.push(item);
+      continue;
+    }
+    if (!isValidSessionPrIdentity(item)) return null;
+    const badState =
+      item['state'] !== undefined && !isValidSessionPrState(item['state']);
+    const badSource =
+      item['source'] !== undefined && !isValidSessionPrSource(item['source']);
+    const badActivity =
+      item['activity'] !== undefined && !isValidActivity(item['activity']);
+    const badIssues =
+      item['issues'] !== undefined && !isValidSessionPrIssues(item['issues']);
+    if (!badState && !badSource && !badActivity && !badIssues) {
+      return null;
+    }
+    const fields: SessionPrDroppedField[] = [];
+    const sanitized: Record<string, unknown> = { ...item };
+    if (badState) {
+      delete sanitized['state'];
+      fields.push('state');
+    }
+    if (badSource) {
+      delete sanitized['source'];
+      fields.push('source');
+    }
+    if (badActivity) {
+      delete sanitized['activity'];
+      fields.push('activity');
+    }
+    if (badIssues) {
+      delete sanitized['issues'];
+      // Persisted by the next whole-list write so the drop survives a sibling
+      // entry's refresh instead of degrading to "never fetched".
+      sanitized['issuesDropped'] = true;
+      fields.push('issues');
+    }
+    if (!isValidSessionPr(sanitized)) return null;
+    droppedSnapshots.push({
+      number: sanitized.number,
+      url: sanitized.url,
+      fields,
+    });
+    result.push(sanitized);
+  }
+  if (droppedSnapshots.length > 0) {
+    debugLogger.warn(
+      `Dropped malformed PR sidecar field(s) in ${filePath}: ${formatDroppedSessionPrSnapshots(droppedSnapshots)}`,
+    );
+  }
+  return { prs: result, droppedSnapshots };
 }
 
 export type SessionPrsReadResult =
-  | { status: 'ok'; prs: SessionPr[] }
+  | {
+      status: 'ok';
+      prs: SessionPr[];
+      /**
+       * Present only when one or more entries had a malformed non-routing
+       * field dropped on read: off-vocabulary metadata (`state` / `source`)
+       * or daemon-derived snapshots (`activity` / `issues`). Lets daemon
+       * callers emit a structured warning and lets the refresh sweep
+       * distinguish a dropped `issues` snapshot from a genuinely
+       * never-fetched merged entry.
+       */
+      droppedSnapshots?: readonly DroppedSessionPrSnapshot[];
+    }
   | { status: 'absent' }
   | { status: 'invalid' };
 
 /**
  * Read the sidecar, distinguishing an ABSENT file (the session was never
  * bound, or its last binding was removed — an authoritative "no bindings")
- * from an INVALID one (bad JSON or failed shape check — the bindings are
- * unknown, not empty). A well-formed EMPTY list is a valid clear, not
- * corruption: it reads back as ok with no entries, the same authoritative
- * "no bindings" as an absent file. Callers that project bindings into
- * authoritative snapshots need the distinction; a corrupt sidecar must not
+ * from an INVALID one (bad JSON or failed identity or routing shape check —
+ * the bindings are unknown, not empty). A well-formed EMPTY list is a valid
+ * clear, not corruption: it reads back as ok with no entries, the same
+ * authoritative "no bindings" as an absent file. Callers that project bindings
+ * into authoritative snapshots need the distinction; a corrupt sidecar must not
  * read as an unbind. Throws only on unexpected I/O errors.
  */
 export async function readSessionPrsDetailed(
@@ -320,8 +476,15 @@ export async function readSessionPrsDetailed(
     return { status: 'invalid' };
   }
   options.signal?.throwIfAborted();
-  if (!isValidSessionPrList(parsed)) return { status: 'invalid' };
-  return { status: 'ok', prs: parsed.prs };
+  const parsedList = parseSessionPrListOnRead(parsed, filePath);
+  if (parsedList === null) return { status: 'invalid' };
+  return parsedList.droppedSnapshots.length > 0
+    ? {
+        status: 'ok',
+        prs: parsedList.prs,
+        droppedSnapshots: parsedList.droppedSnapshots,
+      }
+    : { status: 'ok', prs: parsedList.prs };
 }
 
 /**
@@ -749,11 +912,13 @@ export function canonicalSessionPrUrl(url: string): string {
  * one of the SAME PR (a re-bind never downgrades provenance); a different
  * PR's entry lends nothing.
  *
- * Entries the read-side shape check would reject are declined here: the
- * reader fails the WHOLE list closed, so persisting one poisoned entry would
- * erase every earlier binding until the next successful write. The issue
- * snapshot is kept on the same-PR condition: only the refresh sweep
- * writes it.
+ * Entries that fail the strict write validator are declined here: an
+ * identity/routing violation (`number`/`url`/`createdAt`/`role`) fails the
+ * whole list closed on read (so persisting one would erase every earlier
+ * binding until the next successful write), and malformed non-routing fields
+ * (`state`/`source`/`activity`/`issues`) are dropped per entry on read and
+ * declined on write so poisoned data is never persisted. The issue snapshot is
+ * kept on the same-PR condition: only the refresh sweep writes it.
  */
 export function upsertSessionPr(
   filePath: string,
@@ -798,6 +963,9 @@ export function upsertSessionPr(
       ...(role ? { role } : {}),
       ...(known?.activity ? { activity: known.activity } : {}),
       ...(known?.issues ? { issues: known.issues } : {}),
+      // A re-bind carries no fetched snapshot, so the drop evidence survives;
+      // only a write that stores `issues` may clear it.
+      ...(known?.issuesDropped && !known.issues ? { issuesDropped: true } : {}),
     };
     if (!isValidSessionPr(entry)) return existing;
     const next = capSessionPrListByAuthority([
@@ -901,7 +1069,7 @@ export function upsertSessionPrs(
         if (candidate.role !== undefined && upgraded.role === undefined) {
           upgraded = { ...upgraded, role: candidate.role };
         }
-        if (upgraded !== known) {
+        if (upgraded !== known && isValidSessionPr(upgraded)) {
           next[knownIndex] = upgraded;
           changed = true;
         }
@@ -1035,6 +1203,8 @@ export function updateSessionPrStates(
         ...(issues ? { issues } : {}),
         ...(activity ? { activity } : {}),
       };
+      // A fetched snapshot answers the question the drop left open.
+      if (fetched.issues !== undefined) delete candidate.issuesDropped;
       if (!isValidSessionPr(candidate)) {
         return entry;
       }
@@ -1112,11 +1282,13 @@ export function moveSessionPrSidecar(
  * concurrent mutations: the planner runs inside the mutation queue against
  * the freshest list, so a plan-then-write cycle cannot clobber a binding
  * that lands between the caller's read and write. The planner returns the
- * replacement list, or null to leave the file untouched. Entries the
- * read-side shape check would reject are declined (dropped from the
- * write) the way the upserts decline them: the reader fails the WHOLE
- * list closed, so persisting one poisoned entry would erase every other
- * binding. Resolves with the persisted list, or null when nothing changed.
+ * replacement list, or null to leave the file untouched. Entries that fail the
+ * strict write validator are declined (dropped from the write) the way the
+ * upserts decline them: identity/routing violations fail the whole list closed
+ * on read (so persisting one would erase every other binding), while malformed
+ * non-routing fields (`state`/`source`/`activity`/`issues`) are dropped per
+ * entry on read and declined on write so poisoned data is never persisted.
+ * Resolves with the persisted list, or null when nothing changed.
  */
 export function replaceSessionPrs(
   filePath: string,

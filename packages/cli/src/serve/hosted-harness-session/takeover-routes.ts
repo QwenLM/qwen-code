@@ -32,6 +32,7 @@ import {
 import {
   HostedImageInputUnsupportedError,
   HostedModelApiError,
+  HostedModelRoundLimitError,
   hostedToolOutputBudget,
   runHostedHarnessTextTurn,
 } from '../hosted-harness-model.js';
@@ -49,7 +50,9 @@ import {
   stopParkedRuntimeExecutions,
 } from '../hosted-runtime-recovery.js';
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
+import { refreshHostedSkillGrants } from '../hosted-skill-grants.js';
 import {
+  consumedHostedModelRounds,
   isExcludedHostedRecord,
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
@@ -401,7 +404,7 @@ export function registerHostedTakeoverRoutes({
           model: string,
           identity?: Pick<
             ChatRecord,
-            'uuid' | 'timestamp' | 'clientInitiatedSkills'
+            'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
           >,
         ) =>
           record(session, sessionId, type, parentUuid, {
@@ -417,13 +420,13 @@ export function registerHostedTakeoverRoutes({
           model: string,
           identity?: Pick<
             ChatRecord,
-            'uuid' | 'timestamp' | 'clientInitiatedSkills'
+            'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
           >,
           diagnostics?: readonly ManagedInvocationObservation[],
         ) => {
           const message = messageRecord(type, parts, model, identity);
           if (type === 'assistant') {
-            const streamed = deltas.takeMessageId();
+            const streamed = await deltas.takeMessageId();
             if (streamed !== undefined) message.uuid = streamed;
           }
           await session.managed.sink.write(message, diagnostics);
@@ -458,6 +461,7 @@ export function registerHostedTakeoverRoutes({
             mcp: session.mcp,
             clientFiles: session.clientFiles,
             skills: session.skills,
+            skillGrants: await refreshHostedSkillGrants(session),
             extensionConfig: session.extensionBundle
               ? {
                   revision: session.extensionBundle.configRevision,
@@ -775,6 +779,10 @@ export function registerHostedTakeoverRoutes({
             skills: session.skills,
             toolTurn,
             resumeFromToolResults: resumeParts,
+            initialRound: consumedHostedModelRounds(projected, promptId),
+            ...(session.extensionAgentMaxTurns !== undefined
+              ? { maxRounds: session.extensionAgentMaxTurns }
+              : {}),
             textDeltas: deltas,
           });
           await commit(
@@ -792,6 +800,8 @@ export function registerHostedTakeoverRoutes({
             failureReason = 'image_input_unsupported';
           if (state === 'error' && cause instanceof HostedModelUnavailableError)
             failureReason = 'model_unavailable';
+          if (state === 'error' && cause instanceof HostedModelRoundLimitError)
+            failureReason = 'model_round_limit';
           if (state === 'error' && cause instanceof HostedModelApiError)
             failureReason = cause.code;
           if (state === 'error') {

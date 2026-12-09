@@ -783,6 +783,7 @@ export class MonitorTool extends BaseDeclarativeTool<
   MonitorToolParams,
   ToolResult
 > {
+  override readonly alwaysListsWhenToUse = true;
   override readonly codeModeResultSignature =
     'task_id?: string; max_events?: number; idle_timeout_ms?: number; truncated?: boolean';
   static readonly Name = ToolNames.MONITOR;

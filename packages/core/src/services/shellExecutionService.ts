@@ -337,7 +337,14 @@ function getMaxBufferedOutputBytes(config: ShellExecutionConfig): number {
 
 function decodeBufferedOutput(finalBuffer: Buffer): string {
   const fallbackEncoding = getCachedEncodingForBuffer(finalBuffer);
-  return new TextDecoder(fallbackEncoding).decode(finalBuffer);
+  try {
+    return new TextDecoder(fallbackEncoding).decode(finalBuffer);
+  } catch {
+    debugLogger.warn(
+      `Encoding "${fallbackEncoding}" is not supported by TextDecoder; falling back to "utf-8".`,
+    );
+    return new TextDecoder('utf-8').decode(finalBuffer);
+  }
 }
 
 function decodePreviewTail(buffer: Buffer): string {
@@ -1321,10 +1328,23 @@ export class ShellExecutionService {
             drainTimer = null;
           }
           if (rawCapture) {
-            await Promise.all([stdoutWrite, stderrWrite]);
+            const writes = await Promise.allSettled([stdoutWrite, stderrWrite]);
+            for (const result of writes) {
+              if (result.status === 'rejected') {
+                debugLogger.warn(
+                  'Shell raw capture write settlement failed',
+                  result.reason,
+                );
+              }
+            }
+            // Wrap each finish() so a synchronous throw cannot escape Promise.allSettled.
             const finished = await Promise.allSettled([
-              rawCapture.finish('stdout', stdoutEnded),
-              rawCapture.finish('stderr', stderrEnded),
+              Promise.resolve().then(() =>
+                rawCapture.finish('stdout', stdoutEnded),
+              ),
+              Promise.resolve().then(() =>
+                rawCapture.finish('stderr', stderrEnded),
+              ),
             ]);
             for (const result of finished) {
               if (result.status === 'rejected') {
@@ -1336,61 +1356,86 @@ export class ShellExecutionService {
             }
           }
           const { finalBuffer } = cleanup();
-          // Ensure we don't add an extra newline if stdout already ends with one.
-          const separator = stdout.endsWith('\n') ? '' : '\n';
-          const combinedOutput =
-            stdout + (stderr ? (stdout ? separator : '') + stderr : '');
 
-          const finalStrippedOutput = stripAnsi(combinedOutput).trim();
-          const stderrPreview = stderrTail?.read() ?? Buffer.alloc(0);
-          const tailPreview = retainedTail();
-          const tailText = rawCapture
-            ? stripAnsi(decodePreviewTail(tailPreview)).trim()
-            : '';
-          const stderrText = stderrPreview.length
-            ? stripAnsi(decodePreviewTail(stderrPreview)).trim()
-            : '';
-          const middleNotice =
-            '[Middle output omitted from this preview; complete bytes are retained in the managed capture.]';
-          const captured =
-            rawCapture &&
-            isStreamingRawContent &&
-            totalOutputBytes > previewHeadBytes
-              ? totalOutputBytes <= completePreviewBytes()
-                ? {
-                    output: stripAnsi(
-                      decodeBufferedOutput(
-                        Buffer.concat([
-                          finalBuffer,
-                          tailPreview.subarray(
-                            -(totalOutputBytes - capturedOutputBytes),
-                          ),
-                        ]),
-                      ),
-                    ).trim(),
-                  }
-                : {
-                    output: `${finalStrippedOutput}\n\n${middleNotice}\n${tailText}${stderrText ? `\n\n[Recent stderr]\n${stderrText}` : ''}`,
-                    capturePreview: {
-                      output: finalStrippedOutput + tailText,
-                      notice: middleNotice,
-                    },
-                  }
-              : formatCapturedOutput(
-                  finalStrippedOutput,
-                  outputCaptureLimitExceeded,
-                  totalOutputBytes,
-                  maxBufferedOutputBytes,
-                );
+          let finalStrippedOutput = '';
+          let captured: Pick<ShellExecutionResult, 'output' | 'capturePreview'>;
+          try {
+            // Ensure we don't add an extra newline if stdout already ends with one.
+            const separator = stdout.endsWith('\n') ? '' : '\n';
+            const combinedOutput =
+              stdout + (stderr ? (stdout ? separator : '') + stderr : '');
 
-          if (isStreamingRawContent) {
-            // In streaming mode chunks were already emitted as they arrived;
-            // re-emitting the final blob would duplicate everything.
-            if (!streamStdout && captured.output) {
-              onOutputEvent({ type: 'data', chunk: captured.output });
+            finalStrippedOutput = stripAnsi(combinedOutput).trim();
+            if (
+              rawCapture &&
+              isStreamingRawContent &&
+              totalOutputBytes > previewHeadBytes
+            ) {
+              const tailPreview = retainedTail();
+              if (totalOutputBytes <= completePreviewBytes()) {
+                captured = {
+                  output: stripAnsi(
+                    decodeBufferedOutput(
+                      Buffer.concat([
+                        finalBuffer,
+                        tailPreview.subarray(
+                          -(totalOutputBytes - capturedOutputBytes),
+                        ),
+                      ]),
+                    ),
+                  ).trim(),
+                };
+              } else {
+                const stderrPreview = stderrTail?.read() ?? Buffer.alloc(0);
+                const tailText = stripAnsi(
+                  decodePreviewTail(tailPreview),
+                ).trim();
+                const stderrText = stderrPreview.length
+                  ? stripAnsi(decodePreviewTail(stderrPreview)).trim()
+                  : '';
+                const middleNotice =
+                  '[Middle output omitted from this preview; complete bytes are retained in the managed capture.]';
+                captured = {
+                  output: `${finalStrippedOutput}\n\n${middleNotice}\n${tailText}${stderrText ? `\n\n[Recent stderr]\n${stderrText}` : ''}`,
+                  capturePreview: {
+                    output: finalStrippedOutput + tailText,
+                    notice: middleNotice,
+                  },
+                };
+              }
+            } else {
+              captured = formatCapturedOutput(
+                finalStrippedOutput,
+                outputCaptureLimitExceeded,
+                totalOutputBytes,
+                maxBufferedOutputBytes,
+              );
             }
-          } else {
-            onOutputEvent({ type: 'binary_detected' });
+          } catch (previewErr) {
+            debugLogger.warn(
+              'Shell exit preview formatting failed',
+              previewErr,
+            );
+            captured = formatCapturedOutput(
+              finalStrippedOutput,
+              outputCaptureLimitExceeded,
+              totalOutputBytes,
+              maxBufferedOutputBytes,
+            );
+          }
+
+          try {
+            if (isStreamingRawContent) {
+              // In streaming mode chunks were already emitted as they arrived;
+              // re-emitting the final blob would duplicate everything.
+              if (!streamStdout && captured.output) {
+                onOutputEvent({ type: 'data', chunk: captured.output });
+              }
+            } else {
+              onOutputEvent({ type: 'binary_detected' });
+            }
+          } catch (cbErr) {
+            debugLogger.warn('Shell exit output callback failed', cbErr);
           }
 
           resolve({
@@ -1907,6 +1952,16 @@ export class ShellExecutionService {
         function cleanup() {
           exited = true;
           abortSignal.removeEventListener('abort', abortHandler);
+          const emitFlushChunk = (
+            chunk: string,
+            stream: 'stdout' | 'stderr',
+          ) => {
+            try {
+              onOutputEvent({ type: 'data', chunk, stream });
+            } catch (cbErr) {
+              debugLogger.warn('Shell exit output callback failed', cbErr);
+            }
+          };
           if (stdoutDecoder) {
             const remaining = stdoutDecoder.decode();
             // In streaming binary mode the consumer was already told via
@@ -1915,12 +1970,7 @@ export class ShellExecutionService {
             // (e.g. U+FFFD) past that signal (PR #12067 review).
             if (remaining) {
               if (streamStdout) {
-                if (isStreamingRawContent)
-                  onOutputEvent({
-                    type: 'data',
-                    chunk: remaining,
-                    stream: 'stdout',
-                  });
+                if (isStreamingRawContent) emitFlushChunk(remaining, 'stdout');
               } else stdout += remaining;
             }
           }
@@ -1928,12 +1978,7 @@ export class ShellExecutionService {
             const remaining = stderrDecoder.decode();
             if (remaining) {
               if (streamStdout) {
-                if (isStreamingRawContent)
-                  onOutputEvent({
-                    type: 'data',
-                    chunk: remaining,
-                    stream: 'stderr',
-                  });
+                if (isStreamingRawContent) emitFlushChunk(remaining, 'stderr');
               } else stderr += remaining;
             }
           }
@@ -2470,10 +2515,7 @@ export class ShellExecutionService {
                 // The streaming decoder used the first-chunk heuristic which
                 // can misdetect when early output is ASCII-only but later
                 // output is in a different encoding (e.g. GBK).
-                const finalEncoding = getCachedEncodingForBuffer(finalBuffer);
-                const decodedOutput = new TextDecoder(finalEncoding).decode(
-                  finalBuffer,
-                );
+                const decodedOutput = decodeBufferedOutput(finalBuffer);
                 fullOutput = await replayTerminalOutput(
                   decodedOutput,
                   cols,
@@ -2880,10 +2922,7 @@ export class ShellExecutionService {
             // mojibake on the promoted snapshot that the normal exit
             // path doesn't produce.
             if (isStreamingRawContent) {
-              const finalEncoding = getCachedEncodingForBuffer(finalBuffer);
-              const decodedOutput = new TextDecoder(finalEncoding).decode(
-                finalBuffer,
-              );
+              const decodedOutput = decodeBufferedOutput(finalBuffer);
               snapshot = await replayTerminalOutput(
                 decodedOutput,
                 cols,

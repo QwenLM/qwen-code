@@ -903,11 +903,18 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     expect(checkOnlineInstallSafety(root, 'pnpm')).toContain('.npmrc');
     rmSync(join(root, '.npmrc'), { force: true });
 
-    symlinkSync('/etc/hostname', join(root, '.npmrc'));
-    expect(checkOnlineInstallSafety(root, 'pnpm')).toContain(
-      'outside the repository root',
-    );
-    rmSync(join(root, '.npmrc'), { force: true });
+    const outsideConfigDir = mkdtempSync(join(tmpdir(), 'outside-npmrc-'));
+    try {
+      const outsideConfig = join(outsideConfigDir, '.npmrc');
+      writeFileSync(outsideConfig, '');
+      symlinkSync(outsideConfig, join(root, '.npmrc'));
+      expect(checkOnlineInstallSafety(root, 'pnpm')).toContain(
+        'outside the repository root',
+      );
+    } finally {
+      rmSync(join(root, '.npmrc'), { force: true });
+      rmSync(outsideConfigDir, { recursive: true, force: true });
+    }
 
     // `pnpm-lock.yaml` `configDependencies:` -> fail closed.
     writeFileSync(

@@ -117,6 +117,7 @@ export interface AgentHostConnectionOptions {
   allowHttp?: boolean;
   name?: string;
   generationGuard?: WorkspaceGenerationGuard;
+  localWorkspaceId?: string;
 }
 
 export function normalizeServerUrl(value: string, allowHttp = false): string {
@@ -1591,7 +1592,26 @@ async function connectAgentHost(
         cwd: options.workspaceCwd,
         ...(sessionSendServer ? { sessionSendServer } : {}),
         signal: turn.controller.signal,
-        onEvent: (event) => pushEvent(turn, event),
+        onEvent: (event) => {
+          if (
+            event.type === 'native_session' &&
+            assignment.program === 'qwen' &&
+            event.nativeSessionId === nativeSessionId &&
+            options.localWorkspaceId &&
+            options.generationGuard?.id &&
+            !options.generationGuard.closed
+          ) {
+            pushEvent(turn, {
+              ...event,
+              hostWorkspace: {
+                workspaceId: options.localWorkspaceId,
+                workspaceGeneration: options.generationGuard.id,
+              },
+            });
+          } else {
+            pushEvent(turn, event);
+          }
+        },
         awaitPermission: (prompt) => awaitPermission(turn, prompt),
       });
     } catch (error) {

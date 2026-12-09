@@ -118,6 +118,7 @@ export const MANAGED_SESSION_ENABLED_DOMAINS: readonly ManagedSessionDomain[] =
   [
     'tool_stage',
     'config_install',
+    'skill_activation',
     'goal_state',
     'todo_state',
     'session_metadata',
@@ -291,6 +292,7 @@ export function assertManagedSessionChannelAdapterEnabled(
 export const MANAGED_SESSION_ENVELOPE_DOMAINS: readonly ManagedSessionDomain[] =
   [
     'config_install',
+    'skill_activation',
     'goal_state',
     'todo_state',
     'session_metadata',

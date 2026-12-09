@@ -495,6 +495,11 @@ public class JdbcWorkspaceExecutionStore
         release(binding, session, false);
     }
 
+    @Override
+    public void releaseConfined(ContextBinding binding, RuntimeSessionRecord session, RuntimeBindingRecord runtime) {
+        transaction.executeWithoutResult(status -> JdbcConfinedWorkspaceRelease.release(jdbc, binding, session, runtime));
+    }
+
     /** Told the storage key whenever execution members refuse physical maintenance. */
     public void onMaintenanceBusy(Consumer<String> listener) {
         maintenanceBusy = listener;

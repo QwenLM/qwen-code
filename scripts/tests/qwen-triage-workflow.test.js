@@ -9324,6 +9324,12 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(manualSlice).toContain(
       'To restart comment approval at `<r+1>` instead, register it and ask the maintainer for a fresh comment marker at `<r+1>` as well',
     );
+    // R3-2 / R3-7: the restarted round's number becomes this round's number,
+    // and the manual section pins the atomic --restart form with <H>, nonce,
+    // and explicit --state-root.
+    expect(manualSlice).toContain(
+      'node <clone>/scripts/verify-pr-watch-state.mjs <n> --restart --head <H> --from-round <r> --round <r+1> --registration-nonce <nonce> --repo <owner>/<repo> --state-root "<trusted-dir>"',
+    );
     expect(manualSlice).toContain(
       'prepare reads the watch state only to validate an `--approval` registration',
     );
@@ -9331,7 +9337,7 @@ describe('qwen-triage verify hardening round 2', () => {
       'retrying prepare at the original round and completing there recovers `H` with no release',
     );
     expect(manualSlice).toContain(
-      "The restarted round's number (`<r>` after the requested restart, or `<r+1>`) becomes this round's number — repeat that value in `--complete`",
+      "The restarted round's number (`<r>` after a release and start at the same round, `<r+1>` after the atomic `--restart` above, which refuses an equal or lower round) becomes this round's number — repeat that value in `--complete`",
     );
     // R3-1: the manual inconclusive-recovery prohibition (colon variant).
     expect(manualSlice).toContain(
@@ -9514,7 +9520,7 @@ describe('qwen-triage verify hardening round 2', () => {
         /node <(?:trusted-)?clone>\/scripts\/verify-pr-watch-state\.mjs [^\n`]+/g,
       ),
     ].map((match) => match[0]);
-    expect(calls).toHaveLength(12);
+    expect(calls).toHaveLength(16);
     for (const call of calls) {
       expect(call).toContain(' --state-root "<trusted-dir>"');
     }
@@ -9672,7 +9678,7 @@ describe('qwen-triage verify hardening round 2', () => {
     // Completion repeats the restart's actual round; after release, the
     // marker is re-issued for that new registration at r or r+1.
     expect(promptSlice).toContain(
-      "The restarted round's number (`<r>` after the requested restart, or `<r+1>`) becomes this round's number — repeat that value in `--complete`",
+      "The restarted round's number (`<r>` after a release and start at the same round, `<r+1>` after the atomic `--restart` above, which refuses an equal or lower round) becomes this round's number — repeat that value in `--complete`",
     );
     expect(flat).toContain(
       'A non-comment container restart needs no marked approval',
@@ -9887,6 +9893,47 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(prompt).toContain(
       'an omitted `--repo` does not disarm it once the state records a repo',
     );
+    // R3-7: pin the persisted watch prompt's atomic --restart form (<headSha>),
+    // stop teardown commands, and migration safeguards.
+    expect(prompt).toContain(
+      'node <clone>/scripts/verify-pr-watch-state.mjs <n> --restart --head <headSha> --from-round <r> --round <r+1> --registration-nonce <nonce> --repo <owner>/<repo> --state-root "<trusted-dir>"',
+    );
+    const stopStart = verifySkill.indexOf('On `action: "stop"`');
+    const stopEnd = verifySkill.indexOf("The probe's cursor lives under");
+    expect(stopStart).toBeGreaterThan(-1);
+    expect(stopEnd).toBeGreaterThan(stopStart);
+    const stopSlice = verifySkill
+      .slice(stopStart, stopEnd)
+      .replace(/\s+/g, ' ');
+    expect(stopSlice).toContain('cron_delete');
+    expect(stopSlice).toContain(
+      'node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor --repo <owner>/<repo>',
+    );
+    expect(stopSlice).toContain(
+      'node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release',
+    );
+    expect(stopSlice).toContain(
+      'node <clone>/scripts/verify-pr-watch-state.mjs <n> --release --head <dead head> [--round <r>] --registration-nonce <nonce> --repo <owner>/<repo> --state-root "<trusted-dir>"',
+    );
+
+    const migrateStart = verifySkill.indexOf('To migrate this PR');
+    const migrateEnd = verifySkill.indexOf('The prompt consumes the gate');
+    expect(migrateStart).toBeGreaterThan(-1);
+    expect(migrateEnd).toBeGreaterThan(migrateStart);
+    const migrateSlice = verifySkill
+      .slice(migrateStart, migrateEnd)
+      .replace(/\s+/g, ' ');
+    expect(migrateSlice).toContain('cron_list');
+    expect(migrateSlice).toContain(
+      'node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor --repo <owner>/<repo>',
+    );
+    expect(migrateSlice).toContain(
+      'node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release',
+    );
+    expect(migrateSlice).toContain(
+      'node <clone>/scripts/verify-pr-watch-state.mjs <n> --release --head <dead head> [--round <r>] --registration-nonce <nonce> --repo <owner>/<repo> --state-root "<trusted-dir>"',
+    );
+    expect(migrateSlice).toContain('neither verified nor in flight');
     // The manual registration step names the repo-mismatch refusal too,
     // in its own section — not only by reference to the watch prompt.
     const manualStart = verifySkill.indexOf(
@@ -17918,12 +17965,29 @@ describe('qwen-triage automatic verify on push', () => {
   // ecs-verify-pr pool. The manual /verify comment path is unchanged.
   const doc = () => parse(workflow);
 
+  it('queues approval recomputation independently of triage and verification', () => {
+    const gate = doc().jobs['approval-gate'];
+    expect(gate).toMatchObject({
+      uses: './.github/workflows/approval-gate.yml',
+      permissions: {
+        contents: 'read',
+        'pull-requests': 'read',
+        statuses: 'write',
+      },
+      if: 'github.event_name == \'pull_request_target\' && contains(fromJSON(\'["opened","synchronize","reopened","ready_for_review"]\'), github.event.action)',
+    });
+    expect(gate.needs).toBeUndefined();
+  });
+
   it('starts a round on every push while triage keeps its original surface', () => {
     expect(doc().on.pull_request_target.types).toEqual([
       'opened',
       'synchronize',
       'reopened',
       'ready_for_review',
+      'edited',
+      'review_requested',
+      'closed',
     ]);
     // The fork screen serves the TRIAGE lane only. Listing every action here
     // would spend a precheck on every external push for a run whose jobs all
@@ -17939,6 +18003,9 @@ describe('qwen-triage automatic verify on push', () => {
     // rather than leaving it implicit — if the clause ever stops consulting
     // the decision, a fork push would reach authorize unscreened.
     const authorizeIf = doc().jobs.authorize.if;
+    expect(authorizeIf).toContain(
+      'contains(fromJSON(\'["opened","synchronize","reopened","ready_for_review"]\'), github.event.action)',
+    );
     expect(authorizeIf).toContain(
       "needs.precheck-pr.outputs.decision == 'allow_triage'",
     );
