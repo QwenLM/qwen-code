@@ -9,6 +9,7 @@ import type {
   DaemonEvent,
   HookExecutionEntry,
   HookLifecycleSummary,
+  HookTurnPage,
 } from '@qwen-code/sdk/daemon';
 import {
   assistantTextEvent,
