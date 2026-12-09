@@ -51,7 +51,8 @@ works in both.
   given, or `any configured root` when none was supplied. `homeDirOrEmpty()`
   treats a home directory that cannot be read at all (`os.homedir()` throws) as
   absent, so a catalog under an **absolute** `QWEN_HOME` degrades to the styles
-  it can still read instead of throwing. That guard covers the second confine
+  it can still read instead of throwing, and reports the dropped root through
+  the same debug log a skipped file uses. That guard covers the second confine
   root only: the styles directory is resolved earlier through `Storage`, which
   reads `os.homedir()` unguarded, so an unset or `~/...` `QWEN_HOME` still
   throws there — a tilde spelling expands through the very home that cannot be

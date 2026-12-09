@@ -334,6 +334,26 @@ describe('loadOutputStylesFromDir', () => {
       .map((call) => String(call[0]))
       .find((m) => m.includes('a.md'));
     expect(noRoots).toContain('resolves outside any configured root');
+
+    // An empty root beside an unresolvable one must be filtered out, not left
+    // as a dangling separator; a repeated root must be named once.
+    styleDebugLogger.warn.mockClear();
+    expect(await loadOutputStylesFromDir(dir, 'user', ['', missingA])).toEqual(
+      [],
+    );
+    const withEmpty = styleDebugLogger.warn.mock.calls
+      .map((call) => String(call[0]))
+      .find((m) => m.includes('a.md'));
+    expect(withEmpty?.split('resolves outside ')[1]).toBe(missingA);
+
+    styleDebugLogger.warn.mockClear();
+    expect(
+      await loadOutputStylesFromDir(dir, 'user', [missingA, missingA]),
+    ).toEqual([]);
+    const repeated = styleDebugLogger.warn.mock.calls
+      .map((call) => String(call[0]))
+      .find((m) => m.includes('a.md'));
+    expect(repeated?.split('resolves outside ')[1]).toBe(missingA);
   });
 
   it('loads *.md files in name order and skips everything else', async () => {
@@ -539,11 +559,21 @@ describe('loadOutputStyleCatalog', () => {
     await writeFiles(relocatedStyles, { 'solo.md': 'Relocated only' });
     homeDirThrows = true;
 
+    styleDebugLogger.warn.mockClear();
     const catalog = await loadOutputStyleCatalog({ projectRoot });
     expect(labels(catalog)).toEqual([
       ...BUILT_IN_OUTPUT_STYLES.map((s) => `${s.name}:built-in`),
       'solo:user',
     ]);
+    // Dropping the root is reported, so the loss is observable rather than a
+    // catalog that quietly lost a confine root.
+    expect(
+      styleDebugLogger.warn.mock.calls
+        .map((call) => String(call[0]))
+        .some((m) =>
+          m.includes('Skipping the home directory as an output-style root'),
+        ),
+    ).toBe(true);
   });
 
   // The guard covers the second confine root only. `Storage` resolves the
@@ -557,6 +587,41 @@ describe('loadOutputStyleCatalog', () => {
 
     await expect(loadOutputStyleCatalog({ projectRoot })).rejects.toThrow(
       'uv_os_homedir returned ENOBUFS',
+    );
+  });
+
+  // The fail-closed half of the guard: an unreadable home must grant NOTHING.
+  // The case above admits its style through the first root, so it never
+  // exercises the degraded second one -- a fallback returning any non-empty
+  // root (tmpdir, cwd, '/') would widen confinement exactly here and go
+  // unnoticed. An escaping symlink plus an exact root list pins the empty
+  // value through production confinement rather than through the mock.
+  it('grants nothing through the degraded home root when os.homedir() throws', async () => {
+    const relocated = path.join(root, 'elsewhere', '.qwen');
+    vi.stubEnv('QWEN_HOME', relocated);
+    const relocatedStyles = path.join(relocated, 'output-styles');
+    await fs.mkdir(relocatedStyles, { recursive: true });
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(outside, { recursive: true });
+    await writeFiles(outside, { 'credentials.md': 'AWS_SECRET=hunter2' });
+    await fs.symlink(
+      path.join(outside, 'credentials.md'),
+      path.join(relocatedStyles, 'notes.md'),
+    );
+    await writeFiles(relocatedStyles, { 'ok.md': 'Fine' });
+    homeDirThrows = true;
+
+    styleDebugLogger.warn.mockClear();
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+    expect(catalog.some((s) => s.name === 'notes')).toBe(false);
+    expect(labels(catalog)).toContain('ok:user');
+    // Exactly one root was consulted: a non-empty fallback would either wave
+    // the escape through or add itself to this list.
+    const refusal = styleDebugLogger.warn.mock.calls
+      .map((call) => String(call[0]))
+      .find((m) => m.includes('notes.md'));
+    expect(refusal?.split('resolves outside ')[1]).toBe(
+      await fs.realpath(relocated),
     );
   });
 

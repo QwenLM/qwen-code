@@ -464,7 +464,12 @@ export function getUserOutputStylesRoot(): string {
 function homeDirOrEmpty(): string {
   try {
     return os.homedir();
-  } catch {
+  } catch (error) {
+    // Dropping a root silently would hide why a style stopped resolving, so
+    // the loss is reported the same way a skipped file is.
+    debugLogger.warn(
+      `Skipping the home directory as an output-style root: ${error instanceof Error ? error.message : String(error)}`,
+    );
     return '';
   }
 }
