@@ -21293,10 +21293,13 @@ describe('createServeApp', () => {
 
     // The restore's disconnect cleanup (kill on !attached, detach on
     // attached) is line-for-line identical to the matching branch on
-    // `POST /session`; routing-side disconnect tests for it weren't
-    // added when the cleanup was originally introduced because the
-    // supertest + Node http close-event timing makes the assertion
-    // flaky in CI. The same constraint applies here. The workspace-session
+    // `POST /session`. Routing-side disconnect tests were originally
+    // skipped because supertest plus Node's close-event timing is flaky
+    // in CI. That constraint is now lifted: driving a real `http.request`
+    // and waiting for the SERVER-side response `close` event before
+    // releasing the gated operation is stable, and this file now carries
+    // four such tests (post-spawn reap, restore cancellation, branch
+    // restore, side-task both arms). The workspace-session
     // arms now live in `restoreSessionCore` behind its `isCancelled`
     // predicate, and `server/session-restore.test.ts` drives that predicate
     // directly — no HTTP disconnect needed — so both arms, the telemetry
