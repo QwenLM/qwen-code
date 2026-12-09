@@ -440,9 +440,10 @@ export function prepareManagedNpmUpdate(
       '--no-fund',
       // npm's default `replace-registry-host=npmjs` rewrites tarballs resolved
       // from a scoped `@qwen-code:registry=https://registry.npmjs.org` back to
-      // a top-level mirror registry; since this install runs without a
-      // lockfile, disabling host replacement preserves scoped tarball routing
-      // without changing mirror or private-registry behavior.
+      // the top-level mirror, which 404s while that mirror has not synced the
+      // version. With no lockfile to pin URLs, `never` keeps each tarball on the
+      // host its packument advertises — mirrors advertise their own host, so a
+      // mirror-only install stays on the mirror.
       '--replace-registry-host=never',
       `${PACKAGE_NAME}@${version}`,
     ],

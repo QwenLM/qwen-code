@@ -9,7 +9,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
+import {
+  inspectSessionScannerHealth,
+  type SessionScannerHealth,
+} from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { warnIfNativeSessionScannerUnavailable } from './core-runtime.js';
 import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
@@ -2997,12 +3000,90 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
     const scannerIssues = issues.filter(
       (issue) => issue.code === 'native_scanner_unavailable',
     );
-    if (nativeScanner['sessionScanShipped'] === true) {
+    // Expectation comes from the production probe, not from the response under
+    // test: branching on the projected flag would pass silently if the route
+    // dropped it.
+    expect(nativeScanner['sessionScanShipped']).toBe(
+      inspectSessionScannerHealth().sessionScanShipped,
+    );
+    if (inspectSessionScannerHealth().sessionScanShipped) {
       expect(payload?.['status']).toBe('warning');
       expect(scannerIssues).toHaveLength(1);
       expect(scannerIssues[0]!.message).not.toContain('/nonexistent');
     } else {
       expect(scannerIssues).toEqual([]);
+    }
+  });
+
+  it('raises and clears native_scanner_unavailable across real route polls as the helper appears', async () => {
+    const shipped = inspectSessionScannerHealth().sessionScanShipped;
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'scan-route-recovery-'));
+    try {
+      const helper = path.join(dir, 'qwen-session-scan');
+      let routeHandler:
+        | ((req: Request, res: Response) => Promise<void>)
+        | undefined;
+      const app = {
+        get: (_path: string, handler: typeof routeHandler) => {
+          routeHandler = handler;
+        },
+      } as unknown as Application;
+      const base = makeOptions();
+      registerDaemonStatusRoutes(app, {
+        opts: base.opts,
+        boundWorkspace: base.boundWorkspace,
+        bridge: base.bridge,
+        workspaceRegistry: {
+          list: () => [],
+          listAll: () => [],
+        } as unknown as WorkspaceRegistry,
+        workspace: base.workspace,
+        getAcpHandle: () => undefined,
+        getRateLimiter: () => undefined,
+        getRestSseActive: base.getRestSseActive,
+        getStreamOccupancy: base.getStreamOccupancy,
+        currentServeFeatures: () => [],
+        getSupportedDeviceFlowProviders: () => [],
+        deviceFlowRegistry: base.deviceFlowRegistry,
+        sessionShellCommandEnabled: false,
+      });
+
+      const poll = async (): Promise<Record<string, unknown>> => {
+        let body: Record<string, unknown> | undefined;
+        const res = {
+          status: () => res,
+          json(value: Record<string, unknown>) {
+            body = value;
+            return res;
+          },
+        } as unknown as Response;
+        await routeHandler!({ query: {} } as unknown as Request, res);
+        return body!;
+      };
+      const scannerIssueCodes = (body: Record<string, unknown>): string[] =>
+        (body['issues'] as Array<{ code: string }>)
+          .map((issue) => issue.code)
+          .filter((code) => code === 'native_scanner_unavailable');
+
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', path.join(dir, 'absent-helper'));
+      const degraded = await poll();
+      expect(scannerIssueCodes(degraded)).toEqual(
+        shipped ? ['native_scanner_unavailable'] : [],
+      );
+      expect(degraded['status']).toBe(shipped ? 'warning' : 'ok');
+
+      fs.writeFileSync(helper, '#!/bin/sh\nexit 0\n');
+      fs.chmodSync(helper, 0o755);
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', helper);
+      const recovered = await poll();
+      expect(scannerIssueCodes(recovered)).toEqual([]);
+      expect(recovered['status']).toBe('ok');
+      expect(
+        (recovered['runtime'] as Record<string, unknown>)['nativeScanner'],
+      ).toMatchObject({ available: true, disabled: false });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 

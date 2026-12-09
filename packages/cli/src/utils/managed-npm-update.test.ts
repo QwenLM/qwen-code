@@ -1267,6 +1267,157 @@ describe('scoped registry tarball routing with real npm', () => {
   const currentNativePkg = nativePlatformPackageName();
 
   it.skipIf(!currentNativePkg)(
+    'leaves a mirror-only install entirely on the mirror',
+    async () => {
+      for (const key of Object.keys(process.env)) {
+        if (
+          /^(npm_config_|http_proxy|https_proxy|all_proxy|no_proxy)/i.test(key)
+        ) {
+          vi.stubEnv(key, undefined);
+        }
+      }
+      vi.stubEnv('NO_PROXY', '127.0.0.1,localhost');
+
+      const root = makeTemporaryDirectory();
+      const bootstrap = writeBaseInstallation(root);
+      const nativePkg = currentNativePkg!;
+      const nativeShort = nativePkg.split('/')[1]!;
+      const version = '2.0.0';
+      const mainManifest = {
+        name: '@qwen-code/qwen-code',
+        version,
+        optionalDependencies: { [nativePkg]: version },
+      };
+      const nativeManifest = {
+        name: nativePkg,
+        version,
+        os: [process.platform],
+        cpu: [process.arch],
+      };
+      const mainTgz = createNpmTarball([
+        {
+          path: 'package/package.json',
+          content: JSON.stringify(mainManifest),
+        },
+        { path: 'package/cli.js', content: '' },
+        {
+          path: 'package/cli-entry.js',
+          content: `if (process.argv.includes('--version')) process.stdout.write('${version}\\n');\n`,
+        },
+      ]);
+      const nativeTgz = createNpmTarball([
+        {
+          path: 'package/package.json',
+          content: JSON.stringify(nativeManifest),
+        },
+      ]);
+      const distMeta = (tgz: Buffer, tarball: string) => ({
+        shasum: createHash('sha1').update(tgz).digest('hex'),
+        integrity: `sha512-${createHash('sha512').update(tgz).digest('base64')}`,
+        tarball,
+      });
+      const packument = (
+        manifest: Record<string, unknown>,
+        tgz: Buffer,
+        tarball: string,
+      ) =>
+        JSON.stringify({
+          name: manifest['name'],
+          'dist-tags': { latest: version },
+          versions: {
+            [version]: { ...manifest, dist: distMeta(tgz, tarball) },
+          },
+        });
+
+      const upstreamRequests: string[] = [];
+      const mirrorTarballs: string[] = [];
+      const upstream = await listenLoopback((req, res) => {
+        upstreamRequests.push(
+          decodeURIComponent((req.url ?? '/').split('?')[0]!),
+        );
+        res.statusCode = 404;
+        res.end('upstream must not be contacted');
+      });
+      // A real mirror rewrites advertised tarball URLs to its own host (verified
+      // against a live mirror's full and abbreviated packuments), so disabling
+      // host replacement must keep every fetch on the mirror.
+      const mirror = await listenLoopback((req, res) => {
+        const url = decodeURIComponent((req.url ?? '/').split('?')[0]!);
+        if (url.endsWith('.tgz')) mirrorTarballs.push(url);
+        res.setHeader(
+          'content-type',
+          url.endsWith('.tgz')
+            ? 'application/octet-stream'
+            : 'application/json',
+        );
+        if (url === '/@qwen-code/qwen-code') {
+          res.end(
+            packument(
+              mainManifest,
+              mainTgz,
+              `${mirror.baseUrl}/@qwen-code/qwen-code/-/qwen-code-${version}.tgz`,
+            ),
+          );
+        } else if (url === `/@qwen-code/${nativeShort}`) {
+          res.end(
+            packument(
+              nativeManifest,
+              nativeTgz,
+              `${mirror.baseUrl}/@qwen-code/${nativeShort}/-/${nativeShort}-${version}.tgz`,
+            ),
+          );
+        } else if (url === `/@qwen-code/qwen-code/-/qwen-code-${version}.tgz`) {
+          res.end(mainTgz);
+        } else if (
+          url === `/@qwen-code/${nativeShort}/-/${nativeShort}-${version}.tgz`
+        ) {
+          res.end(nativeTgz);
+        } else {
+          res.statusCode = 404;
+          res.end('not found');
+        }
+      });
+
+      try {
+        const userConfigPath = path.join(root, 'user-npmrc');
+        fs.writeFileSync(
+          userConfigPath,
+          [
+            `registry=${mirror.baseUrl}`,
+            'replace-registry-host=always',
+            'update-notifier=false',
+            '',
+          ].join('\n'),
+        );
+        vi.stubEnv('NPM_CONFIG_GLOBALCONFIG', path.join(root, 'global-npmrc'));
+        vi.stubEnv('NPM_CONFIG_USERCONFIG', userConfigPath);
+        vi.stubEnv('NPM_CONFIG_CACHE', path.join(root, 'npm-cache'));
+
+        const update = await stageManagedNpmUpdate(
+          version,
+          bootstrap,
+          path.join(root, 'updates'),
+        );
+        await activateManagedNpmUpdate(update, version, bootstrap);
+
+        expect(upstreamRequests).toEqual([]);
+        expect(mirrorTarballs).toEqual(
+          expect.arrayContaining([
+            `/@qwen-code/qwen-code/-/qwen-code-${version}.tgz`,
+            `/@qwen-code/${nativeShort}/-/${nativeShort}-${version}.tgz`,
+          ]),
+        );
+      } finally {
+        await Promise.all([
+          new Promise<void>((r) => mirror.server.close(() => r())),
+          new Promise<void>((r) => upstream.server.close(() => r())),
+        ]);
+      }
+    },
+    60_000,
+  );
+
+  it.skipIf(!currentNativePkg)(
     'keeps scoped @qwen-code tarballs on the scoped registry when user npmrc sets replace-registry-host=always',
     async () => {
       for (const key of Object.keys(process.env)) {
