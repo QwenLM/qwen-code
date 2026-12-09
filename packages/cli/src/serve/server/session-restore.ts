@@ -17,7 +17,7 @@ import {
   isReservedStandaloneSessionSource,
   readLoadableLiveConversationMetadata,
 } from '../../runtime/live-session-source.js';
-import { AGENT_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
+import { AGENT_SESSION_SOURCE_TYPE } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import {
   SessionNotFoundError,
   type BridgeRestoredSession,
