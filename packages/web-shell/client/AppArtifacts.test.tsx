@@ -164,6 +164,145 @@ describe('artifact panel fullscreen', () => {
     ]);
   });
 
+  it('stats via the primary client when opening a primary-workspace path from a secondary workspace', async () => {
+    mockConnection.workspaceCwd = '/tmp/other';
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'other',
+          cwd: '/tmp/other',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    mockWorkspace.client.fileStat.mockResolvedValue({
+      kind: 'stat',
+      path: '/tmp/project/x.md',
+      type: 'file',
+      sizeBytes: 5,
+      modifiedMs: 1,
+    });
+    testState.captureArtifactPanelOnly = true;
+    renderApp();
+    await flush();
+    mockWorkspace.client.workspaceByCwd.mockClear();
+    mockWorkspace.client.fileStat.mockClear();
+    mockWorkspaceActions.stat.mockClear();
+
+    await act(async () => {
+      testState.latestMessageListProps?.onAttachmentPreview?.({
+        name: 'x.md',
+        workspacePath: '/tmp/project/x.md',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockWorkspace.client.fileStat).toHaveBeenCalledWith(
+      '/tmp/project/x.md',
+    );
+    expect(mockWorkspace.client.workspaceByCwd).not.toHaveBeenCalled();
+    expect(mockWorkspaceActions.stat).not.toHaveBeenCalled();
+    expect(testState.latestArtifactPanelProps?.activeTabId).toBe(
+      'file:/tmp/project:/tmp/project/x.md',
+    );
+    expect(testState.latestArtifactPanelProps?.tabs).toEqual([
+      expect.objectContaining({
+        id: 'file:/tmp/project:/tmp/project/x.md',
+        kind: 'file',
+        workspacePath: '/tmp/project/x.md',
+        workspaceCwd: '/tmp/project',
+        workspaceId: 'primary',
+      }),
+    ]);
+  });
+
+  it('stats a cross-workspace path before invoking host onWorkspaceFileOpen', async () => {
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'other',
+          cwd: '/tmp/other',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    const otherFileStat = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'stat',
+        path: '/tmp/other/notes.txt',
+        type: 'file',
+        sizeBytes: 5,
+        modifiedMs: 1,
+      })
+      .mockResolvedValueOnce({
+        kind: 'stat',
+        path: '/tmp/other/docs',
+        type: 'directory',
+        sizeBytes: 0,
+        modifiedMs: 1,
+      });
+    const baseWorkspaceByCwd =
+      mockWorkspace.client.workspaceByCwd.getMockImplementation();
+    mockWorkspace.client.workspaceByCwd.mockImplementation((cwd?: string) =>
+      Object.assign(baseWorkspaceByCwd?.() ?? {}, {
+        ...(cwd === '/tmp/other' ? { fileStat: otherFileStat } : {}),
+      }),
+    );
+    const onWorkspaceFileOpen = vi.fn();
+    renderApp({ onWorkspaceFileOpen });
+    await flush();
+    mockWorkspace.client.workspaceByCwd.mockClear();
+    mockWorkspaceActions.stat.mockClear();
+
+    await act(async () => {
+      testState.latestMessageListProps?.onAttachmentPreview?.({
+        name: 'notes.txt',
+        workspacePath: '/tmp/other/notes.txt',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockWorkspace.client.workspaceByCwd).toHaveBeenCalledWith(
+      '/tmp/other',
+    );
+    expect(otherFileStat).toHaveBeenCalledWith('/tmp/other/notes.txt');
+    expect(mockWorkspaceActions.stat).not.toHaveBeenCalled();
+    expect(onWorkspaceFileOpen).toHaveBeenCalledExactlyOnceWith(
+      '/tmp/other/notes.txt',
+    );
+
+    await act(async () => {
+      testState.latestMessageListProps?.onAttachmentPreview?.({
+        name: 'docs',
+        workspacePath: '/tmp/other/docs',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(otherFileStat).toHaveBeenCalledWith('/tmp/other/docs');
+    expect(onWorkspaceFileOpen).toHaveBeenCalledTimes(1);
+  });
+
   it('resolves workspaceId and workspaceCwd when onOpenFilePreview opens an absolute path in another workspace', async () => {
     mockWorkspace.capabilities = {
       workspaceCwd: '/tmp/project',

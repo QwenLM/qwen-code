@@ -2715,3 +2715,47 @@ it('pages turn-index lookups and loads tool calls against the foreign owner sess
   );
   expect(container?.textContent).toContain('Foreign prompt calls');
 });
+
+it('renders a foreign-owner turn from promptId alone without showing an unresolved alert', async () => {
+  connection.sessionId = 'session-b';
+  connection.workspaceCwd = '/workspace-b';
+  transcript.blocks = [];
+  client.getSessionTurnIndexPage.mockResolvedValueOnce({
+    snapshot: 'snapshot-live',
+    start: 0,
+    totalTurns: 1,
+    turns: [
+      {
+        ordinal: 0,
+        turnId: 'record-live',
+        promptId: 'prompt-live',
+        kind: 'prompt',
+        label: 'Live foreign prompt',
+      },
+    ],
+  });
+  client.getSessionToolCalls.mockResolvedValue(
+    recordedCalls('record-live', 'A forwarded call'),
+  );
+  await act(async () =>
+    render(
+      <TurnCallsPanel
+        turnId="live"
+        ownerSessionId="session-a"
+        workspaceCwd="/workspace-a"
+        promptId="prompt-live"
+      />,
+    ),
+  );
+  expect(client.workspaceByCwd).toHaveBeenCalledWith('/workspace-a');
+  expect(client.getSessionTurnIndexPage).toHaveBeenCalledWith('session-a', {
+    limit: WEB_SHELL_TURN_INDEX_PAGE_SIZE,
+  });
+  expect(client.getSessionToolCalls).toHaveBeenCalledWith(
+    'session-a',
+    'record-live',
+  );
+  expect(container?.querySelector('[role="alert"]')).toBeNull();
+  expect(container?.textContent).not.toContain('Could not locate this prompt');
+  expect(container?.textContent).toContain('A forwarded call');
+});

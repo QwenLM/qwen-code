@@ -282,7 +282,17 @@ describe('TranscriptViewport', () => {
   });
 
   it('passes the historical record UUID from its own page to the tool calls handler', async () => {
-    const { props, click } = await setup();
+    const { props, click, client } = await setup();
+    const baseMaterialize = client.materializeTranscriptEvents;
+    client.materializeTranscriptEvents = (...args) => {
+      const result = baseMaterialize(...args);
+      return {
+        ...result,
+        blocks: result.blocks.map((block) =>
+          block.id === 'old' ? { ...block, promptId: 'prompt-old' } : block,
+        ),
+      };
+    };
     const onOpen = vi.fn();
     act(() =>
       root!.render(
@@ -304,7 +314,44 @@ describe('TranscriptViewport', () => {
     expect(onOpen).toHaveBeenCalledWith(
       historicalUser.sourceBlockIds![0],
       'old',
+      'prompt-old',
       undefined,
+      { sessionId: 'session', workspaceCwd: '/workspace-a' },
+    );
+  });
+
+  it('forwards promptId for a live turn without a persisted record yet', async () => {
+    const { props } = await setup();
+    const onOpen = vi.fn();
+    const liveWithPrompt: Message[] = [
+      {
+        id: 'live',
+        role: 'user',
+        content: 'live',
+        promptId: 'prompt-live',
+        timestamp: 1,
+      },
+    ];
+    act(() =>
+      root!.render(
+        <TurnCallsProvider onOpen={onOpen}>
+          <TranscriptViewport
+            {...props}
+            messages={liveWithPrompt}
+            workspaceCwd="/workspace-a"
+          />
+        </TurnCallsProvider>,
+      ),
+    );
+    act(() =>
+      [...container!.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Open calls')!
+        .click(),
+    );
+    expect(onOpen).toHaveBeenCalledWith(
+      'live',
+      undefined,
+      'prompt-live',
       undefined,
       { sessionId: 'session', workspaceCwd: '/workspace-a' },
     );

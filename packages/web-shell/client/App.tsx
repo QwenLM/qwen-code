@@ -6199,7 +6199,13 @@ export function App({
     if (artifactPanelRestoredSessionKeyRef.current !== logicalSessionKey)
       return;
     const tab = artifactPanelTabs.find((item) => item.kind === 'turn_calls');
-    if (!tab || tab.kind !== 'turn_calls' || tab.recordId) return;
+    if (
+      !tab ||
+      tab.kind !== 'turn_calls' ||
+      tab.recordId ||
+      (tab.sessionId && tab.sessionId !== connection.sessionId)
+    )
+      return;
     const recordId = blocks.find(
       (block) =>
         block.kind === 'user' &&
@@ -6211,7 +6217,7 @@ export function App({
     setArtifactPanelTabs((tabs) =>
       tabs.map((item) => (item === tab ? { ...tab, recordId } : item)),
     );
-  }, [artifactPanelTabs, blocks, logicalSessionKey]);
+  }, [artifactPanelTabs, blocks, connection.sessionId, logicalSessionKey]);
   useLayoutEffect(() => {
     if (
       !panelStateKey ||
@@ -7566,8 +7572,6 @@ export function App({
         statWorkspaceFile({
           statActions: resolvedStatActions,
           workspacePath: file.workspacePath,
-          workspaceCwd: resolvedWorkspaceCwd,
-          artifactWorkspaceCwd: resolvedWorkspaceCwd,
           captureOwner: () => sessionOwnerGuard.capture(),
           silentUnavailable,
           onOpen: onWorkspaceFileOpen,
@@ -7663,8 +7667,6 @@ export function App({
         statWorkspaceFile({
           statActions: resolvedStatActions,
           workspacePath: file.workspacePath,
-          workspaceCwd: resolvedWorkspaceCwd,
-          artifactWorkspaceCwd: resolvedWorkspaceCwd,
           captureOwner: () => sessionOwnerGuard.capture(),
           silentUnavailable,
           onOpen: () => open(file),
@@ -8613,12 +8615,27 @@ export function App({
           (persisted?.tabs ?? []).map(
             async (tab): Promise<ArtifactPanelTab | undefined> => {
               switch (tab.kind) {
-                case 'turn_calls':
+                case 'turn_calls': {
+                  const targetWorkspaceCwd =
+                    tab.workspaceCwd ?? connection.workspaceCwd;
+                  const registeredWorkspaces =
+                    workspace.capabilities?.workspaces;
+                  const workspaceAvailable =
+                    !targetWorkspaceCwd ||
+                    targetWorkspaceCwd === connection.workspaceCwd ||
+                    (registeredWorkspaces
+                      ? registeredWorkspaces.some(
+                          (entry) => entry.cwd === targetWorkspaceCwd,
+                        )
+                      : workspace.capabilities?.workspaceCwd ===
+                        targetWorkspaceCwd);
+                  if (!workspaceAvailable) return undefined;
                   return {
                     ...tab,
                     sessionId: tab.sessionId ?? connection.sessionId,
-                    workspaceCwd: tab.workspaceCwd ?? connection.workspaceCwd,
+                    workspaceCwd: targetWorkspaceCwd,
                   };
+                }
                 case 'review': {
                   const reviewSessionId =
                     tab.sourceSessionId ?? connection.sessionId;

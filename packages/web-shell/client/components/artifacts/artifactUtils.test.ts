@@ -382,7 +382,7 @@ describe('artifactUtils', () => {
   });
 
   it('matches absolute paths on segment boundaries only and preserves registered spelling', () => {
-    const workspaces = [{ cwd: '/home/user/work' }];
+    const workspaces = [{ cwd: '/home/user/work' }, { cwd: '/tmp' }];
     // /home/user/workbench is not inside /home/user/work.
     expect(
       resolveWorkspaceCwdForPath(
@@ -402,6 +402,12 @@ describe('artifactUtils', () => {
           id: 'ws-win',
           cwd: 'C:\\Work',
           primary: true,
+          trusted: true,
+        },
+        {
+          id: 'ws-other',
+          cwd: 'C:\\other',
+          primary: false,
           trusted: true,
         },
       ],
@@ -425,6 +431,7 @@ describe('artifactUtils', () => {
     const workspaces = [
       { cwd: '/proj', trusted: true },
       { cwd: '/proj/vendor', trusted: false },
+      { cwd: '/other', trusted: true },
     ];
     expect(
       resolveWorkspaceCwdForPath('/proj/vendor/lib.ts', '/other', workspaces),
@@ -436,7 +443,7 @@ describe('artifactUtils', () => {
       {
         cwd: '/shadow',
         trusted: true,
-        ssh: { directory: '/home/me/repo' },
+        ssh: { host: 'host-a', directory: '/home/me' },
       },
       { cwd: '/home/me/repo', trusted: true },
     ];
@@ -463,17 +470,67 @@ describe('artifactUtils', () => {
     ).toBe('/home/me/repo');
   });
 
+  it('partitions SSH workspaces by exact host and port and preserves unknown preferred cwds', () => {
+    const workspaces = [
+      {
+        cwd: '/shadow-a',
+        trusted: true,
+        ssh: { host: 'host-a', directory: '/home/me/proj' },
+      },
+      {
+        cwd: '/shadow-b',
+        trusted: true,
+        ssh: { host: 'host-b', directory: '/home/me/proj/sub' },
+      },
+      {
+        cwd: '/shadow-a-port22',
+        trusted: true,
+        ssh: { host: 'host-a', port: 22, directory: '/home/me/proj/sub' },
+      },
+    ];
+    // Different host with a longer remote prefix must not claim host-a's path.
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/home/me/proj/sub/notes.md',
+        '/shadow-a',
+        workspaces,
+      ),
+    ).toBe('/shadow-a');
+    // Same host and same port nested directory still wins.
+    expect(
+      resolveWorkspaceCwdForPath('/home/me/proj/sub/notes.md', '/shadow-a', [
+        ...workspaces,
+        {
+          cwd: '/shadow-c',
+          trusted: true,
+          ssh: { host: 'host-a', directory: '/home/me/proj/sub' },
+        },
+      ]),
+    ).toBe('/shadow-c');
+    // Unregistered preferred cwd has an unknown namespace and must not fall back to local.
+    expect(
+      resolveWorkspaceCwdForPath('/home/me/repo/note.md', '/shadow-stale', [
+        {
+          cwd: '/shadow',
+          trusted: true,
+          ssh: { host: 'host-a', directory: '/home/me/repo' },
+        },
+        { cwd: '/home/me/repo', trusted: true },
+      ]),
+    ).toBe('/shadow-stale');
+  });
+
   it('breaks equal-length SSH directory ties in favour of preferredCwd without overriding a longer prefix', () => {
     const workspaces = [
       {
         cwd: '/shadow-a',
         trusted: true,
-        ssh: { directory: '/home/me/repo' },
+        ssh: { host: 'host-a', directory: '/home/me/repo' },
       },
       {
         cwd: '/shadow-b',
         trusted: true,
-        ssh: { directory: '/home/me/repo' },
+        ssh: { host: 'host-a', directory: '/home/me/repo' },
       },
     ];
     expect(
@@ -489,7 +546,7 @@ describe('artifactUtils', () => {
       {
         cwd: '/shadow-nested',
         trusted: true,
-        ssh: { directory: '/home/me/repo/nested' },
+        ssh: { host: 'host-a', directory: '/home/me/repo/nested' },
       },
     ];
     expect(
@@ -499,6 +556,38 @@ describe('artifactUtils', () => {
         withNested,
       ),
     ).toBe('/shadow-nested');
+  });
+
+  it('resolves workspaces rooted at POSIX root or Windows drive roots', () => {
+    const posixWorkspaces = [
+      { cwd: '/', trusted: true },
+      { cwd: '/srv/proj', trusted: true },
+    ];
+    expect(
+      resolveWorkspaceCwdForPath('/etc/hosts', '/srv/proj', posixWorkspaces),
+    ).toBe('/');
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/srv/proj/a.ts',
+        '/srv/proj',
+        posixWorkspaces,
+      ),
+    ).toBe('/srv/proj');
+
+    const windowsWorkspaces = [
+      { cwd: 'C:\\', trusted: true },
+      { cwd: 'D:\\', trusted: true },
+      { cwd: 'C:\\Work', trusted: true },
+    ];
+    expect(
+      resolveWorkspaceCwdForPath('C:/tmp/x', 'D:\\', windowsWorkspaces),
+    ).toBe('C:\\');
+    expect(
+      resolveWorkspaceCwdForPath('D:/tmp/x', 'C:\\', windowsWorkspaces),
+    ).toBe('D:\\');
+    expect(
+      resolveWorkspaceCwdForPath('C:/Work/a.ts', 'D:\\', windowsWorkspaces),
+    ).toBe('C:\\Work');
   });
 
   it('prefers the artifact type from metadata', () => {

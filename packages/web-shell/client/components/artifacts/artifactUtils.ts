@@ -436,7 +436,7 @@ export function isSamePath(
 export interface FileWorkspaceEntry {
   cwd: string;
   trusted?: boolean;
-  ssh?: { directory: string };
+  ssh?: { host: string; port?: number; directory: string };
 }
 
 function isWindowsAbsolutePath(value: string): boolean {
@@ -445,6 +445,18 @@ function isWindowsAbsolutePath(value: string): boolean {
 
 function isAbsolutePath(value: string): boolean {
   return value.startsWith('/') || isWindowsAbsolutePath(value);
+}
+
+function normalizeWorkspaceRoot(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const slashNormalized = value.replaceAll('\\', '/');
+  if (/^\/+$/.test(slashNormalized)) return '/';
+  const normalized = normalizePath(value);
+  if (normalized === '/') return '/';
+  if (/^[A-Za-z]:$/.test(normalized) && /^[A-Za-z]:\//.test(slashNormalized)) {
+    return `${normalized}/`;
+  }
+  return normalized && isAbsolutePath(normalized) ? normalized : undefined;
 }
 
 /**
@@ -472,17 +484,42 @@ export function resolveWorkspaceCwdForPath(
     preferredCwd !== undefined
       ? workspaces?.find((entry) => entry.cwd === preferredCwd)
       : undefined;
-  const matchSsh = Boolean(preferredEntry?.ssh);
+  // If the caller's cwd is absent from the advertised workspaces, its
+  // namespace (local vs SSH host) is unknown; keep it rather than letting an
+  // unrelated workspace claim the path.
+  if (preferredCwd !== undefined && !preferredEntry) {
+    return preferredCwd;
+  }
+  const preferredSsh = preferredEntry?.ssh;
+  if (
+    preferredCwd === undefined &&
+    workspaces?.some((entry) => Boolean(entry.ssh))
+  ) {
+    return undefined;
+  }
   let bestCwd: string | undefined;
   let bestLength = -1;
   for (const entry of workspaces ?? []) {
     if (entry.trusted === false) continue;
-    if (Boolean(entry.ssh) !== matchSsh) continue;
-    const root = normalizePath(matchSsh ? entry.ssh?.directory : entry.cwd);
-    if (!root || !isAbsolutePath(root)) continue;
+    if (preferredSsh) {
+      if (
+        !entry.ssh ||
+        entry.ssh.host !== preferredSsh.host ||
+        entry.ssh.port !== preferredSsh.port
+      ) {
+        continue;
+      }
+    } else if (entry.ssh) {
+      continue;
+    }
+    const root = normalizeWorkspaceRoot(
+      preferredSsh ? entry.ssh?.directory : entry.cwd,
+    );
+    if (!root) continue;
     const candidate = compare(root);
+    const prefix = candidate.endsWith('/') ? candidate : `${candidate}/`;
     if (
-      (target === candidate || target.startsWith(`${candidate}/`)) &&
+      (target === candidate || target.startsWith(prefix)) &&
       (candidate.length > bestLength ||
         (candidate.length === bestLength && entry === preferredEntry))
     ) {

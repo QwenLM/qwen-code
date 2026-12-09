@@ -37,9 +37,7 @@ const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 function options(overrides: {
   statActions?: StatActions;
   workspacePath?: string;
-  workspaceCwd?: string;
   captureOwner?: () => { isCurrent(): boolean };
-  artifactWorkspaceCwd?: string;
   silentUnavailable?: boolean;
   onOpen?: (path: string) => void;
   onFailure?: (message: string) => void;
@@ -47,8 +45,6 @@ function options(overrides: {
   return {
     statActions: undefined as StatActions | undefined,
     workspacePath,
-    workspaceCwd: '/workspace',
-    artifactWorkspaceCwd: '/workspace',
     captureOwner: () => owner(),
     silentUnavailable: false,
     onOpen: vi.fn(),
@@ -59,26 +55,6 @@ function options(overrides: {
 }
 
 describe('statWorkspaceFile', () => {
-  it('opens directly when the artifact workspace targets a different cwd', async () => {
-    const stat = vi.fn<Stat>();
-    const onOpen = vi.fn();
-    const onFailure = vi.fn();
-
-    statWorkspaceFile(
-      options({
-        statActions: statActions(stat),
-        artifactWorkspaceCwd: '/other',
-        onOpen,
-        onFailure,
-      }),
-    );
-
-    await flush();
-    expect(onOpen).toHaveBeenCalledWith(workspacePath);
-    expect(stat).not.toHaveBeenCalled();
-    expect(onFailure).not.toHaveBeenCalled();
-  });
-
   it('opens directly when there are no artifact stat actions', async () => {
     const onOpen = vi.fn();
     const onFailure = vi.fn();
@@ -202,8 +178,6 @@ describe('statWorkspaceFile', () => {
       options({
         statActions: { stat: dirStat },
         workspacePath: resolvedPath,
-        workspaceCwd: '/workspace-other',
-        artifactWorkspaceCwd: '/workspace-other',
         onOpen: onOpenDir,
         onFailure: onFailureDir,
       }),
@@ -226,8 +200,6 @@ describe('statWorkspaceFile', () => {
       options({
         statActions: { stat: regularStat },
         workspacePath: filePath,
-        workspaceCwd: '/workspace-other',
-        artifactWorkspaceCwd: '/workspace-other',
         onOpen: onOpenFile,
         onFailure: onFailureFile,
       }),

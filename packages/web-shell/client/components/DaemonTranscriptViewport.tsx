@@ -96,14 +96,45 @@ const DaemonSessionTranscriptViewport = forwardRef<
   const openTurnCalls = useOpenTurnCalls();
   const openViewportTurnCalls = useCallback(
     (turnId: string) => {
-      const recordId = viewport.blocks?.find((block) => block.id === turnId)
-        ?.sourceRecordIds?.[0];
-      openTurnCalls?.(turnId, recordId, undefined, undefined, {
+      const block = viewport.blocks?.find((item) => item.id === turnId);
+      const message = !block
+        ? viewport.messages.find(
+            (item) =>
+              item.id === turnId || item.sourceBlockIds?.includes(turnId),
+          )
+        : undefined;
+      const recordId =
+        block?.sourceRecordIds?.[0] ??
+        message?.sourceRecordIds?.[0] ??
+        (!viewport.historical
+          ? [...viewport.navigation.locations.values()].find(
+              (location) =>
+                location.view === 'live' && location.blockId === turnId,
+            )?.turnId
+          : undefined);
+      const promptId =
+        block?.promptId ??
+        message?.promptId ??
+        (!viewport.historical
+          ? viewport.navigation.provisionalTurns.find(
+              (turn) => turn.blockId === turnId,
+            )?.promptId
+          : undefined);
+      openTurnCalls?.(turnId, recordId, promptId, undefined, {
         sessionId: props.sourceSessionId,
         workspaceCwd: props.workspaceCwd,
       });
     },
-    [openTurnCalls, viewport.blocks, props.sourceSessionId, props.workspaceCwd],
+    [
+      openTurnCalls,
+      viewport.blocks,
+      viewport.historical,
+      viewport.messages,
+      viewport.navigation.locations,
+      viewport.navigation.provisionalTurns,
+      props.sourceSessionId,
+      props.workspaceCwd,
+    ],
   );
   const {
     historical,
