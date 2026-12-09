@@ -430,5 +430,41 @@ describe('Mobile new-session controls row', () => {
         decls: ['--chat-editor-attachments-max-height: 96px'],
       },
     ]);
+
+    expect(
+      entries(
+        (selector) =>
+          selector ===
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .dropdownWrapper:has(.modeToolBtn):not(:last-child)',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .dropdownWrapper:has(.modeToolBtn):not(:last-child)',
+        ],
+        decls: ['flex-shrink: 0', 'max-width: 48%'],
+      },
+    ]);
+
+    // jsdom's nwsapi selector engine throws on `:has(~ ...)` when
+    // getComputedStyle walks up to <html>; keep sibling checks `:has(~`-free.
+    expect(entries((selector) => /:has\(\s*~/.test(selector))).toEqual([]);
+
+    // `.mobileControlsRow .dropdownWrapper` ties `.dropdownWrapper:not(.dropdownWrapperCompact)`
+    // on specificity (0,4,0), so it must appear later in source order to keep
+    // its 44px touch target floor.
+    const allSelectors: string[] = [];
+    root.walkRules((rule) => {
+      for (const selector of rule.selectors) allSelectors.push(tidy(selector));
+    });
+    const genericIndex = allSelectors.indexOf(
+      '.editorShell[data-web-shell-mobile-composer] .dropdownWrapper:not(.dropdownWrapperCompact)',
+    );
+    const controlsRowIndex = allSelectors.indexOf(
+      '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .dropdownWrapper',
+    );
+    expect(genericIndex).toBeGreaterThan(-1);
+    expect(controlsRowIndex).toBeGreaterThan(genericIndex);
   });
 });

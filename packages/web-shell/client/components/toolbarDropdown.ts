@@ -178,6 +178,44 @@ export function resolveMobileComposerRows({
   };
 }
 
+const SESSION_CONTROL_BUTTON_ATTRS = [
+  'data-web-shell-mode-button',
+  'data-web-shell-model-button',
+  'data-web-shell-plan-button',
+  'data-web-shell-workflow-chip',
+] as const;
+
+export function resolveSessionControlFocusSelector(
+  element: Element | null,
+): string | null {
+  if (!(element instanceof HTMLElement)) return null;
+  for (const attr of SESSION_CONTROL_BUTTON_ATTRS) {
+    if (element.hasAttribute(attr)) return `[${attr}]`;
+  }
+  if (element.closest('[data-web-shell-workflow-switch]')) {
+    return '[data-web-shell-workflow-switch] [role="switch"]';
+  }
+  if (element.closest('[data-web-shell-plan-control]')) {
+    return '[data-web-shell-plan-control] [role="switch"]';
+  }
+  return null;
+}
+
+export function restoreMovedSessionControlFocus(
+  root: HTMLElement | null,
+  selector: string | null,
+): void {
+  if (!selector || !root) return;
+  const target = root.querySelector<HTMLElement>(selector);
+  if (
+    target &&
+    !(target instanceof HTMLButtonElement && target.disabled) &&
+    target.getAttribute('aria-disabled') !== 'true'
+  ) {
+    target.focus();
+  }
+}
+
 export function resolveToolbarModelLabel({
   currentModelLabel,
   lastConfirmedModelLabel,

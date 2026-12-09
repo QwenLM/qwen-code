@@ -3482,6 +3482,37 @@
   --chat-editor-attachments-max-height: 96px;
 }
 
+.editorShell[data-web-shell-mobile-composer] .uploadRowAction,
+.editorShell[data-web-shell-mobile-composer] .toolBtn,
+.editorShell[data-web-shell-mobile-composer] .sendBtn,
+.editorShell[data-web-shell-mobile-composer] .toolbarRight button,
+.editorShell[data-web-shell-mobile-composer] .mobileContextRow button,
+.editorShell[data-web-shell-mobile-composer] .dropdownWrapperCompact {
+  min-width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+}
+
+.editorShell[data-web-shell-mobile-composer] .toolbar,
+.editorShell[data-web-shell-mobile-composer] .toolbarLeft {
+  flex-wrap: wrap;
+}
+
+.editorShell[data-web-shell-mobile-composer] .toolbarLeading {
+  min-width: 0;
+  max-width: 100%;
+  margin-inline-start: 0;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .dropdownWrapper:not(.dropdownWrapperCompact),
+.editorShell[data-web-shell-mobile-composer] .modelToolBtn:not(.toolBtnCompact),
+.editorShell[data-web-shell-mobile-composer] .modeToolBtn:not(.toolBtnCompact) {
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+}
+
 .mobileControlsRow {
   display: flex;
   align-items: center;
@@ -3511,7 +3542,7 @@
 
 .editorShell[data-web-shell-mobile-composer]
   .mobileControlsRow
-  .dropdownWrapper:has(.modeToolBtn):has(~ *) {
+  .dropdownWrapper:has(.modeToolBtn):not(:last-child) {
   flex-shrink: 0;
   max-width: 48%;
 }
@@ -3553,37 +3584,6 @@
   .mobileControlsRow
   :is(.planChip, .planControl):not(:only-child) {
   max-width: 34%;
-}
-
-.editorShell[data-web-shell-mobile-composer] .uploadRowAction,
-.editorShell[data-web-shell-mobile-composer] .toolBtn,
-.editorShell[data-web-shell-mobile-composer] .sendBtn,
-.editorShell[data-web-shell-mobile-composer] .toolbarRight button,
-.editorShell[data-web-shell-mobile-composer] .mobileContextRow button,
-.editorShell[data-web-shell-mobile-composer] .dropdownWrapperCompact {
-  min-width: 44px;
-  height: 44px;
-  flex-shrink: 0;
-}
-
-.editorShell[data-web-shell-mobile-composer] .toolbar,
-.editorShell[data-web-shell-mobile-composer] .toolbarLeft {
-  flex-wrap: wrap;
-}
-
-.editorShell[data-web-shell-mobile-composer] .toolbarLeading {
-  min-width: 0;
-  max-width: 100%;
-  margin-inline-start: 0;
-}
-
-.editorShell[data-web-shell-mobile-composer]
-  .dropdownWrapper:not(.dropdownWrapperCompact),
-.editorShell[data-web-shell-mobile-composer] .modelToolBtn:not(.toolBtnCompact),
-.editorShell[data-web-shell-mobile-composer] .modeToolBtn:not(.toolBtnCompact) {
-  min-width: 0;
-  max-width: 100%;
-  flex: 0 1 auto;
 }
 
 .editorShell[data-web-shell-mobile-composer] .toolbarRight {

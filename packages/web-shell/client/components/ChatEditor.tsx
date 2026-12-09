@@ -185,13 +185,15 @@ import {
   TooltipTrigger,
 } from './ui/tooltip';
 import {
+  useMobileComposerTier,
+  useRestoreMovedSessionControlFocus,
+} from '../hooks/useMobileComposerTier';
+import {
   filterToolbarDropdownItems,
   getToolbarExpansionBudget,
   getToolbarItemVisibilityWithHysteresis,
   resolveMobileComposerRows,
-  resolveMobileLayoutTier,
   resolveToolbarModelLabel,
-  type MobileComposerLayoutTier,
   type ToolbarDropdownItem,
 } from './toolbarDropdown';
 import styles from './ChatEditor.module.css';
@@ -2847,6 +2849,7 @@ export const ChatEditor = memo(
     // as does a popover row whose row unmounts. Any focus inside the control
     // sets this; a blur that lands on another element ends the ownership, one
     // that lands nowhere (the body) does not.
+    const modeControlGone = modeControlsDisabled || availableModes.length === 0;
     const modeControlHadFocusRef = useRef(false);
     // The control's last focused element — the trigger or a popover row. A
     // changed row set is not itself a loss: a widening, or a narrowing that
@@ -2857,16 +2860,18 @@ export const ChatEditor = memo(
     useEffect(() => {
       const rowsChanged = previousModeItemIdsRef.current !== modeItemIds;
       previousModeItemIdsRef.current = modeItemIds;
-      const gone = modeControlsDisabled || availableModes.length === 0;
       const focusedElement = modeControlFocusedElementRef.current;
       const focusedElementLost =
         focusedElement !== null && !focusedElement.isConnected;
-      if (!gone && (!rowsChanged || !focusedElementLost)) return;
+      if (!modeControlGone && (!rowsChanged || !focusedElementLost)) return;
       // A narrowing keeps the picker open; only an empty or locked control
       // closes it.
-      if (gone) setModeDropdownOpen(false);
+      if (modeControlGone) setModeDropdownOpen(false);
       const hadFocus = modeControlHadFocusRef.current;
-      const toolbar = mobileControlsRowRef.current ?? toolbarLeadingRef.current;
+      const toolbar =
+        mobileControlsRowRef.current ??
+        toolbarLeadingRef.current ??
+        toolbarRef.current;
       const doc = toolbar?.ownerDocument;
       const active = getShadowAwareActiveElement(toolbar);
       if (active !== null && active !== doc?.body && active.isConnected) {
@@ -2882,7 +2887,7 @@ export const ChatEditor = memo(
           '[data-web-shell-mode-popover], [data-web-shell-mode-button]',
         );
         if (
-          !gone ||
+          !modeControlGone ||
           !inModeControl ||
           (active !== modeControlFocusedElementRef.current &&
             toolbar?.contains(active) !== true)
@@ -2913,13 +2918,7 @@ export const ChatEditor = memo(
         modeControlFocusedElementRef.current = null;
         focusComposer();
       }
-    }, [
-      modeItemIds,
-      availableModes.length,
-      modeControlsDisabled,
-      disabled,
-      focusComposer,
-    ]);
+    }, [modeItemIds, modeControlGone, disabled, focusComposer]);
     const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
     const mobileModelSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
     useEffect(() => {
@@ -3192,7 +3191,10 @@ export const ChatEditor = memo(
     // control beside where the chip was.
     const planChipHadFocusRef = useRef(false);
     const handOffChipFocus = useCallback(() => {
-      const toolbar = mobileControlsRowRef.current ?? toolbarLeadingRef.current;
+      const toolbar =
+        mobileControlsRowRef.current ??
+        toolbarLeadingRef.current ??
+        toolbarRef.current;
       // Focus that is anywhere but lost is somewhere the user put it.
       const doc = toolbar?.ownerDocument;
       const active = getShadowAwareActiveElement(toolbar);
@@ -3703,36 +3705,14 @@ export const ChatEditor = memo(
       gitModeContextAvailable,
       branchPickerContextAvailable,
     ]);
-    const [mobileLayoutTier, setMobileLayoutTier] =
-      useState<MobileComposerLayoutTier>(() =>
-        typeof window !== 'undefined'
-          ? resolveMobileLayoutTier(window.innerWidth)
-          : 'narrow',
-      );
-    useLayoutEffect(() => {
-      if (!isMobile || isSimple || mobileVoiceActive) return undefined;
-      const container = containerRef.current;
-      if (!container) return undefined;
-      const update = () => {
-        const measuredWidth = container.getBoundingClientRect().width;
-        const effectiveWidth =
-          measuredWidth > 0
-            ? measuredWidth
-            : typeof window !== 'undefined'
-              ? window.innerWidth
-              : 0;
-        const next = resolveMobileLayoutTier(effectiveWidth);
-        setMobileLayoutTier((current) => (current === next ? current : next));
-      };
-      update();
-      const resizeObserver = new ResizeObserver(update);
-      resizeObserver.observe(container);
-      window.addEventListener('resize', update);
-      return () => {
-        resizeObserver.disconnect();
-        window.removeEventListener('resize', update);
-      };
-    }, [isMobile, isSimple, mobileVoiceActive]);
+    const { mobileLayoutTier, pendingFocusSelectorRef } = useMobileComposerTier(
+      {
+        containerRef,
+        isMobile,
+        isSimple,
+        mobileVoiceActive,
+      },
+    );
 
     const mobileControls = resolveMobileComposerRows({
       controlsRowEnabled: Boolean(mobileControlsRow),
@@ -3759,6 +3739,13 @@ export const ChatEditor = memo(
       mobileBelowContextRowVisible,
       showMobileControlsRow,
     } = mobileControls;
+    useRestoreMovedSessionControlFocus({
+      pendingFocusSelectorRef,
+      mobileControlsRowRef,
+      toolbarLeadingRef,
+      showMobileControlsRow,
+      mobileLayoutTier,
+    });
     // The workspace/Git row lives inside the capped box on wide/medium touch
     // layouts, so its measured height is added back to the cap.
     const mobileContextRowRef = useRef<HTMLDivElement>(null);
@@ -4159,7 +4146,7 @@ export const ChatEditor = memo(
             <ToolbarPopover
               compact={compactOverlays}
               modePopover
-              open={modeDropdownOpen}
+              open={modeDropdownOpen && !modeControlGone}
               items={modeItems}
               activeId={currentMode}
               onOpenChange={(open) => {
@@ -4174,7 +4161,7 @@ export const ChatEditor = memo(
                     mobileControls.showModeLabel ? '' : styles.toolBtnCompact
                   } ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
                   data-web-shell-mode-button
-                  disabled={modeControlsDisabled || availableModes.length === 0}
+                  disabled={modeControlGone}
                   data-web-shell-toolbar-popover-trigger
                   onClick={(e) => {
                     e.stopPropagation();

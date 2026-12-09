@@ -2,7 +2,7 @@
 
 [English](mobile-new-session-controls-row.md) | [简体中文](mobile-new-session-controls-row.zh-CN.md)
 
-Status: Implemented and verified. Baseline: `origin/main` `4b2730ee879` (2026-12-09).
+Status: Implemented and verified. Baseline: `origin/main` `3be51dfa4c3` (2026-12-09).
 
 ## Problem
 
@@ -49,10 +49,11 @@ While `showMobileControlsRow` is true:
 ### DOM placement, focus handoff, and CSS layout
 
 - When active, `sessionControls` (approval mode, Plan/Workflow chips, model) renders inside `[data-web-shell-mobile-controls-row]` directly above `.toolbar` inside `.content`, keeping DOM reading/Tab order aligned with visual order (`controls row → action row`) and keeping Send anchored at the bottom-right corner.
-- Both focus-handoff paths in `ChatEditor.tsx` (`modeControlHadFocusRef` and `handOffChipFocus`) resolve `mobileControlsRowRef.current ?? toolbarLeadingRef.current` so disabling mode controls or dismissing Plan/Workflow chips hands focus to an adjacent control in the row rather than dropping focus to `document.body`.
+- Both focus-handoff paths in `ChatEditor.tsx` (`modeControlHadFocusRef` and `handOffChipFocus`) resolve `mobileControlsRowRef.current ?? toolbarLeadingRef.current ?? toolbarRef.current` so disabling mode controls or dismissing Plan/Workflow chips hands focus to an adjacent control in the row, or back to the composer via the always-mounted toolbar fallback when neither row nor leading toolbar is mounted (such as transitioning to simple mode), rather than dropping focus to `document.body` or stealing focus from an unrelated element. The approval-mode `ToolbarPopover` also gates `open` on `!modeControlGone` (`!modeControlsDisabled && availableModes.length > 0`) so a simultaneous transition off the dedicated row and mode lock never briefly mounts an open popover whose close cleanup would reclaim focus.
+- `useMobileComposerTier` and `useRestoreMovedSessionControlFocus` in `packages/web-shell/client/hooks/useMobileComposerTier.ts` capture the live active session-control trigger (`mode`, `model`, `Plan` chip/switch, `Workflow` chip/switch) via `getShadowAwareActiveElement` right before a `420px` tier transition and restore focus to the matching control in its new parent after `showMobileControlsRow` flips, without stealing focus from the textarea or `document.body` after user-initiated blurs.
 - CSS rules in `ChatEditor.module.css`:
   - `.mobileControlsRow` is a single `flex-wrap: nowrap` row with `overflow-x: auto; scrollbar-width: none` as a safety net for extreme narrow widths (e.g., 240 px with 4 controls).
-  - The approval-mode wrapper keeps `flex-shrink: 0; max-width: 48%` when followed by another control (`:has(.modeToolBtn):has(~ *)`), keeping short labels such as `完全访问权限` intact while capping long localized labels so the model button always keeps readable room; when no sibling follows, it may use full width.
+  - The approval-mode wrapper keeps `flex-shrink: 0; max-width: 48%` when followed by another control (`:has(.modeToolBtn):not(:last-child)`), keeping short labels such as `完全访问权限` intact while capping long localized labels so the model button always keeps readable room; when no sibling follows, it may use full width.
   - `.mobileControlsRow .toolBtnText` uses `display: block; min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap` (overriding the default `inline-flex`, which prevents CSS ellipsis on direct text nodes in WebKit and Chromium), while icon and chevron spans set `flex-shrink: 0`.
   - `.mobileControlsRow + .toolbar` removes the redundant `4px` top padding (`padding-top: 0`), and `.container:has(.mobileControlsRow)` lowers `--chat-editor-attachments-max-height` from `136px` to `96px` (-40 px) so the capped composer with attachments stays within the exact vertical budget above an iOS software keyboard.
 

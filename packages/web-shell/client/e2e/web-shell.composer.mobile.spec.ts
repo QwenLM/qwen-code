@@ -3393,6 +3393,8 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   const sendButton = page.locator('[data-web-shell-composer-submit]');
 
   await expect(controlsRow).toBeVisible();
+  await expect(page.locator('[data-web-shell-mode-button]')).toHaveCount(1);
+  await expect(page.locator('[data-web-shell-model-button]')).toHaveCount(1);
   await expect(modeButton).toContainText('完全访问权限');
   await expect(modelButton).toContainText('qwen3.5-plus · 高');
 
@@ -3510,12 +3512,47 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   expect(se.textMetrics.modelText!.width).toBeGreaterThan(0);
   expect(se.textMetrics.pageScrollWidth).toBeLessThanOrEqual(375);
 
-  // Rotating to landscape (>= 420px container) collapses back to the single
-  // toolbar row, and returning to portrait restores the dedicated row.
+  // Rotating across the 420px boundary collapses/restores the dedicated row
+  // while preserving focus on the active mode or model trigger (and textarea).
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(controlsRow).toBeVisible();
+  await modeButton.focus();
+  await expect(modeButton).toBeFocused();
   await page.setViewportSize({ width: 844, height: 390 });
   await expect(controlsRow).toHaveCount(0);
   await expect(page.locator('[data-web-shell-mode-button]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-mode-button]')).toBeFocused();
   await expect(page.locator('[data-web-shell-model-button]')).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(controlsRow).toBeVisible();
+  await expect(modeButton).toBeFocused();
+
+  await modelButton.focus();
+  await expect(modelButton).toBeFocused();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(controlsRow).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-model-button]')).toBeFocused();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(controlsRow).toBeVisible();
+  const textarea = page.locator('[data-web-shell-composer] textarea');
+  await textarea.focus();
+  await expect(textarea).toBeFocused();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(controlsRow).toHaveCount(0);
+  await expect(textarea).toBeFocused();
+
+  // Blurring a focused trigger to body before rotating must NOT steal focus
+  // back to the trigger on the subsequent tier change.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(controlsRow).toBeVisible();
+  await modeButton.focus();
+  await expect(modeButton).toBeFocused();
+  await modeButton.blur();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(controlsRow).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-mode-button]')).not.toBeFocused();
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(controlsRow).toBeVisible();
