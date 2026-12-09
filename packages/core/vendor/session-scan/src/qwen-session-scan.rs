@@ -13510,6 +13510,7 @@ fn is_export_droppable_internal_system_subtype(subtype: &str) -> bool {
     matches!(
         subtype,
         "chat_compression"
+            | "microcompaction"
             | "memory_catalog_snapshot"
             | "permission_context_snapshot"
             | "session_clear"

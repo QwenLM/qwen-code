@@ -47,7 +47,7 @@
 - **Pass 2（流式过滤输出）：**
   - 先输出头帧 `h\t{version:1, sessionId, firstCwd, firstTimestamp, excludedInternalSystemCount, activeRecordCount, emittedRecordCount, fileSize}`。
   - 始终保留主链第 `0` 条记录，使 `collectSessionMetadata` 保留准确的 `cwd` 与 `gitBranch`（若第 `0` 条为可丢弃内部系统记录，则剥离其 `systemPayload`）。
-  - 跳过 26 类已知非回放内部 `system` 子类型（`attribution_snapshot`、`ui_telemetry`、`file_history_snapshot`、`chat_compression`、`memory_catalog_snapshot` 等，前提为无 `message` 字段且 `timestamp` 缺失或合法 ISO-8601），累加至 `excludedInternalSystemCount` 并将后继记录的 `parentUuid` 缝合到上一条保留记录。
+  - 跳过 27 类已知非回放内部 `system` 子类型（`attribution_snapshot`、`ui_telemetry`、`file_history_snapshot`、`chat_compression`、`microcompaction`、`memory_catalog_snapshot` 等，前提为无 `message` 字段且 `timestamp` 缺失或合法 ISO-8601），累加至 `excludedInternalSystemCount` 并将后继记录的 `parentUuid` 缝合到上一条保留记录。
   - 完整保留全部对话记录（`user`、`assistant`、`tool_result`，含 `backgroundTurn` 与 `toolCallResult.artifacts`）及全部 12 类可见/参与回放的 `system` 子类型（`slash_command`、`notification`、`cron`、`mid_turn_user_message`、`realtime_message`、`goal_state`、`goal_runtime`、`agent_mention`、`agent_message`、`turn_result`、`background_task_completed`、`agent_session_ready`），仅剥离导出未使用的顶层键（`provenance`、`version` 以及第 `0` 条之后的 `cwd`/`gitBranch`）。
   - 流式输出结束后复检 `file_stamp`，输出尾帧 `t\t{"status":"ok"}` 或 `t\t{"status":"changed"}`。
 

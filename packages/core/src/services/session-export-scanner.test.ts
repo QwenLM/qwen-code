@@ -501,7 +501,7 @@ describe('session-export-scanner', () => {
       });
       expect(outcome.status).toBe('ok');
       if (outcome.status === 'ok') {
-        expect(outcome.header.excludedInternalSystemCount).toBe(26);
+        expect(outcome.header.excludedInternalSystemCount).toBe(27);
         // 1 user + 12 kept system + 1 code_mode_tool_result = 14 emitted
         expect(emitted).toHaveLength(14);
       }

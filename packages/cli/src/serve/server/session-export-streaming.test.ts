@@ -545,6 +545,110 @@ describeWithBinary('exportSessionTranscript native streaming parity', () => {
     },
   );
 
+  it.each<SessionExportFormat>(['html', 'md', 'json', 'jsonl'])(
+    'treats microcompaction as internal bookkeeping for %s, matching the JS oracle',
+    async (format) => {
+      const runtimeBaseDir = path.join(tmpDir, 'runtime-microcompaction');
+      const storage = new Storage(workspaceCwd, runtimeBaseDir);
+      const dir = path.join(storage.getProjectDir(), 'chats');
+      fs.mkdirSync(dir, { recursive: true });
+      const records = [
+        {
+          uuid: 'r0',
+          parentUuid: null,
+          sessionId: sid,
+          timestamp: '2026-12-09T00:00:00.000Z',
+          type: 'system',
+          subtype: 'session_source',
+          cwd: workspaceCwd,
+          gitBranch: 'feat/export-stream',
+          systemPayload: { sourceType: 'default' },
+        },
+        {
+          uuid: 'r1',
+          parentUuid: 'r0',
+          sessionId: sid,
+          timestamp: '2026-12-09T00:00:01.000Z',
+          type: 'user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'trim the old turns' }] },
+        },
+        {
+          uuid: 'mc-1',
+          parentUuid: 'r1',
+          sessionId: sid,
+          timestamp: '2026-12-09T00:00:02.000Z',
+          type: 'system',
+          subtype: 'microcompaction',
+          systemPayload: {
+            edits: [{ promptId: 'p-1', replacement: 'compacted summary' }],
+          },
+        },
+        {
+          uuid: 'r2',
+          parentUuid: 'mc-1',
+          sessionId: sid,
+          timestamp: '2026-12-09T00:00:03.000Z',
+          type: 'assistant',
+          model: 'qwen3-coder',
+          message: { role: 'model', parts: [{ text: 'Done.' }] },
+        },
+      ];
+      fs.writeFileSync(
+        path.join(dir, `${sid}.jsonl`),
+        records.map((r) => JSON.stringify(r)).join('\n') + '\n',
+        'utf8',
+      );
+
+      process.env['QWEN_DISABLE_RUST_EXPORT_PROJECTION'] = '1';
+      const jsResult = await exportSessionTranscript({
+        workspaceCwd,
+        sessionId: sid,
+        format,
+        runtimeBaseDir,
+        config: { getChannel: () => 'daemon' },
+      });
+
+      delete process.env['QWEN_DISABLE_RUST_EXPORT_PROJECTION'];
+      const loadSpy = vi.spyOn(SessionService.prototype, 'loadSession');
+      const nativeResult = await exportSessionTranscript({
+        workspaceCwd,
+        sessionId: sid,
+        format,
+        runtimeBaseDir,
+        config: { getChannel: () => 'daemon' },
+        preferStream: true,
+      });
+      expect(loadSpy).not.toHaveBeenCalled();
+      const nativeText = Array.from(nativeResult.streamChunks!()).join('');
+
+      if (format === 'html') {
+        const nativeDoc = extractHtmlDocument(nativeText);
+        expect(nativeDoc).toEqual(extractHtmlDocument(jsResult.content));
+        const diags = nativeDoc['diagnostics'] as Array<{
+          code: string;
+          count: number;
+        }>;
+        // r0 (session_source) + mc-1 (microcompaction) are both internal.
+        expect(
+          diags.find((d) => d.code === 'record_internal_excluded')?.count,
+        ).toBe(2);
+      } else if (format === 'md') {
+        const norm = (s: string) =>
+          s.replace(/- \*\*Exported\*\*: [^\n]+/, '- **Exported**: <N>');
+        expect(norm(nativeText)).toBe(norm(jsResult.content));
+      } else if (format === 'json') {
+        expect(normalizeJsonValue(JSON.parse(nativeText))).toEqual(
+          normalizeJsonValue(JSON.parse(jsResult.content)),
+        );
+      } else {
+        const parseLines = (s: string) =>
+          s.split('\n').map((l) => normalizeJsonValue(JSON.parse(l)));
+        expect(parseLines(nativeText)).toEqual(parseLines(jsResult.content));
+      }
+    },
+  );
+
   it('transparently falls back to loadSession on corrupt JSONL lines and still exports', async () => {
     const runtimeBaseDir = path.join(tmpDir, 'runtime-corrupt');
     writeRealisticTranscript(
