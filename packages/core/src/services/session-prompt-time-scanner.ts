@@ -21,6 +21,8 @@ import {
 import {
   buildPromptUuidBloom,
   decodePromptUuidBloom,
+  isMetadataReanchorRecord,
+  resolveSidecarLeaf,
   type SessionPromptTimeSidecar,
   type SessionPromptTimeUuidBloom,
 } from './session-prompt-time-sidecar.js';
@@ -1242,6 +1244,8 @@ export function parsePromptScanEnvelope(
   };
 }
 
+export { isMetadataReanchorRecord, resolveSidecarLeaf };
+
 export interface PromptScanNode {
   parentUuid: string | null;
   conversation: boolean;
@@ -1316,42 +1320,6 @@ export function finalizePromptScanActiveChain(
       : {}),
     ...(prefixUuidBloom !== undefined ? { prefixUuidBloom } : {}),
   };
-}
-
-export function isMetadataReanchorRecord(envelope: {
-  type: string;
-  subtype?: string;
-}): boolean {
-  return (
-    envelope.type === 'system' &&
-    (envelope.subtype === 'custom_title' ||
-      envelope.subtype === 'session_source')
-  );
-}
-
-export function resolveSidecarLeaf(
-  leafUuid: string,
-  lookup: (uuid: string) =>
-    | {
-        parentUuid: string | null;
-        conversation: boolean;
-        metadataReanchor: boolean;
-      }
-    | undefined,
-): { leafUuid: string; anchorLeafUuid?: string } {
-  let baseLeafUuid = leafUuid;
-  const seen = new Set<string>();
-  while (!seen.has(baseLeafUuid)) {
-    seen.add(baseLeafUuid);
-    const node = lookup(baseLeafUuid);
-    if (!node?.metadataReanchor || node.parentUuid === null) break;
-    const parentNode = lookup(node.parentUuid);
-    if (!parentNode || !parentNode.conversation) break;
-    baseLeafUuid = node.parentUuid;
-  }
-  return baseLeafUuid !== leafUuid
-    ? { leafUuid: baseLeafUuid, anchorLeafUuid: leafUuid }
-    : { leafUuid: baseLeafUuid };
 }
 
 export function isPromptTimeSidecarEligibleForFastPath(
