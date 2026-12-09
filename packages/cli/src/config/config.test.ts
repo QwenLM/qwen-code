@@ -5578,39 +5578,107 @@ describe('Approval mode tool exclusion logic', () => {
     expect(excludedTools).not.toContain(ToolNames.WRITE_FILE);
   });
 
-  it('should exclude no interactive tools in non-interactive mode with yolo approval mode', async () => {
+  it.each([
+    {
+      yoloArgs: ['--approval-mode', 'yolo'],
+      outputArgs: ['--output-format', 'stream-json'],
+    },
+    { yoloArgs: ['--yolo'], outputArgs: [] },
+  ])(
+    'should unregister only Monitor for one-shot YOLO ($yoloArgs)',
+    async ({ yoloArgs, outputArgs }) => {
+      process.argv = [
+        'node',
+        'script.js',
+        ...yoloArgs,
+        ...outputArgs,
+        '-p',
+        'test',
+      ];
+      const argv = await parseArguments();
+      const config = await loadCliConfig({}, argv, undefined, []);
+
+      // Monitor is removed from registration (disabledTools), not from the
+      // permission deny list: a gated cron_create task evaluates its gate as
+      // a Monitor command, so a bare deny would refuse it at every fire.
+      expect(config.getDisabledTools()).toEqual(new Set([ToolNames.MONITOR]));
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.SHELL);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.EDIT);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.WRITE_FILE);
+    },
+  );
+
+  it('should keep Monitor if explicitly allowed in one-shot YOLO', async () => {
+    process.argv = ['node', 'script.js', '--yolo', '-p', 'test'];
+    const argv = await parseArguments();
+    const config = await loadCliConfig(
+      { permissions: { allow: [ToolNames.MONITOR] } },
+      argv,
+      undefined,
+      [],
+    );
+
+    expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(false);
+    expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+  });
+
+  it('should keep Monitor for ACP one-shot YOLO runs', async () => {
+    process.argv = ['node', 'script.js', '--acp', '--yolo', '-p', 'test'];
+    const argv = await parseArguments();
+    const config = await loadCliConfig({}, argv, undefined, []);
+
+    expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(false);
+    expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+  });
+
+  it('should keep Monitor with --allowed-tools monitor in one-shot YOLO', async () => {
     process.argv = [
       'node',
       'script.js',
-      '--approval-mode',
-      'yolo',
+      '--yolo',
       '-p',
       'test',
+      '--allowed-tools',
+      'monitor',
     ];
     const argv = await parseArguments();
-    const settings: Settings = {};
+    const config = await loadCliConfig({}, argv, undefined, []);
 
-    const config = await loadCliConfig(settings, argv, undefined, []);
-
-    const excludedTools = config.getPermissionsDeny();
-    expect(excludedTools).not.toContain(ToolNames.SHELL);
-    expect(excludedTools).not.toContain(ToolNames.MONITOR);
-    expect(excludedTools).not.toContain(ToolNames.EDIT);
-    expect(excludedTools).not.toContain(ToolNames.WRITE_FILE);
+    expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(false);
+    expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
   });
 
-  it('should exclude no interactive tools in non-interactive mode with legacy yolo flag', async () => {
-    process.argv = ['node', 'script.js', '--yolo', '-p', 'test'];
+  it.each([
+    { mode: '--bare', disabled: false },
+    { mode: '--safe-mode', disabled: true },
+  ])(
+    'should handle Monitor for $mode --yolo one-shot runs',
+    async ({ mode, disabled }) => {
+      process.argv = ['node', 'script.js', mode, '--yolo', '-p', 'test'];
+      const argv = await parseArguments();
+      const config = await loadCliConfig({}, argv, undefined, []);
+
+      expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(disabled);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+    },
+  );
+
+  it('should not exclude Monitor for a persistent stream-JSON input session', async () => {
+    process.argv = [
+      'node',
+      'script.js',
+      '--yolo',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+    ];
     const argv = await parseArguments();
-    const settings: Settings = {};
+    const config = await loadCliConfig({}, argv, undefined, []);
 
-    const config = await loadCliConfig(settings, argv, undefined, []);
-
-    const excludedTools = config.getPermissionsDeny();
-    expect(excludedTools).not.toContain(ToolNames.SHELL);
-    expect(excludedTools).not.toContain(ToolNames.MONITOR);
-    expect(excludedTools).not.toContain(ToolNames.EDIT);
-    expect(excludedTools).not.toContain(ToolNames.WRITE_FILE);
+    expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(false);
+    expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
   });
 
   it('should not exclude interactive tools in interactive mode regardless of approval mode', async () => {
