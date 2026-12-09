@@ -291,7 +291,7 @@ function isStreamableHttpGetSseRequest(init?: RequestInit): boolean {
  * 3.25.76 and 4.x), so any safe response code must be recovered at the fetch
  * boundary — see `createStreamableHttpCompatibilityFetch`.
  */
-interface NonJsonRpcResponseCapture {
+export interface NonJsonRpcResponseCapture {
   status: number;
   contentType: string;
   code?: string;
@@ -312,6 +312,40 @@ function nonJsonRpcCaptureKey(
   serverConfig?: MCPServerConfig,
 ): string {
   return `${serverName}\u0000${serverConfig?.httpUrl ?? serverConfig?.url ?? ''}`;
+}
+
+/**
+ * The connect/discovery carriers know the server config and can match the
+ * exact key. In-session carriers (tools/call, resources/read) only know the
+ * server name; every POST clears that server's previous capture first, so
+ * the newest capture under the server's key prefix is the response that
+ * produced the parse failure.
+ */
+function findNonJsonRpcCapture(
+  serverName: string,
+  serverConfig?: MCPServerConfig,
+): NonJsonRpcResponseCapture | undefined {
+  const exact = nonJsonRpcResponseCaptures.get(
+    nonJsonRpcCaptureKey(serverName, serverConfig),
+  );
+  if (exact) return exact;
+  const prefix = `${serverName}\u0000`;
+  for (const [key, capture] of nonJsonRpcResponseCaptures) {
+    if (key.startsWith(prefix)) return capture;
+  }
+  return undefined;
+}
+
+/** Test-only: seed a capture as the compatibility fetch would. */
+export function _setNonJsonRpcCaptureForTest(
+  serverName: string,
+  capture: NonJsonRpcResponseCapture,
+  serverConfig?: MCPServerConfig,
+): void {
+  nonJsonRpcResponseCaptures.set(
+    nonJsonRpcCaptureKey(serverName, serverConfig),
+    capture,
+  );
 }
 
 /** Test-only: drop all captured non-JSON-RPC responses. */
@@ -357,9 +391,7 @@ export function improveMcpNonJsonRpcError<T>(
   error: T,
   serverConfig?: MCPServerConfig,
 ): T | Error {
-  const capture = nonJsonRpcResponseCaptures.get(
-    nonJsonRpcCaptureKey(serverName, serverConfig),
-  );
+  const capture = findNonJsonRpcCapture(serverName, serverConfig);
   if (!capture) return error;
   // The SDK may wrap the parse failure; walk a depth-limited cause chain.
   let current: unknown = error;
@@ -1210,14 +1242,25 @@ export class McpClient {
     // resources" error. The v2 typed helper skips the wire request when the
     // capability is omitted, so modern sessions use it only when `resources`
     // is declared; otherwise we issue the same raw request as the legacy path.
-    if (canUseModernTypedHelper(this.client, 'resources')) {
-      return this.client.readResource({ uri }, options);
+    try {
+      if (canUseModernTypedHelper(this.client, 'resources')) {
+        return await this.client.readResource({ uri }, options);
+      }
+      return await this.client.request(
+        { method: 'resources/read', params: { uri } },
+        ReadResourceResultSchema,
+        options,
+      );
+    } catch (error) {
+      // In-session carrier: the compatibility fetch already captured the
+      // safe metadata for the 200 + non-JSON-RPC POST that produced this
+      // parse failure; surface it instead of the SDK's opaque Zod dump.
+      throw improveMcpNonJsonRpcError(
+        this.serverName,
+        error,
+        this.serverConfig,
+      );
     }
-    return this.client.request(
-      { method: 'resources/read', params: { uri } },
-      ReadResourceResultSchema,
-      options,
-    );
   }
 
   private updateStatus(status: MCPServerStatus): void {
