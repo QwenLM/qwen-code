@@ -3,9 +3,9 @@
 [English](2026-12-08-serve-package.md) | [简体中文](2026-12-08-serve-package.zh-CN.md)
 
 状态：进行中，由 #19476 跟踪。已完成：边界检查
-（`scripts/check-serve-boundary.mjs`），以及把参数解析器从
-`packages/cli/src/config/config.ts` 拆出（#19477）。进行中：块 L，从建包开始。
-其余为提议。
+（`scripts/check-serve-boundary.mjs`）和它针对已搬模块的规则（#19509）；把参数解析器从
+`packages/cli/src/config/config.ts` 拆出（#19477）；建包并搬入第一个模块（#19498）。
+进行中：块 L，搬 `runtime/`。其余为提议。
 
 ## 问题
 
@@ -91,8 +91,11 @@ CLI 在所有从源码读 core 的地方，也从源码读这个包：`packages/
 映射（esbuild 打包时也读它）、`packages/cli/vitest.config.ts` 的别名，以及
 `scripts/dev.js` 生成的 loader（`npm run dev:daemon` 也经过它）。CLI 的测试和 dev 运行
 都不需要先构建这个包。包自己的 `tsconfig.json` 照抄 `packages/cli/tsconfig.json` 里
-`acp-bridge` 的条目，所以同一个 bridge 模块从两个包解析到同一个文件，bundle 里只有一份；
-这些条目要改时，两个文件一起改。配置层的包（块 T）也可以这样接入。
+core 和 `acp-bridge` 的条目，所以同一个 core 或 bridge 模块从两个包解析到同一个文件，
+bundle 里只有一份；这些条目要改时，两个文件一起改。
+`scripts/tests/core-subpath-exports-resolution.test.js` 像从 CLI 那样从这个包打包 core
+的子路径，只要有一个解析到 core 的构建产物就失败。包自己的测试也从源码读 core 和
+bridge，同样不需要先构建。配置层的包（块 T）也可以这样接入。
 
 `acp-integration` 继续通过旧路径上的 re-export 引用搬走的模块。它来自 #8084 的 lint
 规则拒绝任何带 `serve` 路径段的 specifier，`@qwen-code/serve/...` 也在内，所以要从那里
