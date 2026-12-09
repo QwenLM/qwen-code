@@ -366,6 +366,25 @@ function useTranscriptWindow(
     },
     [renderer],
   );
+  /**
+   * Item index holding the active drag's selection anchor. The window must keep
+   * that item mounted: unmounting its renderable re-targets the selection onto
+   * rows the drag never covered, and copy-on-selection would then copy them.
+   */
+  const selectionPinnedIndex = useCallback((): number | undefined => {
+    const selection = renderer?.getSelection?.();
+    if (!selection?.isDragging) return undefined;
+    const selected = new Set([
+      ...selection.selectedRenderables,
+      ...selection.touchedRenderables,
+    ]);
+    if (selected.size === 0) return undefined;
+    for (let index = 0; index < itemsRef.current.length; index++) {
+      const node = nodesRef.current.get(itemKey(itemsRef.current[index]))?.node;
+      if (node && selected.has(node)) return index;
+    }
+    return undefined;
+  }, [renderer]);
 
   const offsets = useMemo(() => {
     const measured = heightsRef.current;
@@ -385,12 +404,14 @@ function useTranscriptWindow(
   offsetsRef.current = offsets;
   trailingRowsRef.current = trailingRows;
 
+  const pinnedIndex = selectionPinnedIndex();
   const win = computeTranscriptWindow({
     itemCount: items.length,
     offsets,
     scrollTop: scrollRef.current.top,
     viewportRows: scrollRef.current.rows || availableTerminalHeight,
     trailingRows,
+    pinnedIndex,
   });
   // Recorded here rather than in the frame handler: the render body is what
   // mounts a window, so it is also what can say which items the move pulled in
@@ -416,6 +437,15 @@ function useTranscriptWindow(
     pulledIn.clear();
   }
   mountedRef.current = win;
+
+  // A drag far enough that its anchor no longer fits under the mount cap can
+  // no longer be copied safely; drop it rather than leaving a re-targeted
+  // selection behind.
+  useEffect(() => {
+    if (pinnedIndex === undefined) return;
+    if (win.start <= pinnedIndex && pinnedIndex < win.end) return;
+    renderer?.clearSelection?.();
+  }, [renderer, pinnedIndex, win.start, win.end]);
 
   useEffect(() => {
     if (!renderer?.on) return;
@@ -446,6 +476,7 @@ function useTranscriptWindow(
         scrollTop: top,
         viewportRows: rows,
         trailingRows: trailingRowsRef.current,
+        pinnedIndex: selectionPinnedIndex(),
       });
       return !sameWindow(next, mountedRef.current, screenReader);
     };
@@ -568,7 +599,7 @@ function useTranscriptWindow(
       renderer.off('frame', onFrame);
       bar?.off('change', onScroll);
     };
-  }, [renderer, trackThinkingVisibility, screenReader]);
+  }, [renderer, trackThinkingVisibility, screenReader, selectionPinnedIndex]);
 
   const thoughtVisibility: ThoughtVisibility = {
     visible: visibleThoughts,

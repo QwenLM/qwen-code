@@ -88,6 +88,10 @@ export function computeTranscriptWindow(opts: {
    *  sticky pin rests below them, so a bottom clamp that ignores them starts
    *  the visible span that many rows too early. */
   trailingRows?: number;
+  /** Item holding the active selection anchor. Kept mounted while a drag
+   *  auto-scrolls the window, as long as the expanded window stays under
+   *  `MAX_MOUNTED_ITEMS`. */
+  pinnedIndex?: number;
 }): TranscriptWindow {
   const { itemCount, offsets } = opts;
   if (itemCount <= 0)
@@ -106,10 +110,7 @@ export function computeTranscriptWindow(opts: {
     Math.max(0, opts.scrollTop),
     Math.max(0, total + (opts.trailingRows ?? 0) - viewportRows),
   );
-  const start = lastOffsetAtMost(
-    offsets,
-    Math.max(0, scrollTop - OVERSCAN_ROWS),
-  );
+  let start = lastOffsetAtMost(offsets, Math.max(0, scrollTop - OVERSCAN_ROWS));
   const reach = scrollTop + viewportRows + OVERSCAN_ROWS;
   let end = lastOffsetAtMost(offsets, reach);
   // An item straddling the bottom edge is not included by the search above.
@@ -121,6 +122,21 @@ export function computeTranscriptWindow(opts: {
     // `MAX_MOUNTED_ITEMS`-row viewport this trims only the bottom overscan;
     // past that no window can cover the viewport at all.
     end = start + MAX_MOUNTED_ITEMS;
+  }
+
+  // A drag that auto-scrolls must keep its anchor mounted: when the anchor's
+  // item leaves the window, unmounting its renderable re-targets the selection
+  // onto rows the drag never covered. Expand the window only when the result
+  // still fits the mount cap; otherwise the caller clears the selection.
+  const pinned = opts.pinnedIndex;
+  if (
+    pinned !== undefined &&
+    pinned >= 0 &&
+    pinned < itemCount &&
+    Math.max(end, pinned + 1) - Math.min(start, pinned) <= MAX_MOUNTED_ITEMS
+  ) {
+    start = Math.min(start, pinned);
+    end = Math.max(end, pinned + 1);
   }
 
   // The mount cap can leave the viewport past the mounted slice; the span then

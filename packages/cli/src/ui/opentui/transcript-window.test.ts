@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ESTIMATED_FIRST_ITEM_ROWS,
   ESTIMATED_ITEM_ROWS,
+  MAX_MOUNTED_ITEMS,
   computeTranscriptWindow,
   itemOffsets,
 } from './transcript-window.js';
@@ -215,5 +216,41 @@ describe('computeTranscriptWindow', () => {
     expect(win.visibleStart).toBeLessThan(win.visibleEnd);
     expect(win.visibleStart).toBeGreaterThanOrEqual(win.start);
     expect(win.visibleEnd).toBeLessThanOrEqual(win.end);
+  });
+
+  it('keeps a pinned drag anchor mounted when auto-scroll moves past it', () => {
+    const offsets = itemOffsets(Array.from({ length: 1000 }, () => 1));
+    const base = computeTranscriptWindow({
+      itemCount: 1000,
+      offsets,
+      scrollTop: 500,
+      viewportRows: 20,
+    });
+    const pinned = computeTranscriptWindow({
+      itemCount: 1000,
+      offsets,
+      scrollTop: 500,
+      viewportRows: 20,
+      pinnedIndex: 300,
+    });
+
+    expect(base.start).toBeGreaterThan(300);
+    expect(base.end).toBeGreaterThan(300);
+    expect(pinned.start).toBeLessThanOrEqual(300);
+    expect(pinned.end).toBeGreaterThan(300);
+  });
+
+  it('does not exceed the mount cap to keep a far-away drag anchor', () => {
+    const offsets = itemOffsets(Array.from({ length: 1200 }, () => 1));
+    const win = computeTranscriptWindow({
+      itemCount: 1200,
+      offsets,
+      scrollTop: 500,
+      viewportRows: 20,
+      pinnedIndex: 0,
+    });
+
+    expect(win.start).toBeGreaterThan(0);
+    expect(win.end - win.start).toBeLessThanOrEqual(MAX_MOUNTED_ITEMS);
   });
 });
