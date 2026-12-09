@@ -6432,7 +6432,8 @@ export class CoreToolScheduler {
                   toolName: canonicalName,
                   toolParams:
                     pathWasNormalized &&
-                    getSpecifierKind(canonicalName) === 'path'
+                    (canonicalName === ToolNames.LSP ||
+                      getSpecifierKind(canonicalName) === 'path')
                       ? reqInfo.args
                       : undefined,
                   resolvePreToolUseParams: createMediaPolicyPreToolUseResolver({

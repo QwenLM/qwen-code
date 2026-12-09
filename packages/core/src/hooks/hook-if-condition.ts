@@ -19,6 +19,7 @@ import type {
   PermissionCheckContext,
   PermissionRule,
 } from '../permissions/types.js';
+import { getLspDocumentPathsForMatching } from '../tools/lsp-path.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { rewriteGitHubBlobUrl } from '../tools/web-fetch-url.js';
 import { resolvePath, unescapePath } from '../utils/paths.js';
@@ -250,6 +251,21 @@ export function hookIfMatches(
   }
   if (match === 'approval') return matcher.matchesRuleForApproval(rule, ctx);
   matcher.initialize();
+  const lspFilePath = toolInput['filePath'];
+  if (
+    eventName === HookEventName.PreToolUse &&
+    toolName === ToolNames.LSP &&
+    typeof lspFilePath === 'string' &&
+    rule.toolParamMatchers?.some(({ key }) => key === 'filePath')
+  ) {
+    return getLspDocumentPathsForMatching(lspFilePath, projectRoot).some(
+      (filePath) =>
+        matcher.findMatchingDenyRule({
+          ...ctx,
+          toolParams: { ...toolInput, filePath },
+        }) !== undefined,
+    );
+  }
   if (searchesWorkspace && rule.specifierKind === 'path') {
     const directories =
       permissionContext?.getWorkspaceSearchDirectories?.() ??

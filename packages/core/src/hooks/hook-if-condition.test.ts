@@ -5,6 +5,7 @@
  */
 
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PermissionManager } from '../permissions/permission-manager.js';
 import * as webFetchUrl from '../tools/web-fetch-url.js';
@@ -276,6 +277,37 @@ describe('hookIfMatches', () => {
       false,
     );
     expect(runs('Edit', 'run_shell_command', { command: 'ls' })).toBe(false);
+  });
+
+  it('matches a local LSP document in relative, absolute, and URI form', () => {
+    const projectRoot = path.resolve(root);
+    const relative = 'notes/overview.ts';
+    const absolute = path.resolve(projectRoot, relative);
+    const uri = pathToFileURL(absolute).toString();
+    const paths = [relative, absolute, uri];
+    const matches = (condition: string, filePath: string) =>
+      hookIfMatches(
+        condition,
+        HookEventName.PreToolUse,
+        {
+          cwd: projectRoot,
+          tool_name: 'lsp',
+          tool_input: { filePath, operation: 'hover' },
+        },
+        projectRoot,
+      );
+
+    for (const inputPath of paths) {
+      for (const rulePath of paths) {
+        expect(
+          matches(`Lsp(filePath:${rulePath},operation:hover)`, inputPath),
+        ).toBe(true);
+      }
+      expect(matches('Lsp(filePath:notes/other.ts)', inputPath)).toBe(false);
+      expect(
+        matches(`Lsp(filePath:${absolute},operation:definition)`, inputPath),
+      ).toBe(false);
+    }
   });
 
   it('matches MCP tools by name', () => {

@@ -6,13 +6,13 @@
 
 import path from 'node:path';
 import { codeModeFields } from '../code-mode/tool-call-runtime.js';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import type { ToolInvocation, ToolResult } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import { ToolErrorType } from './tool-error.js';
-import { unescapePath } from '../utils/paths.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
+import { normalizeLspFilePath, resolveLspDocumentUri } from './lsp-path.js';
 import type { Config } from '../config/config.js';
 import type {
   LspCallHierarchyIncomingCall,
@@ -395,7 +395,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
   private async executeDocumentSymbols(client: LspClient): Promise<ToolResult> {
     const workspaceRoot = this.config.getProjectRoot();
     const filePath = this.params.filePath ?? '';
-    const uri = this.resolveUri(filePath, workspaceRoot);
+    const uri = resolveLspDocumentUri(filePath, workspaceRoot);
     if (!uri) {
       const message = 'A valid filePath is required for document symbols.';
       return { llmContent: message, returnDisplay: message };
@@ -742,7 +742,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
   private async executeDiagnostics(client: LspClient): Promise<ToolResult> {
     const workspaceRoot = this.config.getProjectRoot();
     const filePath = this.params.filePath ?? '';
-    const uri = this.resolveUri(filePath, workspaceRoot);
+    const uri = resolveLspDocumentUri(filePath, workspaceRoot);
     if (!uri) {
       const message = 'A valid filePath is required for diagnostics.';
       return { llmContent: message, returnDisplay: message };
@@ -873,7 +873,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
   private async executeCodeActions(client: LspClient): Promise<ToolResult> {
     const workspaceRoot = this.config.getProjectRoot();
     const filePath = this.params.filePath ?? '';
-    const uri = this.resolveUri(filePath, workspaceRoot);
+    const uri = resolveLspDocumentUri(filePath, workspaceRoot);
     if (!uri) {
       const message = 'A valid filePath is required for code actions.';
       return { llmContent: message, returnDisplay: message };
@@ -967,7 +967,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
     }
 
     const workspaceRoot = this.config.getProjectRoot();
-    const uri = this.resolveUri(filePath, workspaceRoot);
+    const uri = resolveLspDocumentUri(filePath, workspaceRoot);
     if (!uri) {
       return {
         error: 'A valid filePath is required when specifying a line/character.',
@@ -990,19 +990,6 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
       location,
       description,
     };
-  }
-
-  private resolveUri(filePath: string, workspaceRoot: string): string | null {
-    if (!filePath) {
-      return null;
-    }
-    if (filePath.startsWith('file://') || filePath.includes('://')) {
-      return filePath;
-    }
-    const absolutePath = path.isAbsolute(filePath)
-      ? filePath
-      : path.resolve(workspaceRoot, filePath);
-    return pathToFileURL(absolutePath).toString();
   }
 
   private formatLocationWithServer(
@@ -1318,7 +1305,7 @@ export class LspTool extends BaseDeclarativeTool<LspToolParams, ToolResult> {
 
     // Normalize shell-escaped paths (e.g. "my\ file.txt" → "my file.txt")
     if (params.filePath) {
-      params.filePath = unescapePath(params.filePath.trim());
+      params.filePath = normalizeLspFilePath(params.filePath);
     }
 
     if (LOCATION_REQUIRED_OPERATIONS.has(operation)) {

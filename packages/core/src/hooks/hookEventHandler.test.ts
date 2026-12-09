@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   describe,
   it,
@@ -1228,6 +1230,53 @@ describe('HookEventHandler', () => {
           tool_input: { resourceId: 'mock-replacement' },
         }),
       );
+    });
+
+    it('matches the LSP document before and after a sequential replacement', async () => {
+      const projectRoot = path.resolve(mockConfig.getProjectRoot());
+      const original = { filePath: 'notes/original.ts', operation: 'hover' };
+      const replacement = { ...original, filePath: 'notes/revised.ts' };
+      const originalUri = pathToFileURL(
+        path.resolve(projectRoot, original.filePath),
+      ).toString();
+      const revisedPath = path.resolve(projectRoot, replacement.filePath);
+      const previousCondition = `Lsp(filePath:${originalUri})`;
+      const first = guard(previousCondition, 'first');
+      const update = commandHook('replace-input');
+      const stale = guard(previousCondition, 'stale');
+      const next = guard(`Lsp(filePath:${revisedPath})`, 'next');
+      const runner = new RealHookRunner();
+      const execute = vi
+        .spyOn(runner, 'executeHook')
+        .mockImplementation(async (hookConfig, eventName) => ({
+          hookConfig,
+          eventName,
+          success: true,
+          duration: 0,
+          ...(hookConfig === update && {
+            output: { hookSpecificOutput: { updatedInput: replacement } },
+          }),
+        }));
+      arrange([first, update, stale, next], { sequential: true });
+
+      await createHandler(mockConfig, runner).firePreToolUseEvent(
+        'lsp',
+        original,
+        'toolu_123',
+        PermissionMode.Default,
+      );
+
+      expect(execute.mock.calls.map(([config]) => config)).toEqual([
+        first,
+        update,
+        next,
+      ]);
+      expect(execute.mock.calls[0]?.[2]).toMatchObject({
+        tool_input: original,
+      });
+      expect(execute.mock.calls[2]?.[2]).toMatchObject({
+        tool_input: replacement,
+      });
     });
 
     it.skipIf(process.platform === 'win32')(
