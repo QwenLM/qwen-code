@@ -62,7 +62,9 @@ export async function handleSync(args: SyncArgs = {}) {
       writeStdoutLine(
         result.alreadyPresent.length > 0
           ? t('All declared workspace extensions are already installed.')
-          : t('No workspace extensions declared in .qwen/extensions.json.'),
+          : result.disabledCount > 0
+            ? t('No enabled workspace extensions require synchronization.')
+            : t('No workspace extensions declared in .qwen/extensions.json.'),
       );
       return;
     }

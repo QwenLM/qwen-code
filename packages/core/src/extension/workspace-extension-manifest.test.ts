@@ -441,6 +441,21 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
         versionKey: 'npm:default:foo@9.9.9',
       }),
     ]);
+
+    // A declared-but-missing extension must never read back as effectively
+    // enabled: the declared intent stays in `workspace`, availability is off.
+    const snapshot = await mgrWorktree.getExtensionStoreSnapshot();
+    expect(
+      mgrWorktree.getExtensionActivationForNameFromSnapshot(
+        'foo',
+        snapshot,
+        wsWorktree,
+      ),
+    ).toMatchObject({
+      workspace: 'enabled',
+      effective: 'disabled',
+      source: 'workspace_override',
+    });
   });
 
   it('ignores .qwen/extensions.json completely in untrusted workspaces (fail-closed)', async () => {
@@ -825,6 +840,25 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     await expect(mgrWorktree.syncWorkspaceExtensions()).rejects.toThrow(
       /Integrity mismatch/,
     );
+  });
+
+  it('reports disabled-only declarations as a no-op sync instead of empty', async () => {
+    const { wsWorktree, makeManager } = await setupHarness();
+    await writeWorkspaceExtensionsManifest(wsWorktree, {
+      version: 1,
+      extensions: {
+        foo: {
+          source: { type: 'npm' as const, source: '@acme/foo' },
+          versionKey: 'npm:default:foo@1.0.0',
+          enabled: false,
+        },
+      },
+    });
+    const mgrWorktree = await makeManager(wsWorktree, true);
+    const synced = await mgrWorktree.syncWorkspaceExtensions();
+    expect(synced.installed).toEqual([]);
+    expect(synced.alreadyPresent).toEqual([]);
+    expect(synced.disabledCount).toBe(1);
   });
 
   it('marks an already-cached artifact declaration-owned when sync adopts it', async () => {

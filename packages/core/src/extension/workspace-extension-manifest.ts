@@ -708,14 +708,29 @@ export function resolveWorkspaceManifestActivationForName(
     id: string;
     name: string;
   }) => ExtensionActivationResult,
+  isLoaded: (identity: { id: string; name: string }) => boolean,
   cliOverride?: boolean,
 ): ExtensionActivationResult | null {
   const declared = findWorkspaceExtensionDeclaration(manifest, name);
   if (declared) {
-    return getByIdentity({
+    const identity = {
       id: resolveId(declared.name, declared.declaration),
       name: declared.name,
-    });
+    };
+    if (!isLoaded(identity)) {
+      // A declared extension whose artifact is absent cannot be effectively
+      // available; keep the declared intent in `workspace` but report it
+      // inactive so a missing selection never reads back as enabled.
+      const intent: ExtensionActivation =
+        declared.declaration.enabled !== false ? 'enabled' : 'disabled';
+      return {
+        default: 'enabled',
+        workspace: intent,
+        effective: 'disabled',
+        source: 'workspace_override',
+      };
+    }
+    return getByIdentity(identity);
   }
   if (!manifestError) return null;
   return {
@@ -786,9 +801,15 @@ export async function syncDeclaredWorkspaceExtensions<
     name: string;
   }) => Promise<unknown>;
   install: (metadata: ExtensionInstallMetadata) => Promise<TExtension>;
-}): Promise<{ installed: TExtension[]; alreadyPresent: string[] }> {
+}): Promise<{
+  installed: TExtension[];
+  alreadyPresent: string[];
+  disabledCount: number;
+}> {
   if (params.manifestError) throw new Error(params.manifestError);
-  if (!params.manifest) return { installed: [], alreadyPresent: [] };
+  if (!params.manifest) {
+    return { installed: [], alreadyPresent: [], disabledCount: 0 };
+  }
   const missingByName = new Map(
     params.diagnostics
       .filter((item) => item.kind === 'missing' && item.name)
@@ -796,10 +817,14 @@ export async function syncDeclaredWorkspaceExtensions<
   );
   const installed: TExtension[] = [];
   const alreadyPresent: string[] = [];
+  let disabledCount = 0;
   for (const [name, declaration] of Object.entries(
     params.manifest.extensions,
   )) {
-    if (declaration.enabled === false) continue;
+    if (declaration.enabled === false) {
+      disabledCount += 1;
+      continue;
+    }
     const missing = missingByName.get(name.toLowerCase());
     if (!missing) {
       alreadyPresent.push(name);
@@ -821,5 +846,5 @@ export async function syncDeclaredWorkspaceExtensions<
     }
     installed.push(ext);
   }
-  return { installed, alreadyPresent };
+  return { installed, alreadyPresent, disabledCount };
 }

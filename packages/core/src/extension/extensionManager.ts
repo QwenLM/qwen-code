@@ -1311,6 +1311,7 @@ export class ExtensionManager {
             snapshot,
             workspacePath,
           ),
+        (identity) => snapshot.extensions[identity.id]?.name === identity.name,
         this.enabledExtensionNamesOverride.length > 0
           ? this.isEnabled(name)
           : undefined,
@@ -4603,7 +4604,11 @@ export class ExtensionManager {
   async syncWorkspaceExtensions(options?: {
     requestConsent?: (options?: ExtensionRequestOptions) => Promise<void>;
     requestSetting?: (setting: ExtensionSetting) => Promise<string>;
-  }): Promise<{ installed: Extension[]; alreadyPresent: string[] }> {
+  }): Promise<{
+    installed: Extension[];
+    alreadyPresent: string[];
+    disabledCount: number;
+  }> {
     if (!this.isWorkspaceTrusted)
       throw new Error(
         'Cannot sync workspace extensions in an untrusted workspace.',

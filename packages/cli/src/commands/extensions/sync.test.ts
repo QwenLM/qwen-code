@@ -98,6 +98,7 @@ describe('extensions sync command', () => {
     mockSyncWorkspaceExtensions.mockResolvedValue({
       installed: [{ name: 'my-ext', version: '2.0.0' }],
       alreadyPresent: [],
+      disabledCount: 0,
     });
 
     await handleSync({ consent: true });
@@ -108,6 +109,21 @@ describe('extensions sync command', () => {
     expect(mockSyncWorkspaceExtensions).toHaveBeenCalledOnce();
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
       'Synced workspace extension "my-ext" (2.0.0).',
+    );
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it('reports no enabled extensions require sync when every declaration is disabled', async () => {
+    mockSyncWorkspaceExtensions.mockResolvedValue({
+      installed: [],
+      alreadyPresent: [],
+      disabledCount: 1,
+    });
+
+    await handleSync({ consent: true });
+
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      'No enabled workspace extensions require synchronization.',
     );
     expect(exitSpy).not.toHaveBeenCalled();
   });
