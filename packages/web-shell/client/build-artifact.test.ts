@@ -587,25 +587,22 @@ describe('build artifact — package boundary', () => {
 
     expect(matched.length).toBeGreaterThan(0);
     expect(
-      matched.some((rule) =>
-        rule.nodes.some(
-          (node) =>
-            node.type === 'decl' &&
-            node.prop === 'animation' &&
-            node.value === 'none' &&
-            node.important,
-        ),
-      ),
-    ).toBe(true);
-    expect(
-      matched.some((rule) =>
-        rule.nodes.some(
-          (node) =>
-            node.type === 'decl' &&
-            node.prop === 'transition' &&
-            node.value === 'none' &&
-            node.important,
-        ),
+      matched.some(
+        (rule) =>
+          rule.nodes.some(
+            (node) =>
+              node.type === 'decl' &&
+              node.prop === 'animation' &&
+              node.value === 'none' &&
+              node.important,
+          ) &&
+          rule.nodes.some(
+            (node) =>
+              node.type === 'decl' &&
+              node.prop === 'transition' &&
+              node.value === 'none' &&
+              node.important,
+          ),
       ),
     ).toBe(true);
   });

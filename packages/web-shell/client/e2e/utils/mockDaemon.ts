@@ -15,6 +15,7 @@ import {
   type DaemonSessionGroup,
   type DaemonSessionGroupCatalog,
   type DaemonSessionCatalogVersion,
+  type DaemonSessionPrInfo,
   type DaemonSessionState,
   type DaemonSessionSummary,
   type DaemonRestoredStandaloneSession,
@@ -52,6 +53,14 @@ export interface MockTranscriptPage {
   hasMore?: boolean;
   nextCursor?: string;
 }
+
+/** PR binding roles supported by the session metadata route. */
+export type SessionPrRole = 'review' | 'verify' | 'fix';
+
+/** Session PR entry widened with the route's closed-vocabulary `role` field. */
+export type SessionPrWithRole = DaemonSessionPrInfo & {
+  role?: SessionPrRole;
+};
 
 /** Cursors whose one-off failure has already been served, per scenario. */
 const failedTranscriptReads = new WeakMap<object, Set<string>>();
@@ -2493,19 +2502,19 @@ async function handleDaemonRoute(
       // because the bind URLs here are already canonical. A different URL is a
       // different PR and carries nothing across (no known entry matches).
       const known = prs.find((p) => p.number === number && p.url === url) as
-        | ((typeof prs)[number] & { role?: string })
+        | SessionPrWithRole
         | undefined;
       const mergedState =
         state === 'open' || state === 'merged' || state === 'closed'
           ? state
           : known?.state;
-      const mergedRole =
+      const mergedRole: SessionPrRole | undefined =
         role === undefined
           ? known?.role
           : role === 'review' || role === 'verify' || role === 'fix'
             ? role
             : undefined;
-      const entry = {
+      const entry: SessionPrWithRole = {
         number,
         url,
         ...(mergedState ? { state: mergedState } : {}),

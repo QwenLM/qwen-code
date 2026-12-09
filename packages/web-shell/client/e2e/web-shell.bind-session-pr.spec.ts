@@ -3,6 +3,7 @@ import {
   createWebShellDaemonScenario,
   installMockDaemon,
   type MockDaemonController,
+  type SessionPrWithRole,
 } from './utils/mockDaemon';
 
 const workspaceCwd = '/tmp/bind-session-pr-e2e/project';
@@ -248,9 +249,9 @@ test('preserves omitted state/role on re-bind and clears role:null @smoke', asyn
       },
       { cwd: workspaceCwd, pr },
     );
-  const readPrs = () =>
-    daemon.scenario.sessions.find((s) => s.sessionId === 'bind-current')?.prs ??
-    [];
+  const readPrs = (): SessionPrWithRole[] =>
+    (daemon.scenario.sessions.find((s) => s.sessionId === 'bind-current')
+      ?.prs as SessionPrWithRole[] | undefined) ?? [];
 
   // A: explicit state + role are stored.
   await patch({ number: 123, url, state: 'open', role: 'review' });
@@ -269,9 +270,7 @@ test('preserves omitted state/role on re-bind and clears role:null @smoke', asyn
   const after = readPrs();
   expect(after).toHaveLength(1);
   expect(after[0]).toMatchObject({ number: 123, url, state: 'open' });
-  expect(
-    (after[0] as (typeof after)[number] & { role?: string }).role,
-  ).toBeUndefined();
+  expect(after[0].role).toBeUndefined();
 });
 
 test('rejects a bind whose workspace segment cannot be decoded @smoke', async ({

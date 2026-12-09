@@ -1195,10 +1195,25 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
         sheet.getByRole('button', { name: 'Pin', exact: true }),
       ).toBeVisible();
       expect(
-        await sheet.evaluate(
-          (element) => getComputedStyle(element).animationName,
-        ),
-      ).toBe('none');
+        await sheet.evaluate((element) => {
+          const sheetStyle = getComputedStyle(element);
+          const overlay = document.querySelector('[data-vaul-overlay]');
+          const overlayStyle = overlay ? getComputedStyle(overlay) : null;
+          return {
+            sheetAnimation: sheetStyle.animationName,
+            sheetDuration: sheetStyle.animationDuration,
+            sheetTransition: sheetStyle.transitionDuration,
+            overlayAnimation: overlayStyle?.animationName ?? null,
+            overlayDuration: overlayStyle?.animationDuration ?? null,
+          };
+        }),
+      ).toEqual({
+        sheetAnimation: 'none',
+        sheetDuration: '0s',
+        sheetTransition: '0s',
+        overlayAnimation: 'none',
+        overlayDuration: '0s',
+      });
       await closeMenuWithEscape(sheet);
       await expect(sheet).toHaveCount(0);
       await expect(candidateMore).toBeFocused();
