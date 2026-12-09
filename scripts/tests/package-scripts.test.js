@@ -1488,10 +1488,12 @@ describe('package scripts', () => {
   it.runIf(process.platform === 'linux')(
     'runs every other suite beside the CLI, serve, and core suites',
     () => {
-      // The CLI, serve, and core suites keep their workers busy for most of the
-      // step, while the other suites are small or wait on a few files and the
-      // standalone regression starts one runtime at a time, so the lane
-      // script runs all of those beside the CLI, serve, and core suites. Run it
+      // The CLI and core suites keep their workers busy for most of the step;
+      // serve is in the main lane because its runtime tests came here from the
+      // CLI suite and the rest of its suite is arriving. The other suites are
+      // small or wait on a few files and the standalone regression starts one
+      // runtime at a time, so the lane script runs all of those beside the CLI,
+      // serve, and core suites. Run it
       // against a stub npm: each lane runs what it should, beside the other,
       // every failure reaches the exit code, and the side lane's log comes
       // out whole after the main lane's.

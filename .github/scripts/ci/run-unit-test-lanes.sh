@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Run the Linux CI unit suites in two concurrent lanes.
 #
-# The CLI, serve, and core suites keep their workers busy for most of ci.yml's
-# test job. Every other suite is smaller, or spends most of its run on a few
+# The CLI and core suites keep their workers busy for most of ci.yml's test
+# job; serve is in the main lane because its runtime tests came here from the
+# CLI suite and the rest of its suite is arriving. Every other suite is
+# smaller, or spends most of its run on a few
 # files (web-shell on App.test.tsx alone), and the standalone runtime regression
 # starts one runtime process at a time. The main lane runs the CLI, serve, and
 # core suites; a side lane runs everything else beside them: the other
