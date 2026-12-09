@@ -8,9 +8,13 @@ import { describe, expect, it } from 'vitest';
 import type { Part } from '@google/genai';
 import type { ChatRecord } from './chatRecordingService.js';
 import {
+  appendSparseBranchPointRecord,
   resolveBranchPoints,
+  resolveBranchPointsForReplayChain,
   resolveCompletedTurnBranchCandidateFromRecords,
   type BranchPoint,
+  type BranchPointBaseIdentity,
+  type BranchPointRecord,
 } from './branch-points.js';
 
 function record(
@@ -340,5 +344,78 @@ describe('branch points', () => {
     ];
 
     expect([...resolveBranchPoints(chain).keys()]).toEqual(['c1', 'c2']);
+  });
+
+  it('sparse branchPointRecords omits non-branch records, preserves first-wins duplicate fragment semantics, and matches full resolveBranchPoints', () => {
+    const sparse = new Map<string, BranchPointRecord>();
+    const byUuid = new Map<string, BranchPointBaseIdentity>();
+    const feed = (rec: ChatRecord) => {
+      const existing = byUuid.get(rec.uuid);
+      appendSparseBranchPointRecord(sparse, rec, existing);
+      if (!existing) {
+        byUuid.set(rec.uuid, {
+          parentUuid: rec.parentUuid,
+          type: rec.type,
+          ...(rec.subtype !== undefined ? { subtype: rec.subtype } : {}),
+        });
+      }
+    };
+
+    const u1 = record('u1', null, 'user', [{ text: 'question' }]);
+    const uiTel: ChatRecord = {
+      ...record('tel-1', 'u1', 'system'),
+      subtype: 'ui_telemetry',
+    };
+    // Fragment 1 of a1 has no visible text (thought only); fragment 2 adds visible text.
+    const a1Frag1 = record('a1', 'tel-1', 'assistant', [
+      { text: 'thinking', thought: true },
+    ]);
+    const a1Frag2 = record('a1', 'wrong-parent', 'user', [
+      { text: 'final answer' },
+    ]);
+    // Fragment 1 of cp-no-payload has no payload; fragment 2 attempts to inject one (must stay ignored!).
+    const cpEmptyFrag1: ChatRecord = {
+      ...record('cp-bad', 'a1', 'system'),
+      subtype: 'branch_checkpoint',
+    };
+    const cpEmptyFrag2 = checkpoint('cp-bad', 'a1', 'a1');
+    const cpValid = checkpoint('cp-1', 'a1', 'a1');
+
+    for (const r of [u1, uiTel, a1Frag1, a1Frag2, cpEmptyFrag1, cpEmptyFrag2]) {
+      feed(r);
+    }
+
+    // Non-branch records (u1, uiTel, cp-bad) were omitted from sparse map!
+    expect(sparse.has('u1')).toBe(false);
+    expect(sparse.has('tel-1')).toBe(false);
+    expect(sparse.has('cp-bad')).toBe(false);
+    // a1 inherited first-wins identity (parentUuid='tel-1', type='assistant')
+    // while merging fragment 2's visible text projection (Wait: fragment 2 had type='user',
+    // so only assistant fragments project visible text -> test assistant fragment 2 too!).
+    const a1Frag3 = record('a1', 'wrong-parent-2', 'assistant', [
+      { text: 'assistant answer' },
+    ]);
+    feed(a1Frag3);
+    expect(sparse.get('a1')?.parentUuid).toBe('tel-1');
+    expect(sparse.get('a1')?.type).toBe('assistant');
+    expect(sparse.get('a1')?.message?.parts).toEqual([{ text: 'visible' }]);
+
+    // Without any valid checkpoint, O(1) fast path returns empty Map.
+    expect(
+      resolveBranchPointsForReplayChain(
+        ['u1', 'tel-1', 'a1', 'cp-bad'],
+        byUuid,
+        sparse,
+      ),
+    ).toEqual(new Map());
+
+    // Adding valid checkpoint resolves assistant 'a1' -> 'cp-1'.
+    feed(cpValid);
+    const resolved = resolveBranchPointsForReplayChain(
+      ['u1', 'tel-1', 'a1', 'cp-1'],
+      byUuid,
+      sparse,
+    );
+    expect(resolved).toEqual(new Map([['a1', 'cp-1']]));
   });
 });

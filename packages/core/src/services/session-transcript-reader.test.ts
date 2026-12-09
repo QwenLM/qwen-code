@@ -216,6 +216,7 @@ import {
   getSessionTranscriptIndexCacheStatsForTest,
   getSessionTranscriptPersistedIndexCacheDirForTest,
   getSessionTranscriptPersistedIndexCachePathForTest,
+  getSessionTranscriptTurnProjectionCachePathForTest,
   InvalidSessionTranscriptCursorError,
   InvalidSessionTranscriptTurnAnchorError,
   isReplayTurnStartType,
@@ -6815,12 +6816,18 @@ describe('SessionTranscriptReader', () => {
     const trustedReader = newReader();
     await trustedReader.readTurnIndexPage(sessionId);
     expect(builds.count).toBe(2);
-    expect(lookupCalls).toBe(1);
+    // Cold trusted readTurnIndexPage probes both `.v4.proj.json` and `.v4.json`.
+    expect(lookupCalls).toBe(2);
     const cacheFile = getSessionTranscriptPersistedIndexCachePathForTest(
       runtimeDir,
       filePath,
     );
+    const projCacheFile = getSessionTranscriptTurnProjectionCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
     expect((await fs.stat(cacheFile)).isFile()).toBe(true);
+    expect((await fs.stat(projCacheFile)).isFile()).toBe(true);
 
     clearSessionTranscriptIndexCacheEntriesForTest();
     lookupCalls = 0;
@@ -6917,12 +6924,19 @@ describe('SessionTranscriptReader', () => {
       runtimeDir,
       filePath,
     );
+    const projCacheFile = getSessionTranscriptTurnProjectionCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
     const rawCache = await fs.readFile(cacheFile, 'utf8');
-    expect(rawCache).not.toContain(secret);
-    expect(rawCache).not.toContain(tailUtf8.trimEnd());
-    expect(rawCache).not.toContain(tailSlice.toString('hex'));
-    expect(rawCache).not.toContain(tailSlice.toString('base64'));
-    expect(rawCache).not.toContain(tailSlice.join(','));
+    const rawProjCache = await fs.readFile(projCacheFile, 'utf8');
+    for (const raw of [rawCache, rawProjCache]) {
+      expect(raw).not.toContain(secret);
+      expect(raw).not.toContain(tailUtf8.trimEnd());
+      expect(raw).not.toContain(tailSlice.toString('hex'));
+      expect(raw).not.toContain(tailSlice.toString('base64'));
+      expect(raw).not.toContain(tailSlice.join(','));
+    }
 
     // Read-side kill switch on SessionTranscriptReader forces a rebuild instead
     // of hydrating from disk (R1-8).
@@ -6938,8 +6952,28 @@ describe('SessionTranscriptReader', () => {
     }
 
     // Mutate a navigation turn kind from valid enum 0 ('prompt') to valid enum
-    // 1 ('realtime'): schema types still match, but payload SHA-256 must fail
-    // closed and trigger a clean rebuild returning the true 'prompt' kind.
+    // 1 ('realtime') in the compact projection cache: schema types still match,
+    // but payload SHA-256 must fail closed, fall back to the authenticated full
+    // index cache, return the true 'prompt' kind, and self-heal .v4.proj.json.
+    const [projHeaderLine, projBodyLine] = rawProjCache.trimEnd().split('\n');
+    const projBody = JSON.parse(projBodyLine!) as Record<string, unknown>;
+    const projNav = projBody['nav'] as unknown[][];
+    expect(projNav[0]![2]).toBe(0);
+    projNav[0]![2] = 1;
+    await fs.writeFile(
+      projCacheFile,
+      `${projHeaderLine}\n${JSON.stringify(projBody)}\n`,
+      'utf8',
+    );
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const healedFromFull = await reader.readTurnIndexPage(sessionId);
+    expect(healedFromFull.turns[0]?.kind).toBe('prompt');
+    expect(builds.count).toBe(2);
+
+    // Tamper BOTH the full index cache and the compact projection cache:
+    // payload SHA-256 must fail closed on both and trigger a clean full rebuild
+    // returning the true 'prompt' kind.
     const [headerLine, bodyLine] = rawCache.trimEnd().split('\n');
     const body = JSON.parse(bodyLine!) as Record<string, unknown>;
     const nav = body['nav'] as unknown[][];
@@ -6950,7 +6984,11 @@ describe('SessionTranscriptReader', () => {
       `${headerLine}\n${JSON.stringify(body)}\n`,
       'utf8',
     );
-
+    await fs.writeFile(
+      projCacheFile,
+      `${projHeaderLine}\n${JSON.stringify(projBody)}\n`,
+      'utf8',
+    );
     clearSessionTranscriptIndexCacheEntriesForTest();
     const healedTurns = await reader.readTurnIndexPage(sessionId);
     expect(healedTurns.turns[0]?.kind).toBe('prompt');
@@ -11572,11 +11610,13 @@ describe('Rust transcript index dual-track parity and fallback', () => {
     );
 
     const OriginalMap = globalThis.Map;
-    let largeMapClones = 0;
+    let byUuidClones = 0;
+    let sparseBranchPointClones = 0;
     const SpyMap = new Proxy(OriginalMap, {
       construct(target, argArray, newTarget) {
-        if (argArray[0] instanceof OriginalMap && argArray[0].size === 80) {
-          largeMapClones += 1;
+        if (argArray[0] instanceof OriginalMap) {
+          if (argArray[0].size === 80) byUuidClones += 1;
+          else if (argArray[0].size === 40) sparseBranchPointClones += 1;
         }
         return Reflect.construct(target, argArray, newTarget);
       },
@@ -11588,8 +11628,10 @@ describe('Rust transcript index dual-track parity and fallback', () => {
     } finally {
       globalThis.Map = OriginalMap;
     }
-    // Exactly 2 maps cloned once (byUuid + branchPointRecords), never 4!
-    expect(largeMapClones).toBe(2);
+    // Exactly 1 byUuid clone (size 80) + 1 sparse branchPointRecords clone
+    // (40 assistant records with visible text; 40 user records omitted), never re-cloned!
+    expect(byUuidClones).toBe(1);
+    expect(sparseBranchPointClones).toBe(1);
   });
 
   it.runIf(hasScanner)(
