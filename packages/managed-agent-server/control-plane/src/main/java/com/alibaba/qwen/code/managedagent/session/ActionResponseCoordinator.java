@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapabilityFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
@@ -10,8 +11,10 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.Action;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.Response;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -30,8 +33,14 @@ public class ActionResponseCoordinator {
     private final ManagedAgentSettings.Dispatch dispatch;
     private final LeaseRenewalRunner runner =
             new LeaseRenewalRunner("action-response-renewal");
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
-    @jakarta.annotation.PreDestroy
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
+    @PreDestroy
     void stopRenewals() {
         runner.close();
     }
@@ -93,6 +102,17 @@ public class ActionResponseCoordinator {
         // of that attempt — Java's own projection read or completion write —
         // is not a delivery failure; the attempt keeps retrying until the
         // projection heals or the Action's own end state settles it.
+        try (var span = OperationTracing.startOperationExecute(tracer, op)) {
+            deliverClaimed(op, owner, renewal, span);
+        }
+    }
+
+    private void deliverClaimed(OperationRecord op, String owner,
+            LeaseRenewalRunner.RenewalHandle renewal,
+            ManagedTracer.SpanScope span) {
+        String tenant = op.tenantId();
+        String session = op.sessionId();
+        String operation = op.operationId();
         boolean harnessAnswered = false;
         try (renewal) {
             Response response = actions.response(tenant, session, operation);
@@ -121,6 +141,7 @@ public class ActionResponseCoordinator {
             }
             throw new DecisionNotYetProjected();
         } catch (HarnessCapabilityFailure error) {
+            span.recordError(error);
             // A Harness whose capability digest no longer matches will
             // still mismatch on every future negotiation, so returning
             // this command to the outbox would retry it forever. Complete
@@ -154,6 +175,7 @@ public class ActionResponseCoordinator {
             if (settled(op, current, currentAction)) {
                 return;
             }
+            span.recordError(error);
             // The answer is durable, not per-attempt: an answered attempt
             // reschedules budget-exempt, and the row's watermark keeps every
             // later attempt of the same answer waiting on the projection

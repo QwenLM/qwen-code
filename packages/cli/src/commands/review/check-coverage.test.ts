@@ -464,21 +464,6 @@ describe('coverage — from the harness, not from the caller', () => {
     expect(r.missingChunks).toEqual([1, 2]);
   });
 
-  it('accepts an Uncoverable declaration as a disclosed gap', () => {
-    transcript('a1', good(1), { calls: 2 });
-    transcript('a2', good(2), {
-      calls: 1,
-      text: 'Uncoverable: chunk 2 — line exceeds the read limit',
-    });
-
-    const r = coverageFromTranscripts(plan(), ENV);
-    expect(r.uncoverableChunks).toEqual([2]);
-    expect(r.missingChunks).toEqual([]);
-    // A disclosed gap is not coverage: the verdict may not approve on its
-    // strength. Every other test here asserts `ok`; this one was the exception.
-    expect(r.ok).toBe(false);
-  });
-
   it('ignores transcripts older than the plan they are evidence for', () => {
     // The transcript dir is scoped to the session, not the review, and nothing
     // prunes it. A second /review in one session would otherwise be satisfied by

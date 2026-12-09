@@ -7,15 +7,19 @@
 import type { ExportSessionData } from '../types.js';
 import { randomBytes } from 'node:crypto';
 import {
+  EXPORT_TRANSCRIPT_DOCUMENT_MAX_SCHEMA_VERSION,
   EXPORT_TRANSCRIPT_HTML_TEMPLATE,
   EXPORT_TRANSCRIPT_RENDERER_LIMITS,
   EXPORT_TRANSCRIPT_RENDERER_VERSION,
 } from '@qwen-code/web-templates';
 import {
   assertExportTranscriptDocumentV1,
-  createExportTranscriptDocumentV1,
+  assertExportTranscriptDocumentV2,
+  createExportTranscriptDocumentForHtml,
+  createExportTranscriptDocumentForHtmlAsync,
   EXPORT_TRANSCRIPT_LIMITS_V1,
   type ExportTranscriptDocumentV1,
+  type ExportTranscriptDocumentV2,
 } from '../export-transcript-document.js';
 import { escapeJsonForHtmlScriptData } from '../html-script-data.js';
 
@@ -27,9 +31,30 @@ export function injectDocumentIntoHtmlTemplate(
 }
 
 export function renderExportTranscriptDocumentToHtml(
-  document: ExportTranscriptDocumentV1,
+  document: ExportTranscriptDocumentV1 | ExportTranscriptDocumentV2,
 ): string {
-  assertExportTranscriptDocumentV1(document);
+  if (document.schemaVersion > EXPORT_TRANSCRIPT_DOCUMENT_MAX_SCHEMA_VERSION) {
+    throw new Error(
+      `Export transcript schema version ${document.schemaVersion} exceeds the renderer ceiling of ${EXPORT_TRANSCRIPT_DOCUMENT_MAX_SCHEMA_VERSION}.`,
+    );
+  }
+  if (document.schemaVersion === 1) {
+    assertExportTranscriptDocumentV1(document);
+  } else {
+    assertExportTranscriptDocumentV2(document);
+  }
+  return renderValidatedExportTranscriptDocumentToHtml(document);
+}
+
+function renderValidatedExportTranscriptDocumentToHtml(
+  document: ExportTranscriptDocumentV1 | ExportTranscriptDocumentV2,
+  escapedJsonData?: string,
+): string {
+  if (document.schemaVersion > EXPORT_TRANSCRIPT_DOCUMENT_MAX_SCHEMA_VERSION) {
+    throw new Error(
+      `Export transcript schema version ${document.schemaVersion} exceeds the renderer ceiling of ${EXPORT_TRANSCRIPT_DOCUMENT_MAX_SCHEMA_VERSION}.`,
+    );
+  }
   if (document.rendererVersion !== EXPORT_TRANSCRIPT_RENDERER_VERSION) {
     throw new Error('Export transcript renderer version mismatch.');
   }
@@ -43,7 +68,9 @@ export function renderExportTranscriptDocumentToHtml(
   }
   const nonce = randomBytes(16).toString('base64url');
   const template = injectDocumentNonce(EXPORT_TRANSCRIPT_HTML_TEMPLATE, nonce);
-  return injectDocumentIntoHtmlTemplate(template, document);
+  return escapedJsonData !== undefined
+    ? injectEscapedJsonScript(template, 'transcript-document', escapedJsonData)
+    : injectDocumentIntoHtmlTemplate(template, document);
 }
 
 function injectDocumentNonce(template: string, nonce: string): string {
@@ -60,6 +87,14 @@ function injectJsonScript(
 ): string {
   const jsonData = JSON.stringify(data);
   const escapedJsonData = escapeJsonForHtmlScriptData(jsonData);
+  return injectEscapedJsonScript(template, elementId, escapedJsonData);
+}
+
+function injectEscapedJsonScript(
+  template: string,
+  elementId: string,
+  escapedJsonData: string,
+): string {
   const idAttribute = `id="${elementId}"`;
   const idIndex = template.indexOf(idAttribute);
   if (idIndex === -1) {
@@ -76,6 +111,19 @@ function injectJsonScript(
   return `${template.slice(0, openTagEnd + 1)}${escapedJsonData}${template.slice(closeTagStart)}`;
 }
 
+function htmlDocumentOptions(sessionData: ExportSessionData): {
+  schemaVersion: 1 | 2;
+  options: { rendererVersion: string; exportedAt: string };
+} {
+  return {
+    schemaVersion: EXPORT_TRANSCRIPT_DOCUMENT_MAX_SCHEMA_VERSION === 1 ? 1 : 2,
+    options: {
+      rendererVersion: EXPORT_TRANSCRIPT_RENDERER_VERSION,
+      exportedAt: sessionData.metadata?.exportTime ?? new Date().toISOString(),
+    },
+  };
+}
+
 /**
  * Converts ExportSessionData to HTML format.
  */
@@ -83,13 +131,31 @@ export function toHtml(
   sessionData: ExportSessionData,
   originalRecords: readonly unknown[],
 ): string {
-  const document = createExportTranscriptDocumentV1(
+  const { schemaVersion, options } = htmlDocumentOptions(sessionData);
+  const { document, escapedJson } = createExportTranscriptDocumentForHtml(
     originalRecords,
     sessionData,
-    {
-      rendererVersion: EXPORT_TRANSCRIPT_RENDERER_VERSION,
-      exportedAt: sessionData.metadata?.exportTime ?? new Date().toISOString(),
-    },
+    options,
+    schemaVersion,
   );
-  return renderExportTranscriptDocumentToHtml(document);
+  return renderValidatedExportTranscriptDocumentToHtml(document, escapedJson);
+}
+
+/**
+ * Asynchronously converts ExportSessionData to HTML format, yielding to the
+ * event loop periodically so large exports do not stall the daemon.
+ */
+export async function toHtmlAsync(
+  sessionData: ExportSessionData,
+  originalRecords: readonly unknown[],
+): Promise<string> {
+  const { schemaVersion, options } = htmlDocumentOptions(sessionData);
+  const { document, escapedJson } =
+    await createExportTranscriptDocumentForHtmlAsync(
+      originalRecords,
+      sessionData,
+      options,
+      schemaVersion,
+    );
+  return renderValidatedExportTranscriptDocumentToHtml(document, escapedJson);
 }

@@ -79,12 +79,20 @@ export {
   githubSettings,
 } from './managed-github-adapter.js';
 export type {
+  GithubCiObservation,
+  GithubPrWatchBinding,
+  GithubPrWatchControlPlane,
+  GithubPullObservation,
   GithubReplyContext,
   GithubSettings,
   ManagedGithubAdapterDeps,
   ManagedGithubAdapterOptions,
   ManagedGithubClient,
 } from './managed-github-adapter.js';
+export type {
+  ManagedGithubCiAggregate,
+  ManagedGithubPrTransition,
+} from './managed-state.js';
 export { createManagedGithubDeps } from './managed-github-deps.js';
 
 export const plugin: ChannelPlugin = {
@@ -134,7 +142,7 @@ export const plugin: ChannelPlugin = {
         required: true,
         description:
           'Must be "Open", "Allowlist", or "Pairing" for notifications to flow',
-        default: 'open',
+        default: 'disabled',
         options: [
           { value: 'open', label: 'Open' },
           { value: 'allowlist', label: 'Allowlist' },

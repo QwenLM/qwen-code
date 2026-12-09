@@ -17,6 +17,7 @@ import {
 } from '../core/contentGenerator.js';
 import { ManagedSideQueryError } from './managed-side-query.js';
 import { normalizeOpenAiWireBaseUrl } from '../core/openaiContentGenerator/constants.js';
+import { normalizeGeminiBaseUrl } from '../core/llm-content-generator/index.js';
 
 export interface ManagedSideQueryResult {
   outcome: string;
@@ -119,7 +120,7 @@ export async function generateManagedSideQuery(
       apiKey: model.apiKey,
       vertexai: false,
       httpOptions: {
-        baseUrl: model.baseUrl,
+        baseUrl: normalizeGeminiBaseUrl(model.baseUrl),
         timeout,
         retryOptions: { attempts: 1 },
       },
@@ -219,6 +220,7 @@ export async function generateManagedSideQuery(
   });
   if (model.authType === AuthType.USE_OPENAI_RESPONSES) {
     const {
+      cleanOrphanedFunctionCalls,
       convertGeminiContentsToResponsesInput,
       convertResponsesEventToGemini,
       ResponsesStreamState,
@@ -226,12 +228,13 @@ export async function generateManagedSideQuery(
       '../core/openaiResponsesContentGenerator/responses-converter.js'
     );
     const converted = convertGeminiContentsToResponsesInput(request);
+    const input = cleanOrphanedFunctionCalls(converted.input);
     const stream = await client.responses.create(
       {
         model: model.model,
         instructions: converted.instructions,
         input:
-          converted.input as unknown as import('openai/resources/responses/responses.js').ResponseInput,
+          input as unknown as import('openai/resources/responses/responses.js').ResponseInput,
         max_output_tokens: maxTokens,
         temperature: sampling?.temperature,
         top_p: sampling?.top_p,

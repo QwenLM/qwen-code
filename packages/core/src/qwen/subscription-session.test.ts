@@ -10,9 +10,11 @@ import path from 'node:path';
 import lockfile from 'proper-lockfile';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { QwenSubscriptionSession } from './subscription-session.js';
+import { ModelsConfig } from '../models/modelsConfig.js';
+import { AuthType } from '../core/contentGenerator.js';
 import { SubscriptionOAuthError } from './subscription-oauth-client.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from './oauth-config.js';
 import {
-  readCachedSubscriptionCatalog,
   selectSubscriptionModel,
   SUBSCRIPTION_MODELS_UNAVAILABLE,
 } from './subscription-models.js';
@@ -97,6 +99,215 @@ function modelResponse(ids: string[], status = 200) {
   };
 }
 
+function sceneResponse(data: unknown, status = 200) {
+  return {
+    kind: 'response',
+    status,
+    body: Buffer.from(JSON.stringify({ data })),
+  };
+}
+
+it('persists both catalogs and restores them without a startup request', async () => {
+  const session = new QwenSubscriptionSession();
+  await session.signIn(() => {});
+  const credentials = JSON.parse(await fs.readFile(file, 'utf8'));
+  modelFetch.mockResolvedValueOnce(modelResponse(['chat-model']));
+  expect(await session.getModels()).toEqual({
+    models: ['chat-model'],
+    cached: false,
+  });
+  const scenes = {
+    image: [{ id: 'image-model', display_name: 'Image' }],
+    voice: [{ id: 'future-asr' }],
+  };
+  modelFetch.mockResolvedValue(sceneResponse(scenes));
+  expect(await session.getScenes(undefined, 'test-version')).toEqual({
+    scenes,
+    cached: false,
+  });
+  expect(await session.getScenes()).toEqual({ scenes, cached: false });
+  expect(modelFetch).toHaveBeenCalledTimes(3);
+  expect(modelFetch).toHaveBeenLastCalledWith(
+    `${QWEN_SUBSCRIPTION_BASE_URL}/models/scenes`,
+    expect.objectContaining({
+      headers: expect.objectContaining({
+        Authorization: `Bearer ${tokens.access_token}`,
+      }),
+    }),
+  );
+  expect(JSON.parse(await fs.readFile(file, 'utf8'))).toMatchObject({
+    revision: credentials.revision,
+    tokens: credentials.tokens,
+    models: ['chat-model'],
+    scenes,
+  });
+  const restored = new ModelsConfig({
+    initialAuthType: AuthType.QWEN_SUBSCRIPTION,
+  });
+  expect(restored.hasSubscriptionCatalog()).toBe(true);
+  expect(restored.hasSubscriptionCatalog('image')).toBe(true);
+  expect(restored.getSubscriptionModelIds()).toEqual(['chat-model']);
+  expect(restored.getSubscriptionModelIds('image')).toEqual(['image-model']);
+  expect(modelFetch).toHaveBeenCalledTimes(3);
+});
+
+it('uses the cached scene directory after transient failure and replaces it with a successful empty directory', async () => {
+  const session = new QwenSubscriptionSession();
+  await session.signIn(() => {});
+  modelFetch.mockResolvedValueOnce(
+    sceneResponse({ image: [{ id: 'image-model' }] }),
+  );
+  await session.getScenes();
+  modelFetch.mockRejectedValue(new Error('offline'));
+  const cached = { scenes: { image: [{ id: 'image-model' }] }, cached: true };
+  expect(await session.getScenes()).toEqual(cached);
+  expect(await new QwenSubscriptionSession().getScenes()).toEqual(cached);
+  modelFetch.mockResolvedValueOnce(sceneResponse({}));
+  expect(await session.getScenes()).toEqual({ cached: false, scenes: {} });
+  expect(new ModelsConfig().getSubscriptionModelIds('image')).toEqual([]);
+  expect(new ModelsConfig().hasSubscriptionCatalog('image')).toBe(true);
+  expect(session.isSignedIn()).toBe(true);
+});
+
+it('refreshes scene credentials once after 401 without using cached permissions', async () => {
+  const session = new QwenSubscriptionSession();
+  await session.signIn(() => {});
+  modelFetch.mockResolvedValueOnce(
+    sceneResponse({ voice: [{ id: 'voice-model' }] }),
+  );
+  await session.getScenes();
+  modelFetch
+    .mockResolvedValueOnce(sceneResponse({}, 401))
+    .mockResolvedValueOnce(sceneResponse({}, 401));
+  await expect(session.getScenes()).rejects.toMatchObject({ status: 401 });
+  expect(client.refreshToken).toHaveBeenCalledOnce();
+  expect(modelFetch).toHaveBeenLastCalledWith(
+    expect.stringContaining('/models/scenes'),
+    expect.objectContaining({
+      headers: expect.objectContaining({
+        Authorization: `Bearer ${rotated.access_token}`,
+      }),
+    }),
+  );
+});
+
+it('does not commit old account scenes after signout and reauthorization', async () => {
+  const session = new QwenSubscriptionSession();
+  await session.signIn(() => {});
+  let finish!: (value: ReturnType<typeof sceneResponse>) => void;
+  modelFetch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const pending = session.getScenes().catch((error: unknown) => error);
+  await vi.waitFor(() => expect(modelFetch).toHaveBeenCalledOnce());
+  await session.signOut();
+  await session.signIn(() => {});
+  finish(sceneResponse({ image: [{ id: 'old-image' }] }));
+  expect(await pending).toMatchObject({ code: 'session_changed' });
+});
+
+it('merges simultaneous chat and scene cache updates without changing credentials', async () => {
+  const session = new QwenSubscriptionSession();
+  await session.signIn(() => {});
+  const credentials = JSON.parse(await fs.readFile(file, 'utf8'));
+  modelFetch.mockImplementation(async (url: string) =>
+    url.endsWith('/scenes')
+      ? sceneResponse({ voice: [{ id: 'voice-model' }] })
+      : modelResponse(['chat-model']),
+  );
+  expect(await Promise.all([session.getModels(), session.getScenes()])).toEqual(
+    [
+      { models: ['chat-model'], cached: false },
+      { scenes: { voice: [{ id: 'voice-model' }] }, cached: false },
+    ],
+  );
+  expect(JSON.parse(await fs.readFile(file, 'utf8'))).toMatchObject({
+    revision: credentials.revision,
+    tokens: credentials.tokens,
+    models: ['chat-model'],
+    scenes: { voice: [{ id: 'voice-model' }] },
+  });
+});
+
+it('does not rewrite an unchanged cache but still requests fresh models', async () => {
+  const session = new QwenSubscriptionSession();
+  await session.signIn(() => {});
+  modelFetch.mockResolvedValue(
+    sceneResponse([
+      {
+        id: 'served',
+        display_name: 'Served',
+        input_modalities: ['text', 'image'],
+        context_window_tokens: 1000000,
+      },
+    ]),
+  );
+  await session.getModels();
+  await fs.utimes(file, 1, 1);
+  const previous = await fs.readFile(file, 'utf8');
+  await session.getModels();
+  expect(modelFetch).toHaveBeenCalledTimes(2);
+  expect(await fs.readFile(file, 'utf8')).toBe(previous);
+  expect((await fs.stat(file)).mtimeMs).toBe(1000);
+});
+
+it('does not restore a directory after logout or for another OAuth environment', async () => {
+  const session = new QwenSubscriptionSession();
+  await session.signIn(() => {});
+  modelFetch.mockResolvedValue(modelResponse(['served']));
+  await session.getModels();
+  const credentials = JSON.parse(await fs.readFile(file, 'utf8'));
+  await fs.writeFile(
+    file,
+    JSON.stringify({ ...credentials, clientId: 'other' }),
+  );
+  expect(new ModelsConfig().hasSubscriptionCatalog()).toBe(false);
+  expect(new ModelsConfig().getSubscriptionModelIds()).toEqual([]);
+  await fs.writeFile(file, JSON.stringify(credentials));
+  await session.signOut();
+  expect(new ModelsConfig().hasSubscriptionCatalog()).toBe(false);
+  expect(new ModelsConfig().getSubscriptionModelIds()).toEqual([]);
+});
+
+it.each(['models', 'scenes'] as const)(
+  'does not persist an older %s response after a newer request finishes',
+  async (catalog) => {
+    const session = new QwenSubscriptionSession();
+    await session.signIn(() => {});
+    let finish!: (value: ReturnType<typeof modelResponse>) => void;
+    const response = (id: string) =>
+      catalog === 'models'
+        ? modelResponse([id])
+        : sceneResponse({ image: [{ id }] });
+    modelFetch.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const fetch = (source: QwenSubscriptionSession) =>
+      catalog === 'models' ? source.getModels() : source.getScenes();
+    const older = fetch(session).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(modelFetch).toHaveBeenCalledOnce());
+    modelFetch.mockResolvedValueOnce(response('newest'));
+    await fetch(new QwenSubscriptionSession());
+    finish(response('stale'));
+    expect(await older).toMatchObject(
+      catalog === 'models'
+        ? { models: ['stale'], cached: false }
+        : { scenes: { image: [{ id: 'stale' }] }, cached: false },
+    );
+    expect(
+      new ModelsConfig().getSubscriptionModelIds(
+        catalog === 'models' ? undefined : 'image',
+      ),
+    ).toEqual(['newest']);
+  },
+);
+
 it('checks persisted login independently of the selected provider and model cache', async () => {
   const session = new QwenSubscriptionSession();
   expect(session.isSignedIn()).toBe(false);
@@ -165,43 +376,72 @@ it('does not treat credentials for another OAuth environment as signed in', asyn
   expect(session.isSignedIn()).toBe(false);
 });
 
-it('loads every served model, persists the account cache and preserves it across token refresh', async () => {
+it('retains the directory across token refresh', async () => {
   const session = new QwenSubscriptionSession();
   await session.signIn(() => {});
   const ids = ['qwen3.8-max', 'qwen3.7-flash', 'future-model'];
   modelFetch.mockResolvedValue(modelResponse(ids));
   expect(await session.getModels()).toEqual({ models: ids, cached: false });
-  expect(readCachedSubscriptionCatalog().models).toEqual(ids);
   expect(modelFetch).toHaveBeenCalledWith(
     expect.stringMatching(/\/models$/),
     expect.objectContaining({ maxRedirects: 0, timeoutMs: 5000 }),
   );
   await expire();
   await session.getAccessToken();
-  expect(readCachedSubscriptionCatalog().models).toEqual(ids);
-  await session.signOut();
-  expect(readCachedSubscriptionCatalog().models).toEqual([]);
+  expect(JSON.parse(await fs.readFile(file, 'utf8')).models).toEqual(ids);
 });
 
-it('retains credentials and the last catalog after network errors and empty responses', async () => {
+it('restores an existing directory through credential writes', async () => {
   const session = new QwenSubscriptionSession();
   await session.signIn(() => {});
-  modelFetch.mockResolvedValue(modelResponse(['served']));
-  await session.getModels();
+  const credentials = JSON.parse(await fs.readFile(file, 'utf8'));
+  await fs.writeFile(
+    file,
+    JSON.stringify({
+      ...credentials,
+      models: ['legacy'],
+      modelMetadata: [{ id: 'legacy' }],
+      scenes: { image: [{ id: 'legacy-image' }] },
+    }),
+  );
   modelFetch.mockRejectedValue(new Error('network failure'));
-  expect(await session.getModels()).toEqual({
-    models: ['served'],
+  expect(await session.getModels()).toMatchObject({
+    models: ['legacy'],
     cached: true,
   });
-  modelFetch.mockResolvedValue(modelResponse([]));
-  expect(await session.getModels()).toEqual({
-    models: ['served'],
+  expect(await session.getScenes()).toEqual({
+    scenes: { image: [{ id: 'legacy-image' }] },
     cached: true,
   });
-  expect(await session.getUserInfo()).toEqual(user);
+  await expire();
+  await session.getAccessToken();
+  const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+  expect(saved.models).toEqual(['legacy']);
+  expect(saved.scenes).toEqual({ image: [{ id: 'legacy-image' }] });
 });
 
-it('validates optional metadata per field and replaces or reuses it with the model list', async () => {
+it.each(['network failure', 'empty response', 'server failure'])(
+  'uses the cached directory for %s after a previously successful request',
+  async (failure) => {
+    const session = new QwenSubscriptionSession();
+    await session.signIn(() => {});
+    modelFetch.mockResolvedValueOnce(modelResponse(['served']));
+    await session.getModels();
+    if (failure === 'network failure')
+      modelFetch.mockRejectedValue(new Error('network failure'));
+    else
+      modelFetch.mockResolvedValue(
+        modelResponse([], failure === 'server failure' ? 503 : 200),
+      );
+    expect(await session.getModels()).toMatchObject({
+      models: ['served'],
+      cached: true,
+    });
+    expect(await session.getUserInfo()).toEqual(user);
+  },
+);
+
+it('validates optional metadata per field on every model response', async () => {
   const session = new QwenSubscriptionSession();
   await session.signIn(() => {});
   modelFetch.mockResolvedValue({
@@ -244,7 +484,6 @@ it('validates optional metadata per field and replaces or reuses it with the mod
     ],
   };
   expect(await session.getModels()).toEqual({ ...catalog, cached: false });
-  expect(readCachedSubscriptionCatalog()).toEqual(catalog);
 
   modelFetch.mockResolvedValue(modelResponse([], 503));
   expect(await session.getModels()).toEqual({ ...catalog, cached: true });
@@ -254,10 +493,79 @@ it('validates optional metadata per field and replaces or reuses it with the mod
     models: catalog.models,
     cached: false,
   });
-  expect(readCachedSubscriptionCatalog().modelMetadata).toBeUndefined();
 
   await session.signOut();
-  expect(readCachedSubscriptionCatalog()).toEqual({ models: [] });
+});
+
+it('validates thinking strengths without rejecting unknown levels', async () => {
+  const session = new QwenSubscriptionSession();
+  await session.signIn(() => {});
+  const thinkingStrength = [
+    { level: 'low', budget_tokens: 4096 },
+    { level: 'high', budget_tokens: 16384 },
+  ];
+  modelFetch.mockResolvedValue(
+    sceneResponse([
+      {
+        id: 'reasoner',
+        thinking_strength: [
+          thinkingStrength[0],
+          { level: 'future', budget_tokens: 32768 },
+          { level: 'medium', budget_tokens: -1 },
+          { level: 'max', budget_tokens: '32768' },
+          null,
+          thinkingStrength[1],
+          { level: 'low', budget_tokens: 8192 },
+        ],
+      },
+      { id: 'legacy' },
+      { id: 'empty', thinking_strength: [] },
+      { id: 'invalid', thinking_strength: 'high' },
+      {
+        id: 'unknown',
+        thinking_strength: [{ level: 'future', budget_tokens: 32768 }],
+      },
+    ]),
+  );
+  const catalog = {
+    models: ['reasoner', 'legacy', 'empty', 'invalid', 'unknown'],
+    modelMetadata: [{ id: 'reasoner', thinkingStrength }],
+  };
+  expect(await session.getModels()).toEqual({ ...catalog, cached: false });
+  modelFetch.mockResolvedValue(modelResponse([], 503));
+  expect(await new QwenSubscriptionSession().getModels()).toEqual({
+    ...catalog,
+    cached: true,
+  });
+  modelFetch.mockResolvedValue(modelResponse(catalog.models));
+  await session.getModels();
+});
+
+it('retains scene thinking strengths in the directory cache', async () => {
+  const session = new QwenSubscriptionSession();
+  await session.signIn(() => {});
+  const scenes = {
+    fast: [
+      {
+        id: 'scene-reasoner',
+        thinking_strength: [{ level: 'medium', budget_tokens: 8192 }],
+      },
+    ],
+  };
+  modelFetch.mockResolvedValue(sceneResponse(scenes));
+  expect(await session.getScenes()).toEqual({ scenes, cached: false });
+  modelFetch.mockResolvedValue(sceneResponse({}, 503));
+  expect(await new QwenSubscriptionSession().getScenes()).toEqual({
+    scenes,
+    cached: true,
+  });
+  modelFetch.mockResolvedValue(
+    sceneResponse({ fast: [{ id: 'scene-reasoner' }] }),
+  );
+  expect(await session.getScenes()).toEqual({
+    scenes: { fast: [{ id: 'scene-reasoner' }] },
+    cached: false,
+  });
 });
 
 it('does not hide a repeated unauthorized response behind the cached catalog', async () => {
@@ -280,11 +588,10 @@ it('does not hide a repeated unauthorized response behind the cached catalog', a
       'User-Agent': `QwenCode/0.0.0-test (${process.platform}; ${process.arch})`,
     })),
   );
-  expect(readCachedSubscriptionCatalog().models).toEqual(['served']);
 });
 
 it.each([false, true])(
-  'preserves a backend model permission error (cached catalog: %s)',
+  'preserves a backend model permission error (previous successful request: %s)',
   async (cached) => {
     const session = new QwenSubscriptionSession();
     await session.signIn(() => {});
@@ -307,9 +614,6 @@ it.each([false, true])(
       status: 403,
       description: 'Your account cannot access this model catalog.',
     });
-    expect(readCachedSubscriptionCatalog().models).toEqual(
-      cached ? ['served'] : [],
-    );
   },
 );
 
@@ -333,7 +637,6 @@ it('does not hide a refresh service failure behind the cached catalog', async ()
     stage: 'refresh',
     status: 503,
   });
-  expect(readCachedSubscriptionCatalog().models).toEqual(['served']);
 });
 
 it.each(['empty response', 'network failure'])(
@@ -348,7 +651,7 @@ it.each(['empty response', 'network failure'])(
     expect(error).toBeInstanceOf(Error);
     expect(error).not.toBeInstanceOf(SubscriptionOAuthError);
     expect(error).toMatchObject({ message: SUBSCRIPTION_MODELS_UNAVAILABLE });
-    expect(readCachedSubscriptionCatalog().models).toEqual([]);
+
     expect(await session.getUserInfo()).toEqual(user);
   },
 );
@@ -373,7 +676,6 @@ it('does not commit a late catalog after logout or a new login', async () => {
   await session.signIn(() => {});
   resolve(modelResponse(['old-account-model']));
   expect(await outcome).toMatchObject({ code: 'session_changed' });
-  expect(readCachedSubscriptionCatalog().models).toEqual([]);
 });
 
 it.each(['response', 'network failure'])(
@@ -418,9 +720,7 @@ it.each(['response', 'network failure'])(
     await vi.waitFor(() => expect(onDevice).toHaveBeenCalledOnce());
     expect(session.getIdentity()).toBe(identity);
     expect(await session.getAccessToken()).toBe(tokens.access_token);
-    expect(readCachedSubscriptionCatalog().models).toEqual([
-      'old-account-model',
-    ]);
+
     expect(modelFetch).toHaveBeenCalledOnce();
     finishAuthorization(rotated);
     await authorization;
@@ -430,7 +730,6 @@ it.each(['response', 'network failure'])(
     else failCatalog(new TypeError('offline'));
     expect(await catalog).toMatchObject({ code: 'session_changed' });
     expect(await session.getAccessToken()).toBe(rotated.access_token);
-    expect(readCachedSubscriptionCatalog().models).toEqual([]);
   },
 );
 
@@ -670,7 +969,7 @@ it('does not write tokens when login was cancelled before polling completed', as
 });
 
 it.each(['cancel', 'device failure', 'access_denied', 'expired_token'])(
-  'preserves the previous account and model cache after authorization %s',
+  'preserves the previous account after authorization %s',
   async (failure) => {
     const session = new QwenSubscriptionSession();
     await session.signIn(() => {});
@@ -713,7 +1012,7 @@ it.each(['cancel', 'device failure', 'access_denied', 'expired_token'])(
     );
     expect(session.getIdentity()).toBe(identity);
     expect(await session.getAccessToken()).toBe(tokens.access_token);
-    expect(readCachedSubscriptionCatalog().models).toEqual(['served']);
+
     expect(client.revokeToken).not.toHaveBeenCalled();
   },
 );

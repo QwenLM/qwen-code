@@ -26,7 +26,7 @@ export async function executeManagedExtensionCommandHook(
 ): Promise<HookExecutionResult> {
   const startedAt = Date.now();
   signal.throwIfAborted();
-  const { shellConfig, command, env } = runner.commandInvocation(
+  const { executable, args, env } = runner.commandInvocation(
     config,
     input,
     environment,
@@ -34,8 +34,8 @@ export async function executeManagedExtensionCommandHook(
   const { child, ownerId } = await owners.start({
     sessionId,
     configRevision,
-    executable: shellConfig.executable,
-    args: [...shellConfig.argsPrefix, command],
+    executable,
+    args,
     env,
     cwd: input.cwd,
   });

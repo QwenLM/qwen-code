@@ -302,8 +302,13 @@ test('Managed progress stays visible through a long transcript and live thought/
   await expect(
     page
       .getByRole('region', { name: 'Managed conversation' })
-      .getByRole('button', { name: 'esc to cancel', exact: true }),
+      .locator('[data-web-shell-composer-submit]'),
   ).toBeEnabled();
+  await expect(
+    page
+      .getByRole('region', { name: 'Managed conversation' })
+      .locator('[data-web-shell-composer-submit]'),
+  ).toHaveAccessibleName('esc to cancel');
   await expect(page.locator('[data-managed-progress]')).toContainText(
     /[1-9]\d*s elapsed/,
   );
@@ -627,7 +632,7 @@ test('Managed cancellation waits for settlement before continuing the same sessi
   await fixture.waitForCurrentStream();
   await page
     .getByRole('region', { name: 'Managed conversation' })
-    .getByRole('button', { name: 'esc to cancel', exact: true })
+    .locator('[data-web-shell-composer-submit]')
     .click();
   await fixture.waitForCurrentStream();
   // waitForCurrentStream can pass on the still-running turn's stale cursor

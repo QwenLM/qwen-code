@@ -15,6 +15,10 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { AcpHttpTransport } from '@qwen-code/sdk/daemon/transports';
 import {
+  createAcceptedPermissionTracker,
+  type AcceptedPermissionTracker,
+} from './accepted-permissions.js';
+import {
   createDaemonSessionActions,
   getConnectionAfterSessionClear,
   getWorkspaceModelsAfterSessionClear,
@@ -36,6 +40,7 @@ import type {
   PendingSessionLoad,
   SettledPrompt,
 } from './types';
+import type { WebShellSessionAdapter } from './session-adapter';
 
 describe('Generated UI action invalidation', () => {
   it('revokes the cleared session before waiting for detach', async () => {
@@ -378,6 +383,118 @@ describe('sendPrompt admission notices', () => {
     },
   );
 
+  it.each([true, false])(
+    'defers optimistic user bubble until beforeDispatch passes (reject=%s)',
+    async (shouldReject) => {
+      const session = createMockSession('session-a');
+      const guardError = new DOMException(
+        'Failed to record the run',
+        'AbortError',
+      );
+      session.submitPrompt.mockImplementationOnce(
+        async (_req, _signal, beforeDispatch) => {
+          await beforeDispatch?.('client-1');
+          return { promptId: 'p-guarded', lastEventId: 1 };
+        },
+      );
+      const onAdmitted = vi.fn();
+      const h = createActionsHarness({ session });
+
+      if (shouldReject) {
+        await expect(
+          h.actions.sendPrompt('Scheduled prompt', {
+            beforeDispatch: async () => {
+              throw guardError;
+            },
+            onAdmitted,
+          }),
+        ).resolves.toEqual({ stopReason: 'cancelled' });
+        expect(h.store.appendLocalUserMessage).not.toHaveBeenCalled();
+        expect(onAdmitted).not.toHaveBeenCalled();
+      } else {
+        const pending = h.actions.sendPrompt('Scheduled prompt', {
+          beforeDispatch: async () => {},
+          onAdmitted,
+        });
+        await vi.waitFor(() =>
+          expect(onAdmitted).toHaveBeenCalledExactlyOnceWith({
+            promptId: 'p-guarded',
+          }),
+        );
+        expect(h.store.appendLocalUserMessage).toHaveBeenCalledTimes(1);
+        const active = h.activePromptsRef.current.get('session-a');
+        active?.resolve?.({ stopReason: 'end_turn' });
+        await expect(pending).resolves.toEqual({ stopReason: 'end_turn' });
+      }
+    },
+  );
+
+  it('does not append an optimistic user bubble or emit a duplicate notice when beforeDispatch throws a non-AbortError', async () => {
+    const session = createMockSession('session-a');
+    const guardError = new Error('GET /scheduled-tasks failed: 503');
+    session.submitPrompt.mockImplementation(
+      async (_req, _signal, beforeDispatch) => {
+        await beforeDispatch?.('client-1');
+        return { promptId: 'unexpected', lastEventId: 1 };
+      },
+    );
+    const addNotice = vi.fn();
+    const onAdmitted = vi.fn();
+    const h = createActionsHarness({ session, addNotice });
+
+    await expect(
+      h.actions.sendPrompt('Scheduled prompt', {
+        idempotencyKey: 'idem-1',
+        beforeDispatch: async () => {
+          throw guardError;
+        },
+        onAdmitted,
+      }),
+    ).rejects.toBe(guardError);
+
+    expect(session.submitPrompt).toHaveBeenCalledTimes(1);
+    expect(h.store.appendLocalUserMessage).not.toHaveBeenCalled();
+    expect(addNotice).not.toHaveBeenCalled();
+    expect(onAdmitted).not.toHaveBeenCalled();
+  });
+
+  it('does not append a deferred optimistic user bubble after switching to another session before admission resolves', async () => {
+    const sessionA = createMockSession('session-a');
+    const sessionB = createMockSession('session-b');
+    const admission = createDeferred<{
+      promptId: string;
+      lastEventId: number;
+    }>();
+    sessionA.submitPrompt.mockImplementationOnce(
+      async (_req, _signal, beforeDispatch) => {
+        await beforeDispatch?.('client-a');
+        return admission.promise;
+      },
+    );
+    const onAdmitted = vi.fn();
+    const h = createActionsHarness({ session: sessionA });
+
+    const pending = h.actions.sendPrompt('Scheduled prompt for A', {
+      beforeDispatch: async () => {},
+      onAdmitted,
+    });
+    await vi.waitFor(() =>
+      expect(sessionA.submitPrompt).toHaveBeenCalledOnce(),
+    );
+
+    // User switches to session B before session A's POST /prompt returns 202.
+    h.sessionRef.current = sessionB as unknown as DaemonSessionClient;
+    admission.resolve({ promptId: 'p-a', lastEventId: 1 });
+    await vi.waitFor(() =>
+      expect(onAdmitted).toHaveBeenCalledExactlyOnceWith({ promptId: 'p-a' }),
+    );
+    expect(h.store.appendLocalUserMessage).not.toHaveBeenCalled();
+    h.activePromptsRef.current
+      .get('session-a')
+      ?.resolve?.({ stopReason: 'end_turn' });
+    await expect(pending).resolves.toEqual({ stopReason: 'end_turn' });
+  });
+
   it('keeps notices for MCP App errors before admission starts', async () => {
     const session = createMockSession('session-a');
     const error = new Error('Admission preparation failed');
@@ -434,6 +551,99 @@ describe('sendPrompt admission notices', () => {
       }),
     );
   });
+});
+
+describe('sendDetachedPrompt client registration recovery', () => {
+  it.each([true, false])(
+    'checks deletion during reattach before a second HTTP attempt ($deleted)',
+    async (deleteDuringReattach) => {
+      const resume = createDeferred<Response>();
+      const promptClientIds: Array<string | null> = [];
+      const guardedClientIds: Array<string | undefined> = [];
+      let resumeStarted = false;
+      let stale = false;
+      const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/resume')) {
+          resumeStarted = true;
+          return resume.promise;
+        }
+        if (url.endsWith('/prompt')) {
+          promptClientIds.push(
+            new Headers(init?.headers).get('X-Qwen-Client-Id'),
+          );
+          return new Response(
+            JSON.stringify(
+              promptClientIds.length === 1
+                ? { code: 'invalid_client_id', error: 'unknown client' }
+                : { promptId: 'detached-recovered', lastEventId: 0 },
+            ),
+            { status: promptClientIds.length === 1 ? 400 : 202 },
+          );
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      });
+      const session = new DaemonSessionClient({
+        client: new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+        session: {
+          sessionId: 'session-a',
+          clientId: 'client-a',
+          attached: true,
+          workspaceCwd: '/workspace',
+        },
+      });
+      const detach = vi.spyOn(session, 'detach').mockResolvedValue(undefined);
+      const { actions } = createActionsHarness();
+      const onAdmissionStarted = vi.fn();
+      const onAdmitted = vi.fn();
+      const beforeDetachedDispatch = vi.fn(async (clientId?: string) => {
+        guardedClientIds.push(clientId);
+        await Promise.resolve();
+        if (stale) {
+          throw new DOMException('Task deleted before retry', 'AbortError');
+        }
+      });
+
+      const settled = actions
+        .sendDetachedPrompt(session, 'manual run', {
+          onAdmissionStarted,
+          onAdmitted,
+          beforeDetachedDispatch,
+        })
+        .catch((error: unknown) => error);
+      await vi.waitFor(() => expect(resumeStarted).toBe(true));
+      stale = deleteDuringReattach;
+      resume.resolve(
+        new Response(
+          JSON.stringify({
+            sessionId: 'session-a',
+            clientId: 'client-recovered',
+            attached: true,
+            workspaceCwd: '/workspace',
+            state: {},
+          }),
+        ),
+      );
+
+      const result = await settled;
+      if (deleteDuringReattach) {
+        expect(result).toBeInstanceOf(Error);
+        expect(result.name).toBe('AbortError');
+        expect(promptClientIds).toEqual(['client-a']);
+        expect(onAdmissionStarted).toHaveBeenCalledOnce();
+        expect(onAdmitted).not.toHaveBeenCalled();
+      } else {
+        expect(result).toEqual({ promptId: 'detached-recovered' });
+        expect(promptClientIds).toEqual(['client-a', 'client-recovered']);
+        expect(onAdmissionStarted).toHaveBeenCalledOnce();
+        expect(onAdmitted).toHaveBeenCalledExactlyOnceWith({
+          promptId: 'detached-recovered',
+        });
+      }
+      expect(guardedClientIds).toEqual(['client-a', 'client-recovered']);
+      expect(detach).toHaveBeenCalledOnce();
+    },
+  );
 });
 
 describe('sendPrompt client registration recovery', () => {
@@ -820,6 +1030,27 @@ describe('getConnectionAfterSessionClear', () => {
         expect.objectContaining({
           prompt: [{ type: 'text', text: 'host-expanded request' }],
           _meta: { 'qwen.submittedPrompt': ' original question\n' },
+        }),
+        ...(method === 'sendPrompt' ? [expect.any(AbortSignal)] : []),
+      );
+      if (method === 'sendPrompt') await actions.cancel();
+      await pending;
+    },
+  );
+
+  it.each(['sendPrompt', 'submitPrompt'] as const)(
+    'forwards the input-history opt-out through %s',
+    async (method) => {
+      const session = createMockSession('session-a');
+      const { actions } = createActionsHarness({ session });
+      const pending = actions[method]('host command', {
+        suppressInputHistory: true,
+      });
+      await vi.waitFor(() => expect(session.submitPrompt).toHaveBeenCalled());
+      expect(session.submitPrompt).toHaveBeenCalledWith(
+        expect.objectContaining({
+          prompt: [{ type: 'text', text: 'host command' }],
+          suppressInputHistory: true,
         }),
         ...(method === 'sendPrompt' ? [expect.any(AbortSignal)] : []),
       );
@@ -2073,7 +2304,7 @@ describe('createDaemonSessionActions', () => {
       clientId: string;
     }>();
     source.client.branchSession.mockReturnValueOnce(first.promise);
-    const { actions } = createActionsHarness({
+    const { actions, pendingSessionLoadRef } = createActionsHarness({
       session: source,
     });
 
@@ -2093,7 +2324,15 @@ describe('createDaemonSessionActions', () => {
       sessionId: 'session-b',
       displayName: 'First',
       switchStarted: true,
+      switchCompleted: expect.any(Promise),
     });
+    const firstResult = await firstBranch;
+    const pendingLoad = pendingSessionLoadRef.current;
+    if (!pendingLoad) throw new Error('Expected the forwarded branch load');
+    clearTimeout(pendingLoad.timeout);
+    pendingLoad.resolve();
+    pendingSessionLoadRef.current = undefined;
+    await expect(firstResult.switchCompleted).resolves.toBe(true);
   });
 
   it('does not open a branch that resolves after its source is cleared', async () => {
@@ -2332,14 +2571,20 @@ describe('createDaemonSessionActions', () => {
       createDetachedStandaloneSession,
     });
 
+    const startupConfig = {
+      modelServiceId: 'qwen3.8-max(USE_OPENAI)',
+      reasoningEffort: 'none' as const,
+    };
     await expect(
       actions.createSession({
         sessionContext: { kind: 'standalone' },
         approvalMode: 'yolo',
+        startupConfig,
       }),
     ).resolves.toBe(standaloneRecord);
     expect(createDetachedStandaloneSession).toHaveBeenCalledWith({
       approvalMode: 'yolo',
+      startupConfig,
     });
     expect(activeSession.client.createOrAttachSession).not.toHaveBeenCalled();
     expect(getConnection()).toEqual(connection);
@@ -2466,6 +2711,102 @@ describe('createDaemonSessionActions', () => {
       expect.objectContaining({
         operation: 'create_session',
         code: 'session_limit_exceeded',
+      }),
+    );
+  });
+
+  it('marks a load-admission create failure with its daemon code', async () => {
+    const addNotice = vi.fn();
+    const createDetachedSession = vi.fn(async () => {
+      throw new DaemonHttpError(
+        503,
+        {
+          error: 'System overloaded (cpu_load)',
+          code: 'system_overloaded',
+          reason: 'cpu_load',
+          loadRatio: 2.5,
+          eventLoopLagP99Ms: 20,
+        },
+        'System overloaded (cpu_load)',
+      );
+    });
+    const { actions } = createActionsHarness({
+      connection: {
+        status: 'connected',
+        sessionContext: { kind: 'workspace', cwd: '/workspace' },
+        workspaceCwd: '/workspace',
+      },
+      addNotice,
+      createDetachedSession,
+    });
+
+    await expect(actions.createSession()).rejects.toBeInstanceOf(
+      DaemonHttpError,
+    );
+
+    expect(addNotice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: 'create_session',
+        code: 'system_overloaded',
+      }),
+    );
+  });
+
+  it('preserves a branch overload notice code and operation', async () => {
+    const addNotice = vi.fn();
+    const session = createMockSession('source-session');
+    session.client.branchSession = vi.fn(async () => {
+      throw new DaemonHttpError(
+        503,
+        {
+          error: 'System overloaded (cpu_load)',
+          code: 'system_overloaded',
+          reason: 'cpu_load',
+          loadRatio: 2.8,
+          eventLoopLagP99Ms: 42,
+        },
+        'System overloaded (cpu_load)',
+      );
+    });
+    const { actions } = createActionsHarness({ session, addNotice });
+
+    await expect(actions.branchSession()).rejects.toBeInstanceOf(
+      DaemonHttpError,
+    );
+    expect(addNotice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: 'branch_session',
+        code: 'system_overloaded',
+      }),
+    );
+  });
+
+  it('preserves a fork overload notice code and operation', async () => {
+    const addNotice = vi.fn();
+    const session = Object.assign(createMockSession('source-session'), {
+      fork: vi.fn(async () => {
+        throw new DaemonHttpError(
+          503,
+          {
+            error: 'System overloaded (cpu_load)',
+            code: 'system_overloaded',
+            reason: 'cpu_load',
+            loadRatio: 2.8,
+            eventLoopLagP99Ms: 42,
+          },
+          'System overloaded (cpu_load)',
+        );
+      }),
+    });
+    const { actions } = createActionsHarness({ session, addNotice });
+
+    await expect(actions.forkSession('write tests')).rejects.toBeInstanceOf(
+      DaemonHttpError,
+    );
+    expect(addNotice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: 'fork_session',
+        code: 'system_overloaded',
       }),
     );
   });
@@ -3065,6 +3406,10 @@ describe('createDaemonSessionActions', () => {
       expect(onSessionCreated).toHaveBeenCalledExactlyOnceWith(
         'session-b',
         undefined,
+        expect.objectContaining({
+          sessionId: 'session-b',
+          updateMetadata: expect.any(Function),
+        }),
       );
       expect(attachSession).toHaveBeenCalledOnce();
       expect(submitPrompt).toHaveBeenCalledOnce();
@@ -3346,7 +3691,11 @@ describe('createDaemonSessionActions', () => {
     });
     expect(nextSession.detach).not.toHaveBeenCalled();
     expect(onSessionAllocated).toHaveBeenCalledWith('session-b');
-    expect(onSessionCreated).toHaveBeenCalledWith('session-b', nextSession);
+    expect(onSessionCreated).toHaveBeenCalledWith(
+      'session-b',
+      nextSession,
+      nextSession,
+    );
     expect(attachSession).not.toHaveBeenCalled();
     expect(clearSession).not.toHaveBeenCalled();
     expect(sessionRef.current).toBeUndefined();
@@ -3464,7 +3813,11 @@ describe('createDaemonSessionActions', () => {
     const result = await actions.sendDetachedPrompt(
       session as unknown as DaemonSessionClient,
       'background prompt',
-      { submittedPrompt: 'background prompt', onAdmitted },
+      {
+        submittedPrompt: 'background prompt',
+        suppressInputHistory: true,
+        onAdmitted,
+      },
     );
 
     expect(result).toEqual({ promptId: 'prompt-1' });
@@ -3480,6 +3833,7 @@ describe('createDaemonSessionActions', () => {
     expect(request._meta).toEqual({
       'qwen.submittedPrompt': 'background prompt',
     });
+    expect(request).toMatchObject({ suppressInputHistory: true });
     expect(onAdmitted).toHaveBeenCalledWith({ promptId: 'prompt-1' });
     expect(session.detach).toHaveBeenCalledOnce();
     expect(store.appendLocalUserMessage).not.toHaveBeenCalled();
@@ -3947,6 +4301,128 @@ describe('createDaemonSessionActions', () => {
     expect(getConnection().models).toBeUndefined();
     expect(getConnection().currentModel).toBeUndefined();
     expect(getConnection().contextWindow).toBeUndefined();
+  });
+
+  it('passes a hydrated worktree restore into the existing pending load', async () => {
+    const restored = createMockSession('session-b', 'restore-client');
+    const restoreDetachedWorktreeSession = vi.fn(async () => restored);
+    const { actions, getConnection, pendingSessionLoadRef } =
+      createActionsHarness({ restoreDetachedWorktreeSession });
+
+    const restoredSession = await actions.restoreWorktreeSession('session-b', {
+      workspaceCwd: '/work/b',
+    });
+    expect(restoreDetachedWorktreeSession).toHaveBeenCalledExactlyOnceWith(
+      'session-b',
+      '/work/b',
+    );
+    expect(restoredSession).toBe(restored);
+
+    const load = actions.loadSession('session-b', {
+      workspaceCwd: '/work/b',
+      sessionContext: { kind: 'workspace', cwd: '/work/b' },
+      artifactCountHint: 4,
+      restoredSession,
+    });
+    expect(pendingSessionLoadRef.current).toMatchObject({
+      sessionId: 'session-b',
+      sessionContext: { kind: 'workspace', cwd: '/work/b' },
+      restoredSession,
+    });
+    expect(getConnection()).toMatchObject({
+      sessionId: 'session-b',
+      artifactCountHint: 4,
+      artifactCountHintSessionId: 'session-b',
+    });
+    expect(restored.detach).not.toHaveBeenCalled();
+
+    const pending = pendingSessionLoadRef.current;
+    pendingSessionLoadRef.current = undefined;
+    clearTimeout(pending?.timeout);
+    pending?.resolve();
+    await load;
+  });
+
+  it('dispatches a system_overloaded notice when restoreWorktreeSession fails with 503 overload', async () => {
+    const addNotice = vi.fn((notice) => notice);
+    const error = new DaemonHttpError(
+      503,
+      {
+        error: 'System overloaded (cpu_load)',
+        code: 'system_overloaded',
+        reason: 'cpu_load',
+        loadRatio: 2.8,
+        eventLoopLagP99Ms: 310,
+      },
+      'System overloaded (cpu_load)',
+    );
+    const restoreDetachedWorktreeSession = vi.fn(async () => {
+      throw error;
+    });
+    const { actions } = createActionsHarness({
+      addNotice,
+      restoreDetachedWorktreeSession,
+    });
+
+    await expect(
+      actions.restoreWorktreeSession('session-b', { workspaceCwd: '/work/b' }),
+    ).rejects.toBe(error);
+    expect(addNotice).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        operation: 'load_session',
+        code: 'system_overloaded',
+        severity: 'warning',
+        message:
+          'Restore worktree session failed: System overloaded (cpu_load)',
+        recoverable: true,
+      }),
+    );
+    expect(error).toMatchObject({ _alreadyDispatched: true });
+  });
+
+  it('does not dispatch a notice when restoreWorktreeSession fails with a non-overload error', async () => {
+    const addNotice = vi.fn((notice) => notice);
+    const error = new DaemonHttpError(
+      500,
+      { error: 'snapshot corrupt' },
+      'snapshot corrupt',
+    );
+    const restoreDetachedWorktreeSession = vi.fn(async () => {
+      throw error;
+    });
+    const { actions } = createActionsHarness({
+      addNotice,
+      restoreDetachedWorktreeSession,
+    });
+
+    await expect(
+      actions.restoreWorktreeSession('session-b', { workspaceCwd: '/work/b' }),
+    ).rejects.toBe(error);
+    expect(addNotice).not.toHaveBeenCalled();
+  });
+
+  it('detaches only an unconsumed restored client when navigation supersedes it', async () => {
+    const first = createMockSession('session-a', 'restore-a');
+    const second = createMockSession('session-b', 'restore-b');
+    const { actions, pendingSessionLoadRef } = createActionsHarness();
+
+    const firstLoad = actions.loadSession('session-a', {
+      restoredSession: first as unknown as DaemonSessionClient,
+    });
+    const secondLoad = actions.loadSession('session-b', {
+      restoredSession: second as unknown as DaemonSessionClient,
+    });
+
+    await expect(firstLoad).rejects.toMatchObject({ name: 'AbortError' });
+    expect(first.detach).toHaveBeenCalledOnce();
+    expect(second.detach).not.toHaveBeenCalled();
+    expect(pendingSessionLoadRef.current?.restoredSession).toBe(second);
+
+    const pending = pendingSessionLoadRef.current;
+    pendingSessionLoadRef.current = undefined;
+    clearTimeout(pending?.timeout);
+    pending?.resolve();
+    await secondLoad;
   });
 
   it('carries the daemon-advertised restore budget into the load request', async () => {
@@ -7097,6 +7573,141 @@ describe('createDaemonSessionActions', () => {
     }
   });
 
+  it('preserves overload coding when deferred checkpoint load is refused after publication', async () => {
+    const addNotice = vi.fn();
+    const session = createMockSession('source-session');
+    session.client.branchSession.mockResolvedValue({
+      sessionId: 'checkpoint-child',
+      displayName: 'Historical branch',
+    });
+    const { actions, pendingSessionLoadRef } = createActionsHarness({
+      addNotice,
+      session,
+    });
+    const branch = actions.branchSession({ atRecordId: 'checkpoint-1' });
+    await vi.waitFor(() => {
+      expect(pendingSessionLoadRef.current?.sessionId).toBe('checkpoint-child');
+    });
+
+    const pendingLoad = pendingSessionLoadRef.current;
+    if (!pendingLoad) throw new Error('Expected a pending checkpoint load');
+    clearTimeout(pendingLoad.timeout);
+    pendingSessionLoadRef.current = undefined;
+    pendingLoad.reject(
+      new DaemonHttpError(
+        503,
+        {
+          error: 'System overloaded (cpu_load)',
+          code: 'system_overloaded',
+          reason: 'cpu_load',
+          loadRatio: 2.8,
+          eventLoopLagP99Ms: 42,
+        },
+        'System overloaded (cpu_load)',
+      ),
+    );
+
+    await expect(branch).resolves.toMatchObject({
+      sessionId: 'checkpoint-child',
+      switchStarted: true,
+    });
+    const completion = (await branch).switchCompleted;
+    expect(completion).toBeInstanceOf(Promise);
+    await expect(completion).resolves.toBe(false);
+    await vi.waitFor(() => {
+      expect(addNotice).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          operation: 'branch_session',
+          code: 'system_overloaded',
+          severity: 'warning',
+          message: 'Branch session failed: System overloaded (cpu_load)',
+        }),
+      );
+    });
+  });
+
+  it('reports an aborted deferred checkpoint switch as incomplete', async () => {
+    const addNotice = vi.fn();
+    const session = createMockSession('source-session');
+    session.client.branchSession.mockResolvedValue({
+      sessionId: 'checkpoint-child',
+      displayName: 'Historical branch',
+    });
+    const { actions, pendingSessionLoadRef } = createActionsHarness({
+      addNotice,
+      session,
+    });
+    const branch = actions.branchSession({ atRecordId: 'checkpoint-1' });
+    await vi.waitFor(() => {
+      expect(pendingSessionLoadRef.current?.sessionId).toBe('checkpoint-child');
+    });
+
+    const pendingLoad = pendingSessionLoadRef.current;
+    if (!pendingLoad) throw new Error('Expected a pending checkpoint load');
+    clearTimeout(pendingLoad.timeout);
+    pendingSessionLoadRef.current = undefined;
+    pendingLoad.reject(new DOMException('Navigation changed', 'AbortError'));
+
+    await expect(branch).resolves.toMatchObject({
+      sessionId: 'checkpoint-child',
+      switchStarted: true,
+    });
+    await expect((await branch).switchCompleted).resolves.toBe(false);
+    expect(addNotice).not.toHaveBeenCalled();
+  });
+
+  describe('fresh-session load overload notices', () => {
+    it.each([
+      {
+        method: 'loadSession',
+        operation: 'load_session',
+        action: 'Load',
+      },
+      {
+        method: 'resumeSession',
+        operation: 'resume_session',
+        action: 'Resume',
+      },
+    ] as const)(
+      'preserves overload coding for $operation',
+      async ({ method, operation, action }) => {
+        const addNotice = vi.fn((notice) => notice);
+        const { actions, pendingSessionLoadRef } = createActionsHarness({
+          addNotice,
+        });
+        const pendingSession = actions[method]('cold-session');
+        const pendingLoad = pendingSessionLoadRef.current;
+        if (!pendingLoad) throw new Error('Expected the pending session load');
+        const error = new DaemonHttpError(
+          503,
+          {
+            error: 'System overloaded (cpu_load)',
+            code: 'system_overloaded',
+            reason: 'cpu_load',
+            loadRatio: 2.8,
+            eventLoopLagP99Ms: 42,
+          },
+          'System overloaded (cpu_load)',
+        );
+        clearTimeout(pendingLoad.timeout);
+        pendingSessionLoadRef.current = undefined;
+        pendingLoad.reject(error);
+
+        await expect(pendingSession).rejects.toBe(error);
+        expect(addNotice).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            operation,
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: `${action} session failed: System overloaded (cpu_load)`,
+            recoverable: true,
+          }),
+        );
+        expect(error).toMatchObject({ _alreadyDispatched: true });
+      },
+    );
+  });
+
   it('lets the SDK own the branch deadline instead of adding a 30s action timeout', async () => {
     vi.useFakeTimers();
     try {
@@ -7130,12 +7741,15 @@ describe('createDaemonSessionActions', () => {
         sessionId: 'session-b',
         displayName: 'Historical branch',
         switchStarted: true,
+        switchCompleted: expect.any(Promise),
       });
+      const completion = (await branch).switchCompleted;
       if (pendingSessionLoadRef.current) {
         clearTimeout(pendingSessionLoadRef.current.timeout);
         pendingSessionLoadRef.current.resolve();
         pendingSessionLoadRef.current = undefined;
       }
+      await expect(completion).resolves.toBe(true);
     } finally {
       vi.clearAllTimers();
       vi.useRealTimers();
@@ -7396,6 +8010,33 @@ describe('createDaemonSessionActions', () => {
           efforts: ['low', 'medium', 'xhigh'],
         });
       }
+    },
+  );
+
+  it.each([false, true])(
+    'updates the default preview only when the daemon seeds it (persisted=%s)',
+    async (persisted) => {
+      const session = createMockSession('session-a');
+      session.setConfigOption.mockResolvedValueOnce({
+        configOptions: reasoningConfigOptions('medium'),
+        persisted,
+      });
+      const { actions, getConnection } = createActionsHarness({
+        connection: {
+          status: 'connected',
+          sessionId: 'session-a',
+          currentModel: 'qwen3.8-max',
+          providers: workspaceProvidersStatus('low'),
+        },
+        session,
+      });
+
+      await actions.setReasoningEffort('medium', { persistIfUnset: true });
+      expect(getConnection().reasoning?.effort).toBe('medium');
+      await actions.clearSession();
+      expect(getConnection().models?.[0]?.reasoningPreview?.effort).toBe(
+        persisted ? 'medium' : 'low',
+      );
     },
   );
 
@@ -7811,6 +8452,39 @@ describe('createDaemonSessionActions', () => {
   });
 });
 
+describe('rateAssistantTurn', () => {
+  it('forwards the mark to the session client', async () => {
+    const session = createMockSession('session-a');
+    const h = createActionsHarness({ session });
+
+    await h.actions.rateAssistantTurn('prompt-1', 'up');
+
+    expect(session.rateSessionTurn).toHaveBeenCalledWith('prompt-1', 'up');
+  });
+
+  it('is a no-op without a live session', async () => {
+    const h = createActionsHarness();
+
+    await expect(
+      h.actions.rateAssistantTurn('prompt-1', 'up'),
+    ).resolves.toBeUndefined();
+  });
+
+  it('swallows failures so the local mark never depends on telemetry', async () => {
+    const session = createMockSession('session-a');
+    session.rateSessionTurn.mockRejectedValue(new Error('daemon down'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const h = createActionsHarness({ session });
+
+    await expect(
+      h.actions.rateAssistantTurn('prompt-1', 'down'),
+    ).resolves.toBeUndefined();
+
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+});
+
 function createActionsHarness(
   opts: {
     activePrompts?: Map<string, ActivePrompt>;
@@ -7821,14 +8495,22 @@ function createActionsHarness(
     onConnectionChange?: (connection: DaemonConnectionState) => void;
     createDetachedSession?: ReturnType<typeof vi.fn>;
     createDetachedStandaloneSession?: ReturnType<typeof vi.fn>;
+    restoreDetachedWorktreeSession?: ReturnType<typeof vi.fn>;
     daemonActivePromptRef?: {
       current: DaemonActivePromptState | undefined;
     };
     flushTranscript?: ReturnType<typeof vi.fn>;
-    getSnapshot?: () => { activeAssistantBlockId: string | undefined };
+    getSnapshot?: () => {
+      blocks?: readonly unknown[];
+      activeAssistantBlockId: string | undefined;
+    };
+    isEventStreamLive?: (sessionId: string) => boolean;
+    getCapabilities?: () => DaemonCapabilities | undefined;
+    acceptedPermissions?: AcceptedPermissionTracker;
     hasSessionActivePrompt?: () => boolean;
     manualSessionClearRef?: { current: boolean };
     onPromptAdmitted?: ReturnType<typeof vi.fn>;
+    onPromptSettled?: ReturnType<typeof vi.fn>;
     onContinuationAdmitted?: ReturnType<typeof vi.fn>;
     onPromptRemoved?: ReturnType<typeof vi.fn>;
     onGeneratedUiInvalidated?: ReturnType<typeof vi.fn>;
@@ -7839,6 +8521,7 @@ function createActionsHarness(
     settleRestoredActivePrompt?: ReturnType<typeof vi.fn>;
     restartEventStream?: ReturnType<typeof vi.fn>;
     session?: ReturnType<typeof createMockSession>;
+    getSessionAdapter?: () => WebShellSessionAdapter | undefined;
     setAttachSessionNonce?: ReturnType<typeof vi.fn>;
     setRestoreSessionId?: ReturnType<typeof vi.fn>;
     setRestoreSessionContext?: ReturnType<typeof vi.fn>;
@@ -7889,6 +8572,7 @@ function createActionsHarness(
   const actions = createDaemonSessionActions({
     store: store as never,
     sessionRef,
+    getSessionAdapter: opts.getSessionAdapter,
     activePromptsRef,
     settledPromptsRef,
     pendingSessionLoadRef,
@@ -7917,6 +8601,10 @@ function createActionsHarness(
             'detached-standalone-session',
           ) as unknown as DaemonSessionClient,
       )) as () => Promise<DaemonSessionClient>,
+    restoreDetachedWorktreeSession: (opts.restoreDetachedWorktreeSession ??
+      vi.fn(async (sessionId: string) =>
+        createMockSession(sessionId),
+      )) as () => Promise<DaemonSessionClient>,
     getDefaultSessionContext:
       opts.getDefaultSessionContext ?? (() => undefined),
     getClient: opts.getClient,
@@ -7926,9 +8614,15 @@ function createActionsHarness(
     hasSessionActivePrompt: opts.hasSessionActivePrompt ?? (() => false),
     resetCurrentSessionActivePrompt: vi.fn(),
     restartEventStream: opts.restartEventStream ?? vi.fn(),
+    isEventStreamLive:
+      opts.isEventStreamLive ?? (() => connection.status === 'connected'),
+    getCapabilities: opts.getCapabilities ?? (() => connection.capabilities),
+    acceptedPermissions:
+      opts.acceptedPermissions ?? createAcceptedPermissionTracker(),
     addNotice: opts.addNotice ?? vi.fn(),
     clearLiveJournalRepair: opts.clearLiveJournalRepair,
     onPromptAdmitted: opts.onPromptAdmitted,
+    onPromptSettled: opts.onPromptSettled,
     onContinuationAdmitted: opts.onContinuationAdmitted,
     onPromptRemoved: opts.onPromptRemoved,
     onGeneratedUiInvalidated: opts.onGeneratedUiInvalidated,
@@ -8042,6 +8736,7 @@ function createMockSession(
     context: vi.fn(async () => contextStatus(sessionId)),
     detach: vi.fn(async () => undefined),
     setModel: vi.fn(async () => ({})),
+    rateSessionTurn: vi.fn(async () => ({ recorded: true })),
     setConfigOption: vi.fn(async (_configId: string, value: string) => ({
       configOptions: reasoningConfigOptions(value),
       persisted: false,
@@ -8683,6 +9378,7 @@ describe('model catalog refresh', () => {
       );
       expect(h.workspace.reloadModelProviders).toHaveBeenCalledWith({
         clientId: 'client-session-a',
+        refreshModels: true,
       });
       expect(
         h.workspace.reloadModelProviders.mock.invocationCallOrder[0],
@@ -8695,6 +9391,69 @@ describe('model catalog refresh', () => {
       expect(h.session.setModel).not.toHaveBeenCalled();
     },
   );
+
+  it('keeps refreshed API Key choices usable after subscription discovery fails', async () => {
+    const h = setup();
+    const warning = 'Subscription catalog unavailable';
+    const result = { status: 'applied', modelCatalogWarning: warning };
+    h.workspace.reloadModelProviders.mockResolvedValue(result);
+    await expect(h.actions.refreshModels()).resolves.toBeUndefined();
+    expect(h.session.context).toHaveBeenCalledOnce();
+    expect(h.workspace.workspaceProviders).toHaveBeenCalledOnce();
+    expect(h.getConnection().models?.map((model) => model.id)).toEqual([
+      'old-model',
+      'new-model',
+    ]);
+  });
+
+  it('reports a discovery warning without treating the configured subscription choice as removed', async () => {
+    const session = createMockSession('session-a');
+    const workspace = session.client.workspaceByCwd();
+    session.client.workspaceByCwd.mockReturnValue(workspace);
+    const warning = 'Subscription catalog unavailable';
+    const result = { status: 'applied', modelCatalogWarning: warning };
+    workspace.reloadModelProviders.mockResolvedValue(result);
+    workspace.workspaceProviders.mockResolvedValue({
+      v: 1,
+      initialized: true,
+      workspaceCwd: '/workspace',
+      providers: [],
+      current: {
+        authType: 'qwen-subscription',
+        modelId: 'missing-subscription',
+      },
+    });
+    const context = contextStatus('session-a');
+    context.state.models = {
+      currentModelId: 'missing-subscription',
+      availableModels: [],
+    };
+    session.context.mockResolvedValue(context);
+    const addNotice = vi.fn();
+    const h = createActionsHarness({
+      session,
+      addNotice,
+      connection: {
+        status: 'connected',
+        sessionId: 'session-a',
+        workspaceCwd: '/workspace',
+        currentModel: 'missing-subscription',
+        models: [
+          {
+            id: 'missing-subscription',
+            label: 'Subscription',
+            authType: 'qwen-subscription',
+          },
+        ],
+      },
+    });
+    await expect(h.actions.refreshModels()).resolves.toBeUndefined();
+    expect(h.getConnection().models).toEqual([]);
+    expect(h.getConnection().currentModel).toBe('missing-subscription');
+    expect(addNotice).toHaveBeenCalledWith(
+      expect.objectContaining({ severity: 'warning', message: warning }),
+    );
+  });
 
   it('applies refresh across an equivalent same-session context replacement', async () => {
     const h = setup();
@@ -9536,4 +10295,692 @@ describe('Workflow mode actions', () => {
       expect(h.session.context).not.toHaveBeenCalled();
     },
   );
+});
+
+describe('sendPrompt idempotent admission auto-retry', () => {
+  it('retries transient admission errors silently with the same idempotencyKey and attachments', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = createMockSession('session-a');
+      session.submitPrompt
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockRejectedValueOnce(
+          new DaemonHttpError(503, undefined, 'gateway unavailable'),
+        )
+        .mockResolvedValueOnce({
+          promptId: 'prompt-deduped',
+          lastEventId: 1,
+          deduplicated: true,
+        });
+      const onAdmissionStarted = vi.fn();
+      const { actions, activePromptsRef } = createActionsHarness({
+        session,
+        connection: {
+          status: 'connected',
+          workspaceCwd: '/workspace',
+          capabilities: {
+            v: 1,
+            mode: 'http-bridge',
+            features: ['session_attachments'],
+            modelServices: [],
+          },
+        },
+      });
+      const onAdmitted = vi.fn(() => {
+        queueMicrotask(() => {
+          activePromptsRef.current
+            .get('session-a')
+            ?.resolve?.({ stopReason: 'end_turn' });
+        });
+      });
+
+      const pending = actions.sendPrompt('look', {
+        idempotencyKey: 'idem-key-1',
+        images: [{ data: 'AQID', mimeType: 'image/png' }],
+        onAdmissionStarted,
+        onAdmitted,
+      });
+
+      await vi.waitFor(() =>
+        expect(session.submitPrompt).toHaveBeenCalledTimes(1),
+      );
+      await vi.advanceTimersByTimeAsync(400);
+      await vi.waitFor(() =>
+        expect(session.submitPrompt).toHaveBeenCalledTimes(2),
+      );
+      await vi.advanceTimersByTimeAsync(1200);
+      await expect(pending).resolves.toEqual({ stopReason: 'end_turn' });
+
+      expect(session.uploadAttachment).toHaveBeenCalledTimes(1);
+      expect(session.removeAttachment).not.toHaveBeenCalled();
+      expect(onAdmissionStarted).toHaveBeenCalledTimes(1);
+      expect(onAdmitted).toHaveBeenCalledWith({ promptId: 'prompt-deduped' });
+      expect(session.submitPrompt).toHaveBeenCalledTimes(3);
+      for (const call of session.submitPrompt.mock.calls) {
+        expect(call[0]).toMatchObject({ idempotencyKey: 'idem-key-1' });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([400, 403, 413, 429])(
+    'does not retry definite HTTP %s rejection and removes uploaded attachments',
+    async (status) => {
+      vi.useFakeTimers();
+      try {
+        const session = createMockSession('session-a');
+        session.submitPrompt.mockRejectedValueOnce(
+          new DaemonHttpError(status, undefined, `HTTP ${status}`),
+        );
+        const { actions } = createActionsHarness({
+          session,
+          connection: {
+            status: 'connected',
+            workspaceCwd: '/workspace',
+            capabilities: {
+              v: 1,
+              mode: 'http-bridge',
+              features: ['session_attachments'],
+              modelServices: [],
+            },
+          },
+        });
+
+        await expect(
+          actions.sendPrompt('look', {
+            idempotencyKey: 'idem-key-definite',
+            images: [{ data: 'AQID', mimeType: 'image/png' }],
+          }),
+        ).rejects.toThrow(`HTTP ${status}`);
+
+        expect(session.submitPrompt).toHaveBeenCalledTimes(1);
+        expect(session.removeAttachment).toHaveBeenCalledWith('image.png');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('cancels retry backoff immediately when actions.cancel() is called', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = createMockSession('session-a');
+      session.submitPrompt.mockRejectedValueOnce(
+        new TypeError('Failed to fetch'),
+      );
+      const { actions } = createActionsHarness({ session });
+
+      const pending = actions.sendPrompt('hello', {
+        idempotencyKey: 'idem-key-cancel',
+      });
+
+      await vi.waitFor(() =>
+        expect(session.submitPrompt).toHaveBeenCalledTimes(1),
+      );
+      await actions.cancel();
+      await expect(pending).resolves.toEqual({ stopReason: 'cancelled' });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(session.submitPrompt).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps uploaded attachments and appends local block when all retries fail', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = createMockSession('session-a');
+      session.submitPrompt.mockRejectedValue(new TypeError('Failed to fetch'));
+      const { actions, store } = createActionsHarness({
+        session,
+        connection: {
+          status: 'connected',
+          workspaceCwd: '/workspace',
+          capabilities: {
+            v: 1,
+            mode: 'http-bridge',
+            features: ['session_attachments'],
+            modelServices: [],
+          },
+        },
+      });
+
+      const pending = actions.sendPrompt('look', {
+        idempotencyKey: 'idem-key-exhaust',
+        images: [{ data: 'AQID', mimeType: 'image/png' }],
+      });
+      const rejection = pending.catch((error: unknown) => error);
+
+      await vi.waitFor(() =>
+        expect(session.submitPrompt).toHaveBeenCalledTimes(1),
+      );
+      await vi.advanceTimersByTimeAsync(400);
+      await vi.waitFor(() =>
+        expect(session.submitPrompt).toHaveBeenCalledTimes(2),
+      );
+      await vi.advanceTimersByTimeAsync(1200);
+
+      expect(await rejection).toMatchObject({ message: 'Failed to fetch' });
+      expect(session.submitPrompt).toHaveBeenCalledTimes(3);
+      expect(session.removeAttachment).not.toHaveBeenCalled();
+      expect(store.appendLocalUserMessage).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retains a failed adapter submission without replaying it and separates admission from turn settlement', async () => {
+    const session = Object.assign(createMockSession('sa-prompt'), {
+      restoreStrategy: { kind: 'standalone' as const },
+      waitForEventStream: vi.fn().mockResolvedValue(undefined),
+    });
+    const submitPrompt = vi.fn<WebShellSessionAdapter['submitPrompt']>();
+    const sessionAdapter: WebShellSessionAdapter = {
+      createClient: () => session.client as unknown as DaemonClient,
+      create: async () => session as unknown as DaemonSessionClient,
+      load: async () => session as unknown as DaemonSessionClient,
+      submitPrompt,
+    };
+    const addNotice = vi.fn();
+    const onPromptSettled = vi.fn(() => true);
+    const { actions, activePromptsRef, store } = createActionsHarness({
+      session,
+      getSessionAdapter: () => sessionAdapter,
+      addNotice,
+      onPromptSettled,
+      connection: {
+        status: 'connected',
+        sessionId: 'sa-prompt',
+        sessionContext: { kind: 'standalone' },
+      },
+    });
+
+    const onAdmissionStarted = vi.fn();
+    submitPrompt.mockRejectedValueOnce(new Error('Failed to fetch'));
+    await expect(
+      actions.sendPrompt('keep this prompt', {
+        idempotencyKey: 'idem-adapter-admission',
+        onAdmissionStarted,
+      }),
+    ).rejects.toThrow('Failed to fetch');
+    expect(onAdmissionStarted).toHaveBeenCalledOnce();
+    expect(submitPrompt).toHaveBeenCalledOnce();
+    expect(store.appendLocalUserMessage).toHaveBeenCalledWith(
+      'keep this prompt',
+      [],
+      undefined,
+      [],
+    );
+    submitPrompt.mockClear();
+    store.appendLocalUserMessage.mockClear();
+    addNotice.mockClear();
+
+    const failing = createDeferred<void>();
+    submitPrompt.mockResolvedValueOnce({
+      promptId: 'p-fail',
+      completion: failing.promise,
+    });
+    const failedTurn = actions.sendPrompt('hello', {
+      idempotencyKey: 'idem-adapter',
+    });
+    await vi.waitFor(() =>
+      expect(activePromptsRef.current.get('sa-prompt')?.reject).toBeDefined(),
+    );
+    failing.reject(new Error('stream interrupted'));
+
+    await expect(failedTurn).rejects.toThrow('stream interrupted');
+    expect(onPromptSettled).toHaveBeenCalledWith(
+      expect.objectContaining({ promptId: 'p-fail', outcome: 'failed' }),
+    );
+    expect(submitPrompt).toHaveBeenCalledTimes(1);
+    expect(store.appendLocalUserMessage).not.toHaveBeenCalled();
+    expect(addNotice).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: 'send_prompt' }),
+    );
+
+    const hanging = createDeferred<void>();
+    submitPrompt.mockResolvedValueOnce({
+      promptId: 'p-ok',
+      completion: hanging.promise,
+    });
+    const okTurn = actions.sendPrompt('follow up');
+    await vi.waitFor(() =>
+      expect(activePromptsRef.current.get('sa-prompt')?.resolve).toBeDefined(),
+    );
+    activePromptsRef.current
+      .get('sa-prompt')
+      ?.resolve?.({ stopReason: 'end_turn' });
+
+    await expect(okTurn).resolves.toEqual({ stopReason: 'end_turn' });
+    hanging.reject(new Error('late close'));
+    await Promise.resolve();
+    expect(onPromptSettled).toHaveBeenCalledTimes(1);
+
+    const cancelled = Promise.withResolvers<void>();
+    submitPrompt.mockResolvedValueOnce({
+      promptId: 'p-cancelled',
+      completion: cancelled.promise,
+    });
+    const cancelledTurn = actions.sendPrompt('stop this turn');
+    await vi.waitFor(() =>
+      expect(activePromptsRef.current.get('sa-prompt')?.promptId).toBe(
+        'p-cancelled',
+      ),
+    );
+    activePromptsRef.current.get('sa-prompt')!.controller.abort();
+    await expect(cancelledTurn).resolves.toEqual({ stopReason: 'cancelled' });
+    expect(onPromptSettled).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        promptId: 'p-cancelled',
+        outcome: 'cancelled',
+      }),
+    );
+    cancelled.resolve();
+
+    const queued = Promise.withResolvers<void>();
+    submitPrompt.mockResolvedValueOnce({
+      promptId: 'p-queued',
+      completion: queued.promise,
+    });
+    await expect(actions.submitPrompt('queued prompt')).resolves.toEqual({
+      promptId: 'p-queued',
+    });
+    store.dispatch.mockClear();
+    queued.resolve();
+    await vi.waitFor(() =>
+      expect(onPromptSettled).toHaveBeenLastCalledWith(
+        expect.objectContaining({ promptId: 'p-queued', outcome: 'completed' }),
+      ),
+    );
+    expect(store.dispatch).toHaveBeenCalledWith({
+      type: 'assistant.done',
+      reason: 'end_turn',
+    });
+  });
+
+  it('detaches an adapter session at admission while its turn is still pending', async () => {
+    const session = Object.assign(createMockSession('sa-detached'), {
+      restoreStrategy: { kind: 'standalone' as const },
+    });
+    const completion = createDeferred<void>();
+    const addNotice = vi.fn();
+    const { actions } = createActionsHarness({
+      addNotice,
+      getSessionAdapter: () => ({
+        createClient: () => session.client as unknown as DaemonClient,
+        create: async () => session as unknown as DaemonSessionClient,
+        load: async () => session as unknown as DaemonSessionClient,
+        submitPrompt: async () => ({
+          promptId: 'p-detached',
+          completion: completion.promise,
+        }),
+      }),
+    });
+
+    const result = actions.sendDetachedPrompt(
+      session as unknown as DaemonSessionClient,
+      'continue after navigation',
+    );
+    try {
+      await vi.waitFor(() => expect(session.detach).toHaveBeenCalledOnce());
+      await expect(result).resolves.toEqual({ promptId: 'p-detached' });
+      expect(addNotice).not.toHaveBeenCalled();
+    } finally {
+      completion.resolve(undefined);
+    }
+  });
+
+  it('resolves a pending permission locally and wakes SSE reconnect when accepted while disconnected', async () => {
+    const respondToSessionPermission = vi.fn(async () => true);
+    const session = Object.assign(createMockSession('session-disc'), {
+      clientId: 'client-disc',
+      respondToSessionPermission,
+    });
+    const flushTranscript = vi.fn();
+    const restartEventStream = vi.fn();
+    const { actions, store } = createActionsHarness({
+      session,
+      connection: {
+        status: 'disconnected',
+        sessionId: 'session-disc',
+        workspaceCwd: '/workspace',
+      },
+      flushTranscript,
+      restartEventStream,
+      getSnapshot: () => ({
+        blocks: [
+          {
+            id: 'perm-block-1',
+            kind: 'permission',
+            requestId: 'ask-1',
+            title: 'Ask user 1 question',
+            options: [],
+          },
+        ],
+        activeAssistantBlockId: undefined,
+      }),
+    });
+
+    await expect(
+      actions.submitPermission('ask-1', 'allow-once', { '0': 'Option A' }),
+    ).resolves.toBe(true);
+
+    expect(flushTranscript).toHaveBeenCalledTimes(1);
+    expect(store.dispatch).toHaveBeenCalledWith({
+      type: 'permission.resolved',
+      requestId: 'ask-1',
+      outcome: 'selected:allow-once',
+      voterClientId: 'client-disc',
+    });
+    expect(restartEventStream).toHaveBeenCalledWith('session-disc');
+  });
+
+  it('wakes SSE reconnect without resolving locally when a disconnected permission vote returns 404 (false)', async () => {
+    const respondToSessionPermission = vi.fn(async () => false);
+    const session = Object.assign(createMockSession('session-404'), {
+      clientId: 'client-404',
+      respondToSessionPermission,
+    });
+    const restartEventStream = vi.fn();
+    const { actions, store } = createActionsHarness({
+      session,
+      connection: {
+        status: 'disconnected',
+        sessionId: 'session-404',
+        workspaceCwd: '/workspace',
+      },
+      restartEventStream,
+      getSnapshot: () => ({
+        blocks: [
+          {
+            id: 'perm-block-1',
+            kind: 'permission',
+            requestId: 'ask-stale',
+            title: 'Ask user 1 question',
+            options: [],
+          },
+        ],
+        activeAssistantBlockId: undefined,
+      }),
+    });
+
+    await expect(
+      actions.submitPermission('ask-stale', 'allow-once', { '0': 'A' }),
+    ).resolves.toBe(false);
+
+    expect(store.dispatch).not.toHaveBeenCalled();
+    expect(restartEventStream).toHaveBeenCalledWith('session-404');
+  });
+
+  it('records accepted permission without local dispatch while SSE is live and skips local resolve on session switch', async () => {
+    const first = createDeferred<boolean>();
+    const sessionA = Object.assign(createMockSession('session-live'), {
+      clientId: 'client-live',
+      respondToSessionPermission: vi.fn(() => first.promise),
+    });
+    const restartEventStream = vi.fn();
+    const acceptedPermissions = createAcceptedPermissionTracker();
+    const pendingBlocks = [
+      {
+        id: 'perm-block-1',
+        kind: 'permission',
+        requestId: 'ask-live',
+        title: 'Ask user 1 question',
+        options: [],
+      },
+    ];
+    const { actions, store, sessionRef } = createActionsHarness({
+      session: sessionA,
+      connection: {
+        status: 'connected',
+        sessionId: 'session-live',
+        workspaceCwd: '/workspace',
+      },
+      isEventStreamLive: () => true,
+      acceptedPermissions,
+      restartEventStream,
+      getSnapshot: () => ({
+        blocks: pendingBlocks,
+        activeAssistantBlockId: undefined,
+      }),
+    });
+
+    const liveSubmit = actions.respondToPermission('ask-live', {
+      outcome: { outcome: 'cancelled' },
+    });
+    first.resolve(true);
+    await expect(liveSubmit).resolves.toBe(true);
+
+    expect(store.dispatch).not.toHaveBeenCalled();
+    expect(restartEventStream).not.toHaveBeenCalled();
+
+    // If SSE later drops without delivering permission_resolved, reconcile resolves it.
+    expect(acceptedPermissions.reconcile('session-live', store as never)).toBe(
+      1,
+    );
+    expect(store.dispatch).toHaveBeenCalledWith({
+      type: 'permission.resolved',
+      requestId: 'ask-live',
+      outcome: 'cancelled',
+      voterClientId: 'client-live',
+    });
+
+    // Session switch while POST is in flight must not mutate the new session.
+    store.dispatch.mockClear();
+    const second = createDeferred<boolean>();
+    sessionA.respondToSessionPermission.mockReturnValueOnce(second.promise);
+    const inFlight = actions.submitPermission('ask-live', 'allow-once');
+    sessionRef.current = createMockSession('session-other') as never;
+    second.resolve(true);
+    await expect(inFlight).resolves.toBe(true);
+    expect(store.dispatch).not.toHaveBeenCalled();
+    expect(restartEventStream).not.toHaveBeenCalled();
+  });
+
+  it('does not resolve a disconnected permission vote already flagged as a consensus partial vote', async () => {
+    const session = Object.assign(createMockSession('session-consensus'), {
+      clientId: 'client-consensus',
+      respondToSessionPermission: vi.fn(async () => true),
+    });
+    const acceptedPermissions = createAcceptedPermissionTracker();
+    acceptedPermissions.observeEvent('session-consensus', {
+      v: 1,
+      type: 'permission_partial_vote',
+      data: { requestId: 'perm-q', votesReceived: 1, votesNeeded: 1 },
+    } as never);
+    const restartEventStream = vi.fn();
+    const { actions, store } = createActionsHarness({
+      session,
+      connection: {
+        status: 'disconnected',
+        sessionId: 'session-consensus',
+        workspaceCwd: '/workspace',
+      },
+      acceptedPermissions,
+      restartEventStream,
+      getSnapshot: () => ({
+        blocks: [
+          {
+            id: 'perm-block-q',
+            kind: 'permission',
+            requestId: 'perm-q',
+            title: 'Consensus approval',
+            options: [],
+          },
+        ],
+        activeAssistantBlockId: undefined,
+      }),
+    });
+
+    await expect(
+      actions.submitPermission('perm-q', 'allow-once'),
+    ).resolves.toBe(true);
+
+    expect(store.dispatch).not.toHaveBeenCalled();
+    expect(restartEventStream).toHaveBeenCalledWith('session-consensus');
+  });
+
+  it('holds disconnected consensus selection votes without a prior partial-vote frame, while still resolving voter cancellations', async () => {
+    const session = Object.assign(createMockSession('session-consensus-pol'), {
+      clientId: 'client-consensus-pol',
+      respondToSessionPermission: vi.fn(async () => true),
+    });
+    const acceptedPermissions = createAcceptedPermissionTracker();
+    const restartEventStream = vi.fn();
+    const { actions, store } = createActionsHarness({
+      session,
+      connection: {
+        status: 'disconnected',
+        sessionId: 'session-consensus-pol',
+        workspaceCwd: '/workspace',
+        capabilities: {
+          v: 1,
+          mode: 'http-bridge',
+          features: ['session_events', 'permission_vote'],
+          modelServices: [],
+          policy: { permission: 'consensus' },
+        },
+      },
+      acceptedPermissions,
+      restartEventStream,
+      getSnapshot: () => ({
+        blocks: [
+          {
+            id: 'perm-block-pol',
+            kind: 'permission',
+            requestId: 'perm-pol',
+            title: 'Consensus approval',
+            options: [],
+          },
+        ],
+        activeAssistantBlockId: undefined,
+      }),
+    });
+
+    // Selection under consensus policy must NOT clear locally while disconnected,
+    // even when no permission_partial_vote frame was ever received, and must still
+    // wake the reconnect loop.
+    await expect(
+      actions.submitPermission('perm-pol', 'allow-once'),
+    ).resolves.toBe(true);
+    expect(store.dispatch).not.toHaveBeenCalled();
+    expect(restartEventStream).toHaveBeenCalledWith('session-consensus-pol');
+    expect(
+      acceptedPermissions.reconcile('session-consensus-pol', store as never),
+    ).toBe(0);
+
+    // Voter cancellation always resolves immediately under consensus policy.
+    restartEventStream.mockClear();
+    await expect(
+      actions.respondToPermission('perm-pol', {
+        outcome: { outcome: 'cancelled' },
+      }),
+    ).resolves.toBe(true);
+    expect(store.dispatch).toHaveBeenCalledWith({
+      type: 'permission.resolved',
+      requestId: 'perm-pol',
+      outcome: 'cancelled',
+      voterClientId: 'client-consensus-pol',
+    });
+    expect(restartEventStream).toHaveBeenCalledWith('session-consensus-pol');
+  });
+
+  it('resolves voter cancellations after a previously observed permission_partial_vote in both disconnected and live-drop flows', async () => {
+    const session = Object.assign(createMockSession('session-cancel-pv'), {
+      clientId: 'client-cancel-pv',
+      respondToSessionPermission: vi.fn(async () => true),
+    });
+    const acceptedPermissions = createAcceptedPermissionTracker();
+    acceptedPermissions.observeEvent('session-cancel-pv', {
+      v: 1,
+      type: 'permission_partial_vote',
+      data: { requestId: 'perm-pv-1', votesReceived: 1, votesNeeded: 1 },
+    } as never);
+    acceptedPermissions.observeEvent('session-cancel-pv', {
+      v: 1,
+      type: 'permission_partial_vote',
+      data: { requestId: 'perm-pv-2', votesReceived: 1, votesNeeded: 1 },
+    } as never);
+
+    let live = false;
+    const restartEventStream = vi.fn();
+    const { actions, store } = createActionsHarness({
+      session,
+      connection: {
+        status: 'disconnected',
+        sessionId: 'session-cancel-pv',
+        workspaceCwd: '/workspace',
+        capabilities: {
+          v: 1,
+          mode: 'http-bridge',
+          features: ['session_events', 'permission_vote'],
+          modelServices: [],
+          policy: { permission: 'consensus' },
+        },
+      },
+      isEventStreamLive: () => live,
+      acceptedPermissions,
+      restartEventStream,
+      getSnapshot: () => ({
+        blocks: [
+          {
+            id: 'perm-block-pv-1',
+            kind: 'permission',
+            requestId: 'perm-pv-1',
+            title: 'Consensus prompt 1',
+            options: [],
+          },
+          {
+            id: 'perm-block-pv-2',
+            kind: 'permission',
+            requestId: 'perm-pv-2',
+            title: 'Consensus prompt 2',
+            options: [],
+          },
+        ],
+        activeAssistantBlockId: undefined,
+      }),
+    });
+
+    // Disconnected cancel after observing another voter's partial_vote must resolve immediately.
+    await expect(
+      actions.respondToPermission('perm-pv-1', {
+        outcome: { outcome: 'cancelled' },
+      }),
+    ).resolves.toBe(true);
+    expect(store.dispatch).toHaveBeenCalledWith({
+      type: 'permission.resolved',
+      requestId: 'perm-pv-1',
+      outcome: 'cancelled',
+      voterClientId: 'client-cancel-pv',
+    });
+    expect(
+      acceptedPermissions.isPartialVote('session-cancel-pv', 'perm-pv-1'),
+    ).toBe(false);
+    expect(restartEventStream).toHaveBeenCalledWith('session-cancel-pv');
+
+    // Live cancel after partial_vote must be recorded and reconcile if the stream drops.
+    store.dispatch.mockClear();
+    restartEventStream.mockClear();
+    live = true;
+    await expect(
+      actions.respondToPermission('perm-pv-2', {
+        outcome: { outcome: 'cancelled' },
+      }),
+    ).resolves.toBe(true);
+    expect(store.dispatch).not.toHaveBeenCalled();
+    expect(
+      acceptedPermissions.isPartialVote('session-cancel-pv', 'perm-pv-2'),
+    ).toBe(false);
+    expect(
+      acceptedPermissions.reconcile('session-cancel-pv', store as never),
+    ).toBe(1);
+    expect(store.dispatch).toHaveBeenCalledWith({
+      type: 'permission.resolved',
+      requestId: 'perm-pv-2',
+      outcome: 'cancelled',
+      voterClientId: 'client-cancel-pv',
+    });
+  });
 });

@@ -10,13 +10,15 @@ import type {
   DaemonClientOptions,
   DaemonTransport,
 } from '@qwen-code/sdk/daemon';
+import {
+  ServiceUnavailableError,
+  type ServiceAvailabilityController,
+  type ServiceAvailabilityState,
+} from '../utils/service-availability.js';
 
-export type DaemonAvailabilityState =
-  | 'available'
-  | 'unavailable'
-  | 'auth-required';
+export type DaemonAvailabilityState = ServiceAvailabilityState;
 
-export class DaemonUnavailableError extends Error {
+export class DaemonUnavailableError extends ServiceUnavailableError {
   constructor() {
     super('The daemon is unavailable. Automatic refresh is paused.');
     this.name = 'DaemonUnavailableError';
@@ -83,7 +85,7 @@ function retryAfterMsFrom(response: Response): number | undefined {
 }
 
 /** One recovery loop for all requests owned by an active daemon connection. */
-export class DaemonAvailability {
+export class DaemonAvailability implements ServiceAvailabilityController {
   private state: DaemonAvailabilityState = 'available';
   private listeners = new Set<() => void>();
   private timer?: ReturnType<typeof setTimeout>;
@@ -208,11 +210,18 @@ export class DaemonAvailability {
         );
         return response;
       } catch (error) {
+        const request = input instanceof Request ? input : undefined;
+        const method = init?.method ?? request?.method ?? 'GET';
+        const [path] = (request?.url ?? String(input)).split(/[?#]/, 1);
+        const inputHistoryRead =
+          method.toUpperCase() === 'GET' &&
+          /\/(?:workspace|workspaces\/[^/]+)\/input-history\/?$/.test(path);
+        // A best-effort history read needs a health check before pausing session actions.
         this.reportFailure(
           error,
           init?.signal ?? undefined,
           generation,
-          'fetch',
+          inputHistoryRead ? 'consumer' : 'fetch',
         );
         throw error;
       }

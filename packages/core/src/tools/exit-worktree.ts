@@ -29,7 +29,12 @@ import {
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { isNodeError } from '../utils/errors.js';
+import {
+  extractWorktreeFromPath,
+  parseWorktreeRoot,
+} from '../utils/worktree-root.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { raceWithAbort } from '../utils/race-with-abort.js';
 
 const debugLogger = createDebugLogger('EXIT_WORKTREE');
 
@@ -115,12 +120,14 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
    * to the base info-type since it is non-destructive.
    */
   override async getConfirmationDetails(
-    _abortSignal: AbortSignal,
+    signal: AbortSignal,
   ): Promise<ToolCallConfirmationDetails> {
     if (this.params.action !== 'remove') {
-      return super.getConfirmationDetails(_abortSignal);
+      return super.getConfirmationDetails(signal);
     }
-    const target = await this.resolveConfirmationTarget();
+    const target = await raceWithAbort(signal, () =>
+      this.resolveConfirmationTarget(),
+    );
     const worktreePath = target.worktreePath;
     const branch = target.branch;
     const command =
@@ -140,7 +147,8 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
     return details;
   }
 
-  async execute(_signal: AbortSignal): Promise<ToolResult> {
+  async execute(signal: AbortSignal): Promise<ToolResult> {
+    signal.throwIfAborted();
     // Mirror `enter_worktree`: anchor at the repo top-level so we look
     // for the worktree under the same directory it was created in.
     // Otherwise launching `qwen` from a subdirectory of a monorepo would
@@ -148,10 +156,23 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
     // which never exists, and every call would return "Worktree not
     // found" even when the worktree is alive.
     const cwd = this.config.getTargetDir();
-    const probe = new GitWorktreeService(cwd);
-    const projectRoot = (await probe.getRepoTopLevel()) ?? cwd;
+    let worktreeRoot: string;
+    try {
+      worktreeRoot = parseWorktreeRoot(
+        this.config.getWorktreeRoot?.(),
+      ).normalized;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      debugLogger.warn(`exit_worktree: invalid worktree.root: ${reason}`);
+      return errorResult(`Invalid worktree.root setting: ${reason}`);
+    }
+    const probe = new GitWorktreeService(cwd, { worktreeRoot });
+    const projectRoot =
+      (await raceWithAbort(signal, () => probe.getRepoTopLevel())) ?? cwd;
     let service =
-      projectRoot === cwd ? probe : new GitWorktreeService(projectRoot);
+      projectRoot === cwd
+        ? probe
+        : new GitWorktreeService(projectRoot, { worktreeRoot });
 
     let worktreePath = service.getUserWorktreePath(this.params.name);
     let branch = worktreeBranchForSlug(this.params.name);
@@ -166,15 +187,18 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
     // making it impossible to diagnose a real filesystem problem.
     let exists = false;
     try {
-      exists = await isDirectory(worktreePath);
+      exists = await raceWithAbort(signal, () => isDirectory(worktreePath));
     } catch (error) {
+      signal.throwIfAborted();
       debugLogger.warn(`exit_worktree: cannot stat ${worktreePath}: ${error}`);
       return errorResult(
         `Cannot access worktree at ${worktreePath} (${error instanceof Error ? error.message : String(error)}).`,
       );
     }
     if (!exists) {
-      const resolved = await this.resolveCurrentSessionWorktree();
+      const resolved = await raceWithAbort(signal, () =>
+        this.resolveCurrentSessionWorktree(worktreeRoot),
+      );
       if (resolved) {
         service = resolved.service;
         worktreePath = resolved.worktreePath;
@@ -182,12 +206,11 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
         currentWorktreeSession = resolved.session;
         exists = true;
       } else {
-        const current = await resolveManagedWorktreeFromCwd(
-          cwd,
-          this.params.name,
+        const current = await raceWithAbort(signal, () =>
+          resolveManagedWorktreeFromCwd(cwd, this.params.name, worktreeRoot),
         );
         if (current) {
-          service = new GitWorktreeService(current.repoRoot);
+          service = new GitWorktreeService(current.repoRoot, { worktreeRoot });
           worktreePath = current.worktreePath;
           branch = worktreeBranchForSlug(this.params.name);
           currentSessionInWorktree = true;
@@ -236,7 +259,9 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
     //    those as "owner unknown" and allow removal (matches prior
     //    behaviour) but log so operators can see when the guard is
     //    bypassed.
-    const markerOutcome = await readWorktreeSessionMarkerOutcome(worktreePath);
+    const markerOutcome = await raceWithAbort(signal, () =>
+      readWorktreeSessionMarkerOutcome(worktreePath),
+    );
     const currentSessionId = this.config.getSessionId();
     if (markerOutcome.state === 'inconclusive') {
       // The marker changed identity (or vanished) mid-read — a concurrent
@@ -252,7 +277,9 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
     const owner =
       markerOutcome.state === 'owned' ? markerOutcome.sessionId : null;
     if (owner !== null && owner !== currentSessionId) {
-      currentWorktreeSession ??= await this.readCurrentWorktreeSession();
+      currentWorktreeSession ??= await raceWithAbort(signal, () =>
+        this.readCurrentWorktreeSession(),
+      );
       // A sidecar carrying `supersededBy` is proof the marker is *not* stale:
       // the worktree-reset transfer deliberately retains the superseded
       // sidecar with the same slug and path, so without this term the hatch
@@ -262,20 +289,20 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
         currentWorktreeSession?.slug === this.params.name &&
         currentWorktreeSession.supersededBy === undefined &&
         samePath(currentWorktreeSession.worktreePath, worktreePath);
-      const ownerActive = await isSessionRuntimeActive(
-        owner,
-        currentWorktreeSession
-          ? [
-              currentWorktreeSession.originalCwd,
-              currentWorktreeSession.worktreePath,
-            ]
-          : [ownerProjectRoot, worktreePath],
-      ).catch((error) => {
-        debugLogger.warn(
-          `exit_worktree: failed to check owner runtime ${owner}: ${error}`,
-        );
-        return true;
-      });
+      const ownerRoots = currentWorktreeSession
+        ? [
+            currentWorktreeSession.originalCwd,
+            currentWorktreeSession.worktreePath,
+          ]
+        : [ownerProjectRoot, worktreePath];
+      const ownerActive = await raceWithAbort(signal, () =>
+        isSessionRuntimeActive(owner, ownerRoots).catch((error) => {
+          debugLogger.warn(
+            `exit_worktree: failed to check owner runtime ${owner}: ${error}`,
+          );
+          return true;
+        }),
+      );
       if (
         ownerActive ||
         (!currentSessionOwnsPath && !currentSessionInWorktree)
@@ -308,7 +335,9 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
     //    commits" flag because losing committed work is rarely what the
     //    user means by "remove worktree".
     if (!this.params.discard_changes) {
-      const counts = await service.countWorktreeChanges(worktreePath);
+      const counts = await raceWithAbort(signal, () =>
+        service.countWorktreeChanges(worktreePath),
+      );
       if (counts === null) {
         // Inspecting the worktree itself failed — most likely a corrupt
         // git index, a permission problem, or the worktree dir was
@@ -339,7 +368,9 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
     // the expected path (the common case), and only trust it when it
     // names THIS worktree — the session may track a different one.
     const slugBranch = worktreeBranchForSlug(this.params.name);
-    const sessionSidecar = await this.readCurrentWorktreeSession();
+    const sessionSidecar = await raceWithAbort(signal, () =>
+      this.readCurrentWorktreeSession(),
+    );
     const sidecarForThis =
       sessionSidecar?.slug === this.params.name ? sessionSidecar : null;
     const branchOwned =
@@ -350,11 +381,11 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
 
     let hasUnmerged = true;
     try {
-      hasUnmerged = await service.hasUnmergedWorktreeCommits(
-        this.params.name,
-        creationBase,
+      hasUnmerged = await raceWithAbort(signal, () =>
+        service.hasUnmergedWorktreeCommits(this.params.name, creationBase),
       );
     } catch (error) {
+      signal.throwIfAborted();
       // Service-level helper logs its own failures, but the caller
       // context is what an operator would grep for ("why did
       // exit_worktree refuse?"). Add a second log here so the chain
@@ -376,6 +407,7 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
       deleteBranch: true,
       branchOwned,
       baseCommit: creationBase,
+      signal,
     });
     if (!result.success) {
       return errorResult(result.error ?? 'Failed to remove worktree.');
@@ -468,7 +500,7 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
     }
   }
 
-  private async resolveCurrentSessionWorktree(): Promise<{
+  private async resolveCurrentSessionWorktree(worktreeRoot?: string): Promise<{
     service: GitWorktreeService;
     worktreePath: string;
     branch: string;
@@ -478,7 +510,9 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
     if (!session || session.slug !== this.params.name) {
       return null;
     }
-    const service = new GitWorktreeService(session.originalCwd);
+    const service = new GitWorktreeService(session.originalCwd, {
+      worktreeRoot,
+    });
     const expectedPath = service.getUserWorktreePath(this.params.name);
     if (!samePath(session.worktreePath, expectedPath)) {
       return null;
@@ -506,10 +540,20 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
     branch: string;
   }> {
     const cwd = this.config.getTargetDir();
-    const probe = new GitWorktreeService(cwd);
+    let worktreeRoot: string | undefined;
+    try {
+      worktreeRoot = parseWorktreeRoot(
+        this.config.getWorktreeRoot?.(),
+      ).normalized;
+    } catch {
+      worktreeRoot = undefined;
+    }
+    const probe = new GitWorktreeService(cwd, { worktreeRoot });
     const projectRoot = (await probe.getRepoTopLevel()) ?? cwd;
     const service =
-      projectRoot === cwd ? probe : new GitWorktreeService(projectRoot);
+      projectRoot === cwd
+        ? probe
+        : new GitWorktreeService(projectRoot, { worktreeRoot });
     const worktreePath = service.getUserWorktreePath(this.params.name);
     try {
       if (await isDirectory(worktreePath)) {
@@ -525,7 +569,7 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
       };
     }
 
-    const resolved = await this.resolveCurrentSessionWorktree();
+    const resolved = await this.resolveCurrentSessionWorktree(worktreeRoot);
     if (resolved) {
       return {
         worktreePath: resolved.worktreePath,
@@ -533,7 +577,11 @@ class ExitWorktreeInvocation extends BaseToolInvocation<
       };
     }
 
-    const current = await resolveManagedWorktreeFromCwd(cwd, this.params.name);
+    const current = await resolveManagedWorktreeFromCwd(
+      cwd,
+      this.params.name,
+      worktreeRoot,
+    );
     if (current) {
       return {
         worktreePath: current.worktreePath,
@@ -575,27 +623,34 @@ function samePath(a: string, b: string): boolean {
 async function resolveManagedWorktreeFromCwd(
   cwd: string,
   slug: string,
+  worktreeRoot?: string,
 ): Promise<{ repoRoot: string; worktreePath: string } | null> {
-  let cursor = path.resolve(cwd);
-  while (true) {
-    if (
-      path.basename(cursor) === slug &&
-      path.basename(path.dirname(cursor)) === 'worktrees' &&
-      path.basename(path.dirname(path.dirname(cursor))) === '.qwen'
-    ) {
-      const repoRoot = path.dirname(path.dirname(path.dirname(cursor)));
-      if (await isDirectory(cursor)) {
-        return { repoRoot, worktreePath: cursor };
-      }
-      return null;
-    }
-
-    const parent = path.dirname(cursor);
-    if (parent === cursor) {
-      return null;
-    }
-    cursor = parent;
+  const extracted = extractWorktreeFromPath(cwd, worktreeRoot);
+  if (!extracted || extracted.slug !== slug) {
+    return null;
   }
+  if (!(await isDirectory(extracted.worktreePath))) {
+    return null;
+  }
+  // Verify the candidate is actually a linked git worktree of `extracted.repoRoot`
+  // so a standalone repository located at `~/worktrees/repo` with
+  // `worktree.root: "worktrees"` is never mistaken for a managed worktree of `~/`.
+  const parsed = parseWorktreeRoot(worktreeRoot);
+  if (!parsed.isDefault) {
+    try {
+      const wtGit = await fs.lstat(path.join(extracted.worktreePath, '.git'));
+      const repoGit = await fs.lstat(path.join(extracted.repoRoot, '.git'));
+      if (!wtGit.isFile() || (!repoGit.isDirectory() && !repoGit.isFile())) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return {
+    repoRoot: extracted.repoRoot,
+    worktreePath: extracted.worktreePath,
+  };
 }
 
 export class ExitWorktreeTool extends BaseDeclarativeTool<

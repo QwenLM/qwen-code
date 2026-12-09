@@ -5,11 +5,8 @@
  */
 
 import { createHash } from 'node:crypto';
-import {
-  AuthType,
-  type AvailableModel,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+import type { AvailableModel, Config } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { z } from 'zod';
 import { sortModelEntriesForDisplay } from './model-display-order.js';
 
@@ -79,6 +76,7 @@ export function buildAcpModelOptions(
   const candidates = models
     .filter(
       (model) =>
+        model.subscriptionChatModel !== false &&
         model.fastOnly !== true &&
         model.voiceOnly !== true &&
         model.imageOnly !== true,
@@ -344,7 +342,13 @@ export function isInlineModelOverrideAllowed(
   const activeEnvKey = contentGeneratorConfig.apiKeyEnvKey;
   return config
     .getAvailableModelsForAuthType(authType)
-    .filter((m) => !m.fastOnly && !m.voiceOnly && !m.imageOnly)
+    .filter(
+      (m) =>
+        m.subscriptionChatModel !== false &&
+        !m.fastOnly &&
+        !m.voiceOnly &&
+        !m.imageOnly,
+    )
     .some(
       (m) =>
         m.id === modelId &&

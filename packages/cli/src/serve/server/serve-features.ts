@@ -42,12 +42,14 @@ interface CreateServeFeaturesDeps {
   opts: ServeOptions;
   boundWorkspace: string;
   persistSettingAvailable: boolean;
+  modelPreferencesAvailable?: boolean;
   userSkillActivationAvailable?: boolean;
   sessionArtifactsPersistenceAvailable: boolean;
   sessionGenerationAvailable: () => boolean;
   sessionBtwStreamAvailable: () => boolean;
   currentSessionSchedulingAvailable: boolean;
   workspaceGenerationAvailable: () => boolean;
+  workspaceGenerationOptionsAvailable: () => boolean;
   reloadAvailable: boolean;
   channelReloadAvailable: () => boolean;
   channelControlAvailable: boolean;
@@ -72,6 +74,9 @@ interface CreateServeFeaturesDeps {
   localTerminalOpenAvailable?: boolean;
   workspaceTrustHotReloadAvailable?: boolean;
   isPrimaryWorkspaceTrusted?: () => boolean;
+  turnSkillFileSnapshotAvailable?: () => boolean;
+  turnExtensionStoreLeaseAvailable?: () => boolean;
+  sessionRetireIfIdleAvailable?: () => boolean;
   env?: Readonly<Record<string, string | undefined>>;
   getEnv?: () => Readonly<Record<string, string | undefined>>;
 }
@@ -94,6 +99,7 @@ export function createServeFeatures(
     sessionBtwStreamAvailable,
     currentSessionSchedulingAvailable,
     workspaceGenerationAvailable,
+    workspaceGenerationOptionsAvailable,
     reloadAvailable,
     channelReloadAvailable,
     channelControlAvailable,
@@ -142,8 +148,12 @@ export function createServeFeatures(
       const currentAcpHttpEnabled =
         acpHttpEnabled ?? resolveAcpHttpEnabled(env as NodeJS.ProcessEnv);
       return getAdvertisedServeFeatures(undefined, {
+        sessionRetireIfIdleAvailable: deps.sessionRetireIfIdleAvailable?.(),
         hostedHarness: opts.profile === 'hosted-harness',
         requireAuth: opts.requireAuth === true,
+        turnSkillFileSnapshotAvailable: deps.turnSkillFileSnapshotAvailable?.(),
+        turnExtensionStoreLeaseAvailable:
+          deps.turnExtensionStoreLeaseAvailable?.(),
         mcpPoolActive: opts.mcpPoolActive !== false,
         allowOriginActive:
           opts.allowOrigins !== undefined && opts.allowOrigins.length > 0,
@@ -154,6 +164,7 @@ export function createServeFeatures(
           ? { writerIdleTimeoutMs: opts.writerIdleTimeoutMs }
           : {}),
         persistSettingAvailable,
+        modelPreferencesAvailable: deps.modelPreferencesAvailable,
         userSkillActivationAvailable: deps.userSkillActivationAvailable,
         sessionShellCommandEnabled,
         sessionArtifactsPersistenceAvailable,
@@ -161,6 +172,8 @@ export function createServeFeatures(
         sessionBtwStreamAvailable: sessionBtwStreamAvailable(),
         currentSessionSchedulingAvailable,
         workspaceGenerationAvailable: workspaceGenerationAvailable(),
+        workspaceGenerationOptionsAvailable:
+          workspaceGenerationOptionsAvailable(),
         rateLimit: opts.rateLimit === true,
         reloadAvailable,
         channelReloadAvailable: channelReloadAvailable(),

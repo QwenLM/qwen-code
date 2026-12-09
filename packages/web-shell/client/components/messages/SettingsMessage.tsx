@@ -1,6 +1,8 @@
 import {
   useCallback,
+  useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -12,6 +14,7 @@ import {
   ArchiveIcon,
   DatabaseIcon,
   FlaskConicalIcon,
+  MonitorIcon,
   PaletteIcon,
   ServerIcon,
   Settings2Icon,
@@ -31,6 +34,7 @@ import {
   useI18n,
   type WebShellLanguage,
 } from '../../i18n';
+import { ArrowKeyHistoryContext } from '../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../browser-turn-notifications';
 import { LiveVoiceSettingsCard } from '../../live/LiveVoiceSettingsCard';
 import type { UseLiveVoiceSetupResult } from '../../live/useLiveVoiceSetup';
@@ -48,6 +52,7 @@ import {
   ModelManagementSection,
   type ModelManagementProps,
 } from './ModelManagementSection';
+import { WorkspaceModelPreferencesSection } from './ModelPreferencesSection';
 import { LocalControlSettingsCard } from './LocalControlSettingsCard';
 import { Alert, AlertDescription } from '../ui/alert';
 import { Badge } from '../ui/badge';
@@ -100,6 +105,7 @@ interface SettingsMessageProps {
   onChatWidthModeChange: (mode: ChatWidthMode) => void;
   /** Model list/add/delete/select, rendered inside the Model category. */
   modelManagementSectionProps?: ModelManagementProps;
+  modelPreferencesWorkspaceCwd?: string;
   /** Browser-local remote computer catalog and connection controls. */
   connections?: ReactNode;
   archivedSessions?: ReactNode;
@@ -108,6 +114,13 @@ interface SettingsMessageProps {
    * the Workspace scope tab; omitted when the daemon cannot manage them.
    */
   workspaceDirectoriesSection?: ReactNode;
+  /**
+   * Desktop-shell Conversations root selection (#19428). A shell-level,
+   * scope-independent choice; rendered only when the host provides it.
+   */
+  desktopConversationsSection?: ReactNode;
+  /** Optional workspace switcher rendered beside the scope tabs. */
+  workspaceControl?: ReactNode;
   embedded?: boolean;
   /** Category to select on open (deep link, e.g. 'Daemon'). */
   initialCategory?: string;
@@ -264,6 +277,7 @@ function scopeHintKey(
   setting: DaemonSettingDescriptor,
   scope: Scope,
 ): 'settings.modifiedIn' | 'settings.alsoModifiedIn' | undefined {
+  if (setting.key === 'general.displayLanguage') return undefined;
   const otherHasValue =
     scope === 'workspace'
       ? setting.values.user !== undefined
@@ -285,14 +299,26 @@ interface CategoryGroup {
   items: DaemonSettingDescriptor[];
 }
 
+const LOCAL_SETTING_IDS = {
+  chatWidth: 'builtin:chat-width',
+  arrowKeyHistory: 'builtin:arrow-key-history',
+  browserNotifications: 'builtin:browser-notifications',
+} as const;
+
+type LocalSettingItem = {
+  type: 'local';
+  localKey: keyof typeof LOCAL_SETTING_IDS;
+};
+
 type SettingsPageItem =
   | { type: 'setting'; setting: DaemonSettingDescriptor }
-  | { type: 'local'; localKey: 'chatWidth' | 'browserNotifications' }
+  | LocalSettingItem
   | { type: 'local-control' }
   | { type: 'live' }
   | { type: 'connections' }
   | { type: 'archived-sessions' }
   | { type: 'workspace-directories' }
+  | { type: 'desktop-conversations' }
   | { type: 'model-management' };
 
 interface SettingsPageCategory {
@@ -322,25 +348,27 @@ function CategoryIcon({ category }: { category: string }) {
   const Icon =
     normalized === 'archived'
       ? ArchiveIcon
-      : normalized.includes('ui')
-        ? PaletteIcon
-        : normalized.includes('tool')
-          ? WrenchIcon
-          : normalized.includes('context')
-            ? DatabaseIcon
-            : normalized.includes('privacy')
-              ? ShieldIcon
-              : normalized.includes('model')
-                ? BotIcon
-                : normalized.includes('connection')
-                  ? CableIcon
-                  : normalized.includes('daemon')
-                    ? ServerIcon
-                    : normalized.includes('advanced')
-                      ? SlidersHorizontalIcon
-                      : normalized.includes('experimental')
-                        ? FlaskConicalIcon
-                        : Settings2Icon;
+      : normalized === 'desktop'
+        ? MonitorIcon
+        : normalized.includes('ui')
+          ? PaletteIcon
+          : normalized.includes('tool')
+            ? WrenchIcon
+            : normalized.includes('context')
+              ? DatabaseIcon
+              : normalized.includes('privacy')
+                ? ShieldIcon
+                : normalized.includes('model')
+                  ? BotIcon
+                  : normalized.includes('connection')
+                    ? CableIcon
+                    : normalized.includes('daemon')
+                      ? ServerIcon
+                      : normalized.includes('advanced')
+                        ? SlidersHorizontalIcon
+                        : normalized.includes('experimental')
+                          ? FlaskConicalIcon
+                          : Settings2Icon;
   return <Icon data-icon="inline-start" aria-hidden="true" />;
 }
 
@@ -587,7 +615,7 @@ function OutputLanguageCombobox({
         <div
           role="listbox"
           id={listId}
-          className="absolute left-0 top-full z-20 mt-1 max-h-64 w-[min(240px,80vw)] overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
+          className="absolute start-0 top-full z-20 mt-1 max-h-64 w-[min(240px,80vw)] overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
           // Keep focus in the input so clicking an option does not commit the
           // typed draft first.
           onMouseDown={(event) => event.preventDefault()}
@@ -598,7 +626,7 @@ function OutputLanguageCombobox({
               id={`${listId}-${index}`}
               role="option"
               aria-selected={index === activeIndex}
-              className={`flex w-full cursor-pointer items-center rounded-sm px-2 py-1.5 text-left text-sm ${
+              className={`flex w-full cursor-pointer items-center rounded-sm px-2 py-1.5 text-start text-sm ${
                 index === activeIndex
                   ? 'bg-accent text-accent-foreground'
                   : 'hover:bg-accent/60'
@@ -689,7 +717,7 @@ function SettingInput({
 export type FlatRow =
   | { type: 'header'; category: string }
   | { type: 'setting'; setting: DaemonSettingDescriptor }
-  | { type: 'local'; localKey: 'chatWidth' | 'browserNotifications' };
+  | LocalSettingItem;
 
 /* Wraps around at both ends (matching the native CLI) while skipping
    category-header rows. Exported for tests. */
@@ -718,15 +746,20 @@ export function SettingsMessage({
   chatWidthMode,
   onChatWidthModeChange,
   modelManagementSectionProps,
+  modelPreferencesWorkspaceCwd,
   connections,
   archivedSessions,
   workspaceDirectoriesSection,
+  desktopConversationsSection,
+  workspaceControl,
   embedded = false,
   initialCategory,
   workspaceSettingsWritable = true,
 }: SettingsMessageProps) {
+  const settingsId = useId();
   const { language: selectedLanguage, t } = useI18n();
   const selectedTheme = useTheme();
+  const arrowKeyHistory = useContext(ArrowKeyHistoryContext);
   const notifications = useBrowserNotificationSettings();
   const refreshNotificationPermission = notifications?.refreshPermission;
   useEffect(() => {
@@ -743,15 +776,20 @@ export function SettingsMessage({
   const [activeCategory, setActiveCategory] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [restartPending, setRestartPending] = useState(false);
+  const [restartPendingKeys, setRestartPendingKeys] = useState(
+    () => new Set<string>(),
+  );
+  const restartPending = restartPendingKeys.size > 0;
 
+  const hasArrowKeyHistory = arrowKeyHistory !== null;
   const hasNotifications = notifications !== undefined;
   const showInitialLoading = loading && !status;
   const categories = useMemo(() => {
     const visibleSettings = settings.filter(
       (setting) =>
         !HIDDEN_SETTING_KEYS.has(setting.key) &&
-        !LIVE_SETTING_KEYS.has(setting.key),
+        !LIVE_SETTING_KEYS.has(setting.key) &&
+        (scope === 'user' || setting.key !== 'general.displayLanguage'),
     );
     const groups: SettingsPageCategory[] = groupByCategory(visibleSettings).map(
       (group) => ({
@@ -763,32 +801,38 @@ export function SettingsMessage({
         })),
       }),
     );
-    const localItem = {
-      type: 'local' as const,
-      localKey: 'chatWidth' as const,
-    };
-    const themeGroup = groups.find((group) =>
-      group.items.some(
-        (item) =>
-          item.type === 'setting' && item.setting.key === THEME_SETTING_KEY,
-      ),
-    );
-    if (themeGroup) {
-      const themeIndex = themeGroup.items.findIndex(
+    const localItems: LocalSettingItem[] = [
+      { type: 'local', localKey: 'chatWidth' },
+    ];
+    if (hasArrowKeyHistory) {
+      localItems.push({ type: 'local', localKey: 'arrowKeyHistory' });
+    }
+    const uiGroup =
+      groups.find((group) => group.id === 'UI') ??
+      groups.find((group) =>
+        group.items.some(
+          (item) =>
+            item.type === 'setting' && item.setting.key === THEME_SETTING_KEY,
+        ),
+      );
+    if (uiGroup) {
+      const themeIndex = uiGroup.items.findIndex(
         (item) =>
           item.type === 'setting' && item.setting.key === THEME_SETTING_KEY,
       );
-      themeGroup.items.splice(themeIndex + 1, 0, localItem);
+      uiGroup.items.splice(themeIndex + 1, 0, ...localItems);
     } else {
       groups.push({
         id: 'UI',
         label: formatSettingCategory('UI', t),
-        items: [localItem],
+        items: localItems,
       });
     }
     if (hasNotifications) {
-      const group = groups.find((item) => item.items.includes(localItem));
-      group?.items.push({ type: 'local', localKey: 'browserNotifications' });
+      (uiGroup?.items ?? localItems).push({
+        type: 'local',
+        localKey: 'browserNotifications',
+      });
     }
     if (liveSetup?.supported) {
       const experimental = groups.find((group) => group.id === 'Experimental');
@@ -845,6 +889,15 @@ export function SettingsMessage({
         items: [{ type: 'workspace-directories' }],
       });
     }
+    // The desktop Conversations root is a shell-level choice, not a daemon
+    // workspace/user setting, so it shows under both scope tabs.
+    if (desktopConversationsSection) {
+      groups.push({
+        id: 'Desktop',
+        label: formatSettingCategory('Desktop', t),
+        items: [{ type: 'desktop-conversations' }],
+      });
+    }
     return groups
       .map((group) => ({
         ...group,
@@ -854,9 +907,7 @@ export function SettingsMessage({
           }
           const id =
             item.type === 'local'
-              ? item.localKey === 'chatWidth'
-                ? 'builtin:chat-width'
-                : 'builtin:browser-notifications'
+              ? LOCAL_SETTING_IDS[item.localKey]
               : item.type === 'live'
                 ? 'builtin:live-setup'
                 : item.type === 'local-control'
@@ -867,7 +918,9 @@ export function SettingsMessage({
                       ? 'builtin:archived-sessions'
                       : item.type === 'workspace-directories'
                         ? 'builtin:workspace-directories'
-                        : 'builtin:model-management';
+                        : item.type === 'desktop-conversations'
+                          ? 'builtin:desktop-conversations'
+                          : 'builtin:model-management';
           return isItemVisible(id, presentation);
         }),
       }))
@@ -876,11 +929,13 @@ export function SettingsMessage({
     liveSetup,
     settings,
     t,
+    hasArrowKeyHistory,
     hasNotifications,
     modelManagementSectionProps,
     connections,
     archivedSessions,
     workspaceDirectoriesSection,
+    desktopConversationsSection,
     scope,
     presentation,
     showInitialLoading,
@@ -929,8 +984,24 @@ export function SettingsMessage({
           } catch {
             // reload failure is non-fatal — the value was already saved
           }
-          if (result?.requiresRestart && key !== LANGUAGE_SETTING_KEY) {
-            setRestartPending(true);
+          const requiresRestart = result?.requiresRestart;
+          if (
+            key !== LANGUAGE_SETTING_KEY &&
+            (requiresRestart === true ||
+              (key === 'experimental.generatedUi' && requiresRestart === false))
+          ) {
+            const restartKey = `${scope}:${key}`;
+            setRestartPendingKeys((current) => {
+              const next = new Set(current);
+              if (requiresRestart) next.add(restartKey);
+              else {
+                next.delete(restartKey);
+                if (result?.restartCheckCoversAllWorkspaces === true) {
+                  next.delete(`user:${key}`);
+                }
+              }
+              return next;
+            });
           }
         })
         .catch((err: unknown) => {
@@ -951,17 +1022,25 @@ export function SettingsMessage({
         item.type !== 'model-management' &&
         item.type !== 'connections' &&
         item.type !== 'archived-sessions' &&
-        item.type !== 'workspace-directories',
+        item.type !== 'workspace-directories' &&
+        item.type !== 'desktop-conversations',
     ) ?? [];
   const showModelManagement = activeGroup?.items.some(
     (item) => item.type === 'model-management',
   );
+  const modelPreferencesCwd =
+    showModelManagement &&
+    modelManagementSectionProps &&
+    modelPreferencesWorkspaceCwd;
   const showArchivedSessions = activeGroup?.id === 'Archived';
   const showConnections = activeGroup?.items.some(
     (item) => item.type === 'connections',
   );
   const showWorkspaceDirectories = activeGroup?.items.some(
     (item) => item.type === 'workspace-directories',
+  );
+  const showDesktopConversations = activeGroup?.items.some(
+    (item) => item.type === 'desktop-conversations',
   );
 
   const renderSelect = (
@@ -991,7 +1070,10 @@ export function SettingsMessage({
     </Select>
   );
 
-  const renderSettingControl = (setting: DaemonSettingDescriptor) => {
+  const renderSettingControl = (
+    setting: DaemonSettingDescriptor,
+    unsetBadgeId: string | undefined,
+  ) => {
     const value = resolveValue(setting, scope);
     const isBusy = busyKey === setting.key;
     // User-scope settings are editable (this PR enables user-scope writes); the
@@ -1071,12 +1153,17 @@ export function SettingsMessage({
 
     if (setting.type === 'boolean') {
       const checked = value === true;
+      const unsetToggleValue =
+        value === undefined ? setting.unsetToggleValue : undefined;
       return (
         <Switch
           checked={checked}
           disabled={disabled}
-          onCheckedChange={(next) => handleSetValue(setting.key, next)}
+          onCheckedChange={(next) =>
+            handleSetValue(setting.key, unsetToggleValue ?? next)
+          }
           aria-label={formatSettingLabel(setting, t)}
+          aria-describedby={unsetBadgeId}
         />
       );
     }
@@ -1111,6 +1198,11 @@ export function SettingsMessage({
         }
         value={value}
         disabled={disabled}
+        className={
+          setting.type === 'number' || setting.type === 'integer'
+            ? undefined
+            : 'w-[min(220px,50vw)] max-md:w-full'
+        }
         onCommit={(next) => handleSetValue(setting.key, next)}
         onInvalid={() => setMessage(t('settings.invalidNumber'))}
       />
@@ -1162,16 +1254,21 @@ export function SettingsMessage({
             </div>
           )}
         {activeGroup?.id !== 'Connections' && !showArchivedSessions && (
-          <div className="flex items-center justify-between gap-4 border-b border-border px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-3 py-2">
             <TabsList className="p-0">
               <TabsTrigger value="workspace">
                 {t('settings.scope.workspace')}
               </TabsTrigger>
               <TabsTrigger value="user">{t('settings.scope.user')}</TabsTrigger>
             </TabsList>
-            {restartPending && (
-              <Badge variant="secondary">{t('settings.requiresRestart')}</Badge>
-            )}
+            <div className="flex items-center gap-2">
+              {scope === 'workspace' ? workspaceControl : null}
+              {restartPending && (
+                <Badge variant="secondary">
+                  {t('settings.requiresRestart')}
+                </Badge>
+              )}
+            </div>
           </div>
         )}
 
@@ -1181,7 +1278,7 @@ export function SettingsMessage({
           className="grid min-h-0 flex-1 grid-cols-[190px_minmax(0,1fr)] outline-none max-md:grid-cols-1"
         >
           <nav
-            className="flex min-h-0 flex-col gap-1 overflow-y-auto border-r border-border bg-muted/20 p-3 max-md:flex-row max-md:overflow-x-auto max-md:border-r-0 max-md:border-b"
+            className="flex min-h-0 flex-col gap-1 overflow-y-auto border-e border-border bg-muted/20 p-3 max-md:flex-row max-md:overflow-x-auto max-md:border-e-0 max-md:border-b"
             aria-label={t('settings.title')}
           >
             {categories.map((category) => (
@@ -1197,7 +1294,7 @@ export function SettingsMessage({
                 onClick={() => setActiveCategory(category.id)}
               >
                 <CategoryIcon category={category.id} />
-                <span className="min-w-0 flex-1 truncate text-left">
+                <span className="min-w-0 flex-1 truncate text-start">
                   {category.label}
                 </span>
                 {category.id !== 'Archived' && (
@@ -1227,8 +1324,14 @@ export function SettingsMessage({
             )}
             {activeGroup && (
               <div className="mx-auto w-full max-w-5xl">
+                {modelPreferencesCwd && (
+                  <WorkspaceModelPreferencesSection
+                    workspaceCwd={modelPreferencesCwd}
+                    scope={scope}
+                  />
+                )}
                 {activeRows.length > 0 && (
-                  <Card>
+                  <Card className={modelPreferencesCwd ? 'mt-4' : undefined}>
                     <CardHeader>
                       <CardTitle className="flex items-center gap-2">
                         <CategoryIcon category={activeGroup.id} />
@@ -1241,6 +1344,38 @@ export function SettingsMessage({
                           const separator = index > 0 && (
                             <Separator className="mx-5 w-auto max-md:mx-4" />
                           );
+                          if (
+                            item.type === 'local' &&
+                            item.localKey === 'arrowKeyHistory' &&
+                            arrowKeyHistory
+                          ) {
+                            const label = t('settings.arrowKeyHistory.label');
+                            const disabled =
+                              arrowKeyHistory.setEnabled === undefined;
+                            return (
+                              <div key={item.localKey}>
+                                {separator}
+                                <SettingsRow
+                                  title={label}
+                                  description={t(
+                                    disabled
+                                      ? 'settings.arrowKeyHistory.disabledByHost'
+                                      : 'settings.arrowKeyHistory.description',
+                                  )}
+                                  control={
+                                    <Switch
+                                      aria-label={label}
+                                      checked={arrowKeyHistory.enabled}
+                                      disabled={disabled}
+                                      onCheckedChange={
+                                        arrowKeyHistory.setEnabled
+                                      }
+                                    />
+                                  }
+                                />
+                              </div>
+                            );
+                          }
                           if (
                             item.type === 'local' &&
                             item.localKey === 'browserNotifications' &&
@@ -1365,13 +1500,13 @@ export function SettingsMessage({
                           }
 
                           if (
-                            item.setting.key === LANGUAGE_SETTING_KEY &&
+                            (item.setting.key === LANGUAGE_SETTING_KEY ||
+                              item.setting.key === 'visionBridgeTimeoutMs') &&
                             scope === 'workspace' &&
                             !workspaceSettingsWritable
                           ) {
-                            // `/language ui --project` is refused in a
-                            // standalone session, so a workspace row here
-                            // could only fail after the user picked a value.
+                            // Standalone sessions can edit these settings at
+                            // user scope only.
                             return null;
                           }
 
@@ -1393,6 +1528,11 @@ export function SettingsMessage({
                           );
                           const hintKey = scopeHintKey(setting, scope);
                           const hasScopeValue = scopeHasValue(setting, scope);
+                          const unsetBadgeId =
+                            setting.type === 'boolean' &&
+                            resolveValue(setting, scope) === undefined
+                              ? `${settingsId}-unset-${setting.key}`
+                              : undefined;
                           const scopeHint = hintKey
                             ? t(hintKey, {
                                 scope: t(
@@ -1419,13 +1559,17 @@ export function SettingsMessage({
                                         ? t('settings.scope.workspace')
                                         : t('settings.scope.user')}
                                     </Badge>
+                                  ) : unsetBadgeId ? (
+                                    <Badge id={unsetBadgeId} variant="outline">
+                                      {t('settings.value.unset')}
+                                    </Badge>
                                   ) : undefined
                                 }
                                 control={
                                   busyKey === setting.key ? (
                                     <Spinner />
                                   ) : (
-                                    renderSettingControl(setting)
+                                    renderSettingControl(setting, unsetBadgeId)
                                   )
                                 }
                               />
@@ -1437,8 +1581,27 @@ export function SettingsMessage({
                   </Card>
                 )}
                 {showModelManagement && modelManagementSectionProps && (
-                  <div className={activeRows.length > 0 ? 'mt-4' : undefined}>
-                    <ModelManagementSection {...modelManagementSectionProps} />
+                  <div
+                    className={
+                      activeRows.length > 0 || modelPreferencesCwd
+                        ? 'mt-4'
+                        : undefined
+                    }
+                  >
+                    {modelPreferencesCwd ? (
+                      <details>
+                        <summary className="mb-2 cursor-pointer text-sm font-medium">
+                          {t('settings.modelPreferences.providerSettings')}
+                        </summary>
+                        <ModelManagementSection
+                          {...modelManagementSectionProps}
+                        />
+                      </details>
+                    ) : (
+                      <ModelManagementSection
+                        {...modelManagementSectionProps}
+                      />
+                    )}
                   </div>
                 )}
                 {showConnections && connections}
@@ -1452,6 +1615,7 @@ export function SettingsMessage({
                   </div>
                 )}
                 {showWorkspaceDirectories && workspaceDirectoriesSection}
+                {showDesktopConversations && desktopConversationsSection}
               </div>
             )}
           </section>

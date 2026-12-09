@@ -127,6 +127,16 @@ final class RuntimeBindingRegistry {
         liveBindings.remove(bindingId);
     }
 
+    void forgetBinding(RuntimeBindingRecord binding) {
+        if (binding == null) {
+            return;
+        }
+        liveBindings.remove(binding.getBindingId());
+        if (!binding.isActive()) {
+            provisioner.forgetPlacement(binding);
+        }
+    }
+
     void cancelPendingOperations() {
         bindingOperations.values().forEach(future -> future.cancel(false));
         sessions.values().forEach(future -> future.cancel(false));
@@ -156,9 +166,9 @@ final class RuntimeBindingRegistry {
 
     CompletionStage<SessionContext> requireSession(
             String harnessSessionId, String runtimeSessionId) {
-        String harnessId = BrokerValues.requireId(harnessSessionId,
+        String harnessId = BrokerValues.requireHarnessSessionId(harnessSessionId,
                 "harnessSessionId");
-        String runtimeId = BrokerValues.requireId(runtimeSessionId,
+        String runtimeId = BrokerValues.requireRuntimeSessionId(runtimeSessionId,
                 "runtimeSessionId");
         CompletableFuture<SessionContext> context = sessions.get(runtimeId);
         if (context == null) {
@@ -257,7 +267,9 @@ final class RuntimeBindingRegistry {
     static final class SessionContext {
         // One guard for the state below and every context.lock() region at
         // the callers. Like them it must not pin a virtual-thread carrier
-        // when a repository call inside the guard blocks (JDK 21).
+        // when a repository call inside the guard blocks (JDK 21). Getters
+        // are called only inside a caller's lock() region; the writers also
+        // run from completion callbacks, so they take the guard themselves.
         private final ReentrantLock guard = new ReentrantLock();
         private final RuntimeSession session;
         private final RuntimeBindingRecord binding;
@@ -272,8 +284,9 @@ final class RuntimeBindingRegistry {
         // instead of sweeping against it and reading its own attempts busy.
         private CompletableFuture<Boolean> releaseAttempt;
         // The latest acquire's mount claim: only that acquirer may hand the
-        // mount back (#13800).
-        private String mountClaim;
+        // mount back (#13800). Volatile for lock-free pre-checks; writers still
+        // hold guard so mutations serialize with releaseMountAfterSweep.
+        private volatile String mountClaim;
 
         SessionContext(RuntimeSession session, RuntimeBindingRecord binding,
                 RuntimeLease lease) {
@@ -303,12 +316,7 @@ final class RuntimeBindingRegistry {
         }
 
         Set<String> backgroundProcesses() {
-            lock();
-            try {
-                return backgroundProcesses;
-            } finally {
-                unlock();
-            }
+            return backgroundProcesses;
         }
 
         void beginControl() {
@@ -330,12 +338,7 @@ final class RuntimeBindingRegistry {
         }
 
         String mountClaim() {
-            lock();
-            try {
-                return mountClaim;
-            } finally {
-                unlock();
-            }
+            return mountClaim;
         }
 
         void mountClaim(String next) {
@@ -348,21 +351,11 @@ final class RuntimeBindingRegistry {
         }
 
         boolean hasActiveControl() {
-            lock();
-            try {
-                return activeControls > 0;
-            } finally {
-                unlock();
-            }
+            return activeControls > 0;
         }
 
         CompletableFuture<Boolean> release() {
-            lock();
-            try {
-                return release;
-            } finally {
-                unlock();
-            }
+            return release;
         }
 
         void release(CompletableFuture<Boolean> next) {
@@ -375,12 +368,7 @@ final class RuntimeBindingRegistry {
         }
 
         CompletableFuture<Boolean> releaseAttempt() {
-            lock();
-            try {
-                return releaseAttempt;
-            } finally {
-                unlock();
-            }
+            return releaseAttempt;
         }
 
         void releaseAttempt(CompletableFuture<Boolean> next) {
@@ -412,6 +400,9 @@ final class RuntimeBindingRegistry {
                     "Runtime Session was not found");
         }
         RuntimeBindingRecord parent = bindingRepository.findById(record.getBindingId());
+        if (parent != null && !parent.isActive()) {
+            forgetBinding(parent);
+        }
         if (parent == null || parent.getGeneration() != record.getRuntimeGeneration()
                 || parent.getState() != RuntimeBindingRecord.State.READY
                         && parent.getState() != RuntimeBindingRecord.State.DRAINING) {

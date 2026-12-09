@@ -153,6 +153,18 @@ describe('backgroundShellTaskId', () => {
     ).toBeUndefined();
   });
 
+  it('extracts the id from multiline Background shell started output', () => {
+    expect(
+      backgroundShellTaskId({
+        callId: 'shell-ml',
+        toolName: 'run_shell_command',
+        status: 'completed',
+        rawOutput:
+          'Background shell started.\nid: bg_e8916dd9\npid: 52803\noutput file: /tmp/shell-bg_e8916dd9.output',
+      }),
+    ).toBe('bg_e8916dd9');
+  });
+
   it('ignores non-string rawOutput', () => {
     expect(
       backgroundShellTaskId({

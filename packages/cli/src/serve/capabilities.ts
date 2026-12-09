@@ -31,6 +31,9 @@ export {
 export interface AdvertiseFeatureToggles {
   hostedHarness?: boolean;
   requireAuth?: boolean;
+  turnSkillFileSnapshotAvailable?: boolean;
+  turnExtensionStoreLeaseAvailable?: boolean;
+  sessionRetireIfIdleAvailable?: boolean;
   /**
    * Whether the daemon is serving the workspace-agent collaboration routes
    * (`agent_collaboration_v1`) for this response. Resolved from
@@ -47,6 +50,7 @@ export interface AdvertiseFeatureToggles {
   promptDeadlineMs?: number;
   writerIdleTimeoutMs?: number;
   persistSettingAvailable?: boolean;
+  modelPreferencesAvailable?: boolean;
   userSkillActivationAvailable?: boolean;
   voiceTranscriptionAvailable?: boolean;
   sessionShellCommandEnabled?: boolean;
@@ -55,6 +59,7 @@ export interface AdvertiseFeatureToggles {
   sessionBtwStreamAvailable?: boolean;
   currentSessionSchedulingAvailable?: boolean;
   workspaceGenerationAvailable?: boolean;
+  workspaceGenerationOptionsAvailable?: boolean;
   rateLimit?: boolean;
   reloadAvailable?: boolean;
   /**
@@ -146,7 +151,23 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     'managed_session_journal_delta_v1',
     (toggles) => toggles.hostedHarness === true,
   ],
+  [
+    'session_retire_if_idle',
+    (toggles) => toggles.sessionRetireIfIdleAvailable === true,
+  ],
   ['require_auth', (toggles) => toggles.requireAuth === true],
+  [
+    'turn_skill_file_snapshot',
+    (toggles) => toggles.turnSkillFileSnapshotAvailable === true,
+  ],
+  [
+    'turn_skill_session_effects_check',
+    (toggles) => toggles.turnSkillFileSnapshotAvailable === true,
+  ],
+  [
+    'turn_extension_store_lease',
+    (toggles) => toggles.turnExtensionStoreLeaseAvailable === true,
+  ],
   [
     'agent_collaboration_v1',
     (toggles) => toggles.agentCollaborationEnabled === true,
@@ -179,6 +200,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
       toggles.writerIdleTimeoutMs > 0,
   ],
   ['workspace_settings', (toggles) => toggles.persistSettingAvailable === true],
+  [
+    'workspace_model_preferences',
+    (toggles) => toggles.modelPreferencesAvailable === true,
+  ],
   [
     'user_skill_activation',
     (toggles) => toggles.userSkillActivationAvailable === true,
@@ -232,6 +257,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   [
     'workspace_generation',
     (toggles) => toggles.workspaceGenerationAvailable === true,
+  ],
+  [
+    'workspace_generation_options',
+    (toggles) => toggles.workspaceGenerationOptionsAvailable === true,
   ],
   ['rate_limit', (toggles) => toggles.rateLimit === true],
   ['workspace_reload', (toggles) => toggles.reloadAvailable === true],

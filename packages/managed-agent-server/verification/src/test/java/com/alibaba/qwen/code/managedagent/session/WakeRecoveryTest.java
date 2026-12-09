@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWakeRecoveryStore;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.Candidate;
@@ -13,6 +15,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.List;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.mockito.Mockito.*;
 
 class WakeRecoveryTest {
@@ -28,8 +32,8 @@ class WakeRecoveryTest {
 
     @Test
     void aFailedLoadLeavesDurableRetryAndDoesNotStarveAnotherSession() {
-        var first = new Candidate("tenant", "workspace", "first", 1, 2, 0, null, null);
-        var second = new Candidate("tenant", "workspace", "second", 1, 2, 0, null, null);
+        var first = new Candidate("tenant", "workspace", "first", 1, 2, 0, null, null, false);
+        var second = new Candidate("tenant", "workspace", "second", 1, 2, 0, null, null, false);
         when(harness.isAvailable()).thenReturn(true);
         when(store.findPending("workspace", 8)).thenReturn(List.of(first, second));
         for (var row : List.of(first, second)) {
@@ -45,8 +49,8 @@ class WakeRecoveryTest {
 
     @Test
     void aPartialProofNeitherStampsNorLoadsAndLetsTheNextCandidateRecover() {
-        var first = new Candidate("tenant", "workspace", "first", 1000, 1000, 0, null, null);
-        var second = new Candidate("tenant", "workspace", "second", 1, 1, 0, null, null);
+        var first = new Candidate("tenant", "workspace", "first", 1000, 1000, 0, null, null, false);
+        var second = new Candidate("tenant", "workspace", "second", 1, 1, 0, null, null, false);
         when(harness.isAvailable()).thenReturn(true);
         when(store.findPending("workspace", 8)).thenReturn(List.of(first, second));
         when(store.claim(first)).thenReturn(true);
@@ -62,7 +66,7 @@ class WakeRecoveryTest {
 
     @Test
     void aStoppedChildDoesNotRestartItsPendingMessages() {
-        var child = new Candidate("tenant", "workspace", "child", 1, 2, 0, "parent", "run");
+        var child = new Candidate("tenant", "workspace", "child", 1, 2, 0, "parent", "run", false);
         when(harness.isAvailable()).thenReturn(true);
         when(store.findPending("workspace", 8)).thenReturn(List.of(child));
         when(store.claim(child)).thenReturn(true);
@@ -80,7 +84,7 @@ class WakeRecoveryTest {
     @ParameterizedTest
     @ValueSource(strings = {"settled", "failed", "cancelled", "running"})
     void onlyAnActiveChildRunCanRecover(String state) {
-        var child = new Candidate("tenant", "workspace", "child", 1, 2, 0, "parent", "run");
+        var child = new Candidate("tenant", "workspace", "child", 1, 2, 0, "parent", "run", false);
         when(harness.isAvailable()).thenReturn(true);
         when(store.findPending("workspace", 8)).thenReturn(List.of(child));
         when(store.claim(child)).thenReturn(true);
@@ -101,8 +105,53 @@ class WakeRecoveryTest {
     }
 
     @Test
+    void theWakeSpanIsARootLinkedToTheSessionsLatestTracedTurn() {
+        var row = new Candidate("tenant", "workspace", "session", 40, 80, 0, null, null, true);
+        var parked = TraceContext.parse("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", null);
+        when(harness.isAvailable()).thenReturn(true);
+        when(store.findPending("workspace", 8)).thenReturn(List.of(row));
+        when(store.claim(row)).thenReturn(true);
+        when(store.latestTurnTraceContext(row)).thenReturn(parked);
+        var spans = new SpanRecorder();
+        var recovery = recovery();
+        recovery.configureTracer(spans.tracer);
+        recovery.scan();
+        var wake = spans.spans("managed_agent.turn.wake");
+        assertEquals(1, wake.size());
+        assertEquals(List.of(parked.spanId()), SpanRecorder.links(wake.getFirst()));
+        assertNotEquals(parked.traceId(), wake.getFirst().getTraceId());
+        verify(harness).recoverForWake("tenant", "session");
+    }
+
+    @Test
+    void aStampedHeadLoadsWithoutReplayingItsJournal() {
+        var row = new Candidate("tenant", "workspace", "session", 40, 80, 0, null, null, true);
+        when(harness.isAvailable()).thenReturn(true);
+        when(store.findPending("workspace", 8)).thenReturn(List.of(row));
+        when(store.claim(row)).thenReturn(true);
+        recovery().scan();
+        verify(store, never()).hasPendingInput(any());
+        verify(store, never()).recordPending(any(), anyBoolean());
+        verify(harness).recoverForWake("tenant", "session");
+    }
+
+    @Test
+    void aStampedChildOfAStoppedRunIsClearedWithoutLoading() {
+        var child = new Candidate("tenant", "workspace", "child", 1, 2, 0, "parent", "run", true);
+        when(harness.isAvailable()).thenReturn(true);
+        when(store.findPending("workspace", 8)).thenReturn(List.of(child));
+        when(store.claim(child)).thenReturn(true);
+        when(records.childRunBody("tenant", "parent", "run"))
+                .thenReturn(JsonNodeFactory.instance.objectNode().put("stopRequested", true));
+        recovery().scan();
+        verify(store, never()).hasPendingInput(any());
+        verify(store).recordPending(child, false);
+        verify(harness, never()).recoverForWake(anyString(), anyString());
+    }
+
+    @Test
     void aSettledPrefixClearsTheHintWithoutLoading() {
-        var row = new Candidate("tenant", "workspace", "session", 1, 2, 0, null, null);
+        var row = new Candidate("tenant", "workspace", "session", 1, 2, 0, null, null, false);
         when(harness.isAvailable()).thenReturn(true);
         when(store.findPending("workspace", 8)).thenReturn(List.of(row));
         when(store.claim(row)).thenReturn(true);
@@ -116,7 +165,7 @@ class WakeRecoveryTest {
 
     @Test
     void aRefusedProofStampNeverReadsTheParentOrLoadsWork() {
-        var row = new Candidate("tenant", "workspace", "child", 1, 2, 0, "parent", "run");
+        var row = new Candidate("tenant", "workspace", "child", 1, 2, 0, "parent", "run", false);
         when(harness.isAvailable()).thenReturn(true);
         when(store.findPending("workspace", 8)).thenReturn(List.of(row));
         when(store.claim(row)).thenReturn(true);
@@ -133,7 +182,7 @@ class WakeRecoveryTest {
         recovery().scan();
         verifyNoInteractions(store);
         when(harness.isAvailable()).thenReturn(true);
-        var row = new Candidate("tenant", "workspace", "session", 1, 2, 0, null, null);
+        var row = new Candidate("tenant", "workspace", "session", 1, 2, 0, null, null, false);
         when(store.findPending("workspace", 8)).thenReturn(List.of(row));
         recovery().scan();
         verify(store, never()).hasPendingInput(row);
