@@ -28,7 +28,7 @@ Do not change model tool approval, open another PTY surface, route unsupported `
 
 ## External authorization decision
 
-Direct commands remain unavailable on `hosted-workspace-external-shell/1`. A later increment needs explicit external user-shell authorization and must preserve Broker dispatch, worker identity, capture and original-worker drain proof. The separate external model Shell is unchanged.
+External Shell workers (`hosted-workspace-external-shell/1` and developer-capability `hosted-workspace-shell/1`) admit `!cmd` only behind the explicit, default-off deployment opt-in `qwen.managed-agent.runtime-broker.external-user-shell`. The `admitUserShell` path accepts a READY, undrained binding whose capability is the exact terminal digest (under `web-terminal`) or one of the two external digests (under `external-user-shell`). The two opt-ins stay independent: enabling one never grants the other, and interactive WebSocket terminal admission is unchanged. Broker dispatch, worker identity, capture and original-worker drain proof are preserved; the separate external model Shell is unchanged.
 
 ## Acceptance evidence
 

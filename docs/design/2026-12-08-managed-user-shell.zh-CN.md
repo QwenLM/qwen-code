@@ -26,9 +26,9 @@
 4. 持久化一条会话事件，预览最多 8192 字符。实时事件和物化后的历史都渲染为 `user_shell` 行，不伪造 Turn。不把原始输出写入服务日志。本批不增加完整输出捕获或模型上下文投影。
 5. 只在 WebShell API 契约和 Surface Registry 登记输入框入口。parity 证据指向这个入口，不指向模型 Shell 或交互式 Terminal。
 
-## 外部授权待定项
+## 外部授权决策
 
-`hosted-workspace-external-shell/1` 不支持本批用户直执行。以后需显式授权外部用户 Shell，并保留 Broker 派发、Worker 身份、输出捕获和原 Worker drain 证明。现有外部模型 Shell 不变。
+外部 Shell Worker（`hosted-workspace-external-shell/1` 与 developer-capability `hosted-workspace-shell/1`）只有在显式、默认关闭的部署开关 `qwen.managed-agent.runtime-broker.external-user-shell` 开启时才接受 `!cmd`。`admitUserShell` 接受 READY、未进入 drain 的绑定，其 capability 要么是精确的 terminal 摘要（在 `web-terminal` 下），要么是两个外部摘要之一（在 `external-user-shell` 下）。两个开关彼此独立：开启一个不授予另一个，交互式 WebSocket 终端准入保持不变。Broker 派发、Worker 身份、捕获和原 Worker drain 证明均保留；独立的外部模型 Shell 不变。
 
 ## 验收证据
 
