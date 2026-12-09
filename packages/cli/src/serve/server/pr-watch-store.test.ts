@@ -839,7 +839,7 @@ describe('pr-watch-store', () => {
       parsePrWatchState(
         minimalState({
           unresolvedReviewThreads: 2,
-          unresolvedReviewThreadsTruncated: false,
+          unresolvedReviewThreadsTruncated: false as unknown as true,
         }),
       ),
     ).toBeNull();

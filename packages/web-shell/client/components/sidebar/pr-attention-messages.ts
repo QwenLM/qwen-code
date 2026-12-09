@@ -14,7 +14,7 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionPrCiFailed': 'CI failing',
   'sidebar.sessionPrCiFailedCount': (v) => `CI failing (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} more`,
-  'sidebar.sessionPrCiPending': 'CI running',
+  'sidebar.sessionPrCiPending': 'Checks pending',
   'sidebar.sessionPrUnresolvedThreads': (v) =>
     v?.['count'] === 1
       ? '1 unresolved review thread'
@@ -47,7 +47,7 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrCiFailed': 'CI 失败',
   'sidebar.sessionPrCiFailedCount': (v) => `CI 失败（${v?.['count'] ?? 0}）`,
   'sidebar.sessionPrCiFailedMore': (v) => `另有 ${v?.['count'] ?? 0} 项`,
-  'sidebar.sessionPrCiPending': 'CI 运行中',
+  'sidebar.sessionPrCiPending': '检查待完成',
   'sidebar.sessionPrUnresolvedThreads': (v) =>
     `${v?.['count'] ?? 0} 条未解决行内评论`,
   'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
@@ -76,7 +76,7 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.sessionPrCiFailed': 'Ошибка CI',
   'sidebar.sessionPrCiFailedCount': (v) => `Ошибка CI (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `и ещё ${v?.['count'] ?? 0}`,
-  'sidebar.sessionPrCiPending': 'CI выполняется',
+  'sidebar.sessionPrCiPending': 'Проверки ожидаются',
   'sidebar.sessionPrUnresolvedThreads': (v) =>
     `Неразрешённых веток ревью: ${v?.['count'] ?? 0}`,
   'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>

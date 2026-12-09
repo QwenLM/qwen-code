@@ -1330,7 +1330,7 @@ describe('updateSessionPrStates', () => {
       mergeStateStatus: 'clean' as const,
       checks: 'passing' as const,
       unresolvedReviewThreads: 3,
-      unresolvedReviewThreadsTruncated: true,
+      unresolvedReviewThreadsTruncated: true as const,
     };
     await seed({ ...entry(100), state: 'open' });
     expect(
@@ -1474,11 +1474,11 @@ describe('updateSessionPrStates', () => {
       { ...base, unresolvedReviewThreads: 10_001 },
       {
         observedAt: base.observedAt,
-        unresolvedReviewThreadsTruncated: true,
+        unresolvedReviewThreadsTruncated: true as const,
       },
       {
         ...base,
-        unresolvedReviewThreadsTruncated: false,
+        unresolvedReviewThreadsTruncated: false as unknown as true,
       },
     ];
     for (const bad of invalidVariants) {

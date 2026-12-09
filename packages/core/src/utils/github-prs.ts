@@ -1758,7 +1758,7 @@ export interface GitHubPullRequestCommentActivity {
   /** Unresolved submitted inline review threads in the last-100 window (0 when all resolved). */
   unresolvedReviewThreads?: number;
   /** True when unresolvedReviewThreads > 0 and earlier review threads exist outside the window. */
-  unresolvedReviewThreadsTruncated?: boolean;
+  unresolvedReviewThreadsTruncated?: true;
 }
 
 export type FetchGitHubPullRequestCommentActivityResult =
@@ -1869,7 +1869,7 @@ export function parseGhPrCommentActivity(
 
   const threadsContainer = record['reviewThreads'];
   let unresolvedReviewThreads: number | undefined;
-  let unresolvedReviewThreadsTruncated: boolean | undefined;
+  let unresolvedReviewThreadsTruncated: true | undefined;
   if (
     threadsContainer !== null &&
     typeof threadsContainer === 'object' &&

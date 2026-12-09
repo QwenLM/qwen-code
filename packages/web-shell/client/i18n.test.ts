@@ -1607,6 +1607,27 @@ describe('PR attention catalog parity', () => {
       }),
     ).toBe('5+ unresolved review threads');
   });
+
+  it('pins exact pending-checks wording and cross-surface dialog alignment across all five locales (R2-1, R1-1)', () => {
+    const expectedPendingLabels = {
+      en: 'Checks pending',
+      'zh-CN': '检查待完成',
+      'zh-TW': '檢查待完成',
+      ru: 'Проверки ожидаются',
+      ar: 'الفحوصات معلقة',
+    } as const;
+    for (const [language, expected] of Object.entries(expectedPendingLabels)) {
+      const sidebarLabel = getTranslator(
+        language as keyof typeof expectedPendingLabels,
+      )('sidebar.sessionPrCiPending');
+      const dialogLabel = getTranslator(
+        language as keyof typeof expectedPendingLabels,
+      )('githubPrs.checksPending');
+      expect(sidebarLabel).toBe(expected);
+      expect(dialogLabel).toBe(expected);
+      expect(sidebarLabel).toBe(dialogLabel);
+    }
+  });
 });
 
 const AUTOFIX_PR_ENTRY_KEYS = [

@@ -78,7 +78,7 @@ export interface PrWatchState {
   mergeStateStatus?: SessionPrMergeStateStatus;
   latestComment?: SessionPrCommentActivity;
   unresolvedReviewThreads?: number;
-  unresolvedReviewThreadsTruncated?: boolean;
+  unresolvedReviewThreadsTruncated?: true;
   ciFired?: string[];
   delivered?: string[];
   pending?: PrWatchPendingEntry[];

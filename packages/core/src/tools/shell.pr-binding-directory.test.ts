@@ -164,6 +164,7 @@ describe.skipIf(process.platform === 'win32')(
         getPermissionsAllow: () => [],
         getPermissionsAsk: () => [],
         getPermissionsDeny: () => [],
+        getDisabledTools: () => new Set(),
         getDebugMode: () => false,
         isRecordArtifactEnabled: () => false,
         getTargetDir: () => repo,

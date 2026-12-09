@@ -75,7 +75,7 @@ export interface SessionPrActivity {
   reviewDecision?: SessionPrReviewDecision;
   latestComment?: SessionPrCommentActivity;
   unresolvedReviewThreads?: number;
-  unresolvedReviewThreadsTruncated?: boolean;
+  unresolvedReviewThreadsTruncated?: true;
 }
 
 export interface SessionPr {

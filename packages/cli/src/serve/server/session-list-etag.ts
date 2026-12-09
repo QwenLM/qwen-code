@@ -18,7 +18,7 @@ import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
-import { isHiddenCatalogSource } from '../../runtime/agent-session-source.js';
+import { isHiddenCatalogSource } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import { matchesIfNoneMatch } from './if-none-match.js';
 import {
   getPersistedSessionListCacheVersions,

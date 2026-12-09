@@ -1622,7 +1622,7 @@ export interface DaemonSessionPrActivity {
   reviewDecision?: DaemonSessionPrReviewDecision;
   latestComment?: DaemonSessionPrCommentActivity;
   unresolvedReviewThreads?: number;
-  unresolvedReviewThreadsTruncated?: boolean;
+  unresolvedReviewThreadsTruncated?: true;
 }
 
 /** GitHub pull request bound to a session (e.g. created from the Web Shell Git dialog). */
