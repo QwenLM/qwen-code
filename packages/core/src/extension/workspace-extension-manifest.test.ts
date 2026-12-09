@@ -21,6 +21,7 @@ import {
   resolveDeclaredExtensionId,
 } from './extensionManager.js';
 import {
+  buildWorkspaceExtensionDeclaration,
   getWorkspaceExtensionsManifestPath,
   readWorkspaceExtensionsManifest,
   resolveDeclaredInstallMetadata,
@@ -177,10 +178,10 @@ describe('workspace-extension-manifest', () => {
     ).rejects.toThrow(/symlink outside the workspace/i);
   });
 
-  it('preserves the declared versionKey when resolving a relative link source across worktrees', () => {
+  it('materializes portable link keys as the exact local link identity', () => {
     const declaration = {
       source: { type: 'link' as const, source: './tools/my-ext' },
-      versionKey: 'link:portable-identity',
+      versionKey: 'link:./tools/my-ext',
     };
     const main = resolveDeclaredInstallMetadata(
       'my-ext',
@@ -192,11 +193,47 @@ describe('workspace-extension-manifest', () => {
       declaration,
       '/repo/worktree',
     );
-    expect(main.versionKey).toBe('link:portable-identity');
-    expect(worktree.versionKey).toBe('link:portable-identity');
+    expect(main.versionKey).toMatch(/^link:/);
+    expect(worktree.versionKey).toMatch(/^link:/);
+    expect(main.versionKey).not.toBe(worktree.versionKey);
     expect(main.source).not.toBe(worktree.source);
     expect(path.isAbsolute(main.source)).toBe(true);
     expect(path.isAbsolute(worktree.source)).toBe(true);
+  });
+
+  it('keeps signed URLs and stored credentials host-local but permits standard SSH git locators', () => {
+    const source = 'https://example.com/extension.zip?signature=fixture';
+    expect(
+      buildWorkspaceExtensionDeclaration(
+        { type: 'archive-url', source, versionKey: 'content:foo:hash' },
+        '/repo',
+      ),
+    ).toBeNull();
+    expect(() =>
+      validateWorkspaceExtensionsManifest({
+        version: 1,
+        extensions: {
+          foo: {
+            source: { type: 'archive-url', source },
+            versionKey: 'content:foo:hash',
+          },
+        },
+      }),
+    ).toThrow(/embedded URL credentials/);
+    const ssh = {
+      type: 'git' as const,
+      source: 'ssh://git@example.com/org/repo.git',
+      versionKey: 'git:repo:commit',
+    };
+    expect(
+      buildWorkspaceExtensionDeclaration(ssh, '/repo')?.source.source,
+    ).toBe(ssh.source);
+    expect(
+      buildWorkspaceExtensionDeclaration(
+        { ...ssh, credentialPersistence: 'stored' },
+        '/repo',
+      ),
+    ).toBeNull();
   });
 
   it('resolves a declared non-GitHub source to a versionKey-scoped id, never the raw name hash', () => {
@@ -512,7 +549,7 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(catalog.extensions).toEqual([]);
   });
 
-  it('writes declaration-owned installs to .qwen/extensions.json, toggles/uninstalls without touching global state.json, and protects slots during prune', async () => {
+  it.each(['name', 'slot'])('manages declarations by %s', async (method) => {
     const { sourcesDir, wsMain, makeManager } = await setupHarness();
     const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
 
@@ -564,7 +601,11 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(mgr.getLoadedExtensions()[0]!.isActive).toBe(true);
 
     // Uninstall removes only the workspace declaration, retaining the shared artifact.
-    await mgr.uninstallExtension('foo', false, wsMain);
+    if (method === 'slot') {
+      await mgr.uninstallExtensionById(installed.id, false, wsMain);
+    } else {
+      await mgr.uninstallExtension('foo', false, wsMain);
+    }
     expect(
       readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['foo'],
     ).toBeUndefined();
@@ -637,6 +678,48 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       ),
     ).rejects.toThrow(/untrusted/i);
     expect(readWorkspaceExtensionsManifest(wsMain).manifest).toBeNull();
+  });
+
+  it('syncs a linked declaration from a different checkout without selecting the original checkout link', async () => {
+    const { wsMain, wsWorktree, makeManager } = await setupHarness();
+    const srcMain = await createLocalSource(wsMain, 'linky', '1.2.3');
+    const srcWorktree = await createLocalSource(wsWorktree, 'linky', '1.2.3');
+    const mgrMain = await makeManager(wsMain);
+    const installed = await mgrMain.installExtension(
+      { type: 'link', source: srcMain },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+    const manifest = readWorkspaceExtensionsManifest(wsMain).manifest!;
+    expect(manifest.extensions['linky']).toMatchObject({
+      source: { type: 'link', source: './linky-1.2.3' },
+      versionKey: 'link:./linky-1.2.3',
+    });
+    expect(mgrMain.getLoadedExtensions()[0]?.id).toBe(installed.id);
+    await writeWorkspaceExtensionsManifest(wsWorktree, manifest);
+    const mgrWorktree = await makeManager(wsWorktree);
+    expect(mgrWorktree.getWorkspaceExtensionDiagnostics()).toHaveLength(1);
+    const synced = await mgrWorktree.syncWorkspaceExtensions();
+    expect(synced.installed).toHaveLength(1);
+    expect(synced.installed[0]!.id).not.toBe(installed.id);
+    expect(mgrWorktree.getLoadedExtensions()[0]?.id).toBe(
+      synced.installed[0]!.id,
+    );
+    expect(await fs.realpath(synced.installed[0]!.path)).toBe(
+      await fs.realpath(srcWorktree),
+    );
+    expect(mgrWorktree.getWorkspaceExtensionDiagnostics()).toEqual([]);
+    expect(readWorkspaceExtensionsManifest(wsWorktree).manifest).toEqual(
+      manifest,
+    );
   });
 
   it('syncWorkspaceExtensions installs missing declarations with integrity verification and rejects untrusted workspaces', async () => {
@@ -1160,6 +1243,9 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
         declarationOwned: true,
       },
     );
+    const before = Object.keys(
+      (await mgr.getExtensionStoreSnapshot()).extensions,
+    );
 
     // A symlink escaping the workspace makes the next declaration write fail
     // closed; the install must surface that instead of reporting success.
@@ -1184,5 +1270,8 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
         },
       ),
     ).rejects.toThrow(/Cannot update|symlink/i);
+    expect(
+      Object.keys((await mgr.getExtensionStoreSnapshot()).extensions),
+    ).toEqual(before);
   });
 });

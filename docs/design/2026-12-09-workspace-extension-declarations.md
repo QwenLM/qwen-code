@@ -64,8 +64,8 @@ Schema rules:
 
 - `version`: Must be `1`. Unknown versions produce an `invalid_manifest` diagnostic and do not fall back silently.
 - `extensions`: Map of valid extension names (case-insensitively unique) to declaration entries.
-- `source`: Strict non-secret allowlist covering `npm`, `github-release`, `git`, `archive-url`, `local`, and `link`. URLs with embedded userinfo/credentials, `snapshot` installs, and `credentialPersistence: "stored"` installs are rejected and stay host-local in `state.json`. For `link` and `local`, relative paths (e.g., `./tools/my-ext`) resolve against the workspace root so each Git worktree targets its own local tree.
-- `versionKey`: Exact deterministic locator produced by `computeVersionKey()`. Used with `getExtensionId()` to locate the exact cached artifact in `<QWEN_HOME>/extension-versions/`.
+- `source`: Strict non-secret allowlist covering `npm`, `github-release`, `git`, `archive-url`, `local`, and `link`. URLs with credentials, query strings or fragments, `snapshot` installs, and `credentialPersistence: "stored"` installs are rejected and stay host-local in `state.json`. The conventional password-free SSH `git` username is permitted. Relative `link` and `local` paths resolve against the workspace root.
+- `versionKey`: Exact deterministic locator produced by `computeVersionKey()`, except a workspace-relative link records `link:./relative/path`. The link key is materialized against the current checkout before `getExtensionId()` locates the exact cached artifact in `<QWEN_HOME>/extension-versions/`.
 - `enabled`: Optional boolean (default `true`). `false` force-disables the declared extension for this workspace (no fallback to global primary). When omitted or `true`, the selected version slot is active: the manifest is the per-workspace authority and overrides the store's host-local workspace override and user/global default activation for the declared name.
 - `settings` (optional, PR 2): Non-sensitive project default values only. Any key declared `sensitive: true` in `qwen-extension.json` is ignored with a warning. Precedence: `user extension settings < .qwen/extensions.json non-sensitive settings < host-local workspace-env override`.
 
@@ -76,7 +76,7 @@ Schema rules:
 3. **Selection precedence (trusted workspace, per extension name)**:
    1. `<workspace>/.qwen/extensions.json` declaration:
       - `enabled === false`: extension is disabled; global primary is shadowed and inactive.
-      - `enabled !== false` and matching artifact exists in `<QWEN_HOME>/extension-versions/`: that exact slot is selected and active (zero re-install across Git worktrees); the manifest's `enabled` field is authoritative over the store's host-local workspace override and user/global default activation for the declared name.
+      - `enabled !== false` and matching artifact exists in `<QWEN_HOME>/extension-versions/`: that exact slot is selected and active (zero re-install for shared artifacts; links use their own checkout-local slot); the manifest's `enabled` field is authoritative over the store's host-local workspace override and user/global default activation for the declared name.
       - `enabled !== false` and matching artifact is absent: extension enters a `missing` diagnostic state (`Run "qwen extensions sync" to install`); global primary is shadowed and never activated as a fallback.
    2. Host-local `state.json` `workspaceOverrides` (preserves `#18526` local-only bindings and credentialed workspace installs).
    3. Global primary install (`<QWEN_HOME>/extensions/<name>/`).
@@ -99,7 +99,7 @@ Schema rules:
 ## Constraints and Risks
 
 - **Cache accumulation**: Removing global path references for declaration-owned selections means unused cached slots accumulate until the user runs `qwen extensions prune`. Cache eviction and credential retirement remain separate follow-up designs once real usage patterns are observed.
-- **Relative links across machines**: A relative `link` declaration (e.g., `./tools/my-ext`) resolves cleanly across worktrees of the same repo, while an absolute `link` path is host-specific and triggers a `missing` diagnostic on other machines if the target does not exist.
+- **Relative links across machines**: A relative `link` declaration (e.g., `./tools/my-ext`) retains a portable locator; each checkout syncs its own linked directory instead of reusing another checkout's symlink. An absolute `link` path remains host-specific.
 - **Malformed manifests**: Invalid JSON or unsupported schema versions emit an `invalid_manifest` diagnostic rather than crashing startup or silently changing security boundaries.
 
 ## Validation Plan and Acceptance Criteria

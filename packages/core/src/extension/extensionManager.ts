@@ -3539,6 +3539,17 @@ export class ExtensionManager {
           initialActivation.scope === 'workspace' &&
           initialActivation.versioned === true;
         if (useVersionedSlot) {
+          if (
+            installMetadata.type === 'link' &&
+            initialActivation.scope === 'workspace' &&
+            initialActivation.declarationOwned
+          ) {
+            // The declaration resolves links against the canonical checkout.
+            // Use that same source for the installed ID, not a path alias.
+            installMetadata.source = canonicalizeWorkspacePath(
+              installMetadata.source,
+            );
+          }
           // Hash the isolated pre-conversion plugin source (not the marketplace
           // root and not converted manifests with per-install hook paths) so
           // sibling plugins and temp paths never alter a plugin's identity.
@@ -3971,6 +3982,10 @@ export class ExtensionManager {
             installMetadata,
             initialActivation,
           );
+        this.requireWritableWorkspaceDeclaration(
+          initialActivation,
+          workspaceDeclaration,
+        );
         const snapshot = await this.extensionStore.commitArtifact({
           operation: isUpdate ? 'update' : 'install',
           identity: { id: extensionId, name: newExtensionName },
@@ -4178,6 +4193,26 @@ export class ExtensionManager {
     }
   }
 
+  private requireWritableWorkspaceDeclaration(
+    initialActivation: PrepareExtensionInstallOptions['initialActivation'],
+    declaration: WorkspaceExtensionDeclaration | null,
+  ): void {
+    if (
+      !declaration ||
+      initialActivation.scope !== 'workspace' ||
+      initialActivation.skipManifestWrite ||
+      !this.isWorkspaceTrusted
+    ) {
+      return;
+    }
+    const manifest = readWorkspaceExtensionsManifest(
+      initialActivation.workspacePath,
+    );
+    if (manifest.error) {
+      throw new Error(`Cannot update ${manifest.filePath}: ${manifest.error}`);
+    }
+  }
+
   private async commitWorkspaceManifestDeclaration(
     initialActivation: PrepareExtensionInstallOptions['initialActivation'],
     name: string,
@@ -4265,6 +4300,10 @@ export class ExtensionManager {
             prepared.installMetadata,
             prepared.initialActivation,
           );
+        this.requireWritableWorkspaceDeclaration(
+          prepared.initialActivation,
+          workspaceDeclaration,
+        );
         snapshot = await this.extensionStore.commitArtifact({
           operation: prepared.operation,
           identity: prepared.identity,
@@ -4575,6 +4614,35 @@ export class ExtensionManager {
       const snapshot = await this.extensionStore.readSnapshot();
       const policy = snapshot.extensions[extensionId];
       if (!policy || policy.declarationOnly) return snapshot;
+      const currentDir = cwd ?? this.workspaceDir;
+      if (!isUpdate && this.isWorkspaceTrusted) {
+        const declared = findWorkspaceExtensionDeclaration(
+          readWorkspaceExtensionsManifest(currentDir).manifest,
+          policy.name,
+        );
+        if (
+          declared &&
+          resolveDeclaredExtensionId(
+            declared.name,
+            declared.declaration,
+            currentDir,
+          ) === extensionId
+        ) {
+          const removed = await this.removeWorkspaceManifestEntry(
+            declared.name,
+            currentDir,
+            true,
+          );
+          if (removed) {
+            onCommitted?.(removed.generation);
+            this.applyStoreActivation(removed);
+            const warning = await this.refreshToolsAfterActivation(
+              declared.name,
+            );
+            return warning ? { ...removed, warnings: [warning] } : removed;
+          }
+        }
+      }
       const extension = this.getAllLoadedExtensions().find(
         (candidate) => candidate.id === extensionId,
       );
@@ -4591,7 +4659,7 @@ export class ExtensionManager {
         { id: extensionId, name: policy.name },
         destinationDirectory,
         isUpdate,
-        cwd ?? this.workspaceDir,
+        currentDir,
         onCommitted,
         installMetadata?.credentialPersistence === 'stored',
       );

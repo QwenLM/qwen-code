@@ -64,8 +64,8 @@ Schema 规则：
 
 - `version`：固定为 `1`。遇到不认识的更高版本时产生 `invalid_manifest` 诊断，不静默回退。
 - `extensions`：以合法扩展名（大小写不敏感唯一）为键的声明映射。
-- `source`：严格非敏感白名单，仅允许 `npm`、`github-release`、`git`、`archive-url`、`local` 与 `link`。含内嵌凭据（userinfo）的 URL、`snapshot` 安装以及 `credentialPersistence: "stored"` 安装一律拒绝写入声明，继续保留在本机 `state.json`。对于 `link` 和 `local`，支持相对工作区路径（如 `./tools/my-ext`），以便每个 Git Worktree 自动指向各自目录树。
-- `versionKey`：直接采用 `computeVersionKey()` 产出的确定性版本键，结合 `getExtensionId()` 在 `<QWEN_HOME>/extension-versions/` 中精确定位共享产物。
+- `source`：严格非敏感白名单，仅允许 `npm`、`github-release`、`git`、`archive-url`、`local` 与 `link`。含凭据、查询字符串或片段的 URL、`snapshot` 安装以及 `credentialPersistence: "stored"` 安装拒绝写入声明，继续保留在本机 `state.json`。允许常规无密码的 SSH `git` 用户名。相对 `link` 和 `local` 路径以工作区根目录解析。
+- `versionKey`：采用 `computeVersionKey()` 产出的确定性版本键，但工作区相对链接声明记录 `link:./relative/path`。先基于当前 checkout 解析链接键，再通过 `getExtensionId()` 在 `<QWEN_HOME>/extension-versions/` 中精确定位产物。
 - `enabled`：可选布尔值（默认 `true`）。`false` 时在该工作区强制禁用该扩展，且不回退到全局主安装。省略或为 `true` 时，选中的版本槽处于激活状态：manifest 是工作区级权威，会覆盖 store 对本机工作区与用户/全局默认激活的设置。
 - `settings`（可选，PR 2）：仅限非敏感项目级默认配置；若某配置在 `qwen-extension.json` 中声明了 `sensitive: true`，加载时直接忽略并打警告。优先级为：`用户级扩展设置 < .qwen/extensions.json 非敏感设置 < 本机 workspace-env 覆盖`。
 
@@ -76,7 +76,7 @@ Schema 规则：
 3. **同名选择优先级（可信工作区）**：
    1. `<workspace>/.qwen/extensions.json` 声明：
       - `enabled === false`：扩展保持禁用，遮蔽全局主安装。
-      - `enabled !== false` 且 `<QWEN_HOME>/extension-versions/` 存在匹配产物：直接选中并激活该版本槽（跨 Git Worktree 零重装继承）；manifest 的 `enabled` 字段是权威，会覆盖 store 对本机工作区与用户/全局默认激活的设置。
+      - `enabled !== false` 且 `<QWEN_HOME>/extension-versions/` 存在匹配产物：直接选中并激活该版本槽（共享产物零重装继承；链接使用各自 checkout 的版本槽）；manifest 的 `enabled` 字段是权威，会覆盖 store 对本机工作区与用户/全局默认激活的设置。
       - `enabled !== false` 且本机无匹配产物：进入 `missing` 诊断状态（提示执行 `qwen extensions sync` 安装），同样遮蔽全局主安装，绝不静默回退。
    2. 本机 `state.json` 的 `workspaceOverrides`（兼容 `#18526` 既有本机覆盖、`--local-only` 及带私有凭据的工作区安装）。
    3. 全局主安装（`<QWEN_HOME>/extensions/<name>/`）。
@@ -99,7 +99,7 @@ Schema 规则：
 ## 约束与风险
 
 - **缓存累积**：声明驱动的工作区选择不再向全局写路径引用后，未被引用的版本产物会在本机缓存中累积，直到用户显式执行 `qwen extensions prune`。缓存淘汰与凭据回收策略留待后续独立设计。
-- **跨机相对路径 `link`**：仓库内相对路径 `link`（如 `./tools/my-ext`）在同仓库的不同 worktree 间天然可用；绝对路径 `link` 属于本机路径，在其他机器上若目标不存在会清晰呈现 `missing` 诊断。
+- **跨机相对路径 `link`**：相对链接声明（如 `./tools/my-ext`）保留可移植定位键，每个 checkout 同步自己的链接目录，不复用另一 checkout 的符号链接。绝对路径 `link` 仍与本机绑定。
 - **损坏声明文件**：JSON 语法错误或不支持的 Schema 版本会输出 `invalid_manifest` 诊断，不会导致启动崩溃或绕过安全边界。
 
 ## 验证计划与验收标准

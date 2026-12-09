@@ -17,6 +17,7 @@ import {
   type ExtensionActivation,
   type ExtensionActivationResult,
 } from './extension-store.js';
+import { computeVersionKey } from './extension-version-key.js';
 
 export const WORKSPACE_EXTENSIONS_FILENAME = 'extensions.json';
 export const WORKSPACE_EXTENSIONS_SCHEMA_VERSION = 1;
@@ -90,7 +91,15 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 function hasEmbeddedUrlCredentials(raw: string): boolean {
   try {
     const parsed = new URL(raw);
-    return Boolean(parsed.username || parsed.password);
+    // A committed locator must not retain credentials in URL queries or
+    // fragments. The conventional git SSH account is not a credential.
+    return Boolean(
+      parsed.password ||
+        (parsed.username &&
+          !(parsed.protocol === 'ssh:' && parsed.username === 'git')) ||
+        parsed.search ||
+        parsed.hash,
+    );
   } catch {
     return false;
   }
@@ -345,20 +354,26 @@ export function findWorkspaceExtensionDeclaration(
  * `workspaceDir` so each Git worktree targets its own local directory tree.
  */
 export function resolveDeclaredInstallMetadata(
-  _name: string,
+  name: string,
   declaration: WorkspaceExtensionDeclaration,
   workspaceDir: string,
 ): ExtensionInstallMetadata {
   const { source } = declaration;
   if (source.type === 'link' && !path.isAbsolute(source.source)) {
-    // Preserve the declared exact version key for relative links, matching
-    // every other source type: the recorded key is the selection identity.
-    return {
+    const resolved = {
       ...source,
       source: canonicalizeWorkspacePath(
         path.resolve(workspaceDir, source.source),
       ),
-      versionKey: declaration.versionKey,
+    };
+    // Relative locator keys are portable; the actual linked artifact is
+    // checkout-local and must use the same key as a normal link install.
+    return {
+      ...resolved,
+      versionKey:
+        declaration.versionKey === `link:${source.source}`
+          ? computeVersionKey({ name, version: '' }, resolved)
+          : declaration.versionKey,
     };
   }
   if (source.type === 'local' && !path.isAbsolute(source.source)) {
@@ -381,8 +396,8 @@ function relativizeLocalSource(
   const canonicalWs = canonicalizeWorkspacePath(workspaceDir);
   const canonicalSrc = canonicalizeWorkspacePath(rawSource);
   const relative = path.relative(canonicalWs, canonicalSrc);
+  if (!relative) return './';
   if (
-    relative &&
     !relative.startsWith(`..${path.sep}`) &&
     relative !== '..' &&
     !path.isAbsolute(relative)
@@ -443,7 +458,10 @@ export function buildWorkspaceExtensionDeclaration(
   };
   return {
     source,
-    versionKey: installMetadata.versionKey,
+    versionKey:
+      source.type === 'link' && !path.isAbsolute(source.source)
+        ? `link:${source.source}`
+        : installMetadata.versionKey,
     enabled: options?.enabled ?? true,
     ...(options?.settings && Object.keys(options.settings).length > 0
       ? { settings: options.settings }
