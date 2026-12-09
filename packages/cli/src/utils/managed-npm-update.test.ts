@@ -360,6 +360,34 @@ describe('managed npm update', () => {
     expect(update.installArgs).toContain('--replace-registry-host=never');
   });
 
+  it('ignores a project npmrc beside the CLI that the install never reads', () => {
+    const root = makeTemporaryDirectory();
+    const projectDir = path.join(root, 'project');
+    fs.mkdirSync(projectDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectDir, '.npmrc'),
+      '@qwen-code:registry=https://registry.npmjs.org/\n',
+    );
+    const userConfig = path.join(root, 'mirror-npmrc');
+    fs.writeFileSync(userConfig, 'registry=https://mirror.example.com/\n');
+    vi.stubEnv('NPM_CONFIG_USERCONFIG', userConfig);
+    vi.stubEnv('npm_config_@qwen-code:registry', '');
+
+    const previousCwd = process.cwd();
+    try {
+      process.chdir(projectDir);
+      const update = prepareManagedNpmUpdate(
+        '2.0.0',
+        writeBaseInstallation(root),
+        path.join(root, 'updates'),
+      );
+      // The install runs in stagingDir, which never sees projectDir/.npmrc.
+      expect(update.installArgs).not.toContain('--replace-registry-host=never');
+    } finally {
+      process.chdir(previousCwd);
+    }
+  });
+
   it('activates a verified install without changing running files', async () => {
     const root = makeTemporaryDirectory();
     const bootstrap = writeBaseInstallation(root);

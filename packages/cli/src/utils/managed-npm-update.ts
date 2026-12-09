@@ -155,7 +155,7 @@ function resolveNpmGlobalConfigPath(): string {
 // tarball URLs onto the top-level registry. A pass-through proxy relies on that
 // rewrite to keep downloads inside the network, so `never` may only be forced
 // when a scoped registry actually routes this scope elsewhere.
-function hasScopedQwenRegistry(): boolean {
+function hasScopedQwenRegistry(cwd: string): boolean {
   const fromEnv = Object.entries(process.env)
     .find(
       ([key]) => key.toLowerCase() === 'npm_config_@qwen-code:registry',
@@ -178,6 +178,10 @@ function hasScopedQwenRegistry(): boolean {
         '--no-workspaces',
       ],
       {
+        // npm reads project config from the cwd it runs in, so the probe must
+        // resolve in the install's directory — a project `.npmrc` next to the
+        // CLI is not config the install will ever see.
+        cwd,
         encoding: 'utf8',
         timeout: 10_000,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -482,7 +486,9 @@ export function prepareManagedNpmUpdate(
       // pulls this scope's tarballs back onto the top-level mirror, which 404s
       // while that mirror has not synced the version. Decided here, before the
       // spec, so the `--prefer-online` retry inherits the same choice.
-      ...(hasScopedQwenRegistry() ? ['--replace-registry-host=never'] : []),
+      ...(hasScopedQwenRegistry(stagingDir)
+        ? ['--replace-registry-host=never']
+        : []),
       `${PACKAGE_NAME}@${version}`,
     ],
   };
