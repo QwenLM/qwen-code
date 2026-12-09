@@ -1310,6 +1310,73 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(mgr.getLoadedExtensions()).toEqual([]);
   });
 
+  it('clears skill-level workspace overrides when a declaration is uninstalled so a reinstall cannot inherit a stale disable', async () => {
+    const root = await makeTempDir('qwen-ws-decl-skill-');
+    const qwenHome = path.join(root, '.qwen');
+    const extensionsDir = path.join(qwenHome, 'extensions');
+    const versionsDir = path.join(qwenHome, 'extension-versions');
+    const storeDir = path.join(qwenHome, 'extension-store');
+    const sourcesDir = path.join(root, 'sources');
+    const wsMain = path.join(root, 'ws-main');
+    await Promise.all(
+      [extensionsDir, versionsDir, storeDir, sourcesDir, wsMain].map((dir) =>
+        fs.mkdir(dir, { recursive: true }),
+      ),
+    );
+
+    const store = new ExtensionStore({ extensionsDir, storeDir, versionsDir });
+    const mgr = new ExtensionManager({
+      workspaceDir: wsMain,
+      isWorkspaceTrusted: true,
+      extensionStore: store,
+      requestConsent: async () => {},
+    });
+    await mgr.refreshCache();
+
+    const src = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+    const installed = await mgr.installExtension(
+      { type: 'local', source: src },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+
+    // Serve skill-state PUT writes a workspace-scoped skill disable without a
+    // workspace activation override on the same policy.
+    const generation =
+      (await mgr.getExtensionStoreSnapshot()).extensions[installed.id]
+        ?.artifactGeneration ?? 0;
+    await store.setSkillWorkspaceOverrides(
+      { id: installed.id, name: 'foo' },
+      wsMain,
+      { review: false },
+      generation,
+    );
+    expect(
+      store.getSkillWorkspaceOverride(
+        await mgr.getExtensionStoreSnapshot(),
+        installed.id,
+        wsMain,
+        'review',
+      ),
+    ).toBe(false);
+
+    await mgr.uninstallExtension('foo', false, wsMain);
+
+    const after = await mgr.getExtensionStoreSnapshot();
+    expect(after.extensions[installed.id]).toBeDefined();
+    expect(
+      store.getSkillWorkspaceOverride(after, installed.id, wsMain, 'review'),
+    ).toBeNull();
+  });
+
   it('fails closed when a declaration write fails, surfacing the error instead of silently succeeding', async () => {
     const { sourcesDir, wsMain, makeManager } = await setupHarness();
     const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');

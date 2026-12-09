@@ -1572,13 +1572,36 @@ export class ExtensionManager {
         id: extensionId,
         name: policy.name,
       }));
-    return staleBindings.length > 0
-      ? (
-          await this.extensionStore.clearWorkspaceActivations(
-            staleBindings,
-            workspacePath,
-          )
-        ).snapshot
+    // A declaration-owned extension holds skill-level workspace overrides
+    // (Serve skill-state PUT) without a workspace activation override; clear
+    // them too so a reinstall cannot inherit a stale per-skill disable.
+    const staleSkillBindings = Object.entries(snapshot.extensions)
+      .filter(
+        ([, policy]) =>
+          policy.name.toLowerCase() === removedName.toLowerCase() &&
+          Object.hasOwn(
+            policy.skillWorkspaceOverrides ?? {},
+            canonicalWorkspace,
+          ),
+      )
+      .map(([extensionId, policy]) => ({
+        id: extensionId,
+        name: policy.name,
+      }));
+    if (staleBindings.length > 0) {
+      await this.extensionStore.clearWorkspaceActivations(
+        staleBindings,
+        workspacePath,
+      );
+    }
+    if (staleSkillBindings.length > 0) {
+      await this.extensionStore.clearSkillWorkspaceOverrides(
+        staleSkillBindings,
+        workspacePath,
+      );
+    }
+    return staleBindings.length > 0 || staleSkillBindings.length > 0
+      ? await this.extensionStore.readSnapshot()
       : snapshot;
   }
 

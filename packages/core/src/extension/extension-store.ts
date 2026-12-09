@@ -2334,6 +2334,18 @@ export class ExtensionStore {
     );
   }
 
+  async clearSkillWorkspaceOverrides(
+    identities: readonly ExtensionIdentity[],
+    workspacePath: string,
+  ): Promise<ExtensionStoreBatchMutationOutcome> {
+    const workspace = canonicalizeWorkspacePath(workspacePath);
+    return await this.mutateMany(
+      identities,
+      (policy) => clearSkillWorkspaceOverrides(policy, workspace),
+      false,
+    );
+  }
+
   async setLegacyPathActivation(
     identity: ExtensionIdentity,
     scopePath: string,
