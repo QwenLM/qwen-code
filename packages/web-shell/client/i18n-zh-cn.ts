@@ -328,6 +328,8 @@ export const ZH: Messages = {
   'managed.discarded': '已丢弃本次请求。草稿已放回输入框。',
   'managed.newRequired': '请新建任务后发送消息。',
   'managed.truncated': '[详情已截断]',
+  'managed.userShell.timedOut': '已超时',
+  'managed.userShell.exitCode': (v) => `退出码：${v?.code}`,
   'managed.actions.title': '待处理请求',
   'managed.actions.root': '当前会话',
   'managed.actions.child': (v) => `子会话 · ${v?.session}`,
@@ -3078,6 +3080,9 @@ export const ZH: Messages = {
   'error.loopDetected.providerDuplicateId':
     '模型服务发来了一个已经执行过的工具调用，为避免重复执行，系统停止了本轮操作。会话并未结束，你可以发送新消息继续。',
   'shell.command': 'Shell 命令',
+  'managed.shell.unavailable': '此会话不支持直接执行 Shell 命令。',
+  'managed.shell.idle': '请等当前会话空闲后再执行 Shell 命令。',
+  'managed.shell.textOnly': '请输入命令，不要附带附件。',
   'shell.result.timedOut': '执行超时',
   'shell.result.notices': '提示',
   'shell.result.truncated': '输出预览已截断',

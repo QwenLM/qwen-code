@@ -326,6 +326,12 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
+    public String requireIdleForUserShell(String tenantId, String sessionId, String executionId) {
+        return UserShellAdmission.requireIdleForUserShell(sessionPolicies, tenantId, sessionId, executionId);
+    }
+
+    @Override
+    @Transactional
     public SessionRecord requireMcpManagement(String tenantId, String actorId, String sessionId, String operationId) {
         return sessionPolicies.requireMcpManagement(tenantId, actorId, sessionId, operationId);
     }

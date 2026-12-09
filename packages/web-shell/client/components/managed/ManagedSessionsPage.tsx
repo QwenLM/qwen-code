@@ -786,6 +786,7 @@ function ManagedSessionsContent({
   const composerCommit = useRef<ComposerSubmitCommit | undefined>(undefined);
   const sessionsNavRef = useRef<HTMLElement | null>(null);
   const lifetime = useRef<AbortController | undefined>(undefined);
+  const shellRequest = useRef<AbortController | undefined>(undefined);
   const listLifetime = useRef<AbortController | undefined>(undefined);
   const listBusy = useRef(false);
   const selection = useRef(sessionId);
@@ -915,9 +916,16 @@ function ManagedSessionsContent({
     [provider, sessionId],
   );
   const truncatedLabel = t('managed.truncated');
+  const userShellLabels = useMemo(
+    () => ({
+      timedOut: t('managed.userShell.timedOut'),
+      exitCode: (code: number) => t('managed.userShell.exitCode', { code }),
+    }),
+    [t],
+  );
   const transcriptMessages = useMemo(
-    () => messageProjector(detail.events, truncatedLabel),
-    [messageProjector, detail.events, truncatedLabel],
+    () => messageProjector(detail.events, truncatedLabel, userShellLabels),
+    [messageProjector, detail.events, truncatedLabel, userShellLabels],
   );
   const failureMessage = summary?.failure
     ? ((language === 'ar'
@@ -1473,6 +1481,65 @@ function ManagedSessionsContent({
     files?: PromptFile[],
     metadata?: ComposerSubmitMetadata,
   ) {
+    if (submittedText.startsWith('!')) {
+      const command = submittedText.slice(1);
+      const abort = lifetime.current;
+      if (
+        !interactive ||
+        !sessionId ||
+        summary?.sessionId !== sessionId ||
+        summary.capabilities.userShell !== true ||
+        !provider.runUserShell ||
+        !abort ||
+        abort.signal.aborted
+      ) {
+        setError(t('managed.shell.unavailable'), true);
+        return;
+      }
+      if (
+        busy ||
+        pendingRef.current ||
+        encoding.current ||
+        shellRequest.current === abort ||
+        active ||
+        sendsBlocked ||
+        userMessages.snapshot?.messages.length ||
+        userMessages.snapshot?.paused
+      ) {
+        setError(t('managed.shell.idle'), true);
+        return;
+      }
+      if (!command.trim() || images?.length || files?.length) {
+        setError(t('managed.shell.textOnly'), true);
+        return;
+      }
+      shellRequest.current = abort;
+      setError(undefined);
+      setBusy(true);
+      try {
+        await provider.runUserShell(sessionId, command, {
+          clientId,
+          signal: abort.signal,
+        });
+        if (!abort.signal.aborted) commit?.();
+      } catch (failure) {
+        if (!abort.signal.aborted) {
+          setError(
+            failure instanceof Error
+              ? failure.message
+              : t('managed.shell.unavailable'),
+            true,
+            sessionId,
+          );
+        }
+      } finally {
+        if (shellRequest.current === abort) {
+          shellRequest.current = undefined;
+          if (!abort.signal.aborted) setBusy(false);
+        }
+      }
+      return;
+    }
     const sideCommand = managedSideQueryCommand(submittedText);
     if (sideCommand) {
       if (
@@ -1550,6 +1617,7 @@ function ManagedSessionsContent({
       (pendingRef.current && pendingRef.current.sessionId !== sessionId) ||
       !abort ||
       abort.signal.aborted ||
+      shellRequest.current === abort ||
       busy ||
       pendingRestoreFailed ||
       encoding.current ||
@@ -3138,7 +3206,10 @@ function ManagedSessionsContent({
                           summary.activeTurnId,
                       )),
                   disableLegacyHistoryFallback: true,
-                  shellModeEnabled: false,
+                  shellModeEnabled:
+                    currentSummary?.capabilities.userShell === true &&
+                    provider.runUserShell !== undefined,
+                  oneShotShellMode: true,
                   composerInput:
                     pending && pending.sessionId === sessionId
                       ? { text: pending.text }

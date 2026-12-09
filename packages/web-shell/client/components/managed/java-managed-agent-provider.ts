@@ -856,6 +856,8 @@ export function createJavaManagedAgentProvider(
       webSocketUrl: (sessionId, terminalId) =>
         client.terminalWebSocketUrl(sessionId, terminalId),
     },
+    runUserShell: (sessionId, command, request) =>
+      client.runUserShell(sessionId, command, request.signal),
     toolResults: {
       canDownload: saveArtifact !== undefined,
       getResult: (sessionId, itemId, request) =>
@@ -1243,6 +1245,9 @@ function toSessionSummary(
       ...(session.capabilities?.recap === true ? { recap: true } : {}),
       ...(session.capabilities?.terminal !== undefined
         ? { terminal: session.capabilities.terminal }
+        : {}),
+      ...(session.capabilities?.userShell !== undefined
+        ? { userShell: session.capabilities.userShell }
         : {}),
       ...(session.capabilities?.clientFiles === true
         ? { clientFiles: true }

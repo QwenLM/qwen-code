@@ -169,6 +169,14 @@ export class JavaManagedAgentClient {
     );
   }
 
+  async runUserShell(
+    sessionId: string,
+    command: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.post('/sessions/shell', { sessionId, command }, signal);
+  }
+
   terminalWebSocketUrl(sessionId: string, terminalId: string): string {
     const url = new URL(
       `${this.baseUrl}${API_PREFIX}/sessions/${encodeURIComponent(sessionId)}/terminal`,

@@ -290,6 +290,7 @@ export interface ManagedAgentSessionSummary {
     btw?: boolean;
     recap?: boolean;
     terminal?: boolean | null;
+    userShell?: boolean | null;
     clientFiles?: boolean;
   };
   failure?: { code: string; message: string };
@@ -298,6 +299,7 @@ export interface ManagedAgentSessionSummary {
 
 export type ManagedAgentSessionEventType =
   | 'accepted'
+  | 'user_shell'
   | 'runtime_starting'
   | 'runtime_ready'
   | 'runtime_failed'
@@ -671,6 +673,11 @@ export interface ManagedAgentProvider {
   /** Present when the provider can list a Workspace's artifacts across Sessions. */
   readonly workspaceArtifacts?: ManagedWorkspaceArtifactReader;
   readonly terminal?: ManagedAgentTerminalProvider;
+  runUserShell?(
+    sessionId: string,
+    command: string,
+    request: ManagedAgentRequestOptions,
+  ): Promise<void>;
   readonly toolDetails?: {
     get(
       sessionId: string,
