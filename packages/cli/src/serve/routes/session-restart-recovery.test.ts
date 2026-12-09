@@ -33,6 +33,7 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
+import { createPromptLedgerSink } from '../prompt-terminal-ledger.js';
 import { registerSessionRoutes } from './session.js';
 
 const roots: string[] = [];
@@ -1238,5 +1239,230 @@ describe('POST /sessions/recovery', () => {
       expect(response.status).toBe(400);
       expect(response.body.code).toBe('invalid_restart_recovery_batch_request');
     }
+  });
+
+  it('reuses cached ledger state on warm requests while reflecting live active-prompt flips immediately', async () => {
+    let liveActive = true;
+    const interruptedId = randomUUID();
+    const fixture = makeFixture();
+    vi.mocked(fixture.runtime.bridge.getSessionSummary).mockImplementation(
+      (sessionId) => {
+        if (sessionId === interruptedId && liveActive) {
+          return {
+            sessionId,
+            hasActivePrompt: true,
+            pendingPromptCount: 0,
+            sourceType: 'user',
+          } as ReturnType<AcpSessionBridge['getSessionSummary']>;
+        }
+        throw new SessionNotFoundError(sessionId);
+      },
+    );
+    const oldTime = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000);
+    for (let i = 0; i < 6; i += 1) {
+      const id = randomUUID();
+      fixture.seed(id, [
+        inFlight('p1', oldTime.getTime() - 1000),
+        terminal('p1', oldTime.getTime(), 'completed'),
+      ]);
+      utimesSync(
+        fixture.sessionService.getPromptLedgerPath(id),
+        oldTime,
+        oldTime,
+      );
+    }
+    fixture.seed(interruptedId, [inFlight('p1', Date.now() - 60_000)]);
+    const recentTs = new Date(Date.now() - 60_000);
+    utimesSync(
+      fixture.sessionService.getPromptLedgerPath(interruptedId),
+      recentTs,
+      recentTs,
+    );
+
+    // Wait past the 50ms coarse clock tick so chatsDir ctime/mtime settle.
+    await new Promise((resolve) => setTimeout(resolve, 75));
+
+    const first = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceId] });
+    expect(first.status).toBe(200);
+    expect(first.body.workspaces[0].items).toEqual([]);
+
+    // Flip live active state off without touching disk: warm cache must NOT
+    // re-list or re-stat ledgers yet must immediately surface the session.
+    liveActive = false;
+    const listSpy = vi.spyOn(
+      SessionService.prototype,
+      'listPromptLedgerSessionIds',
+    );
+    const lstatSpy = vi.spyOn(fs.promises, 'lstat');
+
+    const second = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceId] });
+    expect(second.status).toBe(200);
+    expect(
+      second.body.workspaces[0].items.map(
+        (item: { sessionId: string }) => item.sessionId,
+      ),
+    ).toEqual([interruptedId]);
+    expect(listSpy).not.toHaveBeenCalled();
+    expect(lstatSpy).not.toHaveBeenCalled();
+  });
+
+  it('incrementally refreshes only the written ledger after createPromptLedgerSink appends a terminal', async () => {
+    const fixture = makeFixture();
+    const interruptedId = randomUUID();
+    const oldTime = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000);
+    for (let i = 0; i < 6; i += 1) {
+      const id = randomUUID();
+      fixture.seed(id, [
+        inFlight('p1', oldTime.getTime() - 1000),
+        terminal('p1', oldTime.getTime(), 'completed'),
+      ]);
+      utimesSync(
+        fixture.sessionService.getPromptLedgerPath(id),
+        oldTime,
+        oldTime,
+      );
+    }
+    const recentTime = new Date(Date.now() - 60_000);
+    fixture.seed(interruptedId, [inFlight('p1', recentTime.getTime())]);
+    utimesSync(
+      fixture.sessionService.getPromptLedgerPath(interruptedId),
+      recentTime,
+      recentTime,
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 75));
+
+    const before = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceId] });
+    expect(before.status).toBe(200);
+    expect(before.body.workspaces[0].items).toHaveLength(1);
+
+    const listSpy = vi.spyOn(
+      SessionService.prototype,
+      'listPromptLedgerSessionIds',
+    );
+    const lstatSpy = vi.spyOn(fs.promises, 'lstat');
+
+    const sink = createPromptLedgerSink(
+      fixture.runtime.workspaceCwd,
+      fixture.runtime.sessionRuntimeBaseDir,
+    );
+    sink.appendSync(interruptedId, terminal('p1', Date.now(), 'completed'));
+
+    const after = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceId] });
+    expect(after.status).toBe(200);
+    expect(after.body.workspaces[0].items).toEqual([]);
+    expect(listSpy).not.toHaveBeenCalled();
+    expect(lstatSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves request order across a multi-workspace batch executed concurrently', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'qwen-recovery-batch-'));
+    roots.push(root);
+    const runtimeBaseDir = path.join(root, 'runtime');
+    const makeRt = (name: string, primary: boolean, trusted = true) => {
+      const cwd = path.join(root, name);
+      mkdirSync(cwd, { recursive: true });
+      return {
+        workspaceId: name,
+        workspaceCwd: cwd,
+        sessionRuntimeBaseDir: runtimeBaseDir,
+        primary,
+        trusted,
+        env: { mode: 'parent-process' as const, overlayKeys: [] },
+        bridge: {
+          getSessionSummary: (id: string) => {
+            throw new SessionNotFoundError(id);
+          },
+        } as unknown as AcpSessionBridge,
+        workspaceService: {} as WorkspaceRuntime['workspaceService'],
+        routeFileSystemFactory: {} as WorkspaceFileSystemFactory,
+        clientMcpSenderRegistry:
+          {} as WorkspaceRuntime['clientMcpSenderRegistry'],
+      };
+    };
+
+    const runtimes = [
+      makeRt('ws-a', true, true),
+      makeRt('ws-b', false, true),
+      makeRt('ws-c', false, false),
+      makeRt('ws-d', false, true),
+      makeRt('ws-e', false, true),
+    ];
+    // Seed ws-d with an interrupted session.
+    const wsDService = new SessionService(runtimes[3]!.workspaceCwd, {
+      runtimeBaseDir,
+    });
+    const interruptedId = randomUUID();
+    const chatsDir = wsDService.getChatsDirForArchiveState('active');
+    mkdirSync(chatsDir, { recursive: true });
+    writeFileSync(
+      path.join(chatsDir, `${interruptedId}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: interruptedId,
+        timestamp: new Date().toISOString(),
+        type: 'user',
+        cwd: runtimes[3]!.workspaceCwd,
+        version: '1.0.0',
+        message: { role: 'user', parts: [{ text: 'hello' }] },
+      })}\n`,
+      'utf8',
+    );
+    appendPromptLedgerRecord(
+      wsDService.getPromptLedgerPath(interruptedId),
+      inFlight('p1', Date.now()),
+    );
+
+    const app = express();
+    app.use(express.json());
+    registerSessionRoutes(app, {
+      boundWorkspace: runtimes[0]!.workspaceCwd,
+      bridge: runtimes[0]!.bridge,
+      workspaceRegistry: createWorkspaceRegistry(runtimes),
+      archiveCoordinator: {} as Parameters<
+        typeof registerSessionRoutes
+      >[1]['archiveCoordinator'],
+      mutate: () => (_req: Request, _res: Response, next) => next(),
+      sendBridgeError: (res: Response, error: unknown) => {
+        res.status(500).json({ error: String(error) });
+      },
+      languageCodes: [],
+      promptDeadlineMs: 1000,
+      sessionShellCommandEnabled: false,
+    });
+
+    const selectors = ['ws-e', 'ws-c', 'missing-ws', 'ws-d', 'ws-a', 'ws-b'];
+    const response = await request(app)
+      .post('/sessions/recovery')
+      .send({ workspaces: selectors });
+
+    expect(response.status).toBe(200);
+    expect(
+      response.body.workspaces.map(
+        (entry: { workspace: string }) => entry.workspace,
+      ),
+    ).toEqual(selectors);
+    expect(response.body.workspaces[1].error).toMatchObject({
+      code: 'untrusted_workspace',
+      status: 403,
+    });
+    expect(response.body.workspaces[2].error).toMatchObject({
+      code: 'workspace_not_found',
+      status: 404,
+    });
+    expect(
+      response.body.workspaces[3].items.map(
+        (item: { sessionId: string }) => item.sessionId,
+      ),
+    ).toEqual([interruptedId]);
   });
 });

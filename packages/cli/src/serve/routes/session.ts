@@ -337,14 +337,19 @@ import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
+import { runWithConcurrency } from '../concurrency.js';
 import {
   DEFAULT_RESTART_RECOVERY_WINDOW_MS,
   hasIntactRecoverySourceTail,
   MAX_RESTART_RECOVERY_ITEMS,
   MAX_RESTART_RECOVERY_WINDOW_MS,
   readRestartRecoveryState,
-  scanRestartRecoveries,
 } from '../restart-recovery-scan.js';
+import {
+  notifyRestartRecoveryChatsDirChanged,
+  RestartRecoveryCache,
+} from '../restart-recovery-cache.js';
+import { getServeAppLifecycleController } from '../serve-app-lifecycle.js';
 import {
   clearBranchWorktreeJournalDurable,
   createBranchWorktreeJournal,
@@ -853,6 +858,14 @@ export function registerSessionRoutes(
 ): { resolveSubagentSessionRuntime: ResolveSubagentSessionRuntime } {
   const btwStreams = new BtwStreamRequests();
   const skillPreparations = new Map<string, Promise<void>>();
+  const restartRecoveryCache = new RestartRecoveryCache();
+  try {
+    getServeAppLifecycleController(app).addAppDrain(async () => {
+      restartRecoveryCache.close();
+    });
+  } catch {
+    // Bare express() instances in isolated route tests do not install ServeAppLifecycle.
+  }
   const {
     boundWorkspace,
     workspaceRegistry,
@@ -874,6 +887,13 @@ export function registerSessionRoutes(
       workspaceCwd: runtime.workspaceCwd,
       archiveStates,
     });
+    if (archiveStates.includes('active')) {
+      notifyRestartRecoveryChatsDirChanged(
+        createWorkspaceRuntimeSessionService(
+          runtime,
+        ).getChatsDirForArchiveState('active'),
+      );
+    }
   };
   // Combined operation for catalog mutations whose conservative
   // finally-semantics match (delete/archive/unarchive/close): invalidate the
@@ -12644,39 +12664,32 @@ export function registerSessionRoutes(
       }
       try {
         const sessionService = createWorkspaceRuntimeSessionService(runtime);
-        const sessionIds = await sessionService.listPromptLedgerSessionIds(
-          'active',
-          controller.signal,
-        );
-        if (controller.signal.aborted) return;
-        const result = await scanRestartRecoveries({
+        const ledgerCandidates = await restartRecoveryCache.scan({
           sessionService,
-          sessionIds,
           sinceMs,
-          limit: Number.POSITIVE_INFINITY,
           signal: controller.signal,
-          isSessionLiveActive: (sessionId) => {
-            try {
-              const summary = runtime.bridge.getSessionSummary(sessionId);
-              return (
-                summary.hasActivePrompt || (summary.pendingPromptCount ?? 0) > 0
-              );
-            } catch {
-              return false;
-            }
-          },
         });
         if (controller.signal.aborted) return;
+        const inactiveCandidates = ledgerCandidates.filter((item) => {
+          try {
+            const summary = runtime.bridge.getSessionSummary(item.sessionId);
+            return !(
+              summary.hasActivePrompt || (summary.pendingPromptCount ?? 0) > 0
+            );
+          } catch {
+            return true;
+          }
+        });
         const visibleItems = [];
         for (
           let index = 0;
-          index < result.items.length &&
+          index < inactiveCandidates.length &&
           visibleItems.length <= MAX_RESTART_RECOVERY_ITEMS;
           index += 4
         ) {
           if (controller.signal.aborted) return;
           const candidates = await Promise.all(
-            result.items.slice(index, index + 4).map(async (item) => ({
+            inactiveCandidates.slice(index, index + 4).map(async (item) => ({
               item,
               ...(await inspectRestartRecoverySession(
                 runtime,
@@ -12738,14 +12751,21 @@ export function registerSessionRoutes(
     res.once('close', onClose);
     if (req.aborted || res.destroyed) abort();
 
-    const workspaces = [];
+    const workspaces = new Array<
+      NonNullable<Awaited<ReturnType<typeof readMember>>>
+    >(parsed.data.workspaces.length);
     try {
-      for (const workspace of parsed.data.workspaces) {
-        if (controller.signal.aborted) return;
-        const member = await readMember(workspace);
-        if (controller.signal.aborted) return;
-        workspaces.push(member);
-      }
+      await runWithConcurrency(
+        parsed.data.workspaces,
+        4,
+        async (workspace, index) => {
+          const member = await readMember(workspace);
+          if (member !== undefined) {
+            workspaces[index] = member;
+          }
+        },
+        { signal: controller.signal },
+      );
       if (controller.signal.aborted) return;
       addDaemonRequestAttribute(
         'qwen-code.daemon.restart_recovery_batch.members',
@@ -12753,6 +12773,9 @@ export function registerSessionRoutes(
       );
       res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({ workspaces });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      throw error;
     } finally {
       req.off('aborted', abort);
       res.off('close', onClose);
