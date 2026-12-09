@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   GLOBAL_BUILD_SCRIPTS,
@@ -50,6 +50,65 @@ const hashAfter = (path, blob) =>
   );
 const changedBy = (path, blob = 'changed') =>
   changedWorkspaces(hashAfter(path, blob), hashWorkspaces(workspaces, files));
+
+// `build.js` shells out to these best-effort sandbox steps, which are not part
+// of the shared workspace build the global allowlist tracks.
+const sandboxOnlyScripts = new Set([
+  'scripts/sandbox_command.js',
+  'scripts/build_sandbox.js',
+]);
+
+// A build script can reach another through a literal `scripts/…` reference
+// (`node scripts/foo.js`, `path.resolve('scripts/…')`) or a relative import.
+// This extracts every relative import specifier — static, dynamic, and
+// side-effect-only — so the parity test follows the build graph transitively
+// instead of trusting one level of references.
+function relativeImportSpecifiers(source) {
+  const specifiers = [];
+  const re =
+    /\bimport\s*(?:\(\s*)?['"]([^'"]+)['"]|\b(?:import|export)\s[\s\S]*?\bfrom\s*['"]([^'"]+)['"]/g;
+  for (const match of source.matchAll(re)) {
+    const spec = match[1] ?? match[2];
+    if (spec?.startsWith('.')) specifiers.push(spec);
+  }
+  return specifiers;
+}
+
+// Every `scripts/…` file reachable from `roots` through literal references and
+// relative imports, followed transitively. `readSource(file)` returns a
+// repo-relative file's text. Bare specifiers (npm packages / builtins) and
+// paths outside `scripts/` (workspace sources, root configs) are not followed:
+// those are hashed by the workspace or root allowlist, not this shared graph.
+function reachableBuildScripts(roots, readSource) {
+  const reachable = new Set();
+  const seen = new Set();
+  const visit = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const source = readSource(file)
+      .replace(/\/\/.*$/gm, '')
+      .replace(/\/\*[\s\S]*?\*\//g, '');
+    const refs = new Set();
+    for (const [, ref] of source.matchAll(
+      /\b(scripts\/[a-zA-Z0-9._/-]+\.[cm]?[jt]s)\b/g,
+    )) {
+      refs.add(ref);
+    }
+    for (const spec of relativeImportSpecifiers(source)) {
+      const resolved = join(dirname(file), spec).split(sep).join('/');
+      if (resolved.startsWith('scripts/')) refs.add(resolved);
+    }
+    for (const ref of refs) {
+      if (ref.startsWith('scripts/tests/') || sandboxOnlyScripts.has(ref)) {
+        continue;
+      }
+      reachable.add(ref);
+      visit(ref);
+    }
+  };
+  for (const root of roots) visit(root);
+  return reachable;
+}
 
 describe('ci-build-cache', () => {
   it('rebuilds a changed workspace and every workspace depending on it', () => {
@@ -154,37 +213,15 @@ describe('ci-build-cache', () => {
       }
     }
 
-    const sandboxOnlyScripts = new Set([
-      'scripts/sandbox_command.js',
-      'scripts/build_sandbox.js',
-    ]);
-    for (const sourceFile of [
-      'esbuild.config.js',
-      'scripts/build.js',
-      'scripts/build_package.js',
-      'scripts/ci-build-cache.mjs',
-    ]) {
-      const source = readFileSync(join(repoRoot, sourceFile), 'utf8')
-        .replace(/\/\/.*$/gm, '')
-        .replace(/\/\*[\s\S]*?\*\//g, '');
-      for (const [, ref] of source.matchAll(
-        /(?:['"\s]|(?:\.\.\/)+|\.\/)(scripts\/[a-zA-Z0-9._/-]+\.[cm]?[jt]s)\b/g,
-      )) {
-        if (ref.startsWith('scripts/tests/') || sandboxOnlyScripts.has(ref)) {
-          continue;
-        }
-        expect(isGlobalInput(ref), `${sourceFile} -> ${ref}`).toBe(true);
-      }
-      if (sourceFile.startsWith('scripts/')) {
-        for (const [, rel] of source.matchAll(
-          /\bimport\s*(?:\([^)]*|\s+[^'"]*from\s+)['"](\.\/[a-zA-Z0-9._/-]+\.[cm]?[jt]s)['"]/g,
-        )) {
-          const resolved = `scripts/${rel.slice(2)}`;
-          expect(isGlobalInput(resolved), `${sourceFile} -> ${resolved}`).toBe(
-            true,
-          );
-        }
-      }
+    // Follow every shared build script's references and imports transitively,
+    // so a script wired into the build graph but omitted from the allowlist is
+    // caught whether it is reached directly or through another script's
+    // (possibly side-effect-only) import.
+    for (const ref of reachableBuildScripts(
+      ['esbuild.config.js', ...GLOBAL_BUILD_SCRIPTS],
+      (file) => readFileSync(join(repoRoot, file), 'utf8'),
+    )) {
+      expect(isGlobalInput(ref), ref).toBe(true);
     }
 
     const manifests = execFileSync('git', ['ls-files', '*package.json'], {
@@ -212,6 +249,17 @@ describe('ci-build-cache', () => {
         }
       }
     }
+  });
+
+  it('follows transitive and side-effect-only shared build imports', () => {
+    const sources = {
+      'scripts/build.js': "import './copy_files.js';\n",
+      'scripts/copy_files.js': "import { helper } from './helper.js';\n",
+      'scripts/helper.js': 'export const helper = 1;\n',
+    };
+    expect(
+      [...reachableBuildScripts(['scripts/build.js'], (f) => sources[f])].sort(),
+    ).toEqual(['scripts/copy_files.js', 'scripts/helper.js']);
   });
 });
 
