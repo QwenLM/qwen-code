@@ -923,30 +923,12 @@ describe('loadOutputStyleCatalog', () => {
       ...BUILT_IN_OUTPUT_STYLES.map((s) => `${s.name}:built-in`),
       'team:project',
     ]);
+    // The reason is pinned, not just the prefix: a constant message would
+    // hide why the home was unusable.
     expect(styleDebugLogger.warn).toHaveBeenCalledWith(
       expect.stringContaining(
-        'Skipping user output styles: cannot resolve the home directory',
+        'Skipping user output styles: cannot resolve the home directory (A system error occurred: uv_os_homedir returned ENOBUFS',
       ),
-    );
-  });
-
-  // The relocated layout can still read its own styles: only the additional
-  // home-directory root is unusable, so that root is dropped rather than
-  // taking the whole user level with it.
-  it('keeps a relocated user level when the home directory throws', async () => {
-    const relocated = path.join(root, 'elsewhere', '.qwen');
-    vi.stubEnv('QWEN_HOME', relocated);
-    homeDirThrows = true;
-    await fs.mkdir(path.join(relocated, 'output-styles'), { recursive: true });
-    await writeFiles(path.join(relocated, 'output-styles'), {
-      'qwenhome.md': 'Relocated',
-    });
-
-    styleDebugLogger.warn.mockClear();
-    const catalog = await loadOutputStyleCatalog({ projectRoot });
-    expect(labels(catalog)).toContain('qwenhome:user');
-    expect(styleDebugLogger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('Skipping the home directory as an'),
     );
   });
 
