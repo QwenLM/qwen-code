@@ -1315,13 +1315,14 @@ class ManagedSessionStoreHttpClient {
     promptId: string,
     initialOnly?: boolean,
   ): Promise<ManagedQueuedUserMessage[]> {
-    await this.assertWritable();
+    // The claim itself checks the writer and its lease under the head lock.
+    await this.ensureWriter();
     let value: unknown;
     try {
       value = await this.json('/user-messages:claim', 'POST', {
         workspaceId: this.sessionKey.workspaceId,
         writerId: this.writerId,
-        writerGeneration: this.grant!.writerGeneration,
+        writerGeneration: this.requireGrant().writerGeneration,
         promptId,
         initialOnly: initialOnly ?? false,
       });
