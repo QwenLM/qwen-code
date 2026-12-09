@@ -48,6 +48,12 @@ export interface ExtensionPolicy {
   versionSlot?: string;
   artifactGeneration?: number;
   declarationOnly?: true;
+  /**
+   * The slot is owned by a workspace `.qwen/extensions.json` declaration rather
+   * than by host-global workspace references. Pruning must not reclaim it from
+   * reference counting, because the store cannot enumerate every workspace that
+   * may still reference the declaration.
+   */
   declarationOwned?: true;
   preserveActivationOnNextInstall?: true;
   defaultActivation: ExtensionActivation;
@@ -1665,6 +1671,12 @@ export class ExtensionStore {
           delete policy.artifactDirectory;
           policy.name = input.identity.name;
           policy.artifactGeneration = targetSnapshot.generation + 1;
+          if (
+            input.initialActivation?.scope === 'workspace' &&
+            input.initialActivation.declarationOwned
+          ) {
+            policy.declarationOwned = true;
+          }
           if (versionedPolicyIsRestorable) {
             policy.versionSlot = versionSlot;
             const initial = input.initialActivation!;
@@ -1702,6 +1714,9 @@ export class ExtensionStore {
             defaultActivation:
               initial.scope === 'user' ? 'enabled' : 'disabled',
             workspaceOverrides: {},
+            ...(initial.scope === 'workspace' && initial.declarationOwned
+              ? { declarationOwned: true }
+              : {}),
             ...(rules.length > 0 ? { legacyPathRules: [...rules] } : {}),
           };
           if (initial.scope === 'workspace') {
@@ -2027,6 +2042,19 @@ export class ExtensionStore {
       },
       workspace,
     );
+  }
+
+  /**
+   * Marks an installed slot as owned by a workspace `.qwen/extensions.json`
+   * declaration so `pruneUnusedVersions` never reclaims it from reference
+   * counting. Used when a declaration adopts an already-cached artifact.
+   */
+  async markDeclarationOwned(
+    identity: ExtensionIdentity,
+  ): Promise<ExtensionStoreSnapshot> {
+    return await this.mutate(identity, (policy) => {
+      policy.declarationOwned = true;
+    });
   }
 
   /**

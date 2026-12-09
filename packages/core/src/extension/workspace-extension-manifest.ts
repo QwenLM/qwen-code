@@ -732,13 +732,41 @@ export function getWorkspaceManifestRevision(
   }
 }
 
+export async function removeWorkspaceExtensionDeclarationIfPresent(
+  workspaceDir: string,
+  name: string,
+): Promise<{
+  removed: boolean;
+  name?: string;
+  declaration?: WorkspaceExtensionDeclaration;
+  manifest: WorkspaceExtensionsManifest | null;
+}> {
+  const existing = readWorkspaceExtensionsManifest(workspaceDir);
+  if (
+    existing.error ||
+    !findWorkspaceExtensionDeclaration(existing.manifest, name)
+  ) {
+    return { removed: false, manifest: existing.manifest };
+  }
+  return await removeWorkspaceExtensionDeclaration(workspaceDir, name);
+}
+
 export async function syncDeclaredWorkspaceExtensions<
-  TExtension extends { id: string },
+  TExtension extends { id: string; name: string },
 >(params: {
   manifest: WorkspaceExtensionsManifest | null;
   manifestError: string | undefined;
   diagnostics: readonly WorkspaceExtensionDiagnostic[];
   workspaceDir: string;
+  loadedExtensions: readonly TExtension[];
+  resolveId: (
+    name: string,
+    declaration: WorkspaceExtensionDeclaration,
+  ) => string;
+  markDeclarationOwned: (identity: {
+    id: string;
+    name: string;
+  }) => Promise<unknown>;
   install: (metadata: ExtensionInstallMetadata) => Promise<TExtension>;
 }): Promise<{ installed: TExtension[]; alreadyPresent: string[] }> {
   if (params.manifestError) throw new Error(params.manifestError);
@@ -757,6 +785,9 @@ export async function syncDeclaredWorkspaceExtensions<
     const missing = missingByName.get(name.toLowerCase());
     if (!missing) {
       alreadyPresent.push(name);
+      const id = params.resolveId(name, declaration);
+      const loaded = params.loadedExtensions.find((e) => e.id === id);
+      if (loaded) await params.markDeclarationOwned({ id, name: loaded.name });
       continue;
     }
     const metadata = resolveDeclaredInstallMetadata(

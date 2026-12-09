@@ -138,7 +138,7 @@ import {
   findWorkspaceExtensionDeclaration,
   getWorkspaceExtensionsManifestPath,
   readWorkspaceExtensionsManifest,
-  removeWorkspaceExtensionDeclaration,
+  removeWorkspaceExtensionDeclarationIfPresent,
   resolveDeclaredInstallMetadata,
   resolveWorkspaceCommitDeclaration,
   resolveWorkspaceManifestActivation,
@@ -1515,23 +1515,23 @@ export class ExtensionManager {
     clearLocalSettings: boolean,
   ): Promise<ExtensionStoreSnapshot | null> {
     if (!this.isWorkspaceTrusted) return null;
-    const removed = await removeWorkspaceExtensionDeclaration(
+    const removed = await removeWorkspaceExtensionDeclarationIfPresent(
       workspacePath,
       name,
     );
     if (!removed.removed || !removed.declaration || !removed.name) return null;
     if (clearLocalSettings) {
-      const declaredId = resolveDeclaredExtensionId(
+      const id = resolveDeclaredExtensionId(
         removed.name,
         removed.declaration,
         workspacePath,
       );
       const envPath = this.extensionStore.workspaceEnvFilePath(
-        declaredId,
+        id,
         workspacePath,
       );
       await fs.promises.rm(envPath, { force: true }).catch(() => undefined);
-      await clearWorkspaceExtensionSettings(removed.name, declaredId, {
+      await clearWorkspaceExtensionSettings(removed.name, id, {
         workspaceDir: workspacePath,
         workspaceEnvFilePath: envPath,
       }).catch(() => undefined);
@@ -4143,7 +4143,8 @@ export class ExtensionManager {
     if (
       !declaration ||
       initialActivation.scope !== 'workspace' ||
-      initialActivation.skipManifestWrite
+      initialActivation.skipManifestWrite ||
+      !this.isWorkspaceTrusted
     ) {
       return;
     }
@@ -4485,17 +4486,21 @@ export class ExtensionManager {
     requestConsent?: (options?: ExtensionRequestOptions) => Promise<void>;
     requestSetting?: (setting: ExtensionSetting) => Promise<string>;
   }): Promise<{ installed: Extension[]; alreadyPresent: string[] }> {
-    if (!this.isWorkspaceTrusted) {
+    if (!this.isWorkspaceTrusted)
       throw new Error(
         'Cannot sync workspace extensions in an untrusted workspace.',
       );
-    }
     await this.refreshCache();
     const result = await syncDeclaredWorkspaceExtensions({
       manifest: this.workspaceManifest,
       manifestError: this.workspaceManifestError,
       diagnostics: this.workspaceManifestDiagnostics,
       workspaceDir: this.workspaceDir,
+      loadedExtensions: this.getAllLoadedExtensions(),
+      resolveId: (name, declaration) =>
+        resolveDeclaredExtensionId(name, declaration, this.workspaceDir),
+      markDeclarationOwned: (id) =>
+        this.extensionStore.markDeclarationOwned(id),
       install: (metadata) =>
         this.installExtension(
           metadata,
