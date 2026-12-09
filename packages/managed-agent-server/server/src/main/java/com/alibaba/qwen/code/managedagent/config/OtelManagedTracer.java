@@ -16,6 +16,7 @@ import org.slf4j.MDC;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
@@ -96,6 +97,16 @@ final class OtelManagedTracer implements ManagedTracer {
         return () -> {
             try (io.opentelemetry.context.Scope ignored = activateContext(captured)) {
                 return task.get();
+            }
+        };
+    }
+
+    @Override
+    public Executor inCurrentContext() {
+        Context captured = Context.current();
+        return task -> {
+            try (io.opentelemetry.context.Scope ignored = activateContext(captured)) {
+                task.run();
             }
         };
     }

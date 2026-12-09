@@ -75,6 +75,7 @@ public class WakeRecovery {
                 }
                 try (var span = tracer.spanBuilder("managed_agent.turn.wake")
                         .root()
+                        .link(tracer.isEnabled() ? store.latestTurnTraceContext(candidate) : null)
                         .attribute("managed_agent.tenant_id", candidate.tenantId())
                         .attribute("session.id", candidate.sessionId())
                         .attribute("managed_agent.recovery_kind", "wake_recovery")

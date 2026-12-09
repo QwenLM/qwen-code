@@ -67,6 +67,11 @@ public interface ManagedTracer {
 
     <T> Supplier<T> wrap(Supplier<T> task);
 
+    /** Runs each task inline, in the context current when this was called. */
+    default Executor inCurrentContext() {
+        return Runnable::run;
+    }
+
     default Executor wrap(Executor executor) {
         if (executor == null || !isEnabled()) {
             return executor;

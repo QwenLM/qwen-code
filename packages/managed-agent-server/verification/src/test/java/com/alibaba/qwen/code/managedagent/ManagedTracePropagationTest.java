@@ -42,6 +42,8 @@ import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -247,6 +249,79 @@ class ManagedTracePropagationTest {
                         assertThat(receivedTraceparent.get())
                                 .isEqualTo("00-" + TRACE_ID_1 + "-" + workerCall.getSpanId() + "-01");
                         assertThat(receivedTracestate.get()).isEqualTo("vendor=runtime");
+                    });
+        } finally {
+            worker.stop(0);
+        }
+    }
+
+    @Test
+    void aWorkerCallIssuedWhenAnEarlierOneCompletesStaysUnderTheBrokerSpan() throws Exception {
+        InMemorySpanExporter exporter = InMemorySpanExporter.create();
+        CountDownLatch release = new CountDownLatch(1);
+        HttpServer worker = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        worker.createContext("/internal/managed-runtime/v2/status", exchange -> {
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            byte[] body = ("{\"protocolVersion\":2,\"state\":\"settled\","
+                    + "\"result\":{\"executionStatus\":\"success\",\"responseParts\":[{\"text\":\"ok\"}]}}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        worker.start();
+        try {
+            new ApplicationContextRunner()
+                    .withUserConfiguration(PropertiesConfiguration.class, ManagedTelemetryConfiguration.class)
+                    .withBean("testSpanExporter", SpanExporter.class, () -> exporter)
+                    .withPropertyValues(
+                            "qwen.managed-agent.telemetry.enabled=true",
+                            "qwen.managed-agent.telemetry.otlp-endpoint=")
+                    .run(context -> {
+                        ManagedTracer tracer = context.getBean(ManagedTracer.class);
+                        HttpRuntimeTransport transport = new HttpRuntimeTransport().withTracer(tracer);
+                        RuntimeScope scope = new RuntimeScope(
+                                "tenant-1", "ws-1", "1", "/tmp", "cap-1", "session");
+                        RuntimeLease lease = new RuntimeLease("rt-1",
+                                URI.create("http://127.0.0.1:" + worker.getAddress().getPort()),
+                                "secret-token", "lease-1", 1L);
+                        RuntimeSession session = new RuntimeSession("hs-1", "rs-1", "bootstrap", scope);
+                        Map<String, Object> reference = Map.of(
+                                "sessionId", "rs-1",
+                                "promptId", "p-1",
+                                "callId", "c-1",
+                                "argsDigest", "sha256:" + "0".repeat(64),
+                                "toolName", "read_file");
+                        String brokerSpanId;
+                        CompletableFuture<?> chained;
+                        try (ManagedTracer.SpanScope brokerSpan = tracer.spanBuilder("managed_agent.runtime.tool_execute")
+                                .parent(TraceContext.parse("00-" + TRACE_ID_1 + "-" + SPAN_ID_1 + "-01", null))
+                                .start()) {
+                            brokerSpanId = brokerSpan.traceContext().orElseThrow().spanId();
+                            chained = transport.status(lease, session, reference, 0L)
+                                    .thenCompose(first -> transport.status(lease, session, reference, 0L))
+                                    .toCompletableFuture();
+                        }
+                        // The first call answers only now, so the second starts
+                        // on the HTTP client thread, outside the broker scope.
+                        release.countDown();
+                        chained.get(5, TimeUnit.SECONDS);
+
+                        context.getBean(SdkTracerProvider.class).forceFlush().join(5, TimeUnit.SECONDS);
+                        List<SpanData> workerCalls = exporter.getFinishedSpanItems().stream()
+                                .filter(span -> "managed_agent.runtime.worker_call".equals(span.getName()))
+                                .toList();
+                        assertThat(workerCalls).hasSize(2);
+                        assertThat(workerCalls).allSatisfy(call -> {
+                            assertThat(call.getTraceId()).isEqualTo(TRACE_ID_1);
+                            assertThat(call.getParentSpanId()).isEqualTo(brokerSpanId);
+                        });
                     });
         } finally {
             worker.stop(0);
