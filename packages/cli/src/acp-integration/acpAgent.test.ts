@@ -4738,10 +4738,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await agent.newSession({ cwd: '/tmp', mcpServers: [] });
 
       const witness = vi.mocked(Session).mock.calls[0]![11] as
-        | (() => readonly unknown[] | undefined)
+        | (() => Promise<readonly unknown[] | undefined>)
         | undefined;
       expect(witness).toBeTypeOf('function');
-      expect(witness!()).toBeUndefined();
+      expect(await witness!()).toBeUndefined();
     } finally {
       if (serveEnv === undefined) {
         delete process.env[QWEN_CODE_SERVE_ENV];
