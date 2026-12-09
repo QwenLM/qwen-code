@@ -95,10 +95,12 @@ import {
   ManagedSessionCommitRejectedError,
   ManagedSessionIdempotencyConflictError,
   scanManagedSessionJournal,
+  scanManagedSessionJournalLines,
   type ManagedSessionActivationLease,
   type ManagedSessionCommitProof,
   type ManagedSessionCommittedTransaction,
   type ManagedSessionJournalHandle,
+  type ManagedSessionJournalLine,
   type ManagedSessionJournalScan,
   type ManagedSessionJournalStore,
   type ManagedSessionResourceStore,
@@ -1807,6 +1809,7 @@ class ManagedSessionStoreHttpClient {
       `Managed Session Store restore head matches grant: session=${this.sessionKey.sessionId} writerId=${this.writerId} acquiredWriterGeneration=${this.requireGrant().writerGeneration} headGeneration=${head.writerGeneration} journalRevision=${head.journalRevision} committedSequence=${head.committedSequence} state=${head.state}`,
     );
     const chunks: Buffer[] = [];
+    const lines: ManagedSessionJournalLine[] = [];
     this.revisionAnchors.length = 0;
     let afterRevision = 0;
     let activationEpoch = 0;
@@ -1831,8 +1834,9 @@ class ManagedSessionStoreHttpClient {
       ) {
         throw corrupt('transaction bytes do not match their metadata.');
       }
+      const decoded = decodeLines(bytes);
       const descriptor = describeTransaction(
-        decodeRecords(bytes),
+        decoded.map((line) => line.record),
         bytes,
         activationEpoch,
         this.sessionKey,
@@ -1855,6 +1859,7 @@ class ManagedSessionStoreHttpClient {
       latestCheckpointResourceId =
         descriptor.latestCheckpointResourceId ?? latestCheckpointResourceId;
       chunks.push(bytes);
+      for (const line of decoded) lines.push(line);
       afterRevision = transaction.journalRevision;
       this.recordRevisionAnchor(
         transaction.firstSequence,
@@ -1906,12 +1911,14 @@ class ManagedSessionStoreHttpClient {
         throw corrupt('transaction page ended before the journal head.');
       }
     }
-    const bytes = Buffer.concat(chunks);
-    const scan = scanManagedSessionJournal(
-      bytes,
-      this.sessionKey,
-      usesSnapshot ? undefined : maxBytes,
-    );
+    const scan =
+      usesSnapshot || maxBytes === undefined
+        ? scanManagedSessionJournalLines(lines, this.sessionKey)
+        : scanManagedSessionJournal(
+            Buffer.concat(chunks),
+            this.sessionKey,
+            maxBytes,
+          );
     if (
       (usesSnapshot || maxBytes === undefined) &&
       (scan.committed !== head.committedSequence ||
@@ -1949,7 +1956,11 @@ class ManagedSessionStoreHttpClient {
     };
     const result =
       usesSnapshot && maxBytes !== undefined
-        ? scanManagedSessionJournal(bytes, this.sessionKey, maxBytes)
+        ? scanManagedSessionJournal(
+            Buffer.concat(chunks),
+            this.sessionKey,
+            maxBytes,
+          )
         : scan;
     return maxBytes === undefined
       ? applyActivationLease(result, head.activationLease)
@@ -4291,14 +4302,22 @@ function encodeRecords(records: readonly unknown[]): Buffer {
 }
 
 function decodeRecords(bytes: Buffer): unknown[] {
+  return decodeLines(bytes).map((line) => line.record);
+}
+
+function decodeLines(bytes: Buffer): ManagedSessionJournalLine[] {
   const text = bytes.toString('utf8');
   if (!text.endsWith('\n')) throw corrupt('transaction is not complete JSONL.');
   return text
     .slice(0, -1)
     .split('\n')
-    .map((line) =>
-      parseManagedSessionRecordJson(line, MANAGED_SESSION_LIMITS.maxEventBytes),
-    );
+    .map((line) => ({
+      record: parseManagedSessionRecordJson(
+        line,
+        MANAGED_SESSION_LIMITS.maxEventBytes,
+      ),
+      byteLength: Buffer.byteLength(line, 'utf8'),
+    }));
 }
 
 function envelope(value: unknown, label: string): Record<string, unknown> {
