@@ -2,7 +2,7 @@
 
 [English](session-export-native-projection.md) | [简体中文](session-export-native-projection.zh-CN.md)
 
-**Status:** Implemented (2026-12-09, tracking [#19607](https://github.com/QwenLM/qwen-code/issues/19607))
+**Status:** Merged (2026-12-09 via [#19624](https://github.com/QwenLM/qwen-code/pull/19624), closing [#19607](https://github.com/QwenLM/qwen-code/issues/19607))
 
 ## Problem Statement
 
@@ -85,6 +85,6 @@ Parity verified across all 8 combinations (269.3 MiB and 447.6 MiB × `html`/`md
 
 ## Constraints, Risks & Follow-Up
 
-- **Cross-platform vendored binaries:** All four vendored helpers (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin`) are built from the same `qwen-session-scan.rs` source SHA-256 and verified by `verify-session-scan-helper.yml`, with Windows compilation verified via `rustc --target x86_64-pc-windows-msvc --emit=metadata`.
+- **Cross-platform vendored binaries:** All four vendored helpers (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin`) are built from the same `qwen-session-scan.rs` source SHA-256 and verified by `verify-session-scan-helper.yml`, with Windows compilation verified via `rustc --target x86_64-pc-windows-msvc --emit=metadata`. That lane asserts the embedded digest on every target and compares committed-vs-rebuilt output for `scan-catalog`, `scan-project-ids`, `prune-transcript`, `scan-pr-commands` and `project-export`, so the export projection itself is checked natively on all four platforms rather than only digest-pinned.
 - **Subtype table synchronization:** `qwen-session-scan.rs` mirrors `KNOWN_RECORD_SUBTYPES`, `NON_CONVERSATION_RECORD_SUBTYPES`, and `ARTIFACT_RECORD_SUBTYPES`. Unknown future subtypes fail closed to the JS oracle (never silently dropped), and `session-export-scanner.test.ts` imports those authoritative sets directly so any drift fails unit tests immediately.
 - **Follow-up:** Moving `qwen-session-scan` to multi-module Cargo layout / persistent native worker is tracked separately in `#19608`.

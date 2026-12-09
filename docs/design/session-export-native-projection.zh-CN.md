@@ -2,7 +2,7 @@
 
 [English](session-export-native-projection.md) | [简体中文](session-export-native-projection.zh-CN.md)
 
-**状态：** 已实现（2026-12-09，跟踪 [#19607](https://github.com/QwenLM/qwen-code/issues/19607)）
+**状态：** 已合入（2026-12-09 经 [#19624](https://github.com/QwenLM/qwen-code/pull/19624)，关闭 [#19607](https://github.com/QwenLM/qwen-code/issues/19607)）
 
 ## 问题背景
 
@@ -85,6 +85,6 @@
 
 ## 约束、风险与后续事项
 
-- **跨平台预编译二进制：** 四个平台的预编译辅助二进制（`x64-linux`、`riscv64-linux`、`arm64-linux`、`arm64-darwin`）均按同一 `qwen-session-scan.rs` 源码摘要构建并由 `verify-session-scan-helper.yml` 校验，Windows 编译已通过 `rustc --target x86_64-pc-windows-msvc --emit=metadata` 验证。
+- **跨平台预编译二进制：** 四个平台的预编译辅助二进制（`x64-linux`、`riscv64-linux`、`arm64-linux`、`arm64-darwin`）均按同一 `qwen-session-scan.rs` 源码摘要构建并由 `verify-session-scan-helper.yml` 校验，Windows 编译已通过 `rustc --target x86_64-pc-windows-msvc --emit=metadata` 验证。该车道在每个目标上断言内嵌摘要，并对 `scan-catalog`、`scan-project-ids`、`prune-transcript`、`scan-pr-commands` 与 `project-export` 比对 committed 与 rebuilt 的输出，因此导出投影本身在四个平台都被原生校验，而不只是摘要钉住。
 - **子类型表同步：** `qwen-session-scan.rs` 镜像了 `KNOWN_RECORD_SUBTYPES`、`NON_CONVERSATION_RECORD_SUBTYPES` 与 `ARTIFACT_RECORD_SUBTYPES`。未来新增未知子类型时默认 fail-closed 回退 JS oracle（绝不静默丢弃），且 `session-export-scanner.test.ts` 直接导入这些权威集合进行校验，任何漂移都会在单元测试阶段立即失败。
 - **后续演进：** `qwen-session-scan` 的多模块 Cargo 拆分与常驻原生 Worker 另由 `#19608` 跟踪。

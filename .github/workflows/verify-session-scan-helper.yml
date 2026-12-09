@@ -569,6 +569,68 @@ jobs:
               const prRebuilt4 = runHelper(rebuilt, ["scan-pr-commands", "--files-stdin", "--threads", "4"], { input: prStdin, encoding: "utf8", timeout: helperTimeout });
               assert.deepEqual(parsePrFrames(prCommitted4), prByIdx, "committed scan-pr-commands --threads 4 diverges from --threads 1");
               assert.deepEqual(parsePrFrames(prRebuilt4), prByIdx, "rebuilt scan-pr-commands --threads 4 diverges from --threads 1");
+
+              // project-export parity: active-chain projection, internal-system exclusion
+              // (including microcompaction), parent stitching, index-0 cwd/gitBranch retention,
+              // and the fail-closed shapes. Without this the export subcommand is only digest-pinned.
+              const peFile = path.join(tmp, "export-transcript.jsonl");
+              const peRec = (o) => JSON.stringify({ sessionId: id1, timestamp: "2026-12-03T00:00:00.000Z", ...o });
+              fs.writeFileSync(peFile, [
+                peRec({ uuid: "e0", parentUuid: null, type: "system", subtype: "session_source", cwd: tmp, gitBranch: "main", version: "0.29.7", provenance: "internal", systemPayload: { sourceType: "default" } }),
+                peRec({ uuid: "e1", parentUuid: "e0", type: "user", cwd: tmp, message: { role: "user", parts: [{ text: "hello 🚀" }] } }),
+                peRec({ uuid: "dead", parentUuid: "e1", type: "assistant", message: { role: "model", parts: [{ text: "abandoned branch" }] } }),
+                peRec({ uuid: "e-attr", parentUuid: "e1", type: "system", subtype: "attribution_snapshot", systemPayload: { blob: "x".repeat(4096) } }),
+                peRec({ uuid: "e-mc", parentUuid: "e-attr", type: "system", subtype: "microcompaction", systemPayload: { edits: [{ promptId: "p1", replacement: "compacted" }] } }),
+                peRec({ uuid: "e-tel", parentUuid: "e-mc", type: "system", subtype: "ui_telemetry", systemPayload: { uiEvent: { "event.name": "tick" } } }),
+                peRec({ uuid: "e2", parentUuid: "e-tel", type: "assistant", cwd: tmp, gitBranch: "main", backgroundTurn: { turnId: "bg-1" }, message: { role: "model", parts: [{ text: "world" }] } }),
+                peRec({ uuid: "e-notif", parentUuid: "e2", type: "system", subtype: "notification", systemPayload: { displayText: "done" } }),
+                peRec({ uuid: "e-art", parentUuid: "e-notif", type: "system", subtype: "session_artifact_event", systemPayload: { op: "add" } }),
+              ].join("\n") + "\n");
+              const peArgs = ["project-export", peFile, "--expected-session-id", id1];
+              const peCommitted = runHelper(committed, peArgs, { encoding: "utf8", timeout: helperTimeout });
+              const peRebuilt = runHelper(rebuilt, peArgs, { encoding: "utf8", timeout: helperTimeout });
+              assert.equal(peCommitted, peRebuilt, "committed and rebuilt project-export outputs differ");
+              const peFrames = peCommitted.trimEnd().split("\n");
+              assert.equal(peFrames.length, 6, "header + 4 emitted records + trailer");
+              assert.ok(peFrames[0].startsWith("h\t"), "missing project-export header frame");
+              const peHeader = JSON.parse(peFrames[0].slice(2));
+              assert.equal(peHeader.activeRecordCount, 7);
+              assert.equal(peHeader.excludedInternalSystemCount, 3, "attribution_snapshot + microcompaction + ui_telemetry");
+              assert.equal(peHeader.emittedRecordCount, 4);
+              assert.equal(peHeader.firstCwd, tmp);
+              assert.equal(peFrames[5], 't\t{"status":"ok"}');
+              const peRecs = peFrames.slice(1, 5).map((f) => { assert.ok(f.startsWith("r\t"), "missing record frame"); return JSON.parse(f.slice(2)); });
+              assert.deepEqual(peRecs.map((r) => r.uuid), ["e0", "e1", "e2", "e-notif"], "off-chain branch and artifact tail must not be emitted");
+              assert.equal(peRecs[0].cwd, tmp, "index 0 must retain cwd");
+              assert.equal(peRecs[0].gitBranch, "main", "index 0 must retain gitBranch");
+              assert.equal(peRecs[0].systemPayload, undefined, "index 0 internal payload must be stripped");
+              assert.equal(peRecs[1].cwd, undefined, "cwd must be stripped after index 0");
+              assert.equal(peRecs[2].parentUuid, "e1", "dropped internal records must be stitched over");
+              assert.deepEqual(peRecs[2].backgroundTurn, { turnId: "bg-1" });
+
+              const peShape = (name, content, extraArgs, expect) => {
+                const f = path.join(tmp, `pe-${name}.jsonl`);
+                fs.writeFileSync(f, content);
+                const a = ["project-export", f, "--expected-session-id", id1, ...extraArgs];
+                const c = runHelper(committed, a, { encoding: "utf8", timeout: helperTimeout });
+                const r = runHelper(rebuilt, a, { encoding: "utf8", timeout: helperTimeout });
+                assert.equal(c, r, `committed and rebuilt project-export ${name} outputs differ`);
+                assert.ok(c.includes(expect), `project-export ${name} must report ${expect}; got ${c.slice(0, 200)}`);
+              };
+              const peOne = peRec({ uuid: "u1", parentUuid: null, type: "user" });
+              peShape("unknown", peRec({ uuid: "u1", parentUuid: null, type: "system", subtype: "future_unknown_subtype" }) + "\n", [], '"reason":"unknown_subtype"');
+              peShape("gap", peRec({ uuid: "u2", parentUuid: "missing", type: "user" }) + "\n", [], '"reason":"history_gap"');
+              peShape("dup", peOne + "\n" + peOne + "\n", [], '"reason":"duplicate_uuid"');
+              peShape("glued", peOne + peOne + "\n", [], '"reason":"invalid_json"');
+              peShape("toolarge", peOne + "\n", ["--max-bytes", "10"], '"status":"too_large"');
+              peShape("changed", peOne + "\n", ["--expected-size", "999999"], '"status":"changed"');
+              const peLink = path.join(tmp, "pe-symlink.jsonl");
+              fs.symlinkSync(peFile, peLink);
+              const peLinkArgs = ["project-export", peLink, "--expected-session-id", id1];
+              const peLinkC = runHelper(committed, peLinkArgs, { encoding: "utf8", timeout: helperTimeout });
+              const peLinkR = runHelper(rebuilt, peLinkArgs, { encoding: "utf8", timeout: helperTimeout });
+              assert.equal(peLinkC, peLinkR, "committed and rebuilt project-export symlink outputs differ");
+              assert.ok(peLinkC.includes('"status":"fallback"'), "symlinked transcript must fall back, not be read");
             } finally {
               fs.rmSync(tmp, { recursive: true, force: true });
             }
