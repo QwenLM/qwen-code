@@ -1409,6 +1409,50 @@ describe('autofix-pr watch routes', () => {
     }
   });
 
+  // Batch-only arm: no single-path call warms the cache here, so the second
+  // POST can only hit an entry the batch store guard wrote itself.
+  it('caches from the batch route alone, without a prior single-workspace poll', async () => {
+    const linked = join(dirname(root), `${basename(root)}-batch-store`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const vouchSpy = vi.spyOn(autofixPrState, 'vouchedScanRootsAsync');
+    try {
+      const app = express();
+      app.use(express.json());
+      registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+        workspaceRegistry: createWorkspaceRegistry([
+          runtime('primary', root, true),
+          runtime('linked', linked, true),
+        ]),
+      });
+      const send = () =>
+        request(app)
+          .post('/autofix-pr/watches')
+          .send({ workspaces: ['primary', 'linked'] });
+
+      const first = await send();
+      expect(first.status).toBe(200);
+      expect(first.body.workspaces).toMatchObject([
+        { workspace: 'primary', available: true, cloneKey: root },
+        { workspace: 'linked', available: true, cloneKey: root },
+      ]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(vouchSpy).toHaveBeenCalledTimes(1);
+
+      const second = await send();
+      expect(second.status).toBe(200);
+      expect(second.body.workspaces).toMatchObject([
+        { workspace: 'primary', available: true, cloneKey: root },
+        { workspace: 'linked', available: true, cloneKey: root },
+      ]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(vouchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
   it('invalidates cached watches immediately on watch-file edits, worktree changes, worktreePath creation/removal, and TTL expiry', async () => {
     const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
     const vouchSpy = vi.spyOn(autofixPrState, 'vouchedScanRootsAsync');
