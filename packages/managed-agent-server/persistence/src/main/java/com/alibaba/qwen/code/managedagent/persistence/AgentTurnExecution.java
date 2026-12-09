@@ -728,6 +728,7 @@ final class AgentTurnExecution {
         if (updated != 1) {
             return;
         }
+        JdbcHarnessPlacementStore.withdrawDemand(jdbc, tenantId, sessionId);
         eventJournal.appendEvent(tenantId, sessionId, turnId, "turn.cancelled",
                 Map.of("turnId", turnId), true, null, now);
         sessionCommands.settleTurnCommands(tenantId, sessionId, turnId, now);
@@ -785,6 +786,10 @@ final class AgentTurnExecution {
                 code, message, now, now, tenantId, sessionId, turnId, owner);
         if (updated != 1) {
             return false;
+        }
+        // A submitted Turn can leave state that only a later open settles.
+        if (!turn.submissionAttempted()) {
+            JdbcHarnessPlacementStore.withdrawDemand(jdbc, tenantId, sessionId);
         }
         eventJournal.appendEvent(tenantId, sessionId, turnId, "turn.failed",
                 Map.of("code", code, "message", message), true, null, now);
