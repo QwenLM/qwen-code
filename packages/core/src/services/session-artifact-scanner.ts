@@ -33,7 +33,7 @@ export const ARTIFACT_SCAN_CANDIDATE_CONCURRENCY = 8;
 const ARTIFACT_SCAN_IDLE_TIMEOUT_MS = 30_000;
 const MIN_STDOUT_LINE_CAP_BYTES = 16 * 1024 * 1024;
 // Keep synchronized with ARTIFACT_JS_STREAM_CHUNK_BYTES / first_exceed_64k_boundary in
-// packages/core/vendor/session-scan/src/qwen-session-scan.rs and READ_CHUNK_SIZE in
+// packages/core/vendor/session-scan/src/artifacts.rs and READ_CHUNK_SIZE in
 // session-transcript-reader.ts so line_too_large measuredBytes stays identical across tracks.
 const ARTIFACT_JS_STREAM_HIGH_WATER_MARK = 64 * 1024;
 const SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
