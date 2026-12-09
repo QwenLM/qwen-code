@@ -342,6 +342,10 @@ describe('daemon update routes', () => {
       .send({})
       .expect(202)
       .then((res) => res);
+    // Let the request reach the route so it joins the pending refresh instead
+    // of racing past it on the settled cache.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mocks.standalone).not.toHaveBeenCalled();
     refreshCheck.resolve(release('3.0.0'));
     expect((await prepareReq).body).toMatchObject({
       state: 'installing',
@@ -371,12 +375,16 @@ describe('daemon update routes', () => {
       await (
         shutdownApp.locals['cleanupDaemonUpdate'] as () => Promise<void>
       )();
+      // A closed daemon must stop before it detects an install target, which
+      // the response state alone cannot show: it reads unavailable either way.
+      const installsBefore = mocks.installation.mock.calls.length;
       if (outcome === 'resolve') {
         lateCheck.resolve(release('4.0.0'));
       } else {
         lateCheck.reject(new Error('late network error'));
       }
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(mocks.installation.mock.calls.length).toBe(installsBefore);
       expect(
         (await request(shutdownApp).get('/daemon/update')).body.state,
       ).toBe('unavailable');
@@ -528,6 +536,51 @@ describe('daemon update routes', () => {
     expect(mocks.check).toHaveBeenCalledTimes(1);
     expect(mocks.activate).not.toHaveBeenCalled();
     expect(mocks.restart).not.toHaveBeenCalled();
+  });
+
+  it('keeps a staging download when a concurrent prepare reads a disabled switch', async () => {
+    const pending = deferred<{
+      activate: typeof mocks.activate;
+      cleanup: typeof mocks.cleanup;
+    }>();
+    mocks.standalone.mockReturnValue(pending.promise);
+    const app = await makeApp();
+    // Both prepares share the cold check, so both read the operator switch
+    // before either of them stages. The cold check reads it first.
+    mocks.settings.mockReturnValueOnce({
+      merged: { general: { enableAutoUpdate: true } },
+    });
+    mocks.settings.mockReturnValueOnce({
+      merged: { general: { enableAutoUpdate: true } },
+    });
+    mocks.settings.mockReturnValue({
+      merged: { general: { enableAutoUpdate: false } },
+    });
+    const responses = await Promise.all([
+      request(app).post('/daemon/update/prepare').send({}).expect(202),
+      request(app).post('/daemon/update/prepare').send({}).expect(202),
+    ]);
+    expect(responses.map((response) => response.body.state)).toEqual([
+      'installing',
+      'installing',
+    ]);
+    expect(mocks.standalone).toHaveBeenCalledTimes(1);
+    expect(mocks.cleanup).not.toHaveBeenCalled();
+    pending.resolve({ activate: mocks.activate, cleanup: mocks.cleanup });
+    mocks.settings.mockReturnValue({
+      merged: { general: { enableAutoUpdate: true } },
+    });
+    const { invalidateDaemonUpdateSettingsCache } = await import(
+      './daemon-update.js'
+    );
+    invalidateDaemonUpdateSettingsCache();
+    await vi.waitFor(async () =>
+      expect((await request(app).get('/daemon/update')).body.state).toBe(
+        'ready',
+      ),
+    );
+    expect(mocks.cleanup).not.toHaveBeenCalled();
+    expect(mocks.activate).not.toHaveBeenCalled();
   });
 
   it('responds before activating, coalesces restart clicks, and restarts only after activation', async () => {
@@ -1016,6 +1069,28 @@ describe('daemon update routes', () => {
     expect(mocks.restart).not.toHaveBeenCalled();
   });
 
+  it('re-reads the operator setting when the clock steps backwards', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const app = await makeApp();
+    await ready(app);
+    const callsAfterReady = mocks.settings.mock.calls.length;
+
+    now.mockReturnValue(1_500_000);
+    expect((await request(app).get('/daemon/update')).body.state).toBe('ready');
+    expect(mocks.settings).toHaveBeenCalledTimes(callsAfterReady);
+
+    // A backwards step makes the cached age negative; it must not read as
+    // fresh, or the switch stays ignored for the skew plus the whole TTL.
+    mocks.settings.mockReturnValue({
+      merged: { general: { enableAutoUpdate: false } },
+    });
+    now.mockReturnValue(500_000);
+    expect((await request(app).get('/daemon/update')).body.state).toBe(
+      'unavailable',
+    );
+    expect(mocks.settings).toHaveBeenCalledTimes(callsAfterReady + 1);
+  });
+
   it('invalidates cached enableAutoUpdate on settings change and bypasses cache on refresh=true, prepare, and restart', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
     const { invalidateDaemonUpdateSettingsCache } = await import(
@@ -1087,6 +1162,42 @@ describe('daemon update routes', () => {
     });
     await request(app).post('/daemon/update/prepare').send({}).expect(409);
     expect(mocks.cleanup).toHaveBeenCalledTimes(4);
+  });
+
+  it('drops installability when a refresh after a stale poll sees automatic updates disabled', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const app = await makeApp();
+    expect((await request(app).get('/daemon/update')).body).toMatchObject({
+      state: 'available',
+      canInstall: true,
+    });
+
+    // Past expiry a routine poll still serves the stale installable answer.
+    now.mockReturnValue(1_900_001);
+    expect((await request(app).get('/daemon/update')).body).toMatchObject({
+      state: 'available',
+      canInstall: true,
+    });
+
+    // The explicit refresh reads the switch and withdraws the offer to install.
+    mocks.settings.mockReturnValue({
+      merged: { general: { enableAutoUpdate: false } },
+    });
+    expect(
+      (await request(app).get('/daemon/update?refresh=true')).body,
+    ).toMatchObject({ state: 'unavailable', canInstall: false });
+    await request(app).post('/daemon/update/prepare').send({}).expect(409);
+    expect(mocks.standalone).not.toHaveBeenCalled();
+
+    // Re-enabling needs a fresh registry answer before anything is installable.
+    mocks.settings.mockReturnValue({
+      merged: { general: { enableAutoUpdate: true } },
+    });
+    expect(
+      (await request(app).get('/daemon/update?refresh=true')).body,
+    ).toMatchObject({ state: 'available', canInstall: true });
+    await request(app).post('/daemon/update/prepare').send({}).expect(202);
+    expect(mocks.standalone).toHaveBeenCalledTimes(1);
   });
 
   it.each(['check', 'restart'] as const)(

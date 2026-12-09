@@ -108,10 +108,12 @@ function createUpdateController(deps: UpdateRouteDeps) {
 
   const enabled = async (force = false): Promise<boolean> => {
     if (!deps.restartForUpdate || closed) return false;
+    const age = Date.now() - autoUpdateCheckedAt;
     if (
       !force &&
       autoUpdateEnabled !== undefined &&
-      Date.now() - autoUpdateCheckedAt < SETTINGS_CACHE_MS
+      age >= 0 &&
+      age < SETTINGS_CACHE_MS
     ) {
       return autoUpdateEnabled;
     }
@@ -143,7 +145,6 @@ function createUpdateController(deps: UpdateRouteDeps) {
   const disable = async (): Promise<DaemonUpdateStatus> => {
     const candidate = prepared;
     prepared = undefined;
-    prepare = undefined;
     checkedAt = Date.now();
     const next = (status = unavailable());
     await candidate?.cleanup();
@@ -221,16 +222,18 @@ function createUpdateController(deps: UpdateRouteDeps) {
           instructions: formatUpdateInstructions(installation, latestVersion),
         };
   };
-  const busyOrClosedStatus = (): DaemonUpdateStatus | undefined => {
-    if (closed) return unavailable();
-    if (
-      status?.state === 'installing' ||
-      status?.state === 'ready' ||
-      status?.state === 'restarting'
-    )
-      return status;
-    return undefined;
-  };
+  // Shutdown can land while a check awaits the registry. A second prepare can
+  // also arrive while the first one reads the operator setting, so the staging
+  // decision re-reads the state it is about to replace.
+  const closedStatus = (): DaemonUpdateStatus | undefined =>
+    closed ? unavailable() : undefined;
+  const stagingStatus = (): DaemonUpdateStatus | undefined =>
+    closedStatus() ??
+    (status?.state === 'installing' ||
+    status?.state === 'ready' ||
+    status?.state === 'restarting'
+      ? status
+      : undefined);
   const isFresh = (current: DaemonUpdateStatus): boolean =>
     Date.now() - checkedAt <
     (current.state === 'error' ? ERROR_CACHE_MS : CHECK_CACHE_MS);
@@ -239,7 +242,7 @@ function createUpdateController(deps: UpdateRouteDeps) {
     const promise = (async (): Promise<DaemonUpdateStatus> => {
       try {
         const allowed = await enabled(true);
-        const afterEnabled = busyOrClosedStatus();
+        const afterEnabled = closedStatus();
         if (afterEnabled) return afterEnabled;
         if (!allowed) {
           prepare = undefined;
@@ -250,7 +253,7 @@ function createUpdateController(deps: UpdateRouteDeps) {
         const { checkForUpdatesDetailed, describeUpdateCheckFailure } =
           await import('../../ui/utils/updateCheck.js');
         const result = await checkForUpdatesDetailed();
-        const afterCheck = busyOrClosedStatus();
+        const afterCheck = closedStatus();
         if (afterCheck) return afterCheck;
         currentVersion ??=
           result.status === 'update'
@@ -273,7 +276,7 @@ function createUpdateController(deps: UpdateRouteDeps) {
         }
         const latestVersion = result.info.update.latest;
         const target = await resolveInstallTarget(latestVersion);
-        const afterResolve = busyOrClosedStatus();
+        const afterResolve = closedStatus();
         if (afterResolve) return afterResolve;
         prepare = target.prepare;
         checkedAt = Date.now();
@@ -286,7 +289,7 @@ function createUpdateController(deps: UpdateRouteDeps) {
         };
         return status;
       } catch (error) {
-        const locked = busyOrClosedStatus();
+        const locked = closedStatus();
         if (locked) return locked;
         prepare = undefined;
         return fail(error);
@@ -395,11 +398,11 @@ function createUpdateController(deps: UpdateRouteDeps) {
       if (current.state !== 'available' || !prepare) return current;
       try {
         const allowed = await enabled(true);
-        const locked = busyOrClosedStatus();
+        const locked = stagingStatus();
         if (locked) return locked;
         if (!allowed) return await disable();
       } catch (error) {
-        const locked = busyOrClosedStatus();
+        const locked = stagingStatus();
         if (locked) return locked;
         return fail(error);
       }

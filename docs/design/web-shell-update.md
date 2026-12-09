@@ -21,8 +21,12 @@ existing graceful shutdown path; it does not resume an interrupted model turn.
   and trigger one deduplicated background refresh (stale-while-revalidate),
   while cold checks and `?refresh=true` wait for the fresh check. Concurrent
   checks share one request. While `ready`, routine polls also reuse the cached
-  `general.enableAutoUpdate` lookup for 15 minutes, invalidated on daemon
-  settings writes and bypassed by `?refresh=true`, `prepare`, and `restart`.
+  `general.enableAutoUpdate` lookup for 15 minutes. Settings written through the
+  daemon invalidate that cache at once. A write made outside the daemon — the
+  TUI settings command, an ACP client, or a direct file edit — does not reach
+  that cache, so the daemon adopts such a change only when the cache expires.
+  `?refresh=true`, `prepare`, and `restart` always bypass the cache and read the
+  current setting.
 - `POST /daemon/update/prepare` downloads a server-selected release and returns
   immediately. Reuse standalone archive download/checksum verification or stage
   a managed npm installation without changing the active installation. Never

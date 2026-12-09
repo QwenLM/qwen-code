@@ -17,8 +17,10 @@ Web Shell 显示运行版本，但不能准备或应用更新。后台检查并�
   缓存检查结果 15 分钟、错误结果 1 分钟；缓存过期后，常规轮询立即返回上一次缓存
   的状态并在后台触发一次去重刷新（Stale-While-Revalidate），冷启动检查与
   `?refresh=true` 则同步等待刷新完成；并发检查复用同一请求。在 `ready` 状态下，
-  常规轮询同样复用缓存 15 分钟的 `general.enableAutoUpdate` 设置结果，在 daemon
-  写入设置时立即失效，且 `?refresh=true`、`prepare` 与 `restart` 均绕过缓存重读。
+  常规轮询同样复用缓存 15 分钟的 `general.enableAutoUpdate` 设置结果。通过 daemon
+  写入设置会立即令该缓存失效。在 daemon 之外发生的写入——TUI 的设置命令、ACP
+  客户端、直接改文件——触达不到该缓存，因此 daemon 只有在缓存过期后才采纳这类
+  变更。`?refresh=true`、`prepare` 与 `restart` 始终绕过缓存、读取当前设置。
 - `POST /daemon/update/prepare` 下载服务端选定的版本并立即返回。
   复用独立安装包的下载与校验，或暂存受管理的 npm 安装，不改变当前安装。
   等待用户点击期间不持有安装锁。激活时在安装锁内重新检查，保留已安装的相同或更高版本。

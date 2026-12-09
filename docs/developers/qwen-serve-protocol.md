@@ -852,9 +852,11 @@ expires, routine polls serve the previous cached status immediately while
 triggering one deduplicated background refresh (stale-while-revalidate); the
 cold initial check and `?refresh=true` wait for the check to complete.
 Concurrent checks share one lookup. While `state` is `ready`, routine polls also
-reuse the cached `general.enableAutoUpdate` setting for 15 minutes (invalidated
-on daemon settings writes and bypassed by `?refresh=true`, `prepare`, and
-`restart`). The response contains `state` (`available`, `up-to-date`,
+reuse the cached `general.enableAutoUpdate` setting for 15 minutes. Settings
+written through the daemon invalidate that cache at once; a write made outside
+the daemon (the TUI settings command, an ACP client, or a direct file edit) is
+adopted only when the cache expires. `?refresh=true`, `prepare`, and `restart`
+always bypass the cache. The response contains `state` (`available`, `up-to-date`,
 `installing`, `ready`, `restarting`, `unavailable`, or `error`), `canInstall`,
 optional `currentVersion` and `latestVersion`, and optional `instructions` and
 `message`. `currentVersion` identifies the running daemon, including after an
