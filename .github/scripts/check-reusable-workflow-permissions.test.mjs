@@ -217,12 +217,17 @@ function parseWorkflowPermissions(source, file) {
         jobs.set(currentJob.name, currentJob);
       } else {
         const inlineJob = /^ {2}(['"]?)([\w-]+)\1\s*:(.*)$/.exec(line);
-        if (inlineJob && stripComment(inlineJob[3])) {
+        if (inlineJob) {
           throw new Error(
             `${file}: unsupported inline mapping for job '${inlineJob[2]}'`,
           );
         }
-        currentJob = null;
+        // A `jobs:` entry this parser cannot recognise as a job key would
+        // otherwise set `currentJob = null` and silently drop the job (and any
+        // local reusable `uses` it declares) out of checked/skipped/errors.
+        throw new Error(
+          `${file}: unsupported job mapping '${stripComment(line).trim()}'`,
+        );
       }
       continue;
     }
@@ -650,6 +655,43 @@ describe('reusable workflow permissions contract', () => {
       () => checkReusableWorkflowPermissions(dir),
       /unsupported inline mapping for job 'inline'/,
     );
+  });
+
+  it('fails closed on unrecognized job mapping keys instead of silently dropping them', (t) => {
+    const cases = [
+      {
+        label: 'dotted_job_key',
+        caller: [
+          'on:',
+          '  push:',
+          'jobs:',
+          '  build.job:',
+          '    runs-on: ubuntu-latest',
+        ],
+      },
+      {
+        label: 'quoted_job_key_with_space',
+        caller: [
+          'on:',
+          '  push:',
+          'jobs:',
+          '  "build job":',
+          '    runs-on: ubuntu-latest',
+        ],
+      },
+    ];
+    for (const { label, caller } of cases) {
+      const dir = mkdtempSync(
+        join(tmpdir(), `reusable-perms-job-key-${label}-`),
+      );
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      writeFileSync(join(dir, 'caller.yml'), caller.join('\n') + '\n');
+      assert.throws(
+        () => checkReusableWorkflowPermissions(dir),
+        /unsupported job mapping/,
+        `${label} should fail closed`,
+      );
+    }
   });
 
   it('reports callers without explicit permissions as unverified instead of checked', (t) => {
