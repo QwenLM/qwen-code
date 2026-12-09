@@ -24,11 +24,23 @@ export interface ColdWorktreePreheatHandle {
   abortController: AbortController;
   preExistingIdleChannelId?: string;
   /**
-   * Set on the first retirement so repeat callers (inline worktree-creation
-   * failure plus the outer catch) register only one reclaim callback and
-   * cannot reclaim a concurrent request's preheated channel.
+   * Defensive idempotency: set on the first retirement so retiring the same
+   * handle twice registers only one reclaim callback. It does NOT tie reclaim
+   * to request ownership — a single retirement can still reclaim a channel a
+   * concurrent request preheated (tracked in #19590).
    */
   retired?: boolean;
+}
+
+/**
+ * Failure contract of `GitWorktreeService.removeUserWorktree`: git-level
+ * failures RESOLVE `{ success: false, error }` rather than rejecting. Typed
+ * here so renaming either field fails typecheck instead of silently disabling
+ * failure detection.
+ */
+export interface WorktreeRemovalResult {
+  success: boolean;
+  error?: string;
 }
 
 export interface WorktreeLogTarget {
@@ -284,7 +296,7 @@ export async function finalizeWorktreeEntryAfterSpawn<
   worktreeMeta: TWorktree;
   allowedRoots: string[] | undefined;
   deleteOrphanSession: () => Promise<boolean>;
-  removeWorktree: () => Promise<unknown>;
+  removeWorktree: () => Promise<WorktreeRemovalResult | void>;
   res: { status: (code: number) => { json: (body: unknown) => void } };
   daemonLog: DaemonLogger | undefined;
 }): Promise<TWorktree | undefined> {
@@ -364,9 +376,9 @@ export function logPreservedWorktreeWarning(
  * Removes a rolled-back checkout, naming it in the daemon log when removal
  * fails so an orphaned worktree and branch stay diagnosable.
  */
-async function removeWorktreeOrLog(options: {
+export async function removeWorktreeOrLog(options: {
   worktreeMeta: WorktreeLogTarget;
-  removeWorktree: () => Promise<unknown>;
+  removeWorktree: () => Promise<WorktreeRemovalResult | void>;
   removalFailureMessage: string;
   daemonLog: DaemonLogger | undefined;
 }): Promise<void> {
@@ -374,18 +386,10 @@ async function removeWorktreeOrLog(options: {
     options;
   try {
     const result = await removeWorktree();
-    // `GitWorktreeService.removeUserWorktree` reports git-level failures by
-    // RESOLVING `{ success: false, error }`, not by rejecting. A void result
-    // (test doubles, callers with nothing to report) still means success.
-    if (
-      result &&
-      typeof result === 'object' &&
-      (result as { success?: unknown }).success === false
-    ) {
-      throw new Error(
-        (result as { error?: string }).error ??
-          'worktree removal reported failure',
-      );
+    // A void result (test doubles, callers with nothing to report) means
+    // success; only an explicit `success: false` is a reported failure.
+    if (result?.success === false) {
+      throw new Error(result.error ?? 'worktree removal reported failure');
     }
   } catch (removalError: unknown) {
     daemonLog?.warn(removalFailureMessage, {
@@ -407,7 +411,7 @@ export async function cleanupOrPreservePostSpawnWorktree(options: {
   worktreeMeta: WorktreeLogTarget | undefined;
   enteredWorktreeDuringSpawn: boolean;
   removedSession: boolean;
-  removeWorktree: () => Promise<unknown>;
+  removeWorktree: () => Promise<WorktreeRemovalResult | void>;
   preserveMessage: string;
   removalFailureMessage: string;
   daemonLog: DaemonLogger | undefined;
@@ -444,7 +448,7 @@ export async function cleanupOrPreservePostSpawnWorktree(options: {
 export async function cleanupWorktreeAfterFailedSpawn(options: {
   err: unknown;
   worktreeMeta: WorktreeLogTarget;
-  removeWorktree: () => Promise<unknown>;
+  removeWorktree: () => Promise<WorktreeRemovalResult | void>;
   failedSpawnTeardowns: ReadonlyArray<Promise<boolean>>;
   startupConfigRemoved: boolean | undefined;
   removalFailureMessage: string;

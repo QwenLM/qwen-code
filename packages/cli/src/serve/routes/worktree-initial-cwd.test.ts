@@ -562,4 +562,52 @@ describe('worktree-initial-cwd helpers', () => {
       }),
     );
   });
+
+  it.each([
+    {
+      label: 'an initialCwd rejection',
+      err: Object.assign(new Error('Path outside allowed roots'), {
+        data: { errorKind: 'containment_violation', path: '/outside' },
+      }),
+      startupConfigRemoved: undefined,
+    },
+    {
+      label: 'a definite startup-config removal',
+      err: new Error('startup_config_rejected'),
+      startupConfigRemoved: true,
+    },
+  ])(
+    'names the checkout when removal fails after $label',
+    async ({ err, startupConfigRemoved }) => {
+      const warn = vi.fn();
+      const worktreeMeta = {
+        slug: 'wt-early',
+        path: '/repo/.qwen/worktrees/wt-early',
+        branch: 'worktree-wt-early',
+      };
+
+      await cleanupWorktreeAfterFailedSpawn({
+        err,
+        worktreeMeta,
+        removeWorktree: async () => ({
+          success: false as const,
+          error: 'Failed to remove worktree: index.lock held',
+        }),
+        failedSpawnTeardowns: [],
+        startupConfigRemoved,
+        removalFailureMessage: 'worktree removal failed during rollback',
+        daemonLog: { warn } as unknown as DaemonLogger,
+      });
+
+      expect(warn).toHaveBeenCalledWith(
+        'worktree removal failed during rollback',
+        expect.objectContaining({
+          slug: 'wt-early',
+          path: '/repo/.qwen/worktrees/wt-early',
+          branch: 'worktree-wt-early',
+          error: 'Failed to remove worktree: index.lock held',
+        }),
+      );
+    },
+  );
 });

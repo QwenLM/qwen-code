@@ -17118,55 +17118,69 @@ describe('createServeApp', () => {
       }
     });
 
-    it('names slug/path/branch when failed-spawn worktree removal reports { success: false }', async () => {
-      const daemonLog = fakeDaemonLog();
-      const bridge = fakeBridge();
-      vi.spyOn(bridge, 'spawnOrAttach').mockRejectedValueOnce(
-        new Error('spawn failed before dispatch'),
-      );
-      const app = createServeApp(
-        { ...baseOpts, workspace: WS_BOUND },
-        undefined,
-        { bridge, daemonLog },
-      );
-      const wtPath = `${WS_BOUND}/.qwen/worktrees/orphan-wt`;
-      mockWt.impl = () => ({
-        isGitRepository: () => Promise.resolve(true),
-        getCurrentBranch: () => Promise.resolve('main'),
-        getRepoTopLevel: () => Promise.resolve(WS_BOUND),
-        createUserWorktree: () =>
-          Promise.resolve({
-            success: true,
-            worktree: { path: wtPath, branch: 'worktree-orphan-wt' },
-          }),
-        // The real service RESOLVES a failure object for git-level failures.
-        removeUserWorktree: async () => ({
-          success: false,
-          error: 'Failed to remove worktree: index.lock held',
-        }),
-      });
-      mockWt.realpath = (p) => p;
-
-      try {
-        const res = await request(app)
-          .post('/session')
-          .set('Host', `127.0.0.1:${baseOpts.port}`)
-          .send({ worktree: { slug: 'orphan-wt' } });
-        expect(res.status).toBe(500);
-        expect(daemonLog.warn).toHaveBeenCalledWith(
-          'worktree removal failed during failed-spawn rollback',
-          expect.objectContaining({
-            slug: 'orphan-wt',
-            path: wtPath,
-            branch: 'worktree-orphan-wt',
-            error: 'Failed to remove worktree: index.lock held',
-          }),
+    it.each([
+      {
+        label: 'reports { success: false }',
+        rejects: false,
+        expectedError: 'Failed to remove worktree: index.lock held',
+      },
+      { label: 'rejects', rejects: true, expectedError: 'index.lock held' },
+    ])(
+      'names slug/path/branch when failed-spawn worktree removal $label',
+      async ({ rejects, expectedError }) => {
+        const daemonLog = fakeDaemonLog();
+        const bridge = fakeBridge();
+        vi.spyOn(bridge, 'spawnOrAttach').mockRejectedValueOnce(
+          new Error('spawn failed before dispatch'),
         );
-      } finally {
-        mockWt.realpath = undefined;
-        mockWt.impl = undefined;
-      }
-    });
+        const app = createServeApp(
+          { ...baseOpts, workspace: WS_BOUND },
+          undefined,
+          { bridge, daemonLog },
+        );
+        const wtPath = `${WS_BOUND}/.qwen/worktrees/orphan-wt`;
+        mockWt.impl = () => ({
+          isGitRepository: () => Promise.resolve(true),
+          getCurrentBranch: () => Promise.resolve('main'),
+          getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+          createUserWorktree: () =>
+            Promise.resolve({
+              success: true,
+              worktree: { path: wtPath, branch: 'worktree-orphan-wt' },
+            }),
+          // Both shapes: the service RESOLVES a failure object for git-level
+          // failures, and a rejection is what a pre-swallowing `.catch` hides.
+          removeUserWorktree: async () => {
+            if (rejects) throw new Error('index.lock held');
+            return {
+              success: false,
+              error: 'Failed to remove worktree: index.lock held',
+            };
+          },
+        });
+        mockWt.realpath = (p) => p;
+
+        try {
+          const res = await request(app)
+            .post('/session')
+            .set('Host', `127.0.0.1:${baseOpts.port}`)
+            .send({ worktree: { slug: 'orphan-wt' } });
+          expect(res.status).toBe(500);
+          expect(daemonLog.warn).toHaveBeenCalledWith(
+            'worktree removal failed during failed-spawn rollback',
+            expect.objectContaining({
+              slug: 'orphan-wt',
+              path: wtPath,
+              branch: 'worktree-orphan-wt',
+              error: expectedError,
+            }),
+          );
+        } finally {
+          mockWt.realpath = undefined;
+          mockWt.impl = undefined;
+        }
+      },
+    );
 
     it.each([
       {
@@ -17848,6 +17862,69 @@ describe('createServeApp', () => {
         }
       },
     );
+
+    it('names the checkout when persistence rollback removal reports { success: false }', async () => {
+      const removed: string[] = [];
+      const daemonLog = fakeDaemonLog();
+      const bridge = fakeBridge({
+        killImpl: async () => true,
+        summaryImpl: (sessionId) => ({
+          sessionId,
+          workspaceCwd: WS_BOUND,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          clientCount: 1,
+          hasActivePrompt: false,
+        }),
+      });
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, daemonLog },
+      );
+      const wtPath = `${WS_BOUND}/.qwen/worktrees/persist-wt`;
+      mockWt.impl = () => ({
+        isGitRepository: () => Promise.resolve(true),
+        getCurrentBranch: () => Promise.resolve('main'),
+        createUserWorktree: () =>
+          Promise.resolve({
+            success: true,
+            worktree: { path: wtPath, branch: 'worktree-persist-wt' },
+          }),
+        removeUserWorktree: async (slug: string) => {
+          removed.push(slug);
+          return {
+            success: false,
+            error: 'Failed to remove worktree: index.lock held',
+          };
+        },
+      });
+      mockWt.realpath = (p) => p;
+      mockWt.createMarker = () =>
+        Promise.reject(new Error('marker write failed'));
+
+      try {
+        const res = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug: 'persist-wt' } });
+        expect(res.status).toBe(500);
+        expect(res.body.code).toBe('worktree_persistence_failed');
+        expect(removed).toEqual(['persist-wt']);
+        expect(daemonLog.warn).toHaveBeenCalledWith(
+          'worktree removal failed during persistence rollback',
+          expect.objectContaining({
+            slug: 'persist-wt',
+            path: wtPath,
+            branch: 'worktree-persist-wt',
+            error: 'Failed to remove worktree: index.lock held',
+          }),
+        );
+      } finally {
+        mockWt.realpath = undefined;
+        mockWt.impl = undefined;
+        mockWt.createMarker = undefined;
+      }
+    });
 
     it.each([
       { removedSession: true, expectedRemoved: ['my-task'] },
