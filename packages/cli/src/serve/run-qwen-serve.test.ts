@@ -123,7 +123,7 @@ import {
   MAX_CHANNEL_DELIVERIES_IN_FLIGHT,
   type ChannelDeliveryRequest,
 } from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
-import { comparableBridgeOptions } from '../test-utils/bridge-options.js';
+import { comparableBridgeOptions } from '@qwen-code/serve/support/test-utils/bridge-options.js';
 import { sessionAttachmentsRoots } from './session-attachments-root.js';
 import {
   workspaceRegistrationId,
