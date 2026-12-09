@@ -1632,28 +1632,37 @@ describe('autofix-pr watch routes', () => {
     }
   });
 
-  it('skips the realpath fan-out entirely when the scan is not cacheable', async () => {
-    const linked = join(dirname(root), `${basename(root)}-uncacheable`);
-    git(root, 'worktree', 'add', '-q', '--detach', linked);
-    const origRunStatusAsync = autofixPrStatus.runStatusAsync;
-    vi.spyOn(autofixPrStatus, 'runStatusAsync').mockImplementationOnce(
-      async (args) => {
-        const snapshot = await origRunStatusAsync(args);
-        // Reachable refusal state: an observed watch file whose stat failed.
-        return { ...snapshot, cacheable: false };
-      },
-    );
-    try {
-      realpathProbe.calls.length = 0;
-      const view = await listAutofixPrWatches(root);
-      expect(view.watches.map((w) => w.pr)).toEqual([7]);
-      // The cheap guards must refuse before any worktree realpath fan-out.
-      expect(realpathProbe.calls.filter((p) => p === linked)).toEqual([]);
-    } finally {
-      git(root, 'worktree', 'remove', '--force', linked);
-      rmSync(linked, { recursive: true, force: true });
-    }
-  });
+  // Paired arms on one fixture: the cacheable arm is the positive control that
+  // the module mock really observes `realpath`, so the refusal arm's empty
+  // assertion cannot pass vacuously if the interception ever stops working.
+  it.each([
+    { cacheable: false, fanOut: false },
+    { cacheable: true, fanOut: true },
+  ])(
+    'runs the realpath fan-out only when the scan is cacheable ($cacheable)',
+    async ({ cacheable, fanOut }) => {
+      const linked = join(dirname(root), `${basename(root)}-uncacheable`);
+      git(root, 'worktree', 'add', '-q', '--detach', linked);
+      const origRunStatusAsync = autofixPrStatus.runStatusAsync;
+      vi.spyOn(autofixPrStatus, 'runStatusAsync').mockImplementationOnce(
+        async (args) => {
+          const snapshot = await origRunStatusAsync(args);
+          // Reachable refusal state: an observed watch file whose stat failed.
+          return { ...snapshot, cacheable };
+        },
+      );
+      try {
+        realpathProbe.calls.length = 0;
+        const view = await listAutofixPrWatches(root);
+        expect(view.watches.map((w) => w.pr)).toEqual([7]);
+        const sawLinked = realpathProbe.calls.some((p) => p === linked);
+        expect(sawLinked).toBe(fanOut);
+      } finally {
+        git(root, 'worktree', 'remove', '--force', linked);
+        rmSync(linked, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('refuses to cache a scan whose primary worktree resolved to another clone mid-scan', async () => {
     const otherClone = realpathSync(

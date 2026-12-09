@@ -437,11 +437,9 @@ describe('bridge getSessionStatsStatus caching', () => {
           });
         }
 
-        // Real stall longer than the TTL while the clock stays frozen: only
-        // settlement invalidation can produce the next RPC.
-        await new Promise((resolve) =>
-          setTimeout(resolve, SESSION_STATS_CACHE_TTL_MS + 200),
-        );
+        // The frozen clock pins `expiresAt`, so expiry cannot produce this
+        // RPC at any wall-clock delay: settlement invalidation is the only
+        // possible cause. No stall is needed or meaningful here.
         const after = await bridge.getSessionStatsStatus(sessionId);
         expect(countStatsCalls()).toBe(2);
         expect(after.promptCount).toBe(2);

@@ -253,13 +253,6 @@ async function tryReadCachedCloneWatches(
   return { view: refreshedView, realWorktrees: entry.realWorktrees };
 }
 
-/**
- * Sole owner of the store-side guards shared by the single and batch listing
- * paths: a scan is cached only when its pre-scan signatures survived, the
- * primary worktree still resolves to the same clone, and (when the caller
- * requires it) the requested cwd is inside the clone. `cacheable` is judged
- * here alone so a future pre-scan signature is added in one place.
- */
 async function resolveRealWorktrees(worktrees: string[]): Promise<string[]> {
   return (
     await Promise.all(
@@ -268,6 +261,13 @@ async function resolveRealWorktrees(worktrees: string[]): Promise<string[]> {
   ).filter((wt): wt is string => wt !== undefined);
 }
 
+/**
+ * Sole owner of the store-side guards shared by the single and batch listing
+ * paths: a scan is cached only when its pre-scan signatures survived, the
+ * primary worktree still resolves to the same clone, and (when the caller
+ * requires it) the requested cwd is inside the clone. `cacheable` is judged
+ * here alone so a future pre-scan signature is added in one place.
+ */
 async function maybeStoreCloneWatches(params: {
   commonDir: string;
   worktrees: string[];
