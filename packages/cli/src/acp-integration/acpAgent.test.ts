@@ -4600,6 +4600,86 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     expect(untrustedOptions?.writeStaging).toBeUndefined();
   });
 
+  it('short-circuits sessionTranscript extMethod on flushOnly=true without reading disk', async () => {
+    const sessionId = '44444444-5555-4666-8777-888888888888';
+    const flush = vi.fn().mockResolvedValue(undefined);
+    capturedAgentFactory = undefined;
+    mockConnectionState.reset();
+    const innerConfig = {
+      ...makeInnerConfig(),
+      getTargetDir: vi.fn().mockReturnValue('/project'),
+      getSessionId: vi.fn().mockReturnValue(sessionId),
+      getChatRecordingService: vi.fn().mockReturnValue({ flush }),
+    };
+    vi.mocked(loadSettings).mockReturnValue(makeSessionSettings());
+    vi.mocked(loadCliConfig).mockResolvedValueOnce(
+      innerConfig as unknown as Config,
+    );
+    vi.mocked(Session).mockImplementationOnce(
+      () =>
+        ({
+          getDefaultReasoningConfig: vi.fn(),
+          getId: vi.fn().mockReturnValue(sessionId),
+          shouldHintAskUserQuestionRestore: vi.fn().mockReturnValue(false),
+          getConfig: vi.fn().mockReturnValue(innerConfig),
+          sendAvailableCommandsUpdate: vi.fn().mockResolvedValue(undefined),
+          replayHistory: vi.fn().mockResolvedValue(undefined),
+          installMods: vi.fn(),
+          startCronScheduler: vi.fn(),
+          cancelMcpAppCalls: vi.fn(),
+          cancelPendingPrompt: vi.fn().mockResolvedValue(undefined),
+          waitForPromptIdle: vi.fn().mockResolvedValue(undefined),
+          dispose: vi.fn(),
+          takeQueuedPeerDeliveries: () => [],
+        }) as unknown as InstanceType<typeof Session>,
+    );
+
+    const agentPromise = runAcpAgent(
+      mockConfig,
+      makeSessionSettings(),
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    try {
+      const fakeConn = {
+        get closed() {
+          return mockConnectionState.promise;
+        },
+      } as AgentSideConnectionLike;
+      const agent = capturedAgentFactory!(fakeConn) as AgentLike & {
+        extMethod(
+          method: string,
+          params: Record<string, unknown>,
+        ): Promise<Record<string, unknown>>;
+      };
+      await agent.initialize({});
+      await agent.newSession({ cwd: '/project', mcpServers: [] });
+
+      // Calling with flushOnly=true on a nonexistent /project transcript must
+      // flush the recorder and return an empty page instead of ENOENT.
+      const res = await agent.extMethod(
+        SERVE_STATUS_EXT_METHODS.sessionTranscript,
+        {
+          sessionId,
+          cwd: '/project',
+          direction: 'backward',
+          limit: 1,
+          flushOnly: true,
+        },
+      );
+      expect(flush).toHaveBeenCalledTimes(1);
+      expect(res).toEqual({
+        v: 1,
+        sessionId,
+        events: [],
+        hasMore: false,
+      });
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('passes each concurrent newSession its own workspace settings instance', async () => {
     const settingsA = makeSessionSettings();
     const settingsB = makeSessionSettings();

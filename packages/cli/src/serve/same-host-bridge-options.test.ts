@@ -390,14 +390,40 @@ describe('createSameHostBridgeOptions', () => {
     });
     expect(idleHasFailedUpdate).toBe(true);
 
-    // Obtain a real signed pagination cursor, remove the transcript file to trigger real ENOENT,
-    // and assert cursor-bearing ENOENT maps to -32010 transcript_snapshot_unavailable while
-    // anchor-less ENOENT still maps to SessionNotFoundError.
+    // R1-2: lightweight replay config populates tool_call kind !== 'other'
+    // and non-empty locations from the built-in tool registry.
+    const toolCallEvent = idlePage.events.find((e) => {
+      const data = e.data as Record<string, unknown>;
+      return (
+        data?.['sessionUpdate'] === 'tool_call' &&
+        data?.['toolCallId'] === 'call-dangling-1'
+      );
+    });
+    expect(toolCallEvent).toBeDefined();
+    const toolCallData = toolCallEvent!.data as Record<string, unknown>;
+    expect(toolCallData['kind']).toBe('read');
+    expect(toolCallData['locations']).toEqual([
+      { path: '/tmp/a.txt', line: null },
+    ]);
+
+    // R1-9: two-page cursor pagination advances to record #2 without duplicating page #1.
     const firstPage = await opts.readLocalTranscriptPage!({
       sessionId,
       limit: 1,
     });
     expect(firstPage.nextCursor).toBeDefined();
+    expect(JSON.stringify(firstPage.events)).toContain('run tool');
+    const secondPage = await opts.readLocalTranscriptPage!({
+      sessionId,
+      cursor: firstPage.nextCursor!,
+      limit: 1,
+    });
+    expect(JSON.stringify(secondPage.events)).toContain('call-dangling-1');
+    expect(JSON.stringify(secondPage.events)).not.toContain('run tool');
+
+    // Obtain a real signed pagination cursor, remove the transcript file to trigger real ENOENT,
+    // and assert cursor-bearing ENOENT maps to -32010 transcript_snapshot_unavailable while
+    // anchor-less ENOENT still maps to SessionNotFoundError.
     await fs.rm(jsonlPath);
 
     await expect(

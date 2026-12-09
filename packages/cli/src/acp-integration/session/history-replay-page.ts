@@ -6,13 +6,13 @@
 
 import type {
   ChatRecord,
-  Config,
   GoalSnapshotV2,
   GoalStateCause,
   HistoryGap,
   SessionTranscriptCursorState,
   SessionTranscriptRecordPage,
 } from '@qwen-code/qwen-code-core';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   parseGoalSnapshotV2,
   parseGoalStateCause,
@@ -24,6 +24,7 @@ import {
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { TranscriptReplayStateV1 } from '@qwen-code/acp-bridge/transcriptReplay';
 import { Buffer } from 'node:buffer';
+import * as path from 'node:path';
 import { projectAcpToolResultUpdate } from './acp-tool-result-text-projection.js';
 import { observeAcpToolResultProjection } from '../../nonInteractive/tool-result-boundary-diagnostics.js';
 import { HistoryReplayer } from './history-replayer.js';
@@ -590,4 +591,73 @@ export async function replayTranscriptRecordPage({
     lastUpdated: page.lastUpdated,
     ...(replayError ? { partial: true, replayError } : {}),
   };
+}
+
+const MAX_LIGHTWEIGHT_REPLAY_CONFIGS = 32;
+const lightweightReplayConfigCache = new Map<
+  string,
+  Promise<Config | undefined>
+>();
+
+/**
+ * Builds and caches a lightweight read-only `Config` with the same lenient
+ * flags used by `QwenAgent.getTranscriptReplayConfig` so daemon-local
+ * transcript replays populate full tool metadata (`kind`, `locations`, title)
+ * without starting MCP servers, hooks, skills, or file checkpointing.
+ */
+export function getLightweightTranscriptReplayConfig(
+  workspaceCwd: string,
+  runtimeBaseDir?: string,
+  logger?: ReplayLogger,
+): Promise<Config | undefined> {
+  const resolvedWorkspaceCwd = path.resolve(workspaceCwd);
+  const key = `${resolvedWorkspaceCwd}\0${runtimeBaseDir ?? ''}`;
+  const existing = lightweightReplayConfigCache.get(key);
+  if (existing) return existing;
+
+  const pending = (async (): Promise<Config | undefined> => {
+    try {
+      const config = new Config({
+        sessionId: 'daemon-transcript-replay',
+        targetDir: resolvedWorkspaceCwd,
+        cwd: resolvedWorkspaceCwd,
+        debugMode: false,
+        chatRecording: false,
+        ...(runtimeBaseDir ? { sessionRuntimeBaseDir: runtimeBaseDir } : {}),
+      });
+      await config.initialize({
+        skipMcpDiscovery: true,
+        skipHooks: true,
+        skipSkillManager: true,
+        skipFileCheckpointing: true,
+        lenientToolWarmup: true,
+      });
+      return config;
+    } catch (error) {
+      logger?.warn(
+        '[historyReplay] Failed to initialize lightweight replay config for %s:',
+        resolvedWorkspaceCwd,
+        error,
+      );
+      return undefined;
+    }
+  })();
+
+  if (lightweightReplayConfigCache.size >= MAX_LIGHTWEIGHT_REPLAY_CONFIGS) {
+    const oldestEntry = lightweightReplayConfigCache.entries().next().value;
+    if (oldestEntry !== undefined) {
+      const [oldestKey, oldestPending] = oldestEntry;
+      lightweightReplayConfigCache.delete(oldestKey);
+      void oldestPending
+        .then((config) => config?.getToolRegistry()?.stop())
+        .catch(() => undefined);
+    }
+  }
+  lightweightReplayConfigCache.set(key, pending);
+  void pending.then((config) => {
+    if (!config && lightweightReplayConfigCache.get(key) === pending) {
+      lightweightReplayConfigCache.delete(key);
+    }
+  });
+  return pending;
 }

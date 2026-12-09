@@ -2949,5 +2949,40 @@ describe('EventBus', () => {
         vi.useRealTimers();
       }
     });
+
+    it('clamps oversized-expiry timer delay to signed 32-bit max and resets counters across resetReplay()', () => {
+      vi.useFakeTimers();
+      try {
+        // R1-5: >2^31-1 ms retention must clamp timer delay to 2_147_483_647.
+        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+        const longBus = new EventBus(100, 10, undefined, {
+          oversizedFrameThresholdBytes: 1024,
+          oversizedFrameRetentionMs: 3_000_000_000,
+        });
+        longBus.publish({ type: 'big', data: 'x'.repeat(2048) });
+        expect(setTimeoutSpy).toHaveBeenCalled();
+        const armedDelay = setTimeoutSpy.mock.calls.at(-1)?.[1];
+        expect(typeof armedDelay).toBe('number');
+        expect(armedDelay as number).toBeLessThanOrEqual(2_147_483_647);
+        longBus.close();
+        setTimeoutSpy.mockRestore();
+
+        // R1-10: resetReplay() clears oversizedRingBytes / oversizedRingCount
+        // so subsequent small publishes are not collapsed to 1 entry.
+        const resetBus = new EventBus(100, 10, undefined, {
+          oversizedFrameThresholdBytes: 1024,
+          maxOversizedRingBytes: 1500,
+          oversizedFrameRetentionMs: 60_000,
+        });
+        resetBus.publish({ type: 'big', data: 'y'.repeat(2048) });
+        resetBus.resetReplay();
+        resetBus.publish({ type: 'small', data: 's1' });
+        resetBus.publish({ type: 'small', data: 's2' });
+        expect(resetBus.retentionSnapshot().ringCount).toBe(2);
+        resetBus.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

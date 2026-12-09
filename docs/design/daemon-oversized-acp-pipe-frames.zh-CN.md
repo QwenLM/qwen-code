@@ -80,7 +80,7 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
     fail-closed 抛出 `RequestError.invalidParams`，绝不静默写入空串 `content: ''`
     截断目标文件。
   - 校验 `params.content === ''`、`v === 1`、平坦十六进制 `fileName` 以及
-    `0 <= byteLength <= FS_WRITE_STAGING_MAX_BYTES`（16 MiB，保留 WFS 自身 5 MiB
+    `0 <= byteLength <= STAGED_WRITE_MAX_BYTES`（16 MiB，保留 WFS 自身 5 MiB
     `MAX_WRITE_BYTES` 策略与 `file_too_large` 审计事件）。
   - 通过 `openNoFollow(..., { nonBlocking: true })` 打开，校验 `isFile()`、
     POSIX `nlink === 1`、同 UID 及 `stat.size === byteLength`，读出字节并在
@@ -121,12 +121,13 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   同时附带内部锚点字段 `workflowHistoryAnchor: 'workspace' | 'effective'`（在返回
   HTTP/SDK 调用方前剥离）。
 - 为 `AcpBridgeOptions` 新增可选回调 `readLocalWorkflowHistory`（仅本地非 SSH
-  `qwen serve` 运行时注入）。Daemon 通过共享的 `listWorkflowSnapshotsFromStorage`
+  `qwen serve` 运行时注入）。Daemon 通过共享的 `listWorkflowSnapshotsInDir`
   从 `Storage(anchorCwd, runtimeBaseDir)` 直读落盘 `wf_*.json`（带基于目录条目
-  `(name, mtimeMs, size)` 的轻量缓存，避免每 4 秒重复解析），使用同一套
-  `serializeWorkflowSnapshot` 序列化并与子进程返回的活跃/未落盘 workflow 按 `id`
-  去重、截断 `MAX_RETAINED_SNAPSHOTS` 后按 `startTime` 排序，输出与
-  `buildSessionTasksStatus` 完全一致。
+  `(name, ino, mtimeNs, size)` 的轻量缓存，避免每 4 秒重复解析），使用位于
+  `packages/acp-bridge/src/workflow-history.ts` 的 `serializeWorkflowSnapshot`
+  序列化并过滤子进程上报的 `deletedWorkflowRunIds` 墓碑、与活跃/未落盘
+  workflow 按 `id` 去重、截断 `MAX_RETAINED_SNAPSHOTS` 后按 `startTime` 排序，
+  输出与 `buildSessionTasksStatus` 完全一致。
 
 ### 4. `EventBus` 超大帧内存留存有界化
 

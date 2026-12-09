@@ -308,11 +308,25 @@ export function createChannelStartup({
           'qwen-code.daemon.acp_channel.id': acpChannelId,
         },
         async () => {
+          const remainingBeforeStagingMs = Math.max(
+            1,
+            initTimeoutMs - (Date.now() - startupStartedAt),
+          );
+          const sameHostStaging = getSameHostStaging
+            ? await withTimeout(
+                raceChannelUnavailable(
+                  channel,
+                  getSameHostStaging(),
+                  'during initialize',
+                ),
+                remainingBeforeStagingMs,
+                'initialize',
+              )
+            : undefined;
           const remainingStartupMs = Math.max(
             1,
             initTimeoutMs - (Date.now() - startupStartedAt),
           );
-          const sameHostStaging = await getSameHostStaging?.();
           const response = await withTimeout(
             raceChannelUnavailable(
               channel,

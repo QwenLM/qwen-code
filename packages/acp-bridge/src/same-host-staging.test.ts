@@ -235,6 +235,22 @@ describe('same-host staging helpers', () => {
     expect(enabled.getDir()).toBeUndefined();
     expect(await enabled.getCapability()).toBeUndefined();
     await expect(fs.stat(capA!.dir)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // R1-6: cleanup racing with in-flight getCapability() awaits removal
+    // so no qwen-acp-stage-* directory remains after cleanup() resolves.
+    const beforeDirs = new Set(
+      (await fs.readdir(os.tmpdir())).filter((n) =>
+        n.startsWith('qwen-acp-stage-'),
+      ),
+    );
+    const racing = createSameHostStagingManager(true);
+    const capPromise = racing.getCapability();
+    await racing.cleanup();
+    expect(await capPromise).toBeUndefined();
+    const afterDirs = (await fs.readdir(os.tmpdir())).filter(
+      (n) => n.startsWith('qwen-acp-stage-') && !beforeDirs.has(n),
+    );
+    expect(afterDirs).toEqual([]);
   });
 
   it('resolves staged LOAD_REPLAY envelopes and fails closed when disabled or conflicting', async () => {
@@ -327,7 +343,10 @@ describe('same-host staging helpers', () => {
           command: 'npm test',
           cwd: '/tmp',
         },
-        makeWf('wf-live', 200, { status: 'running', isHistorical: undefined }),
+        makeWf('wf-live', 20_000, {
+          status: 'running',
+          isHistorical: undefined,
+        }),
         makeWf('wf-unpersisted', 300, { description: 'in-memory' }),
         makeWf('wf-overlap', 400, { description: 'stale-unpersisted' }),
       ],
@@ -342,10 +361,13 @@ describe('same-host staging helpers', () => {
     expect('workflowHistoryAnchor' in clean).toBe(false);
     expect('deletedWorkflowRunIds' in clean).toBe(false);
 
+    // Put wf-live at startTime 20_000 (rank 1 of 37, strictly inside the
+    // MAX_RETAINED_SNAPSHOTS window) so deleting the live-id dedupe filter
+    // fails the assertion rather than passing vacuously.
     const persisted: ServeSessionWorkflowTaskStatus[] = [
-      makeWf('wf-live', 200, { description: 'persisted-shadowed-by-live' }),
+      makeWf('wf-live', 20_000, { description: 'persisted-shadowed-by-live' }),
       makeWf('wf-overlap', 400, { description: 'authoritative-persisted' }),
-      makeWf('wf-tombstoned', 450, { description: 'deleted-on-child' }),
+      makeWf('wf-tombstoned', 20_001, { description: 'deleted-on-child' }),
       ...Array.from({ length: MAX_RETAINED_SNAPSHOTS + 5 }, (_, idx) =>
         makeWf(`wf-old-${idx}`, 1000 + idx),
       ),

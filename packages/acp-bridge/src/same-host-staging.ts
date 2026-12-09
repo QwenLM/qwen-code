@@ -258,9 +258,9 @@ export function createSameHostStagingManager(
       if (!dir) {
         if (!pending) {
           pending = createSameHostStagingDir().then(
-            (created) => {
+            async (created) => {
               if (disposed) {
-                void cleanupSameHostStagingDir(created);
+                await cleanupSameHostStagingDir(created);
                 throw new Error('Same-host staging disposed during creation');
               }
               dir = created;
@@ -341,6 +341,27 @@ export async function resolveStagedLoadReplayState(
   delete nextMeta[STAGED_LOAD_REPLAY_META_KEY];
   nextMeta[LOAD_REPLAY_META_KEY] = parsed;
   return { ...state, _meta: nextMeta };
+}
+
+export async function discardStagedLoadReplayState(
+  state: unknown,
+  stagingDir: string | undefined,
+): Promise<void> {
+  if (!stagingDir || !isRecord(state)) return;
+  if (!hasOwnMetaKey(state['_meta'], STAGED_LOAD_REPLAY_META_KEY)) return;
+  const rawMeta = state['_meta'] as Record<string, unknown>;
+  const ref = parseStagedPayloadRef(
+    rawMeta[STAGED_LOAD_REPLAY_META_KEY],
+    'json',
+    STAGED_LOAD_REPLAY_MAX_BYTES,
+  );
+  if (!ref) return;
+  try {
+    await verifySameHostStagingDir(stagingDir);
+    await fs.unlink(path.join(stagingDir, ref.fileName));
+  } catch {
+    // Best-effort cleanup for abandoned or failed restores.
+  }
 }
 
 export {

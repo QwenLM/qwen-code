@@ -373,4 +373,52 @@ describe('ACP bridge file capabilities', () => {
       handle.agent.loadSessionCalls[0]?._meta?.[LOAD_REPLAY_PAGE_SIZE_META_KEY],
     ).toBe(10);
   });
+
+  it('unlinks staged LOAD_REPLAY files when a timed-out loadSession resolves late', async () => {
+    let stagingDir = '';
+    let resolveDelayedLoad!: (value: Record<string, unknown>) => void;
+    const delayedLoad = new Promise<Record<string, unknown>>((resolve) => {
+      resolveDelayedLoad = resolve;
+    });
+    const timeoutHandle = makeChannel({
+      loadSessionImpl: async () => delayedLoad,
+    });
+    bridge = makeBridge({
+      channelFactory: async () => timeoutHandle.channel,
+      delegateReadTextFileToClient: false,
+      stageLargeSameHostWrites: true,
+      sessionRestoreTimeoutMs: 60,
+    });
+    // Keep one live sibling session on the channel so the timed-out loadSession
+    // takes the shared-channel abandoned-restore branch (`fence_shared`) instead
+    // of killing an empty channel before the late response arrives.
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const cap = parseSameHostStagingCapability(
+      timeoutHandle.agent.initializeCalls[0]!.clientCapabilities!._meta,
+    );
+    expect(cap).toBeDefined();
+    stagingDir = cap!.dir;
+
+    await expect(
+      bridge.loadSession({
+        sessionId: '33333333-4444-4555-8666-777777777777',
+        workspaceCwd: WS_A,
+        historyReplay: 'response',
+        historyPageSize: 10,
+      }),
+    ).rejects.toThrow(/timed out/i);
+
+    const staged = await writeStagedPayload(
+      stagingDir,
+      JSON.stringify({ v: 1, updates: [], hasMore: false }),
+      'json',
+    );
+    resolveDelayedLoad({
+      _meta: { [STAGED_LOAD_REPLAY_META_KEY]: staged.ref },
+    });
+
+    await vi.waitFor(async () => {
+      expect(await fs.readdir(stagingDir)).toEqual([]);
+    });
+  });
 });

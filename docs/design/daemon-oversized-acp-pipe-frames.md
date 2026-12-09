@@ -93,7 +93,7 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
     bridge, fail closed with `RequestError.invalidParams` so `content: ''` can
     never silently truncate a target file.
   - Validate `params.content === ''`, `v === 1`, flat hex `fileName`, and
-    `0 <= byteLength <= FS_WRITE_STAGING_MAX_BYTES` (16 MiB, allowing WFS's own
+    `0 <= byteLength <= STAGED_WRITE_MAX_BYTES` (16 MiB, allowing WFS's own
     5 MiB `MAX_WRITE_BYTES` policy and audit event to fire unchanged).
   - Open with `openNoFollow(..., { nonBlocking: true })`, verify `isFile()`,
     `nlink === 1` (POSIX), same UID (POSIX), `stat.size === byteLength`, read
@@ -142,11 +142,12 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
 - Add optional `readLocalWorkflowHistory` to `AcpBridgeOptions` (wired only for
   local, non-SSH `qwen serve` runtimes). The daemon reads persisted
   `wf_*.json` snapshots directly from `Storage(anchorCwd, runtimeBaseDir)` via
-  a shared `listWorkflowSnapshotsFromStorage` helper with a lightweight
-  directory-entry `(name, mtimeMs, size)` cache, serializes them with the same
-  `serializeWorkflowSnapshot` helper, deduplicates against live/unpersisted
-  workflow IDs, caps at `MAX_RETAINED_SNAPSHOTS`, and merges/sorts by
-  `startTime` identically to `buildSessionTasksStatus`.
+  a shared `listWorkflowSnapshotsInDir` helper with a lightweight
+  directory-entry `(name, ino, mtimeNs, size)` cache, serializes them with the
+  shared `serializeWorkflowSnapshot` helper in `packages/acp-bridge/src/workflow-history.ts`,
+  filters child-reported `deletedWorkflowRunIds` tombstones, deduplicates
+  against live/unpersisted workflow IDs, caps at `MAX_RETAINED_SNAPSHOTS`, and
+  merges/sorts by `startTime` identically to `buildSessionTasksStatus`.
 
 ### 4. Bounded Oversized-Frame Retention in `EventBus`
 

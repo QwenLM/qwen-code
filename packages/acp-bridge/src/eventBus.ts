@@ -745,9 +745,12 @@ export class EventBus {
       return;
     }
     this.clearOversizedExpiryTimer();
-    const delayMs = Math.max(
-      1,
-      oldestOversized.publishedAt + this.oversizedFrameRetentionMs - now,
+    const delayMs = Math.min(
+      2_147_483_647,
+      Math.max(
+        1,
+        oldestOversized.publishedAt + this.oversizedFrameRetentionMs - now,
+      ),
     );
     this.oversizedExpiryTargetId = oldestOversized.event.id;
     this.oversizedExpiryTimer = setTimeout(() => {

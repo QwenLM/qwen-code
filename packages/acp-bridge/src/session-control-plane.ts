@@ -13,6 +13,7 @@ import {
 } from './session-startup-config.js';
 import {
   createSameHostStagingManager,
+  discardStagedLoadReplayState,
   resolveStagedLoadReplayState,
 } from './same-host-staging.js';
 import {
@@ -9668,6 +9669,10 @@ export function createSessionControlPlane(
                 resolve(value);
                 return;
               }
+              void discardStagedLoadReplayState(
+                value,
+                sameHostStaging.getDir(),
+              );
               void settleAbandonedRestore(restoreChannel, 'success');
             },
             (error: unknown) => {
@@ -9683,6 +9688,7 @@ export function createSessionControlPlane(
         try {
           assertEngineReceipt(state, engine);
         } catch (error) {
+          void discardStagedLoadReplayState(state, sameHostStaging.getDir());
           restoreLifecycle.phase = 'abandoned';
           restoreChannel.pendingRestoreIds.delete(req.sessionId);
           restoreChannel.client.markRestoreAbandoned(req.sessionId);

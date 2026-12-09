@@ -30,6 +30,7 @@ type LocalTranscriptDeps = {
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES: number;
   encodeSessionTranscriptCursor: typeof import('@qwen-code/qwen-code-core/services/session-transcript-reader.js').encodeSessionTranscriptCursor;
   replayTranscriptRecordPage: typeof import('../acp-integration/session/history-replay-page.js').replayTranscriptRecordPage;
+  getLightweightTranscriptReplayConfig: typeof import('../acp-integration/session/history-replay-page.js').getLightweightTranscriptReplayConfig;
   debugLogger: ReturnType<
     typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js').createDebugLogger
   >;
@@ -80,6 +81,8 @@ function loadLocalTranscriptDeps(): Promise<LocalTranscriptDeps> {
           readerMod.SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
         encodeSessionTranscriptCursor: readerMod.encodeSessionTranscriptCursor,
         replayTranscriptRecordPage: replayMod.replayTranscriptRecordPage,
+        getLightweightTranscriptReplayConfig:
+          replayMod.getLightweightTranscriptReplayConfig,
         debugLogger: loggerMod.createDebugLogger('SERVE_LOCAL_TRANSCRIPT'),
       };
     })();
@@ -304,13 +307,15 @@ export function createSameHostBridgeOptions(
           );
         }
         const finalizeAfterRead = options?.shouldFinalizeDangling?.() ?? true;
-        // Mirrors `readDaemonLocalTranscriptPage` in `routes/session.ts`:
-        // `replayTranscriptRecordPage` does not compute `skipFinalizeCallIds`
-        // (only cold `collectHistoryReplayUpdates` does), and omitting `config`
-        // avoids loading workspace settings/tool registries in the daemon.
+        const replayConfig = await deps.getLightweightTranscriptReplayConfig(
+          workspaceCwd,
+          resolvedBaseDir,
+          deps.debugLogger,
+        );
         const replay = await deps.replayTranscriptRecordPage({
           sessionId: req.sessionId,
           page,
+          ...(replayConfig ? { config: replayConfig } : {}),
           finalizeDangling: finalizeBeforeRead && finalizeAfterRead,
           encodeCursor: (state) =>
             deps.encodeSessionTranscriptCursor(state, workspaceCwd),
