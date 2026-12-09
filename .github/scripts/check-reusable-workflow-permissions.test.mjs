@@ -145,6 +145,31 @@ function parseWorkflowPermissions(source, file) {
       );
     }
 
+    // Fail closed on the structural keys this parser consumes when they appear
+    // at an indentation it does not expect. A bare (non-list) `uses` or
+    // `permissions` key at a shifted depth would otherwise drop its caller or
+    // callee declaration out of checked/skipped/errors instead of being
+    // validated, so a non-canonical workflow could silently slip past the
+    // check. Step-level `uses` (no dash, indent >= 8) is intentionally exempt.
+    if (inJobs) {
+      const bareUses = /^(['"]?)uses\1\s*:/.test(line.slice(indent));
+      if (bareUses && (indent === 6 || (indent === 4 && !currentJob))) {
+        throw new Error(
+          `${file}: unsupported 'uses' indentation (${indent} spaces)${
+            currentJob ? ` in job '${currentJob.name}'` : ''
+          }`,
+        );
+      }
+      const barePermissions = /^(['"]?)permissions\1\s*:/.test(
+        line.slice(indent),
+      );
+      if (barePermissions && (indent === 6 || (indent === 4 && !currentJob))) {
+        throw new Error(
+          `${file}: unsupported 'permissions' indentation (${indent} spaces)`,
+        );
+      }
+    }
+
     if (indent === 0) {
       currentJob = null;
       const jobsMatch = /^(['"]?)jobs\1\s*:(.*)$/.exec(line);
@@ -743,6 +768,94 @@ describe('reusable workflow permissions contract', () => {
         `${label} should fail closed`,
       );
     }
+  });
+
+  it('fails closed on structural keys at unexpected indentation instead of silently skipping them', (t) => {
+    const cases = [
+      {
+        label: 'uses_shifted_to_indent_6',
+        caller: [
+          'on:',
+          '  push:',
+          'jobs:',
+          '  caller:',
+          '      uses: ./.github/workflows/leaf.yml',
+        ],
+        pattern: /unsupported 'uses' indentation \(6 spaces\)/,
+      },
+      {
+        label: 'orphan_uses_at_indent_4',
+        caller: [
+          'on:',
+          '  push:',
+          'jobs:',
+          '    uses: ./.github/workflows/leaf.yml',
+        ],
+        pattern: /unsupported 'uses' indentation \(4 spaces\)/,
+      },
+      {
+        label: 'permissions_shifted_to_indent_6',
+        caller: [
+          'on:',
+          '  push:',
+          'jobs:',
+          '  caller:',
+          '      permissions: read-all',
+        ],
+        pattern: /unsupported 'permissions' indentation \(6 spaces\)/,
+      },
+      {
+        label: 'orphan_permissions_at_indent_4',
+        caller: ['on:', '  push:', 'jobs:', '    permissions: read-all'],
+        pattern: /unsupported 'permissions' indentation \(4 spaces\)/,
+      },
+    ];
+    for (const { label, caller, pattern } of cases) {
+      const dir = mkdtempSync(
+        join(tmpdir(), `reusable-perms-indent-${label}-`),
+      );
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      writeFileSync(
+        join(dir, 'leaf.yml'),
+        [
+          'on:',
+          '  workflow_call:',
+          'jobs:',
+          '  gate:',
+          '    runs-on: ubuntu-latest',
+        ].join('\n') + '\n',
+      );
+      writeFileSync(join(dir, 'caller.yml'), caller.join('\n') + '\n');
+      assert.throws(
+        () => checkReusableWorkflowPermissions(dir),
+        pattern,
+        `${label} should fail closed`,
+      );
+    }
+  });
+
+  it('ignores step-level action uses and with inputs that reuse structural key names', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-step-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - name: example',
+        '        uses: actions/checkout@v4',
+        '        with:',
+        '          permissions: read-all',
+      ].join('\n') + '\n',
+    );
+    const { checked, skipped, errors } = checkReusableWorkflowPermissions(dir);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(checked, []);
+    assert.deepEqual(skipped, []);
   });
 
   it('enforces read-all and write-all callee requirements, including transitive aggregation', (t) => {
