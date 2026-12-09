@@ -940,6 +940,34 @@ describe('reusable workflow permissions contract', () => {
           "    &a 'uses': ./.github/workflows/leaf.yml",
         ],
       },
+      {
+        label: 'tagged_quoted_permissions_key',
+        caller: [
+          'on:',
+          '  push:',
+          'permissions:',
+          '  contents: write',
+          'jobs:',
+          '  caller:',
+          "    !!str 'permissions':",
+          '      contents: none',
+          '    uses: ./.github/workflows/leaf.yml',
+        ],
+      },
+      {
+        label: 'anchored_quoted_permissions_key',
+        caller: [
+          'on:',
+          '  push:',
+          'permissions:',
+          '  contents: write',
+          'jobs:',
+          '  caller:',
+          "    &a 'permissions':",
+          '      contents: none',
+          '    uses: ./.github/workflows/leaf.yml',
+        ],
+      },
     ];
     for (const { label, caller } of cases) {
       const dir = mkdtempSync(
