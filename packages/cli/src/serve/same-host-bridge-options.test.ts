@@ -11,6 +11,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { WorkflowSnapshot } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
+// Preload during Vitest collection so the first dynamic import inside
+// readLocalTranscriptPage does not spend the test timeout transforming the
+// replay graph under load (already allowlisted by check:serve-boundary).
+import '../acp-integration/session/history-replay-page.js';
 import { createSameHostBridgeOptions } from './same-host-bridge-options.js';
 
 describe('createSameHostBridgeOptions', () => {
