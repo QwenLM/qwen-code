@@ -228,11 +228,21 @@ function setSigkillStreak(binary: string, entry: SigkillStreakEntry): void {
 function retireSessionScannerBinary(binary: string, reason: string): void {
   if (failedBinaryReasons.has(binary)) return;
   failedBinaryReasons.set(binary, reason);
-  // Also index the pre-realpath candidate (e.g. env override or pnpm symlink)
-  // so lookupRetiredReason survives if EDR quarantines or removes the target.
+  // Also index the pre-realpath env override candidate when it resolves to this
+  // exact binary, so lookupRetiredReason survives if EDR removes the target.
   const envOverride = process.env['QWEN_SESSION_SCAN_BIN']?.trim();
   if (envOverride && !failedBinaryReasons.has(envOverride)) {
-    failedBinaryReasons.set(envOverride, reason);
+    let matches = envOverride === binary;
+    if (!matches) {
+      try {
+        matches = realpathSync(envOverride) === binary;
+      } catch {
+        // Candidate already removed or unstatable; skip aliasing.
+      }
+    }
+    if (matches) {
+      failedBinaryReasons.set(envOverride, reason);
+    }
   }
   deleteTransientStatesForBinary(binary);
   consecutiveSigkillCounts.delete(binary);

@@ -34,6 +34,7 @@ import {
 } from './session-search-scanner.js';
 import {
   aggregateTokenUsageMonthWithRust,
+  discoverAndSummarizeUsageWithRust,
   resetUsageScannerForTesting,
   setUsageScannerSpawnForTesting,
   summarizeUsageTranscriptsWithRust,
@@ -3050,6 +3051,135 @@ describe('session-scanner helper resolution', () => {
       resetPrCommandScannerForTesting();
       resetSessionSearchScannerForTesting();
       resetSessionArtifactScannerForTesting();
+      resetUsageScannerForTesting();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('guards cross-binary env override pollution and pins discoverAndSummarizeUsageWithRust streak resets and retirement', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-discover-'));
+    const binA = path.join(dir, 'helper-a');
+    const binB = path.join(dir, 'helper-b');
+    fs.writeFileSync(binA, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(binB, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const realB = fs.realpathSync(binB);
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_USAGE_SCAN', '');
+    vi.stubEnv('QWEN_USAGE_REPLAY_MIN_FILES', '1');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', binA);
+
+    try {
+      // 1) Retiring explicit binB must NOT pollute env override binA.
+      resetSessionScannerCacheForTesting();
+      expect(recordSessionScannerOutcome(realB, 'sigkill-empty')).toBe(false);
+      expect(recordSessionScannerOutcome(realB, 'sigkill-empty')).toBe(true);
+      expect(resolveSessionScanner(binB)).toBeUndefined();
+      expect(resolveSessionScanner(binA)).toBeDefined();
+      expect(inspectSessionScannerHealth().available).toBe(true);
+
+      // 2) discoverAndSummarizeUsageWithRust: healthy -> sigkill -> sigkill retires globally;
+      // partial-stdout SIGKILL and internal watchdog timeout reset the streak.
+      resetSessionScannerCacheForTesting();
+      resetUsageScannerForTesting();
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', binB);
+
+      const discQueue: Array<
+        'healthy' | 'partial-sigkill' | 'timeout' | 'sigkill-empty'
+      > = [
+        'healthy',
+        'partial-sigkill',
+        'sigkill-empty',
+        'timeout',
+        'sigkill-empty',
+        'sigkill-empty',
+      ];
+
+      setUsageScannerSpawnForTesting((() => {
+        const mode = discQueue.shift()!;
+        const proc = new EventEmitter() as EventEmitter & {
+          stdin: PassThrough;
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+
+        if (mode === 'healthy') {
+          queueMicrotask(() => {
+            proc.stdout.write(
+              `${JSON.stringify({ type: 'header', version: 1 })}\n` +
+                `${JSON.stringify({ type: 'done', discovered: 0 })}\n`,
+            );
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', 0, null);
+          });
+        } else if (mode === 'partial-sigkill') {
+          queueMicrotask(() => {
+            proc.stdout.write(
+              `${JSON.stringify({ type: 'header', version: 1 })}\n`,
+            );
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', null, 'SIGKILL');
+          });
+        } else if (mode === 'sigkill-empty') {
+          queueMicrotask(() => {
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', null, 'SIGKILL');
+          });
+        }
+        // 'timeout' -> never emits stdout; watchdog will fire.
+        return proc;
+      }) as unknown as UsageScannerSpawn);
+
+      const discOpts = { projectsDir: dir };
+
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-09T08:30:00.000Z'));
+
+      // healthy resets pre-seeded streak
+      expect(recordSessionScannerOutcome(realB, 'sigkill-empty')).toBe(false);
+      expect(await discoverAndSummarizeUsageWithRust(discOpts)).toEqual({
+        entries: [],
+        dirErrors: [],
+      });
+      expect(resolveSessionScanner()).toBeDefined();
+
+      // partial-sigkill resets
+      expect(recordSessionScannerOutcome(realB, 'sigkill-empty')).toBe(false);
+      expect(await discoverAndSummarizeUsageWithRust(discOpts)).toBeNull();
+      expect(resolveSessionScanner()).toBeDefined();
+
+      // 1st empty sigkill does not retire yet
+      expect(await discoverAndSummarizeUsageWithRust(discOpts)).toBeNull();
+      expect(resolveSessionScanner()).toBeDefined();
+
+      // internal watchdog timeout resets streak
+      const pTimeout = discoverAndSummarizeUsageWithRust(discOpts);
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(await pTimeout).toBeNull();
+      expect(resolveSessionScanner()).toBeDefined();
+
+      // 2 consecutive empty sigkills now retire globally
+      expect(await discoverAndSummarizeUsageWithRust(discOpts)).toBeNull();
+      expect(resolveSessionScanner()).toBeDefined();
+      expect(await discoverAndSummarizeUsageWithRust(discOpts)).toBeNull();
+      expect(resolveSessionScanner()).toBeUndefined();
+      expect(inspectSessionScannerHealth()).toMatchObject({
+        available: false,
+        retired: true,
+        retiredReason:
+          '2 consecutive empty-stdout SIGKILL exits (summarize-usage-discover)',
+      });
+    } finally {
+      vi.useRealTimers();
       resetUsageScannerForTesting();
       resetSessionScannerCacheForTesting();
       fs.rmSync(dir, { recursive: true, force: true });
