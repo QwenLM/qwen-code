@@ -108,6 +108,14 @@ export class RestSseTransport implements DaemonTransport {
     // sequence.
     const budget = getSseBudgetRegistry();
     const budgetKey = `${sessionId}#${budget.seq++}`;
+    // The SDK's internal turn-await subscription (DaemonClient's
+    // blocking prompt path) opts out of the budget: it is temporary
+    // (one turn) and must never be parked in catch-up — its consumer
+    // rejects the moment the stream ends, so a demotion would
+    // surface as a prompt failure while the daemon is still
+    // generating. Created before the try so the finally below can
+    // skip the release for exempt subscriptions.
+    const budgetExempt = opts.budgetExempt === true;
 
     try {
       const headers: Record<string, string> = { Accept: 'text/event-stream' };
@@ -166,13 +174,6 @@ export class RestSseTransport implements DaemonTransport {
       // pane parked in catch-up would lose every event emitted between
       // cycles. Such subscriptions stay continuous instead.
       const replayAvailable = opts.replayAvailable !== false;
-      // The SDK's internal turn-await subscription (DaemonClient's
-      // blocking prompt path) opts out of the budget: it is temporary
-      // (one turn) and must never be parked in catch-up — its consumer
-      // rejects the moment the stream ends, so a demotion would
-      // surface as a prompt failure while the daemon is still
-      // generating.
-      const budgetExempt = opts.budgetExempt === true;
       const catchUpCursor: SseCatchUpCursor = { value: opts.lastEventId };
       let demoted = false;
       // One-shot stream readiness: a demoted subscription signals
