@@ -7,6 +7,7 @@ allowedTools:
   - cron_list
   - cron_delete
   - loop_wakeup
+  - task_stop
 ---
 
 # /loop — run a prompt repeatedly
@@ -56,13 +57,13 @@ Use this path only when the user supplied a prompt and no interval.
    - Do not call LoopWakeup if the task is complete.
    - Do not call LoopWakeup if the task is blocked on user input or external state that cannot be checked later.
    - Do not call LoopWakeup just to keep polling when no useful next check exists.
-   - If you started a background agent or a Monitor, it wakes you via a terminal `<task-notification>` on exit, failure, cancellation, or monitor auto-stop — so set LoopWakeup as a long fallback rather than a short poll. Do not omit it just because something is watching: the work may hang, or a Monitor may auto-stop on idle or max-events (and one owned by another agent routes its notification only to that agent). Omit LoopWakeup only on the terminal conditions above (complete, blocked, or repeated monitor auto-stop).
+   - If you started a background agent or a Monitor, it wakes you via a terminal `<task-notification>` on exit, failure, cancellation, or monitor auto-stop — so set LoopWakeup as a long fallback rather than a short poll. Do not omit it just because something is watching: the work may hang, or a Monitor may auto-stop on idle or max-events (and one owned by another agent routes its notification only to that agent). Omit LoopWakeup only on the terminal conditions above (complete, blocked, a user request to stop, or repeated monitor auto-stop).
 5. When scheduling a continuation, call LoopWakeup with:
    - `delaySeconds`: the next useful delay in seconds. The runtime clamps to 60–3600 (1–60 min); follow the tool's own guidance on picking a value — it accounts for the prompt-cache window and for the fallback-heartbeat case when a background task will wake you.
    - `prompt`: `/loop ${original prompt}` plus any state the next tick must preserve, such as `monitor restarted 1/1 time`.
    - `reason`: a short reason for the chosen delay. Include the monitor restart count here when re-arming after an auto-stop.
 6. Briefly tell the user what was done now. If a wakeup was scheduled, include when the next check is expected. If no wakeup was scheduled because a notification ended the loop, mention whether the stale fallback was cancelled; if the wakeup ID was lost, ignore or answer the stale wakeup briefly when it fires.
-7. If the user tells you to stop the loop in a normal message (any wording, any language), do not call LoopWakeup again, even when the stop arrives during a tick that is already running. If a LoopWakeup is pending, cancel it before anything else: call CronDelete with its ID. If you no longer have the ID, or CronDelete reports it was not found (each re-arm returns a new ID), call CronList and cancel the wakeup it lists. Then do whatever else they asked, such as writing a checkpoint, and tell them the wakeup was cancelled only if a deletion succeeded; if none could be found or deleted, say so. This applies to every self-paced loop, including the autonomous one.
+7. If the user tells you to stop the loop in a live message (an imperative such as "stop the loop", in any language; not a negation like "don't stop the loop", a question about stopping, or this loop's own replayed `/loop ...` continuation prompt), do not call LoopWakeup again, even when the stop arrives during a tick that is already running. If a LoopWakeup is pending, cancel it before anything else: call CronDelete with its ID. If you no longer have the ID, or CronDelete reports it was not found (each re-arm returns a new ID), call CronList and cancel only the wakeup whose prompt matches this loop; if none or more than one matches, say so and cancel nothing, and never delete any other job in this fallback. Also call TaskStop on any Monitor or background agent this loop started. Then do whatever else they asked, such as writing a checkpoint, and tell them the wakeup was cancelled only if a deletion succeeded; if none could be found or deleted, say so. After a processed stop, any later tick of this loop, including a `<task-notification>` from its monitor or agent, is stale: do not resume the task, restart the monitor, or re-arm; say the loop is stopped. This applies to every self-paced loop, including the autonomous one.
 
 ## Fixed-interval recurring path
 
@@ -93,6 +94,7 @@ If the interval does not cleanly divide its unit (for example `7m` gives uneven 
 3. Then immediately execute the parsed prompt now. Do not wait for the first cron fire.
    - If it is a slash command, invoke it via the Skill tool.
    - Otherwise, act on it directly.
+4. If the user later tells you in a live message to stop this loop (same rule as above: not a negation, a question, or the loop's own prompt), call CronList and call CronDelete only on the job whose prompt matches this loop; if none or more than one matches, say so and cancel nothing. Say it was cancelled only after the deletion succeeded.
 
 ## loop.md task-file mode
 
