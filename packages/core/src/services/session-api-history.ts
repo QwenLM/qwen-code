@@ -5,12 +5,14 @@
  */
 
 import type { Content, Part } from '@google/genai';
+import { isDeepStrictEqual } from 'node:util';
 import { isTurnResultRecordPayload } from './chatRecordingService.js';
 import type {
   BackgroundNotificationDeliveryRecordPayload,
   ChatCompressionRecordPayload,
   ChatRecord,
   GoalTurnEndRecordPayload,
+  MicrocompactionRecordPayload,
   NotificationRecordPayload,
   SlashCommandRecordPayload,
   TurnResultRecordPayload,
@@ -35,9 +37,12 @@ import {
 import {
   clearApiHistoryDirectoryContext,
   getApiHistoryPromptId,
+  isApiHistoryDirectoryContext,
   markApiHistoryPrompt,
   markApiHistoryDirectoryContext,
 } from '../utils/api-history-metadata.js';
+import { replayMicrocompactionEdits } from './microcompaction/microcompact.js';
+import { withoutCompactionTranscriptHint } from './compaction-transcript-hint.js';
 
 export {
   cloneApiHistory,
@@ -46,6 +51,46 @@ export {
 } from '../utils/api-history-metadata.js';
 
 const LEGACY_RECORD_REWIND_PREFIX = 'legacy-record:';
+
+export function buildChatCompressionRecordPayload(
+  payload: ChatCompressionRecordPayload,
+  previous: ChatCompressionRecordPayload | undefined,
+): ChatCompressionRecordPayload {
+  // Own the containers before hook rescue replaces parts on live entries;
+  // spread preserves the symbol metadata used to derive prompt identities.
+  const compressedHistory = withoutCompactionTranscriptHint(
+    payload.compressedHistory,
+  ).map((content) => ({
+    ...content,
+    ...(content.parts ? { parts: [...content.parts] } : {}),
+  }));
+  const previousPrefix = previous?.summaryPrefixLength ?? 0;
+  const summaryPrefixLength =
+    payload.summaryPrefixLength ??
+    (previous &&
+    isDeepStrictEqual(
+      compressedHistory.slice(0, previousPrefix),
+      previous.compressedHistory.slice(0, previousPrefix),
+    )
+      ? previousPrefix
+      : 0);
+  const promptIds = compressedHistory.map(
+    (content) => getApiHistoryPromptId(content) ?? null,
+  );
+  const directoryContextIndices = compressedHistory.flatMap((content, index) =>
+    isApiHistoryDirectoryContext(content) ? [index] : [],
+  );
+  return {
+    ...payload,
+    compressedHistory,
+    contextPrefixLength: getStartupContextLength(compressedHistory, {
+      includeCompressed: true,
+    }),
+    summaryPrefixLength,
+    ...(promptIds.some(Boolean) ? { promptIds } : {}),
+    ...(directoryContextIndices.length ? { directoryContextIndices } : {}),
+  };
+}
 
 /** Record-derived rewind keys are not file-checkpoint prompt IDs. */
 export function getRecordRewindId(record: ChatRecord): string | undefined {
@@ -413,6 +458,7 @@ export function selectApiHistoryRecordUuids({
     if (
       position === compressionPosition ||
       ((entry?.type !== 'system' ||
+        entry?.subtype === 'microcompaction' ||
         entry?.subtype === 'memory_catalog_snapshot' ||
         entry?.subtype === 'permission_context_snapshot' ||
         entry?.subtype === 'goal_turn_end' ||
@@ -478,6 +524,15 @@ export class SessionApiHistoryAccumulator {
         if (record.message?.role === 'user') {
           this.history.push(copyContentForApiHistory(record.message));
           this.systemNotificationFlags.push(false);
+        }
+        return;
+      }
+      if (record.subtype === 'microcompaction') {
+        const payload = record.systemPayload as
+          | MicrocompactionRecordPayload
+          | undefined;
+        if (Array.isArray(payload?.edits)) {
+          replayMicrocompactionEdits(this.history, payload.edits);
         }
         return;
       }

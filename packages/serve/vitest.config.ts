@@ -9,14 +9,43 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   resolve: {
-    // The bridge is read from source, as in packages/cli/vitest.config.ts, so
-    // these tests need no build.
-    alias: {
-      '@qwen-code/acp-bridge/logRedaction': path.resolve(
-        __dirname,
-        '../acp-bridge/src/logRedaction.ts',
-      ),
-    },
+    // Core and the bridge are read from source, as in
+    // packages/cli/vitest.config.ts, so these tests need no build. A named
+    // core subpath comes before the wildcard, which would otherwise claim it.
+    alias: [
+      {
+        find: '@qwen-code/qwen-code-core/subSessionConstants',
+        replacement: path.resolve(
+          __dirname,
+          '../core/src/tools/sub-session-constants.ts',
+        ),
+      },
+      {
+        find: /^@qwen-code\/qwen-code-core\/(.*)$/,
+        replacement: `${path.resolve(__dirname, '../core/src')}/$1`,
+      },
+      {
+        find: '@qwen-code/acp-bridge/bridgeOptions',
+        replacement: path.resolve(
+          __dirname,
+          '../acp-bridge/src/bridgeOptions.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/acp-bridge/logRedaction',
+        replacement: path.resolve(
+          __dirname,
+          '../acp-bridge/src/logRedaction.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/acp-bridge/sessionSource',
+        replacement: path.resolve(
+          __dirname,
+          '../acp-bridge/src/session-source.ts',
+        ),
+      },
+    ],
   },
   test: {
     include: ['src/**/*.test.ts'],

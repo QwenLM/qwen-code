@@ -126,6 +126,7 @@ export const NON_CONVERSATION_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
 
 const KNOWN_RECORD_SUBTYPES = new Set([
   'chat_compression',
+  'microcompaction',
   'memory_catalog_snapshot',
   'startup_context',
   'context_reminder',

@@ -216,6 +216,8 @@ import {
   getSessionTranscriptIndexCacheStatsForTest,
   getSessionTranscriptPersistedIndexCacheDirForTest,
   getSessionTranscriptPersistedIndexCachePathForTest,
+  getSessionTranscriptTurnProjectionCachePathForTest,
+  getSessionTranscriptTurnProjectionCacheStatsForTest,
   InvalidSessionTranscriptCursorError,
   InvalidSessionTranscriptTurnAnchorError,
   isReplayTurnStartType,
@@ -6839,6 +6841,44 @@ describe('SessionTranscriptReader', () => {
       );
       expect(builds.count).toBe(1);
       expectRestoreAttribute('index_cache_state', 'disk_hit');
+
+      // Managed sessions must NEVER write or serve `.v4.proj.json` and must
+      // return real projected turns on cold, warm, and post-commit turn-index
+      // queries (plus coverage: 'unsupported' on turn-hooks).
+      clearSessionTranscriptIndexCacheEntriesForTest();
+      const projPath = getSessionTranscriptTurnProjectionCachePathForTest(
+        runtimeDir,
+        file,
+      );
+      await expect(fs.stat(projPath)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      const turnsAfterCommit = await reader.readTurnIndexPage(sessionId);
+      expect(turnsAfterCommit.totalTurns).toBe(2);
+      expect(turnsAfterCommit.turns.map((t) => t.label)).toEqual([
+        'managed one',
+        'late managed',
+      ]);
+      await expect(fs.stat(projPath)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      expect(
+        getSessionTranscriptTurnProjectionCacheStatsForTest().entries,
+      ).toBe(0);
+      clearSessionTranscriptIndexCacheEntriesForTest();
+      const turnsColdAgain = await reader.readTurnIndexPage(sessionId);
+      expect(turnsColdAgain.turns.map((t) => t.label)).toEqual([
+        'managed one',
+        'late managed',
+      ]);
+      expect(
+        getSessionTranscriptTurnProjectionCacheStatsForTest().entries,
+      ).toBe(0);
+      const managedHooks = await reader.readTurnHooksPage(
+        sessionId,
+        'legacy-record:u1',
+      );
+      expect(managedHooks?.coverage).toBe('unsupported');
     } finally {
       await authority.close();
     }
@@ -6873,12 +6913,18 @@ describe('SessionTranscriptReader', () => {
     const trustedReader = newReader();
     await trustedReader.readTurnIndexPage(sessionId);
     expect(builds.count).toBe(2);
-    expect(lookupCalls).toBe(1);
+    // Cold trusted readTurnIndexPage probes both `.v4.proj.json` and `.v4.json`.
+    expect(lookupCalls).toBe(2);
     const cacheFile = getSessionTranscriptPersistedIndexCachePathForTest(
       runtimeDir,
       filePath,
     );
+    const projCacheFile = getSessionTranscriptTurnProjectionCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
     expect((await fs.stat(cacheFile)).isFile()).toBe(true);
+    expect((await fs.stat(projCacheFile)).isFile()).toBe(true);
 
     clearSessionTranscriptIndexCacheEntriesForTest();
     lookupCalls = 0;
@@ -6975,12 +7021,19 @@ describe('SessionTranscriptReader', () => {
       runtimeDir,
       filePath,
     );
+    const projCacheFile = getSessionTranscriptTurnProjectionCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
     const rawCache = await fs.readFile(cacheFile, 'utf8');
-    expect(rawCache).not.toContain(secret);
-    expect(rawCache).not.toContain(tailUtf8.trimEnd());
-    expect(rawCache).not.toContain(tailSlice.toString('hex'));
-    expect(rawCache).not.toContain(tailSlice.toString('base64'));
-    expect(rawCache).not.toContain(tailSlice.join(','));
+    const rawProjCache = await fs.readFile(projCacheFile, 'utf8');
+    for (const raw of [rawCache, rawProjCache]) {
+      expect(raw).not.toContain(secret);
+      expect(raw).not.toContain(tailUtf8.trimEnd());
+      expect(raw).not.toContain(tailSlice.toString('hex'));
+      expect(raw).not.toContain(tailSlice.toString('base64'));
+      expect(raw).not.toContain(tailSlice.join(','));
+    }
 
     // Read-side kill switch on SessionTranscriptReader forces a rebuild instead
     // of hydrating from disk (R1-8).
@@ -6996,8 +7049,28 @@ describe('SessionTranscriptReader', () => {
     }
 
     // Mutate a navigation turn kind from valid enum 0 ('prompt') to valid enum
-    // 1 ('realtime'): schema types still match, but payload SHA-256 must fail
-    // closed and trigger a clean rebuild returning the true 'prompt' kind.
+    // 1 ('realtime') in the compact projection cache: schema types still match,
+    // but payload SHA-256 must fail closed, fall back to the authenticated full
+    // index cache, return the true 'prompt' kind, and self-heal .v4.proj.json.
+    const [projHeaderLine, projBodyLine] = rawProjCache.trimEnd().split('\n');
+    const projBody = JSON.parse(projBodyLine!) as Record<string, unknown>;
+    const projNav = projBody['nav'] as unknown[][];
+    expect(projNav[0]![2]).toBe(0);
+    projNav[0]![2] = 1;
+    await fs.writeFile(
+      projCacheFile,
+      `${projHeaderLine}\n${JSON.stringify(projBody)}\n`,
+      'utf8',
+    );
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const healedFromFull = await reader.readTurnIndexPage(sessionId);
+    expect(healedFromFull.turns[0]?.kind).toBe('prompt');
+    expect(builds.count).toBe(2);
+
+    // Tamper BOTH the full index cache and the compact projection cache:
+    // payload SHA-256 must fail closed on both and trigger a clean full rebuild
+    // returning the true 'prompt' kind.
     const [headerLine, bodyLine] = rawCache.trimEnd().split('\n');
     const body = JSON.parse(bodyLine!) as Record<string, unknown>;
     const nav = body['nav'] as unknown[][];
@@ -7008,7 +7081,11 @@ describe('SessionTranscriptReader', () => {
       `${headerLine}\n${JSON.stringify(body)}\n`,
       'utf8',
     );
-
+    await fs.writeFile(
+      projCacheFile,
+      `${projHeaderLine}\n${JSON.stringify(projBody)}\n`,
+      'utf8',
+    );
     clearSessionTranscriptIndexCacheEntriesForTest();
     const healedTurns = await reader.readTurnIndexPage(sessionId);
     expect(healedTurns.turns[0]?.kind).toBe('prompt');
@@ -11630,11 +11707,13 @@ describe('Rust transcript index dual-track parity and fallback', () => {
     );
 
     const OriginalMap = globalThis.Map;
-    let largeMapClones = 0;
+    let byUuidClones = 0;
+    let sparseBranchPointClones = 0;
     const SpyMap = new Proxy(OriginalMap, {
       construct(target, argArray, newTarget) {
-        if (argArray[0] instanceof OriginalMap && argArray[0].size === 80) {
-          largeMapClones += 1;
+        if (argArray[0] instanceof OriginalMap) {
+          if (argArray[0].size === 80) byUuidClones += 1;
+          else if (argArray[0].size === 40) sparseBranchPointClones += 1;
         }
         return Reflect.construct(target, argArray, newTarget);
       },
@@ -11646,8 +11725,10 @@ describe('Rust transcript index dual-track parity and fallback', () => {
     } finally {
       globalThis.Map = OriginalMap;
     }
-    // Exactly 2 maps cloned once (byUuid + branchPointRecords), never 4!
-    expect(largeMapClones).toBe(2);
+    // Exactly 1 byUuid clone (size 80) + 1 sparse branchPointRecords clone
+    // (40 assistant records with visible text; 40 user records omitted), never re-cloned!
+    expect(byUuidClones).toBe(1);
+    expect(sparseBranchPointClones).toBe(1);
   });
 
   it.runIf(hasScanner)(
@@ -12908,6 +12989,178 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       await fs.symlink(relocated, swapPath);
       await expect(reader.readPage(sidSwap)).rejects.toThrow(
         SessionTranscriptSnapshotUnavailableError,
+      );
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'persists and tail-extends .prompt-time.json via prefixChunkDigest after a chunk-only cross-process append (R1-15)',
+    async () => {
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+      const sid = '13131313-2222-4333-8444-555555555559';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+        { allowPersistedIndexCache: true },
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const sidecarPath = sessionPromptTimeSidecarPath(
+        path.dirname(filePath),
+        sid,
+      );
+      setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+
+      const t1 = '2026-12-09T03:00:00.000Z';
+      const t2 = '2026-12-09T03:05:00.000Z';
+      const t3 = '2026-12-09T03:10:00.000Z';
+      const u1 = JSON.stringify({
+        uuid: 'c-u1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: t1,
+        type: 'user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'first prompt' }] },
+      });
+      const a1 = JSON.stringify({
+        uuid: 'c-a1',
+        parentUuid: 'c-u1',
+        sessionId: sid,
+        timestamp: '2026-12-09T03:00:01.000Z',
+        type: 'assistant',
+        cwd: workspaceCwd,
+        message: { role: 'model', parts: [{ text: 'first answer' }] },
+      });
+      await fs.writeFile(filePath, `${u1}\n${a1}\n`, 'utf8');
+
+      // 1) Cold read persists .v4.json with chunkDigest; rewrite its `inc` to
+      // strip `sha` (keeping only one-way `{cs,cr,fch}` as produced after any
+      // cross-process chunk_only append) and recompute the envelope SHA-256.
+      await reader.readPage(sid, { limit: 10 });
+      const cacheFile = getSessionTranscriptPersistedIndexCachePathForTest(
+        runtimeBaseDir,
+        filePath,
+      );
+      const rawCache = await fs.readFile(cacheFile, 'utf8');
+      const [hdrLine, bodyLine] = rawCache.trimEnd().split('\n');
+      const hdr = JSON.parse(hdrLine!) as Record<string, unknown>;
+      const body = JSON.parse(bodyLine!) as Record<string, unknown>;
+      const inc = body['inc'] as Record<string, unknown>;
+      expect(inc['cr']).toMatch(/^[0-9a-f]{64}$/);
+      delete inc['sha'];
+      const newBodyLine = JSON.stringify(body);
+      const canonicalHdr = JSON.stringify({
+        v: hdr['v'],
+        fp: hdr['fp'],
+        id: hdr['id'],
+        sz: hdr['sz'],
+        lu: hdr['lu'],
+        est: hdr['est'],
+      });
+      const { createHash } = await import('node:crypto');
+      hdr['sha256'] = createHash('sha256')
+        .update(`${canonicalHdr}\n${newBodyLine}`, 'utf8')
+        .digest('hex');
+      await fs.writeFile(
+        cacheFile,
+        `${JSON.stringify(hdr)}\n${newBodyLine}\n`,
+        'utf8',
+      );
+
+      // 2) Simulate cross-process restart + append: clear in-memory caches, append
+      // u2, and call readPage so the index hydrates chunk-only .v4.json and
+      // extends via chunk_only (prefixSha256 === '').
+      const u2 = JSON.stringify({
+        uuid: 'c-u2',
+        parentUuid: 'c-a1',
+        sessionId: sid,
+        timestamp: t2,
+        type: 'user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'second prompt' }] },
+      });
+      await fs.appendFile(filePath, `${u2}\n`, 'utf8');
+      clearSessionTranscriptIndexCacheEntriesForTest();
+      await reader.readPage(sid, { limit: 10 });
+
+      // 3) getLastUserPromptAt hits index_cache and MUST persist .prompt-time.json
+      // with prefixChunkDigest even though prefixSha256 is empty.
+      const modes1: string[] = [];
+      setSessionTranscriptPromptTimeScanModeHookForTest((e) =>
+        modes1.push(e.mode),
+      );
+      const got2 = await reader.getLastUserPromptAt(sid, 'active', {
+        allowSidecarWrite: true,
+      });
+      setSessionTranscriptPromptTimeScanModeHookForTest(undefined);
+      expect(got2).toBe(t2);
+      expect(modes1).toEqual(['index_cache']);
+
+      const sidecarAfterAppend = JSON.parse(
+        await fs.readFile(sidecarPath, 'utf8'),
+      );
+      expect(sidecarAfterAppend.prefixSha256).toBeUndefined();
+      expect(sidecarAfterAppend.prefixChunkDigest?.chunkRoot).toMatch(
+        /^[0-9a-f]{64}$/,
+      );
+
+      // 4) Next cold start (empty indexCache and promptTimeCache) hits sidecar_exact without scanning.
+      resetSessionTranscriptIndexCacheForTest();
+      setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+      const freshReader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+        { allowPersistedIndexCache: true },
+      );
+      const modes2: string[] = [];
+      setSessionTranscriptPromptTimeScanModeHookForTest((e) =>
+        modes2.push(e.mode),
+      );
+      expect(
+        await freshReader.getLastUserPromptAt(sid, 'active', {
+          allowSidecarWrite: true,
+        }),
+      ).toBe(t2);
+      setSessionTranscriptPromptTimeScanModeHookForTest(undefined);
+      expect(modes2).toEqual(['sidecar_exact']);
+
+      // 5) Appending u3 and reading cold hits sidecar_tail via prefixChunkDigest
+      // (NOT lightweight_scan!) and updates prefixChunkDigest on disk.
+      const u3 = JSON.stringify({
+        uuid: 'c-u3',
+        parentUuid: 'c-u2',
+        sessionId: sid,
+        timestamp: t3,
+        type: 'user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'third prompt' }] },
+      });
+      await fs.appendFile(filePath, `${u3}\n`, 'utf8');
+      resetSessionTranscriptIndexCacheForTest();
+      setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+      const modes3: string[] = [];
+      setSessionTranscriptPromptTimeScanModeHookForTest((e) =>
+        modes3.push(e.mode),
+      );
+      expect(
+        await freshReader.getLastUserPromptAt(sid, 'active', {
+          allowSidecarWrite: true,
+        }),
+      ).toBe(t3);
+      setSessionTranscriptPromptTimeScanModeHookForTest(undefined);
+      expect(modes3).toEqual(['sidecar_tail']);
+
+      const updatedSidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+      expect(updatedSidecar.lastUserPromptAt).toBe(t3);
+      expect(updatedSidecar.prefixChunkDigest?.chunkRoot).toMatch(
+        /^[0-9a-f]{64}$/,
+      );
+      expect(updatedSidecar.prefixChunkDigest?.chunkRoot).not.toBe(
+        sidecarAfterAppend.prefixChunkDigest.chunkRoot,
       );
     },
   );

@@ -12,7 +12,7 @@ import { loadSettings, SettingScope } from '../../config/settings.js';
 import {
   redactMcpServersSetting,
   restoreRedactedMcpServersSetting,
-} from '../../config/mcp-server-secrets.js';
+} from '@qwen-code/serve/support/config/mcp-server-secrets.js';
 import {
   getSettingsSchema,
   type SettingEnumOption,
