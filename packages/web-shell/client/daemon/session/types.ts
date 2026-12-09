@@ -165,7 +165,11 @@ export interface DaemonConnectionState {
   goalState?: GoalSnapshotV2;
   backgroundTurn?: DaemonBackgroundTurn;
   /** Browser-owned send, including the gap before an authoritative user echo. */
-  localPrompt?: { sessionId: string; startedAt: number };
+  localPrompt?: {
+    sessionId: string;
+    startedAt: number;
+    previousPromptBlockId?: string;
+  };
   /** Stops a lagging live-state snapshot from reviving the finished execution. */
   finishedBackgroundTurnId?: string;
   /** Local monotonic time; orders background events against live-state requests. */

@@ -25,6 +25,22 @@ import {
   RustTranscriptLineTooLargeError,
 } from './session-scanner.js';
 import {
+  INDEX_CONTAINER_BASE_BYTES,
+  INDEX_ENTRY_BASE_BYTES,
+  INDEX_HINT_BASE_BYTES,
+  INDEX_MAP_ENTRY_BYTES,
+  estimatePromptScanNodeBytes,
+  estimateStringBytes,
+  finalizePromptScanActiveChain,
+  isPromptTimeSidecarEligibleForFastPath,
+  parsePromptScanEnvelope,
+  tryScanPromptTimeWithRust,
+  verifyAndExtendPromptPrefixSha256,
+  type PrefetchedPromptTimeIdentity,
+  type PromptScanNode,
+  type PromptTimeScanLimits,
+} from './session-prompt-time-scanner.js';
+import {
   encodeSerializedPrefixChunkDigest,
   estimatePrefixHashMetadataBytes,
   isValidPrefixChunkDigest,
@@ -36,7 +52,6 @@ import {
   toPrefixChunkDigest,
   TranscriptDeltaHasher,
   tryRunRustTranscriptIndexPass,
-  updateHashFromRange,
   verifyAndExtendSerializedChunkDigest,
   verifyByteIsNewline,
   verifyIncrementalBasePrefix,
@@ -141,7 +156,6 @@ import {
   isTranscriptConversationRecord,
   projectUserTranscriptForDisplay,
   type TranscriptRecordInput,
-  type TranscriptRecordType,
   validateTranscriptRecord,
   walkTranscriptUuidChain,
 } from '../utils/transcript-records.js';
@@ -682,13 +696,8 @@ const INDEX_CACHE_OVERSIZED_MAX_BYTES = 256 * 1024 * 1024;
 // still fail closed before exhausting a 1 GiB heap.
 export const SESSION_TRANSCRIPT_MAX_INDEX_ESTIMATE_BYTES = 512 * 1024 * 1024;
 const INDEX_CACHE_TTL_MS = 5 * 60 * 1000;
-const INDEX_ENTRY_BASE_BYTES = 256;
 const INDEX_SEGMENT_BYTES = 64;
-const INDEX_STRING_BYTES = 2;
-const INDEX_HINT_BASE_BYTES = 64;
-const INDEX_CONTAINER_BASE_BYTES = 64;
 const INDEX_CONTAINER_SLOT_BYTES = 8;
-const INDEX_MAP_ENTRY_BYTES = 48;
 const READ_CHUNK_SIZE = 64 * 1024;
 const COOPERATIVE_READ_BYTE_BUDGET = 2 * 1024 * 1024;
 const COOPERATIVE_READ_TIME_BUDGET_MS = 8;
@@ -1900,12 +1909,6 @@ export function getSessionTranscriptMaxLineBytes(): number {
 
 function getMaxAllReplayBytes(): number {
   return maxAllReplayBytesForTest ?? SESSION_TRANSCRIPT_MAX_ALL_REPLAY_BYTES;
-}
-
-function estimateStringBytes(value: unknown): number {
-  return typeof value === 'string' && value.length > 0
-    ? value.length * INDEX_STRING_BYTES
-    : 0;
 }
 
 function estimatePhysicalRecordHintBytes(record: PhysicalRecordHint): number {
@@ -4311,30 +4314,6 @@ function managedPageIndex(
   };
 }
 
-const PROMPT_SCAN_RECORD_TYPES = new Set<TranscriptRecordType>([
-  'user',
-  'assistant',
-  'tool_result',
-  'system',
-]);
-
-interface PromptScanEnvelope {
-  uuid: string;
-  parentUuid: string | null;
-  sessionId: string;
-  type: TranscriptRecordType;
-  subtype?: string;
-  cwd?: string;
-  lastUserPromptAt?: string;
-}
-
-interface PromptScanNode {
-  parentUuid: string | null;
-  conversation: boolean;
-  metadataReanchor?: boolean;
-  lastUserPromptAt?: string;
-}
-
 interface PromptTimeResolution {
   snapshot: LastUserPromptSnapshot;
   leafUuid?: string;
@@ -4347,71 +4326,6 @@ interface PromptTimeResolution {
 }
 
 const MAX_PROMPT_TAIL_EXTENSION_RECORDS = 10_000;
-
-function parsePromptScanEnvelope(
-  value: unknown,
-): PromptScanEnvelope | undefined {
-  if (!isObjectRecord(value)) return undefined;
-  const uuid = value['uuid'];
-  const parentUuid = value['parentUuid'];
-  const sessionId = value['sessionId'];
-  const type = value['type'];
-  if (
-    typeof uuid !== 'string' ||
-    uuid.length === 0 ||
-    (typeof parentUuid !== 'string' && parentUuid !== null) ||
-    typeof sessionId !== 'string' ||
-    sessionId.length === 0 ||
-    typeof type !== 'string' ||
-    !PROMPT_SCAN_RECORD_TYPES.has(type as TranscriptRecordType)
-  ) {
-    return undefined;
-  }
-  const subtype =
-    typeof value['subtype'] === 'string' ? value['subtype'] : undefined;
-  const cwd = typeof value['cwd'] === 'string' ? value['cwd'] : undefined;
-  let lastUserPromptAt: string | undefined;
-  if (type === 'user') {
-    const rawTimestamp = value['timestamp'];
-    const validTimestamp =
-      typeof rawTimestamp === 'string' &&
-      Number.isFinite(new Date(rawTimestamp).getTime())
-        ? rawTimestamp
-        : undefined;
-    lastUserPromptAt = userPromptTimestamp({
-      type: 'user',
-      subtype,
-      timestamp: validTimestamp,
-      forkedFrom: value['forkedFrom'],
-      agentId: value['agentId'],
-      isSidechain: value['isSidechain'],
-      provenance: value['provenance'],
-    } as ChatRecord);
-  }
-  return {
-    uuid,
-    parentUuid,
-    sessionId,
-    type: type as TranscriptRecordType,
-    ...(subtype !== undefined ? { subtype } : {}),
-    ...(cwd !== undefined ? { cwd } : {}),
-    ...(lastUserPromptAt !== undefined ? { lastUserPromptAt } : {}),
-  };
-}
-
-function estimatePromptScanNodeBytes(
-  uuid: string,
-  node: PromptScanNode,
-): number {
-  return (
-    INDEX_ENTRY_BASE_BYTES +
-    INDEX_HINT_BASE_BYTES * 2 +
-    INDEX_MAP_ENTRY_BYTES +
-    estimateStringBytes(uuid) * 2 +
-    estimateStringBytes(node.parentUuid) +
-    estimateStringBytes(node.lastUserPromptAt)
-  );
-}
 
 function promptTimeFromProjectedRecords(
   records: readonly ChatRecord[],
@@ -4671,33 +4585,20 @@ export class SessionTranscriptReader {
       const hashScheduler = new CooperativeReadScheduler();
       const afterHashUnit = hashScheduler.afterUnit.bind(hashScheduler);
       if (sidecar.prefixSha256) {
-        const prefixHash = await verifyPrefixSha256(
+        const verified = await verifyAndExtendPromptPrefixSha256({
           filePath,
-          sidecar.snapshotSize,
-          sidecar.prefixSha256,
+          prefixSize: sidecar.snapshotSize,
+          snapshotSize,
+          expectedSha256: sidecar.prefixSha256,
+          tailChunks,
+          tailBufferedBytes,
           signal,
           afterHashUnit,
-        );
-        if (!prefixHash) {
+        });
+        if (!verified.matched) {
           return undefined;
         }
-        if (tailChunks !== undefined) {
-          for (const chunk of tailChunks) {
-            prefixHash.update(chunk);
-          }
-          nextPrefixSha256 = prefixHash.digest('hex');
-        } else if (
-          await updateHashFromRange(
-            filePath,
-            sidecar.snapshotSize,
-            snapshotSize,
-            prefixHash,
-            signal,
-            afterHashUnit,
-          )
-        ) {
-          nextPrefixSha256 = prefixHash.digest('hex');
-        }
+        nextPrefixSha256 = verified.nextPrefixSha256;
       } else if (sidecar.prefixChunkDigest) {
         nextPrefixChunkDigest = await verifyAndExtendSerializedChunkDigest({
           filePath,
@@ -4784,161 +4685,226 @@ export class SessionTranscriptReader {
       maxIndexBuildBytes,
       transientHeapPressure,
     } = computeIndexHeapBudgets();
+    const maxLineBytes = getSessionTranscriptMaxLineBytes();
 
-    let estimatedBytes =
-      INDEX_ENTRY_BASE_BYTES +
-      INDEX_CONTAINER_BASE_BYTES * 2 +
-      estimateStringBytes(filePath);
-    const nodes = new Map<string, PromptScanNode>();
-    let recordCount = 0;
     let leafUuid: string | undefined;
+    let anchorLeafUuid: string | undefined;
     let firstRecordOwner: Pick<ChatRecord, 'sessionId' | 'cwd'> | undefined;
     let hasManagedHeader = false;
-    let sessionIdMismatch = false;
     let timestamp: string | undefined;
-    const prefixHash = crypto.createHash('sha256');
+    let prefixSha256: string | undefined;
+    let prefixUuidBloom: SessionPromptTimeUuidBloom | undefined;
 
     const releaseBuild = await transcriptBuildSemaphore.acquire(signal);
     try {
       signal.throwIfAborted();
-      try {
-        await forEachLineInSnapshot(
+      const rustResult = await tryScanPromptTimeWithRust({
+        filePath,
+        expectedSessionId: sessionId,
+        snapshotSize,
+        dev: fileIdentity.dev,
+        ino: fileIdentity.ino,
+        lastUpdated,
+        maxLineBytes,
+        maxIndexBuildBytes,
+        signal,
+      });
+      signal.throwIfAborted();
+      if (rustResult) {
+        if (rustResult.status === 'line_too_large') {
+          throw new SessionTranscriptPageTooLargeError(
+            sessionId,
+            rustResult.measuredBytes,
+            maxLineBytes,
+          );
+        }
+        if (rustResult.status === 'index_too_large') {
+          const retryable =
+            transientHeapPressure &&
+            rustResult.measuredBytes <= maxIndexEstimateBytes;
+          throw new SessionTranscriptTooLargeError(
+            sessionId,
+            snapshotSize,
+            maxIndexBuildBytes,
+            {
+              dimension: 'index',
+              measuredBytes: rustResult.measuredBytes,
+              ...(retryable ? { retryable: true } : {}),
+            },
+          );
+        }
+        if (rustResult.status === 'session_mismatch') {
+          throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+        }
+        if (rustResult.status === 'empty') {
+          throw new EmptySessionTranscriptError(sessionId);
+        }
+        readStreamBytesHookForTest?.({
           filePath,
-          snapshotSize,
-          sessionId,
-          (line) => {
-            const text = line.toString('utf8').trim();
-            if (text.length === 0) return;
-            const parsed = jsonl.parseLineTolerantWithIntegrity<unknown>(
-              text,
-              filePath,
-            );
-            for (const value of parsed.records) {
-              const envelope = parsePromptScanEnvelope(value);
-              if (!envelope) continue;
-              recordCount += 1;
-              if (firstRecordOwner === undefined) {
-                firstRecordOwner = {
-                  sessionId: envelope.sessionId,
-                  cwd: envelope.cwd as string,
-                };
-              }
-              if (envelope.sessionId !== sessionId) {
-                sessionIdMismatch = true;
-              }
-              if (envelope.subtype === MANAGED_SESSION_HEADER_SUBTYPE) {
-                hasManagedHeader = true;
-              }
-              const conversation = isTranscriptConversationRecord(envelope);
-              const metadataReanchor = isMetadataReanchorRecord(envelope);
-              if (conversation) {
-                leafUuid = envelope.uuid;
-              }
-              if (!nodes.has(envelope.uuid)) {
-                const node: PromptScanNode = {
-                  parentUuid: envelope.parentUuid,
-                  conversation,
-                  ...(metadataReanchor ? { metadataReanchor: true } : {}),
-                  ...(envelope.lastUserPromptAt !== undefined
-                    ? { lastUserPromptAt: envelope.lastUserPromptAt }
-                    : {}),
-                };
-                nodes.set(envelope.uuid, node);
-                estimatedBytes += estimatePromptScanNodeBytes(
-                  envelope.uuid,
-                  node,
-                );
-              }
-              if (estimatedBytes > maxIndexBuildBytes) {
-                const retryable =
-                  transientHeapPressure &&
-                  estimatedBytes <= maxIndexEstimateBytes;
-                throw new SessionTranscriptTooLargeError(
-                  sessionId,
-                  snapshotSize,
-                  maxIndexBuildBytes,
-                  {
-                    dimension: 'index',
-                    measuredBytes: estimatedBytes,
-                    ...(retryable ? { retryable: true } : {}),
-                  },
-                );
-              }
-              if ((recordCount & 1023) === 1) {
-                const heapGrowth =
-                  process.memoryUsage().heapUsed - buildHeapUsedStart;
-                if (heapGrowth > maxHeapGrowthBytes) {
+          startOffset: 0,
+          bytesRead: snapshotSize,
+        });
+        if (rustResult.status === 'managed') {
+          hasManagedHeader = true;
+          leafUuid = rustResult.leafUuid;
+          firstRecordOwner = rustResult.firstRecordOwner;
+          signal.throwIfAborted();
+          timestamp = await this.readManagedPromptTime(
+            sessionId,
+            filePath,
+            snapshotSize,
+            signal,
+          );
+        } else if (rustResult.status === 'ok') {
+          timestamp = rustResult.lastUserPromptAt;
+          leafUuid = rustResult.leafUuid;
+          anchorLeafUuid = rustResult.anchorLeafUuid;
+          firstRecordOwner = rustResult.firstRecordOwner;
+          prefixSha256 = rustResult.prefixSha256;
+          prefixUuidBloom = rustResult.prefixUuidBloom;
+        }
+      } else {
+        let estimatedBytes =
+          INDEX_ENTRY_BASE_BYTES +
+          INDEX_CONTAINER_BASE_BYTES * 2 +
+          estimateStringBytes(filePath);
+        const nodes = new Map<string, PromptScanNode>();
+        let recordCount = 0;
+        let sessionIdMismatch = false;
+        const prefixHash = crypto.createHash('sha256');
+        try {
+          await forEachLineInSnapshot(
+            filePath,
+            snapshotSize,
+            sessionId,
+            (line) => {
+              const text = line.toString('utf8').trim();
+              if (text.length === 0) return;
+              const parsed = jsonl.parseLineTolerantWithIntegrity<unknown>(
+                text,
+                filePath,
+              );
+              for (const value of parsed.records) {
+                const envelope = parsePromptScanEnvelope(value);
+                if (!envelope) continue;
+                recordCount += 1;
+                if (firstRecordOwner === undefined) {
+                  firstRecordOwner = {
+                    sessionId: envelope.sessionId,
+                    cwd: envelope.cwd as string,
+                  };
+                }
+                if (envelope.sessionId !== sessionId) {
+                  sessionIdMismatch = true;
+                }
+                if (envelope.subtype === MANAGED_SESSION_HEADER_SUBTYPE) {
+                  hasManagedHeader = true;
+                }
+                const conversation = isTranscriptConversationRecord(envelope);
+                const metadataReanchor = isMetadataReanchorRecord(envelope);
+                if (conversation) {
+                  leafUuid = envelope.uuid;
+                }
+                if (!nodes.has(envelope.uuid)) {
+                  const node: PromptScanNode = {
+                    parentUuid: envelope.parentUuid,
+                    conversation,
+                    ...(metadataReanchor ? { metadataReanchor: true } : {}),
+                    ...(envelope.lastUserPromptAt !== undefined
+                      ? { lastUserPromptAt: envelope.lastUserPromptAt }
+                      : {}),
+                  };
+                  nodes.set(envelope.uuid, node);
+                  estimatedBytes += estimatePromptScanNodeBytes(
+                    envelope.uuid,
+                    node,
+                  );
+                }
+                if (estimatedBytes > maxIndexBuildBytes) {
+                  const retryable =
+                    transientHeapPressure &&
+                    estimatedBytes <= maxIndexEstimateBytes;
                   throw new SessionTranscriptTooLargeError(
                     sessionId,
                     snapshotSize,
-                    maxHeapGrowthBytes,
+                    maxIndexBuildBytes,
                     {
                       dimension: 'index',
-                      measuredBytes: heapGrowth,
-                      retryable: true,
+                      measuredBytes: estimatedBytes,
+                      ...(retryable ? { retryable: true } : {}),
                     },
                   );
                 }
+                if ((recordCount & 1023) === 1) {
+                  const heapGrowth =
+                    process.memoryUsage().heapUsed - buildHeapUsedStart;
+                  if (heapGrowth > maxHeapGrowthBytes) {
+                    throw new SessionTranscriptTooLargeError(
+                      sessionId,
+                      snapshotSize,
+                      maxHeapGrowthBytes,
+                      {
+                        dimension: 'index',
+                        measuredBytes: heapGrowth,
+                        retryable: true,
+                      },
+                    );
+                  }
+                }
               }
-            }
-          },
-          {
-            signal,
-            onRawChunk: (chunk) => {
-              if (chunk.length > 0) prefixHash.update(chunk);
             },
-          },
-        );
-      } catch (error) {
-        if (isFileMissingError(error)) {
+            {
+              signal,
+              onRawChunk: (chunk) => {
+                if (chunk.length > 0) prefixHash.update(chunk);
+              },
+            },
+          );
+        } catch (error) {
+          if (isFileMissingError(error)) {
+            throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+          }
+          throw error;
+        }
+
+        if (sessionIdMismatch) {
           throw new SessionTranscriptSnapshotUnavailableError(sessionId);
         }
-        throw error;
-      }
-
-      if (sessionIdMismatch) {
-        throw new SessionTranscriptSnapshotUnavailableError(sessionId);
-      }
-      if (!leafUuid || !firstRecordOwner) {
-        throw new EmptySessionTranscriptError(sessionId);
-      }
-
-      if (hasManagedHeader) {
-        signal.throwIfAborted();
-        timestamp = await this.readManagedPromptTime(
-          sessionId,
-          filePath,
-          snapshotSize,
-          signal,
-        );
-      } else {
-        const visited = new Set<string>();
-        let currentUuid: string | null = leafUuid;
-        while (currentUuid !== null && !visited.has(currentUuid)) {
-          visited.add(currentUuid);
-          const node = nodes.get(currentUuid);
-          if (!node || !node.conversation) break;
-          if (node.lastUserPromptAt !== undefined) {
-            timestamp = node.lastUserPromptAt;
-            break;
-          }
-          currentUuid = node.parentUuid;
+        if (!leafUuid || !firstRecordOwner) {
+          throw new EmptySessionTranscriptError(sessionId);
         }
-      }
 
-      const finalHeapGrowth =
-        process.memoryUsage().heapUsed - buildHeapUsedStart;
-      if (finalHeapGrowth > maxHeapGrowthBytes) {
-        throw new SessionTranscriptTooLargeError(
-          sessionId,
-          snapshotSize,
-          maxHeapGrowthBytes,
-          {
-            dimension: 'index',
-            measuredBytes: finalHeapGrowth,
-            retryable: true,
-          },
-        );
+        if (hasManagedHeader) {
+          signal.throwIfAborted();
+          timestamp = await this.readManagedPromptTime(
+            sessionId,
+            filePath,
+            snapshotSize,
+            signal,
+          );
+        } else {
+          const finalized = finalizePromptScanActiveChain(nodes, leafUuid);
+          timestamp = finalized.timestamp;
+          leafUuid = finalized.leafUuid;
+          anchorLeafUuid = finalized.anchorLeafUuid;
+          prefixUuidBloom = finalized.prefixUuidBloom;
+          prefixSha256 = prefixHash.digest('hex');
+        }
+
+        const finalHeapGrowth =
+          process.memoryUsage().heapUsed - buildHeapUsedStart;
+        if (finalHeapGrowth > maxHeapGrowthBytes) {
+          throw new SessionTranscriptTooLargeError(
+            sessionId,
+            snapshotSize,
+            maxHeapGrowthBytes,
+            {
+              dimension: 'index',
+              measuredBytes: finalHeapGrowth,
+              retryable: true,
+            },
+          );
+        }
       }
     } finally {
       releaseBuild();
@@ -4962,33 +4928,13 @@ export class SessionTranscriptReader {
     ) {
       throw new SessionTranscriptSnapshotUnavailableError(sessionId);
     }
-    const prefixUuidBloom = hasManagedHeader
-      ? undefined
-      : buildPromptUuidBloom(nodes.keys(), nodes.size);
-    const prefixSha256 = hasManagedHeader
-      ? undefined
-      : prefixHash.digest('hex');
-    const resolvedLeaf = hasManagedHeader
-      ? { leafUuid }
-      : resolveSidecarLeaf(leafUuid, (uuid) => {
-          const node = nodes.get(uuid);
-          return node
-            ? {
-                parentUuid: node.parentUuid,
-                conversation: node.conversation,
-                metadataReanchor: node.metadataReanchor === true,
-              }
-            : undefined;
-        });
     return {
       snapshot: {
         lastUserPromptAt: timestamp,
-        firstRecordOwner,
+        firstRecordOwner: firstRecordOwner!,
       },
-      leafUuid: resolvedLeaf.leafUuid,
-      ...(resolvedLeaf.anchorLeafUuid !== undefined
-        ? { anchorLeafUuid: resolvedLeaf.anchorLeafUuid }
-        : {}),
+      leafUuid: leafUuid!,
+      ...(anchorLeafUuid !== undefined ? { anchorLeafUuid } : {}),
       ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
       ...(prefixUuidBloom !== undefined ? { prefixUuidBloom } : {}),
       managed: hasManagedHeader,
@@ -5225,6 +5171,84 @@ export class SessionTranscriptReader {
         `prompt-time sidecar write skipped session=${sessionId} path=${sidecarPath}`,
       );
     }
+  }
+
+  getPromptTimeScanLimits(): PromptTimeScanLimits {
+    return {
+      maxLineBytes: getSessionTranscriptMaxLineBytes(),
+      maxIndexBuildBytes: computeIndexHeapBudgets().maxIndexBuildBytes,
+    };
+  }
+
+  async resolveColdPromptTimeScanCandidate(
+    sessionId: string,
+    archiveState: 'active' | 'archived' = 'active',
+    options: { preferCache?: boolean; signal?: AbortSignal } = {},
+  ): Promise<PrefetchedPromptTimeIdentity | undefined> {
+    options.signal?.throwIfAborted();
+    const filePath = this.getSessionFilePath(sessionId, archiveState);
+    const key = JSON.stringify([filePath, this.workspaceCwd]);
+    if (options.preferCache) {
+      const warm = promptTimeScope(filePath, this.workspaceCwd).get(key);
+      if (warm && !warm.task?.aborted()) return undefined;
+    }
+    const stats = await fsp.stat(filePath).catch(() => undefined);
+    options.signal?.throwIfAborted();
+    if (
+      !stats ||
+      stats.size <= 0 ||
+      stats.size > SESSION_TRANSCRIPT_MAX_PROMPT_TIME_BYTES
+    ) {
+      return undefined;
+    }
+    const fileIdentity = fileIdentityFromStats(stats);
+    if (process.platform !== 'win32' && fileIdentity.ino <= 0) return undefined;
+    const lastUpdated = new Date(stats.mtimeMs).toISOString();
+    const cached = promptTimeScope(filePath, this.workspaceCwd).get(key);
+    if (
+      cached &&
+      !cached.task?.aborted() &&
+      ((fileIdentity.ino === 0 &&
+        cached.fileIdentity.ino === 0 &&
+        (stats.size !== cached.size || lastUpdated !== cached.lastUpdated)) ||
+        (sameFileIdentity(cached.fileIdentity, fileIdentity) &&
+          stats.size >= cached.size &&
+          (stats.size !== cached.size || lastUpdated === cached.lastUpdated)))
+    ) {
+      return undefined;
+    }
+    const indexKey = makeCacheKey(
+      filePath,
+      fileIdentity,
+      stats.size,
+      lastUpdated,
+    );
+    const cachedIndexEntry = indexCache.get(indexKey);
+    if (cachedIndexEntry?.value && cachedIndexEntry.expiresAt > Date.now()) {
+      return undefined;
+    }
+    const sidecar = await readSessionPromptTimeSidecarAsync(
+      sessionPromptTimeSidecarPath(path.dirname(filePath), sessionId),
+      { signal: options.signal },
+    );
+    if (
+      isPromptTimeSidecarEligibleForFastPath(
+        sidecar,
+        fileIdentity,
+        stats.size,
+        lastUpdated,
+      )
+    ) {
+      return undefined;
+    }
+    return {
+      filePath,
+      expectedSessionId: sessionId,
+      size: stats.size,
+      dev: fileIdentity.dev,
+      ino: fileIdentity.ino,
+      lastUpdated,
+    };
   }
 
   async getLastUserPromptAt(
