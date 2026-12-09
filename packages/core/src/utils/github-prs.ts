@@ -965,57 +965,62 @@ export function isSafeGhRepoArg(repo: string): boolean {
  * endpoint, so a malformed slug still gets the argv gate's own error rather
  * than a host refusal.
  *
- * Returned in the same spelling the trust gate's allowed set uses —
- * `new URL(...).host`, lowercased with `www.` stripped — so an explicit default
- * port (`host:443`) compares equal to the bare host instead of being refused,
- * while a non-default port survives. Canonicalising here keeps any call site
- * from reintroducing the raw slug token.
+ * Returned in the exact endpoint spelling (`canonicalGhRepoHost`) that both the
+ * trust gate and `canonicalGhRepoArg` use — lowercased, default `:443` elided,
+ * non-default port kept, and `www.` folded ONLY for `www.github.com` — so gate
+ * and spawn cannot diverge. A shape the argv gate accepts but `new URL` rejects
+ * (invalid punycode, port above 65535) still returns the lowercased raw token
+ * so the trust gate compares and refuses it rather than treating it as hostless.
  */
 export function ghRepoArgHost(repo: string): string | undefined {
   if (!isSafeGhRepoArg(repo)) return undefined;
   const parts = repo.split('/');
   if (parts.length !== 3) return undefined;
-  try {
-    return new URL(`https://${parts[0]}`).host
-      .toLowerCase()
-      .replace(/^www\./, '');
-  } catch {
-    // The argv gate accepts shapes `new URL` rejects (an invalid punycode
-    // label, a port above 65535). Such a slug still names a host, so return
-    // the raw token: the trust gate then compares it and refuses. Returning
-    // undefined here would mean "hostless" to the caller and skip the gate,
-    // letting the raw host reach gh with the credential it holds.
-    return parts[0].toLowerCase().replace(/^www\./, '');
-  }
+  return canonicalGhRepoHost(parts[0]!);
 }
 
 /**
- * The slug with its host in canonical `URL.host` spelling, or `undefined` for
- * a hostless or malformed slug (which the caller passes through unchanged).
- * gh builds its API base from the selector's host verbatim, so an explicit
- * default port reaches `https://github.com:443/api/graphql` and GitHub answers
- * 422; the canonical spelling names the same endpoint and works. A non-default
- * port survives, since it is a different endpoint.
+ * The slug with its host in canonical endpoint spelling (`canonicalGhRepoHost`),
+ * or `undefined` for a hostless or malformed slug (which the caller passes
+ * through unchanged). gh builds its API base from the selector's host verbatim,
+ * so an explicit default port reaches `https://github.com:443/api/graphql` and
+ * GitHub answers 422; the canonical spelling names the same endpoint and works.
+ * A non-default port and an enterprise `www.` prefix survive, since each names
+ * a distinct endpoint.
  */
 export function canonicalGhRepoArg(repo: string): string | undefined {
-  if (ghRepoArgHost(repo) === undefined) return undefined;
+  const host = ghRepoArgHost(repo);
+  if (host === undefined) return undefined;
   const parts = repo.split('/');
-  return `${canonicalGhRepoHost(parts[0]!)}/${parts[1]}/${parts[2]}`;
+  return `${host}/${parts[1]}/${parts[2]}`;
 }
 
 /**
  * The host as an ENDPOINT, not as a comparison identity: lowercased, default
- * port elided, and `www.` folded only for github.com. `ghRepoArgHost` folds
- * `www.` for every host because the trust gate compares spellings; reusing
- * that spelling here would hand gh `ghe.corp.example` for a caller who named
- * `www.ghe.corp.example` — a different endpoint, one gh holds no credential
- * for, and with GH_ENTERPRISE_TOKEN set the token would be presented to a host
- * nobody named. `www.github.com` is the same site as the apex, so it folds.
+ * port elided, and `www.` folded only for `github.com`. Both the host trust
+ * gate (`isAllowedPrSelectorHost`) and every `gh` selector builder use this
+ * spelling so an apex trust entry (`ghe.corp.example`) can never authorise a
+ * `www.` enterprise endpoint (`www.ghe.corp.example`) — where `gh api
+ * --hostname` would dial the `www.` host verbatim and present
+ * `GH_ENTERPRISE_TOKEN` to an endpoint no trust source named. `www.github.com`
+ * is the same site as the apex, so it still folds.
  */
 export function canonicalGhRepoHost(hostToken: string): string {
   let host: string;
   try {
-    host = new URL(`https://${hostToken}`).host.toLowerCase();
+    const parsed = new URL(`https://${hostToken}`);
+    // Reject anything beyond a bare host[:port] token (e.g. userinfo smuggling
+    // like `evil@github.com` whose `parsed.host` would silently be `github.com`).
+    if (
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== '/' ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return hostToken.toLowerCase();
+    }
+    host = parsed.host.toLowerCase();
   } catch {
     // Shapes `new URL` rejects still name a host; the trust gate refuses them
     // separately. Keep the token rather than inventing an endpoint.
