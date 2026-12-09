@@ -136,6 +136,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     const sessionKeyRef = useRef(sessionKey);
     sessionKeyRef.current = sessionKey;
     const captureSessionKeyRef = useRef<string | undefined>(sessionKey);
+    const captureOwnerKeyRef = useRef<string | undefined>(target?.ownerKey);
     const [pendingTranscript, setPendingTranscript] = useState<string | null>(
       null,
     );
@@ -175,10 +176,12 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       queryKey: string | undefined;
       enabled: boolean;
       mode: DaemonVoiceMode;
+      settled: boolean;
     }>(() => ({
       queryKey,
       enabled: false,
       mode: 'hold',
+      settled: false,
     }));
     const holdPointerIdRef = useRef<number | null>(null);
     const controlRef = useRef<HTMLButtonElement>(null);
@@ -202,17 +205,19 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       const generation = ++requestGenerationRef.current;
       const requestTarget = targetRef.current;
       let current = true;
+      const canProbe = Boolean(
+        requestTarget &&
+          queryKey &&
+          captureSupported &&
+          !capabilityRefreshFailed,
+      );
       setVoiceGate({
         queryKey,
         enabled: false,
         mode: 'hold',
+        settled: !canProbe,
       });
-      if (
-        !requestTarget ||
-        !queryKey ||
-        !captureSupported ||
-        capabilityRefreshFailed
-      ) {
+      if (!canProbe || !requestTarget || !queryKey) {
         return undefined;
       }
 
@@ -223,10 +228,19 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
               queryKey,
               enabled: voice.enabled === true,
               mode: voice.mode,
+              settled: true,
             });
           }
         })
         .catch((error: unknown) => {
+          if (current && requestGenerationRef.current === generation) {
+            setVoiceGate({
+              queryKey,
+              enabled: false,
+              mode: 'hold',
+              settled: true,
+            });
+          }
           console.warn('[web-shell] Voice status probe failed:', error);
         });
 
@@ -240,6 +254,12 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       !capabilityRefreshFailed &&
       voiceGate.queryKey === queryKey &&
       voiceGate.enabled;
+    const voiceDisabledSettled =
+      !captureSupported ||
+      capabilityRefreshFailed ||
+      (voiceGate.queryKey === queryKey &&
+        voiceGate.settled &&
+        !voiceGate.enabled);
     // Surfaced when a recording finalizes with no transcript (e.g. silence).
     const [hasNoSpeech, setHasNoSpeech] = useState(false);
     const noticeMessage = hasNoSpeech ? t('voice.noSpeech') : undefined;
@@ -268,7 +288,10 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         ? { ownerKey: target.ownerKey, streamPath: target.streamPath }
         : undefined,
       onFinal: (text) => {
-        if (captureSessionKeyRef.current !== sessionKeyRef.current) {
+        if (
+          captureSessionKeyRef.current !== sessionKeyRef.current ||
+          captureOwnerKeyRef.current !== targetRef.current?.ownerKey
+        ) {
           return;
         }
         const trimmed = text.trim();
@@ -323,21 +346,23 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       ref,
       () => ({
         flush: async () => {
-          const ownerKey = targetRef.current?.ownerKey;
+          const ownerKey = captureOwnerKeyRef.current;
+          const captureSessionKey = captureSessionKeyRef.current;
           const generation = capabilityRefreshGenerationRef.current;
           const text = await flush();
-          // A send that finalizes an empty transcript must still surface the
-          // no-speech notice — the suppressed onFinal would have shown it.
-          // Skip the write when the app tore the capture down mid-flush
-          // (owner switch, unmount): abort() also settles with '', but the
-          // notice would land on a session that never had the capture.
+          // Ignore transcripts if the capture was superseded mid-flush
+          // (session switch, workspace/owner switch, unmount, or capability
+          // refresh): neither return stale text nor show a no-speech notice
+          // on a session that never owned the capture.
           if (
-            isActive &&
-            !text.trim() &&
-            mountedRef.current &&
-            capabilityRefreshGenerationRef.current === generation &&
-            targetRef.current?.ownerKey === ownerKey
+            !mountedRef.current ||
+            capabilityRefreshGenerationRef.current !== generation ||
+            targetRef.current?.ownerKey !== ownerKey ||
+            sessionKeyRef.current !== captureSessionKey
           ) {
+            return '';
+          }
+          if (isActive && !text.trim()) {
             setHasNoSpeech(true);
           }
           return text;
@@ -348,16 +373,17 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     const isRecording = status === 'recording';
 
     useEffect(() => {
-      if (isActive || status === 'error' || !voiceEnabled) {
+      if (isActive || status === 'error' || voiceDisabledSettled) {
         setPendingTranscript(null);
       }
-    }, [isActive, status, voiceEnabled]);
+    }, [isActive, status, voiceDisabledSettled]);
 
     useEffect(() => {
       if (!isActive) {
         captureSessionKeyRef.current = sessionKey;
+        captureOwnerKeyRef.current = target?.ownerKey;
       }
-    }, [isActive, sessionKey]);
+    }, [isActive, sessionKey, target?.ownerKey]);
 
     useEffect(() => {
       if (!isCollapsed || status !== 'recording' || !interimText) return;
@@ -482,6 +508,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         setHasNoSpeech(false);
         setPendingTranscript(null);
         captureSessionKeyRef.current = sessionKeyRef.current;
+        captureOwnerKeyRef.current = targetRef.current?.ownerKey;
         start();
       }
     };
@@ -513,6 +540,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       setHasNoSpeech(false);
       setPendingTranscript(null);
       captureSessionKeyRef.current = sessionKeyRef.current;
+      captureOwnerKeyRef.current = targetRef.current?.ownerKey;
       start();
     };
 

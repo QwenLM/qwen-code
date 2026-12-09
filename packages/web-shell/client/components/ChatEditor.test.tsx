@@ -9944,6 +9944,7 @@ describe('ChatEditor composerIntegrations boundary', () => {
     liveVoiceState.active = true;
 
     renderChatEditor({
+      sessionId: 'session-collapsed-1',
       visibleToolbarActions: ['voice'],
       composerIntegrations: TEST_COMPOSER_INTEGRATIONS,
       liveVoicePortalContainer: slot,
@@ -9954,6 +9955,7 @@ describe('ChatEditor composerIntegrations boundary', () => {
         onTranscriptInserted,
       },
     });
+    const entry = mounted[mounted.length - 1]!;
 
     expect(liveVoiceState.portalVariant).toBe('collapsed');
     expect(voiceButtonState.portalContainer).toBe(slot);
@@ -10015,6 +10017,34 @@ describe('ChatEditor composerIntegrations boundary', () => {
     expect(composerCoreState.submitText).toHaveBeenCalledOnce();
     expect(composerCoreState.focus).not.toHaveBeenCalled();
     expect(onTranscriptInserted).not.toHaveBeenCalled();
+
+    // Switching sessions mid-flush discards the stale flushed transcript instead of inserting into the new session.
+    let resolveStaleFlush!: (text: string) => void;
+    voiceButtonState.flush.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveStaleFlush = resolve;
+        }),
+    );
+    composerCoreState.insertText.mockClear();
+    const staleFlushPending = prepareSubmit!();
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      sessionId: 'session-collapsed-2',
+      visibleToolbarActions: ['voice'],
+      composerIntegrations: TEST_COMPOSER_INTEGRATIONS,
+      liveVoicePortalContainer: slot,
+      collapsedVoice: {
+        livePortalVariant: 'collapsed',
+        voicePortalContainer: slot,
+        onStateChange,
+        onTranscriptInserted,
+      },
+    });
+    await act(async () => {
+      resolveStaleFlush('must not insert into session 2');
+      await staleFlushPending;
+    });
+    expect(composerCoreState.insertText).not.toHaveBeenCalled();
 
     slot.remove();
   });

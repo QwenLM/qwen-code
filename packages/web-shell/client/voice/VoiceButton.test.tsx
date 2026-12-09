@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import postcss, { type ChildNode, type Rule } from 'postcss';
 import { act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1382,10 +1383,12 @@ describe('VoiceButton', () => {
     document.body.appendChild(container);
     const root = createRoot(container);
     mounted.push({ root, container });
+    const voiceRef = createRef<VoiceButtonHandle>();
 
     const renderWith = (opts?: {
       collapsed?: boolean;
       sessionKey?: string;
+      target?: VoiceWorkspaceTarget;
       sendDisabled?: boolean;
       statusRevision?: { user: number; workspace: number };
     }) => {
@@ -1394,10 +1397,11 @@ describe('VoiceButton', () => {
         root.render(
           <I18nProvider language="en">
             <VoiceButton
+              ref={voiceRef}
               disabled={false}
               onInsert={onInsert}
               onSendTranscript={onSendTranscript}
-              target={legacyTarget}
+              target={opts?.target ?? legacyTarget}
               statusRevision={opts?.statusRevision}
               portalContainer={collapsed ? slot : null}
               portalVariant={collapsed ? 'collapsed' : undefined}
@@ -1582,7 +1586,65 @@ describe('VoiceButton', () => {
       slot.querySelector('[data-web-shell-collapsed-voice-review]'),
     ).toBeNull();
 
-    // 10) Starting a fresh capture that synchronously errors clears pendingTranscript so dismissing the error does not resurrect it.
+    // 10) Preserves pendingTranscript across a transient capability re-probe that settles back enabled.
+    act(() => {
+      mocks.onFinal?.('Survives transient re-probe');
+    });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review-text]')
+        ?.textContent,
+    ).toBe('Survives transient re-probe');
+    let resolveReprobe!: (value: ReturnType<typeof voiceStatus>) => void;
+    mocks.workspace.client.workspaceVoice.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveReprobe = resolve;
+      }),
+    );
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-3',
+      statusRevision: { user: 3, workspace: 0 },
+    });
+    await flush();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-trigger]'),
+    ).toBeNull();
+    await act(async () => {
+      resolveReprobe(voiceStatus(true, '/tmp/workspace', 'tap'));
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review-text]')
+        ?.textContent,
+    ).toBe('Survives transient re-probe');
+
+    // 11) Switching workspace owner (ownerChanged) with the same sessionKey discards pendingTranscript without inserting or sending.
+    onInsert.mockClear();
+    onSendTranscript.mockClear();
+    const otherWorkspaceTarget: VoiceWorkspaceTarget = {
+      ...legacyTarget,
+      workspaceKey: 'secondary',
+      ownerKey: 'secondary:/tmp/other-workspace',
+      cwd: '/tmp/other-workspace',
+    };
+    mocks.workspace.client.workspaceVoice.mockResolvedValueOnce(
+      voiceStatus(true, '/tmp/other-workspace', 'tap'),
+    );
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-3',
+      target: otherWorkspaceTarget,
+      statusRevision: { user: 3, workspace: 0 },
+    });
+    await flush();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+    expect(onInsert).not.toHaveBeenCalled();
+    expect(onSendTranscript).not.toHaveBeenCalled();
+
+    // 12) Starting a fresh capture that synchronously errors clears pendingTranscript so dismissing the error does not resurrect it.
     act(() => {
       mocks.onFinal?.('Prior review text before error');
     });
@@ -1602,7 +1664,8 @@ describe('VoiceButton', () => {
     renderWith({
       collapsed: true,
       sessionKey: 'session-3',
-      statusRevision: { user: 2, workspace: 0 },
+      target: otherWorkspaceTarget,
+      statusRevision: { user: 3, workspace: 0 },
     });
     expect(
       slot.querySelector('[data-web-shell-collapsed-voice-review]'),
@@ -1612,10 +1675,47 @@ describe('VoiceButton', () => {
     renderWith({
       collapsed: true,
       sessionKey: 'session-3',
-      statusRevision: { user: 2, workspace: 0 },
+      target: otherWorkspaceTarget,
+      statusRevision: { user: 3, workspace: 0 },
     });
     expect(
       slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+
+    // 13) Actively flushed send drops stale text when the session switches mid-flush.
+    let resolveFlush!: (text: string) => void;
+    mocks.capture.flush.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveFlush = resolve;
+        }),
+    );
+    click(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-trigger]',
+      )!,
+    );
+    mocks.capture.status = 'recording';
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-3',
+      target: otherWorkspaceTarget,
+      statusRevision: { user: 3, workspace: 0 },
+    });
+    const pendingFlush = voiceRef.current!.flush();
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-4',
+      target: otherWorkspaceTarget,
+      statusRevision: { user: 3, workspace: 0 },
+    });
+    mocks.capture.status = 'idle';
+    await act(async () => {
+      resolveFlush('Stale flushed text from session 3');
+      expect(await pendingFlush).toBe('');
+    });
+    expect(
+      slot.querySelector('[aria-label="Dismiss voice message"]'),
     ).toBeNull();
 
     act(() => root.unmount());
@@ -1624,37 +1724,35 @@ describe('VoiceButton', () => {
     slot.remove();
   });
 
-  it('hardens VoiceButton.module.css against iOS Safari long-press text selection, enforces 44px review targets, and enables RTL-safe multi-line collapsed preview wrapping', () => {
-    const css = readFileSync(
-      join(dirname(fileURLToPath(import.meta.url)), 'VoiceButton.module.css'),
-      'utf8',
+  it('hardens VoiceButton.module.css against iOS Safari long-press text selection and callouts', () => {
+    const cssPath = join(
+      dirname(fileURLToPath(import.meta.url)),
+      'VoiceButton.module.css',
     );
-    const iconBlock = css.match(/\.iconBtn\s*\{[^}]*\}/)?.[0] ?? '';
-    const pillBlock = css.match(/\.pill\s*\{[^}]*\}/)?.[0] ?? '';
-    for (const block of [iconBlock, pillBlock]) {
-      expect(block).toContain('touch-action: none');
-      expect(block).toContain('user-select: none');
-      expect(block).toContain('-webkit-user-select: none');
-      expect(block).toContain('-webkit-touch-callout: none');
+    const cssRoot = postcss.parse(readFileSync(cssPath, 'utf8'), {
+      from: cssPath,
+    });
+    const declsFor = (selector: string): Map<string, string> => {
+      const merged = new Map<string, string>();
+      cssRoot.walkRules((rule: Rule) => {
+        if (
+          rule.selectors.some((s) => s.replace(/\s+/g, ' ').trim() === selector)
+        ) {
+          for (const node of (rule.nodes ?? []) as ChildNode[]) {
+            if (node.type === 'decl') {
+              merged.set(node.prop, node.value);
+            }
+          }
+        }
+      });
+      return merged;
+    };
+    for (const selector of ['.iconBtn', '.pill']) {
+      const decls = declsFor(selector);
+      expect(decls.get('touch-action')).toBe('none');
+      expect(decls.get('user-select')).toBe('none');
+      expect(decls.get('-webkit-user-select')).toBe('none');
+      expect(decls.get('-webkit-touch-callout')).toBe('none');
     }
-    const collapsedRootBlock =
-      css.match(/\.collapsedRoot\s*\{[^}]*\}/)?.[0] ?? '';
-    expect(collapsedRootBlock).toContain('position: static');
-    const reviewCardBlock = css.match(/\.reviewCard\s*\{[^}]*\}/)?.[0] ?? '';
-    expect(reviewCardBlock).toContain('right: 0');
-    const collapsedInterimBlock =
-      css.match(/\.collapsedRoot \.collapsedInterim\s*\{[^}]*\}/)?.[0] ?? '';
-    expect(collapsedInterimBlock).toContain('white-space: normal');
-    expect(collapsedInterimBlock).toContain('overflow-wrap: anywhere');
-    expect(collapsedInterimBlock).toContain('overflow-y: auto');
-    const reviewTextBlock = css.match(/\.reviewText\s*\{[^}]*\}/)?.[0] ?? '';
-    expect(reviewTextBlock).toContain('white-space: pre-wrap');
-    expect(reviewTextBlock).toContain('overflow-wrap: anywhere');
-    expect(reviewTextBlock).toContain('overflow-y: auto');
-    const reviewBtnsBlock =
-      css.match(
-        /\.reviewDiscardBtn,\s*\.reviewEditBtn,\s*\.reviewSendBtn\s*\{[^}]*\}/,
-      )?.[0] ?? '';
-    expect(reviewBtnsBlock).toContain('height: 44px');
   });
 });

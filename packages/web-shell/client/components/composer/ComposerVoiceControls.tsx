@@ -100,6 +100,10 @@ export function useComposerVoiceBridge({
 
   const submitComposerTextRef = useRef(submitComposerText);
   submitComposerTextRef.current = submitComposerText;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const atWorkspaceCwdRef = useRef(atWorkspaceCwd);
+  atWorkspaceCwdRef.current = atWorkspaceCwd;
 
   const insertVoiceTextRef = useRef<
     (text: string, options?: { focus?: boolean }) => void
@@ -128,7 +132,15 @@ export function useComposerVoiceBridge({
   // submit follows in the same continuation, so there is no review step
   // that needs the editor revealed first.
   prepareVoiceSubmitRef.current = async () => {
+    const startSessionId = sessionIdRef.current;
+    const startWorkspaceCwd = atWorkspaceCwdRef.current;
     const text = await voiceButtonRef.current?.flush();
+    if (
+      sessionIdRef.current !== startSessionId ||
+      atWorkspaceCwdRef.current !== startWorkspaceCwd
+    ) {
+      return;
+    }
     const trimmed = text?.trim();
     if (trimmed) insertVoiceText(trimmed, !voicePortalContainerRef.current);
   };
