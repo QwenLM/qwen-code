@@ -6,7 +6,10 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Renderable, Selection } from '@opentui/core';
-import { findSelectionAnchorItemIndex } from './selection-anchor.js';
+import {
+  findPinnedSelectionIndex,
+  findSelectionAnchorItemIndex,
+} from './selection-anchor.js';
 
 function box(y: number, height: number): Renderable {
   return { y, height, parent: null } as unknown as Renderable;
@@ -39,6 +42,14 @@ describe('findSelectionAnchorItemIndex', () => {
         boxes.length,
         (i) => boxes[i],
       ),
+    ).toBe(1);
+  });
+
+  it('prefers the last matching box when two boxes share the anchor row', () => {
+    const boxes = [box(0, 10), box(0, 10)];
+
+    expect(
+      findSelectionAnchorItemIndex(selection(5), boxes.length, (i) => boxes[i]),
     ).toBe(1);
   });
 
@@ -86,5 +97,25 @@ describe('findSelectionAnchorItemIndex', () => {
         (i) => boxes[i],
       ),
     ).toBeUndefined();
+  });
+
+  it('pins only while the drag is active', () => {
+    const boxes = [box(0, 10), box(10, 10)];
+    const nodeAt = (i: number) => boxes[i];
+
+    expect(
+      findPinnedSelectionIndex(
+        { ...selection(15), isDragging: false } as Selection,
+        boxes.length,
+        nodeAt,
+      ),
+    ).toBeUndefined();
+    expect(
+      findPinnedSelectionIndex(
+        { ...selection(15), isDragging: true } as Selection,
+        boxes.length,
+        nodeAt,
+      ),
+    ).toBe(1);
   });
 });

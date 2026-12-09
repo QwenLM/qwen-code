@@ -47,6 +47,8 @@ describe('handleTranscriptRightClick', () => {
     ).toBe(true);
     expect(pasteClipboard).toHaveBeenCalledTimes(1);
     expect(clearSelection).not.toHaveBeenCalled();
+    expect(e.preventDefault).toHaveBeenCalledOnce();
+    expect(e.stopPropagation).toHaveBeenCalledOnce();
   });
 
   it('leaves left and middle clicks to their normal handlers', () => {

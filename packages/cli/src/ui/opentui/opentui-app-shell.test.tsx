@@ -161,6 +161,7 @@ const mocks = vi.hoisted(() => {
     selectionText: null as string | null,
     selectionContainer: null as Element | null,
     selectionRenderables: null as Element[] | null,
+    selectionHandlers: new Set<(selection: unknown) => void>(),
     clearSelection: vi.fn(),
     exitInProgress: false,
     /** Runs while a dispatched command is still awaiting its outcome. */
@@ -237,8 +238,12 @@ vi.mock('@opentui/react', () => ({
   useRenderer: () => ({
     addInputHandler: () => {},
     removeInputHandler: () => {},
-    on: () => {},
-    off: () => {},
+    on: (event: string, fn: (selection: unknown) => void) => {
+      if (event === 'selection') mocks.state.selectionHandlers.add(fn);
+    },
+    off: (event: string, fn: (selection: unknown) => void) => {
+      if (event === 'selection') mocks.state.selectionHandlers.delete(fn);
+    },
     getSelectionContainer: () =>
       mocks.state.selectionText !== null
         ? (mocks.state.selectionContainer ??
@@ -348,6 +353,10 @@ vi.mock('./commands-dispatch.js', async (importOriginal) => {
       ),
   };
 });
+
+vi.mock('./clipboard.js', () => ({
+  copyText: vi.fn().mockResolvedValue(true),
+}));
 
 vi.mock('./live-session.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./live-session.js')>();
@@ -601,6 +610,7 @@ describe('OpenTuiApp shell wiring', () => {
     mocks.state.selectionText = null;
     mocks.state.selectionContainer = null;
     mocks.state.selectionRenderables = null;
+    mocks.state.selectionHandlers.clear();
     mocks.state.clearSelection.mockClear();
     mocks.state.readClipboardText.mockReset().mockResolvedValue(null);
     mocks.state.exitInProgress = false;
@@ -5283,6 +5293,7 @@ describe('OpenTuiApp approval-mode cycling (F-2)', () => {
     mocks.state.selectionText = null;
     mocks.state.selectionContainer = null;
     mocks.state.selectionRenderables = null;
+    mocks.state.selectionHandlers.clear();
     mocks.state.clearSelection.mockClear();
     mocks.state.readClipboardText.mockReset().mockResolvedValue(null);
   });
@@ -5399,6 +5410,54 @@ describe('OpenTuiApp approval-mode cycling (F-2)', () => {
     const end = await pressKey({ name: 'end', ctrl: true });
     expect(scrollTo).toHaveBeenLastCalledWith(500);
     expect(end.preventDefault).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a copy confirmation and suppresses it while a dialog is open', async () => {
+    renderApp({});
+    await settle();
+    expect(mocks.state.selectionHandlers.size).toBe(1);
+
+    act(() => {
+      for (const handler of mocks.state.selectionHandlers) {
+        handler({ getSelectedText: () => 'hello' });
+      }
+    });
+    await settle();
+    expect(screen.getByText('Copied 5 chars')).toBeTruthy();
+
+    mocks.state.handleResult = {
+      kind: 'open_dialog',
+      request: { dialog: 'statusline' },
+    };
+    await submit('/statusline');
+    expect(screen.queryByText('Copied 5 chars')).toBeNull();
+
+    act(() => {
+      for (const handler of mocks.state.selectionHandlers) {
+        handler({ getSelectedText: () => 'again' });
+      }
+    });
+    await settle();
+    expect(screen.queryByText(/Copied/)).toBeNull();
+  });
+
+  it('ignores right-click while a dialog is open', async () => {
+    const pasteClipboard = vi.fn();
+    renderApp({
+      initialDialog: { dialog: 'auth' },
+      composerHandle: {
+        current: {
+          getText: () => '',
+          setText: () => {},
+          pasteClipboard,
+        },
+      },
+    });
+    await settle();
+
+    fireEvent.mouseDown(document.querySelector('scrollbox')!, { button: 2 });
+    expect(pasteClipboard).not.toHaveBeenCalled();
+    expect(mocks.state.clearSelection).not.toHaveBeenCalled();
   });
 
   it('pastes the clipboard on right-click without a selection', async () => {

@@ -66,6 +66,24 @@ export function itemOffsets(heights: readonly number[]): number[] {
   return offsets;
 }
 
+/**
+ * Keep a window that would evict the pinned drag anchor at its last mounted
+ * slice. A window that already contains the pin is returned unchanged.
+ */
+export function keepPinnedWindow(
+  win: TranscriptWindow,
+  pinnedIndex: number | undefined,
+  mounted: TranscriptWindow,
+): TranscriptWindow {
+  if (
+    pinnedIndex === undefined ||
+    (win.start <= pinnedIndex && pinnedIndex < win.end)
+  ) {
+    return win;
+  }
+  return mounted.end > mounted.start ? mounted : win;
+}
+
 /** Last index whose offset is <= target, or 0. */
 function lastOffsetAtMost(offsets: readonly number[], target: number): number {
   let lo = 0;
@@ -127,7 +145,8 @@ export function computeTranscriptWindow(opts: {
   // A drag that auto-scrolls must keep its anchor mounted: when the anchor's
   // item leaves the window, unmounting its renderable re-targets the selection
   // onto rows the drag never covered. Expand the window only when the result
-  // still fits the mount cap; otherwise the caller clears the selection.
+  // still fits the mount cap; otherwise the caller keeps its last mounted
+  // slice until the drag ends.
   const pinned = opts.pinnedIndex;
   if (
     pinned !== undefined &&

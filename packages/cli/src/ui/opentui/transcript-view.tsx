@@ -67,12 +67,13 @@ import {
   type LiveArenaSessionItem,
 } from './live-session-model.js';
 import { renderDiffBody } from './diff-render.js';
-import { findSelectionAnchorItemIndex } from './selection-anchor.js';
+import { findPinnedSelectionIndex } from './selection-anchor.js';
 import {
   ESTIMATED_FIRST_ITEM_ROWS,
   ESTIMATED_ITEM_ROWS,
   computeTranscriptWindow,
   itemOffsets,
+  keepPinnedWindow,
   type TranscriptWindow,
 } from './transcript-window.js';
 import { assistantMarkdownForRender } from './markdown-heal.js';
@@ -372,15 +373,15 @@ function useTranscriptWindow(
    * that item mounted: unmounting its renderable re-targets the selection onto
    * rows the drag never covered, and copy-on-selection would then copy them.
    */
-  const selectionPinnedIndex = useCallback((): number | undefined => {
-    const selection = renderer?.getSelection?.();
-    if (!selection?.isDragging) return undefined;
-    return findSelectionAnchorItemIndex(
-      selection,
-      itemsRef.current.length,
-      (index) => nodesRef.current.get(itemKey(itemsRef.current[index]))?.node,
-    );
-  }, [renderer]);
+  const selectionPinnedIndex = useCallback(
+    (): number | undefined =>
+      findPinnedSelectionIndex(
+        renderer?.getSelection?.(),
+        itemsRef.current.length,
+        (index) => nodesRef.current.get(itemKey(itemsRef.current[index]))?.node,
+      ),
+    [renderer],
+  );
 
   const offsets = useMemo(() => {
     const measured = heightsRef.current;
@@ -409,16 +410,10 @@ function useTranscriptWindow(
     trailingRows,
     pinnedIndex,
   });
-  if (
-    pinnedIndex !== undefined &&
-    !(win.start <= pinnedIndex && pinnedIndex < win.end)
-  ) {
-    // The drag has scrolled farther than the mount cap can follow. Keep the
-    // last window rather than unmounting the anchor; the view catches up when
-    // the drag ends.
-    const current = mountedRef.current;
-    if (current.end > current.start) win = current;
-  }
+  // A drag farther than the mount cap can follow keeps its last mounted
+  // window rather than unmounting the anchor; the view catches up after the
+  // drag ends.
+  win = keepPinnedWindow(win, pinnedIndex, mountedRef.current);
   // Recorded here rather than in the frame handler: the render body is what
   // mounts a window, so it is also what can say which items the move pulled in
   // above the viewport.

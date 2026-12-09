@@ -921,32 +921,18 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   // A modal mounted within the toast's two-second window must not leave the
   // confirmation floating over it. Copy events that arrive while the toast
   // cannot mount are dropped, not replayed when the slot returns.
-  canShowCopiedToastRef.current =
-    !dialog &&
-    !activeModal &&
-    !activeToolCall &&
-    !mcpApproval.isMcpApprovalDialogOpen &&
-    !hooksApproval.isProjectHooksApprovalDialogOpen &&
-    !showSuggestions;
-  useEffect(() => {
-    if (
-      dialog ||
+  const copyUiSuppressed = Boolean(
+    dialog ||
       activeModal ||
       activeToolCall ||
       mcpApproval.isMcpApprovalDialogOpen ||
       hooksApproval.isProjectHooksApprovalDialogOpen ||
-      showSuggestions
-    ) {
-      setCopiedNotice(null);
-    }
-  }, [
-    dialog,
-    activeModal,
-    activeToolCall,
-    mcpApproval.isMcpApprovalDialogOpen,
-    hooksApproval.isProjectHooksApprovalDialogOpen,
-    showSuggestions,
-  ]);
+      showSuggestions,
+  );
+  canShowCopiedToastRef.current = !copyUiSuppressed;
+  useEffect(() => {
+    if (copyUiSuppressed) setCopiedNotice(null);
+  }, [copyUiSuppressed]);
 
   const controlsRef = useRef<BoxRenderable | null>(null);
   const historyScrollRef = useRef<ScrollBoxRenderable | null>(null);
@@ -2321,12 +2307,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             />
           ) : null}
         </box>
-        {!dialog &&
-        !activeModal &&
-        !activeToolCall &&
-        !mcpApproval.isMcpApprovalDialogOpen &&
-        !hooksApproval.isProjectHooksApprovalDialogOpen &&
-        !showSuggestions ? (
+        {!copyUiSuppressed ? (
           <>
             <CopyNoticeToast
               notice={copiedNotice}

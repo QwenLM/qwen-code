@@ -12,6 +12,7 @@ import {
   MAX_MOUNTED_ITEMS,
   computeTranscriptWindow,
   itemOffsets,
+  keepPinnedWindow,
 } from './transcript-window.js';
 
 function windowFor(
@@ -238,6 +239,61 @@ describe('computeTranscriptWindow', () => {
     expect(base.end).toBeGreaterThan(300);
     expect(pinned.start).toBeLessThanOrEqual(300);
     expect(pinned.end).toBeGreaterThan(300);
+  });
+
+  it('expands the window downward to pin an anchor below the viewport', () => {
+    const offsets = itemOffsets(Array.from({ length: 1000 }, () => 1));
+    const base = computeTranscriptWindow({
+      itemCount: 1000,
+      offsets,
+      scrollTop: 500,
+      viewportRows: 20,
+    });
+    const pinnedIndex = base.end + 10;
+    const pinned = computeTranscriptWindow({
+      itemCount: 1000,
+      offsets,
+      scrollTop: 500,
+      viewportRows: 20,
+      pinnedIndex,
+    });
+
+    expect(base.end).toBeLessThanOrEqual(pinnedIndex);
+    expect(pinned.end).toBeGreaterThan(pinnedIndex);
+    expect(pinned.end - pinned.start).toBeLessThanOrEqual(MAX_MOUNTED_ITEMS);
+  });
+
+  it('freezes at the last mounted window when the pin cannot fit', () => {
+    const mounted = {
+      start: 0,
+      end: 10,
+      topPad: 0,
+      bottomPad: 0,
+      visibleStart: 0,
+      visibleEnd: 10,
+    };
+    const next = {
+      start: 20,
+      end: 30,
+      topPad: 20,
+      bottomPad: 0,
+      visibleStart: 20,
+      visibleEnd: 30,
+    };
+
+    expect(keepPinnedWindow(next, 25, mounted)).toBe(next);
+    expect(keepPinnedWindow(next, 5, mounted)).toBe(mounted);
+    expect(keepPinnedWindow(next, undefined, mounted)).toBe(next);
+    expect(
+      keepPinnedWindow(next, 5, {
+        start: 0,
+        end: 0,
+        topPad: 0,
+        bottomPad: 0,
+        visibleStart: 0,
+        visibleEnd: 0,
+      }),
+    ).toBe(next);
   });
 
   it('does not exceed the mount cap to keep a far-away drag anchor', () => {

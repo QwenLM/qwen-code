@@ -23,6 +23,7 @@ import {
 } from './commandUtils.js';
 import type { RecentSlashCommands } from '../hooks/useSlashCompletion.js';
 import { CommandKind, type SlashCommand } from '../commands/types.js';
+import { copyTextViaNativeClipboard } from './native-clipboard.js';
 
 // Mock child_process
 vi.mock('child_process');
@@ -429,6 +430,32 @@ describe('commandUtils', () => {
             configurable: true,
           });
         }
+      });
+
+      it('should succeed through the native addon when xclip/xsel are missing', async () => {
+        vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+        let callCount = 0;
+        mockSpawn.mockImplementation(() => {
+          const child = createMockChild();
+          setTimeout(() => {
+            const currentCall = callCount++;
+            const name =
+              currentCall === 0
+                ? 'wl-copy'
+                : currentCall === 1
+                  ? 'xclip'
+                  : 'xsel';
+            const error = new Error(`spawn ${name} ENOENT`);
+            (error as NodeJS.ErrnoException).code = 'ENOENT';
+            child.emit('error', error);
+          }, 0);
+          return child as unknown as ReturnType<typeof spawn>;
+        });
+        vi.mocked(copyTextViaNativeClipboard).mockResolvedValueOnce(true);
+
+        await expect(copyToClipboard('native')).resolves.toBeUndefined();
+        expect(mockSpawn).toHaveBeenCalledTimes(3);
+        expect(copyTextViaNativeClipboard).toHaveBeenCalledWith('native');
       });
 
       it('should preserve wl-copy diagnostics when X11 fallbacks also fail', async () => {

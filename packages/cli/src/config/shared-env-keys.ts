@@ -326,6 +326,10 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // (documented as a per-daemon opt-in), so only the daemon's launch
   // environment or a home `.env` may set it.
   'QWEN_SERVE_NEW_FILE_MODE',
+  // QWEN_SERVE_MAX_WORKSPACES caps how many workspaces the daemon admits.
+  // A project `.env` could lower the operator's capacity for every served
+  // workspace; it is an operator decision, so only the launch environment or
+  // a home `.env` may set it.
   'QWEN_SERVE_MAX_WORKSPACES',
   // QWEN_SERVE_SESSION_ATTACHMENTS_ROOT decides where the daemon stores
   // every workspace's session attachments. A project `.env` redirecting it

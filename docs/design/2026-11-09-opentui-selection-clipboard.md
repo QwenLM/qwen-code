@@ -95,7 +95,9 @@ defines the OpenTUI behavior rather than copying Ink's menu model.
    input focus, reads the clipboard text and writes it to the shell, the same
    destination as a terminal paste into the focused shell. Transcript item click handlers
    (thinking blocks, tool cards) check for the left button so the matching right
-   mouse-up cannot toggle a card behind the paste.
+   mouse-up cannot toggle a card behind the paste. OpenTUI dialog row handlers
+   use the same left-button guard, so a right mouse-up that reaches a dialog
+   cannot change its selection.
 3. `pasteClipboard()` delegates to the composer's existing Ctrl+V handler:
    clipboard image first, then text, with the same paste-collapsing and notices.
 4. PageUp/PageDown use `ScrollBoxRenderable.scrollBy(±1, 'viewport')`.
@@ -180,6 +182,7 @@ The new user-facing strings are:
 
 - `packages/cli/src/ui/opentui/renderable-tree.ts` (new)
 - `packages/cli/src/ui/opentui/selection-auto-copy.ts` (new)
+- `packages/cli/src/ui/opentui/selection-anchor.ts` (new; drag anchor item lookup)
 - `packages/cli/src/ui/opentui/copy-notice.tsx` (new)
 - `packages/cli/src/ui/opentui/transcript-mouse.ts` (new)
 - `packages/cli/src/ui/opentui/scrollbar-visibility.ts` (new)

@@ -79,7 +79,8 @@ Ink 已有自己的选取与右键菜单；本变更定义 OpenTUI 的行为，�
    上。否则调用 `composerHandle.current.pasteClipboard()`；若前台 shell 拥有输入焦点，
    则读取剪贴板文字并写入该 shell，与终端贴到已聚焦 shell 的目的地相同。transcript 条目的点击处
    理函数（思考块、工具卡片）会检查是否为左键，避免对应的右键放开在贴上的同时切换
-   卡片展开状态。
+   卡片展开状态。OpenTUI 对话框的行处理函数也使用同样的左键判断，因此到达对话框的
+   右键放开不会改变其选择。
 3. `pasteClipboard()` 委托给 composer 既有的 Ctrl+V 处理函数：先处理剪贴板图片，
    再处理文字，沿用相同的贴上折叠与提示。
 4. PageUp/PageDown 使用 `ScrollBoxRenderable.scrollBy(±1, 'viewport')`。
@@ -154,6 +155,7 @@ Ink 已有自己的选取与右键菜单；本变更定义 OpenTUI 的行为，�
 
 - `packages/cli/src/ui/opentui/renderable-tree.ts`（新增）
 - `packages/cli/src/ui/opentui/selection-auto-copy.ts`（新增）
+- `packages/cli/src/ui/opentui/selection-anchor.ts`（新增；拖拽 anchor 条目定位）
 - `packages/cli/src/ui/opentui/copy-notice.tsx`（新增）
 - `packages/cli/src/ui/opentui/transcript-mouse.ts`（新增）
 - `packages/cli/src/ui/opentui/scrollbar-visibility.ts`（新增）
