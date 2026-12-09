@@ -7,6 +7,45 @@ use std::io::{self, Write};
 
 // ---------- Strict RFC 8259 JSON streaming parser / validator ----------
 
+
+/// Finds the next `"`, `\`, or control byte `< 0x20` inside a JSON string using 8-byte SWAR.
+#[inline(always)]
+pub(crate) fn find_json_string_special(b: &[u8], mut i: usize) -> usize {
+    const QUOTE_MASK: u64 = 0x2222_2222_2222_2222;
+    const SLASH_MASK: u64 = 0x5C5C_5C5C_5C5C_5C5C;
+    const CTRL_SUB: u64 = 0x2020_2020_2020_2020;
+    const HIGH_BITS: u64 = 0x8080_8080_8080_8080;
+    let len = b.len();
+    while i + 8 <= len {
+        let chunk = u64::from_ne_bytes([
+            b[i], b[i + 1], b[i + 2], b[i + 3], b[i + 4], b[i + 5], b[i + 6], b[i + 7],
+        ]);
+        // Any byte >= 0x20 cannot borrow when subtracting 0x20, so the
+        // control-byte test has zero false positives or false negatives.
+        if has_zero_byte(chunk ^ QUOTE_MASK)
+            || has_zero_byte(chunk ^ SLASH_MASK)
+            || (chunk.wrapping_sub(CTRL_SUB) & !chunk & HIGH_BITS) != 0
+        {
+            break;
+        }
+        i += 8;
+    }
+    while i < len {
+        let c = b[i];
+        if c == b'"' || c == b'\\' || c < 0x20 {
+            return i;
+        }
+        i += 1;
+    }
+    len
+}
+
+
+pub(crate) enum SearchTextValue {
+    Clean(String),
+    Segments(Vec<String>),
+}
+
 pub(crate) struct JsonParser<'a> {
     pub(crate) b: &'a [u8],
     pub(crate) i: usize,
@@ -50,6 +89,21 @@ impl<'a> JsonParser<'a> {
     /// Parses and unescapes a JSON string. Fails on lone UTF-16 surrogates or
     /// malformed escapes so JS `JSON.parse` handles those edge cases identically.
     pub(crate) fn parse_string(&mut self) -> Result<String, ()> {
+        match self.parse_string_inner(false)? {
+            SearchTextValue::Clean(s) => Ok(s),
+            SearchTextValue::Segments(_) => Err(()),
+        }
+    }
+
+    /// Parses a JSON string for search text matching, splitting at lone UTF-16
+    /// surrogates into clean UTF-8 segments. Because Rust search only runs for
+    /// surrogate-free queries, no match can ever span across a lone surrogate.
+    pub(crate) fn parse_search_text_value(&mut self) -> Result<SearchTextValue, ()> {
+        self.parse_string_inner(true)
+    }
+
+    #[inline(always)]
+    fn parse_string_inner(&mut self, split_lone_surrogates: bool) -> Result<SearchTextValue, ()> {
         self.skip_ws();
         if self.peek() != Some(b'"') {
             return Err(());
@@ -57,23 +111,16 @@ impl<'a> JsonParser<'a> {
         self.i += 1;
         let start = self.i;
         // Fast path: no backslash before closing quote.
-        let mut scan = start;
-        while scan < self.b.len() {
-            let c = self.b[scan];
-            if c == b'"' {
-                let s = std::str::from_utf8(&self.b[start..scan]).map_err(|_| ())?;
-                self.i = scan + 1;
-                return Ok(s.to_string());
-            }
-            if c == b'\\' {
-                break;
-            }
-            if c < 0x20 {
-                return Err(());
-            }
-            scan += 1;
-        }
+        let scan = find_json_string_special(self.b, start);
         if scan >= self.b.len() {
+            return Err(());
+        }
+        if self.b[scan] == b'"' {
+            let s = std::str::from_utf8(&self.b[start..scan]).map_err(|_| ())?;
+            self.i = scan + 1;
+            return Ok(SearchTextValue::Clean(s.to_string()));
+        }
+        if self.b[scan] < 0x20 {
             return Err(());
         }
 
@@ -81,12 +128,19 @@ impl<'a> JsonParser<'a> {
         let prefix = std::str::from_utf8(&self.b[start..scan]).map_err(|_| ())?;
         out.push_str(prefix);
         self.i = scan;
+        let mut segments: Option<Vec<String>> = None;
 
         while self.i < self.b.len() {
             let c = self.b[self.i];
             if c == b'"' {
                 self.i += 1;
-                return Ok(out);
+                return match segments {
+                    None => Ok(SearchTextValue::Clean(out)),
+                    Some(mut segs) => {
+                        segs.push(out);
+                        Ok(SearchTextValue::Segments(segs))
+                    }
+                };
             }
             if c == b'\\' {
                 self.i += 1;
@@ -130,25 +184,40 @@ impl<'a> JsonParser<'a> {
                         self.i += 1;
                         let code = self.parse_hex4()?;
                         if (0xD800..=0xDBFF).contains(&code) {
-                            // High surrogate: must be followed by \uXXXX low surrogate.
-                            if self.i + 2 > self.b.len()
-                                || self.b[self.i] != b'\\'
-                                || self.b[self.i + 1] != b'u'
+                            let saved_i = self.i;
+                            let mut paired = None;
+                            if self.i + 6 <= self.b.len()
+                                && self.b[self.i] == b'\\'
+                                && self.b[self.i + 1] == b'u'
                             {
+                                self.i += 2;
+                                if let Ok(low) = self.parse_hex4() {
+                                    if (0xDC00..=0xDFFF).contains(&low) {
+                                        let cp = 0x10000
+                                            + (((code as u32 - 0xD800) << 10)
+                                                | (low as u32 - 0xDC00));
+                                        paired = char::from_u32(cp);
+                                    }
+                                }
+                            }
+                            if let Some(ch) = paired {
+                                out.push(ch);
+                            } else if split_lone_surrogates {
+                                self.i = saved_i;
+                                segments
+                                    .get_or_insert_with(Vec::new)
+                                    .push(std::mem::take(&mut out));
+                            } else {
                                 return Err(());
                             }
-                            self.i += 2;
-                            let low = self.parse_hex4()?;
-                            if !(0xDC00..=0xDFFF).contains(&low) {
-                                return Err(());
-                            }
-                            let cp =
-                                0x10000 + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
-                            let ch = char::from_u32(cp).ok_or(())?;
-                            out.push(ch);
                         } else if (0xDC00..=0xDFFF).contains(&code) {
-                            // Lone low surrogate -> fall back to JS.
-                            return Err(());
+                            if split_lone_surrogates {
+                                segments
+                                    .get_or_insert_with(Vec::new)
+                                    .push(std::mem::take(&mut out));
+                            } else {
+                                return Err(());
+                            }
                         } else {
                             let ch = char::from_u32(code as u32).ok_or(())?;
                             out.push(ch);
@@ -159,15 +228,8 @@ impl<'a> JsonParser<'a> {
             } else if c < 0x20 {
                 return Err(());
             } else {
-                // Copy run of plain UTF-8 bytes up to next quote, backslash, or control byte.
                 let run_start = self.i;
-                while self.i < self.b.len() {
-                    let b = self.b[self.i];
-                    if b == b'"' || b == b'\\' || b < 0x20 {
-                        break;
-                    }
-                    self.i += 1;
-                }
+                self.i = find_json_string_special(self.b, self.i);
                 let seg = std::str::from_utf8(&self.b[run_start..self.i]).map_err(|_| ())?;
                 out.push_str(seg);
             }
@@ -201,6 +263,10 @@ impl<'a> JsonParser<'a> {
         }
         self.i += 1;
         while self.i < self.b.len() {
+            self.i = find_json_string_special(self.b, self.i);
+            if self.i >= self.b.len() {
+                return Err(());
+            }
             let c = self.b[self.i];
             if c == b'"' {
                 self.i += 1;
@@ -219,10 +285,8 @@ impl<'a> JsonParser<'a> {
                     }
                     _ => return Err(()),
                 }
-            } else if c < 0x20 {
-                return Err(());
             } else {
-                self.i += 1;
+                return Err(());
             }
         }
         Err(())
@@ -1315,5 +1379,27 @@ pub(crate) fn a_advance_escape(b: &[u8], backslash_idx: usize) -> Option<usize> 
             Some(i + 5)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_json_string_special_swar_matches_scalar_all_bytes_and_lanes() {
+        for byte in 0u8..=255u8 {
+            let is_special = byte == b'"' || byte == b'\\' || byte < 0x20;
+            for pos in 0..16usize {
+                let mut buf = vec![b'x'; 24];
+                buf[pos] = byte;
+                let got = find_json_string_special(&buf, 0);
+                let expected = if is_special { pos } else { buf.len() };
+                assert_eq!(
+                    got, expected,
+                    "byte=0x{byte:02x} pos={pos}: got {got}, expected {expected}"
+                );
+            }
+        }
     }
 }

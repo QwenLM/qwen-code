@@ -9,7 +9,7 @@
 
 ## 问题背景
 
-`packages/core/vendor/session-scan/src/qwen-session-scan.rs` 在本次拆分所落到的合并基线上已膨胀至 **17,962 行**（分支点为 12,223 行，每次向前合并前基线分支的扫描器改动都会使其增长，最近为 #19624 与 #19623），全部堆叠在单一零依赖 Rust 源文件中并直接通过 `rustc` 编译。该文件同时承载 11 个 CLI 子命令（`scan-catalog`、`scan-project-ids`、`prune-transcript`、`verify-prefix`、`search-sessions`、`summarize-usage`、`aggregate-token-ledger`、`scan-artifacts`、`scan-pr-commands`、`project-export`、`scan-prompt-time`）以及底层 OS 安全打开文件、严格 JSON 解析与 SIMD SHA-256 原语。
+`packages/core/vendor/session-scan/src/qwen-session-scan.rs` 在本次拆分所落到的合并基线上已膨胀至 **20,181 行**（分支点为 12,223 行，每次向前合并前基线分支的扫描器改动都会使其增长，最近为 #19613），全部堆叠在单一零依赖 Rust 源文件中并直接通过 `rustc` 编译。该文件同时承载 11 个 CLI 子命令（`scan-catalog`、`scan-project-ids`、`prune-transcript`、`verify-prefix`、`search-sessions`、`summarize-usage`、`aggregate-token-ledger`、`scan-artifacts`、`scan-pr-commands`、`project-export`、`scan-prompt-time`）以及底层 OS 安全打开文件、严格 JSON 解析与 SIMD SHA-256 原语。
 
 所有能力集中在单一文件内导致并行推进的多项原生扫描优化单（#19401、#19402、#19515、#19595、#19604、#19605、#19606、#19607）频繁发生合并冲突，也使后续新增常驻 Daemon Worker（#19608 阶段二）的改动面难以清晰评审。
 
@@ -37,12 +37,12 @@
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `src/main.rs`          | 模块声明、`SOURCE_SHA256`、CLI 参数解析、子命令分派与共享测试辅助 `RecordingWriter`                                                                                                                                                                                                                                                                                                                                      |
 | `src/platform.rs`      | `OPEN_SAFE_FLAGS`（`O_NOFOLLOW \| O_NONBLOCK`）、`OPEN_NONBLOCK_FLAGS`、`FileStamp`、`open_regular_nofollow`、`open_nonblock_following_symlinks`、`read_exact_at`、`pread_at_unix`、`find_next_newline_at`、`read_chunk_exact_or_eof`、`file_dev_ino`、`is_session_file_name`、`default_threads`、`BatchMemoryBudget`、`BatchWorkerGuard`、`find_next_newline_bounded`、`zero_byte_mask`、`find_lf_swar`、`find_lf_fast` |
-| `src/json.rs`          | 严格 RFC 8259 `JsonParser`、SWAR 字节级对象成员扫描器（`p_*`）、空白/换行工具、JSON 字符串/数值写出、`has_trailing_after_first_object`、`has_duplicate_or_valid_tail`、`BorrowedOrOwnedStr`、`a_decode_json_str`、`a_decode_json_str_cow_known`、`a_utf16_len`、`a_parse_u64_val`                                                                                                                                        |
+| `src/json.rs`          | 严格 RFC 8259 `JsonParser`（含按孤立代理对切分的搜索文本解析）、SWAR 字节级对象成员扫描器（`p_*`）、空白/换行工具、JSON 字符串/数值写出、`has_trailing_after_first_object`、`has_duplicate_or_valid_tail`、`BorrowedOrOwnedStr`、`a_decode_json_str`、`a_decode_json_str_cow_known`、`a_utf16_len`、`a_parse_u64_val`、`SearchTextValue`、`find_json_string_special`                                                     |
 | `src/sha256.rs`        | 标量 + x86_64 SHA-NI/AVX2 + aarch64 SHA2 压缩、`Sha256`、`ChunkHashAccumulator`、`compute_chunk_root`、十六进制与恒定时间比对工具                                                                                                                                                                                                                                                                                        |
 | `src/catalog.rs`       | `scan-catalog`、`scan-project-ids`、目录记录解析、尾部标题/来源提取与 `.title.json` 边车读取                                                                                                                                                                                                                                                                                                                             |
 | `src/prune.rs`         | `prune-transcript` 顺序流式及单遍多线程裁剪与哈希尾帧输出                                                                                                                                                                                                                                                                                                                                                                |
 | `src/verify_prefix.rs` | `verify-prefix` 分块根哈希与线性 SHA-256 校验（含 x86_64 AVX2 8 路并行路径）                                                                                                                                                                                                                                                                                                                                             |
-| `src/search.rs`        | `search-sessions`                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `src/search.rs`        | `search-sessions`、零假阴性字节级预筛（标量/SWAR/AVX2 一致性）与分块并行大文件扫描                                                                                                                                                                                                                                                                                                                                       |
 | `src/usage.rs`         | `summarize-usage` 及同模块 Rust 单元测试                                                                                                                                                                                                                                                                                                                                                                                 |
 | `src/ledger.rs`        | `aggregate-token-ledger`、`LEDGER_SCHEMA_VERSION` 及同模块 Rust 单元测试                                                                                                                                                                                                                                                                                                                                                 |
 | `src/artifacts.rs`     | `scan-artifacts` 及同模块 Rust 单元测试                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -53,7 +53,7 @@
 依赖方向严格分层且无环：
 
 - `main.rs` -> 各子命令模块（`catalog`、`prune`、`verify_prefix`、`search`、`usage`、`ledger`、`artifacts`、`export`、`pr_commands`、`prompt_time`）及共享辅助（`platform::default_threads`、`sha256::*`）。
-- 各子命令模块仅依赖共享底座（`platform`、`json`、`sha256`）；任意两个子命令模块之间互不引用。被第二个子命令需要的辅助函数按原文下沉到共享底座，而非跨子命令互相引用：`p_emit_kv`、`parse_strict_iso8601_ms` 及其数字/日历辅助、`BorrowedOrOwnedStr` 与 `a_*` JSON 字符串解码器下沉到 `json.rs`；`BatchMemoryBudget`、`BatchWorkerGuard` 与 SWAR 换行查找器下沉到 `platform.rs`。
+- 各子命令模块仅依赖共享底座（`platform`、`json`、`sha256`）；任意两个子命令模块之间互不引用。被第二个子命令需要的辅助函数按原文下沉到共享底座，而非跨子命令互相引用：`p_emit_kv`、`parse_strict_iso8601_ms` 及其数字/日历辅助、`BorrowedOrOwnedStr`、`a_*` JSON 字符串解码器、`SearchTextValue` 与 `find_json_string_special` 下沉到 `json.rs`（解析器自身返回前者并调用后者）；`BatchMemoryBudget`、`BatchWorkerGuard` 与 SWAR 换行查找器下沉到 `platform.rs`。
 - `json` 与 `sha256` 不依赖 `platform` 或任何子命令模块。
 
 ### 2. 确定性源码树 SHA-256 与构建脚本
@@ -86,15 +86,15 @@
 
 - **多平台二进制同步：** 本机 Linux 可同步重编 `x64-linux` 与 `riscv64-linux`；`arm64-linux` 与 `arm64-darwin` 预编译二进制需在合并前从 `.github/workflows/verify-session-scan-helper.yml` CI 产物同步回分支，确保全部 4 个平台与新 Cargo 源码树摘要一致。
 - **跨平台 `#[cfg]` 告警风险：** 拆分模块后，`#[cfg(unix)]`、`#[cfg(not(unix))]`、`#[cfg(target_arch = "x86_64")]` 下的未使用导入会在 `-D warnings` 门禁下暴露；通过本机与 CI 覆盖全部 5 个 rustup target 的 `cargo check` 消除隐患。
-- **向前合并上游扫描器改动：** #19571、#19618、#19612、#19624 与 #19623 均已落地 `main`。每次向前合并都要把上游单文件的新增行按原文搬入对应模块（`export.rs`、`prompt_time.rs`），并把此时被第二个模块需要的辅助函数重新下沉。由于脚本化搬运可能静默丢弃多行 `#[cfg]` 门、`#[inline]` 提示与文档注释，每次合并后都要对新合入的单文件重跑验收标准中列出的五项机械审计。
+- **向前合并上游扫描器改动：** #19571、#19618、#19612、#19624、#19623 与 #19613 均已落地 `main`。每次向前合并都要把上游单文件的新增行按原文搬入对应模块（`export.rs`、`prompt_time.rs`、`search.rs`）并把此时被第二个模块需要的辅助函数重新下沉。由于脚本化搬运可能静默丢弃多行 `#[cfg]` 门、`#[inline]` 提示与文档注释，每次合并后都要对新合入的单文件重跑验收标准中列出的五项机械审计。
 
 ## 验证计划与验收标准
 
 1. **无损拆分与全目标 Rust 编译：**
    - 原 `qwen-session-scan.rs`（**以合并基线上的版本为准**）每一行逻辑均无损归入 14 个模块，零逻辑变更。
-   - 搬运由五项机械审计把关，每项都配一条证明其可失败的反向对照：去缩进行多重集比对（缺失 = 0）；覆盖顶层条目/`impl` 方法/内部条目的逐条目属性栈比对（差异 = 0）；以缩进锚定闭合花括号（避免字符串字面量内的花括号移动边界）的逐函数有序正文比对（273 个正文相同）；「单体导入的每个 `std`/`core` 名仍被某个模块导入」的导入名检查；以及对每个能力模块的有序子列检查——排除 import 块与属性行，因为二者分别已由导入名审计与属性栈审计覆盖（约 11,870 行承载顺序的行）。
+   - 搬运由五项机械审计把关，每项都配一条证明其可失败的反向对照：去缩进行多重集比对（缺失 = 0）；覆盖顶层条目/`impl` 方法/内部条目的逐条目属性栈比对（差异 = 0）；以缩进锚定闭合花括号（避免字符串字面量内的花括号移动边界）的逐函数有序正文比对（312 个正文相同）；「单体导入的每个 `std`/`core` 名仍被某个模块导入」的导入名检查；以及对每个能力模块的有序子列检查——排除 import 块与属性行，因为二者分别已由导入名审计与属性栈审计覆盖（约 13,541 行承载顺序的行）。
    - 全部 5 个目标（`x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`、`riscv64gc-unknown-linux-musl`、`aarch64-apple-darwin`、`x86_64-pc-windows-msvc`）均在 `-D warnings` 下通过 `cargo check --release --frozen` 与 `cargo check --release --frozen --tests`。
-   - `cargo test --release --frozen` 通过全部 24 项同模块 Rust 单元测试。拆分本身不新增用例：原拆分落地时已有 20 项，另外 4 项 `prompt_time` 用例属于上游 #19623，由向前合并带入。
+   - `cargo test --release --frozen` 通过全部 29 项同模块 Rust 单元测试。拆分本身不新增用例：原拆分落地时已有 20 项，4 项 `prompt_time` 用例属于上游 #19623，5 项预筛/搜索文本用例属于上游 #19613，均由向前合并带入。
 2. **相对原单文件基线的 A/B 行为一致性：**
    - 用 `verify-session-scan-helper.yml` 的完整夹具矩阵对比拆分前单文件 `x64-linux` 二进制与拆分后 Cargo 模块化 `x64-linux` 二进制，覆盖全部 11 个子命令（`scan-catalog`、`scan-project-ids`、`prune-transcript`、`verify-prefix`、`search-sessions`、`scan-artifacts`、`summarize-usage`、`aggregate-token-ledger`、`scan-pr-commands`、`project-export`、`scan-prompt-time`），断言输出逐字节完全一致。
 3. **Node/TS 构建、打包与单测门禁：**
