@@ -9,6 +9,7 @@ import path from 'node:path';
 import {
   fetchGitHubPullRequestView,
   type fetchGitHubPullRequestCommentActivity,
+  type FetchGitHubPullRequestViewResult,
   type GitHubPullRequestView,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import {
@@ -66,15 +67,90 @@ export interface PrWatchObservation {
  * One PR's consecutive failed-view streak. `lastSeenAt` is the last tick that
  * observed a failure and lets the tick prune streaks whose PR left the watch
  * set; retention, not "absent this tick", because the rotation deliberately
- * skips PRs and workspaces.
+ * skips PRs and workspaces. `nextRetryAt` suppresses further views until the
+ * failure's backoff window expires (kept strictly below retention so active
+ * failing PRs re-probe before aging out).
  */
 export interface PrWatchViewFailureStreak {
   count: number;
   warned: boolean;
   lastSeenAt?: number;
+  nextRetryAt?: number;
 }
 
 const PR_WATCH_VIEW_FAILURE_RETENTION_MS = 24 * 60 * 60 * 1000;
+/** Base backoff starting on the 2nd consecutive transient view failure (15m). */
+export const PR_WATCH_TRANSIENT_BACKOFF_BASE_MS = 15 * 60 * 1000;
+/** Upper bound for exponential transient and rate-limit backoff (2h). */
+export const PR_WATCH_TRANSIENT_BACKOFF_MAX_MS = 2 * 60 * 60 * 1000;
+/** Cooldown for structurally unreachable PRs (missing PR/repo or bad URL): 6h. */
+export const PR_WATCH_TERMINAL_BACKOFF_MS = 6 * 60 * 60 * 1000;
+/** Base backoff for GitHub rate-limit responses (15m). */
+export const PR_WATCH_RATE_LIMIT_BACKOFF_MS = 15 * 60 * 1000;
+
+type PrWatchViewFailureKind = 'terminal' | 'rate_limited' | 'transient';
+
+const TERMINAL_VIEW_FAILURE_RE =
+  /could not resolve to a (?:pullrequest|repository)\b|\bno pull requests found\b/i;
+const RATE_LIMIT_FAILURE_RE =
+  /api rate limit(?:\s+already)?\s+exceeded|secondary rate limit|\bhttp 429\b|\b429 too many requests\b|abuse detection/i;
+
+function classifyViewFailure(
+  result: Exclude<FetchGitHubPullRequestViewResult, { kind: 'ok' }>,
+): PrWatchViewFailureKind {
+  if (result.kind !== 'failed') return 'transient';
+  if (result.reason === 'not_a_pr_url') return 'terminal';
+  if (result.reason === 'gh_failed') {
+    if (TERMINAL_VIEW_FAILURE_RE.test(result.message)) return 'terminal';
+    if (RATE_LIMIT_FAILURE_RE.test(result.message)) return 'rate_limited';
+  }
+  return 'transient';
+}
+
+function computeViewBackoffMs(
+  failureKind: PrWatchViewFailureKind,
+  consecutiveFailures: number,
+): number {
+  if (failureKind === 'terminal') {
+    return PR_WATCH_TERMINAL_BACKOFF_MS;
+  }
+  if (failureKind === 'rate_limited') {
+    const shift = Math.min(Math.max(0, consecutiveFailures - 1), 10);
+    return Math.min(
+      PR_WATCH_RATE_LIMIT_BACKOFF_MS * 2 ** shift,
+      PR_WATCH_TRANSIENT_BACKOFF_MAX_MS,
+    );
+  }
+  if (consecutiveFailures < 2) return 0;
+  const shift = Math.min(consecutiveFailures - 2, 10);
+  return Math.min(
+    PR_WATCH_TRANSIENT_BACKOFF_BASE_MS * 2 ** shift,
+    PR_WATCH_TRANSIENT_BACKOFF_MAX_MS,
+  );
+}
+
+function rateLimitScopeKey(
+  host: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): string {
+  const normalizedHost = normalizeWatchHost(host);
+  if (env === undefined) {
+    return createHash('sha256')
+      .update(`${normalizedHost}\0daemon`)
+      .digest('hex');
+  }
+  const ghToken = env['GH_TOKEN'] || '';
+  const githubToken = env['GITHUB_TOKEN'] || '';
+  const gheToken = env['GH_ENTERPRISE_TOKEN'] || '';
+  const configDir = env['GH_CONFIG_DIR'] || '';
+  const xdgConfigHome = env['XDG_CONFIG_HOME'] || '';
+  const home = env['HOME'] || '';
+  return createHash('sha256')
+    .update(
+      `${normalizedHost}\0explicit\0${ghToken}\0${githubToken}\0${gheToken}\0${configDir}\0${xdgConfigHome}\0${home}`,
+    )
+    .digest('hex');
+}
 
 export interface DetectedPrTransition {
   type: PrTransitionType;
@@ -492,6 +568,12 @@ export interface ObserveWorkspacePrBindingsOptions {
   /** PR keys already viewed this tick, for cross-workspace dedup. */
   viewedThisTick?: Set<string>;
   /**
+   * Hashed `(host, credential-env)` scopes that already hit a GitHub rate
+   * limit during this tick, shared across workspaces so one rate-limited
+   * response short-circuits further views on the same host and credentials.
+   */
+  rateLimitedScopes?: Set<string>;
+  /**
    * State-file stems whose persisted baseline predates this daemon's switch
    * into the current watch directory. A listed stem refreshes silently and is
    * removed here, so suppression follows each key until its own first
@@ -557,25 +639,39 @@ export async function observeWorkspacePrBindings(
   const log = deps.log ?? (() => {});
   const now = deps.now ?? Date.now;
   const view = deps.viewPullRequest ?? fetchGitHubPullRequestView;
+  const rateLimitedScopes = options.rateLimitedScopes ?? new Set<string>();
   const recordViewFailure = (
     target: ViewTarget,
     detail: string,
     errorClass: string,
+    failureKind: PrWatchViewFailureKind,
   ): void => {
+    const failedAt = now();
     const streak = deps.viewFailures?.get(target.key) ?? {
       count: 0,
       warned: false,
     };
     streak.count += 1;
+    const backoffMs =
+      deps.viewFailures !== undefined
+        ? computeViewBackoffMs(failureKind, streak.count)
+        : 0;
+    if (backoffMs > 0) {
+      streak.nextRetryAt = failedAt + backoffMs;
+    } else {
+      delete streak.nextRetryAt;
+    }
     if (streak.count >= 2 && !streak.warned) {
       streak.warned = true;
       log(
         `PR watch: ${streak.count} consecutive view failures for ${target.identity.repo}#${target.identity.number} (${errorClass}); the PR gets no transitions until a view succeeds`,
       );
     }
-    streak.lastSeenAt = now();
+    streak.lastSeenAt = failedAt;
     deps.viewFailures?.set(target.key, streak);
-    log(detail);
+    const retryNote =
+      backoffMs > 0 ? `; next retry in ${Math.round(backoffMs / 60_000)}m` : '';
+    log(`${detail}${retryNote}`);
   };
 
   // Build the unique view set: open bound PRs plus closed PRs the listing
@@ -632,15 +728,28 @@ export async function observeWorkspacePrBindings(
     if (consumed >= PR_WATCH_VIEW_CAP) break;
     if (options.deadline !== undefined && now() > options.deadline) break;
     if (options.viewedThisTick?.has(target.key)) continue;
+    const existingFailure = deps.viewFailures?.get(target.key);
+    if (
+      existingFailure?.nextRetryAt !== undefined &&
+      now() < existingFailure.nextRetryAt
+    ) {
+      continue;
+    }
+    const scopeKey = rateLimitScopeKey(target.identity.host, deps.env);
+    if (rateLimitedScopes.has(scopeKey)) {
+      continue;
+    }
     const startedAt = now();
     const detectedAt = new Date(startedAt).toISOString();
     let result: Awaited<ReturnType<typeof fetchGitHubPullRequestView>>;
+    let viewStarted = false;
     try {
       // A retired generation must not run gh with its stale env, and a view
       // that never started must not advance the rotation (master §1): count
       // it only once the guard passes and the view is about to start.
       deps.assertGenerationOpen?.();
       consumed += 1;
+      viewStarted = true;
       result = options.signal
         ? await view(target.url, deps.watchDir, deps.env, {
             signal: options.signal,
@@ -649,20 +758,38 @@ export async function observeWorkspacePrBindings(
     } catch (error) {
       if (options.signal?.aborted) break;
       failed += 1;
+      if (!viewStarted) {
+        log(
+          `PR watch: view failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+        );
+        continue;
+      }
+      options.viewedThisTick?.add(target.key);
       recordViewFailure(
         target,
         `PR watch: view failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
         error instanceof Error ? error.name : typeof error,
+        'transient',
       );
       continue;
     }
     if (options.signal?.aborted) break;
     if (result.kind !== 'ok') {
+      options.viewedThisTick?.add(target.key);
       failed += 1;
+      const failureKind = classifyViewFailure(result);
+      if (failureKind === 'rate_limited') {
+        rateLimitedScopes.add(scopeKey);
+      }
+      const detailSuffix =
+        result.kind === 'failed'
+          ? `${result.kind} (${result.reason}, ${failureKind})`
+          : result.kind;
       recordViewFailure(
         target,
-        `PR watch: view unavailable for ${target.identity.repo}#${target.identity.number}: ${result.kind}`,
-        result.kind,
+        `PR watch: view unavailable for ${target.identity.repo}#${target.identity.number}: ${detailSuffix}`,
+        result.kind === 'failed' ? result.reason : result.kind,
+        failureKind,
       );
       continue;
     }
@@ -707,8 +834,14 @@ export async function observeWorkspacePrBindings(
         if (commentResult.kind === 'ok') {
           latestComment = commentResult.latestComment ?? null;
         } else {
+          const commentRateLimited =
+            commentResult.kind === 'failed' &&
+            RATE_LIMIT_FAILURE_RE.test(commentResult.message);
+          if (commentRateLimited) {
+            rateLimitedScopes.add(scopeKey);
+          }
           log(
-            `PR watch: comment read unavailable for ${target.identity.repo}#${target.identity.number}: ${commentResult.kind}`,
+            `PR watch: comment read unavailable for ${target.identity.repo}#${target.identity.number}: ${commentResult.kind}${commentRateLimited ? ' (rate_limited)' : ''}`,
           );
         }
       } catch (error) {
@@ -881,6 +1014,7 @@ export async function runPrWatchObservationTick(
   options.onClaimed?.();
   const deadline = options.deadline ?? now() + options.intervalMs / 2;
   const viewedThisTick = new Set<string>();
+  const rateLimitedScopes = new Set<string>();
   const activeStateFiles = new Set<string>();
   let anyPartial = false;
   let observed = 0;
@@ -936,6 +1070,7 @@ export async function runPrWatchObservationTick(
         sweepStart,
         deadline,
         viewedThisTick,
+        rateLimitedScopes,
         listedKeys: options.listedKeysByWorkspace?.get(runtime.workspaceCwd),
         ...(options.suppressTransitionFiles
           ? { suppressTransitionFiles: options.suppressTransitionFiles }
