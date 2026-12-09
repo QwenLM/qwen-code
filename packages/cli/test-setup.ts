@@ -118,11 +118,17 @@ export function reapStaleQwenHomePins(now: number = Date.now()): void {
   }
 }
 
-reapStaleQwenHomePins();
+const REAPED_QWEN_HOME_PINS_KEY = Symbol.for(
+  'qwen.cli.testSetup.reapedQwenHomePins',
+);
+const workerGlobal = globalThis as Record<PropertyKey, unknown>;
+if (!workerGlobal[REAPED_QWEN_HOME_PINS_KEY]) {
+  workerGlobal[REAPED_QWEN_HOME_PINS_KEY] = true;
+  reapStaleQwenHomePins();
+}
 const suiteQwenHome: string = pinQwenHome(process.env);
 
-import { configure } from '@testing-library/react';
-import { afterAll, afterEach, beforeEach } from 'vitest';
+import { afterAll, afterEach, beforeEach, expect } from 'vitest';
 
 import './src/test-utils/customMatchers.js';
 
@@ -144,22 +150,21 @@ afterAll(() => {
   }
 });
 
-// Give every test its own autofix anchor dir so anchors never leak between
-// tests or onto the host's real ~/.qwen; a test confirms an anchor for its
-// clone via writeAnchor in its own beforeEach. Capture the base root at module
-// load, BEFORE any suite repoints TMPDIR/TEMP/TMP (script-lint-isolation does,
-// to exercise a fail-closed path): os.tmpdir() inside a beforeEach would then
-// throw ENOENT before the test body runs.
-const autofixAnchorBase = fs.mkdtempSync(
-  path.join(os.tmpdir(), 'autofix-anchor-base-'),
-);
+// Give every test its own autofix anchor dir path inside suiteQwenHome so
+// anchors never leak between tests or onto the host's real ~/.qwen without
+// creating/deleting an empty temp directory on disk for every single test case.
+// `writeAnchor` creates the directory lazily via mkdirSync(..., { recursive: true })
+// only for tests that actually write anchors; `suiteQwenHome` is already
+// captured at module load so repointing TMPDIR inside a suite cannot break it.
+const autofixAnchorBase = path.join(suiteQwenHome, 'autofix-anchors');
+let autofixAnchorSeq = 0;
 let autofixAnchorDir: string | undefined;
 beforeEach(() => {
-  autofixAnchorDir = fs.mkdtempSync(path.join(autofixAnchorBase, 'case-'));
+  autofixAnchorDir = path.join(autofixAnchorBase, `case-${++autofixAnchorSeq}`);
   process.env['QWEN_AUTOFIX_ANCHOR_DIR'] = autofixAnchorDir;
 });
 afterEach(() => {
-  if (autofixAnchorDir) {
+  if (autofixAnchorDir && fs.existsSync(autofixAnchorDir)) {
     fs.rmSync(autofixAnchorDir, { recursive: true, force: true });
   }
   autofixAnchorDir = undefined;
@@ -170,32 +175,47 @@ afterEach(() => {
 const realSetTimeout = setTimeout;
 beforeEach(() => new Promise<void>((resolve) => realSetTimeout(resolve, 0)));
 
+const currentTestPath = expect.getState().testPath ?? '';
+
 // CI and the autofix verification gate run this suite on a shared,
 // oversubscribed host, where the testing-library default 1s async budget is
 // spent on neighbour load rather than on the code under test (the gate's
 // 60s testTimeout cannot help: waitFor has its own default). Give async
 // queries room there only — locally the 1s default keeps failures fast.
-// Assertions are untouched: a condition that never holds still fails.
-if (process.env['CI']) {
+// Load `@testing-library/react` only for DOM or `.tsx` suites (fail open if
+// Vitest omits testPath) so pure-Node `.test.ts` files do not pay ~140ms to
+// import React and testing-library on every isolated file.
+if (
+  process.env['CI'] &&
+  (typeof document !== 'undefined' ||
+    currentTestPath === '' ||
+    currentTestPath.endsWith('.tsx'))
+) {
+  const { configure } = await import('@testing-library/react');
   configure({ asyncUtilTimeout: 10_000 });
 }
 
 // Lowlight is loaded asynchronously in production to keep it out of the
 // startup-critical bundle chunk. Snapshot tests render synchronously via
 // `lastFrame()` and would otherwise capture the plain-text fallback before
-// the dynamic import resolves. Prime the cache once here so every test sees
-// the fully-highlighted output. The loader is intentionally a tiny standalone
-// module (no transitive imports of themeManager / settings / core) so this
-// prime does not perturb any other test's module graph.
-import { loadLowlight } from './src/ui/utils/lowlightLoader.js';
-try {
-  await loadLowlight();
-} catch (err) {
-  // Don't crash the entire test run if lowlight fails to import; snapshot
-  // tests that hit a code block will then render the plain-text fallback.
-  console.warn(
-    '[test-setup] Failed to prime lowlight cache, snapshot tests may ' +
-      'show plain-text fallback:',
-    String(err),
-  );
+// the dynamic import resolves. Prime the cache only for UI test files (fail
+// open if Vitest omits testPath) so non-UI suites skip loading ~1.5 MB of
+// highlight.js grammars on every isolated file.
+if (
+  currentTestPath === '' ||
+  currentTestPath.endsWith('.tsx') ||
+  /[\\/]src[\\/]ui[\\/]/.test(currentTestPath)
+) {
+  const { loadLowlight } = await import('./src/ui/utils/lowlightLoader.js');
+  try {
+    await loadLowlight();
+  } catch (err) {
+    // Don't crash the entire test run if lowlight fails to import; snapshot
+    // tests that hit a code block will then render the plain-text fallback.
+    console.warn(
+      '[test-setup] Failed to prime lowlight cache, snapshot tests may ' +
+        'show plain-text fallback:',
+      String(err),
+    );
+  }
 }
