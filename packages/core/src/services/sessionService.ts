@@ -239,6 +239,17 @@ export {
   type BuildApiHistoryOptions,
 } from './session-api-history.js';
 import {
+  runStreamSessionForExport,
+  type ProjectedExportHeader,
+  type StreamSessionForExportOptions,
+  type StreamSessionForExportOutcome,
+} from './session-export-scanner.js';
+export type {
+  ProjectedExportHeader,
+  StreamSessionForExportOptions,
+  StreamSessionForExportOutcome,
+};
+import {
   getResumeTokenCounts,
   type ResumeTokenCounts,
 } from './session-resume-token-counts.js';
@@ -4649,6 +4660,29 @@ export class SessionService {
       return undefined;
     }
     return this.loadSessionFromState(sessionId, 'archived', options, stats);
+  }
+
+  /**
+   * Streams active-branch records for export through the native projection
+   * helper without materializing the raw transcript in V8 heap. Returns
+   * `{ status: 'fallback' }` whenever the caller should fall back to
+   * {@link loadSession} / {@link loadArchivedSession}.
+   */
+  async streamSessionForExport(
+    sessionId: string,
+    options: StreamSessionForExportOptions,
+  ): Promise<StreamSessionForExportOutcome> {
+    const filePath = this.getSessionFilePath(sessionId, options.archiveState);
+    return runStreamSessionForExport({
+      sessionId,
+      filePath,
+      options,
+      readArchiveIdentity: (p) => readSessionArchiveReadIdentity(p, false),
+      verifyArchiveIdentity: (p, id) =>
+        assertSessionArchiveReadIdentity(p, id, false),
+      belongsToCurrentProject: (sid, cwd, signal) =>
+        this.sessionBelongsToCurrentProject(sid, cwd, signal),
+    });
   }
 
   private async loadSessionFromState(

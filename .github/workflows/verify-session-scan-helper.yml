@@ -25,6 +25,8 @@ on:
       - 'packages/core/src/services/last-user-prompt-time.ts'
       - 'packages/core/src/services/session-prompt-time-sidecar.ts'
       - 'packages/core/src/services/session-transcript-reader.ts'
+      - 'packages/core/src/services/session-export-scanner.ts'
+      - 'packages/core/src/services/session-export-scanner.test.ts'
       - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
       - 'packages/cli/src/serve/server/session-list.ts'
   push:
@@ -53,6 +55,8 @@ on:
       - 'packages/core/src/services/last-user-prompt-time.ts'
       - 'packages/core/src/services/session-prompt-time-sidecar.ts'
       - 'packages/core/src/services/session-transcript-reader.ts'
+      - 'packages/core/src/services/session-export-scanner.ts'
+      - 'packages/core/src/services/session-export-scanner.test.ts'
       - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
       - 'packages/cli/src/serve/server/session-list.ts'
   workflow_dispatch:
