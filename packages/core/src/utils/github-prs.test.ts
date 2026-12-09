@@ -675,6 +675,11 @@ describe('aggregateChecks', () => {
     expect(
       aggregateChecks([run('FAILURE'), run('', { status: 'QUEUED' })]),
     ).toBe('pending');
+    // Unkeyed undated pairs fall back to rollup index in BOTH directions: the
+    // dated pending-over-completed tie-break must not leak into this branch.
+    expect(
+      aggregateChecks([run('', { status: 'QUEUED' }), run('FAILURE')]),
+    ).toBe('failing');
     const undatedJobFail = run('FAILURE', {
       startedAt: '0001-01-01T00:00:00Z',
       completedAt: '0001-01-01T00:00:00Z',
@@ -987,12 +992,20 @@ describe('aggregateChecks', () => {
       completedAt: '0001-01-01T00:00:00Z',
       detailsUrl: 'https://github.com/o/r/actions/runs/30/job/950',
     });
-    expect(
-      aggregateChecks([triFail, crossRepoPass, undatedConcludedCrossPool]),
-    ).toBe('passing');
-    expect(
-      aggregateChecks([undatedConcludedCrossPool, triFail, crossRepoPass]),
-    ).toBe('failing');
+    // All 6 permutations, keyed on the dated winner's position rather than on
+    // `dated[0]`: `triFail` (12:10) wins the dated pool in every order, so the
+    // undated entry supersedes exactly when it sits after that winner.
+    for (const perm of permute3(
+      triFail,
+      crossRepoPass,
+      undatedConcludedCrossPool,
+    )) {
+      expect(aggregateChecks(perm)).toBe(
+        perm.indexOf(undatedConcludedCrossPool) > perm.indexOf(triFail)
+          ? 'passing'
+          : 'failing',
+      );
+    }
     for (const perm of permute3(
       triFail,
       run('SUCCESS', {
@@ -1004,6 +1017,27 @@ describe('aggregateChecks', () => {
     )) {
       expect(aggregateChecks(perm)).toBe('failing');
     }
+
+    // 1e) Pending mirror of 1d: a cross-repo zero-time QUEUED rerun must not
+    //     supersede a same-repo dated failure even with a higher job ID, in
+    //     either order. The same job ID inside the dated pool's repo does
+    //     supersede, so the repo-prefix conjunct is what blocks it.
+    const crossRepoQueued = run('', {
+      status: 'QUEUED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/other/repo/actions/runs/30/job/950',
+    });
+    expect(aggregateChecks([triFail, crossRepoQueued])).toBe('failing');
+    expect(aggregateChecks([crossRepoQueued, triFail])).toBe('failing');
+    const sameRepoQueued = run('', {
+      status: 'QUEUED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/30/job/950',
+    });
+    expect(aggregateChecks([triFail, sameRepoQueued])).toBe('pending');
+    expect(aggregateChecks([sameRepoQueued, triFail])).toBe('pending');
 
     // 2) Mixed startedAt + zero-time completedAt across 3 entries resolves
     //    transitively by `startedAt ?? completedAt` in all 6 permutations.

@@ -940,9 +940,13 @@ function aggregateLatestChecks(
  * ID exceeds the maximum job ID of all dated attempts of that check (so genuine
  * queued non-Actions retries stay invisible until they emit a real `startedAt`).
  * An undated entry that already concluded never out-ranks a dated attempt by job
- * ID: with a same-repo Actions job URL it is skipped outright, and without one it
- * can only win by appearing later in the rollup — the documented index-fallback
- * boundary for unkeyed undated entries.
+ * ID: with a same-repo Actions job URL it is skipped outright, and otherwise it
+ * can only win by appearing later in the rollup (the index-fallback boundary
+ * covers unkeyed undated entries and a dated pool sharing no single repo). When
+ * no attempt of a check carries a usable timestamp, the group resolves by the
+ * highest same-repo Actions job ID if every attempt left after the non-decisive
+ * partition shares one repo prefix, and by the latest rollup index otherwise;
+ * pending does not break that tie.
  */
 export function aggregateChecks(
   rollup: readonly GitHubCheckRollupEntry[] | undefined,
