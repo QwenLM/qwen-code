@@ -130,6 +130,21 @@ function parseWorkflowPermissions(source, file) {
     }
     if (/^\s*#/.test(line)) continue;
 
+    // Fail closed on explicit YAML tags attached to the structural keys this
+    // parser consumes. A tag on a key never reaches the per-key regexes below
+    // (`!!str uses:` fails the `uses` key regex, `!!str <job>:` fails the job
+    // regex, `!!str jobs:` fails the top-level jobs regex), so the tagged key
+    // would otherwise silently drop its caller or permission declaration out
+    // of checked/skipped/errors instead of being reported.
+    if (
+      /^ {0,4}!+\S*\s+(?:jobs|permissions|uses)\s*:/.test(line) ||
+      (inJobs && /^ {2}!+\S*\s+[\w-]+\s*:/.test(line))
+    ) {
+      throw new Error(
+        `${file}: unsupported tagged mapping key '${stripComment(line).trim()}'`,
+      );
+    }
+
     if (indent === 0) {
       currentJob = null;
       const jobsMatch = /^(['"]?)jobs\1\s*:(.*)$/.exec(line);
@@ -660,6 +675,72 @@ describe('reusable workflow permissions contract', () => {
         () => checkReusableWorkflowPermissions(dir),
         /unsupported uses value/,
         `${jobName} should fail closed`,
+      );
+    }
+  });
+
+  it('fails closed on tagged mapping keys instead of silently dropping them', (t) => {
+    const cases = [
+      {
+        label: 'tagged_uses_key',
+        caller: [
+          'on:',
+          '  push:',
+          'jobs:',
+          '  caller:',
+          '    !!str uses: ./.github/workflows/leaf.yml',
+        ],
+      },
+      {
+        label: 'tagged_job_key',
+        caller: [
+          'on:',
+          '  push:',
+          'jobs:',
+          '  !!str caller:',
+          '    uses: ./.github/workflows/leaf.yml',
+        ],
+      },
+      {
+        label: 'tagged_jobs_key',
+        caller: [
+          'on:',
+          '  push:',
+          '!!str jobs:',
+          '  caller:',
+          '    uses: ./.github/workflows/leaf.yml',
+        ],
+      },
+      {
+        label: 'tagged_permissions_key',
+        caller: [
+          'on:',
+          '  push:',
+          '!!str permissions: read-all',
+          'jobs:',
+          '  caller:',
+          '    uses: ./.github/workflows/leaf.yml',
+        ],
+      },
+    ];
+    for (const { label, caller } of cases) {
+      const dir = mkdtempSync(join(tmpdir(), `reusable-perms-key-${label}-`));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      writeFileSync(
+        join(dir, 'leaf.yml'),
+        [
+          'on:',
+          '  workflow_call:',
+          'jobs:',
+          '  gate:',
+          '    runs-on: ubuntu-latest',
+        ].join('\n') + '\n',
+      );
+      writeFileSync(join(dir, 'caller.yml'), caller.join('\n') + '\n');
+      assert.throws(
+        () => checkReusableWorkflowPermissions(dir),
+        /unsupported tagged mapping key/,
+        `${label} should fail closed`,
       );
     }
   });
