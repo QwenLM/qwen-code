@@ -1551,7 +1551,7 @@ export function ChannelEditorDialog({
         className={
           fullscreen
             ? 'flex h-[calc(100vh-2rem)] max-w-[calc(100vw-2rem)] flex-col p-5 sm:max-w-[calc(100vw-2rem)]'
-            : 'max-w-[calc(100%-2rem)] p-5 sm:max-w-xl'
+            : 'flex max-w-[calc(100%-2rem)] flex-col p-5 sm:max-w-xl'
         }
       >
         <DialogHeader>
