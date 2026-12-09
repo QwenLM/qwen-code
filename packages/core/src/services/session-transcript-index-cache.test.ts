@@ -22,6 +22,8 @@ import {
 import {
   PERSISTED_INDEX_CACHE_VERSION,
   VALID_PERSISTED_UUID_FLAGS_MASK,
+  decodeChunkDigestFields,
+  encodeChunkDigestFields,
   flushPersistedTranscriptIndexMaintenanceForTest,
   lookupPersistedTranscriptIndex,
   parsePersistedTranscriptIndex,
@@ -48,6 +50,7 @@ import {
   type PersistedTranscriptIndex,
 } from './session-transcript-index-cache.js';
 import {
+  PREFIX_CHUNK_SIZE,
   PrefixChunkAccumulator,
   Sha256Incremental,
 } from './session-transcript-prefix-hash.js';
@@ -227,7 +230,7 @@ function makeSampleIncrementalState(
   sampleBuf[sampleBuf.length - 1] = 0x0a;
   const linear = Sha256Incremental.create();
   linear.update(sampleBuf);
-  const chunker = PrefixChunkAccumulator.create(1024);
+  const chunker = PrefixChunkAccumulator.create(PREFIX_CHUNK_SIZE);
   chunker.update(sampleBuf);
   return {
     branchPointRecords: new Map([
@@ -3693,6 +3696,45 @@ describe('session-transcript-index-cache', () => {
         lastUpdated: new Date(st.mtimeMs).toISOString(),
       }),
     ).toEqual({ kind: 'miss' });
+
+    // Decoder/encoder symmetry: decodeChunkDigestFields rejects non-canonical chunk sizes
+    // (e.g. 64 or 1024) while accepting canonical PREFIX_CHUNK_SIZE (1 MiB) including non-empty fch.
+    const smallChunker = PrefixChunkAccumulator.create(1024);
+    smallChunker.update(Buffer.alloc(2048, 0x61));
+    const smallState = smallChunker.finalizeState();
+    expect(encodeChunkDigestFields(smallState, 2048)).toBeUndefined();
+    expect(
+      decodeChunkDigestFields(
+        {
+          cs: 1024,
+          cr: smallState.chunkRoot,
+          fch: smallState.fullChunkHashes.toString('hex'),
+        },
+        2048,
+      ),
+    ).toBeNull();
+    expect(
+      decodeChunkDigestFields(
+        {
+          cs: 64,
+          cr: 'a'.repeat(64),
+          fch: '00'.repeat(32 * (2048 / 64)),
+        },
+        2048,
+      ),
+    ).toBeNull();
+    const fullChunkSize = PREFIX_CHUNK_SIZE + 512;
+    const fullChunker = PrefixChunkAccumulator.create(PREFIX_CHUNK_SIZE);
+    fullChunker.update(Buffer.alloc(fullChunkSize, 0x62));
+    const fullState = fullChunker.finalizeState();
+    const encodedCanonical = encodeChunkDigestFields(fullState, fullChunkSize);
+    expect(encodedCanonical?.fch).toHaveLength(64);
+    expect(decodeChunkDigestFields(encodedCanonical!, fullChunkSize)).toEqual({
+      chunkSize: PREFIX_CHUNK_SIZE,
+      totalLength: fullChunkSize,
+      fullChunkHashes: fullState.fullChunkHashes,
+      chunkRoot: fullState.chunkRoot,
+    });
 
     // Chunk-only persisted cache yields a valid prefix lookup when file grows.
     setPersistedTranscriptIndexCacheMinBytesForTest(0);

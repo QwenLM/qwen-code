@@ -98,7 +98,6 @@ const PROJECTION_UUID_BLOOM_MIN_BYTES = 1024;
 const PROJECTION_UUID_BLOOM_MAX_BYTES = 2 * 1024 * 1024;
 export const PROJECTION_UUID_BLOOM_MAX_ITEMS = 1_000_000;
 const PROJECTION_UUID_BLOOM_HASHES = 14;
-const PROJECTION_UUID_BLOOM_MAX_HASHES = 16;
 
 function isValidProjectionBloomByteLength(length: number): boolean {
   return (
@@ -119,9 +118,10 @@ function selectProjectionBloomByteLength(
     return undefined;
   }
   // Size at ~20 bits/item (2.5 bytes/item) with headroom for growth
-  // (`max(2x, +4096)`), capped at 2 MiB (16.7M bits) so both multi-thousand-
-  // record appends and sessions up to 1,000,000 distinct UUIDs stay on the
-  // incremental projection path with <0.01% per-record FP rate.
+  // (`max(2x, +4096)`), capped at 2 MiB (16.78M bits). With k=14, per-record
+  // FP stays <0.01% while >=20 bits/item (up to ~600k–870k distinct UUIDs) and
+  // ~0.035% worst-case at the 1,000,000-UUID ceiling (16.78 bits/item; any FP
+  // safely fails closed to a full rebuild).
   const targetItems = Math.min(
     PROJECTION_UUID_BLOOM_MAX_ITEMS,
     Math.max(expectedItems * 2, expectedItems + 4096),
@@ -187,10 +187,7 @@ export function decodeProjectionUuidBloom(
   if (
     typeof bits !== 'string' ||
     bits.length === 0 ||
-    typeof hashes !== 'number' ||
-    !Number.isSafeInteger(hashes) ||
-    hashes < 1 ||
-    hashes > PROJECTION_UUID_BLOOM_MAX_HASHES ||
+    hashes !== PROJECTION_UUID_BLOOM_HASHES ||
     !isNonNegativeInt(count) ||
     count > PROJECTION_UUID_BLOOM_MAX_ITEMS
   ) {
@@ -420,8 +417,22 @@ export function putCachedTurnProjection(
     projection.lastUpdated,
   );
   deleteTurnProjectionCacheEntry(key);
-  // Evict superseded shorter snapshots of the same file identity when the
-  // cache is near capacity, keeping recent frozen snapshots when space permits.
+  // Evict superseded shorter snapshots of the same live file identity so one
+  // actively appending session cannot fill the 64-entry / 32 MiB LRU with its
+  // own older snapshots and evict sibling sessions.
+  if (projection.fileIdentity.ino !== 0) {
+    for (const [existingKey, existing] of turnProjectionCache) {
+      const candidate = existing.projection;
+      if (
+        candidate.filePath === projection.filePath &&
+        candidate.fileIdentity.dev === projection.fileIdentity.dev &&
+        candidate.fileIdentity.ino === projection.fileIdentity.ino &&
+        candidate.snapshotSize < projection.snapshotSize
+      ) {
+        deleteTurnProjectionCacheEntry(existingKey);
+      }
+    }
+  }
   const entry: TurnProjectionCacheEntry = {
     projection,
     expiresAt: now + TURN_PROJECTION_CACHE_TTL_MS,

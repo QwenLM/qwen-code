@@ -37,6 +37,7 @@ import type {
 } from './session-execution-engine.js';
 import {
   isValidPrefixChunkDigest,
+  PREFIX_CHUNK_SIZE,
   toPrefixChunkDigest,
   type FinalizedPrefixHashState,
   type PrefixChunkDigest,
@@ -716,7 +717,12 @@ export function encodeChunkDigestFields(
   digest: PrefixChunkDigest | undefined,
   snapshotSize: number,
 ): { cs: number; cr: string; fch: string } | undefined {
-  if (!isValidPrefixChunkDigest(digest, snapshotSize)) return undefined;
+  if (
+    !isValidPrefixChunkDigest(digest, snapshotSize) ||
+    digest.chunkSize !== PREFIX_CHUNK_SIZE
+  ) {
+    return undefined;
+  }
   return {
     cs: digest.chunkSize,
     cr: digest.chunkRoot,
@@ -735,11 +741,7 @@ export function decodeChunkDigestFields(
     return undefined;
   }
   if (
-    typeof cs !== 'number' ||
-    !Number.isSafeInteger(cs) ||
-    cs < 64 ||
-    cs % 64 !== 0 ||
-    cs > 64 * 1024 * 1024 ||
+    cs !== PREFIX_CHUNK_SIZE ||
     typeof cr !== 'string' ||
     !SHA256_HEX_RE.test(cr) ||
     typeof fch !== 'string' ||

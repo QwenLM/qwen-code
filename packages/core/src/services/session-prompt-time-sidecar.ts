@@ -198,8 +198,7 @@ export function buildPromptUuidBloom(
   return encodePromptUuidBloom(state);
 }
 
-const MIN_SIDECAR_CHUNK_SIZE = 64;
-const MAX_SIDECAR_CHUNK_SIZE = 64 * 1024 * 1024;
+const CANONICAL_SIDECAR_CHUNK_SIZE = 1024 * 1024;
 
 function parsePromptChunkDigest(
   raw: unknown,
@@ -213,11 +212,7 @@ function parsePromptChunkDigest(
   const chunkRoot = obj['chunkRoot'];
   const fullChunkHashes = obj['fullChunkHashes'];
   if (
-    typeof chunkSize !== 'number' ||
-    !Number.isSafeInteger(chunkSize) ||
-    chunkSize < MIN_SIDECAR_CHUNK_SIZE ||
-    chunkSize > MAX_SIDECAR_CHUNK_SIZE ||
-    chunkSize % 64 !== 0 ||
+    chunkSize !== CANONICAL_SIDECAR_CHUNK_SIZE ||
     typeof chunkRoot !== 'string' ||
     !sha256HexSchema.test(chunkRoot) ||
     typeof fullChunkHashes !== 'string'

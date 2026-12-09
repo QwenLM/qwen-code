@@ -26,12 +26,14 @@ import {
   resetSessionTranscriptIndexCacheForTest,
   SessionTranscriptReader,
   SessionTranscriptSnapshotUnavailableError,
+  SessionTranscriptTooLargeError,
   setSessionTranscriptAvailableHeapBudgetForTest,
   setSessionTranscriptIndexBuildModeHookForTest,
   setSessionTranscriptPersistedIndexCacheMinBytesForTest,
   setSessionTranscriptTurnProjectionModeHookForTest,
   type TurnProjectionModeEvent,
 } from './session-transcript-reader.js';
+import { setPersistedTranscriptIndexBodyDecodeHookForTest } from './session-transcript-index-cache.js';
 import {
   buildProjectionUuidBloom,
   decodeProjectionUuidBloom,
@@ -42,6 +44,7 @@ import {
   serializePersistedTurnHookProjection,
   type CompactTurnHookProjection,
 } from './session-transcript-turn-projection.js';
+import { PREFIX_CHUNK_SIZE } from './session-transcript-prefix-hash.js';
 import { promptUuidBloomMayContain } from './session-prompt-time-sidecar.js';
 
 const SESSION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -124,6 +127,7 @@ describe('session-transcript-turn-projection', () => {
   });
 
   afterEach(async () => {
+    setPersistedTranscriptIndexBodyDecodeHookForTest(undefined);
     setSessionScannerSpawnForTesting(undefined);
     vi.unstubAllEnvs();
     resetSessionTranscriptIndexCacheForTest();
@@ -754,9 +758,9 @@ describe('session-transcript-turn-projection', () => {
         endsWithNewline: true,
         prefixSha256: 'a'.repeat(64),
         chunkDigest: {
-          chunkSize: 1024,
+          chunkSize: PREFIX_CHUNK_SIZE,
           totalLength: 2048,
-          fullChunkHashes: Buffer.alloc(64, 0xab),
+          fullChunkHashes: Buffer.alloc(0),
           chunkRoot: 'c'.repeat(64),
         },
       },
@@ -875,7 +879,8 @@ describe('session-transcript-turn-projection', () => {
     expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
 
     // 2. Projection Bloom supports >120k items (up to PROJECTION_UUID_BLOOM_MAX_ITEMS)
-    // with 0 false negatives, and fails closed above the 1,000,000 ceiling.
+    // with 0 false negatives across every member, pins hashes === 14 at decode,
+    // and fails closed above the 1,000,000 ceiling.
     const count = 150_000;
     function* genUuids(n: number) {
       for (let i = 0; i < n; i++) yield `uuid-${i}`;
@@ -886,24 +891,50 @@ describe('session-transcript-turn-projection', () => {
     const encoded = encodeProjectionUuidBloom(bigBloom!);
     expect(encoded).toBeDefined();
     const decoded = decodeProjectionUuidBloom(encoded);
-    expect(decoded).toBeDefined();
-    for (const sample of ['uuid-0', 'uuid-75000', 'uuid-149999']) {
-      expect(promptUuidBloomMayContain(decoded!, sample)).toBe(true);
+    expect(decoded).toEqual(bigBloom);
+    for (const uuid of genUuids(count)) {
+      if (!promptUuidBloomMayContain(decoded!, uuid)) {
+        throw new Error(`Unexpected Bloom false negative for ${uuid}`);
+      }
     }
+    expect(
+      decodeProjectionUuidBloom({ ...encoded!, hashes: 13 }),
+    ).toBeUndefined();
+    expect(
+      decodeProjectionUuidBloom({ ...encoded!, hashes: 15 }),
+    ).toBeUndefined();
     expect(
       buildProjectionUuidBloom([], PROJECTION_UUID_BLOOM_MAX_ITEMS + 1),
     ).toBeUndefined();
   });
 
-  it('falls back cleanly instead of throwing 413 when .v4.proj.json header est is tampered', async () => {
-    await writeLines([
-      makeRecord({
-        uuid: 'u1',
-        parentUuid: null,
-        type: 'user',
-        message: { role: 'user', parts: [{ text: 'Budget tamper test' }] },
-      }),
-    ]);
+  it('rejects with SessionTranscriptTooLargeError before body decode when intact authenticated header.est exceeds heap budget, while falling back on tampered header.est', async () => {
+    // Write enough turns so the in-memory projection estimate (header.est)
+    // naturally exceeds the on-disk .v4.proj.json size, allowing us to set a
+    // heap budget strictly between st.size and header.est.
+    const lines: string[] = [];
+    let prev: string | null = null;
+    for (let i = 0; i < 40; i++) {
+      const uid = `bud-u-${i}`;
+      const aid = `bud-a-${i}`;
+      lines.push(
+        makeRecord({
+          uuid: uid,
+          parentUuid: prev,
+          type: 'user',
+          daemonPromptId: `bud-dp-${i}`,
+          message: { role: 'user', parts: [{ text: `Budget prompt ${i}` }] },
+        }),
+        makeRecord({
+          uuid: aid,
+          parentUuid: uid,
+          type: 'assistant',
+          message: { role: 'model', parts: [{ text: `Budget reply ${i}` }] },
+        }),
+      );
+      prev = aid;
+    }
+    await writeLines(lines);
 
     const reader = newTrustedReader();
     await reader.readTurnIndexPage(SESSION_ID);
@@ -913,8 +944,39 @@ describe('session-transcript-turn-projection', () => {
       filePath,
     );
     const raw = await fs.readFile(projPath, 'utf8');
+    const projStat = await fs.stat(projPath);
     const [hdrLine, bodyLine] = raw.trimEnd().split('\n');
     const hdr = JSON.parse(hdrLine!) as Record<string, unknown>;
+    const intactEst = hdr['est'] as number;
+    expect(intactEst).toBeGreaterThan(projStat.size);
+
+    // 1. Positive budget_exceeded -> SessionTranscriptTooLargeError gate:
+    // intact authenticated envelope with heap budget between file size and
+    // intact header.est must reject before decoding body JSON and without
+    // falling back to full index build.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const budgetBetweenSizeAndEst = Math.floor((projStat.size + intactEst) / 2);
+    expect(budgetBetweenSizeAndEst).toBeGreaterThan(projStat.size);
+    expect(budgetBetweenSizeAndEst).toBeLessThan(intactEst);
+    setSessionTranscriptAvailableHeapBudgetForTest(budgetBetweenSizeAndEst);
+    let bodyDecodes = 0;
+    setPersistedTranscriptIndexBodyDecodeHookForTest(() => {
+      bodyDecodes += 1;
+    });
+    const budgetEvents: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) =>
+      budgetEvents.push(e),
+    );
+    await expect(reader.readTurnIndexPage(SESSION_ID)).rejects.toThrow(
+      SessionTranscriptTooLargeError,
+    );
+    expect(bodyDecodes).toBe(0);
+    expect(budgetEvents).toEqual([]);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+    setPersistedTranscriptIndexBodyDecodeHookForTest(undefined);
+
+    // 2. Tampered header.est (invalid envelope SHA-256) must fail SHA-256 first
+    // and fall back cleanly instead of throwing 413.
     hdr['est'] = 999_999_999;
     await fs.writeFile(
       projPath,
@@ -928,10 +990,173 @@ describe('session-transcript-turn-projection', () => {
     setSessionTranscriptTurnProjectionModeHookForTest((e) =>
       projEvents.push(e),
     );
-    // SHA-256 fails before trusting tampered header.est -> falls back cleanly, never throws 413!
-    const healed = await reader.readTurnIndexPage(SESSION_ID);
+    const healed = await reader.readTurnIndexPage(SESSION_ID, { limit: 100 });
     expect(projEvents.map((e) => e.mode)).toEqual(['fallback']);
-    expect(healed.turns[0]?.label).toBe('Budget tamper test');
+    expect(healed.totalTurns).toBe(40);
+    expect(healed.turns[0]?.label).toBe('Budget prompt 0');
+  });
+
+  it('evicts superseded shorter snapshots of the same live file identity without displacing sibling sessions', async () => {
+    const siblingSid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const siblingPath = path.join(chatsDir, `${siblingSid}.jsonl`);
+    await fs.writeFile(
+      siblingPath,
+      `${JSON.stringify({
+        uuid: 'sib-u1',
+        parentUuid: null,
+        sessionId: siblingSid,
+        timestamp: '2026-12-09T10:00:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'Sibling session prompt' }] },
+      })}\n`,
+      'utf8',
+    );
+
+    await writeLines([
+      makeRecord({
+        uuid: 's-u0',
+        parentUuid: null,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'Primary prompt 0' }] },
+      }),
+    ]);
+
+    const reader = newTrustedReader();
+    await reader.readTurnIndexPage(siblingSid);
+    await reader.readTurnIndexPage(SESSION_ID);
+    expect(getSessionTranscriptTurnProjectionCacheStatsForTest().entries).toBe(
+      2,
+    );
+
+    // Five sequential appends on SESSION_ID supersede prior snapshots of the
+    // same file identity, keeping total cached entries at 2 (1 primary + 1 sibling).
+    let prev = 's-u0';
+    for (let i = 1; i <= 5; i++) {
+      const uid = `s-u${i}`;
+      await appendLines([
+        makeRecord({
+          uuid: uid,
+          parentUuid: prev,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `Primary prompt ${i}` }] },
+        }),
+      ]);
+      prev = uid;
+      const page = await reader.readTurnIndexPage(SESSION_ID);
+      expect(page.totalTurns).toBe(i + 1);
+      expect(
+        getSessionTranscriptTurnProjectionCacheStatsForTest().entries,
+      ).toBe(2);
+    }
+
+    // Sibling session remains warm in turnProjectionCache even if full indexCache
+    // had never cached it on a fresh cold-memory read: prove by warming sibling
+    // via disk_hit after clearing caches, then running appends on SESSION_ID.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    await reader.readTurnIndexPage(siblingSid);
+    await reader.readTurnIndexPage(SESSION_ID);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+    expect(getSessionTranscriptTurnProjectionCacheStatsForTest().entries).toBe(
+      2,
+    );
+
+    await appendLines([
+      makeRecord({
+        uuid: 's-u6',
+        parentUuid: prev,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'Primary prompt 6' }] },
+      }),
+    ]);
+    await reader.readTurnIndexPage(SESSION_ID);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+    expect(getSessionTranscriptTurnProjectionCacheStatsForTest().entries).toBe(
+      2,
+    );
+
+    const sibEvents: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) => sibEvents.push(e));
+    const sibPage = await reader.readTurnIndexPage(siblingSid);
+    expect(sibPage.turns[0]?.label).toBe('Sibling session prompt');
+    expect(sibEvents.map((e) => e.mode)).toEqual(['memory_hit']);
+  });
+
+  it('rejects malformed abl/ad anchor metadata pairs in parsePersistedTurnHookProjection', async () => {
+    await writeLines([
+      makeRecord({
+        uuid: 'u1',
+        parentUuid: null,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'Anchor bounds prompt' }] },
+      }),
+      makeRecord({
+        uuid: 'title-end',
+        parentUuid: 'u1',
+        type: 'system',
+        subtype: 'custom_title',
+        systemPayload: { title: 'Titled' },
+      }),
+    ]);
+    const reader = newTrustedReader();
+    await reader.readTurnIndexPage(SESSION_ID);
+
+    const projPath = getSessionTranscriptTurnProjectionCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    const validRaw = await fs.readFile(projPath, 'utf8');
+    const validParsed = parsePersistedTurnHookProjection(validRaw, filePath);
+    expect(validParsed?.anchorBaseLeafUuid).toBe('u1');
+    expect(validParsed?.anchorDepth).toBe(1);
+
+    const [hdrLine, bodyLine] = validRaw.trimEnd().split('\n');
+    const baseHdr = JSON.parse(hdrLine!) as Record<string, unknown>;
+    const baseBody = JSON.parse(bodyLine!) as Record<string, unknown>;
+    const { createHash } = await import('node:crypto');
+    const reseal = (mutatedBody: Record<string, unknown>): string => {
+      const nb = JSON.stringify(mutatedBody);
+      const canon = JSON.stringify({
+        v: baseHdr['v'],
+        fp: baseHdr['fp'],
+        id: baseHdr['id'],
+        sz: baseHdr['sz'],
+        lu: baseHdr['lu'],
+        est: baseHdr['est'],
+      });
+      const nh = {
+        ...baseHdr,
+        sha256: createHash('sha256')
+          .update(`${canon}\n${nb}`, 'utf8')
+          .digest('hex'),
+      };
+      return `${JSON.stringify(nh)}\n${nb}\n`;
+    };
+
+    const invalidCases: Array<Record<string, unknown>> = [
+      // abl === leaf
+      { ...baseBody, abl: baseBody['leaf'], ad: 1 },
+      // ad < 1
+      { ...baseBody, abl: 'u1', ad: 0 },
+      // ad >= replayLength
+      { ...baseBody, abl: 'u1', ad: baseBody['rl'] },
+      // abl present without ad
+      (() => {
+        const copy = { ...baseBody };
+        delete copy['ad'];
+        return copy;
+      })(),
+      // ad present without abl
+      (() => {
+        const copy = { ...baseBody };
+        delete copy['abl'];
+        return copy;
+      })(),
+    ];
+    for (const badBody of invalidCases) {
+      expect(
+        parsePersistedTurnHookProjection(reseal(badBody), filePath),
+      ).toBeUndefined();
+    }
   });
 
   it('stays incremental across sibling and chained custom_title/session_source metadata re-anchors with exact replayPosition parity (R1-4)', async () => {

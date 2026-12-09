@@ -97,7 +97,7 @@
 ## 约束与风险
 
 - **文件行数棘轮**：`scripts/ts-file-size-ratchet.json` 将 `packages/core/src/services/session-transcript-reader.ts` 锁定在 `7,368` 行（当前 `7,338` 行）。新增轻量投影类型、编解码、LRU 缓存与增量扩展逻辑全部放在独立模块 `packages/core/src/services/session-transcript-turn-projection.ts` 中，确保 `session-transcript-reader.ts` 不突破棘轮。
-- **Bloom 过滤器容量上限**：`PROJECTION_UUID_BLOOM_MAX_ITEMS` 为 `1,000,000`（上限 `2 MiB` / 1,677 万比特，按约 20 bits/item 并预留 `max(2×, +4096)` 增长余量，确保数千条记录的线性追加单条假阳性率 `< 0.01%`）。唯一 UUID 超过 `1,000,000` 的超大会话省略 Bloom 过滤器，fail-closed 回退到紧凑 v4 全量索引增量路径（仍受益于 4.3× 缩小的 v4 缓存与 10.5× 提速的并行 Mode A 前缀校验）。
+- **Bloom 过滤器容量上限**：`PROJECTION_UUID_BLOOM_MAX_ITEMS` 为 `1,000,000`（上限 `2 MiB` / 1,678 万比特，按约 20 bits/item 并预留 `max(2×, +4096)` 增长余量与 `k = 14`，在 `>= 20 bits/item` 区间（约 60–87 万唯一 UUID 内）单条假阳性率 `< 0.01%`，在 1,000,000 上限处最坏约 `0.035%`，且任何假阳性均安全 fail-closed 回退到全量重建）。唯一 UUID 超过 `1,000,000` 的超大会话省略 Bloom 过滤器，fail-closed 回退到紧凑 v4 全量索引增量路径（仍受益于 4.3× 缩小的 v4 缓存与 10.5× 提速的并行 Mode A 前缀校验）。
 - **缓存目录文件数与字节上限**：`prunePersistedIndexCacheDir` 对两种 v4 文件（`.v4.json` 与 `.v4.proj.json`）各自独立执行 `maxFiles`（默认 `32`，32 个缓存会话最多 64 文件），同时统一受控于单一 `128 MiB` `maxTotalBytes` 目录总预算，并自动清理旧版 `.v3.*` 文件。
 - **大增量 Rust 回退一致性**：当 `deltaBytes >= getRustTranscriptIndexMinBytes()` 且 Rust `prune-transcript` 失败、同时基线/增量比偏小（`baseSize < 16 * deltaBytes`）时，`tryExtendCompactTurnHookProjection` fail-closed 回退到 `getCachedIndex`，保证原有 `#19341` 回退语义不被破坏。
 - **双文件快照偏移差**：`.v4.proj.json` 可能推进到 `S2 > S1` 而 `.v4.json` 仍停留在 `S1`。全量索引消费者（`readRestoreProjection`、`readPage`）将 `S1` 的 `.v4.json` 视为合法前缀，经并行 Mode A 校验 `[0 .. S1)` 后仅扫 `[S1 .. S2)`，并将两份文件同步推进到 `S2`。
