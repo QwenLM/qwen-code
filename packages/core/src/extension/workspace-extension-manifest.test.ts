@@ -23,6 +23,7 @@ import {
 import {
   getWorkspaceExtensionsManifestPath,
   readWorkspaceExtensionsManifest,
+  resolveDeclaredInstallMetadata,
   upsertWorkspaceExtensionDeclaration,
   validateWorkspaceExtensionsManifest,
   writeWorkspaceExtensionsManifest,
@@ -174,6 +175,47 @@ describe('workspace-extension-manifest', () => {
     await expect(
       writeWorkspaceExtensionsManifest(ws, { version: 1, extensions: {} }),
     ).rejects.toThrow(/symlink outside the workspace/i);
+  });
+
+  it('preserves the declared versionKey when resolving a relative link source across worktrees', () => {
+    const declaration = {
+      source: { type: 'link' as const, source: './tools/my-ext' },
+      versionKey: 'link:portable-identity',
+    };
+    const main = resolveDeclaredInstallMetadata(
+      'my-ext',
+      declaration,
+      '/repo/main',
+    );
+    const worktree = resolveDeclaredInstallMetadata(
+      'my-ext',
+      declaration,
+      '/repo/worktree',
+    );
+    expect(main.versionKey).toBe('link:portable-identity');
+    expect(worktree.versionKey).toBe('link:portable-identity');
+    expect(main.source).not.toBe(worktree.source);
+    expect(path.isAbsolute(main.source)).toBe(true);
+    expect(path.isAbsolute(worktree.source)).toBe(true);
+  });
+
+  it('resolves a declared non-GitHub source to a versionKey-scoped id, never the raw name hash', () => {
+    const source = {
+      type: 'npm' as const,
+      source: '@acme/foo',
+      releaseTag: '9.9.9',
+    };
+    const v999 = resolveDeclaredExtensionId(
+      'foo',
+      { source, versionKey: 'npm:default:foo@9.9.9' },
+      '/repo',
+    );
+    const v998 = resolveDeclaredExtensionId(
+      'foo',
+      { source, versionKey: 'npm:default:foo@9.9.8' },
+      '/repo',
+    );
+    expect(v999).not.toBe(v998);
   });
 
   it('preserves a prior enabled:false declaration when reinstalling', async () => {
@@ -404,6 +446,70 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(mgrUntrusted.getWorkspaceExtensionDiagnostics()).toEqual([]);
     expect(mgrUntrusted.getLoadedExtensions()).toHaveLength(1);
     expect(mgrUntrusted.getLoadedExtensions()[0]!.id).toBe(v1.id);
+  });
+
+  it('declares a version slot active by default even when its store default is disabled', async () => {
+    const { sourcesDir, wsMain, wsWorktree, makeManager } =
+      await setupHarness();
+    const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
+
+    const mgrMain = await makeManager(wsMain);
+    const v2 = await mgrMain.installExtension(
+      { type: 'local', source: srcV2 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      { scope: 'workspace', workspacePath: wsMain, versioned: true },
+    );
+    await mgrMain.setExtensionDefaultActivation(v2.id, 'disabled');
+
+    await writeWorkspaceExtensionsManifest(wsWorktree, {
+      version: 1,
+      extensions: {
+        foo: {
+          source: { type: 'local', source: './ignored-by-content-id' },
+          versionKey: v2.installMetadata!.versionKey!,
+        },
+      },
+    });
+
+    const mgrWorktree = await makeManager(wsWorktree, true);
+    const loaded = mgrWorktree.getLoadedExtensions();
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0]!.id).toBe(v2.id);
+    expect(loaded[0]!.isActive).toBe(true);
+  });
+
+  it('fails closed on an invalid manifest instead of falling back to the global primary', async () => {
+    const { sourcesDir, wsMain, wsWorktree, makeManager } =
+      await setupHarness();
+    const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+
+    const mgrMain = await makeManager(wsMain);
+    await mgrMain.installExtension(
+      { type: 'local', source: srcV1 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      { scope: 'user' },
+    );
+
+    await fs.mkdir(path.join(wsWorktree, '.qwen'), { recursive: true });
+    await fs.writeFile(
+      getWorkspaceExtensionsManifestPath(wsWorktree),
+      JSON.stringify({ version: 2, extensions: {} }),
+    );
+
+    const mgrWorktree = await makeManager(wsWorktree, true);
+    expect(mgrWorktree.getLoadedExtensions()).toEqual([]);
+    expect(mgrWorktree.getWorkspaceExtensionDiagnostics()).toEqual([
+      expect.objectContaining({ kind: 'invalid_manifest' }),
+    ]);
+
+    const catalog = await mgrWorktree.refreshCatalogSnapshot();
+    expect(catalog.extensions).toEqual([]);
   });
 
   it('writes declaration-owned installs to .qwen/extensions.json, toggles/uninstalls without touching global state.json, and protects slots during prune', async () => {

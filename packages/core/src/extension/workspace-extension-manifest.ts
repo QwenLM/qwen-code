@@ -12,7 +12,6 @@ import { QWEN_DIR } from '../utils/paths.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { realPathWithin } from './gemini-converter.js';
 import { canonicalizeWorkspacePath } from './extension-store.js';
-import { computeVersionKey } from './extension-version-key.js';
 
 export const WORKSPACE_EXTENSIONS_FILENAME = 'extensions.json';
 export const WORKSPACE_EXTENSIONS_SCHEMA_VERSION = 1;
@@ -341,25 +340,20 @@ export function findWorkspaceExtensionDeclaration(
  * `workspaceDir` so each Git worktree targets its own local directory tree.
  */
 export function resolveDeclaredInstallMetadata(
-  name: string,
+  _name: string,
   declaration: WorkspaceExtensionDeclaration,
   workspaceDir: string,
 ): ExtensionInstallMetadata {
   const { source } = declaration;
   if (source.type === 'link' && !path.isAbsolute(source.source)) {
-    const resolvedSource = canonicalizeWorkspacePath(
-      path.resolve(workspaceDir, source.source),
-    );
-    const linkMetadata: ExtensionInstallMetadata = {
-      ...source,
-      source: resolvedSource,
-    };
-    const versionKey =
-      computeVersionKey({ name, version: '' }, linkMetadata) ??
-      declaration.versionKey;
+    // Preserve the declared exact version key for relative links, matching
+    // every other source type: the recorded key is the selection identity.
     return {
-      ...linkMetadata,
-      versionKey,
+      ...source,
+      source: canonicalizeWorkspacePath(
+        path.resolve(workspaceDir, source.source),
+      ),
+      versionKey: declaration.versionKey,
     };
   }
   if (source.type === 'local' && !path.isAbsolute(source.source)) {

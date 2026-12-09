@@ -1638,11 +1638,11 @@ export class ExtensionManager {
   getWorkspaceExtensionDiagnostics(): readonly WorkspaceExtensionDiagnostic[] {
     return this.workspaceManifestDiagnostics;
   }
-
   private applyStoreActivation(snapshot: ExtensionStoreSnapshot): void {
     this.storeSnapshot = snapshot;
     const allLoaded = this.getAllLoadedExtensions();
     const loadedIds = new Set(allLoaded.map((extension) => extension.id));
+    const manifestInvalid = Boolean(this.workspaceManifestError);
     for (const extension of allLoaded) {
       extension.artifactGeneration =
         snapshot.extensions[extension.id]?.artifactGeneration;
@@ -1661,12 +1661,20 @@ export class ExtensionManager {
         } else if (this.enabledExtensionNamesOverride.length > 0) {
           extension.isActive = this.isEnabled(extension.name);
         } else {
+          // The manifest is the per-workspace authority: `enabled !== false`
+          // activates the declared slot even over the store's default/workspace
+          // activation, which is otherwise `disabled` for version slots outside
+          // their install workspace.
           extension.isActive = declared.declaration.enabled !== false;
         }
         continue;
       }
       if (this.enabledExtensionNamesOverride.length > 0) {
         extension.isActive = this.isEnabled(extension.name);
+        continue;
+      }
+      if (manifestInvalid) {
+        extension.isActive = false;
         continue;
       }
       extension.isActive =
@@ -2102,13 +2110,14 @@ export class ExtensionManager {
           })),
         };
       });
-    const { manifest } = this.readTrustedWorkspaceManifest();
+    const { manifest, error } = this.readTrustedWorkspaceManifest();
     return {
       snapshot,
       extensions: this.selectWorkspaceExtensions(
         extensions,
         snapshot,
         manifest,
+        Boolean(error),
       ),
     };
   }
@@ -2117,7 +2126,7 @@ export class ExtensionManager {
     snapshot: ExtensionStoreSnapshot;
     extension: Extension | null;
   }> {
-    const { manifest } = this.readTrustedWorkspaceManifest();
+    const { manifest, error } = this.readTrustedWorkspaceManifest();
     const { value: extensions, snapshot } =
       await this.extensionStore.readConsistent(async () => {
         const loaded = await this.loadAllInstalledExtensions(
@@ -2139,6 +2148,7 @@ export class ExtensionManager {
       ),
       snapshot,
       manifest,
+      Boolean(error),
     );
     return { snapshot, extension: extension ?? null };
   }
@@ -2359,6 +2369,8 @@ export class ExtensionManager {
     extensions: readonly Extension[],
     snapshot: ExtensionStoreSnapshot | undefined,
     manifest: WorkspaceExtensionsManifest | null = this.workspaceManifest,
+    manifestInvalid: boolean = manifest === null &&
+      Boolean(this.workspaceManifestError),
   ): Extension[] {
     const byName = new Map<string, Extension>();
     const selected = snapshot
@@ -2385,6 +2397,7 @@ export class ExtensionManager {
         if (extension.id === declaredId) byName.set(key, extension);
         continue;
       }
+      if (manifestInvalid) continue;
       if (selected) {
         // The snapshot names exactly one artifact per workspace and name.
         // Never seed a name from an arbitrary slot: another workspace's

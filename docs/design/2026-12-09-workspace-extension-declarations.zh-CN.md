@@ -66,7 +66,7 @@ Schema 规则：
 - `extensions`：以合法扩展名（大小写不敏感唯一）为键的声明映射。
 - `source`：严格非敏感白名单，仅允许 `npm`、`github-release`、`git`、`archive-url`、`local` 与 `link`。含内嵌凭据（userinfo）的 URL、`snapshot` 安装以及 `credentialPersistence: "stored"` 安装一律拒绝写入声明，继续保留在本机 `state.json`。对于 `link` 和 `local`，支持相对工作区路径（如 `./tools/my-ext`），以便每个 Git Worktree 自动指向各自目录树。
 - `versionKey`：直接采用 `computeVersionKey()` 产出的确定性版本键，结合 `getExtensionId()` 在 `<QWEN_HOME>/extension-versions/` 中精确定位共享产物。
-- `enabled`：可选布尔值（默认 `true`）。设为 `false` 时在该工作区禁用该扩展，且不回退到全局主安装。
+- `enabled`：可选布尔值（默认 `true`）。`false` 时在该工作区强制禁用该扩展，且不回退到全局主安装。省略或为 `true` 时，选中的版本槽处于激活状态：manifest 是工作区级权威，会覆盖 store 对本机工作区与用户/全局默认激活的设置。
 - `settings`（可选，PR 2）：仅限非敏感项目级默认配置；若某配置在 `qwen-extension.json` 中声明了 `sensitive: true`，加载时直接忽略并打警告。优先级为：`用户级扩展设置 < .qwen/extensions.json 非敏感设置 < 本机 workspace-env 覆盖`。
 
 ### 选择优先级与安全边界
@@ -76,7 +76,7 @@ Schema 规则：
 3. **同名选择优先级（可信工作区）**：
    1. `<workspace>/.qwen/extensions.json` 声明：
       - `enabled === false`：扩展保持禁用，遮蔽全局主安装。
-      - `enabled !== false` 且 `<QWEN_HOME>/extension-versions/` 存在匹配产物：直接选中并激活该版本槽（跨 Git Worktree 零重装继承）。
+      - `enabled !== false` 且 `<QWEN_HOME>/extension-versions/` 存在匹配产物：直接选中并激活该版本槽（跨 Git Worktree 零重装继承）；manifest 的 `enabled` 字段是权威，会覆盖 store 对本机工作区与用户/全局默认激活的设置。
       - `enabled !== false` 且本机无匹配产物：进入 `missing` 诊断状态（提示执行 `qwen extensions sync` 安装），同样遮蔽全局主安装，绝不静默回退。
    2. 本机 `state.json` 的 `workspaceOverrides`（兼容 `#18526` 既有本机覆盖、`--local-only` 及带私有凭据的工作区安装）。
    3. 全局主安装（`<QWEN_HOME>/extensions/<name>/`）。
@@ -86,7 +86,7 @@ Schema 规则：
 - **写入顺序与失败保护（PR 2）**：`qwen extensions install <source> --scope workspace` 与 `link --scope workspace` 先准备或复用本机共享产物，再原子写入 `<workspace>/.qwen/extensions.json`（不再往全局 `state.json` 写入 `workspaceOverrides[ws]`）。若声明文件写入失败，保留原声明不受影响，未使用的产物安全留在缓存目录。提供 `--local-only` 标志以便仅写本机 `state.json`。
 - **工作区启停与卸载（PR 2）**：扩展由 `.qwen/extensions.json` 持有时，`enable` / `disable` 更新其 `enabled` 字段，`uninstall --scope workspace` 移除对应声明条目，但不删除本机共享产物。
 - **显式同步（PR 2）**：`qwen extensions sync` 要求 `isTrusted === true`，对每个 `missing` 声明走标准授权安装流程，并校验安装后算出的 `versionKey` / `extensionId` 与声明一致。
-- **显式清理（PR 2）**：`qwen extensions prune` 保持手动触发，同时保护 `state.json` 的 `workspaceOverrides` 与当前工作区 `.qwen/extensions.json` 引用的版本槽。不引入全局工作区注册表或自动 GC；即使其他目录仅靠声明引用的缓存被手动 `prune`，回到该目录后也会明确进入 `missing` 状态，通过 `qwen extensions sync` 即可无损恢复，绝不静默回退。
+- **显式清理（PR 2）**：`qwen extensions prune` 保持手动触发，同时保护 `state.json` 的 `workspaceOverrides` 与当前工作区 `.qwen/extensions.json` 引用的版本槽。基于引用的声明持有槽回收已退役：由于没有全局工作区注册表，`prune` 无法枚举所有可能引用某个声明持有槽的工作区，因此不再基于不完整的引用信息回收声明持有槽。声明持有槽的回收推迟到后续引入全局引用索引的设计。
 - **热刷新与 Turn 内锁定（PR 2）**：`ExtensionFileWatcher` 监听 `<workspace>/.qwen/extensions.json`（`followSymlinks: false`），文件变更时标记 `ExtensionRefreshState` 过期，直接复用现有 Turn 边界刷新锁定机制。
 
 ## 垂直分 PR 交付计划

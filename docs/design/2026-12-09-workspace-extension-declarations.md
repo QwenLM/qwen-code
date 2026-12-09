@@ -66,7 +66,7 @@ Schema rules:
 - `extensions`: Map of valid extension names (case-insensitively unique) to declaration entries.
 - `source`: Strict non-secret allowlist covering `npm`, `github-release`, `git`, `archive-url`, `local`, and `link`. URLs with embedded userinfo/credentials, `snapshot` installs, and `credentialPersistence: "stored"` installs are rejected and stay host-local in `state.json`. For `link` and `local`, relative paths (e.g., `./tools/my-ext`) resolve against the workspace root so each Git worktree targets its own local tree.
 - `versionKey`: Exact deterministic locator produced by `computeVersionKey()`. Used with `getExtensionId()` to locate the exact cached artifact in `<QWEN_HOME>/extension-versions/`.
-- `enabled`: Optional boolean (default `true`). Setting `false` keeps the extension disabled for the workspace with no fallback to global primary.
+- `enabled`: Optional boolean (default `true`). `false` force-disables the declared extension for this workspace (no fallback to global primary). When omitted or `true`, the selected version slot is active: the manifest is the per-workspace authority and overrides the store's host-local workspace override and user/global default activation for the declared name.
 - `settings` (optional, PR 2): Non-sensitive project default values only. Any key declared `sensitive: true` in `qwen-extension.json` is ignored with a warning. Precedence: `user extension settings < .qwen/extensions.json non-sensitive settings < host-local workspace-env override`.
 
 ### Selection Precedence and Security Boundaries
@@ -76,7 +76,7 @@ Schema rules:
 3. **Selection precedence (trusted workspace, per extension name)**:
    1. `<workspace>/.qwen/extensions.json` declaration:
       - `enabled === false`: extension is disabled; global primary is shadowed and inactive.
-      - `enabled !== false` and matching artifact exists in `<QWEN_HOME>/extension-versions/`: that exact slot is selected and active (zero re-install across Git worktrees).
+      - `enabled !== false` and matching artifact exists in `<QWEN_HOME>/extension-versions/`: that exact slot is selected and active (zero re-install across Git worktrees); the manifest's `enabled` field is authoritative over the store's host-local workspace override and user/global default activation for the declared name.
       - `enabled !== false` and matching artifact is absent: extension enters a `missing` diagnostic state (`Run "qwen extensions sync" to install`); global primary is shadowed and never activated as a fallback.
    2. Host-local `state.json` `workspaceOverrides` (preserves `#18526` local-only bindings and credentialed workspace installs).
    3. Global primary install (`<QWEN_HOME>/extensions/<name>/`).
@@ -86,7 +86,7 @@ Schema rules:
 - **Write order and rollback safety (PR 2)**: `qwen extensions install <source> --scope workspace` and `link --scope workspace` prepare or reuse the shared artifact first, then atomically write `<workspace>/.qwen/extensions.json` without adding a global `workspaceOverrides[ws]` record. If saving `.qwen/extensions.json` fails, the prior declaration remains intact and the unused cached artifact remains safely in `extension-versions/`. A `--local-only` flag keeps the binding host-local in `state.json`.
 - **Workspace toggle and uninstall (PR 2)**: When an extension is owned by `.qwen/extensions.json`, `enable` / `disable` updates `enabled` and `uninstall --scope workspace` removes its entry from `.qwen/extensions.json` without deleting the shared artifact.
 - **Explicit sync (PR 2)**: `qwen extensions sync` requires `isTrusted === true`, runs the standard consented install flow for each `missing` entry, and verifies that the installed artifact's computed `versionKey` / `extensionId` matches the declaration.
-- **Explicit prune (PR 2)**: `qwen extensions prune` remains manual and protects slots referenced by either `state.json` `workspaceOverrides` or the current workspace's `.qwen/extensions.json`. No global workspace registry or automatic GC is introduced; if a cached slot referenced only by another directory is explicitly pruned, reopening that directory surfaces a `missing` diagnostic recoverable via `qwen extensions sync`.
+- **Explicit prune (PR 2)**: `qwen extensions prune` remains manual and protects slots referenced by either `state.json` `workspaceOverrides` or the current workspace's `.qwen/extensions.json`. Reference-based reclamation of declaration-owned slots is retired: without a global workspace registry, prune cannot enumerate every workspace that may reference a declaration-owned slot, so it never reclaims declaration-owned slots from incomplete reference information. Reclaiming declaration-owned slots is deferred to a future design that tracks global references.
 - **Live refresh and mid-turn pinning (PR 2)**: `ExtensionFileWatcher` watches `<workspace>/.qwen/extensions.json` (`followSymlinks: false`) and marks `ExtensionRefreshState` stale on changes, reusing existing turn-boundary refresh pinning.
 
 ## Vertical Phased Delivery Plan
