@@ -1270,40 +1270,52 @@ describe('AssistantMessage Markdown copy', () => {
     ).toBe(false);
   });
 
-  it('overlays only intermediate hook-only footers while keeping completed footers in flow', () => {
+  it('positions a hover-only Hook trigger beside the reply', () => {
+    const inlineHook = `.${styles.messageWithInlineHook}`;
+    const hookTurn = { sessionId: 's1', promptId: 'p1' };
     const completed = render(
-      <AssistantMessage content="answer" showFooterActions />,
-    );
-    expect(
-      completed
-        .querySelector(`.${styles.messageFooter}`)
-        ?.classList.contains(styles.messageFooterOverlay),
-    ).toBe(false);
-
-    const visibleCompleted = render(
       <AssistantMessage
         content="answer"
         showFooterActions
+        hookTurn={hookTurn}
+      />,
+    );
+    expect(completed.querySelector(inlineHook)).toBeNull();
+
+    const alwaysVisible = render(
+      <AssistantMessage
+        content="answer"
+        hookTurn={hookTurn}
         footerAlwaysVisible
       />,
     );
-    expect(
-      visibleCompleted
-        .querySelector(`.${styles.messageFooter}`)
-        ?.classList.contains(styles.messageFooterOverlay),
-    ).toBe(false);
+    expect(alwaysVisible.querySelector(inlineHook)).toBeNull();
 
-    const intermediate = render(
+    const withSources = render(
       <AssistantMessage
-        content="intermediate"
-        hookTurn={{ sessionId: 's1', promptId: 'p1' }}
+        content="answer"
+        hookTurn={hookTurn}
+        turnSources={[
+          {
+            type: 'source',
+            source: {
+              id: 'source',
+              title: 'Reference',
+              kind: 'link',
+              locator: { type: 'url', url: 'https://example.com/source' },
+              createdAt: '2026-01-01',
+              updatedAt: '2026-01-01',
+            },
+          },
+        ]}
       />,
     );
-    expect(
-      intermediate
-        .querySelector(`.${styles.messageFooter}`)
-        ?.classList.contains(styles.messageFooterOverlay),
-    ).toBe(true);
+    expect(withSources.querySelector(inlineHook)).toBeNull();
+
+    const intermediate = render(
+      <AssistantMessage content="intermediate" hookTurn={hookTurn} />,
+    );
+    expect(intermediate.querySelector(inlineHook)).not.toBeNull();
   });
 
   it('reports clipboard failure without a success flash', async () => {

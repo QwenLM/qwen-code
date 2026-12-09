@@ -1,13 +1,7 @@
 .message {
-  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
-}
-
-.message:hover,
-.message:focus-within {
-  z-index: 2;
 }
 
 /* Names the agent that wrote the reply, in a transcript several agents share.
@@ -74,19 +68,38 @@
   transition: opacity 0.12s ease;
 }
 
-.messageFooterOverlay {
-  position: absolute;
-  top: 100%;
-  inset-inline-start: 0;
-  z-index: 2;
-  margin-top: 0;
-  padding-top: 2px;
-}
-
 .messageFooterVisible,
 .message:hover .messageFooter,
 .message:focus-within .messageFooter {
   opacity: 1;
+}
+
+@media (hover: hover) {
+  .messageWithInlineHook {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 0;
+  }
+
+  .messageWithInlineHook > :not(.messageFooter) {
+    grid-column: 1;
+  }
+
+  .messageWithInlineHook > .messageFooter {
+    grid-area: 1 / 2;
+    align-self: start;
+    margin: 0;
+    margin-inline-start: 8px;
+    pointer-events: none;
+  }
+
+  .messageWithInlineHook > .messageFooter:empty {
+    display: none;
+  }
+
+  .messageWithInlineHook:is(:hover, :focus-within) > .messageFooter {
+    pointer-events: auto;
+  }
 }
 
 .copyButton {
@@ -503,12 +516,6 @@
   .messageFooter,
   .footerTime {
     opacity: 1;
-  }
-
-  .messageFooterOverlay {
-    position: static;
-    margin-top: 4px;
-    padding-top: 0;
   }
 
   .thinkingExpandedWrap .expandToggle {
