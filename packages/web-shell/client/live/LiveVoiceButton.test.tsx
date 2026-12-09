@@ -1055,6 +1055,96 @@ describe('mobile Live voice entry', () => {
     }
   });
 
+  it('resets inputDropping when an active call ends so a subsequent native-host call starts clean (kills D3)', () => {
+    vi.useFakeTimers();
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    const renderCollapsed = () => {
+      act(() => {
+        root.render(
+          <LiveVoiceButton
+            portalContainer={slot}
+            portalVariant="collapsed"
+            hideInactiveTrigger
+          />,
+        );
+      });
+    };
+
+    try {
+      mocks.result.browserSupported = true;
+      mocks.result.browserHost.phase = 'connected';
+      mocks.result.browserHost.inputLevel.current = {
+        level: 0.2,
+        at: 100,
+        dropping: true,
+      };
+      mocks.result.status = {
+        v: 1,
+        available: true,
+        state: 'speaking',
+        shortcut: 'Command+Q',
+        inputMuted: false,
+        host: { kind: 'browser' },
+      };
+      renderCollapsed();
+      act(() => {
+        vi.advanceTimersByTime(260);
+      });
+      expect(
+        slot
+          .querySelector('[data-web-shell-collapsed-live-trigger]')
+          ?.getAttribute('data-dropping'),
+      ).toBe('true');
+
+      // End call -> inputDropping must reset immediately while inactive.
+      mocks.result.browserHost.phase = 'idle';
+      mocks.result.browserHost.inputLevel.current = {
+        level: 0,
+        at: 200,
+        dropping: false,
+      };
+      mocks.result.status = {
+        v: 1,
+        available: true,
+        state: 'idle',
+        shortcut: 'Command+Q',
+        inputMuted: false,
+        host: { kind: 'native' },
+      };
+      renderCollapsed();
+
+      // Subsequent native-host call (no browser-host poll) starts with data-dropping cleared.
+      mocks.result.status = {
+        v: 1,
+        available: true,
+        state: 'listening',
+        shortcut: 'Command+Q',
+        inputMuted: false,
+        host: { kind: 'native' },
+      };
+      renderCollapsed();
+      expect(
+        slot
+          .querySelector('[data-web-shell-collapsed-live-trigger]')
+          ?.getAttribute('data-dropping'),
+      ).toBeNull();
+    } finally {
+      mocks.result.browserHost.phase = 'idle';
+      mocks.result.browserHost.inputLevel.current = {
+        level: 0,
+        at: 0,
+        dropping: false,
+      };
+      vi.useRealTimers();
+    }
+  });
+
   it('connects browser Host synchronously via prepareOpenFromGesture without double-connecting when controlled open flips true', () => {
     mocks.result.browserSupported = true;
     mocks.result.browserHost.phase = 'idle';

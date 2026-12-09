@@ -348,8 +348,10 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     const isRecording = status === 'recording';
 
     useEffect(() => {
-      if (isActive || !voiceEnabled) setPendingTranscript(null);
-    }, [isActive, voiceEnabled]);
+      if (isActive || status === 'error' || !voiceEnabled) {
+        setPendingTranscript(null);
+      }
+    }, [isActive, status, voiceEnabled]);
 
     useEffect(() => {
       if (!isActive) {
@@ -478,6 +480,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         abort();
       } else if (!disabled) {
         setHasNoSpeech(false);
+        setPendingTranscript(null);
         captureSessionKeyRef.current = sessionKeyRef.current;
         start();
       }
@@ -508,6 +511,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         // Pointer capture is best-effort; release on the button still works.
       }
       setHasNoSpeech(false);
+      setPendingTranscript(null);
       captureSessionKeyRef.current = sessionKeyRef.current;
       start();
     };

@@ -1387,6 +1387,7 @@ describe('VoiceButton', () => {
       collapsed?: boolean;
       sessionKey?: string;
       sendDisabled?: boolean;
+      statusRevision?: { user: number; workspace: number };
     }) => {
       const collapsed = opts?.collapsed ?? true;
       act(() => {
@@ -1397,6 +1398,7 @@ describe('VoiceButton', () => {
               onInsert={onInsert}
               onSendTranscript={onSendTranscript}
               target={legacyTarget}
+              statusRevision={opts?.statusRevision}
               portalContainer={collapsed ? slot : null}
               portalVariant={collapsed ? 'collapsed' : undefined}
               sessionKey={opts?.sessionKey ?? 'session-1'}
@@ -1543,6 +1545,78 @@ describe('VoiceButton', () => {
       slot.querySelector('[data-web-shell-collapsed-voice-review]'),
     ).toBeNull();
     expect(onInsert).not.toHaveBeenCalled();
+
+    // 9) Disabling and re-enabling voice clears pendingTranscript instead of resurrecting stale text (kills D7).
+    act(() => {
+      mocks.onFinal?.('Must clear when voice is disabled');
+    });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review-text]')
+        ?.textContent,
+    ).toBe('Must clear when voice is disabled');
+    mocks.workspace.client.workspaceVoice.mockResolvedValueOnce(
+      voiceStatus(false, '/tmp/workspace', 'tap'),
+    );
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-3',
+      statusRevision: { user: 1, workspace: 0 },
+    });
+    await flush();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-trigger]'),
+    ).toBeNull();
+    mocks.workspace.client.workspaceVoice.mockResolvedValueOnce(
+      voiceStatus(true, '/tmp/workspace', 'tap'),
+    );
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-3',
+      statusRevision: { user: 2, workspace: 0 },
+    });
+    await flush();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-trigger]'),
+    ).not.toBeNull();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+
+    // 10) Starting a fresh capture that synchronously errors clears pendingTranscript so dismissing the error does not resurrect it.
+    act(() => {
+      mocks.onFinal?.('Prior review text before error');
+    });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review-text]')
+        ?.textContent,
+    ).toBe('Prior review text before error');
+    mocks.capture.start.mockImplementationOnce(() => {
+      mocks.capture.status = 'error';
+      mocks.capture.errorMessage = 'Microphone blocked';
+    });
+    click(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-trigger]',
+      )!,
+    );
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-3',
+      statusRevision: { user: 2, workspace: 0 },
+    });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+    mocks.capture.status = 'idle';
+    mocks.capture.errorMessage = undefined;
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-3',
+      statusRevision: { user: 2, workspace: 0 },
+    });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
 
     act(() => root.unmount());
     mounted.pop();
