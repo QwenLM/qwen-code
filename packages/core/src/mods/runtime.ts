@@ -5,10 +5,10 @@
  */
 
 import { Worker } from 'node:worker_threads';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Semaphore } from 'async-mutex';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
 import { ToolNames } from '../tools/tool-names.js';
@@ -79,13 +79,73 @@ export interface ModRenderHost {
   invalidate: (plugin: string) => void;
 }
 
+// Transitive source modules imported by `mod-worker.ts`. When running from
+// TypeScript source (Vitest / `npm run dev`), reusing the already-built
+// `dist/src/mods/mod-worker.js` avoids bootstrapping `tsx/esm/api` in every
+// worker thread (~3x faster worker startup), while staying safe whenever any
+// source file in the closure is edited locally without rebuilding.
+const MOD_WORKER_CLOSURE = [
+  'mods/mod-worker',
+  'mods/claude-events',
+  'mods/dispatch',
+  'mods/guest',
+  'mods/module-loader',
+  'mods/render-tree',
+  'mods/tool-dialect',
+  'mods/tool-events',
+  'mods/types',
+  'tools/tool-names',
+] as const;
+
+let cachedDevWorkerEntry: URL | undefined;
+
+export function resolveDevModWorkerEntry(
+  srcRoot: string = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '..',
+  ),
+  distSrcRoot: string = path.resolve(srcRoot, '..', 'dist', 'src'),
+  env: NodeJS.ProcessEnv = process.env,
+): URL | undefined {
+  if (env['QWEN_CI_COVERAGE'] === '1') {
+    return undefined;
+  }
+  const distEntry = path.join(distSrcRoot, 'mods', 'mod-worker.js');
+  if (!existsSync(distEntry)) {
+    return undefined;
+  }
+  try {
+    for (const rel of MOD_WORKER_CLOSURE) {
+      const srcPath = path.join(srcRoot, `${rel}.ts`);
+      const distPath = path.join(distSrcRoot, `${rel}.js`);
+      if (!existsSync(distPath)) {
+        return undefined;
+      }
+      if (
+        existsSync(srcPath) &&
+        statSync(distPath).mtimeMs < statSync(srcPath).mtimeMs
+      ) {
+        return undefined;
+      }
+    }
+    return pathToFileURL(distEntry);
+  } catch {
+    return undefined;
+  }
+}
+
 function workerEntry(): URL | string {
   if (import.meta.url.endsWith('.ts')) {
-    return new URL(
-      `data:text/javascript,${encodeURIComponent(
-        `import { register } from ${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm/api')).href)}; register(); await import(${JSON.stringify(new URL('./mod-worker.ts', import.meta.url).href)});`,
-      )}`,
-    );
+    if (cachedDevWorkerEntry === undefined) {
+      cachedDevWorkerEntry =
+        resolveDevModWorkerEntry() ??
+        new URL(
+          `data:text/javascript,${encodeURIComponent(
+            `import { register } from ${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm/api')).href)}; register(); await import(${JSON.stringify(new URL('./mod-worker.ts', import.meta.url).href)});`,
+          )}`,
+        );
+    }
+    return cachedDevWorkerEntry;
   }
   const sibling = new URL('./mod-worker.js', import.meta.url);
   return existsSync(sibling)
