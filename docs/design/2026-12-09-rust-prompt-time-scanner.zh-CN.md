@@ -93,7 +93,7 @@ qwen-session-scan scan-prompt-time - [--threads N] [--max-line-bytes N] [--max-i
 
 1. **复用 `qwen-session-scan` 子命令架构：** 直接复用 `open_regular_nofollow`、`p_parse_object_members_with_stack`、`Sha256`、`parse_strict_iso8601_ms` 与 `BatchMemoryBudget`，避免增加独立二进制冲击 160 MiB npm 解包体积门禁。
 2. **单文件 JSON 解析分区上限设为 4：** 在无 SHA-NI 的 x86_64 上对 239 MiB 真实会话实测，4 个解析线程 + 1 个 SHA-256 线程耗时 **988.6 ms**，优于 8 个解析线程的 **1,296.0 ms**，因为 4 线程已可在 ~200 ms 内完成解析且对 SHA-256 线程的内存带宽竞争更低。
-3. **独立模块 `session-prompt-time-scanner.ts`：** 保持 `session-transcript-reader.ts` 低于 7,368 行 TS 文件大小棘轮上限（`7,351` 行），且无任何循环依赖。
+3. **独立模块 `session-prompt-time-scanner.ts`：** 保持 `session-transcript-reader.ts` 低于 7,368 行 TS 文件大小棘轮上限（合入 `#19617` 后为 `7,361` 行，余量 7 行），且无任何循环依赖。
 4. **批量候选采集跳过热缓存与侧车资格会话：** 避免对已命中内存缓存、热索引缓存、`sidecar_exact` 或 `sidecar_tail` 的会话做多余全文件扫描。
 
 ## 约束与风险
