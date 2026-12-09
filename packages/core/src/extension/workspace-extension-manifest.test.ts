@@ -190,6 +190,27 @@ describe('workspace-extension-manifest', () => {
     expect(path.isAbsolute(main.source)).toBe(true);
     expect(path.isAbsolute(worktree.source)).toBe(true);
   });
+
+  it('resolves a declared non-GitHub source to a versionKey-scoped id, never the raw name hash', () => {
+    const source = {
+      type: 'npm' as const,
+      source: '@acme/foo',
+      releaseTag: '9.9.9',
+    };
+    const v999 = resolveDeclaredExtensionId(
+      'foo',
+      { source, versionKey: 'npm:default:foo@9.9.9' },
+      '/repo',
+    );
+    const v998 = resolveDeclaredExtensionId(
+      'foo',
+      { source, versionKey: 'npm:default:foo@9.9.8' },
+      '/repo',
+    );
+    // Two distinct declared versions must never collapse onto one id: a global
+    // install of a different version must not be selected for this declaration.
+    expect(v999).not.toBe(v998);
+  });
 });
 
 describe('ExtensionManager workspace manifest selection precedence', () => {
@@ -281,6 +302,43 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     const catalog = await mgrWorktree.refreshCatalogSnapshot();
     expect(catalog.extensions).toHaveLength(1);
     expect(catalog.extensions[0]!.id).toBe(v2.id);
+  });
+
+  it('declares a version slot active by default even when its store default is disabled', async () => {
+    const { sourcesDir, wsMain, wsWorktree, makeManager } =
+      await setupHarness();
+    const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
+
+    const mgrMain = await makeManager(wsMain);
+    const v2 = await mgrMain.installExtension(
+      { type: 'local', source: srcV2 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      { scope: 'workspace', workspacePath: wsMain, versioned: true },
+    );
+    // Version slots default to a disabled store policy; a host-local default
+    // disable makes that explicit before any manifest exists.
+    await mgrMain.setExtensionDefaultActivation(v2.id, 'disabled');
+
+    await writeWorkspaceExtensionsManifest(wsWorktree, {
+      version: 1,
+      extensions: {
+        foo: {
+          source: { type: 'local', source: './ignored-by-content-id' },
+          versionKey: v2.installMetadata!.versionKey!,
+          // `enabled` omitted → defaults to active: the manifest is the
+          // per-workspace authority and overrides the store's disabled default.
+        },
+      },
+    });
+
+    const mgrWorktree = await makeManager(wsWorktree, true);
+    const loaded = mgrWorktree.getLoadedExtensions();
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0]!.id).toBe(v2.id);
+    expect(loaded[0]!.isActive).toBe(true);
   });
 
   it('does not fall back to global primary when a declared extension is disabled or missing locally', async () => {

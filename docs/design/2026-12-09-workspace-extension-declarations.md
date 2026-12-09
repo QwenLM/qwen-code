@@ -66,7 +66,7 @@ Schema rules:
 - `extensions`: Map of valid extension names (case-insensitively unique) to declaration entries.
 - `source`: Strict non-secret allowlist covering `npm`, `github-release`, `git`, `archive-url`, `local`, and `link`. URLs with embedded userinfo/credentials, `snapshot` installs, and `credentialPersistence: "stored"` installs are rejected and stay host-local in `state.json`. For `link` and `local`, relative paths (e.g., `./tools/my-ext`) resolve against the workspace root so each Git worktree targets its own local tree.
 - `versionKey`: Exact deterministic locator produced by `computeVersionKey()`. Used with `getExtensionId()` to locate the exact cached artifact in `<QWEN_HOME>/extension-versions/`.
-- `enabled`: Optional boolean (default `true`). Setting `false` keeps the extension disabled for the workspace with no fallback to global primary.
+- `enabled`: Optional boolean (default `true`). `false` force-disables the declared extension for this workspace (no fallback to global primary). When omitted or `true`, the selected version slot is active: the manifest is the per-workspace authority and overrides the store's host-local workspace override and user/global default activation for the declared name.
 - `settings` (optional, Phase 3 / PR 3): Non-sensitive project default values only. Any key declared `sensitive: true` in `qwen-extension.json` is ignored with a warning. Precedence: `user extension settings < .qwen/extensions.json non-sensitive settings < host-local workspace-env override`.
 
 ### Selection Precedence and Security Boundaries
@@ -76,7 +76,7 @@ Schema rules:
 3. **Selection precedence (trusted workspace, per extension name)**:
    1. `<workspace>/.qwen/extensions.json` declaration:
       - `enabled === false`: extension is disabled; global primary is shadowed and inactive.
-      - `enabled !== false` and matching artifact exists in `<QWEN_HOME>/extension-versions/`: that exact slot is selected and active (zero re-install across Git worktrees).
+      - `enabled !== false` and matching artifact exists in `<QWEN_HOME>/extension-versions/`: that exact slot is selected and active (zero re-install across Git worktrees); the manifest's `enabled` field is authoritative over the store's host-local workspace override and user/global default activation for the declared name.
       - `enabled !== false` and matching artifact is absent: extension enters a `missing` diagnostic state (`Run "qwen extensions sync" to install`); global primary is shadowed and never activated as a fallback.
    2. Host-local `state.json` `workspaceOverrides` (preserves `#18526` local-only bindings and credentialed workspace installs).
    3. Global primary install (`<QWEN_HOME>/extensions/<name>/`).

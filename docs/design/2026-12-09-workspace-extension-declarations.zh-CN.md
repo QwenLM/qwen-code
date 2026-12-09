@@ -66,7 +66,7 @@ Schema 规则：
 - `extensions`：以合法扩展名（大小写不敏感唯一）为键的声明映射。
 - `source`：严格非敏感白名单，仅允许 `npm`、`github-release`、`git`、`archive-url`、`local` 与 `link`。含内嵌凭据（userinfo）的 URL、`snapshot` 安装以及 `credentialPersistence: "stored"` 安装一律拒绝写入声明，继续保留在本机 `state.json`。对于 `link` 和 `local`，支持相对工作区路径（如 `./tools/my-ext`），以便每个 Git Worktree 自动指向各自目录树。
 - `versionKey`：直接采用 `computeVersionKey()` 产出的确定性版本键，结合 `getExtensionId()` 在 `<QWEN_HOME>/extension-versions/` 中精确定位共享产物。
-- `enabled`：可选布尔值（默认 `true`）。设为 `false` 时在该工作区禁用该扩展，且不回退到全局主安装。
+- `enabled`：可选布尔值（默认 `true`）。`false` 时在该工作区强制禁用该扩展，且不回退到全局主安装。省略或为 `true` 时，选中的版本槽处于激活状态：manifest 是工作区级权威，会覆盖 store 对本机工作区与用户/全局默认激活的设置。
 - `settings`（可选，PR 3）：仅限非敏感项目级默认配置；若某配置在 `qwen-extension.json` 中声明了 `sensitive: true`，加载时直接忽略并打警告。优先级为：`用户级扩展设置 < .qwen/extensions.json 非敏感设置 < 本机 workspace-env 覆盖`。
 
 ### 选择优先级与安全边界
@@ -76,7 +76,7 @@ Schema 规则：
 3. **同名选择优先级（可信工作区）**：
    1. `<workspace>/.qwen/extensions.json` 声明：
       - `enabled === false`：扩展保持禁用，遮蔽全局主安装。
-      - `enabled !== false` 且 `<QWEN_HOME>/extension-versions/` 存在匹配产物：直接选中并激活该版本槽（跨 Git Worktree 零重装继承）。
+      - `enabled !== false` 且 `<QWEN_HOME>/extension-versions/` 存在匹配产物：直接选中并激活该版本槽（跨 Git Worktree 零重装继承）；manifest 的 `enabled` 字段是权威，会覆盖 store 对本机工作区与用户/全局默认激活的设置。
       - `enabled !== false` 且本机无匹配产物：进入 `missing` 诊断状态（提示执行 `qwen extensions sync` 安装），同样遮蔽全局主安装，绝不静默回退。
    2. 本机 `state.json` 的 `workspaceOverrides`（兼容 `#18526` 既有本机覆盖、`--local-only` 及带私有凭据的工作区安装）。
    3. 全局主安装（`<QWEN_HOME>/extensions/<name>/`）。

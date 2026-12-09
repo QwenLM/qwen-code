@@ -1585,6 +1585,10 @@ export class ExtensionManager {
         } else if (this.enabledExtensionNamesOverride.length > 0) {
           extension.isActive = this.isEnabled(extension.name);
         } else {
+          // The manifest is the per-workspace authority: `enabled !== false`
+          // activates the declared slot even over the store's default/workspace
+          // activation, which is otherwise `disabled` for version slots outside
+          // their install workspace.
           extension.isActive = declared.declaration.enabled !== false;
         }
         continue;
