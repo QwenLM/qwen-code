@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
+import { Mutex } from 'async-mutex';
 import type { ExtensionInstallMetadata } from '../config/config.js';
 import { QWEN_DIR } from '../utils/paths.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
@@ -316,6 +317,18 @@ export function readWorkspaceExtensionsManifest(
   }
 }
 
+const manifestMutexes = new Map<string, Mutex>();
+
+function getManifestMutex(workspaceDir: string): Mutex {
+  const key = canonicalizeWorkspacePath(workspaceDir);
+  let mutex = manifestMutexes.get(key);
+  if (!mutex) {
+    mutex = new Mutex();
+    manifestMutexes.set(key, mutex);
+  }
+  return mutex;
+}
+
 export async function writeWorkspaceExtensionsManifest(
   workspaceDir: string,
   manifest: WorkspaceExtensionsManifest,
@@ -469,68 +482,73 @@ export function buildWorkspaceExtensionDeclaration(
   };
 }
 
-export async function upsertWorkspaceExtensionDeclaration(
+export function upsertWorkspaceExtensionDeclaration(
   workspaceDir: string,
   name: string,
   declaration: WorkspaceExtensionDeclaration,
 ): Promise<WorkspaceExtensionsManifest> {
-  const existing = readWorkspaceExtensionsManifest(workspaceDir);
-  if (existing.error) {
-    throw new Error(`Cannot update ${existing.filePath}: ${existing.error}`);
-  }
-  const extensions: Record<string, WorkspaceExtensionDeclaration> = {
-    ...(existing.manifest?.extensions ?? {}),
-  };
-  const previous = findWorkspaceExtensionDeclaration(existing.manifest, name);
-  const preservedSettings =
-    declaration.settings ?? previous?.declaration.settings;
-  // `enabled` is a user preference managed by enable/disable; a reinstall must
-  // not flip a deliberately disabled declaration back to enabled.
-  const preservedEnabled = previous?.declaration.enabled ?? declaration.enabled;
-  if (previous && previous.name !== name) {
-    delete extensions[previous.name];
-  }
-  extensions[name] = {
-    ...declaration,
-    enabled: preservedEnabled,
-    ...(preservedSettings ? { settings: preservedSettings } : {}),
-  };
-  const next: WorkspaceExtensionsManifest = {
-    version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
-    extensions,
-  };
-  await writeWorkspaceExtensionsManifest(workspaceDir, next);
-  return next;
+  return getManifestMutex(workspaceDir).runExclusive(async () => {
+    const existing = readWorkspaceExtensionsManifest(workspaceDir);
+    if (existing.error) {
+      throw new Error(`Cannot update ${existing.filePath}: ${existing.error}`);
+    }
+    const extensions: Record<string, WorkspaceExtensionDeclaration> = {
+      ...(existing.manifest?.extensions ?? {}),
+    };
+    const previous = findWorkspaceExtensionDeclaration(existing.manifest, name);
+    const preservedSettings =
+      declaration.settings ?? previous?.declaration.settings;
+    // `enabled` is a user preference managed by enable/disable; a reinstall must
+    // not flip a deliberately disabled declaration back to enabled.
+    const preservedEnabled =
+      previous?.declaration.enabled ?? declaration.enabled;
+    if (previous && previous.name !== name) {
+      delete extensions[previous.name];
+    }
+    extensions[name] = {
+      ...declaration,
+      enabled: preservedEnabled,
+      ...(preservedSettings ? { settings: preservedSettings } : {}),
+    };
+    const next: WorkspaceExtensionsManifest = {
+      version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
+      extensions,
+    };
+    await writeWorkspaceExtensionsManifest(workspaceDir, next);
+    return next;
+  });
 }
 
-export async function setWorkspaceExtensionDeclarationEnabled(
+export function setWorkspaceExtensionDeclarationEnabled(
   workspaceDir: string,
   name: string,
   enabled: boolean,
 ): Promise<WorkspaceExtensionsManifest | null> {
-  const existing = readWorkspaceExtensionsManifest(workspaceDir);
-  if (existing.error) {
-    throw new Error(`Cannot update ${existing.filePath}: ${existing.error}`);
-  }
-  const found = findWorkspaceExtensionDeclaration(existing.manifest, name);
-  if (!found || !existing.manifest) {
-    return null;
-  }
-  const next: WorkspaceExtensionsManifest = {
-    version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
-    extensions: {
-      ...existing.manifest.extensions,
-      [found.name]: {
-        ...found.declaration,
-        enabled,
+  return getManifestMutex(workspaceDir).runExclusive(async () => {
+    const existing = readWorkspaceExtensionsManifest(workspaceDir);
+    if (existing.error) {
+      throw new Error(`Cannot update ${existing.filePath}: ${existing.error}`);
+    }
+    const found = findWorkspaceExtensionDeclaration(existing.manifest, name);
+    if (!found || !existing.manifest) {
+      return null;
+    }
+    const next: WorkspaceExtensionsManifest = {
+      version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
+      extensions: {
+        ...existing.manifest.extensions,
+        [found.name]: {
+          ...found.declaration,
+          enabled,
+        },
       },
-    },
-  };
-  await writeWorkspaceExtensionsManifest(workspaceDir, next);
-  return next;
+    };
+    await writeWorkspaceExtensionsManifest(workspaceDir, next);
+    return next;
+  });
 }
 
-export async function removeWorkspaceExtensionDeclaration(
+export function removeWorkspaceExtensionDeclaration(
   workspaceDir: string,
   name: string,
 ): Promise<{
@@ -539,27 +557,29 @@ export async function removeWorkspaceExtensionDeclaration(
   declaration?: WorkspaceExtensionDeclaration;
   manifest: WorkspaceExtensionsManifest | null;
 }> {
-  const existing = readWorkspaceExtensionsManifest(workspaceDir);
-  if (existing.error) {
-    throw new Error(`Cannot update ${existing.filePath}: ${existing.error}`);
-  }
-  const found = findWorkspaceExtensionDeclaration(existing.manifest, name);
-  if (!found || !existing.manifest) {
-    return { removed: false, manifest: existing.manifest };
-  }
-  const nextExtensions = { ...existing.manifest.extensions };
-  delete nextExtensions[found.name];
-  const next: WorkspaceExtensionsManifest = {
-    version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
-    extensions: nextExtensions,
-  };
-  await writeWorkspaceExtensionsManifest(workspaceDir, next);
-  return {
-    removed: true,
-    name: found.name,
-    declaration: found.declaration,
-    manifest: next,
-  };
+  return getManifestMutex(workspaceDir).runExclusive(async () => {
+    const existing = readWorkspaceExtensionsManifest(workspaceDir);
+    if (existing.error) {
+      throw new Error(`Cannot update ${existing.filePath}: ${existing.error}`);
+    }
+    const found = findWorkspaceExtensionDeclaration(existing.manifest, name);
+    if (!found || !existing.manifest) {
+      return { removed: false, manifest: existing.manifest };
+    }
+    const nextExtensions = { ...existing.manifest.extensions };
+    delete nextExtensions[found.name];
+    const next: WorkspaceExtensionsManifest = {
+      version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
+      extensions: nextExtensions,
+    };
+    await writeWorkspaceExtensionsManifest(workspaceDir, next);
+    return {
+      removed: true,
+      name: found.name,
+      declaration: found.declaration,
+      manifest: next,
+    };
+  });
 }
 
 export function collectDeclaredExtensionIds(

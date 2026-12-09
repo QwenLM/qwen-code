@@ -279,6 +279,27 @@ describe('workspace-extension-manifest', () => {
     const manifest = readWorkspaceExtensionsManifest(ws).manifest;
     expect(manifest?.extensions['foo']?.enabled).toBe(false);
   });
+
+  it('serializes concurrent declaration upserts so both independent changes survive', async () => {
+    const ws = await makeTempDir('qwen-ws-concurrent-');
+    const foo = {
+      source: { type: 'npm' as const, source: '@acme/foo' },
+      versionKey: 'npm:default:foo@1.0.0',
+    };
+    const bar = {
+      source: { type: 'npm' as const, source: '@acme/bar' },
+      versionKey: 'npm:default:bar@2.0.0',
+    };
+
+    await Promise.all([
+      upsertWorkspaceExtensionDeclaration(ws, 'foo', foo),
+      upsertWorkspaceExtensionDeclaration(ws, 'bar', bar),
+    ]);
+
+    const manifest = readWorkspaceExtensionsManifest(ws).manifest;
+    expect(manifest?.extensions['foo']).toBeDefined();
+    expect(manifest?.extensions['bar']).toBeDefined();
+  });
 });
 
 describe('ExtensionManager workspace manifest selection precedence', () => {
