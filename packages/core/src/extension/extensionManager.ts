@@ -1489,11 +1489,18 @@ export class ExtensionManager {
       let snapshot = await this.extensionStore.readSnapshot();
       let updated = declaredNames.length > 0;
       for (const declaredName of declaredNames) {
-        const next = await this.toggleWorkspaceManifestExtension(
-          declaredName,
-          activation === 'enabled',
-          workspacePath,
-        );
+        const next =
+          activation === 'inherit'
+            ? await this.removeWorkspaceManifestEntry(
+                declaredName,
+                workspacePath,
+                false,
+              )
+            : await this.toggleWorkspaceManifestExtension(
+                declaredName,
+                activation === 'enabled',
+                workspacePath,
+              );
         if (next) snapshot = next;
       }
       if (storeNames.length > 0) {

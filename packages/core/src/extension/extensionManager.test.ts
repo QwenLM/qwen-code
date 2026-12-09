@@ -36,6 +36,10 @@ import type {
 import { ExtensionStore } from './extension-store.js';
 import { ExtensionPreferencesStore } from './extensionPreferences.js';
 import {
+  readWorkspaceExtensionsManifest,
+  writeWorkspaceExtensionsManifest,
+} from './workspace-extension-manifest.js';
+import {
   AGENT_PLUGIN_MCP_SCHEMA,
   AGENT_PLUGIN_SCHEMA,
 } from './agent-plugins-v1/index.js';
@@ -3291,6 +3295,38 @@ describe('extension tests', () => {
         effective: 'enabled',
         source: 'default',
       });
+    });
+
+    it('removes a declared extension on batch inherit instead of disabling it', async () => {
+      const declaredName = 'declared-extension';
+      await writeWorkspaceExtensionsManifest(tempWorkspaceDir, {
+        version: 1,
+        extensions: {
+          [declaredName]: {
+            source: {
+              type: 'npm',
+              source: '@acme/declared-extension',
+              releaseTag: '9.9.9',
+            },
+            versionKey: 'npm:default:declared-extension@9.9.9',
+            enabled: true,
+          },
+        },
+      });
+      const { manager } = await ready();
+
+      const snapshot = await manager.setExtensionWorkspaceActivations(
+        [declaredName],
+        tempWorkspaceDir,
+        'inherit',
+      );
+
+      expect(snapshot.updated).toBe(true);
+      expect(
+        readWorkspaceExtensionsManifest(tempWorkspaceDir).manifest?.extensions[
+          declaredName
+        ],
+      ).toBeUndefined();
     });
 
     it('updates loaded and declared extensions with one generation and refresh', async () => {
