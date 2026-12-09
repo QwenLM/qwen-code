@@ -155,6 +155,16 @@ function resolveNpmGlobalConfigPath(): string {
 // tarball URLs onto the top-level registry. A pass-through proxy relies on that
 // rewrite to keep downloads inside the network, so `never` may only be forced
 // when a scoped registry actually routes this scope elsewhere.
+// The install runs in stagingDir, so a relative userconfig must be pinned to
+// the launcher's cwd before either the probe or the install reads it.
+function resolveUserConfigEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  for (const key of ['NPM_CONFIG_USERCONFIG', 'npm_config_userconfig']) {
+    const configured = env[key];
+    if (configured) env[key] = path.resolve(configured);
+  }
+  return env;
+}
+
 function hasScopedQwenRegistry(cwd: string): boolean {
   const fromEnv = Object.entries(process.env)
     .find(
@@ -182,6 +192,7 @@ function hasScopedQwenRegistry(cwd: string): boolean {
         // resolve in the install's directory — a project `.npmrc` next to the
         // CLI is not config the install will ever see.
         cwd,
+        env: resolveUserConfigEnv({ ...process.env }),
         encoding: 'utf8',
         timeout: 10_000,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -523,11 +534,7 @@ export async function stageManagedNpmUpdate(
   spawnFn: typeof spawn = spawn,
 ): Promise<ManagedNpmUpdate> {
   const update = prepareManagedNpmUpdate(version, bootstrapPath, updateRoot);
-  const env = { ...process.env };
-  for (const key of ['NPM_CONFIG_USERCONFIG', 'npm_config_userconfig']) {
-    const configured = env[key];
-    if (configured) env[key] = path.resolve(configured);
-  }
+  const env = resolveUserConfigEnv({ ...process.env });
   try {
     await runNpmInstall(update.installArgs, update.stagingDir, env, spawnFn);
     const manifest = await validateInstallation(update.stagingDir, version, {

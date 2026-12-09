@@ -360,6 +360,75 @@ describe('managed npm update', () => {
     expect(update.installArgs).toContain('--replace-registry-host=never');
   });
 
+  it('reads the scoped registry when the update root sits inside an npm workspace', () => {
+    const root = makeTemporaryDirectory();
+    // QWEN_CODE_MANAGED_NPM_ROOT can point inside a repo; `npm config get`
+    // aborts with ENOWORKSPACES there unless the probe opts out.
+    fs.writeFileSync(
+      path.join(root, 'package.json'),
+      JSON.stringify({
+        name: 'ws-root',
+        private: true,
+        workspaces: ['pkgs/*'],
+      }),
+    );
+    // npm only refuses inside a workspace *member*, not at the workspace root.
+    const memberDir = path.join(root, 'pkgs', 'a');
+    fs.mkdirSync(memberDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(memberDir, 'package.json'),
+      JSON.stringify({ name: 'a', version: '1.0.0' }),
+    );
+    const userConfig = path.join(root, 'scoped-npmrc');
+    fs.writeFileSync(
+      userConfig,
+      [
+        'registry=https://mirror.example.com/',
+        '@qwen-code:registry=https://registry.npmjs.org/',
+        '',
+      ].join('\n'),
+    );
+    vi.stubEnv('NPM_CONFIG_USERCONFIG', userConfig);
+    vi.stubEnv('npm_config_@qwen-code:registry', '');
+
+    const update = prepareManagedNpmUpdate(
+      '2.0.0',
+      writeBaseInstallation(root),
+      path.join(memberDir, 'updates'),
+    );
+    expect(update.installArgs).toContain('--replace-registry-host=never');
+  });
+
+  it('resolves a relative userconfig against the launcher cwd, as the install does', () => {
+    const root = makeTemporaryDirectory();
+    const launcherDir = path.join(root, 'launcher');
+    fs.mkdirSync(path.join(launcherDir, 'config'), { recursive: true });
+    fs.writeFileSync(
+      path.join(launcherDir, 'config', 'npmrc'),
+      [
+        'registry=https://mirror.example.com/',
+        '@qwen-code:registry=https://registry.npmjs.org/',
+        '',
+      ].join('\n'),
+    );
+    vi.stubEnv('NPM_CONFIG_USERCONFIG', 'config/npmrc');
+    vi.stubEnv('npm_config_@qwen-code:registry', '');
+
+    const previousCwd = process.cwd();
+    try {
+      process.chdir(launcherDir);
+      const update = prepareManagedNpmUpdate(
+        '2.0.0',
+        writeBaseInstallation(root),
+        path.join(root, 'updates'),
+      );
+      // stagingDir must not re-relativize the path the install will pin.
+      expect(update.installArgs).toContain('--replace-registry-host=never');
+    } finally {
+      process.chdir(previousCwd);
+    }
+  });
+
   it('ignores a project npmrc beside the CLI that the install never reads', () => {
     const root = makeTemporaryDirectory();
     const projectDir = path.join(root, 'project');
