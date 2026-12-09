@@ -201,6 +201,34 @@ describe('mcp list command', () => {
     expect(printed).not.toContain('hunter2');
   });
 
+  it('lists active extension servers without probing when workspace is untrusted', async () => {
+    mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
+    mockedIsWorkspaceTrusted.mockReturnValue({
+      isTrusted: false,
+      source: 'file',
+    });
+    mockExtensionManager.getLoadedExtensions.mockReturnValue([
+      {
+        isActive: true,
+        config: {
+          name: 'ext-untrusted',
+          mcpServers: {
+            'ext-server': { command: '/ext/server', args: ['--serve'] },
+          },
+        },
+      },
+    ]);
+
+    await listMcpServers();
+
+    expect(mockedCreateTransport).not.toHaveBeenCalled();
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'ext-server: /ext/server --serve (stdio) - Untrusted workspace',
+      ),
+    );
+  });
+
   it('should display different server types with connected status', async () => {
     mockedLoadSettings.mockReturnValue({
       merged: {
