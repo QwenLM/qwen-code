@@ -952,4 +952,21 @@ describe('Qwen Subscription model resolution', () => {
     expect(result.config.timeout).toBe(45000);
     expect(result.sources['timeout'].envKey).toBe('QWEN_CODE_API_TIMEOUT_MS');
   });
+
+  it.each([true, false])(
+    'carries settings generationConfig.cumulativeStreamingDeltas=%s for Qwen Subscription',
+    (cumulativeStreamingDeltas) => {
+      const result = resolve({
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        settings: { generationConfig: { cumulativeStreamingDeltas } },
+      });
+      expect(result.config.cumulativeStreamingDeltas).toBe(
+        cumulativeStreamingDeltas,
+      );
+      expect(result.sources['cumulativeStreamingDeltas']).toEqual({
+        kind: 'settings',
+        settingsPath: 'model.generationConfig.cumulativeStreamingDeltas',
+      });
+    },
+  );
 });

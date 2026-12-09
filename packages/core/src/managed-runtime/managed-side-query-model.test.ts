@@ -411,11 +411,21 @@ describe('isolated Managed model attempt', () => {
   });
 
   it.each([
-    [undefined, 'Hello world'],
-    [false, 'HelHelloHello world'],
+    [
+      'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      undefined,
+      'Hello world',
+    ],
+    [
+      'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      false,
+      'HelHelloHello world',
+    ],
+    ['https://api.openai.com/v1', undefined, 'HelHelloHello world'],
+    ['https://api.openai.com/v1', true, 'Hello world'],
   ])(
-    'normalizes cumulative DashScope Chat deltas by default and honors explicit opt-out (cumulativeStreamingDeltas=%s)',
-    async (cumulativeStreamingDeltas, expectedText) => {
+    'applies cumulativeStreamingDeltas policy for %s (cumulativeStreamingDeltas=%s)',
+    async (baseUrl, cumulativeStreamingDeltas, expectedText) => {
       mocks.create.mockResolvedValueOnce(
         (async function* () {
           for (const content of ['Hel', 'Hello', 'Hello world']) {
@@ -441,7 +451,7 @@ describe('isolated Managed model attempt', () => {
           model: 'qwen-plus',
           authType: AuthType.USE_OPENAI,
           apiKey: 'literal-key',
-          baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+          baseUrl,
           ...(cumulativeStreamingDeltas !== undefined
             ? { cumulativeStreamingDeltas }
             : {}),

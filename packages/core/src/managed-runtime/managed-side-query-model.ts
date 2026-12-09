@@ -17,7 +17,7 @@ import {
 } from '../core/contentGenerator.js';
 import { ManagedSideQueryError } from './managed-side-query.js';
 import { normalizeOpenAiWireBaseUrl } from '../core/openaiContentGenerator/constants.js';
-import { isDashScopeProvider } from '../core/openaiContentGenerator/provider/dashscope-detection.js';
+import { resolveCumulativeStreamingDeltas } from '../core/openaiContentGenerator/provider/dashscope-detection.js';
 import { normalizeGeminiBaseUrl } from '../core/llm-content-generator/index.js';
 
 export interface ManagedSideQueryResult {
@@ -300,8 +300,7 @@ export async function generateManagedSideQuery(
     startTime: Date.now(),
     maxOutputTokens: maxTokens,
     toolCallParser: new StreamingToolCallParser(),
-    cumulativeStreamingDeltas:
-      model.cumulativeStreamingDeltas ?? isDashScopeProvider(model),
+    cumulativeStreamingDeltas: resolveCumulativeStreamingDeltas(model),
   };
   const stream = await client.chat.completions.create(
     {

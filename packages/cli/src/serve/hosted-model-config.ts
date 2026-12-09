@@ -95,9 +95,17 @@ export function parseHostedModelConfig(
     throw new HostedModelUnavailableError();
   }
   const samplingParams: Record<string, number> = {};
+  let cumulativeStreamingDeltas: boolean | undefined;
   if (config['generation_config'] !== undefined) {
     const generation = object(config['generation_config']);
     for (const [key, value] of Object.entries(generation)) {
+      if (key === 'cumulative_streaming_deltas') {
+        if (typeof value !== 'boolean') {
+          throw new HostedModelUnavailableError();
+        }
+        cumulativeStreamingDeltas = value;
+        continue;
+      }
       const integer = ['top_k', 'max_tokens', 'seed'].includes(key);
       if (
         ![
@@ -132,5 +140,8 @@ export function parseHostedModelConfig(
     apiKey: text('api_key', 4096),
     baseUrl,
     ...(config['generation_config'] !== undefined ? { samplingParams } : {}),
+    ...(cumulativeStreamingDeltas !== undefined
+      ? { cumulativeStreamingDeltas }
+      : {}),
   };
 }

@@ -19,6 +19,7 @@ import {
   OpenAIContentConverter,
 } from './converter.js';
 import { DashScopeOpenAICompatibleProvider } from './provider/dashscope.js';
+import { resolveCumulativeStreamingDeltas } from './provider/dashscope-detection.js';
 import {
   applyOfficialOpenAIPromptCaching,
   isOfficialOpenAIEndpoint,
@@ -2635,15 +2636,10 @@ export class ContentGenerationPipeline {
         DashScopeOpenAICompatibleProvider.isDashScopeProvider(
           this.contentGeneratorConfig,
         ),
-      cumulativeStreamingDeltas:
-        providerOverrides.cumulativeStreamingDeltas ??
-        this.contentGeneratorConfig.cumulativeStreamingDeltas ??
-        // Only DashScope-compatible routes default on; standard OpenAI-compatible
-        // endpoints stream incremental deltas and must not be content-inferred
-        // (QwenLM/qwen-code#19435).
-        DashScopeOpenAICompatibleProvider.isDashScopeProvider(
-          this.contentGeneratorConfig,
-        ),
+      cumulativeStreamingDeltas: resolveCumulativeStreamingDeltas(
+        this.contentGeneratorConfig,
+        providerOverrides.cumulativeStreamingDeltas,
+      ),
       ...(toolCallParser ? { toolCallParser } : {}),
       ...(responseParsingOptions ? { responseParsingOptions } : {}),
       ...(taggedThinkingParser ? { taggedThinkingParser } : {}),
