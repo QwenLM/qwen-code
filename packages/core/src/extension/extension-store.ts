@@ -1714,9 +1714,6 @@ export class ExtensionStore {
             defaultActivation:
               initial.scope === 'user' ? 'enabled' : 'disabled',
             workspaceOverrides: {},
-            ...(initial.scope === 'workspace' && initial.declarationOwned
-              ? { declarationOwned: true }
-              : {}),
             ...(rules.length > 0 ? { legacyPathRules: [...rules] } : {}),
           };
           if (initial.scope === 'workspace') {

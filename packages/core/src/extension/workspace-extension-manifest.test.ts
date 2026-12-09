@@ -831,6 +831,55 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     ).toBe(true);
   });
 
+  it('marks an adopted cached slot declaration-owned on refresh, before any sync', async () => {
+    const { sourcesDir, wsMain, wsWorktree, makeManager } =
+      await setupHarness();
+    const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
+
+    // Install a versioned slot host-locally (not declaration-owned), then
+    // uninstall it to detach the workspace reference while keeping the artifact.
+    const mgrMain = await makeManager(wsMain, true);
+    const installed = await mgrMain.installExtension(
+      { type: 'local', source: srcV2 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      { scope: 'workspace', workspacePath: wsMain, versioned: true },
+    );
+    expect(
+      (await mgrMain.getExtensionStoreSnapshot()).extensions[installed.id]
+        ?.declarationOwned,
+    ).toBeUndefined();
+    await mgrMain.uninstallExtension('foo', false, wsMain);
+
+    // A second workspace adopts the already-cached slot through a copied
+    // declaration. Merely loading it must mark the slot declaration-owned so a
+    // prune from any other workspace cannot reclaim it.
+    await writeWorkspaceExtensionsManifest(wsWorktree, {
+      version: 1,
+      extensions: {
+        foo: {
+          source: { type: 'local', source: srcV2 },
+          versionKey: installed.installMetadata!.versionKey!,
+          enabled: true,
+        },
+      },
+    });
+    const mgrWorktree = await makeManager(wsWorktree, true);
+    expect(
+      (await mgrWorktree.getExtensionStoreSnapshot()).extensions[installed.id]
+        ?.declarationOwned,
+    ).toBe(true);
+
+    // Pruning from wsMain (which no longer declares foo) must not reclaim it.
+    const pruned = await mgrMain.pruneUnusedVersions();
+    expect(pruned.pruned).toEqual([]);
+    expect(
+      (await mgrMain.getExtensionStoreSnapshot()).extensions[installed.id],
+    ).toBeDefined();
+  });
+
   it('uninstalls a host-local extension even when .qwen/extensions.json is invalid', async () => {
     const { sourcesDir, wsMain, makeManager } = await setupHarness();
     const src = await createLocalSource(sourcesDir, 'bar', '1.0.0');

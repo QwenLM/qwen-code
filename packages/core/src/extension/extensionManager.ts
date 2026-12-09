@@ -2114,15 +2114,16 @@ export class ExtensionManager {
     extensions.forEach((extension) => {
       nextCache.set(extensionCacheKey(extension), extension);
     });
-    if (!this.cacheInitialized) {
-      this.runtimeGeneration =
-        requestedNames.size === 0 ? snapshot.generation : undefined;
-      this.cacheInitialized = true;
-    }
     this.extensionCache = nextCache;
     this.workspaceManifest = manifestResult.manifest;
     this.workspaceManifestError = manifestResult.error;
-    this.applyStoreActivation(snapshot);
+    const adopted = await this.markDeclaredSlotsOwned(snapshot);
+    this.applyStoreActivation(adopted);
+    if (!this.cacheInitialized) {
+      this.runtimeGeneration =
+        requestedNames.size === 0 ? adopted.generation : undefined;
+      this.cacheInitialized = true;
+    }
     // Only a full refresh establishes a baseline. A name-filtered refresh leaves
     // the cache partial, so claiming the whole directory is up to date would let
     // `refreshCacheIfSourcesChanged` report "unchanged" over a partial set.
@@ -2131,7 +2132,45 @@ export class ExtensionManager {
         dirFingerprintBeforeLoad,
       );
     }
-    return snapshot;
+    return adopted;
+  }
+
+  /**
+   * Marks already-cached slots as declaration-owned when the current trusted
+   * workspace manifest selects them, so pruning from another workspace cannot
+   * reclaim an artifact a declaration still references (see #18896). New
+   * declaration-owned installs and `sync` already set this marker; this closes
+   * the gap for a slot adopted by a copied declaration before any sync runs.
+   */
+  private async markDeclaredSlotsOwned(
+    snapshot: ExtensionStoreSnapshot,
+  ): Promise<ExtensionStoreSnapshot> {
+    if (!this.isWorkspaceTrusted || !this.workspaceManifest) return snapshot;
+    let current = snapshot;
+    const loadedById = new Map(
+      this.getAllLoadedExtensions().map((extension) => [
+        extension.id,
+        extension,
+      ]),
+    );
+    for (const [name, declaration] of Object.entries(
+      this.workspaceManifest.extensions,
+    )) {
+      const id = resolveDeclaredExtensionId(
+        name,
+        declaration,
+        this.workspaceDir,
+      );
+      const policy = current.extensions[id];
+      const loaded = loadedById.get(id);
+      if (policy?.versionSlot && !policy.declarationOwned && loaded) {
+        current = await this.extensionStore.markDeclarationOwned({
+          id,
+          name: loaded.name,
+        });
+      }
+    }
+    return current;
   }
 
   /**
