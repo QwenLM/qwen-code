@@ -339,8 +339,15 @@ describe('reusable workflow permissions contract', () => {
       'expected qwen-triage.yml -> approval-gate.yml call to be checked',
     );
     assert.ok(
-      !skipped.includes('qwen-triage.yml:approval-gate->approval-gate.yml'),
-      'qwen-triage.yml -> approval-gate.yml call must not be reported as unverified',
+      checked.includes(
+        'release.yml:audio_capture_prebuilds->audio-capture-prebuilds.yml',
+      ),
+      'expected release.yml -> audio-capture-prebuilds.yml call to be checked',
+    );
+    assert.deepEqual(
+      skipped,
+      [],
+      'every local reusable workflow caller must declare explicit permissions; unresolved callers cannot be verified against repository defaults',
     );
     assert.deepEqual(errors, []);
   });
