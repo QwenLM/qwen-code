@@ -18,7 +18,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { runStatus } from './status.js';
+import { runStatus, runStatusAsync } from './status.js';
 import {
   autofixPrPaths,
   writeAnchor,
@@ -940,5 +940,64 @@ describe('runStatus', () => {
         instructions: 'keep the API',
       },
     });
+  });
+
+  it('runStatusAsync matches runStatus({ git: false }) across valid watches, gate cursors, fix markers, and unreadable entries', async () => {
+    commitBase();
+    const p7 = write(7, { preparedAt: '2026-10-20T00:00:00.000Z' });
+    writeGateCursor(p7.gatePath, {
+      version: 1,
+      host: 'github.com',
+      owner: 'o',
+      repo: 'r',
+      prNumber: 7,
+      viewer: 'me',
+      prAuthor: 'me',
+      headSha: HEAD,
+      reportedCommentIds: [],
+      reportedChecks: [],
+      conflictSha: null,
+      stopped: 'merged',
+      reportedTruncated: [],
+    });
+    const afterPrepared = new Date('2026-10-21T00:00:00.000Z');
+    utimesSync(p7.gatePath, afterPrepared, afterPrepared);
+    writeFileSync(p7.checkedPath, '');
+    writeFileSync(
+      p7.fixPath,
+      JSON.stringify({
+        version: 1,
+        attempt: '0123456789ab',
+        task: 'feedc0ffee12',
+        head: HEAD,
+        startedAt: new Date().toISOString(),
+      }),
+    );
+
+    const p8 = autofixPrPaths(repo, 8);
+    writeFileSync(p8.statePath, '{broken');
+
+    const syncOutcome = runStatus({
+      roots: [repo],
+      git: false,
+      session: null,
+      preVouched: true,
+    });
+    const asyncSnap = await runStatusAsync({
+      roots: [repo],
+      session: null,
+      preVouched: true,
+    });
+
+    expect(asyncSnap.cacheable).toBe(true);
+    expect(asyncSnap.outcome.watches).toEqual(syncOutcome.watches);
+    expect(asyncSnap.outcome.unreadable).toEqual(syncOutcome.unreadable);
+    expect(asyncSnap.watchTimeInputs).toHaveLength(1);
+    expect(
+      asyncSnap.observedFileSigs.some((s) => s.path === p7.statePath),
+    ).toBe(true);
+    expect(
+      asyncSnap.observedFileSigs.some((s) => s.path === p8.statePath),
+    ).toBe(true);
   });
 });

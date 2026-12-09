@@ -457,9 +457,12 @@ export function detectPrTransitions(
           : undefined
         : previous?.unresolvedReviewThreadsTruncated
       : undefined;
-  const hasCommentObservation =
-    observation.latestComment !== undefined ||
-    normalizedUnresolvedThreads !== undefined;
+  // Comments and reviewThreads share one GraphQL query. Require a valid
+  // thread-count observation before advancing `commentsObservedAt` so a
+  // partial/schema-drifted payload that omits `reviewThreads` preserves the
+  // previous freshness timestamp instead of letting downstream UI treat an
+  // unobserved thread count as 0.
+  const hasCommentObservation = normalizedUnresolvedThreads !== undefined;
 
   const state: PrWatchState = {
     pr: {
@@ -905,6 +908,11 @@ export async function observeWorkspacePrBindings(
           : await deps.viewCommentActivity(target.url, deps.watchDir, deps.env);
         if (options.signal?.aborted) break;
         if (commentResult.kind === 'ok') {
+          if (commentResult.unresolvedReviewThreads === undefined) {
+            log(
+              `PR watch: comment response omitted reviewThreads for ${target.identity.repo}#${target.identity.number}; preserving previous freshness timestamp`,
+            );
+          }
           commentActivity = {
             latestComment: commentResult.latestComment ?? null,
             ...(commentResult.unresolvedReviewThreads !== undefined

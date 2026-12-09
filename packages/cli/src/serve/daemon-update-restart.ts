@@ -14,7 +14,7 @@ import {
   execTrackedGhSubprocess,
   terminateAndReapActiveGhSubprocesses,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
-import { normalizeServeFastPathArgv } from '../utils/serve-fast-path-argv.js';
+import { normalizeServeFastPathArgv } from '@qwen-code/serve/support/utils/serve-fast-path-argv.js';
 
 export function createDaemonUpdateRestarter(options: {
   argv: readonly string[];
