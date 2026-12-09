@@ -143,9 +143,11 @@ describe('Hosted Harness no-tool session', () => {
         .filter((line) => line.startsWith(openPrefix))
         .map((line) => JSON.parse(line.slice(openPrefix.length)));
     await vi.waitFor(() => expect(opens()).toHaveLength(1));
-    expect(opens()[0]).toMatchObject({ sessionId: SESSION_ID });
+    expect(opens()[0]).toMatchObject({ sessionId: SESSION_ID, status: 200 });
     expect(Object.keys(opens()[0].marks)).toEqual([
       'slot',
+      'writer',
+      'journal',
       'recovered',
       'ended',
     ]);
