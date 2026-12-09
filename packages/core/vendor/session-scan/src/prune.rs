@@ -13,7 +13,9 @@ use std::sync::{mpsc, Arc, Mutex};
 #[cfg(unix)]
 use std::thread;
 
-use crate::json::{p_parse_object_members, p_skip_val_strict, p_skip_ws};
+use crate::json::{
+    p_emit_kv, p_parse_object_members, p_skip_val_strict, p_skip_ws,
+};
 use crate::platform::{open_regular_nofollow, read_chunk_exact_or_eof, SafeOpen};
 #[cfg(unix)]
 use crate::platform::{find_next_newline_at, pread_at_unix};
@@ -49,17 +51,6 @@ impl From<io::Error> for PruneError {
     }
 }
 
-
-fn p_emit_kv(out: &mut Vec<u8>, first: &mut bool, key: &[u8], val: &[u8]) {
-    if !*first {
-        out.push(b',');
-    }
-    *first = false;
-    out.push(b'"');
-    out.extend_from_slice(key);
-    out.extend_from_slice(b"\":");
-    out.extend_from_slice(val);
-}
 
 fn p_prune_ui_telemetry(sp: &[u8], out: &mut Vec<u8>) -> Option<()> {
     let mut sp_members = Vec::new();

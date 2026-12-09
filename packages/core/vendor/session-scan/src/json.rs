@@ -1061,3 +1061,125 @@ pub(crate) fn has_duplicate_or_valid_tail(trimmed: &[u8]) -> bool {
     p.skip_value(0).is_ok() || p.hit_depth_limit
 }
 
+pub(crate) fn p_emit_kv(out: &mut Vec<u8>, first: &mut bool, key: &[u8], val: &[u8]) {
+    if !*first {
+        out.push(b',');
+    }
+    *first = false;
+    out.push(b'"');
+    out.extend_from_slice(key);
+    out.extend_from_slice(b"\":");
+    out.extend_from_slice(val);
+}
+
+pub(crate) fn parse_strict_iso8601_ms(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 20 {
+        return None;
+    }
+    if b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let year = parse_ascii_digits(&b[0..4])?;
+    let month = parse_ascii_digits(&b[5..7])?;
+    let day = parse_ascii_digits(&b[8..10])?;
+    let hour = parse_ascii_digits(&b[11..13])?;
+    let minute = parse_ascii_digits(&b[14..16])?;
+    let second = parse_ascii_digits(&b[17..19])?;
+
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in_month(year, month)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return None;
+    }
+
+    let mut idx = 19usize;
+    let ms: i64 = if idx < b.len() && b[idx] == b'.' {
+        idx += 1;
+        let frac_start = idx;
+        while idx < b.len() && b[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        let frac_len = idx - frac_start;
+        match frac_len {
+            1 => parse_ascii_digits(&b[frac_start..idx])? * 100,
+            2 => parse_ascii_digits(&b[frac_start..idx])? * 10,
+            3 => parse_ascii_digits(&b[frac_start..idx])?,
+            _ => return None,
+        }
+    } else {
+        0
+    };
+
+    if idx >= b.len() {
+        return None;
+    }
+    let tz_offset_ms: i64 = if b[idx] == b'Z' {
+        if idx + 1 != b.len() {
+            return None;
+        }
+        0
+    } else if b[idx] == b'+' || b[idx] == b'-' {
+        let sign = if b[idx] == b'+' { 1i64 } else { -1i64 };
+        if idx + 6 != b.len() || b[idx + 3] != b':' {
+            return None;
+        }
+        let off_h = parse_ascii_digits(&b[idx + 1..idx + 3])?;
+        let off_m = parse_ascii_digits(&b[idx + 4..idx + 6])?;
+        if !(0..=23).contains(&off_h) || !(0..=59).contains(&off_m) {
+            return None;
+        }
+        sign * ((off_h * 60 + off_m) * 60_000)
+    } else {
+        return None;
+    };
+
+    // Howard Hinnant civil-from-days inverse (UTC days since 1970-01-01).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+
+    let utc_ms = (((days * 24 + hour) * 60 + minute) * 60 + second) * 1_000 + ms;
+    Some(utc_ms - tz_offset_ms)
+}
+
+pub(crate) fn parse_ascii_digits(b: &[u8]) -> Option<i64> {
+    if b.is_empty() {
+        return None;
+    }
+    let mut val = 0i64;
+    for &c in b {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        val = val * 10 + (c - b'0') as i64;
+    }
+    Some(val)
+}
+
+pub(crate) fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+pub(crate) fn is_leap_year(year: i64) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}

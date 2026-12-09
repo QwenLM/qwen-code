@@ -46,12 +46,13 @@
 | `src/usage.rs`         | `summarize-usage` 及同模块 Rust 单元测试                                                                                                                                                                                                                                                         |
 | `src/ledger.rs`        | `aggregate-token-ledger`、`LEDGER_SCHEMA_VERSION` 及同模块 Rust 单元测试                                                                                                                                                                                                                         |
 | `src/artifacts.rs`     | `scan-artifacts` 及同模块 Rust 单元测试                                                                                                                                                                                                                                                          |
+| `src/export.rs`        | `project-export` 流式投影及同模块 Rust 单元测试                                                                                                                                                                                                                                                  |
 | `src/pr_commands.rs`   | `scan-pr-commands` 及同模块 Rust 单元测试                                                                                                                                                                                                                                                        |
 
 依赖方向严格分层且无环：
 
 - `main.rs` -> 各子命令模块（`catalog`、`prune`、`verify_prefix`、`search`、`usage`、`ledger`、`artifacts`、`pr_commands`）及共享辅助（`platform::default_threads`、`sha256::*`）。
-- 各子命令模块仅依赖共享底座（`platform`、`json`、`sha256`）；任意两个子命令模块之间互不引用。
+- 各子命令模块仅依赖共享底座（`platform`、`json`、`sha256`）；任意两个子命令模块之间互不引用。被第二个子命令需要的辅助函数（`p_emit_kv`、`parse_strict_iso8601_ms` 及其数字/日历辅助）按原文下沉到 `json.rs`，而非跨子命令互相引用。
 - `json` 与 `sha256` 不依赖 `platform` 或任何子命令模块。
 
 ### 2. 确定性源码树 SHA-256 与构建脚本
@@ -89,9 +90,9 @@
 ## 验证计划与验收标准
 
 1. **无损拆分与全目标 Rust 编译：**
-   - 原 `qwen-session-scan.rs`（**以合并基线上的版本为准**）每一行逻辑均无损归入 12 个模块，零逻辑变更。
+   - 原 `qwen-session-scan.rs`（**以合并基线上的版本为准**）每一行逻辑均无损归入 13 个模块，零逻辑变更。
    - 全部 5 个目标（`x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`、`riscv64gc-unknown-linux-musl`、`aarch64-apple-darwin`、`x86_64-pc-windows-msvc`）均在 `-D warnings` 下通过 `cargo check --release --frozen` 与 `cargo check --release --frozen --tests`。
-   - `cargo test --release --frozen` 通过全部 18 项同模块 Rust 单元测试。
+   - `cargo test --release --frozen` 通过全部 20 项同模块 Rust 单元测试。
 2. **相对原单文件基线的 A/B 行为一致性：**
    - 用 `verify-session-scan-helper.yml` 的完整夹具矩阵对比拆分前单文件 `x64-linux` 二进制与拆分后 Cargo 模块化 `x64-linux` 二进制，覆盖全部 9 个子命令（`scan-catalog`、`scan-project-ids`、`prune-transcript`、`verify-prefix`、`search-sessions`、`scan-artifacts`、`summarize-usage`、`aggregate-token-ledger`、`scan-pr-commands`），断言输出逐字节完全一致。
 3. **Node/TS 构建、打包与单测门禁：**

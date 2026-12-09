@@ -11,6 +11,7 @@
 
 mod artifacts;
 mod catalog;
+mod export;
 mod json;
 mod ledger;
 mod platform;
@@ -25,6 +26,7 @@ use std::env;
 
 use crate::artifacts::{cmd_scan_artifacts, ArtifactScanError, DEFAULT_MAX_RETAINED_BYTES};
 use crate::catalog::{cmd_scan_catalog, cmd_scan_project_ids, DEFAULT_MAX_FILES};
+use crate::export::{cmd_project_export, ProjectExportOptions, EXPORT_MAX_LINE_BYTES_DEFAULT};
 use crate::ledger::cmd_aggregate_token_ledger;
 use crate::platform::default_threads;
 use crate::pr_commands::cmd_scan_pr_commands;
@@ -49,7 +51,7 @@ fn main() {
         return;
     }
     if args.len() < 2 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|summarize-usage|aggregate-token-ledger|scan-pr-commands|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
@@ -61,6 +63,7 @@ fn main() {
     let mut start_offset: u64 = 0;
     let mut end_offset: u64 = u64::MAX;
     let mut max_line_bytes: usize = DEFAULT_MAX_LINE_BYTES;
+    let mut has_max_line_bytes = false;
     let mut max_retained_bytes: usize = DEFAULT_MAX_RETAINED_BYTES;
     let mut query_stdin = false;
     let mut files_stdin = false;
@@ -74,6 +77,11 @@ fn main() {
     let mut expected_chunk_root: Option<String> = None;
     let mut expected_sha256: Option<String> = None;
     let mut require_trailing_newline = false;
+    let mut expected_session_id: Option<String> = None;
+    let mut expected_size: Option<u64> = None;
+    let mut expected_dev: Option<u64> = None;
+    let mut expected_ino: Option<u64> = None;
+    let mut max_bytes: Option<u64> = None;
 
     if subcmd == "summarize-usage" || subcmd == "scan-pr-commands" {
         let mut projects_dir: Option<String> = None;
@@ -145,7 +153,7 @@ fn main() {
     }
 
     if args.len() < 3 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|summarize-usage|aggregate-token-ledger|scan-pr-commands|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
@@ -188,6 +196,7 @@ fn main() {
                 i += 1;
                 if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
                     max_line_bytes = v;
+                    has_max_line_bytes = true;
                 }
             }
             "--max-retained-bytes" => {
@@ -277,6 +286,58 @@ fn main() {
             "--require-trailing-newline" => {
                 require_trailing_newline = true;
             }
+            "--expected-session-id" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) if !v.is_empty() && !v.starts_with("--") => {
+                        expected_session_id = Some(v.clone());
+                    }
+                    _ => {
+                        eprintln!("missing value for --expected-session-id");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--expected-size" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    Some(v) => expected_size = Some(v),
+                    None => {
+                        eprintln!("invalid --expected-size");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--expected-dev" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    Some(v) => expected_dev = Some(v),
+                    None => {
+                        eprintln!("invalid --expected-dev");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--expected-ino" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    Some(v) => expected_ino = Some(v),
+                    None => {
+                        eprintln!("invalid --expected-ino");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--max-bytes" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    Some(v) => max_bytes = Some(v),
+                    None => {
+                        eprintln!("invalid --max-bytes");
+                        std::process::exit(2);
+                    }
+                }
+            }
             _ => {
                 eprintln!("unknown option: {}", args[i]);
                 std::process::exit(2);
@@ -317,6 +378,44 @@ fn main() {
     {
         eprintln!("invalid --chunk-size");
         std::process::exit(2);
+    }
+
+    if subcmd != "project-export"
+        && (expected_session_id.is_some()
+            || expected_size.is_some()
+            || expected_dev.is_some()
+            || expected_ino.is_some()
+            || max_bytes.is_some())
+    {
+        eprintln!(
+            "--expected-session-id/--expected-size/--expected-dev/--expected-ino/--max-bytes are only valid for project-export"
+        );
+        std::process::exit(2);
+    }
+
+    if subcmd == "project-export" {
+        let export_max_line_bytes = if has_max_line_bytes {
+            max_line_bytes
+        } else {
+            EXPORT_MAX_LINE_BYTES_DEFAULT
+        };
+        match cmd_project_export(
+            target,
+            &ProjectExportOptions {
+                expected_session_id: expected_session_id.as_deref(),
+                expected_size,
+                expected_dev,
+                expected_ino,
+                max_bytes,
+                max_line_bytes: export_max_line_bytes,
+            },
+        ) {
+            Ok(()) => return,
+            Err(e) => {
+                eprintln!("qwen-session-scan: {}", e);
+                std::process::exit(1);
+            }
+        }
     }
 
     if subcmd == "prune-transcript" {
@@ -416,7 +515,6 @@ fn main() {
         std::process::exit(1);
     }
 }
-
 
 #[cfg(test)]
 pub(crate) mod test_support {

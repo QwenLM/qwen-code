@@ -46,12 +46,13 @@ Keeping all capabilities inside one file creates constant merge contention acros
 | `src/usage.rs`         | `summarize-usage` + collocated Rust unit tests                                                                                                                                                                                                                                                  |
 | `src/ledger.rs`        | `aggregate-token-ledger`, `LEDGER_SCHEMA_VERSION` + collocated Rust unit tests                                                                                                                                                                                                                  |
 | `src/artifacts.rs`     | `scan-artifacts` + collocated Rust unit tests                                                                                                                                                                                                                                                   |
+| `src/export.rs`        | `project-export` streaming projection + collocated Rust unit tests                                                                                                                                                                                                                              |
 | `src/pr_commands.rs`   | `scan-pr-commands` + collocated Rust unit tests                                                                                                                                                                                                                                                 |
 
 Dependency direction is strictly layered:
 
 - `main.rs` -> subcommand modules (`catalog`, `prune`, `verify_prefix`, `search`, `usage`, `ledger`, `artifacts`, `pr_commands`) + shared helpers (`platform::default_threads`, `sha256::*`).
-- Subcommand modules -> shared foundation modules (`platform`, `json`, `sha256`) only; no subcommand module imports another subcommand module.
+- Subcommand modules -> shared foundation modules (`platform`, `json`, `sha256`) only; no subcommand module imports another subcommand module. Helpers that a second subcommand needs (`p_emit_kv`, `parse_strict_iso8601_ms` and its digit/calendar helpers) are sunk into `json.rs` verbatim rather than imported across subcommands.
 - `json` and `sha256` have no dependencies on `platform` or subcommands.
 
 ### 2. Deterministic Source-Tree SHA-256 & Build Script
@@ -89,9 +90,9 @@ Dependency direction is strictly layered:
 ## Validation Plan & Acceptance Criteria
 
 1. **Lossless split & cross-target Rust compilation:**
-   - Every original line of `qwen-session-scan.rs` **as it stands at the merge base** is accounted for in the 12 extracted modules with zero logic edits.
+   - Every original line of `qwen-session-scan.rs` **as it stands at the merge base** is accounted for in the 13 extracted modules with zero logic edits.
    - `cargo check --release --frozen` and `cargo check --release --frozen --tests` pass with `-D warnings` on all five targets (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `riscv64gc-unknown-linux-musl`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`).
-   - `cargo test --release --frozen` passes all 18 collocated Rust unit tests.
+   - `cargo test --release --frozen` passes all 20 collocated Rust unit tests.
 2. **A/B behavioral parity against monolithic baseline:**
    - Run the complete fixture suite from `verify-session-scan-helper.yml` comparing the pre-split monolithic `x64-linux` binary against the newly built modular Cargo `x64-linux` binary across all nine subcommands (`scan-catalog`, `scan-project-ids`, `prune-transcript`, `verify-prefix`, `search-sessions`, `scan-artifacts`, `summarize-usage`, `aggregate-token-ledger`, `scan-pr-commands`) and verify byte-for-byte identical output.
 3. **Node/TS build, packaging, and test gates:**

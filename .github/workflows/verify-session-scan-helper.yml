@@ -20,6 +20,8 @@ on:
       - 'packages/core/src/services/usageHistoryService.ts'
       - 'packages/core/src/services/pr-command-scanner.ts'
       - 'packages/core/src/services/pr-command-scanner.test.ts'
+      - 'packages/core/src/services/session-export-scanner.ts'
+      - 'packages/core/src/services/session-export-scanner.test.ts'
       - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
   push:
     branches:
@@ -42,6 +44,8 @@ on:
       - 'packages/core/src/services/usageHistoryService.ts'
       - 'packages/core/src/services/pr-command-scanner.ts'
       - 'packages/core/src/services/pr-command-scanner.test.ts'
+      - 'packages/core/src/services/session-export-scanner.ts'
+      - 'packages/core/src/services/session-export-scanner.test.ts'
       - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
   workflow_dispatch:
 
@@ -600,6 +604,38 @@ jobs:
               const prRebuilt4 = runHelper(rebuilt, ["scan-pr-commands", "--files-stdin", "--threads", "4"], { input: prStdin, encoding: "utf8", timeout: helperTimeout });
               assert.deepEqual(parsePrFrames(prCommitted4), prByIdx, "committed scan-pr-commands --threads 4 diverges from --threads 1");
               assert.deepEqual(parsePrFrames(prRebuilt4), prByIdx, "rebuilt scan-pr-commands --threads 4 diverges from --threads 1");
+
+              // project-export parity: active-chain projection, identity/size guards, byte budgets.
+              const expId = "33333333-3333-4333-8333-333333333301";
+              const expPath = path.join(tmp, `${expId}.jsonl`);
+              fs.writeFileSync(expPath, [
+                JSON.stringify({ uuid: "u1", parentUuid: null, sessionId: expId, cwd: tmp, timestamp: "2026-12-09T00:00:00.000Z", version: "0.29.7", type: "user", message: { role: "user", parts: [{ text: "export parity" }] } }),
+                JSON.stringify({ uuid: "a1", parentUuid: "u1", sessionId: expId, cwd: tmp, timestamp: "2026-12-09T00:00:01.000Z", version: "0.29.7", type: "assistant", message: { role: "model", parts: [{ text: "reply" }] } }),
+                JSON.stringify({ uuid: "t1", parentUuid: "a1", sessionId: expId, cwd: tmp, timestamp: "2026-12-09T00:00:02.000Z", version: "0.29.7", type: "system", subtype: "ui_telemetry", systemPayload: { uiEvent: { "event.name": "qwen-code.api_response" } } }),
+              ].join("\n") + "\n");
+              const expSize = fs.statSync(expPath).size;
+              const expRaw = (bin, args) => {
+                try {
+                  return { status: 0, stdout: runHelper(bin, args, { encoding: "utf8", timeout: helperTimeout }), stderr: "" };
+                } catch (e) {
+                  return { status: e.status ?? null, stdout: e.stdout ?? "", stderr: String(e.stderr ?? "").replace(/qwen-session-scan/g, "helper") };
+                }
+              };
+              const expVariants = [
+                ["project-export", expPath],
+                ["project-export", expPath, "--expected-session-id", expId, "--expected-size", String(expSize)],
+                ["project-export", expPath, "--expected-session-id", "mismatch"],
+                ["project-export", expPath, "--expected-size", String(expSize + 1)],
+                ["project-export", expPath, "--max-bytes", "64"],
+                ["project-export", expPath, "--max-line-bytes", "32"],
+              ];
+              for (const args of expVariants) {
+                assert.deepEqual(expRaw(committed, args), expRaw(rebuilt, args), `project-export parity diverges for ${args.slice(2).join(" ")}`);
+              }
+              const expOk = expRaw(committed, ["project-export", expPath, "--expected-session-id", expId, "--expected-size", String(expSize)]);
+              assert.equal(expOk.status, 0, "project-export happy path must exit 0");
+              assert.ok(expOk.stdout.includes("export parity"), "active-chain user text must survive export");
+              assert.ok(!expOk.stdout.includes("ui_telemetry"), "internal telemetry must be stripped from export");
             } finally {
               fs.rmSync(tmp, { recursive: true, force: true });
             }
