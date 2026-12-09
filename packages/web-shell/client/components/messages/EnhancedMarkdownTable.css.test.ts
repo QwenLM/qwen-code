@@ -98,6 +98,9 @@ describe('EnhancedMarkdownTable CSS contracts', () => {
     expect(
       summaryRules.some((decls) => decls.get('font-weight') === '400'),
     ).toBe(true);
+    expect(summaryRules.find((decls) => decls.has('color'))?.get('color')).toBe(
+      'color-mix( in srgb, var(--secondary-foreground, var(--foreground)) 90%, var(--foreground) )',
+    );
   });
 
   it('draws logical horizontal and vertical grid borders while clearing trailing edges', () => {

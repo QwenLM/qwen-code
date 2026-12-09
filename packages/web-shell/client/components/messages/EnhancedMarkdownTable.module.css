@@ -114,7 +114,11 @@
 }
 
 .summary {
-  color: var(--secondary-foreground, var(--muted-foreground));
+  color: color-mix(
+    in srgb,
+    var(--secondary-foreground, var(--foreground)) 90%,
+    var(--foreground)
+  );
   font-weight: 400;
 }
 
