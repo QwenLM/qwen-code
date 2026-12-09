@@ -14,16 +14,20 @@ import { fileURLToPath } from 'node:url';
 
 import {
   CONTEXT,
+  MAX_COMPARE_DIFF_FILES,
   SIGNAL_WORKFLOW,
   approvers,
+  canonicalDiffHash,
   changesSignal,
   evaluate,
   isExcludedBot,
   parseSignalTitle,
+  preservedApprovers,
   readPermission,
   resolvePrNumber,
   runGate,
   runMergeGroup,
+  staleApprovalReviews,
 } from './approval-gate.mjs';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -1115,5 +1119,365 @@ describe('workflow wiring', () => {
         `${key} must include .github/scripts/approval-gate.test.mjs`,
       );
     }
+  });
+});
+
+describe('canonicalDiffHash & no-op sync approval preservation', () => {
+  const BASE = 'dddddddddddddddddddddddddddddddddddddddd';
+  const makeDiff = ({
+    indexRange = '1111111..2222222',
+    mode = '100644',
+    hunk = '@@ -10,4 +10,5 @@ function greet()',
+    added = '+  return "hi";',
+    extra = '',
+  } = {}) =>
+    [
+      'diff --git a/src/greet.ts b/src/greet.ts',
+      `index ${indexRange} ${mode}`,
+      '--- a/src/greet.ts',
+      '+++ b/src/greet.ts',
+      hunk,
+      ' export function greet() {',
+      '-  return "hello";',
+      added,
+      ' }',
+      extra,
+    ]
+      .filter((line) => line !== '')
+      .join('\n');
+
+  it('produces identical hashes across shifted line numbers and blob SHAs, and differs on any semantic/mode/whitespace edit', () => {
+    const before = canonicalDiffHash(makeDiff(), 1);
+    const shifted = canonicalDiffHash(
+      makeDiff({
+        indexRange: 'aaaaaaa..bbbbbbb',
+        hunk: '@@ -42,4 +48,5 @@ function greet()',
+      }),
+      1,
+    );
+    assert.ok(before);
+    assert.equal(shifted, before);
+
+    // Whitespace change, mode change, and function-header change must all differ.
+    assert.notEqual(
+      canonicalDiffHash(makeDiff({ added: '+   return "hi";' }), 1),
+      before,
+    );
+    assert.notEqual(canonicalDiffHash(makeDiff({ mode: '100755' }), 1), before);
+    assert.notEqual(
+      canonicalDiffHash(
+        makeDiff({ hunk: '@@ -42,4 +48,5 @@ function other()' }),
+        1,
+      ),
+      before,
+    );
+  });
+
+  it('fails closed on empty diffs, binary diffs, and file-count mismatches', () => {
+    assert.equal(canonicalDiffHash('', 1), null);
+    assert.equal(canonicalDiffHash(null, 1), null);
+    assert.equal(canonicalDiffHash(makeDiff(), 2), null);
+    assert.equal(
+      canonicalDiffHash(
+        'diff --git a/a.png b/a.png\nindex 111..222 100644\nBinary files a/a.png and b/a.png differ',
+        1,
+      ),
+      null,
+    );
+    assert.equal(
+      canonicalDiffHash(
+        'diff --git a/a.bin b/a.bin\nindex 111..222 100644\nGIT binary patch\nliteral 0',
+        1,
+      ),
+      null,
+    );
+  });
+
+  it('selects only non-author, non-bot latest APPROVED reviews with valid commit SHA and submitted_at', () => {
+    const reviews = [
+      {
+        ...review('alice', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+      {
+        ...review('bob', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+      {
+        ...review('bob', 'CHANGES_REQUESTED', HEAD),
+        submitted_at: '2026-12-01T10:05:00Z',
+      },
+      {
+        ...review('carol', 'APPROVED', OLD),
+      },
+      {
+        ...review('qwen-code-review-bot', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+      {
+        ...review('author', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+    ];
+    assert.deepEqual(
+      staleApprovalReviews(reviews, HEAD, 'author').map((r) => r.user.login),
+      ['alice'],
+    );
+  });
+
+  function makeSyncFixture({
+    reviews = [],
+    permissions = { alice: 'write' },
+    events = [],
+    diffs = {},
+    changedFiles = 1,
+    files = [{ filename: 'src/greet.ts' }],
+    failEvents = false,
+  } = {}) {
+    const statuses = [];
+    const compareCalls = [];
+    let eventCalls = 0;
+    const gh = (args) => {
+      const endpoint = args.find((a) => a.startsWith('repos/')) ?? '';
+      if (endpoint === 'repos/QwenLM/qwen-code/pulls/123') {
+        return JSON.stringify({
+          state: 'open',
+          head: { sha: HEAD },
+          base: { sha: BASE },
+          user: { login: 'author' },
+          changed_files: changedFiles,
+        });
+      }
+      if (endpoint.startsWith('repos/QwenLM/qwen-code/pulls/123/files')) {
+        return JSON.stringify([files]);
+      }
+      if (endpoint.startsWith('repos/QwenLM/qwen-code/pulls/123/reviews')) {
+        return JSON.stringify([reviews]);
+      }
+      if (endpoint.startsWith('repos/QwenLM/qwen-code/issues/123/events')) {
+        eventCalls += 1;
+        if (failEvents) throw new Error('HTTP 500');
+        return JSON.stringify([events]);
+      }
+      const compareMatch =
+        /^repos\/QwenLM\/qwen-code\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(
+          endpoint,
+        );
+      if (compareMatch) {
+        compareCalls.push(compareMatch[2]);
+        const value = diffs[compareMatch[2]];
+        if (value instanceof Error) throw value;
+        return value ?? '';
+      }
+      const permMatch =
+        /^repos\/QwenLM\/qwen-code\/collaborators\/([^/]+)\/permission$/.exec(
+          endpoint,
+        );
+      if (permMatch) {
+        return permissions[decodeURIComponent(permMatch[1])] ?? 'read';
+      }
+      const statusMatch =
+        /^repos\/QwenLM\/qwen-code\/statuses\/([0-9a-f]{40})$/.exec(endpoint);
+      if (statusMatch) {
+        const state = args.find((a) => a.startsWith('state='))?.slice(6);
+        const description = args
+          .find((a) => a.startsWith('description='))
+          ?.slice(12);
+        statuses.push({ sha: statusMatch[1], state, description });
+        return '{}';
+      }
+      throw new Error(`Unexpected gh endpoint: ${endpoint}`);
+    };
+    return { gh, statuses, compareCalls, getEventCalls: () => eventCalls };
+  }
+
+  it('preserves a write-access approval across a no-op main merge/rebase', () => {
+    const fx = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      events: [
+        { event: 'base_ref_changed', created_at: '2026-12-01T09:00:00Z' },
+      ],
+      diffs: {
+        [HEAD]: makeDiff({
+          indexRange: 'aaaaaaa..bbbbbbb',
+          hunk: '@@ -30,4 +30,5 @@ function greet()',
+        }),
+        [OLD]: makeDiff(),
+      },
+    });
+    const res = runGate({
+      repo: 'QwenLM/qwen-code',
+      pr: '123',
+      permissionToken: 'pat',
+      gh: fx.gh,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(res.state, 'success');
+    assert.equal(
+      res.description,
+      '1/1 non-bot approvals (preserved across no-op sync)',
+    );
+    assert.deepEqual(res.counted, ['alice']);
+    assert.equal(fx.statuses.at(-1).state, 'success');
+  });
+
+  it('rejects preservation when the diff changed, base was retargeted after approval, events fail, compare fails, or changed_files exceeds cap', () => {
+    // 1. Diff actually changed (even by one space)
+    const edited = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      diffs: {
+        [HEAD]: makeDiff({ added: '+  return "hi ";' }),
+        [OLD]: makeDiff(),
+      },
+    });
+    assert.equal(
+      runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        permissionToken: 'pat',
+        gh: edited.gh,
+        sleep: () => {},
+        log: () => {},
+      }).state,
+      'pending',
+    );
+
+    // 2. Base branch retargeted after approval
+    const retargeted = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      events: [
+        { event: 'base_ref_changed', created_at: '2026-12-01T10:00:00Z' },
+      ],
+      diffs: { [HEAD]: makeDiff(), [OLD]: makeDiff() },
+    });
+    assert.equal(
+      runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        permissionToken: 'pat',
+        gh: retargeted.gh,
+        sleep: () => {},
+        log: () => {},
+      }).state,
+      'pending',
+    );
+    assert.equal(retargeted.compareCalls.length, 0);
+
+    // 3. Issue events API fails -> fail closed without crashing runGate
+    const eventsFailed = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      failEvents: true,
+      diffs: { [HEAD]: makeDiff(), [OLD]: makeDiff() },
+    });
+    assert.equal(
+      runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        permissionToken: 'pat',
+        gh: eventsFailed.gh,
+        sleep: () => {},
+        log: () => {},
+      }).state,
+      'pending',
+    );
+
+    // 4. Compare returns HTTP 406 (diff too large) -> fail closed without retrying
+    const tooLargeErr = new Error('HTTP 406 Not Acceptable');
+    const compare406 = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      diffs: { [HEAD]: tooLargeErr, [OLD]: makeDiff() },
+    });
+    assert.equal(
+      runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        permissionToken: 'pat',
+        gh: compare406.gh,
+        sleep: () => {
+          throw new Error('must not retry HTTP 406');
+        },
+        log: () => {},
+      }).state,
+      'pending',
+    );
+
+    // 5. changed_files exceeds MAX_COMPARE_DIFF_FILES
+    assert.deepEqual(
+      preservedApprovers({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        pull: {
+          head: { sha: HEAD },
+          base: { sha: BASE },
+          user: { login: 'author' },
+          changed_files: MAX_COMPARE_DIFF_FILES + 1,
+        },
+        reviews: [
+          {
+            ...review('alice', 'APPROVED', OLD),
+            submitted_at: '2026-12-01T10:00:00Z',
+          },
+        ],
+        permissionToken: 'pat',
+        gh: () => {
+          throw new Error('must not call gh above file cap');
+        },
+      }),
+      [],
+    );
+  });
+
+  it('skips compare and events API calls when a current-head approval already satisfies the gate', () => {
+    const fx = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T09:00:00Z',
+        },
+        {
+          ...review('bob', 'APPROVED', HEAD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      permissions: { alice: 'write', bob: 'write' },
+    });
+    const res = runGate({
+      repo: 'QwenLM/qwen-code',
+      pr: '123',
+      permissionToken: 'pat',
+      gh: fx.gh,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(res.state, 'success');
+    assert.equal(res.description, '1/1 non-bot approvals');
+    assert.equal(fx.compareCalls.length, 0);
+    assert.equal(fx.getEventCalls(), 0);
   });
 });
