@@ -600,6 +600,20 @@ describe('loadOutputStyleCatalog', () => {
     );
   });
 
+  // The other half of the same sentence: with `QWEN_HOME` unset the throw
+  // surfaces even earlier, from `Storage.getGlobalQwenDir()`. Pinned so the
+  // documented scope cannot silently become false if a follow-up guards that
+  // read -- and note a guard there alone is masked by the second unguarded
+  // read in `getUserOutputStylesRoot()`, so this must not assume one site.
+  it('still throws when QWEN_HOME is unset and os.homedir() throws', async () => {
+    vi.stubEnv('QWEN_HOME', '');
+    homeDirThrows = true;
+
+    await expect(loadOutputStyleCatalog({ projectRoot })).rejects.toThrow(
+      'uv_os_homedir returned ENOBUFS',
+    );
+  });
+
   // The fail-closed half of the guard: an unreadable home must grant NOTHING.
   // The case above admits its style through the first root, so it never
   // exercises the degraded second one -- a fallback returning any non-empty
