@@ -75,7 +75,7 @@ import {
   isScheduledTaskRunSource,
 } from '@qwen-code/acp-bridge/sessionSource';
 import { isWithinRoot } from '../config/path-comparison.js';
-import { normalizeSessionIdForLookup } from '../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 import {
   resolveLinkedWorkspace,

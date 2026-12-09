@@ -13,7 +13,7 @@ import {
   SessionNotFoundError,
   type AcpSessionBridge,
 } from './acp-session-bridge.js';
-import { normalizeSessionIdForLookup } from '../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import type { SessionArchiveCoordinator } from './server/session-archive.js';
 
 export interface RequestedSessionIdTarget {
