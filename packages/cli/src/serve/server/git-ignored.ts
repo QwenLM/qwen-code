@@ -5,8 +5,47 @@
  */
 
 import { execFile } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import { setBoundedLru, statSigAsync, touchLru } from '../stat-cache-utils.js';
+
+export const GIT_IGNORED_CACHE_TTL_MS = 10_000;
+
+const MAX_REPO_CACHE_ENTRIES = 64;
+const MAX_CACHED_PATHS_PER_REPO = 1_024;
+const MAX_ANCESTOR_GITIGNORE_STATS = 128;
+const MAX_GITDIR_POINTER_BYTES = 8_192;
+const MAX_GIT_CONFIG_BYTES = 64 * 1024;
+const MAX_INCLUDE_DEPTH = 2;
+const MAX_INCLUDED_CONFIG_FILES = 16;
+const STAT_BATCH_SIZE = 32;
+
+interface GitRepoDirs {
+  repoRoot: string;
+  realCwd: string;
+  gitDir: string;
+  commonDir: string;
+}
+
+interface CachedPathVerdict {
+  ignored: boolean;
+  dirGitignoreSig: string;
+}
+
+interface RepoIgnoreCacheBucket {
+  repoFingerprint: string;
+  expiresAt: number;
+  paths: Map<string, CachedPathVerdict>;
+}
+
+const gitIgnoredCache = new Map<string, RepoIgnoreCacheBucket>();
+
+export function clearGitIgnoredCacheForTesting(): void {
+  gitIgnoredCache.clear();
+}
 
 export function isGitIgnorePaths(value: unknown): value is string[] {
   return (
@@ -26,72 +65,542 @@ export function isGitIgnorePaths(value: unknown): value is string[] {
   );
 }
 
-export async function getGitIgnoredPaths(
-  cwd: string,
-  paths: readonly string[],
-  env: NodeJS.ProcessEnv,
-  signal?: AbortSignal,
-): Promise<string[]> {
-  const requestSignal = AbortSignal.any([
-    AbortSignal.timeout(5_000),
-    ...(signal ? [signal] : []),
-  ]);
-  return collectGitIgnoredPaths(
-    paths,
-    (batch) =>
-      new Promise((resolve, reject) => {
-        const child = execFile(
-          'git',
-          [...NO_EXEC_CONFIG, 'check-ignore', '-z', '--stdin'],
-          {
-            cwd,
-            env: { ...gitEnv(env), LC_ALL: 'C' },
-            signal: requestSignal,
-            timeout: 5_000,
-            maxBuffer: 2 * 1024 * 1024,
-          },
-          (error, stdout, stderr) => {
-            if (error && (error.killed || typeof error.code !== 'number'))
-              reject(new Error('Git ignore status is unavailable'));
-            else
-              resolve({
-                exitCode: (error?.code as number) ?? 0,
-                stdout,
-                stderr,
-              });
-          },
-        );
-        child.stdin?.on('error', () => {});
-        child.stdin?.end(batch.map((entry) => `./${entry}\0`).join(''));
-      }),
-    requestSignal,
+function isCacheableRelativePath(entry: string): boolean {
+  return (
+    entry.length > 0 &&
+    entry.length <= 4096 &&
+    !entry.startsWith('/') &&
+    !/^[a-zA-Z]:/.test(entry) &&
+    !entry.includes('\\') &&
+    !entry.includes('\0') &&
+    !entry.split('/').some((part) => part === '..' || part === '.')
   );
 }
 
-export async function collectGitIgnoredPaths(
+function isWithinOrEqual(root: string, candidate: string): boolean {
+  const rel = path.relative(root, candidate);
+  return (
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+  );
+}
+
+function readEnvEntry(
+  env: Readonly<Record<string, string | undefined>>,
+  name: string,
+): { present: boolean; value: string | undefined } {
+  if (Object.prototype.hasOwnProperty.call(env, name)) {
+    return { present: true, value: env[name] };
+  }
+  if (process.platform !== 'win32') {
+    return { present: false, value: undefined };
+  }
+  const target = name.toLowerCase();
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === target) {
+      return { present: true, value: env[key] };
+    }
+  }
+  return { present: false, value: undefined };
+}
+
+function tryOsHomedir(): string | undefined {
+  try {
+    return os.homedir() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveEnvInfo(env: Readonly<Record<string, string | undefined>>): {
+  envKey: string;
+  effectiveHome: string | undefined;
+} {
+  const homeEntry = readEnvEntry(env, 'HOME');
+  const userProfileEntry =
+    process.platform === 'win32'
+      ? readEnvEntry(env, 'USERPROFILE')
+      : { present: false, value: undefined };
+  const pathEntry = readEnvEntry(env, 'PATH');
+
+  let effectiveHome: string | undefined;
+  let homeKey: string;
+  if (homeEntry.present) {
+    effectiveHome = homeEntry.value || undefined;
+    homeKey = `set:${homeEntry.value ?? ''}`;
+  } else if (userProfileEntry.present) {
+    effectiveHome = userProfileEntry.value || undefined;
+    homeKey = `win:${userProfileEntry.value ?? ''}`;
+  } else {
+    effectiveHome = tryOsHomedir();
+    homeKey = `absent:${effectiveHome ?? ''}`;
+  }
+
+  return {
+    envKey: `${homeKey}\0${pathEntry.present ? (pathEntry.value ?? '') : '<absent>'}`,
+    effectiveHome,
+  };
+}
+
+type BoundedReadResult =
+  | { kind: 'ok'; content: string }
+  | { kind: 'missing' }
+  | { kind: 'unreadable' };
+
+async function readBoundedRegularFileAsync(
+  filePath: string,
+  maxBytes: number,
+): Promise<BoundedReadResult> {
+  let handle: fs.promises.FileHandle | null = null;
+  try {
+    const flags = (fs.constants.O_RDONLY ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    handle = await fs.promises.open(filePath, flags);
+    const st = await handle.stat();
+    if (!st.isFile() || st.size > maxBytes) {
+      return { kind: 'unreadable' };
+    }
+    const buf = Buffer.allocUnsafe(maxBytes + 1);
+    let offset = 0;
+    while (offset <= maxBytes) {
+      const { bytesRead } = await handle.read(
+        buf,
+        offset,
+        maxBytes + 1 - offset,
+        offset,
+      );
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    if (offset > maxBytes) {
+      return { kind: 'unreadable' };
+    }
+    return { kind: 'ok', content: buf.toString('utf8', 0, offset) };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { kind: 'missing' };
+    }
+    return { kind: 'unreadable' };
+  } finally {
+    if (handle !== null) {
+      await handle.close().catch(() => undefined);
+    }
+  }
+}
+
+async function resolveGitDirsAsync(cwd: string): Promise<GitRepoDirs | null> {
+  let realCwd: string;
+  try {
+    realCwd = await fs.promises.realpath(cwd);
+  } catch {
+    return null;
+  }
+
+  let dir = realCwd;
+  for (;;) {
+    const dotGit = path.join(dir, '.git');
+    let st: fs.Stats | null = null;
+    try {
+      st = await fs.promises.stat(dotGit);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        return null;
+      }
+    }
+
+    if (st) {
+      if (st.isDirectory()) {
+        try {
+          await fs.promises.access(path.join(dotGit, 'HEAD'));
+          const gitDir = await fs.promises.realpath(dotGit);
+          return { repoRoot: dir, realCwd, gitDir, commonDir: gitDir };
+        } catch {
+          return null;
+        }
+      }
+      if (!st.isFile()) {
+        return null;
+      }
+      const ptr = await readBoundedRegularFileAsync(
+        dotGit,
+        MAX_GITDIR_POINTER_BYTES,
+      );
+      if (ptr.kind !== 'ok') return null;
+      const match = /^gitdir:\s*(\S[^\n]*?)(?:\r?\n|$)/m.exec(ptr.content);
+      const rawTarget = (match?.[1] ?? '').split('\0')[0]?.trim();
+      if (!rawTarget) return null;
+
+      let gitDir: string;
+      try {
+        gitDir = await fs.promises.realpath(path.resolve(dir, rawTarget));
+      } catch {
+        return null;
+      }
+
+      const commonPtr = await readBoundedRegularFileAsync(
+        path.join(gitDir, 'commondir'),
+        MAX_GITDIR_POINTER_BYTES,
+      );
+      if (commonPtr.kind === 'missing') {
+        return { repoRoot: dir, realCwd, gitDir, commonDir: gitDir };
+      }
+      if (commonPtr.kind !== 'ok') return null;
+      const firstLine = commonPtr.content
+        .split('\n', 1)[0]
+        ?.split('\0')[0]
+        ?.trim();
+      if (!firstLine) return null;
+      try {
+        const commonDir = await fs.promises.realpath(
+          path.resolve(gitDir, firstLine),
+        );
+        return { repoRoot: dir, realCwd, gitDir, commonDir };
+      } catch {
+        return null;
+      }
+    }
+
+    const parent = path.dirname(dir);
+    if (parent === dir) {
+      return null;
+    }
+    dir = parent;
+  }
+}
+
+function unquoteGitConfigValue(raw: string): string {
+  let out = '';
+  let inQuotes = false;
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i]!;
+    if (!inQuotes && (ch === '#' || ch === ';')) {
+      break;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      i += 1;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < raw.length) {
+      const next = raw[i + 1]!;
+      if (next === 'n') out += '\n';
+      else if (next === 't') out += '\t';
+      else if (next === 'b') out += '\b';
+      else out += next;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out.trim();
+}
+
+function parseGitConfigIgnoreDirectives(content: string): {
+  excludesFiles: string[];
+  includePaths: string[];
+} {
+  const excludesFiles: string[] = [];
+  const includePaths: string[] = [];
+
+  const rawLines = content.split(/\r?\n/);
+  const logicalLines: string[] = [];
+  for (let i = 0; i < rawLines.length; i += 1) {
+    let line = rawLines[i]!;
+    while (line.endsWith('\\') && i + 1 < rawLines.length) {
+      line = line.slice(0, -1) + rawLines[++i]!;
+    }
+    logicalLines.push(line);
+  }
+
+  let section = '';
+  let hasSubsection = false;
+
+  for (const rawLine of logicalLines) {
+    let rest = rawLine.trim();
+    if (!rest || rest.startsWith('#') || rest.startsWith(';')) continue;
+
+    if (rest.startsWith('[')) {
+      const closeIdx = rest.indexOf(']');
+      if (closeIdx === -1) continue;
+      const header = rest.slice(1, closeIdx).trim();
+      const spaceIdx = header.search(/\s/);
+      if (spaceIdx === -1) {
+        section = header.toLowerCase();
+        hasSubsection = false;
+      } else {
+        section = header.slice(0, spaceIdx).toLowerCase();
+        hasSubsection = true;
+      }
+      rest = rest.slice(closeIdx + 1).trim();
+      if (!rest || rest.startsWith('#') || rest.startsWith(';')) continue;
+    }
+
+    const eqIdx = rest.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = rest.slice(0, eqIdx).trim().toLowerCase();
+    const value = unquoteGitConfigValue(rest.slice(eqIdx + 1));
+    if (!value) continue;
+
+    if (section === 'core' && !hasSubsection && key === 'excludesfile') {
+      excludesFiles.push(value);
+    } else if (
+      (section === 'include' || section === 'includeif') &&
+      key === 'path'
+    ) {
+      includePaths.push(value);
+    }
+  }
+
+  return { excludesFiles, includePaths };
+}
+
+function expandGitPath(
+  rawPath: string,
+  effectiveHome: string | undefined,
+): { kind: 'ok'; resolved: string; relative: boolean } | { kind: 'bypass' } {
+  if (rawPath === '~' || rawPath.startsWith('~/')) {
+    if (!effectiveHome) return { kind: 'bypass' };
+    return {
+      kind: 'ok',
+      resolved:
+        rawPath === '~'
+          ? effectiveHome
+          : path.join(effectiveHome, rawPath.slice(2)),
+      relative: false,
+    };
+  }
+  if (rawPath.startsWith('~')) {
+    // `~otheruser/...` requires passwd lookup; fail open.
+    return { kind: 'bypass' };
+  }
+  if (path.isAbsolute(rawPath)) {
+    return { kind: 'ok', resolved: rawPath, relative: false };
+  }
+  return { kind: 'ok', resolved: rawPath, relative: true };
+}
+
+async function statPathsBounded(
+  targets: readonly string[],
+  followSymlinks: boolean,
+): Promise<Map<string, string> | null> {
+  const result = new Map<string, string>();
+  try {
+    for (let i = 0; i < targets.length; i += STAT_BATCH_SIZE) {
+      const batch = targets.slice(i, i + STAT_BATCH_SIZE);
+      const sigs = await Promise.all(
+        batch.map((filePath) => statSigAsync(filePath, followSymlinks)),
+      );
+      for (let j = 0; j < batch.length; j += 1) {
+        result.set(batch[j]!, sigs[j]!);
+      }
+    }
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+async function computeRepoFingerprint(
+  dirs: GitRepoDirs,
+  effectiveHome: string | undefined,
+): Promise<string | null> {
+  const statTargets = new Set<string>([
+    path.join(dirs.gitDir, 'index'),
+    path.join(dirs.commonDir, 'info', 'exclude'),
+    path.join(dirs.commonDir, 'info', 'sparse-checkout'),
+    path.join(dirs.commonDir, 'config'),
+  ]);
+  if (dirs.gitDir !== dirs.commonDir) {
+    statTargets.add(path.join(dirs.gitDir, 'info', 'exclude'));
+    statTargets.add(path.join(dirs.gitDir, 'info', 'sparse-checkout'));
+    statTargets.add(path.join(dirs.gitDir, 'config.worktree'));
+  }
+
+  const rootConfigs: string[] = [];
+  if (process.platform !== 'win32') {
+    rootConfigs.push('/etc/gitconfig');
+  }
+  if (effectiveHome) {
+    rootConfigs.push(
+      path.join(effectiveHome, '.gitconfig'),
+      path.join(effectiveHome, '.config', 'git', 'config'),
+    );
+    statTargets.add(path.join(effectiveHome, '.config', 'git', 'ignore'));
+  }
+  rootConfigs.push(path.join(dirs.commonDir, 'config'));
+  if (dirs.gitDir !== dirs.commonDir) {
+    rootConfigs.push(path.join(dirs.gitDir, 'config.worktree'));
+  }
+
+  const visitedConfigs = new Set<string>();
+  const queue: Array<{ filePath: string; depth: number }> = rootConfigs.map(
+    (filePath) => ({ filePath, depth: 0 }),
+  );
+  let includedCount = 0;
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const normalized = path.resolve(current.filePath);
+    if (visitedConfigs.has(normalized)) continue;
+    visitedConfigs.add(normalized);
+    statTargets.add(normalized);
+
+    const read = await readBoundedRegularFileAsync(
+      normalized,
+      MAX_GIT_CONFIG_BYTES,
+    );
+    if (read.kind === 'missing') continue;
+    if (read.kind !== 'ok') return null;
+
+    const { excludesFiles, includePaths } = parseGitConfigIgnoreDirectives(
+      read.content,
+    );
+
+    for (const rawExcludes of excludesFiles) {
+      const expanded = expandGitPath(rawExcludes, effectiveHome);
+      if (expanded.kind === 'bypass') return null;
+      if (expanded.relative) {
+        statTargets.add(path.resolve(dirs.repoRoot, expanded.resolved));
+        statTargets.add(path.resolve(dirs.realCwd, expanded.resolved));
+      } else {
+        statTargets.add(path.resolve(expanded.resolved));
+      }
+    }
+
+    for (const rawInclude of includePaths) {
+      if (
+        current.depth >= MAX_INCLUDE_DEPTH ||
+        includedCount >= MAX_INCLUDED_CONFIG_FILES
+      ) {
+        return null;
+      }
+      const expanded = expandGitPath(rawInclude, effectiveHome);
+      if (expanded.kind === 'bypass') return null;
+      const includeTarget = expanded.relative
+        ? path.resolve(path.dirname(normalized), expanded.resolved)
+        : path.resolve(expanded.resolved);
+      includedCount += 1;
+      queue.push({ filePath: includeTarget, depth: current.depth + 1 });
+    }
+  }
+
+  const sortedTargets = [...statTargets].sort();
+  const sigs = await statPathsBounded(sortedTargets, true);
+  if (!sigs) return null;
+  return sortedTargets.map((t) => `${t}=${sigs.get(t)}`).join('\n');
+}
+
+async function computeAncestorGitignoreSigs(
+  dirs: GitRepoDirs,
+  uniquePaths: readonly string[],
+): Promise<Map<string, string> | null> {
+  if (!isWithinOrEqual(dirs.repoRoot, dirs.realCwd)) {
+    return null;
+  }
+
+  const cwdAncestors: string[] = [dirs.repoRoot];
+  const relCwd = path.relative(dirs.repoRoot, dirs.realCwd);
+  if (relCwd) {
+    let cursor = dirs.repoRoot;
+    for (const segment of relCwd.split(path.sep)) {
+      if (!segment) continue;
+      cursor = path.join(cursor, segment);
+      cwdAncestors.push(cursor);
+    }
+  }
+
+  const uniqueDirs = new Set<string>(cwdAncestors);
+  const pathExtraDirs = new Map<string, string[]>();
+
+  for (const relPath of uniquePaths) {
+    if (!isCacheableRelativePath(relPath)) {
+      return null;
+    }
+    const trimmed = relPath.endsWith('/') ? relPath.slice(0, -1) : relPath;
+    const segments = trimmed.split('/');
+    const extraDirs: string[] = [];
+    let cursor = dirs.realCwd;
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      const seg = segments[i]!;
+      if (!seg) continue;
+      cursor = path.join(cursor, seg);
+      extraDirs.push(cursor);
+      uniqueDirs.add(cursor);
+      if (uniqueDirs.size > MAX_ANCESTOR_GITIGNORE_STATS) {
+        return null;
+      }
+    }
+    pathExtraDirs.set(relPath, extraDirs);
+  }
+
+  const gitignoreTargets = [...uniqueDirs].map((dir) =>
+    path.join(dir, '.gitignore'),
+  );
+  const sigs = await statPathsBounded(gitignoreTargets, false);
+  if (!sigs) return null;
+
+  const cwdSigPrefix = cwdAncestors
+    .map((dir) => sigs.get(path.join(dir, '.gitignore'))!)
+    .join('|');
+  const perPathSig = new Map<string, string>();
+  for (const relPath of uniquePaths) {
+    const extra = pathExtraDirs.get(relPath)!;
+    if (extra.length === 0) {
+      perPathSig.set(relPath, cwdSigPrefix);
+    } else {
+      const extraSigs = extra
+        .map((dir) => sigs.get(path.join(dir, '.gitignore'))!)
+        .join('|');
+      perPathSig.set(relPath, `${cwdSigPrefix}|${extraSigs}`);
+    }
+  }
+  return perPathSig;
+}
+
+type GitIgnoreQueryFn = (
   paths: readonly string[],
-  query: (
-    paths: readonly string[],
-  ) => Promise<{ exitCode: number; stdout: string; stderr: string }>,
+) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
+
+async function collectGitIgnoredPathsWithStatus(
+  paths: readonly string[],
+  query: GitIgnoreQueryFn,
   signal: AbortSignal,
   batchSize = 256,
-): Promise<string[]> {
+): Promise<{ ignored: string[]; complete: boolean }> {
   let remaining = 32;
+  let complete = true;
   const ignored = new Set<string>();
   const probe = async (batch: readonly string[]): Promise<void> => {
-    if (!batch.length || signal.aborted || remaining-- <= 0) return;
-    let result: Awaited<ReturnType<typeof query>>;
+    if (!batch.length) return;
+    if (signal.aborted || remaining-- <= 0) {
+      complete = false;
+      return;
+    }
+    let result: Awaited<ReturnType<GitIgnoreQueryFn>>;
     try {
       result = await query(batch);
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted) {
+        complete = false;
+        return;
+      }
       throw error;
+    }
+    if (signal.aborted) {
+      complete = false;
+      return;
     }
     for (const entry of result.stdout.split('\0').filter(Boolean)) {
       ignored.add(entry.replace(/^\.\//, ''));
     }
     if (result.exitCode === 0 || result.exitCode === 1) return;
-    if (result.stderr.includes('not a git repository')) return;
+    if (result.stderr.includes('not a git repository')) {
+      complete = false;
+      return;
+    }
     if (
       result.stderr.includes('beyond a symbolic link') ||
       result.stderr.includes('is in submodule')
@@ -106,7 +615,190 @@ export async function collectGitIgnoredPaths(
     throw new Error('Git ignore status is unavailable');
   };
   for (let index = 0; index < paths.length; index += batchSize) {
+    if (signal.aborted) {
+      complete = false;
+      break;
+    }
     await probe(paths.slice(index, index + batchSize));
   }
-  return [...ignored];
+  return { ignored: [...ignored], complete };
+}
+
+function createLocalGitIgnoreQuery(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  requestSignal: AbortSignal,
+): GitIgnoreQueryFn {
+  return (batch) =>
+    new Promise((resolve, reject) => {
+      const child = execFile(
+        'git',
+        [...NO_EXEC_CONFIG, 'check-ignore', '-z', '--stdin'],
+        {
+          cwd,
+          env: { ...gitEnv(env), LC_ALL: 'C' },
+          signal: requestSignal,
+          timeout: 5_000,
+          maxBuffer: 2 * 1024 * 1024,
+        },
+        (error, stdout, stderr) => {
+          if (error && (error.killed || typeof error.code !== 'number'))
+            reject(new Error('Git ignore status is unavailable'));
+          else
+            resolve({
+              exitCode: (error?.code as number) ?? 0,
+              stdout,
+              stderr,
+            });
+        },
+      );
+      child.stdin?.on('error', () => {});
+      child.stdin?.end(batch.map((entry) => `./${entry}\0`).join(''));
+    });
+}
+
+export async function getGitIgnoredPaths(
+  cwd: string,
+  paths: readonly string[],
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const requestSignal = AbortSignal.any([
+    AbortSignal.timeout(5_000),
+    ...(signal ? [signal] : []),
+  ]);
+  if (paths.length === 0 || requestSignal.aborted) {
+    return [];
+  }
+
+  const uniquePaths: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of paths) {
+    if (!seen.has(entry)) {
+      seen.add(entry);
+      uniquePaths.push(entry);
+    }
+  }
+
+  const query = createLocalGitIgnoreQuery(cwd, env, requestSignal);
+  const dirs = await resolveGitDirsAsync(cwd);
+  if (requestSignal.aborted) return [];
+  if (!dirs) {
+    return collectGitIgnoredPaths(uniquePaths, query, requestSignal);
+  }
+
+  const { envKey, effectiveHome } = resolveEnvInfo(env);
+  const [repoFingerprint, perPathSig] = await Promise.all([
+    computeRepoFingerprint(dirs, effectiveHome),
+    computeAncestorGitignoreSigs(dirs, uniquePaths),
+  ]);
+  if (requestSignal.aborted) return [];
+  if (!repoFingerprint || !perPathSig) {
+    return collectGitIgnoredPaths(uniquePaths, query, requestSignal);
+  }
+
+  const bucketKey = JSON.stringify([
+    dirs.realCwd,
+    dirs.gitDir,
+    dirs.commonDir,
+    envKey,
+  ]);
+  const now = Date.now();
+  const existing = gitIgnoredCache.get(bucketKey);
+  const validBucket =
+    existing &&
+    existing.repoFingerprint === repoFingerprint &&
+    now < existing.expiresAt
+      ? existing
+      : undefined;
+
+  const verdicts = new Map<string, boolean>();
+  const misses: string[] = [];
+
+  if (validBucket) {
+    touchLru(gitIgnoredCache, bucketKey, validBucket);
+    for (const p of uniquePaths) {
+      const cached = validBucket.paths.get(p);
+      if (cached && cached.dirGitignoreSig === perPathSig.get(p)) {
+        touchLru(validBucket.paths, p, cached);
+        verdicts.set(p, cached.ignored);
+      } else {
+        misses.push(p);
+      }
+    }
+  } else {
+    misses.push(...uniquePaths);
+  }
+
+  if (misses.length === 0) {
+    return uniquePaths.filter((p) => verdicts.get(p) === true);
+  }
+
+  const { ignored: missIgnored, complete } =
+    await collectGitIgnoredPathsWithStatus(misses, query, requestSignal);
+  const missIgnoredSet = new Set(missIgnored);
+  for (const p of misses) {
+    verdicts.set(p, missIgnoredSet.has(p));
+  }
+
+  if (complete && !requestSignal.aborted) {
+    const writeNow = Date.now();
+    const current = gitIgnoredCache.get(bucketKey);
+    let targetBucket: RepoIgnoreCacheBucket;
+    if (
+      current &&
+      current.repoFingerprint === repoFingerprint &&
+      writeNow < current.expiresAt
+    ) {
+      targetBucket = current;
+      touchLru(gitIgnoredCache, bucketKey, targetBucket);
+    } else if (
+      !current ||
+      current === existing ||
+      writeNow >= current.expiresAt
+    ) {
+      targetBucket = {
+        repoFingerprint,
+        expiresAt: writeNow + GIT_IGNORED_CACHE_TTL_MS,
+        paths: new Map(),
+      };
+      setBoundedLru(
+        gitIgnoredCache,
+        bucketKey,
+        targetBucket,
+        MAX_REPO_CACHE_ENTRIES,
+      );
+    } else {
+      return uniquePaths.filter((p) => verdicts.get(p) === true);
+    }
+
+    for (const p of misses) {
+      const dirGitignoreSig = perPathSig.get(p);
+      if (dirGitignoreSig !== undefined) {
+        setBoundedLru(
+          targetBucket.paths,
+          p,
+          { ignored: missIgnoredSet.has(p), dirGitignoreSig },
+          MAX_CACHED_PATHS_PER_REPO,
+        );
+      }
+    }
+  }
+
+  return uniquePaths.filter((p) => verdicts.get(p) === true);
+}
+
+export async function collectGitIgnoredPaths(
+  paths: readonly string[],
+  query: GitIgnoreQueryFn,
+  signal: AbortSignal,
+  batchSize = 256,
+): Promise<string[]> {
+  const { ignored } = await collectGitIgnoredPathsWithStatus(
+    paths,
+    query,
+    signal,
+    batchSize,
+  );
+  return ignored;
 }

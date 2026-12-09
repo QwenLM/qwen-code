@@ -14,8 +14,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as gitIgnored from '../server/git-ignored.js';
 import * as routeRuntime from '../workspace-route-runtime.js';
 import {
+  clearGitIgnoredCacheForTesting,
   collectGitIgnoredPaths,
   getGitIgnoredPaths,
+  GIT_IGNORED_CACHE_TTL_MS,
 } from '../server/git-ignored.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
@@ -48,6 +50,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  clearGitIgnoredCacheForTesting();
   vi.restoreAllMocks();
   await fs.rm(directory, { recursive: true, force: true });
 });
@@ -148,23 +151,36 @@ describe('workspace Git ignore query', () => {
   });
 
   it('passes the request abort signal to the Git child process', async () => {
+    const actualCp =
+      await vi.importActual<typeof import('node:child_process')>(
+        'node:child_process',
+      );
     const exec = vi.mocked(execFile);
     exec.mockClear();
     const controller = new AbortController();
+    let observedOptions: { signal?: AbortSignal; timeout?: number } | undefined;
+    exec.mockImplementationOnce(((
+      file: string,
+      args: readonly string[] | undefined,
+      options: { signal?: AbortSignal; timeout?: number } | undefined,
+      callback: Parameters<typeof execFile>[3],
+    ) => {
+      observedOptions = options;
+      expect(options?.timeout).toBe(5_000);
+      expect(options?.signal?.aborted).toBe(false);
+      const child = actualCp.execFile(file, args, options, callback);
+      controller.abort();
+      expect(options?.signal?.aborted).toBe(true);
+      return child;
+    }) as typeof execFile);
     const pending = getGitIgnoredPaths(
       repo,
       ['file.ts'],
       process.env,
       controller.signal,
     );
-    const options = exec.mock.calls.at(-1)?.[2] as unknown as
-      | { signal?: AbortSignal; timeout?: number }
-      | undefined;
-    expect(options?.timeout).toBe(5_000);
-    expect(options?.signal?.aborted).toBe(false);
-    controller.abort();
-    expect(options?.signal?.aborted).toBe(true);
     await expect(pending).resolves.toEqual([]);
+    expect(observedOptions).toBeDefined();
   });
 
   it('inherits daemon global excludes only for a parent-process runtime without a snapshot', async () => {
@@ -568,5 +584,230 @@ describe('workspace Git ignore query', () => {
       .send({ paths: ['file.tmp'] });
     expect(response.status).toBe(200);
     expect(response.body.ignoredPaths).toEqual(['file.tmp']);
+  });
+});
+
+describe('getGitIgnoredPaths caching and invalidation', () => {
+  it('serves repeated queries from cache and only queries newly unseen paths on partial overlap', async () => {
+    await fs.writeFile(path.join(repo, '.gitignore'), '*.log\n');
+    const exec = vi.mocked(execFile);
+    exec.mockClear();
+
+    const first = await getGitIgnoredPaths(
+      repo,
+      ['a.log', 'keep.ts'],
+      process.env,
+    );
+    expect(first).toEqual(['a.log']);
+    expect(exec).toHaveBeenCalledTimes(1);
+
+    // Exact repeat hits cache with zero git spawns.
+    const second = await getGitIgnoredPaths(
+      repo,
+      ['a.log', 'keep.ts'],
+      process.env,
+    );
+    expect(second).toEqual(['a.log']);
+    expect(exec).toHaveBeenCalledTimes(1);
+
+    // Overlapping batch hits cached paths and spawns git only for the miss.
+    const third = await getGitIgnoredPaths(
+      repo,
+      ['a.log', 'keep.ts', 'b.log'],
+      process.env,
+    );
+    expect(third).toEqual(['a.log', 'b.log']);
+    expect(exec).toHaveBeenCalledTimes(2);
+
+    // Subsequent repeat of the expanded batch hits cache cleanly.
+    const fourth = await getGitIgnoredPaths(
+      repo,
+      ['a.log', 'keep.ts', 'b.log'],
+      process.env,
+    );
+    expect(fourth).toEqual(['a.log', 'b.log']);
+    expect(exec).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates immediately when root .gitignore, nested .gitignore, .git/index, info/exclude, or info/sparse-checkout changes', async () => {
+    await fs.writeFile(path.join(repo, '.gitignore'), '*.log\n');
+    await fs.mkdir(path.join(repo, 'nested'));
+    const exec = vi.mocked(execFile);
+    exec.mockClear();
+
+    // 1. Root .gitignore edit
+    expect(
+      await getGitIgnoredPaths(repo, ['a.log', 'a.tmp'], process.env),
+    ).toEqual(['a.log']);
+    expect(exec).toHaveBeenCalledTimes(1);
+
+    await fs.writeFile(path.join(repo, '.gitignore'), '*.log\n*.tmp\n');
+    expect(
+      await getGitIgnoredPaths(repo, ['a.log', 'a.tmp'], process.env),
+    ).toEqual(['a.log', 'a.tmp']);
+    expect(exec).toHaveBeenCalledTimes(2);
+
+    // 2. Nested .gitignore creation invalidates only nested paths
+    expect(
+      await getGitIgnoredPaths(
+        repo,
+        ['a.log', 'nested/secret.dat'],
+        process.env,
+      ),
+    ).toEqual(['a.log']);
+    expect(exec).toHaveBeenCalledTimes(3);
+
+    await fs.writeFile(path.join(repo, 'nested/.gitignore'), '*.dat\n');
+    expect(
+      await getGitIgnoredPaths(
+        repo,
+        ['a.log', 'nested/secret.dat'],
+        process.env,
+      ),
+    ).toEqual(['a.log', 'nested/secret.dat']);
+    expect(exec).toHaveBeenCalledTimes(4);
+
+    // 3. Staging an ignored file updates .git/index and invalidates immediately
+    await fs.writeFile(path.join(repo, 'tracked.log'), 'hello\n');
+    expect(
+      await getGitIgnoredPaths(repo, ['tracked.log'], process.env),
+    ).toEqual(['tracked.log']);
+    git('add', '-f', 'tracked.log');
+    expect(
+      await getGitIgnoredPaths(repo, ['tracked.log'], process.env),
+    ).toEqual([]);
+
+    // 4. .git/info/exclude edit invalidates immediately
+    const excludePath = path.join(repo, '.git', 'info', 'exclude');
+    expect(
+      await getGitIgnoredPaths(repo, ['local.exclude'], process.env),
+    ).toEqual([]);
+    await fs.appendFile(excludePath, '\n*.exclude\n');
+    expect(
+      await getGitIgnoredPaths(repo, ['local.exclude'], process.env),
+    ).toEqual(['local.exclude']);
+
+    // 5. .git/info/sparse-checkout edit invalidates the repo bucket immediately
+    const callsBeforeSparse = exec.mock.calls.length;
+    expect(
+      await getGitIgnoredPaths(repo, ['local.exclude'], process.env),
+    ).toEqual(['local.exclude']);
+    expect(exec.mock.calls.length).toBe(callsBeforeSparse);
+
+    await fs.writeFile(
+      path.join(repo, '.git', 'info', 'sparse-checkout'),
+      '/*\n',
+    );
+    expect(
+      await getGitIgnoredPaths(repo, ['local.exclude'], process.env),
+    ).toEqual(['local.exclude']);
+    expect(exec.mock.calls.length).toBe(callsBeforeSparse + 1);
+  });
+
+  it('invalidates on core.excludesFile edits, [include] config edits, worktree config.worktree edits, and isolates HOME envs', async () => {
+    const homeA = path.join(directory, 'home-a');
+    const homeB = path.join(directory, 'home-b');
+    await fs.mkdir(homeA);
+    await fs.mkdir(homeB);
+    const includedCfg = path.join(homeA, 'extra.gitconfig');
+    const excludesA = path.join(homeA, 'global-excludes');
+    await fs.writeFile(excludesA, '*.alpha\n');
+    await fs.writeFile(includedCfg, `[core]\nexcludesFile = ${excludesA}\n`);
+    await fs.writeFile(
+      path.join(homeA, '.gitconfig'),
+      `[include]\npath = ${includedCfg}\n`,
+    );
+
+    const envA = { ...process.env, HOME: homeA };
+    const envB = { ...process.env, HOME: homeB };
+    const exec = vi.mocked(execFile);
+    exec.mockClear();
+
+    expect(await getGitIgnoredPaths(repo, ['x.alpha', 'x.beta'], envA)).toEqual(
+      ['x.alpha'],
+    );
+    expect(exec).toHaveBeenCalledTimes(1);
+
+    // Different HOME does not share cache with envA.
+    expect(await getGitIgnoredPaths(repo, ['x.alpha', 'x.beta'], envB)).toEqual(
+      [],
+    );
+    expect(exec).toHaveBeenCalledTimes(2);
+
+    // Cache hit for envA before editing excludesA.
+    expect(await getGitIgnoredPaths(repo, ['x.alpha', 'x.beta'], envA)).toEqual(
+      ['x.alpha'],
+    );
+    expect(exec).toHaveBeenCalledTimes(2);
+
+    // Editing the [include]-referenced core.excludesFile invalidates immediately.
+    await fs.writeFile(excludesA, '*.alpha\n*.beta\n');
+    expect(await getGitIgnoredPaths(repo, ['x.alpha', 'x.beta'], envA)).toEqual(
+      ['x.alpha', 'x.beta'],
+    );
+    expect(exec).toHaveBeenCalledTimes(3);
+
+    // Linked worktree with its own config.worktree and index invalidates cleanly.
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Test');
+    git('config', 'extensions.worktreeConfig', 'true');
+    await fs.writeFile(path.join(repo, 'base.txt'), 'ok\n');
+    git('add', 'base.txt');
+    git('commit', '--quiet', '-m', 'init');
+    const wt = path.join(directory, 'wt');
+    git('worktree', 'add', '--quiet', '--detach', wt);
+    const wtExcludes = path.join(directory, 'wt-excludes');
+    await fs.writeFile(wtExcludes, '*.wt\n');
+
+    expect(await getGitIgnoredPaths(wt, ['item.wt'], envB)).toEqual([]);
+    execFileSync(
+      'git',
+      ['config', '--worktree', 'core.excludesFile', wtExcludes],
+      { cwd: wt },
+    );
+    expect(await getGitIgnoredPaths(wt, ['item.wt'], envB)).toEqual([
+      'item.wt',
+    ]);
+  });
+
+  it('does not cache aborted queries and re-queries after TTL expiration', async () => {
+    const actualCp =
+      await vi.importActual<typeof import('node:child_process')>(
+        'node:child_process',
+      );
+    await fs.writeFile(path.join(repo, '.gitignore'), '*.log\n');
+    const exec = vi.mocked(execFile);
+    exec.mockClear();
+
+    const controller = new AbortController();
+    exec.mockImplementationOnce(((
+      file: string,
+      args: readonly string[] | undefined,
+      options: { signal?: AbortSignal; timeout?: number } | undefined,
+      callback: Parameters<typeof execFile>[3],
+    ) => {
+      const child = actualCp.execFile(file, args, options, callback);
+      controller.abort();
+      return child;
+    }) as typeof execFile);
+    expect(
+      await getGitIgnoredPaths(repo, ['a.log'], process.env, controller.signal),
+    ).toEqual([]);
+
+    // Next non-aborted query must NOT observe a cached empty verdict.
+    expect(await getGitIgnoredPaths(repo, ['a.log'], process.env)).toEqual([
+      'a.log',
+    ]);
+
+    const callsAfterWarm = exec.mock.calls.length;
+    const realNow = Date.now;
+    const baseTime = realNow();
+    vi.spyOn(Date, 'now').mockReturnValue(
+      baseTime + GIT_IGNORED_CACHE_TTL_MS + 1,
+    );
+    expect(await getGitIgnoredPaths(repo, ['a.log'], process.env)).toEqual([
+      'a.log',
+    ]);
+    expect(exec.mock.calls.length).toBe(callsAfterWarm + 1);
   });
 });

@@ -38,7 +38,10 @@ import {
   writeState,
   type AutofixPrState,
 } from '../../commands/autofix-pr/state.js';
+import * as autofixPrStatus from '../../commands/autofix-pr/status.js';
 import {
+  AUTOFIX_PR_WATCHES_CACHE_TTL_MS,
+  clearAutofixPrWatchesCacheForTesting,
   listAutofixPrWatches,
   MAX_AUTOFIX_PR_WATCHES_BATCH_WORKSPACES,
   registerAutofixPrWatchesRoutes,
@@ -108,6 +111,8 @@ describe('autofix-pr watch routes', () => {
   });
 
   afterEach(() => {
+    clearAutofixPrWatchesCacheForTesting();
+    vi.restoreAllMocks();
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -602,6 +607,7 @@ describe('autofix-pr watch routes', () => {
 
       // (2) A joiner whose workspace generation closes during the shared scan
       // rejects via post-await `assertGenerationOpen`, while the owner succeeds.
+      clearAutofixPrWatchesCacheForTesting();
       const ownerCall = listAutofixPrWatches(root);
       await thirdStartedPromise;
       let joinerChecks = 0;
@@ -950,6 +956,7 @@ describe('autofix-pr watch routes', () => {
       });
 
       // If every member of a clone closes mid-flight, the clone is omitted.
+      clearAutofixPrWatchesCacheForTesting();
       const allClosingGuard = createWorkspaceGenerationGuard();
       vouchSpy.mockImplementationOnce(async (roots) => {
         allClosingGuard.close();
@@ -1144,6 +1151,7 @@ describe('autofix-pr watch routes', () => {
 
       // 2. Post-cloneWorktreesOf closure: guard closes while git runs → skips
       // vouchedScanRootsAsync completely (0 scan calls).
+      clearAutofixPrWatchesCacheForTesting();
       const postGitGuard = createWorkspaceGenerationGuard();
       const vouchSpy2 = vi.spyOn(autofixPrState, 'vouchedScanRootsAsync');
       const parseSpy2 = vi
@@ -1180,6 +1188,7 @@ describe('autofix-pr watch routes', () => {
 
       // 3. Shared scan rejection: closed sibling gets 503 while still-open
       // sibling gets 500 autofix_pr_watches_failed.
+      clearAutofixPrWatchesCacheForTesting();
       const openGuard = createWorkspaceGenerationGuard();
       const closedOnErrGuard = createWorkspaceGenerationGuard();
       const vouchSpy3 = vi
@@ -1220,6 +1229,7 @@ describe('autofix-pr watch routes', () => {
       // records available:true while Group B is still scanning; Group A then
       // closes before Group B resolves -> Group A is rewritten to 503 and its
       // unreferenced clone is pruned from `clones` while Group B succeeds.
+      clearAutofixPrWatchesCacheForTesting();
       const groupAGuard = createWorkspaceGenerationGuard();
       const groupBGuard = createWorkspaceGenerationGuard();
       const origVouch = autofixPrState.vouchedScanRootsAsync;
@@ -1328,4 +1338,202 @@ describe('autofix-pr watch routes', () => {
       }
     },
   );
+
+  it('caches sequential listAutofixPrWatches and POST /autofix-pr/watches polls without re-running git worktree list, vouching, or sync runStatus', async () => {
+    const linked = join(dirname(root), `${basename(root)}-cache-hit`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const vouchSpy = vi.spyOn(autofixPrState, 'vouchedScanRootsAsync');
+    const syncRunStatusSpy = vi.spyOn(autofixPrStatus, 'runStatus');
+    try {
+      // Cold poll populates cache asynchronously without touching sync runStatus.
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(vouchSpy).toHaveBeenCalledTimes(1);
+      expect(syncRunStatusSpy).not.toHaveBeenCalled();
+
+      // Sequential polls from primary and sibling hit cache with 0 git or scan calls.
+      const second = await listAutofixPrWatches(root);
+      const fromSibling = await listAutofixPrWatches(linked);
+      expect(second.watches.map((w) => w.pr)).toEqual([7]);
+      expect(fromSibling.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(vouchSpy).toHaveBeenCalledTimes(1);
+
+      // Batch POST /autofix-pr/watches also hits the shared clone cache.
+      const app = express();
+      app.use(express.json());
+      registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+        workspaceRegistry: createWorkspaceRegistry([
+          runtime('primary', root, true),
+          runtime('linked', linked, true),
+        ]),
+      });
+      const res = await request(app)
+        .post('/autofix-pr/watches')
+        .send({ workspaces: ['primary', 'linked'] });
+      expect(res.status).toBe(200);
+      expect(res.body.workspaces).toMatchObject([
+        { workspace: 'primary', available: true, cloneKey: root },
+        { workspace: 'linked', available: true, cloneKey: root },
+      ]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(vouchSpy).toHaveBeenCalledTimes(1);
+      expect(syncRunStatusSpy).not.toHaveBeenCalled();
+
+      // Even on a cache hit, a closed generation still throws immediately.
+      const closedGuard = createWorkspaceGenerationGuard();
+      closedGuard.close();
+      await expect(
+        listAutofixPrWatches(root, () => closedGuard.assertOpen()),
+      ).rejects.toBeInstanceOf(WorkspaceGenerationClosedError);
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  it('invalidates cached watches immediately on watch-file edits, worktree changes, worktreePath creation/removal, and TTL expiry', async () => {
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const vouchSpy = vi.spyOn(autofixPrState, 'vouchedScanRootsAsync');
+
+    // Warm cache.
+    const initial = await listAutofixPrWatches(root);
+    expect(initial.watches[0]).toMatchObject({
+      pr: 7,
+      pushes: 2,
+      worktreeExists: false,
+      lastCheck: null,
+      fix: null,
+    });
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    expect(vouchSpy).toHaveBeenCalledTimes(1);
+
+    // 1. State file edit invalidates immediately.
+    writeState(paths.statePath, watchState({ pushCount: 5 }));
+    const afterStateEdit = await listAutofixPrWatches(root);
+    expect(afterStateEdit.watches[0]?.pushes).toBe(5);
+    expect(parseSpy).toHaveBeenCalledTimes(2);
+
+    // 2. Creating checkedPath invalidates immediately.
+    writeFileSync(paths.checkedPath, '');
+    const afterChecked = await listAutofixPrWatches(root);
+    expect(afterChecked.watches[0]?.lastCheck).not.toBeNull();
+    expect(parseSpy).toHaveBeenCalledTimes(3);
+
+    // 3. Creating watch worktreePath flips worktreeExists immediately.
+    mkdirSync(paths.worktreePath, { recursive: true });
+    const afterWtCreated = await listAutofixPrWatches(root);
+    expect(afterWtCreated.watches[0]?.worktreeExists).toBe(true);
+    expect(parseSpy).toHaveBeenCalledTimes(4);
+
+    // Removing watch worktreePath flips worktreeExists back immediately.
+    rmSync(paths.worktreePath, { recursive: true, force: true });
+    const afterWtRemoved = await listAutofixPrWatches(root);
+    expect(afterWtRemoved.watches[0]?.worktreeExists).toBe(false);
+    expect(parseSpy).toHaveBeenCalledTimes(5);
+
+    // 4. Adding a linked worktree changes `.git/worktrees` and invalidates immediately.
+    const linked = join(dirname(root), `${basename(root)}-wt-inv`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    try {
+      await listAutofixPrWatches(root);
+      expect(parseSpy).toHaveBeenCalledTimes(6);
+
+      // Creating a watch in the new linked worktree invalidates via `.qwen/tmp`.
+      const linkedTmp = join(linked, '.qwen', 'tmp');
+      mkdirSync(linkedTmp, { recursive: true });
+      writeFileSync(
+        join(linkedTmp, 'autofix-pr-42-state.json'),
+        JSON.stringify(
+          watchState({
+            prNumber: 42,
+            branch: autofixPrPaths(linked, 42).branch,
+            worktreePath: autofixPrPaths(linked, 42).worktreePath,
+          }),
+        ),
+      );
+      const afterNewSiblingWatch = await listAutofixPrWatches(root);
+      expect(afterNewSiblingWatch.watches.map((w) => w.pr)).toEqual([7, 42]);
+      expect(parseSpy).toHaveBeenCalledTimes(7);
+
+      // 5. Fixing an unreadable state file in-place invalidates immediately.
+      const brokenPath = join(
+        dirname(paths.statePath),
+        'autofix-pr-99-state.json',
+      );
+      writeFileSync(brokenPath, '{not json');
+      const withBroken = await listAutofixPrWatches(root);
+      expect(withBroken.unreadable?.map((u) => u.pr)).toEqual([99]);
+      expect(parseSpy).toHaveBeenCalledTimes(8);
+
+      writeState(
+        brokenPath,
+        watchState({
+          prNumber: 99,
+          branch: autofixPrPaths(root, 99).branch,
+          worktreePath: autofixPrPaths(root, 99).worktreePath,
+        }),
+      );
+      const afterFixed = await listAutofixPrWatches(root);
+      expect(afterFixed.unreadable).toBeUndefined();
+      expect(afterFixed.watches.map((w) => w.pr)).toEqual([7, 42, 99]);
+      expect(parseSpy).toHaveBeenCalledTimes(9);
+
+      // 6. TTL expiry forces a fresh scan even when nothing on disk changed.
+      const realNow = Date.now;
+      const baseTime = realNow();
+      vi.spyOn(Date, 'now').mockReturnValue(
+        baseTime + AUTOFIX_PR_WATCHES_CACHE_TTL_MS + 1,
+      );
+      await listAutofixPrWatches(root);
+      expect(parseSpy).toHaveBeenCalledTimes(10);
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  it('recomputes now, checkedRecently, and fix.fresh dynamically on cache hits', async () => {
+    const baseMs = Date.parse('2026-12-09T12:00:00.000Z');
+    let clock = baseMs;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+    // checkedPath was touched almost 2 * every (4 minutes) ago: still recent
+    // at baseMs, stale 5 seconds later (within the 10 s cache TTL).
+    writeFileSync(paths.checkedPath, '');
+    const checkedTime = new Date(baseMs - (4 * 60_000 - 2_000));
+    utimesSync(paths.checkedPath, checkedTime, checkedTime);
+
+    // fixPath was refreshed 88 seconds ago (FIX_FRESH_MS = 90 s): fresh at
+    // baseMs, stale 5 seconds later (still within the 10 s cache TTL).
+    writeFileSync(
+      paths.fixPath,
+      JSON.stringify({
+        version: 1,
+        attempt: '0123456789ab',
+        task: 'feedc0ffee12',
+        head: HEAD,
+        startedAt: new Date(baseMs - 100_000).toISOString(),
+      }),
+    );
+    const fixTime = new Date(baseMs - 88_000);
+    utimesSync(paths.fixPath, fixTime, fixTime);
+
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const first = await listAutofixPrWatches(root);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    expect(first.now).toBe('2026-12-09T12:00:00.000Z');
+    expect(first.watches[0]?.checkedRecently).toBe(true);
+    expect(first.watches[0]?.fix?.fresh).toBe(true);
+
+    // Advance clock by 5 s (still within 10 s cache TTL -> cache hit, 0 git calls).
+    clock = baseMs + 5_000;
+    const second = await listAutofixPrWatches(root);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    expect(second.now).toBe('2026-12-09T12:00:05.000Z');
+    expect(second.watches[0]?.checkedRecently).toBe(false);
+    expect(second.watches[0]?.fix?.fresh).toBe(false);
+  });
 });
