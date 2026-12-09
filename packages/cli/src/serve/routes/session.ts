@@ -7267,7 +7267,7 @@ export function registerSessionRoutes(
                 runtime.bridge.setSessionWorktree(targetSessionId, worktree);
                 restored.currentCwd = changed.newCwd;
                 restored.worktree = worktree;
-                if (!res.writable) {
+                if (isClientDisconnected(res)) {
                   await releaseRestored();
                   return;
                 }
@@ -7445,12 +7445,12 @@ export function registerSessionRoutes(
               .killSession(restored.sessionId, { requireZeroAttaches: true })
               .catch(() => false);
           };
-          if (!res.writable) {
+          if (isClientDisconnected(res)) {
             void releaseLiveBranch();
             return;
           }
         }
-        if (!res.writable) return;
+        if (isClientDisconnected(res)) return;
         // Branch/side-task responses carry the same replay snapshot shape as
         // load; apply the same redaction (#9234). The helper returns its
         // input unchanged when no replay arrays are present (checkpoint
@@ -7513,7 +7513,7 @@ export function registerSessionRoutes(
           }
           throw error;
         }
-        if (!res.writable) {
+        if (isClientDisconnected(res)) {
           if (!result.attached) {
             runtime.bridge
               .killSession(result.sessionId, { requireZeroAttaches: true })

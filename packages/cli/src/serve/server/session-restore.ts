@@ -525,7 +525,10 @@ export async function restoreSessionCore(options: {
   clientId: string | undefined;
   approvalMode: ApprovalMode | undefined;
   restoreSource: { sourceType?: string; sourceId?: string };
-  /** True once the caller no longer wants the result (HTTP: `!res.writable`). */
+  /**
+   * True once the caller no longer wants the result. HTTP callers pass
+   * `isClientDisconnected(res)`; `!res.writable` never flips on a disconnect.
+   */
   isCancelled: () => boolean;
   /** HTTP telemetry sink; an in-process caller has none. */
   onWorkspaceResolved?: (workspaceCwd: string) => void;
@@ -933,9 +936,10 @@ export async function restoreSessionCore(options: {
       throw error;
     }
     // Mirror the `POST /session` disconnect-cleanup path (see the
-    // long comment above the matching `if (!res.writable)` there
-    // for the rationale around `res.writable` vs `req.aborted` /
-    // `req.destroyed`, plus the `requireZeroAttaches` race
+    // long comment above the matching `if (isClientDisconnected(res))`
+    // there for why `res.writable` is the wrong signal and why
+    // `req.aborted` / `req.destroyed` do not work either, plus the
+    // `requireZeroAttaches` race
     // and the attach-rollback case). Restore needs the
     // same cleanup because a client that disconnects during a
     // multi-second `session/load` would otherwise leave a freshly
