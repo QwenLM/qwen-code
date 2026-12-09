@@ -1803,6 +1803,13 @@ export function registerSessionRoutes(
       });
       return;
     }
+    const exportAbort = new AbortController();
+    const onResponseClose = (): void => {
+      if (!res.writableEnded) {
+        exportAbort.abort();
+      }
+    };
+    res.once('close', onResponseClose);
     try {
       const result = await archiveCoordinator.runSharedMany([sessionId], () =>
         (async () => {
@@ -1838,11 +1845,12 @@ export function registerSessionRoutes(
               config: { getChannel: () => deps.exportChannel ?? 'daemon' },
               worktreeRoot,
               preferStream: true,
+              signal: exportAbort.signal,
             });
           });
         })(),
       );
-      if (!result) return;
+      if (!result || exportAbort.signal.aborted) return;
       const filename = result.filename.replace(/["\\\r\n]/g, '_');
       res
         .status(200)
@@ -1852,6 +1860,9 @@ export function registerSessionRoutes(
         .set('Content-Disposition', `attachment; filename="${filename}"`);
       await writeSessionExportBody(res, result);
     } catch (err) {
+      if (exportAbort.signal.aborted) {
+        return;
+      }
       if (res.headersSent) {
         if (!res.destroyed && !res.writableEnded) {
           res.end();
@@ -1873,6 +1884,8 @@ export function registerSessionRoutes(
           ? { workspaceCwd: target.runtime?.workspaceCwd }
           : {}),
       });
+    } finally {
+      res.off('close', onResponseClose);
     }
   };
 

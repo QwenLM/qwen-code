@@ -10,6 +10,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  ARTIFACT_RECORD_SUBTYPES,
+  KNOWN_RECORD_SUBTYPES,
+  NON_CONVERSATION_RECORD_SUBTYPES,
+} from '../utils/transcript-records.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import {
   getRustExportProjectionMinBytes,
@@ -450,55 +455,8 @@ describe('session-export-scanner', () => {
     });
 
     it('accepts every known transcript subtype without falling back to unknown_subtype', async () => {
-      const knownSubtypes = [
-        'chat_compression',
-        'memory_catalog_snapshot',
-        'permission_context_snapshot',
-        'slash_command',
-        'session_clear',
-        'ui_telemetry',
-        'at_command',
-        'attribution_snapshot',
-        'notification',
-        'background_task_completed',
-        'background_notification_delivery',
-        'cron',
-        'mid_turn_user_message',
-        'realtime_message',
-        'custom_title',
-        'parent_session',
-        'rewind',
-        'agent_bootstrap',
-        'agent_launch_prompt',
-        'agent_retry',
-        'agent_session_ready',
-        'file_history_snapshot',
-        'session_source',
-        'session_model',
-        'omni_recall',
-        'session_execution_engine',
-        'session_sources_snapshot',
-        'generated_ui_state',
-        'session_approval_mode',
-        'session_workflow_mode',
-        'branch_checkpoint',
-        'goal_state',
-        'goal_runtime',
-        'goal_turn_end',
-        'code_mode_tool_result',
-        'tool_loop_end',
-        'turn_result',
-        'turn_attempt',
-        'user_text_elements',
-        'agent_mention',
-        'agent_message',
-        'session_artifact_event',
-        'session_artifact_snapshot',
-        'managed_session_header_v1',
-        'managed_session_event_v1',
-        'managed_session_commit_v1',
-        'managed_session_snapshot_base_v1',
-      ];
+      const knownSubtypes = Array.from(KNOWN_RECORD_SUBTYPES);
+      expect(knownSubtypes.length).toBeGreaterThanOrEqual(40);
       const filePath = path.join(tmpDir, 'all-subtypes.jsonl');
       const lines: string[] = [
         JSON.stringify({
@@ -515,16 +473,9 @@ describe('session-export-scanner', () => {
         const sub = knownSubtypes[i]!;
         const uuid = `sub-${i}`;
         const isCodeMode = sub === 'code_mode_tool_result';
-        const isNonConv = [
-          'session_artifact_event',
-          'session_artifact_snapshot',
-          'session_sources_snapshot',
-          'generated_ui_state',
-          'managed_session_header_v1',
-          'managed_session_event_v1',
-          'managed_session_commit_v1',
-          'managed_session_snapshot_base_v1',
-        ].includes(sub);
+        const isNonConv =
+          NON_CONVERSATION_RECORD_SUBTYPES.has(sub) ||
+          ARTIFACT_RECORD_SUBTYPES.has(sub);
         lines.push(
           JSON.stringify({
             uuid,
@@ -624,5 +575,38 @@ describe('session-export-scanner', () => {
       onRecord: () => {},
     });
     expect(nonzero).toEqual({ status: 'fallback', reason: 'nonzero_exit' });
+
+    // Mid-chunk abort stops immediately before processing remaining buffered lines
+    const abortController = new AbortController();
+    let killCount = 0;
+    setSessionExportScanSpawnForTesting((() => {
+      const proc = makeFakeChild(
+        'h\t{"version":1,"sessionId":"s1","firstCwd":null,"firstTimestamp":"2026-12-09T00:00:00.000Z","excludedInternalSystemCount":0,"activeRecordCount":3,"emittedRecordCount":3,"fileSize":100}\n' +
+          'r\t{"uuid":"u1"}\n' +
+          'r\t{"uuid":"u2"}\n' +
+          'r\t{"uuid":"u3"}\n' +
+          't\t{"status":"ok"}\n',
+      );
+      const origKill = proc.kill;
+      proc.kill = vi.fn((...args: Parameters<typeof origKill>) => {
+        killCount += 1;
+        return origKill(...args);
+      });
+      return proc;
+    }) as unknown as SessionExportScanSpawn);
+    const seenOnAbort: string[] = [];
+    const abortedOutcome = await streamProjectedSessionExport({
+      filePath: '/tmp/fake.jsonl',
+      sessionId: 's1',
+      signal: abortController.signal,
+      onHeader: () => true,
+      onRecord: (r) => {
+        seenOnAbort.push(r.uuid);
+        abortController.abort();
+      },
+    });
+    expect(abortedOutcome).toEqual({ status: 'aborted' });
+    expect(seenOnAbort).toEqual(['u1']);
+    expect(killCount).toBeGreaterThanOrEqual(1);
   });
 });

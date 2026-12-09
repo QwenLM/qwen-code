@@ -429,10 +429,18 @@ export async function streamProjectedSessionExport(
     let pendingBytes = 0;
 
     outer: for await (const rawChunk of child.stdout) {
+      if (aborted || timedOut) {
+        stopChild();
+        break outer;
+      }
       watchdog.reset();
       const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
       let cursor = 0;
       while (cursor < buf.length) {
+        if (aborted || timedOut) {
+          stopChild();
+          break outer;
+        }
         const nl = buf.indexOf(0x0a, cursor);
         if (nl === -1) {
           const seg = buf.subarray(cursor);
