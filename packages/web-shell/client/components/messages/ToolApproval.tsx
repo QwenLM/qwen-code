@@ -39,6 +39,7 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import { MachineText } from '../ui/machine-text';
+import { useLocalOnlyApproval } from '../../daemon/session/local-only-approvals';
 
 interface ToolApprovalProps {
   request: PermissionRequest;
@@ -284,6 +285,9 @@ export function ToolApproval({
   workspaceCwd: workspaceCwdProp,
 }: ToolApprovalProps) {
   const { t } = useI18n();
+  const localOnly = useLocalOnlyApproval(request.id);
+  // After a refusal only a cancel gets through from here; Reject sends one.
+  const onlyCancel = localOnly === 'refused';
   const runtimeWorkspaceCwd = useOptionalWorkspaceRuntime()?.workspaceCwd;
   const workspaceCwd = workspaceCwdProp ?? runtimeWorkspaceCwd;
   const isAgent = isAgentTool(request.toolName);
@@ -484,6 +488,14 @@ export function ToolApproval({
   const confirm = useCallback(
     (optionId: string) => {
       if (disabled || submittedRef.current) return;
+      let choice = optionId;
+      if (onlyCancel) {
+        const option = requestRef.current.options.find(
+          (entry) => entry.id === optionId,
+        );
+        if (!option || !isRejectOption(option)) return;
+        choice = '';
+      }
       submittedRef.current = true;
       const requestId = requestRef.current.id;
       if (isGoal) {
@@ -499,13 +511,13 @@ export function ToolApproval({
         }
       };
       try {
-        const submission = onConfirm(requestId, optionId);
+        const submission = onConfirm(requestId, choice);
         if (submission) void submission.catch(onFailure);
       } catch {
         onFailure();
       }
     },
-    [onConfirm, disabled, isGoal],
+    [onConfirm, disabled, isGoal, onlyCancel],
   );
 
   const focusOption = useCallback((index: number) => {
@@ -742,7 +754,7 @@ export function ToolApproval({
             : styles.optionSecondary
         }`}
         data-web-shell-permission-option
-        disabled={actionsDisabled}
+        disabled={actionsDisabled || (onlyCancel && !isRejectOption(option))}
         data-option-id={option.id}
         tabIndex={isSelected ? 0 : -1}
         role={hasApprovalMenu ? undefined : 'radio'}
@@ -885,6 +897,19 @@ export function ToolApproval({
         {questionText}
       </div>
 
+      {localOnly && (
+        <div
+          className={styles.localOnly}
+          role={localOnly === 'refused' ? 'alert' : undefined}
+        >
+          {t(
+            localOnly === 'refused'
+              ? 'approval.localOnly.refused'
+              : 'approval.localOnly.hint',
+          )}
+        </div>
+      )}
+
       {isGoal && (
         <div className={styles.goalFeedback}>
           {submissionFailed ? (
@@ -932,7 +957,7 @@ export function ToolApproval({
                 <DropdownMenuTrigger
                   ref={directOptions.length === 0 ? menuTriggerRef : undefined}
                   className={`${styles.option} ${styles.optionPrimary} ${styles.menuTrigger}`}
-                  disabled={actionsDisabled}
+                  disabled={actionsDisabled || onlyCancel}
                   aria-label={approvalMenuLabel}
                 >
                   {!primaryOption && approvalMenuLabel}

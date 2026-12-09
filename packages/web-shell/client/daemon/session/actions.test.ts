@@ -25,6 +25,7 @@ import {
   resolveCreateWatchdogTimeoutMs,
   resolveSessionRestoreTimeouts,
 } from './actions';
+import { wasRefusedLocalOnly } from './local-only-approvals';
 import { applyConfigOptions, updateConnectionFromDaemonEvent } from './mappers';
 import {
   observeSessionConfig,
@@ -10711,6 +10712,35 @@ describe('sendPrompt idempotent admission auto-retry', () => {
 
     expect(store.dispatch).not.toHaveBeenCalled();
     expect(restartEventStream).toHaveBeenCalledWith('session-404');
+  });
+
+  it('remembers a vote the daemon refuses because it takes approvals only locally', async () => {
+    const session = Object.assign(createMockSession('session-local-only'), {
+      respondToSessionPermission: vi.fn(async () => {
+        throw new DaemonHttpError(
+          403,
+          {
+            error: 'refused',
+            code: 'permission_forbidden',
+            reason: 'remote_not_allowed',
+          },
+          'refused',
+        );
+      }),
+    });
+    const { actions } = createActionsHarness({
+      session,
+      connection: {
+        status: 'connected',
+        sessionId: 'session-local-only',
+        workspaceCwd: '/workspace',
+      },
+    });
+
+    await expect(
+      actions.submitPermission('ask-local-only', 'proceed'),
+    ).rejects.toThrow('refused');
+    expect(wasRefusedLocalOnly('ask-local-only')).toBe(true);
   });
 
   it('records accepted permission without local dispatch while SSE is live and skips local resolve on session switch', async () => {
