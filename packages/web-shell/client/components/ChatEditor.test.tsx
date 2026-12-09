@@ -7797,6 +7797,27 @@ describe('ChatEditor mobile composer actions', () => {
         ),
       );
 
+      // Prop-driven row unmount (first send) with the MODEL trigger focused and
+      // mode controls still enabled: focus must follow the moved control.
+      rerenderChatEditor(container, { ...baseProps, planMode: false });
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-mobile-controls-row] [data-web-shell-model-button]',
+          )!
+          .focus(),
+      );
+      rerenderChatEditor(container, {
+        ...baseProps,
+        planMode: false,
+        mobileControlsRow: false,
+      });
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-toolbar-leading] [data-web-shell-model-button]',
+        ),
+      );
+
       // When both mobileControlsRowRef and toolbarLeadingRef unmount (entering
       // simple mode) while mode locks, toolbarRef keeps focus handoff intact
       // (returns to composer) and never steals focus from an unrelated element.

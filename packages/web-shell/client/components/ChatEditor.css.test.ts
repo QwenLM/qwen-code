@@ -419,6 +419,43 @@ describe('Mobile new-session controls row', () => {
       entries(
         (selector) =>
           selector ===
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow) .attachments',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow) .attachments',
+        ],
+        decls: ['min-height: 56px'],
+      },
+    ]);
+
+    // The composer height cap must not squeeze the row below its 44px touch
+    // floor: overflow-x:auto zeroes the automatic minimum block size.
+    expect(entries((selector) => selector === '.mobileControlsRow')).toEqual([
+      {
+        at: '',
+        selectors: ['.mobileControlsRow'],
+        decls: [
+          'display: flex',
+          'align-items: center',
+          'gap: 4px',
+          'min-width: 0',
+          'max-width: 100%',
+          'flex-wrap: nowrap',
+          'flex: 0 0 auto',
+          'min-height: 44px',
+          'overflow-x: auto',
+          'scrollbar-width: none',
+        ],
+      },
+    ]);
+
+    expect(
+      entries(
+        (selector) =>
+          selector ===
           '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow)',
       ),
     ).toEqual([

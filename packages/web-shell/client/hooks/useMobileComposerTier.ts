@@ -79,12 +79,14 @@ export function useMobileComposerTier({
 }
 
 export function useRestoreMovedSessionControlFocus({
+  containerRef,
   pendingFocusSelectorRef,
   mobileControlsRowRef,
   toolbarLeadingRef,
   showMobileControlsRow,
   mobileLayoutTier,
 }: {
+  containerRef: RefObject<HTMLDivElement | null>;
   pendingFocusSelectorRef: MutableRefObject<string | null>;
   mobileControlsRowRef: RefObject<HTMLDivElement | null>;
   toolbarLeadingRef: RefObject<HTMLDivElement | null>;
@@ -92,11 +94,20 @@ export function useRestoreMovedSessionControlFocus({
   mobileLayoutTier: MobileComposerLayoutTier;
 }): void {
   const previousRowRef = useRef(showMobileControlsRow);
+  // Render runs before React mutates the DOM, so this still sees the control
+  // that is about to be destroyed by a prop-driven row unmount (first send),
+  // which never passes the resize path. A user blur to body reads as null here,
+  // so the restore stays off for deliberate blurs.
+  const renderFocusSelectorRef = useRef<string | null>(null);
+  renderFocusSelectorRef.current = resolveSessionControlFocusSelector(
+    getShadowAwareActiveElement(containerRef.current),
+  );
 
   useLayoutEffect(() => {
     const changed = previousRowRef.current !== showMobileControlsRow;
     previousRowRef.current = showMobileControlsRow;
-    const selector = pendingFocusSelectorRef.current;
+    const selector =
+      pendingFocusSelectorRef.current ?? renderFocusSelectorRef.current;
     pendingFocusSelectorRef.current = null;
     if (!changed || !selector) return;
     const root = mobileControlsRowRef.current ?? toolbarLeadingRef.current;

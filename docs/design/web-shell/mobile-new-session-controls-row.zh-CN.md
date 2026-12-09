@@ -50,12 +50,12 @@
 
 - 启用时，`sessionControls`（审批模式、Plan/Workflow 芯片、模型）渲染在 `.content` 内 `.toolbar` 正上方的 `[data-web-shell-mobile-controls-row]` 中，保证 DOM/Tab/VoiceOver 顺序与视觉顺序一致（`配置行 → 动作行`），同时让发送按钮稳居右下角。
 - `ChatEditor.tsx` 中 `modeControlHadFocusRef` 解析 `mobileControlsRowRef.current ?? toolbarLeadingRef.current ?? toolbarRef.current`（即使配置行与前置工具栏同时卸载，例如切入简易模式，仍可通过始终挂载的 `toolbarRef.current` 读取文档焦点、避免掉到 `document.body` 或误抢外部元素焦点），`handOffChipFocus` 解析 `mobileControlsRowRef.current ?? toolbarLeadingRef.current`。审批模式 `ToolbarPopover` 同时以 `open={modeDropdownOpen && !modeControlGone}` 门控，避免退出独立配置行与锁定审批模式在同一渲染发生时短暂挂载已打开弹层并由关闭清理抢走焦点。
-- `packages/web-shell/client/hooks/useMobileComposerTier.ts` 中的 `useMobileComposerTier` 与 `useRestoreMovedSessionControlFocus` 在跨 `420px` 边界切换档位前通过 `getShadowAwareActiveElement` 实时记录当前聚焦的会话控件（审批模式、模型、Plan 芯片/开关、Workflow 芯片/开关；若同一渲染帧内抖动回已提交档位则立即清空待恢复选择器），在 `showMobileControlsRow` 翻转重挂后把焦点恢复到新父节点下的同一控件；若用户已失焦到输入框或 `document.body`，则不会误抢焦点。
+- `packages/web-shell/client/hooks/useMobileComposerTier.ts` 中的 `useMobileComposerTier` 与 `useRestoreMovedSessionControlFocus` 在跨 `420px` 边界切换档位前通过 `getShadowAwareActiveElement` 实时记录当前聚焦的会话控件（审批模式、模型、Plan 芯片/开关、Workflow 芯片/开关；若同一渲染帧内抖动回已提交档位则立即清空待恢复选择器），并额外在渲染阶段（React 变更 DOM 之前）再捕获一次，使 prop 驱动的行卸载（首次发送翻转 `isChatEmptyState`）同样把焦点交还给迁移后的控件，而不是掉到 `document.body`。用户主动失焦时渲染阶段读到的就是「无聚焦控件」，因此不会误抢焦点，也不会从输入框抢走焦点。
 - `ChatEditor.module.css` 样式规则：
-  - `.mobileControlsRow` 采用 `flex-wrap: nowrap` 单行弹性布局，并以 `overflow-x: auto; scrollbar-width: none` 作为极端窄宽（如 240 px 同时存在 4 个控件）时的兜底，防止页面横向溢出。
+  - `.mobileControlsRow` 采用 `flex-wrap: nowrap` 单行弹性布局，以 `overflow-x: auto; scrollbar-width: none` 作为极端窄宽（如 240 px 同时存在 4 个控件）时的兜底防止页面横向溢出，并固定 `flex: 0 0 auto; min-height: 44px`，使输入框高度上限永远无法把该行压到 44 px 触控下限以下（`overflow-x: auto` 会让计算出的 `overflow-y` 变为 `auto`，从而归零自动最小块尺寸，长草稿加附件时本会裁切触控目标）。
   - 当审批模式右侧存在兄弟控件时（`:has(.modeToolBtn):not(:last-child)`），其容器设 `flex-shrink: 0; max-width: 48%`，既保住 `完全访问权限` 等短文案不被截断，又限制超长本地化文案挤占模型空间；若右侧无其他控件则可使用整行宽度。
   - `.mobileControlsRow .toolBtnText` 设为 `display: block; min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap`（覆盖默认工具栏的 `inline-flex`，因为 WebKit 与 Chromium 不会在 `inline-flex` 直接文本子节点上绘制省略号），同时为图标和下拉箭头设置 `flex-shrink: 0`。
-  - `.mobileControlsRow + .toolbar` 去掉多余的 `4px` 上内边距（`padding-top: 0`），并在 `.container:has(.mobileControlsRow)` 下将 `--chat-editor-attachments-max-height` 从 `136px` 调整为 `96px`（减少 40 px），抵消独立配置行净增的 40 px，使带附件的新建会话输入框在 iOS 软键盘上方保持与改前一致的总高上限。
+  - `.mobileControlsRow + .toolbar` 去掉多余的 `4px` 上内边距（`padding-top: 0`），并在 `.container:has(.mobileControlsRow)` 下将 `--chat-editor-attachments-max-height` 从 `136px` 调整为 `96px`（减少 40 px），抵消独立配置行净增的 40 px，使带附件的新建会话输入框在 iOS 软键盘上方保持与改前一致的总高上限，并为附件区设 `min-height: 56px` 下限，确保钉住配置行后附件区不会被压到不足一张可读卡片（否则末条卡片的删除按钮将无法触及）。
 
 ## 约束与风险
 

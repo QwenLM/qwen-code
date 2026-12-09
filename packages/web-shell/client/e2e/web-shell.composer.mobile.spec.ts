@@ -3564,6 +3564,53 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   await expect(page.locator('[data-web-shell-model-button]')).toBeVisible();
 });
 
+test('keeps the new-session controls row at its 44px touch floor with a tall draft and attachments @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  const scenario = createWebShellDaemonScenario({
+    currentMode: 'yolo',
+    currentModel: 'qwen3.5-plus',
+  });
+  await installMockDaemon(page, scenario);
+  await page.goto(
+    '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&customFooter=true',
+  );
+  const controlsRow = page.locator('[data-web-shell-mobile-controls-row]');
+  await expect(controlsRow).toBeVisible();
+  await page
+    .locator('[data-web-shell-composer] textarea')
+    .fill('draft line\n'.repeat(40));
+
+  const geometry = await controlsRow.evaluate((row) => {
+    const rowRect = row.getBoundingClientRect();
+    const triggers = Array.from(
+      row.querySelectorAll<HTMLElement>(
+        '[data-web-shell-mode-button], [data-web-shell-model-button]',
+      ),
+    );
+    return {
+      rowHeight: rowRect.height,
+      pageScrollWidth: document.documentElement.scrollWidth,
+      triggers: triggers.map((trigger) => {
+        const rect = trigger.getBoundingClientRect();
+        return {
+          height: rect.height,
+          clipped:
+            rect.top < rowRect.top - 0.5 || rect.bottom > rowRect.bottom + 0.5,
+        };
+      }),
+    };
+  });
+  expect(geometry.triggers.length).toBeGreaterThan(0);
+  expect(geometry.rowHeight).toBeGreaterThanOrEqual(44);
+  for (const trigger of geometry.triggers) {
+    expect(trigger.height).toBeGreaterThanOrEqual(44);
+    expect(trigger.clipped).toBe(false);
+  }
+  expect(geometry.pageScrollWidth).toBeLessThanOrEqual(375);
+});
+
 async function installFakeAudioCapture(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const createdDuringClick: number[] = [];

@@ -109,6 +109,7 @@ describe('session control focus restoration helpers', () => {
         });
       const showRow = enabled && mobileLayoutTier === 'narrow';
       useRestoreMovedSessionControlFocus({
+        containerRef,
         pendingFocusSelectorRef,
         mobileControlsRowRef: rowRef,
         toolbarLeadingRef: leadingRef,

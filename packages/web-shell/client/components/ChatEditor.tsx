@@ -3699,6 +3699,7 @@ export const ChatEditor = memo(
       showMobileControlsRow,
     } = mobileControls;
     useRestoreMovedSessionControlFocus({
+      containerRef,
       pendingFocusSelectorRef,
       mobileControlsRowRef,
       toolbarLeadingRef,
