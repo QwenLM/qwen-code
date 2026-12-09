@@ -49,7 +49,7 @@ import {
   isCompatibleLiveSessionSource,
   LIVE_SESSION_SOURCE_PREFIX,
 } from '../../runtime/live-session-source.js';
-import { normalizeSessionIdForLookup } from '../../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { getErrorMessage } from '../../utils/errors.js';
 
 export { LIVE_SESSION_SOURCE_PREFIX } from '../../runtime/live-session-source.js';
