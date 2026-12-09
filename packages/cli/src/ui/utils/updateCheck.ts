@@ -32,10 +32,9 @@ export interface UpdateInfo {
   name: string;
 }
 
-// 5s matches comparable CLIs (e.g. Claude Code's autoUpdater uses
-// AbortSignal.timeout(5000)) and gives slow mirrors and corporate proxies a
-// realistic budget. Related: #7049.
-export const FETCH_TIMEOUT_MS = 5000;
+// The budget includes npm startup as well as the registry request. On Windows
+// standalone, a successful npm lookup can take 11 seconds (#18983).
+export const FETCH_TIMEOUT_MS = 15_000;
 
 /**
  * Sentinel error thrown when `fetchInfo()` does not resolve within
