@@ -9749,7 +9749,7 @@ describe('workspace session live-state route', () => {
       });
 
       const liveSummary = makeSummary(liveSid, SECONDARY_CWD);
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondarySummaries: [liveSummary],
       });
 
