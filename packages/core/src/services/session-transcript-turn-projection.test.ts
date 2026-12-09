@@ -4,12 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { PassThrough } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
 import { MANAGED_SESSION_HEADER_SUBTYPE } from '../managed-runtime/managed-session-records.js';
+import {
+  resolveSessionScanner,
+  setSessionScannerSpawnForTesting,
+  type SessionScannerSpawn,
+} from './session-scanner.js';
 import {
   clearSessionTranscriptIndexCacheEntriesForTest,
   getSessionTranscriptIndexCacheStatsForTest,
@@ -19,16 +26,23 @@ import {
   resetSessionTranscriptIndexCacheForTest,
   SessionTranscriptReader,
   SessionTranscriptSnapshotUnavailableError,
+  setSessionTranscriptAvailableHeapBudgetForTest,
   setSessionTranscriptIndexBuildModeHookForTest,
   setSessionTranscriptPersistedIndexCacheMinBytesForTest,
   setSessionTranscriptTurnProjectionModeHookForTest,
   type TurnProjectionModeEvent,
 } from './session-transcript-reader.js';
 import {
+  buildProjectionUuidBloom,
+  decodeProjectionUuidBloom,
+  encodeProjectionUuidBloom,
   parsePersistedTurnHookProjection,
+  PROJECTION_UUID_BLOOM_MAX_ITEMS,
+  putCachedTurnProjection,
   serializePersistedTurnHookProjection,
   type CompactTurnHookProjection,
 } from './session-transcript-turn-projection.js';
+import { promptUuidBloomMayContain } from './session-prompt-time-sidecar.js';
 
 const SESSION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
@@ -110,6 +124,8 @@ describe('session-transcript-turn-projection', () => {
   });
 
   afterEach(async () => {
+    setSessionScannerSpawnForTesting(undefined);
+    vi.unstubAllEnvs();
     resetSessionTranscriptIndexCacheForTest();
     if (prevRuntimeDir === undefined) {
       delete process.env['QWEN_RUNTIME_DIR'];
@@ -398,13 +414,16 @@ describe('session-transcript-turn-projection', () => {
       expectedTurns: 2,
     },
     {
-      name: 'duplicate UUID fragment caught by Bloom filter',
+      name: 'duplicate UUID fragment caught by Bloom filter (parent matches leaf)',
       append: () => [
         makeRecord({
-          uuid: 'a1',
-          parentUuid: 'u1',
-          type: 'assistant',
-          message: { role: 'model', parts: [{ text: 'Extra fragment' }] },
+          uuid: 'u1',
+          parentUuid: 'a1',
+          type: 'user',
+          message: {
+            role: 'user',
+            parts: [{ text: 'Duplicate UUID on leaf' }],
+          },
         }),
       ],
       expectedTurns: 1,
@@ -464,7 +483,7 @@ describe('session-transcript-turn-projection', () => {
           systemPayload: { version: 1, sessionId: SESSION_ID },
         }),
       ],
-      expectedError: Error,
+      expectedError: SessionTranscriptSnapshotUnavailableError,
     },
   ])(
     'fails closed to full index build on $name and preserves exact parity',
@@ -775,5 +794,494 @@ describe('session-transcript-turn-projection', () => {
     };
     const badRaw = serializePersistedTurnHookProjection(badSegProj);
     expect(parsePersistedTurnHookProjection(badRaw, filePath)).toBeUndefined();
+
+    // Defense-in-depth: putCachedTurnProjection refuses Managed projections.
+    const managedProj: CompactTurnHookProjection = {
+      ...valid,
+      hasManagedHeader: true,
+    };
+    putCachedTurnProjection(managedProj);
+    expect(getSessionTranscriptTurnProjectionCacheStatsForTest().entries).toBe(
+      0,
+    );
+  });
+
+  it('keeps large 2,000-record linear appends on the incremental projection fast path without Bloom FP cliffs and supports >120k distinct UUIDs up to 1,000,000', async () => {
+    // 1. 2,000-record linear append on a 10-turn base stays incremental (Verify F1).
+    const baseLines: string[] = [];
+    let prev: string | null = null;
+    for (let i = 0; i < 10; i++) {
+      const uid = `u-base-${i}`;
+      const aid = `a-base-${i}`;
+      baseLines.push(
+        makeRecord({
+          uuid: uid,
+          parentUuid: prev,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `turn ${i}` }] },
+        }),
+        makeRecord({
+          uuid: aid,
+          parentUuid: uid,
+          type: 'assistant',
+          message: { role: 'model', parts: [{ text: `reply ${i}` }] },
+        }),
+      );
+      prev = aid;
+    }
+    await writeLines(baseLines);
+    const reader = newTrustedReader();
+    const initial = await reader.readTurnIndexPage(SESSION_ID);
+    expect(initial.totalTurns).toBe(10);
+
+    const deltaLines: string[] = [];
+    for (let i = 0; i < 2000; i++) {
+      const id = `tel-delta-${i}`;
+      deltaLines.push(
+        makeRecord({
+          uuid: id,
+          parentUuid: prev,
+          type: 'system',
+          subtype: 'ui_telemetry',
+          systemPayload: {
+            uiEvent: { 'event.name': 'request_lifecycle', seq: i },
+          },
+        }),
+      );
+      prev = id;
+    }
+    deltaLines.push(
+      makeRecord({
+        uuid: 'u-after-2000',
+        parentUuid: prev,
+        type: 'user',
+        message: {
+          role: 'user',
+          parts: [{ text: 'turn after 2000 telemetry' }],
+        },
+      }),
+    );
+    await appendLines(deltaLines);
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const projEvents: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) =>
+      projEvents.push(e),
+    );
+    const after = await reader.readTurnIndexPage(SESSION_ID);
+    expect(projEvents.map((e) => e.mode)).toEqual(['incremental']);
+    expect(after.totalTurns).toBe(11);
+    expect(after.turns[10]?.label).toBe('turn after 2000 telemetry');
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+
+    // 2. Projection Bloom supports >120k items (up to PROJECTION_UUID_BLOOM_MAX_ITEMS)
+    // with 0 false negatives, and fails closed above the 1,000,000 ceiling.
+    const count = 150_000;
+    function* genUuids(n: number) {
+      for (let i = 0; i < n; i++) yield `uuid-${i}`;
+    }
+    const bigBloom = buildProjectionUuidBloom(genUuids(count), count);
+    expect(bigBloom).toBeDefined();
+    expect(bigBloom!.count).toBe(count);
+    const encoded = encodeProjectionUuidBloom(bigBloom!);
+    expect(encoded).toBeDefined();
+    const decoded = decodeProjectionUuidBloom(encoded);
+    expect(decoded).toBeDefined();
+    for (const sample of ['uuid-0', 'uuid-75000', 'uuid-149999']) {
+      expect(promptUuidBloomMayContain(decoded!, sample)).toBe(true);
+    }
+    expect(
+      buildProjectionUuidBloom([], PROJECTION_UUID_BLOOM_MAX_ITEMS + 1),
+    ).toBeUndefined();
+  });
+
+  it('falls back cleanly instead of throwing 413 when .v4.proj.json header est is tampered', async () => {
+    await writeLines([
+      makeRecord({
+        uuid: 'u1',
+        parentUuid: null,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'Budget tamper test' }] },
+      }),
+    ]);
+
+    const reader = newTrustedReader();
+    await reader.readTurnIndexPage(SESSION_ID);
+
+    const projPath = getSessionTranscriptTurnProjectionCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    const raw = await fs.readFile(projPath, 'utf8');
+    const [hdrLine, bodyLine] = raw.trimEnd().split('\n');
+    const hdr = JSON.parse(hdrLine!) as Record<string, unknown>;
+    hdr['est'] = 999_999_999;
+    await fs.writeFile(
+      projPath,
+      `${JSON.stringify(hdr)}\n${bodyLine}\n`,
+      'utf8',
+    );
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    setSessionTranscriptAvailableHeapBudgetForTest(64 * 1024 * 1024);
+    const projEvents: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) =>
+      projEvents.push(e),
+    );
+    // SHA-256 fails before trusting tampered header.est -> falls back cleanly, never throws 413!
+    const healed = await reader.readTurnIndexPage(SESSION_ID);
+    expect(projEvents.map((e) => e.mode)).toEqual(['fallback']);
+    expect(healed.turns[0]?.label).toBe('Budget tamper test');
+  });
+
+  it('stays incremental across sibling and chained custom_title/session_source metadata re-anchors with exact replayPosition parity (R1-4)', async () => {
+    await writeLines([
+      makeRecord({
+        uuid: 'u1',
+        parentUuid: null,
+        type: 'user',
+        daemonPromptId: 'dp-1',
+        message: { role: 'user', parts: [{ text: 'First prompt' }] },
+      }),
+      makeRecord({
+        uuid: 'a1',
+        parentUuid: 'u1',
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'First reply' }] },
+      }),
+    ]);
+
+    const reader = newTrustedReader();
+    await reader.readTurnIndexPage(SESSION_ID);
+
+    // 1. Single delta spanning a real chatRecordingService sibling re-anchor
+    // (updateActiveTail=false -> custom_title and next user both parent on a1).
+    await appendLines([
+      makeRecord({
+        uuid: 'title-1',
+        parentUuid: 'a1',
+        type: 'system',
+        subtype: 'custom_title',
+        systemPayload: { title: 'Titled session' },
+      }),
+      makeRecord({
+        uuid: 'u2',
+        parentUuid: 'a1',
+        type: 'user',
+        daemonPromptId: 'dp-2',
+        message: {
+          role: 'user',
+          parts: [{ text: 'Second prompt after sibling anchor' }],
+        },
+      }),
+      makeRecord({
+        uuid: 'a2',
+        parentUuid: 'u2',
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'Second reply' }] },
+      }),
+    ]);
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const events1: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) => events1.push(e));
+    const page1 = await reader.readTurnIndexPage(SESSION_ID);
+    expect(events1.map((e) => e.mode)).toEqual(['incremental']);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const cold1 = await newColdOracleReader().readTurnIndexPage(SESSION_ID);
+    expect(page1).toEqual(cold1);
+    const projPath = getSessionTranscriptTurnProjectionCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    // title-1 dropped off the active chain, so u2 sits at replayPosition 2 (not 3).
+    const parsed1 = parsePersistedTurnHookProjection(
+      await fs.readFile(projPath, 'utf8'),
+      filePath,
+    );
+    expect(parsed1?.navigationTurns.map((t) => t.replayPosition)).toEqual([
+      0, 2,
+    ]);
+
+    // 2. Poll ending ON a sibling metadata re-anchor persists abl/ad to .v4.proj.json,
+    // then a fresh reader appends a sibling user turn parented on pre-anchor a2.
+    await appendLines([
+      makeRecord({
+        uuid: 'src-2',
+        parentUuid: 'a2',
+        type: 'system',
+        subtype: 'session_source',
+        systemPayload: { sourceType: 'interactive' },
+      }),
+    ]);
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const events2: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) => events2.push(e));
+    const page2 = await reader.readTurnIndexPage(SESSION_ID);
+    expect(events2.map((e) => e.mode)).toEqual(['incremental']);
+    expect(page2.totalTurns).toBe(2);
+    const parsed2 = parsePersistedTurnHookProjection(
+      await fs.readFile(projPath, 'utf8'),
+      filePath,
+    );
+    expect(parsed2?.leafUuid).toBe('src-2');
+    expect(parsed2?.anchorBaseLeafUuid).toBe('a2');
+    expect(parsed2?.anchorDepth).toBe(1);
+
+    // Force fresh disk load from .v4.proj.json (carrying abl='a2', ad=1) before appending u3.
+    await appendLines([
+      makeRecord({
+        uuid: 'u3',
+        parentUuid: 'a2',
+        type: 'user',
+        daemonPromptId: 'dp-3',
+        message: {
+          role: 'user',
+          parts: [{ text: 'Third prompt across persisted anchor' }],
+        },
+      }),
+    ]);
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const events3: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) => events3.push(e));
+    const page3 = await reader.readTurnIndexPage(SESSION_ID);
+    expect(events3.map((e) => e.mode)).toEqual(['incremental']);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const cold3 = await newColdOracleReader().readTurnIndexPage(SESSION_ID);
+    expect(page3).toEqual(cold3);
+    const parsed3 = parsePersistedTurnHookProjection(
+      await fs.readFile(projPath, 'utf8'),
+      filePath,
+    );
+    expect(parsed3?.navigationTurns.map((t) => t.replayPosition)).toEqual([
+      0, 2, 4,
+    ]);
+
+    // 3. Chained metadata re-anchor (u4 chains off title-3) stays incremental with exact position.
+    await appendLines([
+      makeRecord({
+        uuid: 'title-3',
+        parentUuid: 'u3',
+        type: 'system',
+        subtype: 'custom_title',
+        systemPayload: { title: 'Chained title' },
+      }),
+      makeRecord({
+        uuid: 'u4',
+        parentUuid: 'title-3',
+        type: 'user',
+        daemonPromptId: 'dp-4',
+        message: { role: 'user', parts: [{ text: 'Chained after title-3' }] },
+      }),
+    ]);
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const events4: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) => events4.push(e));
+    const page4 = await reader.readTurnIndexPage(SESSION_ID);
+    expect(events4.map((e) => e.mode)).toEqual(['incremental']);
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const cold4 = await newColdOracleReader().readTurnIndexPage(SESSION_ID);
+    expect(page4).toEqual(cold4);
+    const parsed4 = parsePersistedTurnHookProjection(
+      await fs.readFile(projPath, 'utf8'),
+      filePath,
+    );
+    expect(parsed4?.navigationTurns.map((t) => t.replayPosition)).toEqual([
+      0, 2, 4, 6,
+    ]);
+  });
+
+  it('exercises the Rust append branch and resets delta accumulators cleanly on mid-stream Rust failure (R1-8)', async () => {
+    // Base >= 16x delta so a mid-stream Rust failure takes the JS incremental
+    // reset path (`acc = createDeltaAcc()`) rather than returning undefined.
+    const baseRecords: string[] = [];
+    let prev: string | null = null;
+    for (let i = 0; i < 20; i++) {
+      const uuid = `base-${i}`;
+      baseRecords.push(
+        makeRecord({
+          uuid,
+          parentUuid: prev,
+          type: i % 2 === 0 ? 'user' : 'assistant',
+          message: {
+            role: i % 2 === 0 ? 'user' : 'model',
+            parts: [{ text: `base-${i}-${'x'.repeat(240)}` }],
+          },
+        }),
+      );
+      prev = uuid;
+    }
+    await writeLines(baseRecords);
+
+    const reader = newTrustedReader();
+    await reader.readTurnIndexPage(SESSION_ID);
+
+    const hasScanner = resolveSessionScanner() !== undefined;
+    if (hasScanner) {
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+      await appendLines([
+        makeRecord({
+          uuid: 'rust-u1',
+          parentUuid: prev,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'rust delta prompt' }] },
+        }),
+      ]);
+      prev = 'rust-u1';
+
+      clearSessionTranscriptIndexCacheEntriesForTest();
+      const rustEvents: TurnProjectionModeEvent[] = [];
+      setSessionTranscriptTurnProjectionModeHookForTest((e) =>
+        rustEvents.push(e),
+      );
+      const rustPage = await reader.readTurnIndexPage(SESSION_ID);
+      expect(rustEvents.map((e) => e.mode)).toEqual(['incremental']);
+      expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+
+      clearSessionTranscriptIndexCacheEntriesForTest();
+      const coldRust =
+        await newColdOracleReader().readTurnIndexPage(SESSION_ID);
+      expect(rustPage).toEqual(coldRust);
+    }
+
+    // Mid-stream Rust crash after emitting delta line 1: JS fallback must reset
+    // `acc` via createDeltaAcc() so deltaSeenUuids does not trip on line 1.
+    const baseSizeBeforeCrash = (await fs.stat(filePath)).size;
+    const crashLine1 = makeRecord({
+      uuid: 'crash-u1',
+      parentUuid: prev,
+      type: 'user',
+      message: { role: 'user', parts: [{ text: 'after rust crash 1' }] },
+    });
+    const crashLine2 = makeRecord({
+      uuid: 'crash-a1',
+      parentUuid: 'crash-u1',
+      type: 'assistant',
+      message: { role: 'model', parts: [{ text: 'after rust crash 2' }] },
+    });
+    const deltaPayload = `${crashLine1}\n${crashLine2}\n`;
+    await appendLines([crashLine1, crashLine2]);
+
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+    setSessionScannerSpawnForTesting((() => {
+      const proc = new EventEmitter() as EventEmitter & {
+        stdout: PassThrough;
+        stderr: PassThrough;
+        kill: () => boolean;
+      };
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      proc.kill = () => true;
+      queueMicrotask(() => {
+        proc.stdout.write(
+          `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(deltaPayload), endsWithNewline: true })}\n`,
+        );
+        proc.stdout.write(
+          `${baseSizeBeforeCrash}\t${Buffer.byteLength(crashLine1)}\t${crashLine1}\n`,
+        );
+        proc.stdout.end();
+        proc.stderr.end();
+        proc.emit('close', 1, null);
+      });
+      return proc;
+    }) as unknown as SessionScannerSpawn);
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const crashEvents: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) =>
+      crashEvents.push(e),
+    );
+    const recoveredPage = await reader.readTurnIndexPage(SESSION_ID);
+    setSessionScannerSpawnForTesting(undefined);
+
+    expect(crashEvents.map((e) => e.mode)).toEqual(['incremental']);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const coldCrash = await newColdOracleReader().readTurnIndexPage(SESSION_ID);
+    expect(recoveredPage).toEqual(coldCrash);
+  });
+
+  it('activates .v4.proj.json under the real default 1 MiB persisted-index gate for >1 MiB transcripts (R1-11)', async () => {
+    // Restore the real default 1 MiB persisted-index gate (do NOT force 0).
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(undefined);
+
+    const lines: string[] = [];
+    let prev: string | null = null;
+    const chunkText = 'p'.repeat(4096);
+    for (let i = 0; i < 300; i++) {
+      const uuid = `big-${i}`;
+      lines.push(
+        makeRecord({
+          uuid,
+          parentUuid: prev,
+          type: i % 2 === 0 ? 'user' : 'assistant',
+          message: {
+            role: i % 2 === 0 ? 'user' : 'model',
+            parts: [{ text: `turn-${i}-${chunkText}` }],
+          },
+        }),
+      );
+      prev = uuid;
+    }
+    await writeLines(lines);
+    const stat1 = await fs.stat(filePath);
+    expect(stat1.size).toBeGreaterThan(1024 * 1024);
+
+    // Cold trusted read writes .v4.proj.json under the real 1 MiB threshold.
+    const reader1 = newTrustedReader();
+    const initial = await reader1.readTurnIndexPage(SESSION_ID, { limit: 10 });
+    expect(initial.totalTurns).toBe(150);
+
+    const projPath = getSessionTranscriptTurnProjectionCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    expect((await fs.stat(projPath)).size).toBeGreaterThan(0);
+
+    // Fresh reader serves disk_hit with 0 full indexCache entries.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const diskEvents: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) =>
+      diskEvents.push(e),
+    );
+    const reader2 = newTrustedReader();
+    const fromDisk = await reader2.readTurnIndexPage(SESSION_ID, { limit: 10 });
+    expect(diskEvents.map((e) => e.mode)).toEqual(['disk_hit']);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+    expect(fromDisk).toEqual(initial);
+
+    // Append a new turn and verify incremental extension with 0 indexCache entries.
+    await appendLines([
+      makeRecord({
+        uuid: 'big-append-u',
+        parentUuid: prev,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'over 1MiB appended turn' }] },
+      }),
+    ]);
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const incEvents: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) => incEvents.push(e));
+    const afterAppend = await reader2.readTurnIndexPage(SESSION_ID, {
+      limit: 10,
+    });
+    expect(incEvents.map((e) => e.mode)).toEqual(['incremental']);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+    expect(afterAppend.totalTurns).toBe(151);
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const coldAfter = await newColdOracleReader().readTurnIndexPage(
+      SESSION_ID,
+      {
+        limit: 10,
+      },
+    );
+    expect(afterAppend).toEqual(coldAfter);
   });
 });

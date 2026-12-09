@@ -25,6 +25,7 @@ import {
   RustTranscriptLineTooLargeError,
 } from './session-scanner.js';
 import {
+  encodeSerializedPrefixChunkDigest,
   estimatePrefixHashMetadataBytes,
   isValidPrefixChunkDigest,
   openRegularTranscriptFile,
@@ -36,9 +37,9 @@ import {
   TranscriptDeltaHasher,
   tryRunRustTranscriptIndexPass,
   updateHashFromRange,
+  verifyAndExtendSerializedChunkDigest,
   verifyByteIsNewline,
   verifyIncrementalBasePrefix,
-  verifyPrefixChunkRoot,
   verifyPrefixSha256,
   type FinalizedPrefixHashState,
   type VerifiedIncrementalPrefix,
@@ -119,10 +120,13 @@ import {
   buildPromptUuidBloom,
   decodePromptUuidBloom,
   encodePromptUuidBloom,
+  isMetadataReanchorRecord,
   promptUuidBloomMayContain,
   readSessionPromptTimeSidecarAsync,
+  resolveSidecarLeaf,
   sessionPromptTimeSidecarPath,
   writeSessionPromptTimeSidecar,
+  type SessionPromptTimeChunkDigest,
   type SessionPromptTimeSidecar,
   type SessionPromptTimeUuidBloom,
 } from './session-prompt-time-sidecar.js';
@@ -2617,8 +2621,10 @@ async function forEachAggregatedRecordFromSegments(
   filePath: string,
   items: ReadonlyArray<{ uuid: string; segments: readonly RecordSegment[] }>,
   onRecord: (record: ChatRecord) => void | Promise<void>,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const handle = await openRegularTranscriptFile(filePath);
+  signal?.throwIfAborted();
+  const handle = await openRegularTranscriptFile(filePath, signal);
   if (!handle) {
     throw new SessionTranscriptSnapshotUnavailableError(
       path.basename(filePath, '.jsonl'),
@@ -2628,6 +2634,7 @@ async function forEachAggregatedRecordFromSegments(
   const lineCache: { value?: CachedPhysicalLine } = {};
   try {
     for (const item of items) {
+      signal?.throwIfAborted();
       const physicalRecords: ChatRecord[] = [];
       for (const segment of item.segments) {
         physicalRecords.push(
@@ -2645,6 +2652,7 @@ async function forEachAggregatedRecordFromSegments(
       }
       await scheduler.afterUnit(
         item.segments.reduce((total, segment) => total + segment.length, 0),
+        signal,
       );
     }
   } finally {
@@ -3247,8 +3255,7 @@ async function buildIndex(params: {
       const deltaBytes = snapshotSize - scanStartOffset;
       if (
         usedBase &&
-        (jsVerifiedBase?.kind === 'midstate' ||
-          jsVerifiedBase?.kind === 'chunk_only') &&
+        jsVerifiedBase?.kind === 'midstate' &&
         shouldAvoidPureJsMidstateDelta(deltaBytes, scanStartOffset)
       ) {
         // Mirror the base-side pure-JS size guard when the delta is both above
@@ -3272,22 +3279,6 @@ async function buildIndex(params: {
             debugLogger.debug(
               `index build large-delta native re-verify session=${sessionId} baseBytes=${scanStartOffset} deltaBytes=${deltaBytes} outcome=reset_to_full`,
             );
-            usedBase = undefined;
-            scanStartOffset = 0;
-            lastByte = -1;
-            acc = createScanAccumulators();
-            jsVerifiedBase = undefined;
-          }
-        } else if (jsVerifiedBase.kind === 'chunk_only') {
-          const rechecked = await verifyPrefixChunkRoot(
-            filePath,
-            scanStartOffset,
-            jsVerifiedBase.chunkState.chunkSize,
-            jsVerifiedBase.chunkState.chunkRoot,
-            signal,
-            (bytes, s) => reverifyScheduler.afterUnit(bytes, s),
-          );
-          if (!rechecked) {
             usedBase = undefined;
             scanStartOffset = 0;
             lastByte = -1;
@@ -4342,6 +4333,7 @@ interface PromptTimeResolution {
   leafUuid?: string;
   anchorLeafUuid?: string;
   prefixSha256?: string;
+  prefixChunkDigest?: SessionPromptTimeChunkDigest;
   prefixUuidBloom?: SessionPromptTimeUuidBloom;
   managed?: boolean;
   shouldPersistSidecar: boolean;
@@ -4414,16 +4406,6 @@ function estimatePromptScanNodeBytes(
   );
 }
 
-function isMetadataReanchorRecord(
-  envelope: Pick<PromptScanEnvelope, 'type' | 'subtype'>,
-): boolean {
-  return (
-    envelope.type === 'system' &&
-    (envelope.subtype === 'custom_title' ||
-      envelope.subtype === 'session_source')
-  );
-}
-
 function promptTimeFromProjectedRecords(
   records: readonly ChatRecord[],
   sessionId: string,
@@ -4448,31 +4430,6 @@ function promptTimeFromProjectedRecords(
     if (ts !== undefined) return ts;
   }
   return undefined;
-}
-
-function resolveSidecarLeaf(
-  leafUuid: string,
-  lookup: (uuid: string) =>
-    | {
-        parentUuid: string | null;
-        conversation: boolean;
-        metadataReanchor: boolean;
-      }
-    | undefined,
-): { leafUuid: string; anchorLeafUuid?: string } {
-  let baseLeafUuid = leafUuid;
-  const seen = new Set<string>();
-  while (!seen.has(baseLeafUuid)) {
-    seen.add(baseLeafUuid);
-    const node = lookup(baseLeafUuid);
-    if (!node?.metadataReanchor || node.parentUuid === null) break;
-    const parentNode = lookup(node.parentUuid);
-    if (!parentNode || !parentNode.conversation) break;
-    baseLeafUuid = node.parentUuid;
-  }
-  return baseLeafUuid !== leafUuid
-    ? { leafUuid: baseLeafUuid, anchorLeafUuid: leafUuid }
-    : { leafUuid: baseLeafUuid };
 }
 
 export interface SessionTranscriptReaderOptions {
@@ -4566,6 +4523,7 @@ export class SessionTranscriptReader {
       anchorLeafUuid?: string;
       firstRecordOwner: { sessionId: string; cwd: string };
       prefixSha256?: string;
+      prefixChunkDigest?: SessionPromptTimeChunkDigest;
       prefixUuidBloom?: SessionPromptTimeUuidBloom;
     };
     signal: AbortSignal;
@@ -4580,12 +4538,11 @@ export class SessionTranscriptReader {
       signal,
     } = params;
     // Require both a prefix UUID Bloom filter (zero false negatives against
-    // duplicate UUIDs) and a full-prefix SHA-256 digest (rejects any in-place
-    // prefix edit before appending).
+    // duplicate UUIDs) and a prefix integrity digest (SHA-256 or chunk digest).
     const bloom = sidecar.prefixUuidBloom
       ? decodePromptUuidBloom(sidecar.prefixUuidBloom)
       : undefined;
-    if (!bloom || !sidecar.prefixSha256) {
+    if (!bloom || (!sidecar.prefixSha256 && !sidecar.prefixChunkDigest)) {
       return undefined;
     }
     let linear = true;
@@ -4606,6 +4563,7 @@ export class SessionTranscriptReader {
     let tailChunks: Buffer[] | undefined = [];
     let tailBufferedBytes = 0;
     let nextPrefixSha256: string | undefined;
+    let nextPrefixChunkDigest: SessionPromptTimeChunkDigest | undefined;
 
     const releaseBuild = await transcriptBuildSemaphore.acquire(signal);
     try {
@@ -4705,32 +4663,49 @@ export class SessionTranscriptReader {
       // the prefix.
       const hashScheduler = new CooperativeReadScheduler();
       const afterHashUnit = hashScheduler.afterUnit.bind(hashScheduler);
-      const prefixHash = await verifyPrefixSha256(
-        filePath,
-        sidecar.snapshotSize,
-        sidecar.prefixSha256,
-        signal,
-        afterHashUnit,
-      );
-      if (!prefixHash) {
-        return undefined;
-      }
-      if (tailChunks !== undefined) {
-        for (const chunk of tailChunks) {
-          prefixHash.update(chunk);
-        }
-        nextPrefixSha256 = prefixHash.digest('hex');
-      } else if (
-        await updateHashFromRange(
+      if (sidecar.prefixSha256) {
+        const prefixHash = await verifyPrefixSha256(
           filePath,
           sidecar.snapshotSize,
-          snapshotSize,
-          prefixHash,
+          sidecar.prefixSha256,
           signal,
           afterHashUnit,
-        )
-      ) {
-        nextPrefixSha256 = prefixHash.digest('hex');
+        );
+        if (!prefixHash) {
+          return undefined;
+        }
+        if (tailChunks !== undefined) {
+          for (const chunk of tailChunks) {
+            prefixHash.update(chunk);
+          }
+          nextPrefixSha256 = prefixHash.digest('hex');
+        } else if (
+          await updateHashFromRange(
+            filePath,
+            sidecar.snapshotSize,
+            snapshotSize,
+            prefixHash,
+            signal,
+            afterHashUnit,
+          )
+        ) {
+          nextPrefixSha256 = prefixHash.digest('hex');
+        }
+      } else if (sidecar.prefixChunkDigest) {
+        nextPrefixChunkDigest = await verifyAndExtendSerializedChunkDigest({
+          filePath,
+          baseSize: sidecar.snapshotSize,
+          snapshotSize,
+          serialized: sidecar.prefixChunkDigest,
+          tailChunks,
+          signal,
+          afterChunk: afterHashUnit,
+        });
+        if (!nextPrefixChunkDigest) {
+          return undefined;
+        }
+      } else {
+        return undefined;
       }
     } catch (error) {
       if (isFileMissingError(error)) {
@@ -4769,6 +4744,9 @@ export class SessionTranscriptReader {
       ...(anchorLeafUuid !== undefined ? { anchorLeafUuid } : {}),
       ...(nextPrefixSha256 !== undefined
         ? { prefixSha256: nextPrefixSha256 }
+        : {}),
+      ...(nextPrefixChunkDigest !== undefined
+        ? { prefixChunkDigest: nextPrefixChunkDigest }
         : {}),
       ...(nextBloom !== undefined ? { prefixUuidBloom: nextBloom } : {}),
       managed: false,
@@ -5079,6 +5057,14 @@ export class SessionTranscriptReader {
         resolvedPrefixSha256.length === PREFIX_SHA256_HEX_LENGTH
           ? resolvedPrefixSha256
           : undefined;
+      const prefixChunkDigest =
+        managed || prefixSha256 !== undefined
+          ? undefined
+          : encodeSerializedPrefixChunkDigest(
+              indexIncrementalState?.chunkState ??
+                indexIncrementalState?.chunkDigest,
+              snapshotSize,
+            );
       const prefixUuidBloom = managed
         ? undefined
         : buildPromptUuidBloom(index.byUuid.keys(), index.byUuid.size);
@@ -5113,10 +5099,14 @@ export class SessionTranscriptReader {
           ? { anchorLeafUuid: resolvedLeaf.anchorLeafUuid }
           : {}),
         ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
+        ...(prefixChunkDigest !== undefined ? { prefixChunkDigest } : {}),
         ...(prefixUuidBloom !== undefined ? { prefixUuidBloom } : {}),
         managed,
         shouldPersistSidecar:
-          managed || !indexIncrementalState || prefixSha256 !== undefined,
+          managed ||
+          !indexIncrementalState ||
+          prefixSha256 !== undefined ||
+          prefixChunkDigest !== undefined,
       };
     }
 
@@ -5387,6 +5377,9 @@ export class SessionTranscriptReader {
               firstRecordOwner: resolved.snapshot.firstRecordOwner,
               ...(resolved.prefixSha256 !== undefined
                 ? { prefixSha256: resolved.prefixSha256 }
+                : {}),
+              ...(resolved.prefixChunkDigest !== undefined
+                ? { prefixChunkDigest: resolved.prefixChunkDigest }
                 : {}),
               ...(resolved.prefixUuidBloom !== undefined
                 ? { prefixUuidBloom: resolved.prefixUuidBloom }
@@ -5795,6 +5788,7 @@ export class SessionTranscriptReader {
         projection.filePath,
         items,
         collectPreview,
+        options.signal,
       );
     } else if (projected) {
       const wanted = new Set(selectedUuids);
@@ -5902,6 +5896,7 @@ export class SessionTranscriptReader {
               projection.filePath,
               hookItems,
               onRecord,
+              options.signal,
             ),
         });
         if (!turn) return undefined;

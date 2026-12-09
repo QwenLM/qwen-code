@@ -37,9 +37,7 @@ import {
 } from './session-scanner.js';
 import {
   addPromptUuidToBloom,
-  buildPromptUuidBloom,
-  decodePromptUuidBloom,
-  encodePromptUuidBloom,
+  isMetadataReanchorRecord,
   promptUuidBloomMayContain,
   type PromptUuidBloomState,
   type SessionPromptTimeUuidBloom,
@@ -91,24 +89,132 @@ import {
 const debugLogger = createDebugLogger('SESSION_TRANSCRIPT');
 
 const TURN_PROJECTION_CACHE_MAX_ENTRIES = 64;
-const TURN_PROJECTION_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const TURN_PROJECTION_CACHE_MAX_BYTES = 32 * 1024 * 1024;
 const TURN_PROJECTION_CACHE_TTL_MS = 5 * 60 * 1000;
 const TURN_PROJECTION_MAX_HOOK_CACHE_BYTES = 2 * 1024 * 1024;
 const TURN_PROJECTION_STRING_BYTES = 2;
 
-export interface CompactProjectionHookRecord {
+const PROJECTION_UUID_BLOOM_MIN_BYTES = 1024;
+const PROJECTION_UUID_BLOOM_MAX_BYTES = 2 * 1024 * 1024;
+export const PROJECTION_UUID_BLOOM_MAX_ITEMS = 1_000_000;
+const PROJECTION_UUID_BLOOM_HASHES = 14;
+const PROJECTION_UUID_BLOOM_MAX_HASHES = 16;
+
+function isValidProjectionBloomByteLength(length: number): boolean {
+  return (
+    length >= PROJECTION_UUID_BLOOM_MIN_BYTES &&
+    length <= PROJECTION_UUID_BLOOM_MAX_BYTES &&
+    (length & (length - 1)) === 0
+  );
+}
+
+function selectProjectionBloomByteLength(
+  expectedItems: number,
+): number | undefined {
+  if (
+    !Number.isSafeInteger(expectedItems) ||
+    expectedItems < 0 ||
+    expectedItems > PROJECTION_UUID_BLOOM_MAX_ITEMS
+  ) {
+    return undefined;
+  }
+  // Size at ~20 bits/item (2.5 bytes/item) with headroom for growth
+  // (`max(2x, +4096)`), capped at 2 MiB (16.7M bits) so both multi-thousand-
+  // record appends and sessions up to 1,000,000 distinct UUIDs stay on the
+  // incremental projection path with <0.01% per-record FP rate.
+  const targetItems = Math.min(
+    PROJECTION_UUID_BLOOM_MAX_ITEMS,
+    Math.max(expectedItems * 2, expectedItems + 4096),
+  );
+  const targetBytes = Math.ceil(targetItems * 2.5);
+  let bytes = PROJECTION_UUID_BLOOM_MIN_BYTES;
+  while (bytes < targetBytes && bytes < PROJECTION_UUID_BLOOM_MAX_BYTES) {
+    bytes <<= 1;
+  }
+  return bytes;
+}
+
+export function buildProjectionUuidBloom(
+  uuids: Iterable<string>,
+  expectedItems: number,
+): PromptUuidBloomState | undefined {
+  const byteLength = selectProjectionBloomByteLength(expectedItems);
+  if (byteLength === undefined) return undefined;
+  const state: PromptUuidBloomState = {
+    buffer: Buffer.alloc(byteLength),
+    hashes: PROJECTION_UUID_BLOOM_HASHES,
+    count: 0,
+  };
+  for (const uuid of uuids) {
+    addPromptUuidToBloom(state, uuid);
+  }
+  if (
+    state.count > PROJECTION_UUID_BLOOM_MAX_ITEMS ||
+    state.count * 12 > state.buffer.length * 8
+  ) {
+    return undefined;
+  }
+  return state;
+}
+
+export function encodeProjectionUuidBloom(
+  state: PromptUuidBloomState,
+): SessionPromptTimeUuidBloom | undefined {
+  if (
+    !isValidProjectionBloomByteLength(state.buffer.length) ||
+    state.count > PROJECTION_UUID_BLOOM_MAX_ITEMS ||
+    state.count * 12 > state.buffer.length * 8
+  ) {
+    return undefined;
+  }
+  return {
+    bits: state.buffer.toString('base64'),
+    hashes: state.hashes,
+    count: state.count,
+  };
+}
+
+export function decodeProjectionUuidBloom(
+  raw: unknown,
+): PromptUuidBloomState | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  const obj = raw as Record<string, unknown>;
+  const bits = obj['bits'];
+  const hashes = obj['hashes'];
+  const count = obj['count'];
+  if (
+    typeof bits !== 'string' ||
+    bits.length === 0 ||
+    typeof hashes !== 'number' ||
+    !Number.isSafeInteger(hashes) ||
+    hashes < 1 ||
+    hashes > PROJECTION_UUID_BLOOM_MAX_HASHES ||
+    !isNonNegativeInt(count) ||
+    count > PROJECTION_UUID_BLOOM_MAX_ITEMS
+  ) {
+    return undefined;
+  }
+  const buffer = Buffer.from(bits, 'base64');
+  if (!isValidProjectionBloomByteLength(buffer.length)) return undefined;
+  if (buffer.toString('base64') !== bits) return undefined;
+  if (count * 12 > buffer.length * 8) return undefined;
+  return { buffer, hashes, count };
+}
+
+interface CompactProjectionHookRecord {
   readonly uuid: string;
   readonly segments: readonly PersistedRecordSegment[];
 }
 
-export interface CompactProjectionTurn
-  extends PersistedTranscriptNavigationTurnHint {
+interface CompactProjectionTurn extends PersistedTranscriptNavigationTurnHint {
   readonly historyPromptId?: string;
   readonly turnSegments: readonly PersistedRecordSegment[];
   readonly finalAssistantSegments?: readonly PersistedRecordSegment[];
 }
 
-export interface CompactProjectionAppendState {
+interface CompactProjectionAppendState {
   readonly endsWithNewline: boolean;
   readonly prefixSha256: string;
   readonly linearMidstate?: Sha256Midstate;
@@ -125,6 +231,8 @@ export interface CompactTurnHookProjection {
   readonly startTime: string;
   readonly rawStartTime?: string;
   readonly leafUuid: string;
+  readonly anchorBaseLeafUuid?: string;
+  readonly anchorDepth?: number;
   readonly sourceReadComplete: boolean;
   readonly hasGaps: boolean;
   readonly hasManagedHeader: boolean;
@@ -158,9 +266,7 @@ export function setTurnProjectionModeHookForTest(
   turnProjectionModeHookForTest = hook;
 }
 
-export function emitTurnProjectionModeForTest(
-  event: TurnProjectionModeEvent,
-): void {
+function emitTurnProjectionModeForTest(event: TurnProjectionModeEvent): void {
   turnProjectionModeHookForTest?.(event);
 }
 
@@ -188,7 +294,7 @@ function estimateStringBytes(value: string | undefined): number {
   return value ? value.length * TURN_PROJECTION_STRING_BYTES : 0;
 }
 
-export function estimateCompactProjectionBytes(
+function estimateCompactProjectionBytes(
   projection: CompactTurnHookProjection,
 ): number {
   let bytes =
@@ -197,7 +303,8 @@ export function estimateCompactProjectionBytes(
     estimateStringBytes(projection.lastUpdated) +
     estimateStringBytes(projection.startTime) +
     estimateStringBytes(projection.rawStartTime) +
-    estimateStringBytes(projection.leafUuid);
+    estimateStringBytes(projection.leafUuid) +
+    estimateStringBytes(projection.anchorBaseLeafUuid);
 
   for (const turn of projection.navigationTurns) {
     bytes +=
@@ -302,6 +409,7 @@ export function getCachedTurnProjection(params: {
 export function putCachedTurnProjection(
   projection: CompactTurnHookProjection,
 ): void {
+  if (projection.hasManagedHeader) return;
   const byteSize = estimateCompactProjectionBytes(projection);
   if (byteSize > TURN_PROJECTION_CACHE_MAX_BYTES) return;
   const now = Date.now();
@@ -368,7 +476,7 @@ export function setCachedProjectionHookTurn(
   turnProjectionCacheTotalBytes += byteSize;
 }
 
-export function findExtendableTurnProjectionBase(params: {
+function findExtendableTurnProjectionBase(params: {
   filePath: string;
   fileIdentity: PersistedTranscriptFileIdentity;
   snapshotSize: number;
@@ -493,13 +601,10 @@ export function buildCompactTurnHookProjectionFromIndex(
         ? toPrefixChunkDigest(chunkSource)
         : undefined;
     if (validSha.length > 0 || validChunk !== undefined) {
-      const encodedBloom = buildPromptUuidBloom(
+      const uuidBloom = buildProjectionUuidBloom(
         index.byUuid.keys(),
         index.byUuid.size,
       );
-      const uuidBloom = encodedBloom
-        ? decodePromptUuidBloom(encodedBloom)
-        : undefined;
       appendState = {
         endsWithNewline: true,
         prefixSha256: validSha,
@@ -515,6 +620,39 @@ export function buildCompactTurnHookProjectionFromIndex(
     }
   }
 
+  let anchorBaseLeafUuid: string | undefined;
+  let anchorDepth = 0;
+  if (!hasManagedHeader && index.replayUuids.length > 0) {
+    let cursor = index.leafUuid;
+    const seen = new Set<string>();
+    while (!seen.has(cursor)) {
+      seen.add(cursor);
+      const node = index.byUuid.get(cursor);
+      if (
+        !node ||
+        !isMetadataReanchorRecord(node) ||
+        node.parentUuid === null
+      ) {
+        break;
+      }
+      const parentNode = index.byUuid.get(node.parentUuid);
+      if (!parentNode || !isTranscriptConversationRecord(parentNode)) {
+        break;
+      }
+      cursor = node.parentUuid;
+      anchorDepth += 1;
+    }
+    if (
+      anchorDepth > 0 &&
+      cursor !== index.leafUuid &&
+      anchorDepth < index.replayUuids.length
+    ) {
+      anchorBaseLeafUuid = cursor;
+    } else {
+      anchorDepth = 0;
+    }
+  }
+
   return {
     filePath: index.filePath,
     fileIdentity: index.fileIdentity,
@@ -525,6 +663,9 @@ export function buildCompactTurnHookProjectionFromIndex(
       ? { rawStartTime: incrementalState.rawStartTime }
       : {}),
     leafUuid: index.leafUuid,
+    ...(anchorBaseLeafUuid !== undefined
+      ? { anchorBaseLeafUuid, anchorDepth }
+      : {}),
     sourceReadComplete: index.sourceReadComplete,
     hasGaps: index.gaps.length > 0,
     hasManagedHeader,
@@ -616,7 +757,7 @@ export function serializePersistedTurnHookProjection(
     );
     const bloom: SessionPromptTimeUuidBloom | undefined = projection.appendState
       .uuidBloom
-      ? encodePromptUuidBloom(projection.appendState.uuidBloom)
+      ? encodeProjectionUuidBloom(projection.appendState.uuidBloom)
       : undefined;
     if (validSha !== undefined || chunkFields !== undefined) {
       inc = {
@@ -642,6 +783,12 @@ export function serializePersistedTurnHookProjection(
       ? { rst: projection.rawStartTime }
       : {}),
     leaf: projection.leafUuid,
+    ...(projection.anchorBaseLeafUuid !== undefined
+      ? {
+          abl: projection.anchorBaseLeafUuid,
+          ad: projection.anchorDepth ?? 1,
+        }
+      : {}),
     src: projection.sourceReadComplete ? 1 : 0,
     gaps: projection.hasGaps ? 1 : 0,
     mng: projection.hasManagedHeader ? 1 : 0,
@@ -714,6 +861,8 @@ function parsePersistedTurnHookProjectionBody(
   const startTime = obj['st'];
   const rawStartTime = obj['rst'];
   const leafUuid = obj['leaf'];
+  const abl = obj['abl'];
+  const ad = obj['ad'];
   const src = obj['src'];
   const gaps = obj['gaps'];
   const mng = obj['mng'];
@@ -730,7 +879,13 @@ function parsePersistedTurnHookProjectionBody(
     (mng !== 0 && mng !== 1) ||
     !isNonNegativeInt(replayLength) ||
     !isNonNegativeInt(physicalRecordCount) ||
-    physicalRecordCount === 0
+    physicalRecordCount === 0 ||
+    ((abl !== undefined || ad !== undefined) &&
+      (!isNonEmptyString(abl) ||
+        abl === leafUuid ||
+        !isNonNegativeInt(ad) ||
+        ad < 1 ||
+        ad >= replayLength))
   ) {
     return undefined;
   }
@@ -854,9 +1009,7 @@ function parsePersistedTurnHookProjectionBody(
     if (nl !== 0 && nl !== 1) return undefined;
     let uuidBloom: PromptUuidBloomState | undefined;
     if (incRec['bloom'] !== undefined) {
-      uuidBloom = decodePromptUuidBloom(
-        incRec['bloom'] as SessionPromptTimeUuidBloom,
-      );
+      uuidBloom = decodeProjectionUuidBloom(incRec['bloom']);
       if (!uuidBloom) return undefined;
     }
     appendState = {
@@ -875,6 +1028,9 @@ function parsePersistedTurnHookProjectionBody(
     startTime,
     ...(rawStartTime !== undefined ? { rawStartTime } : {}),
     leafUuid,
+    ...(abl !== undefined
+      ? { anchorBaseLeafUuid: abl as string, anchorDepth: ad as number }
+      : {}),
     sourceReadComplete: src === 1,
     hasGaps: gaps === 1,
     hasManagedHeader: mng === 1,
@@ -906,7 +1062,7 @@ export function parsePersistedTurnHookProjection(
   return parsePersistedTurnHookProjectionBody(bodyLine, header);
 }
 
-export type PersistedTurnProjectionLookupResult =
+type PersistedTurnProjectionLookupResult =
   | { kind: 'exact'; projection: CompactTurnHookProjection }
   | { kind: 'prefix'; base: CompactTurnHookProjection }
   | {
@@ -917,7 +1073,7 @@ export type PersistedTurnProjectionLookupResult =
     }
   | { kind: 'miss' };
 
-export async function lookupPersistedTurnHookProjection(params: {
+async function lookupPersistedTurnHookProjection(params: {
   runtimeBaseDir: string;
   filePath: string;
   fileIdentity: PersistedTranscriptFileIdentity;
@@ -937,10 +1093,12 @@ export async function lookupPersistedTurnHookProjection(params: {
   });
   if (res.kind !== 'body') return res;
 
-  const projection = parsePersistedTurnHookProjectionBody(
-    res.bodyText,
-    res.header,
-  );
+  let projection: CompactTurnHookProjection | undefined;
+  try {
+    projection = parsePersistedTurnHookProjectionBody(res.bodyText, res.header);
+  } catch {
+    return { kind: 'miss' };
+  }
   if (!projection || projection.hasManagedHeader) return { kind: 'miss' };
 
   if (res.isExact) {
@@ -989,7 +1147,7 @@ export async function writePersistedTurnHookProjection(params: {
   });
 }
 
-export interface CompactRecordClassification {
+interface CompactRecordClassification {
   readonly navigationKind?: PersistedTranscriptNavigationTurnKind;
   readonly daemonPromptId?: string;
   readonly assistantPreviewCandidate: boolean;
@@ -1227,7 +1385,7 @@ function classifyCompactTurnRecord(
  * duplicate UUID or Bloom filter hit, malformed line, managed header, foreign
  * sessionId, side_task_source, deleted_telemetry event, or oversized/racy write.
  */
-export async function tryExtendCompactTurnHookProjection(params: {
+async function tryExtendCompactTurnHookProjection(params: {
   sessionId: string;
   filePath: string;
   fileIdentity: PersistedTranscriptFileIdentity;
@@ -1296,6 +1454,17 @@ export async function tryExtendCompactTurnHookProjection(params: {
     return undefined;
   }
 
+  const initialAnchorDepth =
+    base.anchorBaseLeafUuid !== undefined &&
+    base.anchorDepth !== undefined &&
+    base.anchorDepth >= 1 &&
+    base.anchorDepth < base.replayLength
+      ? base.anchorDepth
+      : 0;
+  const initialBaseLeaf =
+    initialAnchorDepth > 0 ? base.anchorBaseLeafUuid! : base.leafUuid;
+  const initialAnchorLeaf = initialAnchorDepth > 0 ? base.leafUuid : undefined;
+
   // Create fresh mutable clones from base so a failed/aborted pass (or Rust
   // mid-stream fallback) never mutates the cached base or leaks partial state.
   const createDeltaAcc = () => ({
@@ -1313,7 +1482,10 @@ export async function tryExtendCompactTurnHookProjection(params: {
     >(base.hookRecordsByPromptId),
     clonedHookGroups: new Set<string>(),
     deltaSeenUuids: new Set<string>(),
-    currentLeaf: base.leafUuid,
+    baseLeaf: initialBaseLeaf,
+    anchorLeaf: initialAnchorLeaf,
+    anchorDepth: initialAnchorDepth,
+    baseReplayLength: base.replayLength - initialAnchorDepth,
     rawStartTime: base.rawStartTime,
     replayLength: base.replayLength,
     physicalRecordCount: base.physicalRecordCount,
@@ -1404,19 +1576,57 @@ export async function tryExtendCompactTurnHookProjection(params: {
       return true;
     }
 
+    if (isMetadataReanchorRecord(record)) {
+      if (record.parentUuid === acc.baseLeaf) {
+        acc.anchorLeaf = record.uuid;
+        acc.anchorDepth = 1;
+        acc.replayLength = acc.baseReplayLength + 1;
+      } else if (
+        acc.anchorLeaf !== undefined &&
+        record.parentUuid === acc.anchorLeaf
+      ) {
+        acc.anchorLeaf = record.uuid;
+        acc.anchorDepth += 1;
+        acc.replayLength = acc.baseReplayLength + acc.anchorDepth;
+      } else {
+        acc.failedClosed = true;
+        return false;
+      }
+      if (record.timestamp) {
+        acc.rawStartTime ??= record.timestamp;
+      }
+      return true;
+    }
+
     // Pure linear tail append invariant: conversation record must chain onto
-    // the exact active leaf; any rewind/fork/orphan fails closed to full index.
-    if (record.parentUuid !== acc.currentLeaf) {
+    // the active leaf (or the pre-anchor base leaf across sibling custom_title
+    // / session_source metadata re-anchors written with updateActiveTail=false).
+    let position: number;
+    if (record.parentUuid === acc.baseLeaf) {
+      position = acc.baseReplayLength;
+      acc.baseReplayLength += 1;
+      acc.replayLength = acc.baseReplayLength;
+      acc.baseLeaf = record.uuid;
+      acc.anchorLeaf = undefined;
+      acc.anchorDepth = 0;
+    } else if (
+      acc.anchorLeaf !== undefined &&
+      record.parentUuid === acc.anchorLeaf
+    ) {
+      position = acc.baseReplayLength + acc.anchorDepth;
+      acc.baseReplayLength = position + 1;
+      acc.replayLength = acc.baseReplayLength;
+      acc.baseLeaf = record.uuid;
+      acc.anchorLeaf = undefined;
+      acc.anchorDepth = 0;
+    } else {
       acc.failedClosed = true;
       return false;
     }
-    acc.currentLeaf = record.uuid;
     if (record.timestamp) {
       acc.rawStartTime ??= record.timestamp;
     }
 
-    const position = acc.replayLength;
-    acc.replayLength += 1;
     const classified = classifyCompactTurnRecord(record, sessionId);
 
     if (classified.turnHint.turnPromptId) {
@@ -1558,7 +1768,9 @@ export async function tryExtendCompactTurnHookProjection(params: {
   }
 
   const snapshotStable = await verifySnapshotStable();
-  const nextBloom = encodePromptUuidBloom(acc.bloom) ? acc.bloom : undefined;
+  const nextBloom = encodeProjectionUuidBloom(acc.bloom)
+    ? acc.bloom
+    : undefined;
   const endsWithNewline = lastByte === 0x0a;
   const nextChunkDigest =
     finalizedHash.chunkState &&
@@ -1601,7 +1813,13 @@ export async function tryExtendCompactTurnHookProjection(params: {
     ...(acc.rawStartTime !== undefined
       ? { rawStartTime: acc.rawStartTime }
       : {}),
-    leafUuid: acc.currentLeaf,
+    leafUuid: acc.anchorLeaf ?? acc.baseLeaf,
+    ...(acc.anchorLeaf !== undefined
+      ? {
+          anchorBaseLeafUuid: acc.baseLeaf,
+          anchorDepth: acc.anchorDepth,
+        }
+      : {}),
     sourceReadComplete: base.sourceReadComplete,
     hasGaps: base.hasGaps,
     hasManagedHeader: false,

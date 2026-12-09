@@ -18,15 +18,15 @@ Long-running coding sessions regularly grow past 50–269 MiB and accumulate ten
 
 ## Goals
 
-1. **Fast cross-process incremental append**: Persist only one-way SHA-256 chunk hashes (`chunkSize`, `chunkRoot`, `fullChunkHashes`) — never raw `linearMidstate` or `tailMidstate` bytes — so cross-process and post-eviction appends verify prefixes via parallel `verify-prefix --expected-chunk-root` (`~73 ms` instead of `~941 ms`) and reconstruct the `< 1 MiB` partial tail chunk in `< 1 ms` with cryptographic self-verification against `chunkRoot`.
-2. **Compact full index representation (v4)**: Eliminate redundant `branchPointRecords` entries and compact the persisted full-index JSON (`.v4.json`) via UUID table indexing, subtype string interning, trailing-`null` trimming, segment-derived `physicalRecords` reconstruction, and run-length `runtimeUuids`/`replayUuids` encoding, cutting the 269.3 MiB transcript cache from `26.09 MiB` to `~4–5 MiB`.
-3. **Compact turn & hook projections with pure append-only tail updates**: Add a lightweight projection cache (`.v4.proj.json` on disk + bounded in-memory `turnProjectionCache`) holding only turn-navigation hints, active turn prompt IDs, active hook record byte segments, a 0%-false-negative UUID Bloom filter, and one-way prefix chunk hashes (`~4–120 KiB` total). Serve `readTurnIndexPage` and `readTurnHooksPage` directly from this projection and extend it append-only across newly appended tail bytes without decoding or rewriting the multi-megabyte full index.
+1. **Fast cross-process incremental append**: Persist only one-way SHA-256 chunk hashes (`chunkSize`, `chunkRoot`, `fullChunkHashes`) — never raw `linearMidstate` or `tailMidstate` bytes — so cross-process and post-eviction appends verify prefixes via parallel `verify-prefix --expected-chunk-root` (`~73–90 ms` instead of `~941 ms`) and reconstruct the `< 1 MiB` partial tail chunk in `< 1 ms` with cryptographic self-verification against `chunkRoot`.
+2. **Compact full index representation (v4)**: Eliminate redundant `branchPointRecords` entries and compact the persisted full-index JSON (`.v4.json`) via UUID table indexing, subtype string interning, trailing-`null` trimming, segment-derived `physicalRecords` reconstruction, and run-length `runtimeUuids`/`replayUuids` encoding, cutting the 269.3 MiB transcript cache from `26.09 MiB` to `~6 MiB` (`6.08 MiB` measured, 4.3× smaller).
+3. **Compact turn & hook projections with pure append-only tail updates**: Add a lightweight projection cache (`.v4.proj.json` on disk + bounded in-memory `turnProjectionCache`) holding only turn-navigation hints, active turn prompt IDs, active hook record byte segments, a 0%-false-negative UUID Bloom filter (20 bits/item with growth headroom), and one-way prefix chunk hashes (`~4 KiB–1.1 MiB` depending on distinct-UUID count; `1,045 KiB` for the 62,466-record / 269.3 MiB transcript, 25.6× smaller than `26.09 MiB`). Serve `readTurnIndexPage` and `readTurnHooksPage` directly from this projection and extend it append-only across newly appended tail bytes (including sibling and chained `custom_title` / `session_source` metadata re-anchors) without decoding or rewriting the multi-megabyte full index.
 4. **Zero native binary, ACP protocol, or `acp-bridge` changes**: Reuse the existing vendored `qwen-session-scan` binary (`verify-prefix --expected-chunk-root` and `prune-transcript --initial-tail-midstate`) with pure TypeScript fallback parity.
 5. **Preserve every existing security, trust, heap-budget, and fail-closed invariant**:
-   - Zero raw transcript bytes persisted in either `.v4.json` or `.v4.proj.json`.
+   - Zero raw transcript bytes persisted in either `.v4.json`, `.v4.proj.json`, or `.prompt-time.json`.
    - `allowPersistedIndexCache: false` (untrusted secondary workspaces) performs zero disk reads, writes, or directory creation for either cache file.
    - Any prefix tampering, non-linear rewind/fork, duplicate UUID or Bloom filter hit, malformed line, `managed_session_header`, foreign `sessionId`, `side_task` `session_source`, or `deleted_telemetry` append fails closed cleanly to the exact full `getCachedIndex` path.
-   - Respect current-process heap budgets (`SessionTranscriptTooLargeError` before body decode) and the single build semaphore permit across disk decode and incremental append.
+   - Respect current-process heap budgets (`SessionTranscriptTooLargeError` after envelope SHA-256 authentication and before body decode) and the single build semaphore permit across disk decode and incremental append.
 
 ## Non-Goals
 
@@ -50,20 +50,21 @@ Long-running coding sessions regularly grow past 50–269 MiB and accumulate ten
   export interface PrefixChunkDigest {
     readonly chunkSize: number;
     readonly totalLength: number;
-    readonly fullChunkHashes: readonly Uint8Array[];
+    readonly fullChunkHashes: Buffer;
     readonly chunkRoot: string;
   }
   ```
   (`PrefixChunkState extends PrefixChunkDigest { readonly tailMidstate: Sha256Midstate; }`).
-- Persist `{ cs: chunkSize, cr: chunkRoot, fch: concatenatedHex(fullChunkHashes) }` in the persisted incremental state alongside optional `sha: prefixSha256`. Every field is a one-way SHA-256 digest or integer — zero raw transcript bytes.
+- Persist `{ cs: chunkSize, cr: chunkRoot, fch: fullChunkHashes.toString('hex') }` in the persisted incremental state alongside optional `sha: prefixSha256`. Every field is a one-way SHA-256 digest or integer — zero raw transcript bytes.
 - Extend `VerifiedIncrementalPrefix` with `{ kind: 'chunk_only'; chunkState: PrefixChunkState }`:
   - When `verifyIncrementalBasePrefix` receives `chunkDigest` (without `linearMidstate`/`tailMidstate`), it verifies `[0 .. baseSize)` via existing Rust `verify-prefix --expected-chunk-root` (or native OpenSSL `verifyPrefixChunkRoot` in JS fallback).
-  - After verification passes, `reconstructPrefixChunkStateFromDigest` reads only the final partial chunk `[fullChunkHashes.length * chunkSize .. baseSize)` (`< 1 MiB`) through an `O_NOFOLLOW` regular-file handle, computes `tailMidstate`, verifies the trailing `\n`, and cross-checks `computeChunkRoot(chunkSize, baseSize, fullChunkHashes, tailHasher.digest()) === chunkRoot` (failing closed on any concurrent rewrite).
+  - After verification passes, `reconstructPrefixChunkStateFromDigest` reads only the final partial chunk `[(fullChunkHashes.length / 32) * chunkSize .. baseSize)` (`< 1 MiB`) through an `O_NOFOLLOW` regular-file handle, computes `tailMidstate`, verifies the trailing `\n`, and cross-checks `computePrefixChunkRoot(chunkSize, baseSize, fullChunkHashes, tailMidstate) === chunkRoot` (failing closed on any concurrent rewrite).
   - `TranscriptDeltaHasher` and `tryRunRustTranscriptIndexPass` accept `kind: 'chunk_only'` (passing only `--initial-tail-midstate` to `prune-transcript` for `>= minBytes` deltas, or updating only `PrefixChunkAccumulator` for `< minBytes` deltas), emitting `{ prefixSha256: '', chunkState }` so subsequent appends stay on the parallel `--expected-chunk-root` fast track.
+  - `.prompt-time.json` (`session-prompt-time-sidecar.ts`) also accepts an optional one-way `prefixChunkDigest` when `prefixSha256` is absent after a `chunk_only` cross-process append, allowing `getLastUserPromptAt` to stay on `sidecar_exact` / `sidecar_tail` instead of falling back to `lightweight_scan`.
 
 ### 3. Compact Persisted Full-Index Codec v4 (`session-transcript-index-cache.ts`)
 
-- Bump `PERSISTED_INDEX_CACHE_VERSION` from `3` to `4` (`.v4.json`; `prunePersistedIndexCacheDir` also cleans up legacy `.v3.json` and `.v4.proj.json` files within the existing cache directory caps).
+- Bump `PERSISTED_INDEX_CACHE_VERSION` from `3` to `4` (`.v4.json`; `prunePersistedIndexCacheDir` sweeps legacy `.v3.json` / `.v3.proj.json` files and enforces `maxFiles` per v4 file kind — up to 32 `.v4.json` + 32 `.v4.proj.json` = 64 files for 32 cached sessions — while both kinds share the single 128 MiB `maxTotalBytes` directory budget).
 - Encode `byUuid` entries as an ordered array `by[0..N-1]` where:
   - `parentUuid` is stored as an integer index into `by` when present (raw string only for missing/gap parents, `null` for root).
   - `subtype` is interned into a top-level string table `subs: string[]` and referenced by integer index.
@@ -77,26 +78,27 @@ Long-running coding sessions regularly grow past 50–269 MiB and accumulate ten
 
 - Companion persisted file `<hash>.v4.proj.json` in the same `transcript-index/` cache directory (reusing the same atomic write, lockfile, `0o600`, `O_NOFOLLOW`, SHA-256 envelope, `allowPersistedIndexCache`, `minBytes`, and kill-switch machinery).
 - Stores only:
-  - Snapshot metadata: `fp`, `id`, `sz`, `lu`, `leaf`, `st`, `rst` (`rawStartTime`), `src` (`sourceReadComplete`), `gaps` (`hasGaps`), `mng` (`hasManagedHeader`), `rl` (`replayLength`), `pl` (`physicalRecordCount`), `cpt` (`currentPromptTurnIndex`), `crt` (`currentRealtimeTurnIndex`).
+  - Snapshot metadata: `fp`, `id`, `sz`, `lu`, `leaf`, optional `abl` / `ad` (trailing `custom_title` / `session_source` metadata re-anchor base leaf and depth), `st`, `rst` (`rawStartTime`), `src` (`sourceReadComplete`), `gaps` (`hasGaps`), `mng` (`hasManagedHeader`), `rl` (`replayLength`), `pl` (`physicalRecordCount`), `cpt` (`currentPromptTurnIndex`), `crt` (`currentRealtimeTurnIndex`).
   - `nav`: navigation turn tuples including `turnId`, `replayPosition`, `kind`, `promptId`, `historyPromptId`, `finalAssistantRecordId`, `turnSegments`, `finalAssistantSegments`.
   - `tp`: active `turnPromptIds` array (for `404 turn_not_found` vs `coverage: 'unrecorded'`).
   - `hk`: active hook record segments grouped by `promptId` (`[promptId, [[uuid, flatSegments], ...]]`).
-  - `inc` (only when extendable, non-Managed, newline-terminated, and verified): one-way `sha` / `cs` / `cr` / `fch` plus a power-of-2 UUID Bloom filter (`bloom`, reusing `session-prompt-time-sidecar.ts`, capped at 128 KiB, 0% false negatives).
-- In-memory `turnProjectionCache`: dedicated lightweight LRU (64 entries, 16 MiB cap, 5-minute TTL) storing `CompactTurnHookProjection` and bounded per-turn `HookTurnAggregate` results, cleared alongside `indexCache` by test reset helpers.
+  - `inc` (only when extendable, non-Managed, newline-terminated, and verified): one-way `sha` / `cs` / `cr` / `fch` plus a dedicated power-of-2 UUID Bloom filter (`bloom`, 20 bits/item with `max(2×, +4096)` growth headroom, `k = 14`, capped at 2 MiB / 1,000,000 distinct UUIDs, 0% false negatives; reusing the hash primitives from `session-prompt-time-sidecar.ts`).
+- In-memory `turnProjectionCache`: dedicated lightweight LRU (64 entries, 32 MiB cap, 5-minute TTL) storing `CompactTurnHookProjection` and bounded per-turn `HookTurnAggregate` results, refusing Managed projections at admission, and cleared alongside `indexCache` by test reset helpers.
 - Query flow in `SessionTranscriptReader.readTurnIndexPage` and `readTurnHooksPage`:
   1. If an exact match is already warm in `indexCache`, serve from `indexCache` at zero cost (preserving all existing small-file and `hookTurns` cache accounting semantics).
-  2. Check exact match in `turnProjectionCache`; if hit, read only the selected turn/hook byte ranges via `forEachAggregatedRecordFromSegments` (which preserves `O_NOFOLLOW` and `snapshotSize` checks).
+  2. Check exact match in `turnProjectionCache`; if hit, read only the selected turn/hook byte ranges via `forEachAggregatedRecordFromSegments` (which preserves `O_NOFOLLOW`, `AbortSignal`, and `snapshotSize` checks).
   3. Otherwise, if a warm compact base exists in `turnProjectionCache` OR persisted disk cache is eligible (`allowPersistedIndexCache && snapshotSize >= minBytes && !disabled`), acquire a single `transcriptBuildSemaphore` permit:
-     - Enforce heap budget against header `est` (compact projection estimate) before decoding body (`SessionTranscriptTooLargeError`, `bodyDecodes === 0`).
-     - On exact `.v4.proj.json` hit: decode the compact file (`~4–120 KiB`), verify snapshot signature, cache in `turnProjectionCache`, and serve without touching `.v4.json`.
-     - On prefix base (`base.snapshotSize < snapshotSize`, preferring warm in-memory compact base without reading disk): verify `[0 .. base.snapshotSize)` via `verifyIncrementalBasePrefix` (parallel Mode A `~73 ms`), scan only `[base.snapshotSize .. snapshotSize)`, validate all pure-tail-append invariants (valid JSON + `uuid`, matching `sessionId`, no `managed_session_header`, no `side_task` `session_source`, no `deletedTelemetry`, `!uuidBloom.mayContain(uuid) && !deltaSeenUuids.has(uuid)`, linear `parentUuid === currentLeaf` for conversation records), advance turns/hooks/Bloom/chunkState, persist ONLY `.v4.proj.json` (`~1–2 ms`), and serve.
+     - Authenticate the envelope SHA-256 first, then enforce heap budget against header `est` (compact projection estimate) before decoding body (`SessionTranscriptTooLargeError`, `bodyDecodes === 0`).
+     - On exact `.v4.proj.json` hit: decode the compact file (`~4 KiB–1.1 MiB`), verify snapshot signature, cache in `turnProjectionCache`, and serve without touching `.v4.json`.
+     - On prefix base (`base.snapshotSize < snapshotSize`, preferring warm in-memory compact base without reading disk): verify `[0 .. base.snapshotSize)` via `verifyIncrementalBasePrefix` (parallel Mode A `~73–90 ms`), scan only `[base.snapshotSize .. snapshotSize)`, validate all pure-tail-append invariants (valid JSON + `uuid`, matching `sessionId`, no `managed_session_header`, no `side_task` `session_source`, no `deletedTelemetry`, `!uuidBloom.mayContain(uuid) && !deltaSeenUuids.has(uuid)`, linear `parentUuid` chaining onto the active leaf or pre-anchor base leaf across sibling/chained `custom_title`/`session_source` re-anchors), advance turns/hooks/Bloom/chunkState, persist ONLY `.v4.proj.json` (`~1–3 ms`), and serve.
      - On any invariant miss, Managed header, corruption, or prefix tamper: release permit and fall through transparently to full `getCachedIndex`, which rebuilds and refreshes both `.v4.json` and `.v4.proj.json`.
 - Whenever `getCachedIndex` writes `.v4.json` for a non-Managed transcript, it also writes `.v4.proj.json` so subsequent daemon `turn-index` and `turns/:promptId/hooks` queries immediately hit the compact projection.
 
 ## Constraints and Risks
 
-- **File-size ratchet**: `packages/core/src/services/session-transcript-reader.ts` is pinned at `7,368` lines in `scripts/ts-file-size-ratchet.json` (currently `7,362`). New compact projection types, codec, LRU cache, and append logic live in the dedicated module `packages/core/src/services/session-transcript-turn-projection.ts` so `session-transcript-reader.ts` remains within its pin.
-- **Bloom filter capacity**: `PROMPT_UUID_BLOOM_MAX_ITEMS` is `120,000` (128 KiB). Transcripts exceeding `120,000` distinct UUIDs omit the Bloom filter and fail closed cleanly to the compact v4 full-index incremental path (which still benefits from the 4.3× smaller v4 cache and 10.5× faster parallel Mode A prefix verification).
+- **File-size ratchet**: `packages/core/src/services/session-transcript-reader.ts` is pinned at `7,368` lines in `scripts/ts-file-size-ratchet.json` (currently `7,338`). New compact projection types, codec, LRU cache, and append logic live in the dedicated module `packages/core/src/services/session-transcript-turn-projection.ts` so `session-transcript-reader.ts` remains within its pin.
+- **Bloom filter capacity**: `PROJECTION_UUID_BLOOM_MAX_ITEMS` is `1,000,000` (capped at `2 MiB` / 16.7M bits, sized at ~20 bits/item with `max(2×, +4096)` headroom so multi-thousand-record linear appends stay incremental with `< 0.01%` per-record FP rate). Transcripts exceeding `1,000,000` distinct UUIDs omit the Bloom filter and fail closed cleanly to the compact v4 full-index incremental path (which still benefits from the 4.3× smaller v4 cache and 10.5× faster parallel Mode A prefix verification).
+- **Cache directory file count vs byte budget**: `prunePersistedIndexCacheDir` applies `maxFiles` (default `32`) independently per v4 file kind (`.v4.json` and `.v4.proj.json`, up to 64 files total for 32 cached sessions) while enforcing the single shared `128 MiB` `maxTotalBytes` directory budget and sweeping legacy `.v3.*` files.
 - **Large-delta Rust fallback parity**: When `deltaBytes >= getRustTranscriptIndexMinBytes()` and Rust `prune-transcript` fails on a small-base ratio (`baseSize < 16 * deltaBytes`), `tryExtendCompactTurnHookProjection` fails closed to `getCachedIndex` so existing `#19341` fallback guarantees hold.
 - **Concurrent cache divergence**: `.v4.proj.json` may advance to `S2 > S1` while `.v4.json` remains at `S1`. Full-index consumers (`readRestoreProjection`, `readPage`) treat `.v4.json` at `S1` as a valid prefix, verify `[0 .. S1)` via parallel Mode A, scan `[S1 .. S2)`, and bring both files to `S2`.
 
@@ -109,16 +111,19 @@ Long-running coding sessions regularly grow past 50–269 MiB and accumulate ten
    - `branch-points.test.ts`, `session-transcript-reader.test.ts`, `session-hook-history.test.ts`, and `packages/cli/src/serve/routes/session-persisted-index-trust.test.ts`: sparse branch-point semantics, all existing suites green, plus HTTP route parity and untrusted-workspace zero-disk-access assertions for `.v4.proj.json`.
 2. **Real-transcript A/B benchmark** on a `/tmp` copy of the 269.3 MiB transcript (`62,466` records, `17` turns, ~`4,800` hook lifecycle events across 7 turns):
 
-| Metric                                                      | Baseline (`main` `833e2a4b575`) |                           After | Speedup / Reduction |
-| ----------------------------------------------------------- | ------------------------------: | ------------------------------: | ------------------: |
-| Persisted full-index cache on disk                          |        `26.09 MiB` (`.v3.json`) |         `6.08 MiB` (`.v4.json`) |    **4.3× smaller** |
-| Persisted turn/hook projection on disk                      |          N/A (read `26.09 MiB`) |     `533 KiB` (`.v4.proj.json`) |     **49× smaller** |
-| Resident `indexCache` on cold build                         |                     `91.34 MiB` |                     `74.58 MiB` |       **-16.8 MiB** |
-| Cross-process prefix verify (`verifyIncrementalBasePrefix`) |      `941.4 ms` (Mode B serial) |     `89.7 ms` (Mode A parallel) |    **10.5× faster** |
-| Cold-memory / warm-disk `readTurnIndexPage`                 |     `643.3 ms` (`91.3 MiB` RAM) |  `16.2 ms` (`0 B` `indexCache`) |    **39.7× faster** |
-| Cold-memory / warm-disk `readTurnHooksPage`                 |      `~643 ms` (`91.3 MiB` RAM) |   `9.8 ms` (`0 B` `indexCache`) |     **~65× faster** |
-| Warm-memory +3.5 KiB append `readTurnIndexPage`             |  `1,805.5 ms` (`182.5 MiB` RAM) | `129.5 ms` (`0 B` `indexCache`) |    **13.9× faster** |
-| Cross-process +1.7 KiB append `readTurnIndexPage`           |                    `2,433.1 ms` | `146.5 ms` (`0 B` `indexCache`) |    **16.6× faster** |
-| Turn-index output parity vs fresh full rebuild              |                               — |                     Exact match |            Verified |
+| Metric                                                                | Baseline (`main` `833e2a4b575`) |                           After | Speedup / Reduction |
+| --------------------------------------------------------------------- | ------------------------------: | ------------------------------: | ------------------: |
+| Persisted full-index cache on disk                                    |        `26.09 MiB` (`.v3.json`) |         `6.08 MiB` (`.v4.json`) |    **4.3× smaller** |
+| Persisted turn/hook projection on disk                                |          N/A (read `26.09 MiB`) |   `1,045 KiB` (`.v4.proj.json`) |   **25.6× smaller** |
+| Resident `indexCache` on cold build                                   |                     `91.34 MiB` |                     `74.58 MiB` |       **-16.8 MiB** |
+| Cross-process prefix verify (`verifyIncrementalBasePrefix`)           |      `941.4 ms` (Mode B serial) |     `89.7 ms` (Mode A parallel) |    **10.5× faster** |
+| Cold-memory / warm-disk `readTurnIndexPage`                           |     `643.3 ms` (`91.3 MiB` RAM) |  `16.2 ms` (`0 B` `indexCache`) |    **39.7× faster** |
+| Cold-memory / warm-disk `readTurnHooksPage`                           |      `~643 ms` (`91.3 MiB` RAM) |   `9.8 ms` (`0 B` `indexCache`) |     **~65× faster** |
+| Warm-memory +3.5 KiB append `readTurnIndexPage`                       |  `1,805.5 ms` (`182.5 MiB` RAM) | `129.5 ms` (`0 B` `indexCache`) |    **13.9× faster** |
+| Cross-process +1.7 KiB append `readTurnIndexPage`                     |                    `2,433.1 ms` | `146.5 ms` (`0 B` `indexCache`) |    **16.6× faster** |
+| Real `qwen serve` HTTP restart warm-disk `turn-index`                 |                               — |                       `58.1 ms` |     `.v4.json` idle |
+| Real `qwen serve` HTTP restart + sibling `custom_title` + turn + hook |                               — |                      `172.4 ms` |     `.v4.json` idle |
+| Real `qwen serve` HTTP +2,001-record burst append                     |                               — |                      `191.4 ms` | 0 Bloom FP fallback |
+| Turn-index output parity vs fresh full rebuild                        |                               — |                     Exact match |            Verified |
 
-3. **Repository checks**: `npm run build`, `npm run typecheck`, `npm run lint`, Prettier formatting, and TS file-size ratchet (`session-transcript-reader.ts` at `7,342` lines <= `7,368` pin) all pass.
+3. **Repository checks**: `npm run build`, `npm run typecheck`, `npm run lint`, Prettier formatting, and TS file-size ratchet (`session-transcript-reader.ts` at `7,338` lines <= `7,368` pin) all pass.

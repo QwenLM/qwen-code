@@ -360,6 +360,8 @@ export function toPrefixChunkDigest(
   };
 }
 
+const PREFIX_SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
 export function isValidPrefixChunkDigest(
   digest: PrefixChunkDigest | undefined,
   expectedLength: number,
@@ -380,7 +382,7 @@ export function isValidPrefixChunkDigest(
   ) {
     return false;
   }
-  if (digest.chunkRoot.length !== PREFIX_SHA256_HEX_LENGTH) {
+  if (!PREFIX_SHA256_HEX_RE.test(digest.chunkRoot)) {
     return false;
   }
   const expectedFullBytes = Math.floor(expectedLength / digest.chunkSize) * 32;
@@ -1490,4 +1492,98 @@ export async function tryRunRustTranscriptIndexPass(params: {
     linearMidstate,
     chunkState,
   };
+}
+
+export interface SerializedPrefixChunkDigest {
+  chunkSize: number;
+  chunkRoot: string;
+  fullChunkHashes: string;
+}
+
+export function encodeSerializedPrefixChunkDigest(
+  source: PrefixChunkState | PrefixChunkDigest | undefined,
+  expectedLength: number,
+): SerializedPrefixChunkDigest | undefined {
+  if (!source || !isValidPrefixChunkDigest(source, expectedLength)) {
+    return undefined;
+  }
+  const digest = toPrefixChunkDigest(source);
+  return {
+    chunkSize: digest.chunkSize,
+    chunkRoot: digest.chunkRoot,
+    fullChunkHashes: digest.fullChunkHashes.toString('base64'),
+  };
+}
+
+export async function verifyAndExtendSerializedChunkDigest(params: {
+  filePath: string;
+  baseSize: number;
+  snapshotSize: number;
+  serialized: SerializedPrefixChunkDigest;
+  tailChunks?: readonly Buffer[];
+  signal?: AbortSignal;
+  afterChunk?: (bytes: number, signal?: AbortSignal) => Promise<void>;
+}): Promise<SerializedPrefixChunkDigest | undefined> {
+  const {
+    filePath,
+    baseSize,
+    snapshotSize,
+    serialized,
+    tailChunks,
+    signal,
+    afterChunk,
+  } = params;
+  if (snapshotSize <= baseSize) {
+    return undefined;
+  }
+  const fullChunkHashes =
+    serialized.fullChunkHashes.length === 0
+      ? Buffer.alloc(0)
+      : Buffer.from(serialized.fullChunkHashes, 'base64');
+  if (fullChunkHashes.toString('base64') !== serialized.fullChunkHashes) {
+    return undefined;
+  }
+  const chunkDigest: PrefixChunkDigest = {
+    chunkSize: serialized.chunkSize,
+    totalLength: baseSize,
+    fullChunkHashes,
+    chunkRoot: serialized.chunkRoot,
+  };
+  if (!isValidPrefixChunkDigest(chunkDigest, baseSize)) {
+    return undefined;
+  }
+  const verified = await verifyIncrementalBasePrefix({
+    filePath,
+    baseSize,
+    expectedSha256: '',
+    chunkDigest,
+    signal,
+    afterChunk,
+  });
+  if (!verified || verified.kind !== 'chunk_only') {
+    return undefined;
+  }
+  const deltaHasher = new TranscriptDeltaHasher(verified);
+  if (tailChunks !== undefined) {
+    let bufferedBytes = 0;
+    for (const chunk of tailChunks) {
+      deltaHasher.update(chunk);
+      bufferedBytes += chunk.length;
+    }
+    if (bufferedBytes !== snapshotSize - baseSize) {
+      return undefined;
+    }
+  } else {
+    const complete = await readRegularFileRange({
+      filePath,
+      startOffset: baseSize,
+      endExclusive: snapshotSize,
+      onChunk: (chunk) => deltaHasher.update(chunk),
+      signal,
+      afterChunk,
+    });
+    if (!complete) return undefined;
+  }
+  const finalized = deltaHasher.finalize();
+  return encodeSerializedPrefixChunkDigest(finalized.chunkState, snapshotSize);
 }

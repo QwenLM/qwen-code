@@ -1377,7 +1377,13 @@ function parsePersistedTranscriptIndexBody(
   const rawPl = obj['pl'];
   const rawPhys = obj['phys'];
   if (rawPl !== undefined && rawPhys === undefined) {
-    if (!isNonNegativeInt(rawPl) || rawPl === 0) return undefined;
+    let expectedSlots = 0;
+    for (const entry of byUuid.values()) {
+      expectedSlots += entry.segments.length;
+    }
+    if (!isNonNegativeInt(rawPl) || rawPl === 0 || rawPl !== expectedSlots) {
+      return undefined;
+    }
     const slots: Array<PersistedPhysicalRecordHint | undefined> = new Array(
       rawPl,
     );
@@ -2058,7 +2064,12 @@ export async function lookupPersistedTranscriptIndex(params: {
   });
   if (res.kind !== 'body') return res;
 
-  const hydrated = parsePersistedTranscriptIndexBody(res.bodyText, res.header);
+  let hydrated: HydratedPersistedTranscriptIndex | undefined;
+  try {
+    hydrated = parsePersistedTranscriptIndexBody(res.bodyText, res.header);
+  } catch {
+    return { kind: 'miss' };
+  }
   if (!hydrated) return { kind: 'miss' };
 
   if (res.isExact) {
@@ -2855,7 +2866,9 @@ async function prunePersistedIndexCacheDir(
         isProj: versionMatch[2] === '.proj',
       });
     }
-    const keepPrefix = keepFilename.slice(0, keepFilename.indexOf('.v'));
+    const keepVersionIdx = keepFilename.indexOf('.v');
+    const keepPrefix =
+      keepVersionIdx > 0 ? keepFilename.slice(0, keepVersionIdx) : '';
     const isProtected = (name: string): boolean =>
       name === keepFilename ||
       (keepPrefix.length > 0 && name.startsWith(`${keepPrefix}.v`));

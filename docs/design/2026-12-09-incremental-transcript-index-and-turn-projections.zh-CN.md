@@ -18,15 +18,15 @@
 
 ## 目标
 
-1. **高速跨进程尾部增量追加**：在持久化增量状态中仅保存单向 SHA-256 分块哈希元数据（`chunkSize`、`chunkRoot`、`fullChunkHashes`），绝不落盘原始 `linearMidstate` 或 `tailMidstate` 字节；跨进程或淘汰后追加直接走并行 `verify-prefix --expected-chunk-root`（约 `73 ms` 替代 `941 ms`），并在 `< 1 ms` 内仅重读 `< 1 MiB` 末尾残块重建 `tailMidstate` 且与 `chunkRoot` 做加密交叉自检。
-2. **紧凑全量索引格式（v4）**：稀疏化 `branchPointRecords`，并通过 UUID 表整数索引、`subtype` 字符串驻留、裁剪元组尾部 `null`、按 `segments` 无损重建 `physicalRecords` 以及 `runtimeUuids`/`replayUuids` 游程编码压缩全量持久化索引（`.v4.json`），将 269.3 MiB 转录的全量缓存从 `26.09 MiB` 降至约 `4–5 MiB`。
-3. **轻量 Turn/Hook 投影缓存与纯追加尾部更新**：新增独立紧凑投影缓存（磁盘 `.v4.proj.json` + 有界内存 `turnProjectionCache`），仅保存导航回合提示、活跃回合 prompt ID、活跃 hook 记录字节段、零漏报 UUID Bloom 过滤器与单向分块哈希（总计约 `4–120 KiB`）。`readTurnIndexPage` 与 `readTurnHooksPage` 直接由该投影提供服务，并在文件尾部纯追加时仅扫描新增字节并原子更新 `.v4.proj.json`，无需解析或重写数 MB 全量索引。
+1. **高速跨进程尾部增量追加**：在持久化增量状态中仅保存单向 SHA-256 分块哈希元数据（`chunkSize`、`chunkRoot`、`fullChunkHashes`），绝不落盘原始 `linearMidstate` 或 `tailMidstate` 字节；跨进程或淘汰后追加直接走并行 `verify-prefix --expected-chunk-root`（约 `73–90 ms` 替代 `941 ms`），并在 `< 1 ms` 内仅重读 `< 1 MiB` 末尾残块重建 `tailMidstate` 且与 `chunkRoot` 做加密交叉自检。
+2. **紧凑全量索引格式（v4）**：稀疏化 `branchPointRecords`，并通过 UUID 表整数索引、`subtype` 字符串驻留、裁剪元组尾部 `null`、按 `segments` 无损重建 `physicalRecords` 以及 `runtimeUuids`/`replayUuids` 游程编码压缩全量持久化索引（`.v4.json`），将 269.3 MiB 转录的全量缓存从 `26.09 MiB` 降至约 `6 MiB`（实测 `6.08 MiB`，缩减 4.3×）。
+3. **轻量 Turn/Hook 投影缓存与纯追加尾部更新**：新增独立紧凑投影缓存（磁盘 `.v4.proj.json` + 有界内存 `turnProjectionCache`），仅保存导航回合提示、活跃回合 prompt ID、活跃 hook 记录字节段、零漏报 UUID Bloom 过滤器（20 bits/item 并带增长余量）与单向分块哈希（视唯一 UUID 数量而定约 `4 KiB–1.1 MiB`；62,466 条记录 / 269.3 MiB 转录为 `1,045 KiB`，较 `26.09 MiB` 缩减 25.6×）。`readTurnIndexPage` 与 `readTurnHooksPage` 直接由该投影提供服务，并在文件尾部纯追加时（包括 sibling 与链式 `custom_title`/`session_source` 元数据重锚）仅扫描新增字节并原子更新 `.v4.proj.json`，无需解析或重写数 MB 全量索引。
 4. **零原生二进制、零 ACP 协议、零 `acp-bridge` 改动**：直接复用现有 vendored `qwen-session-scan` 二进制（`verify-prefix --expected-chunk-root` 与 `prune-transcript --initial-tail-midstate`），并提供纯 TypeScript 等价回退路径。
 5. **完整保留全部安全、信任边界、堆预算与 fail-closed 不变量**：
-   - `.v4.json` 与 `.v4.proj.json` 均保证零原始转录字节落盘。
+   - `.v4.json`、`.v4.proj.json` 与 `.prompt-time.json` 均保证零原始转录字节落盘。
    - `allowPersistedIndexCache: false`（不可信次级工作区）对两类缓存文件均执行零磁盘读、写和建目录操作。
    - 遇到任何前缀篡改、非线性回退/分叉、重复 UUID 或 Bloom 命中、畸形行、`managed_session_header`、外部 `sessionId`、`side_task` `session_source` 或 `deleted_telemetry` 追加时，静默 fail-closed 回退到完整精确的 `getCachedIndex` 路径。
-   - 在解码磁盘体之前仍严格执行当前进程堆预算门控（`SessionTranscriptTooLargeError`），并在磁盘解码与增量扩展全程持有单个构建信号量许可。
+   - 在验证信封 SHA-256 之后、解码磁盘体之前仍严格执行当前进程堆预算门控（`SessionTranscriptTooLargeError`），并在磁盘解码与增量扩展全程持有单个构建信号量许可。
 
 ## 非目标
 
@@ -50,20 +50,21 @@
   export interface PrefixChunkDigest {
     readonly chunkSize: number;
     readonly totalLength: number;
-    readonly fullChunkHashes: readonly Uint8Array[];
+    readonly fullChunkHashes: Buffer;
     readonly chunkRoot: string;
   }
   ```
   （`PrefixChunkState extends PrefixChunkDigest { readonly tailMidstate: Sha256Midstate; }`）。
-- 持久化增量状态保存 `{ cs: chunkSize, cr: chunkRoot, fch: concatenatedHex(fullChunkHashes) }` 及可选的 `sha: prefixSha256`。所有字段均为单向 SHA-256 摘要或整数，绝不含原始转录字节。
+- 持久化增量状态保存 `{ cs: chunkSize, cr: chunkRoot, fch: fullChunkHashes.toString('hex') }` 及可选的 `sha: prefixSha256`。所有字段均为单向 SHA-256 摘要或整数，绝不含原始转录字节。
 - 为 `VerifiedIncrementalPrefix` 增加 `{ kind: 'chunk_only'; chunkState: PrefixChunkState }`：
   - 当 `verifyIncrementalBasePrefix` 收到 `chunkDigest`（不含 `linearMidstate`/`tailMidstate`）时，优先走现有 Rust `verify-prefix --expected-chunk-root`（或 JS 回退下的原生 OpenSSL `verifyPrefixChunkRoot`）校验 `[0 .. baseSize)`。
-  - 校验通过后，`reconstructPrefixChunkStateFromDigest` 仅通过 `O_NOFOLLOW` 常规文件句柄读取最后一个未满块 `[fullChunkHashes.length * chunkSize .. baseSize)`（`< 1 MiB`），计算 `tailMidstate`、验证结尾 `\n`，并交叉验证 `computeChunkRoot(chunkSize, baseSize, fullChunkHashes, tailHasher.digest()) === chunkRoot`（并发篡改时 fail-closed）。
+  - 校验通过后，`reconstructPrefixChunkStateFromDigest` 仅通过 `O_NOFOLLOW` 常规文件句柄读取最后一个未满块 `[(fullChunkHashes.length / 32) * chunkSize .. baseSize)`（`< 1 MiB`），计算 `tailMidstate`、验证结尾 `\n`，并交叉验证 `computePrefixChunkRoot(chunkSize, baseSize, fullChunkHashes, tailMidstate) === chunkRoot`（并发篡改时 fail-closed）。
   - `TranscriptDeltaHasher` 与 `tryRunRustTranscriptIndexPass` 均支持 `kind: 'chunk_only'`（`>= minBytes` 增量仅传 `--initial-tail-midstate` 给 `prune-transcript`，`< minBytes` 增量仅推进 `PrefixChunkAccumulator`），产出 `{ prefixSha256: '', chunkState }`，确保后续追加持续停留在并行 `--expected-chunk-root` 快轨。
+  - `.prompt-time.json`（`session-prompt-time-sidecar.ts`）在跨进程 `chunk_only` 追加导致无 `prefixSha256` 时同步支持可选单向 `prefixChunkDigest`，使 `getLastUserPromptAt` 持续命中 `sidecar_exact` / `sidecar_tail` 而不退化为 `lightweight_scan`。
 
 ### 3. 紧凑持久化全量索引编码 v4（`session-transcript-index-cache.ts`）
 
-- 将 `PERSISTED_INDEX_CACHE_VERSION` 从 `3` 升级至 `4`（`.v4.json`；`prunePersistedIndexCacheDir` 在既有缓存目录配额内同步清理旧 `.v3.json` 与 `.v4.proj.json`）。
+- 将 `PERSISTED_INDEX_CACHE_VERSION` 从 `3` 升级至 `4`（`.v4.json`；`prunePersistedIndexCacheDir` 清理旧 `.v3.json` / `.v3.proj.json`，并按 v4 文件种类分别约束 `maxFiles`——最多 32 个 `.v4.json` + 32 个 `.v4.proj.json` 共 64 文件，对应 32 个缓存会话——同时两类文件共享统一的 128 MiB `maxTotalBytes` 目录总预算）。
 - 将 `byUuid` 序列化为有序数组 `by[0..N-1]`：
   - `parentUuid` 命中 `by` 时存整数下标（缺失父记录 gap 保留原始字符串，根记录为 `null`）。
   - `subtype` 驻留到顶层字符串表 `subs: string[]`，按整数下标引用。
@@ -77,26 +78,27 @@
 
 - 在同一 `transcript-index/` 缓存目录下增设伴生文件 `<hash>.v4.proj.json`（复用同一套原子写、发布锁、`0o600`、`O_NOFOLLOW`、SHA-256 信封、`allowPersistedIndexCache`、`minBytes` 与总开关机制）。
 - 仅保存：
-  - 快照元数据：`fp`、`id`、`sz`、`lu`、`leaf`、`st`、`rst`（`rawStartTime`）、`src`（`sourceReadComplete`）、`gaps`（`hasGaps`）、`mng`（`hasManagedHeader`）、`rl`（`replayLength`）、`pl`（`physicalRecordCount`）、`cpt`（`currentPromptTurnIndex`）、`crt`（`currentRealtimeTurnIndex`）。
+  - 快照元数据：`fp`、`id`、`sz`、`lu`、`leaf`、可选 `abl` / `ad`（末尾 `custom_title` / `session_source` 元数据重锚的前置对话基线叶与深度）、`st`、`rst`（`rawStartTime`）、`src`（`sourceReadComplete`）、`gaps`（`hasGaps`）、`mng`（`hasManagedHeader`）、`rl`（`replayLength`）、`pl`（`physicalRecordCount`）、`cpt`（`currentPromptTurnIndex`）、`crt`（`currentRealtimeTurnIndex`）。
   - `nav`：导航回合元组，含 `turnId`、`replayPosition`、`kind`、`promptId`、`historyPromptId`、`finalAssistantRecordId`、`turnSegments`、`finalAssistantSegments`。
   - `tp`：活跃 `turnPromptIds` 数组（用于区分 `404 turn_not_found` 与 `coverage: 'unrecorded'`）。
   - `hk`：按 `promptId` 分组的活跃 hook 记录字节段（`[promptId, [[uuid, flatSegments], ...]]`）。
-  - `inc`（仅在可扩展、非 Managed、换行结尾且已校验时存在）：单向 `sha` / `cs` / `cr` / `fch` 及 2 的幂大小 UUID Bloom 过滤器（`bloom`，复用 `session-prompt-time-sidecar.ts`，上限 128 KiB，零漏报）。
-- 内存 `turnProjectionCache`：独立轻量 LRU（64 条目、16 MiB 上限、5 分钟 TTL），保存 `CompactTurnHookProjection` 与有界单回合 `HookTurnAggregate`，随测试重置钩子与 `indexCache` 一并清空。
+  - `inc`（仅在可扩展、非 Managed、换行结尾且已校验时存在）：单向 `sha` / `cs` / `cr` / `fch` 及投影专用 2 的幂大小 UUID Bloom 过滤器（`bloom`，按 20 bits/item 并预留 `max(2×, +4096)` 增长余量、`k = 14`，上限 2 MiB / 1,000,000 唯一 UUID、零漏报，复用 `session-prompt-time-sidecar.ts` 的哈希原语）。
+- 内存 `turnProjectionCache`：独立轻量 LRU（64 条目、32 MiB 上限、5 分钟 TTL），保存 `CompactTurnHookProjection` 与有界单回合 `HookTurnAggregate`，入口显式拒绝 Managed 投影，随测试重置钩子与 `indexCache` 一并清空。
 - `SessionTranscriptReader.readTurnIndexPage` 与 `readTurnHooksPage` 查询流程：
   1. 若 `indexCache` 已存在精确热命中，直接零开销服务（完整保留既有小文件与 `hookTurns` 预算记账语义）。
-  2. 检查 `turnProjectionCache` 精确命中；命中后仅通过 `forEachAggregatedRecordFromSegments` 读取所选回合/hook 的物理字节段（保留 `O_NOFOLLOW` 与 `snapshotSize` 守卫）。
+  2. 检查 `turnProjectionCache` 精确命中；命中后仅通过 `forEachAggregatedRecordFromSegments` 读取所选回合/hook 的物理字节段（保留 `O_NOFOLLOW`、`AbortSignal` 与 `snapshotSize` 守卫）。
   3. 否则若存在热内存轻量基线或允许持久化缓存（`allowPersistedIndexCache && snapshotSize >= minBytes && !disabled`），获取单个 `transcriptBuildSemaphore` 许可：
-     - 解码磁盘体前先用 header `est`（轻量投影估算）检查堆预算（超限抛 `SessionTranscriptTooLargeError`，`bodyDecodes === 0`）。
-     - 精确命中 `.v4.proj.json`：仅解码约 `4–120 KiB` 轻量文件、验证快照签名、入 `turnProjectionCache` 并直接返回，完全不碰 `.v4.json`。
-     - 前缀基线（`base.snapshotSize < snapshotSize`，优先用热内存基线免读盘）：经 `verifyIncrementalBasePrefix` 并行校验 `[0 .. base.snapshotSize)`（Mode A 约 `73 ms`），仅扫描 `[base.snapshotSize .. snapshotSize)`，逐条验证纯尾部追加不变量（合法 JSON 与 `uuid`、匹配 `sessionId`、无 `managed_session_header`、无 `side_task` `session_source`、无 `deletedTelemetry`、`!uuidBloom.mayContain(uuid) && !deltaSeenUuids.has(uuid)`、对话记录线性衔接 `parentUuid === currentLeaf`），推进 turns/hooks/Bloom/chunkState，仅原子写回 `.v4.proj.json`（约 `1–2 ms`）并返回。
+     - 先验证信封 SHA-256，再在解码磁盘体前用已认证的 header `est`（轻量投影估算）检查堆预算（超限抛 `SessionTranscriptTooLargeError`，`bodyDecodes === 0`）。
+     - 精确命中 `.v4.proj.json`：仅解码约 `4 KiB–1.1 MiB` 轻量文件、验证快照签名、入 `turnProjectionCache` 并直接返回，完全不碰 `.v4.json`。
+     - 前缀基线（`base.snapshotSize < snapshotSize`，优先用热内存基线免读盘）：经 `verifyIncrementalBasePrefix` 并行校验 `[0 .. base.snapshotSize)`（Mode A 约 `73–90 ms`），仅扫描 `[base.snapshotSize .. snapshotSize)`，逐条验证纯尾部追加不变量（合法 JSON 与 `uuid`、匹配 `sessionId`、无 `managed_session_header`、无 `side_task` `session_source`、无 `deletedTelemetry`、`!uuidBloom.mayContain(uuid) && !deltaSeenUuids.has(uuid)`、对话记录线性衔接活跃叶或 sibling/链式 `custom_title`/`session_source` 重锚的前置基线叶），推进 turns/hooks/Bloom/chunkState，仅原子写回 `.v4.proj.json`（约 `1–3 ms`）并返回。
      - 任一不变量不满足、命中 Managed 头、损坏或前缀篡改：释放许可并无感回退到完整 `getCachedIndex`，由全量构建修复并同时刷新 `.v4.json` 与 `.v4.proj.json`。
 - 每次 `getCachedIndex` 为非 Managed 会话写入 `.v4.json` 时，同步写出 `.v4.proj.json`，使 daemon 后续 `turn-index` 与 `turns/:promptId/hooks` 查询立即命中轻量投影。
 
 ## 约束与风险
 
-- **文件行数棘轮**：`scripts/ts-file-size-ratchet.json` 将 `packages/core/src/services/session-transcript-reader.ts` 锁定在 `7,368` 行（当前 `7,362` 行）。新增轻量投影类型、编解码、LRU 缓存与增量扩展逻辑全部放在独立模块 `packages/core/src/services/session-transcript-turn-projection.ts` 中，确保 `session-transcript-reader.ts` 不突破棘轮。
-- **Bloom 过滤器容量上限**：`PROMPT_UUID_BLOOM_MAX_ITEMS` 为 `120,000`（128 KiB）。唯一 UUID 超过 `120,000` 的超大会话省略 Bloom 过滤器，fail-closed 回退到紧凑 v4 全量索引增量路径（仍受益于 4.3× 缩小的 v4 缓存与 10.5× 提速的并行 Mode A 前缀校验）。
+- **文件行数棘轮**：`scripts/ts-file-size-ratchet.json` 将 `packages/core/src/services/session-transcript-reader.ts` 锁定在 `7,368` 行（当前 `7,338` 行）。新增轻量投影类型、编解码、LRU 缓存与增量扩展逻辑全部放在独立模块 `packages/core/src/services/session-transcript-turn-projection.ts` 中，确保 `session-transcript-reader.ts` 不突破棘轮。
+- **Bloom 过滤器容量上限**：`PROJECTION_UUID_BLOOM_MAX_ITEMS` 为 `1,000,000`（上限 `2 MiB` / 1,677 万比特，按约 20 bits/item 并预留 `max(2×, +4096)` 增长余量，确保数千条记录的线性追加单条假阳性率 `< 0.01%`）。唯一 UUID 超过 `1,000,000` 的超大会话省略 Bloom 过滤器，fail-closed 回退到紧凑 v4 全量索引增量路径（仍受益于 4.3× 缩小的 v4 缓存与 10.5× 提速的并行 Mode A 前缀校验）。
+- **缓存目录文件数与字节上限**：`prunePersistedIndexCacheDir` 对两种 v4 文件（`.v4.json` 与 `.v4.proj.json`）各自独立执行 `maxFiles`（默认 `32`，32 个缓存会话最多 64 文件），同时统一受控于单一 `128 MiB` `maxTotalBytes` 目录总预算，并自动清理旧版 `.v3.*` 文件。
 - **大增量 Rust 回退一致性**：当 `deltaBytes >= getRustTranscriptIndexMinBytes()` 且 Rust `prune-transcript` 失败、同时基线/增量比偏小（`baseSize < 16 * deltaBytes`）时，`tryExtendCompactTurnHookProjection` fail-closed 回退到 `getCachedIndex`，保证原有 `#19341` 回退语义不被破坏。
 - **双文件快照偏移差**：`.v4.proj.json` 可能推进到 `S2 > S1` 而 `.v4.json` 仍停留在 `S1`。全量索引消费者（`readRestoreProjection`、`readPage`）将 `S1` 的 `.v4.json` 视为合法前缀，经并行 Mode A 校验 `[0 .. S1)` 后仅扫 `[S1 .. S2)`，并将两份文件同步推进到 `S2`。
 
@@ -109,16 +111,19 @@
    - `branch-points.test.ts`、`session-transcript-reader.test.ts`、`session-hook-history.test.ts` 与 `packages/cli/src/serve/routes/session-persisted-index-trust.test.ts`：稀疏分支点语义、既有测试全绿，并补充真实 HTTP 路由下的轻量投影等价性与不可信工作区零磁盘访问断言。
 2. **真实大转录 A/B 基准**（基于 269.3 MiB 真实会话 `/tmp` 副本，`62,466` 条记录、`17` 回合、7 个回合含约 `4,800` 条 hook 生命周期事件）：
 
-| 指标                                            |   基线（`main` `833e2a4b575`） |                           优化后 |    提升 / 缩减 |
-| ----------------------------------------------- | -----------------------------: | -------------------------------: | -------------: |
-| 磁盘全量索引缓存体积                            |      `26.09 MiB`（`.v3.json`） |         `6.08 MiB`（`.v4.json`） |  **缩减 4.3×** |
-| 磁盘轻量 Turn/Hook 投影体积                     |         无（需读 `26.09 MiB`） |     `533 KiB`（`.v4.proj.json`） |   **缩减 49×** |
-| 冷构建常驻 `indexCache` 堆估算                  |                    `91.34 MiB` |                      `74.58 MiB` |  **-16.8 MiB** |
-| 跨进程前缀校验（`verifyIncrementalBasePrefix`） |      `941.4 ms`（Mode B 串行） |         `89.7 ms`（Mode A 并行） | **提速 10.5×** |
-| 冷内存/暖磁盘 `readTurnIndexPage`               |    `643.3 ms`（`91.3 MiB` 堆） |  `16.2 ms`（`0 B` `indexCache`） | **提速 39.7×** |
-| 冷内存/暖磁盘 `readTurnHooksPage`               |   约 `643 ms`（`91.3 MiB` 堆） |   `9.8 ms`（`0 B` `indexCache`） | **提速约 65×** |
-| 热内存 +3.5 KiB 追加 `readTurnIndexPage`        | `1,805.5 ms`（`182.5 MiB` 堆） | `129.5 ms`（`0 B` `indexCache`） | **提速 13.9×** |
-| 跨进程 +1.7 KiB 追加 `readTurnIndexPage`        |                   `2,433.1 ms` | `146.5 ms`（`0 B` `indexCache`） | **提速 16.6×** |
-| 回合索引与全量冷重建逐字段等价性                |                              — |                         完全一致 |         已验证 |
+| 指标                                                               |   基线（`main` `833e2a4b575`） |                           优化后 |       提升 / 缩减 |
+| ------------------------------------------------------------------ | -----------------------------: | -------------------------------: | ----------------: |
+| 磁盘全量索引缓存体积                                               |      `26.09 MiB`（`.v3.json`） |         `6.08 MiB`（`.v4.json`） |     **缩减 4.3×** |
+| 磁盘轻量 Turn/Hook 投影体积                                        |         无（需读 `26.09 MiB`） |   `1,045 KiB`（`.v4.proj.json`） |    **缩减 25.6×** |
+| 冷构建常驻 `indexCache` 堆估算                                     |                    `91.34 MiB` |                      `74.58 MiB` |     **-16.8 MiB** |
+| 跨进程前缀校验（`verifyIncrementalBasePrefix`）                    |      `941.4 ms`（Mode B 串行） |         `89.7 ms`（Mode A 并行） |    **提速 10.5×** |
+| 冷内存/暖磁盘 `readTurnIndexPage`                                  |    `643.3 ms`（`91.3 MiB` 堆） |  `16.2 ms`（`0 B` `indexCache`） |    **提速 39.7×** |
+| 冷内存/暖磁盘 `readTurnHooksPage`                                  |   约 `643 ms`（`91.3 MiB` 堆） |   `9.8 ms`（`0 B` `indexCache`） |    **提速约 65×** |
+| 热内存 +3.5 KiB 追加 `readTurnIndexPage`                           | `1,805.5 ms`（`182.5 MiB` 堆） | `129.5 ms`（`0 B` `indexCache`） |    **提速 13.9×** |
+| 跨进程 +1.7 KiB 追加 `readTurnIndexPage`                           |                   `2,433.1 ms` | `146.5 ms`（`0 B` `indexCache`） |    **提速 16.6×** |
+| 真实 `qwen serve` 重启后暖盘 HTTP `turn-index`                     |                              — |                        `58.1 ms` | `.v4.json` 零触碰 |
+| 真实 `qwen serve` 重启 + sibling `custom_title` + 回合 + hook 追加 |                              — |                       `172.4 ms` | `.v4.json` 零触碰 |
+| 真实 `qwen serve` +2,001 条突发记录追加                            |                              — |                       `191.4 ms` | 零 Bloom 假阳回退 |
+| 回合索引与全量冷重建逐字段等价性                                   |                              — |                         完全一致 |            已验证 |
 
-3. **仓库门禁**：`npm run build`、`npm run typecheck`、`npm run lint`、Prettier 格式检查与 TS 文件行数棘轮（`session-transcript-reader.ts` 为 `7,342` 行 ≤ `7,368` 上限）全部通过。
+3. **仓库门禁**：`npm run build`、`npm run typecheck`、`npm run lint`、Prettier 格式检查与 TS 文件行数棘轮（`session-transcript-reader.ts` 为 `7,338` 行 ≤ `7,368` 上限）全部通过。

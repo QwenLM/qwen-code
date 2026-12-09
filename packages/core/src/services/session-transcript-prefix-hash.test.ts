@@ -962,4 +962,52 @@ describe('session-transcript-prefix-hash', () => {
       await reconstructPrefixChunkStateFromDigest(file, digest),
     ).toBeUndefined();
   });
+
+  it('reconstructs and verifies exact chunk-boundary (tailLength === 0) digests and rejects non-newline-terminated aligned prefixes', async () => {
+    const chunkSize = 1024;
+    const alignedSize = chunkSize * 4;
+    const alignedBuf = Buffer.alloc(alignedSize, 0x61);
+    alignedBuf[alignedSize - 1] = 0x0a;
+    const alignedFile = path.join(tempDir, 'aligned-boundary.jsonl');
+    fs.writeFileSync(alignedFile, alignedBuf);
+
+    const acc = PrefixChunkAccumulator.create(chunkSize);
+    acc.update(alignedBuf);
+    const expectedState = acc.finalizeState();
+    expect(expectedState.tailMidstate.totalLength).toBe(0);
+    const digest = toPrefixChunkDigest(expectedState);
+
+    const reconstructed = await reconstructPrefixChunkStateFromDigest(
+      alignedFile,
+      digest,
+    );
+    expect(reconstructed).toEqual(expectedState);
+
+    const verified = await verifyPrefixChunkRoot(
+      alignedFile,
+      alignedSize,
+      chunkSize,
+      digest.chunkRoot,
+    );
+    expect(verified).toEqual(expectedState);
+
+    // Exact chunk-aligned file whose final byte is NOT 0x0a must be rejected.
+    const badAlignedBuf = Buffer.alloc(alignedSize, 0x62);
+    const badAlignedFile = path.join(tempDir, 'aligned-no-nl.jsonl');
+    fs.writeFileSync(badAlignedFile, badAlignedBuf);
+    const badAcc = PrefixChunkAccumulator.create(chunkSize);
+    badAcc.update(badAlignedBuf);
+    const badDigest = toPrefixChunkDigest(badAcc.finalizeState());
+    expect(
+      await reconstructPrefixChunkStateFromDigest(badAlignedFile, badDigest),
+    ).toBeUndefined();
+    expect(
+      await verifyPrefixChunkRoot(
+        badAlignedFile,
+        alignedSize,
+        chunkSize,
+        badDigest.chunkRoot,
+      ),
+    ).toBeUndefined();
+  });
 });

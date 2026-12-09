@@ -27,6 +27,7 @@ import {
   parsePersistedTranscriptIndex,
   persistedTranscriptIndexCacheDir,
   persistedTranscriptIndexCachePath,
+  persistedTranscriptTurnProjectionCachePath,
   resetPersistedTranscriptIndexCacheConfigForTest,
   serializePersistedTranscriptIndex,
   setPersistedTranscriptIndexBeforePublishLockHookForTest,
@@ -3670,6 +3671,29 @@ describe('session-transcript-index-cache', () => {
       ),
     ).toBeUndefined();
 
+    // Allocation-bomb guard (R1-1): crafted huge `pl` (2**32) must fail closed
+    // to undefined / { kind: 'miss' } rather than throwing RangeError.
+    const plBombBodyStr = JSON.stringify({ ...bodyObj, pl: 2 ** 32 });
+    const plBombHeader = { ...bombHeader };
+    plBombHeader['sha256'] = crypto
+      .createHash('sha256')
+      .update(`${canonicalHdr}\n${plBombBodyStr}`, 'utf8')
+      .digest('hex');
+    const plBombRaw = `${JSON.stringify(plBombHeader)}\n${plBombBodyStr}\n`;
+    expect(parsePersistedTranscriptIndex(plBombRaw, filePath)).toBeUndefined();
+    const bombCachePath = persistedTranscriptIndexCachePath(tmpDir, filePath);
+    await fs.mkdir(path.dirname(bombCachePath), { recursive: true });
+    await fs.writeFile(bombCachePath, plBombRaw, 'utf8');
+    expect(
+      await lookupPersistedTranscriptIndex({
+        runtimeBaseDir: tmpDir,
+        filePath,
+        fileIdentity: { dev: st.dev, ino: st.ino },
+        snapshotSize: 2048,
+        lastUpdated: new Date(st.mtimeMs).toISOString(),
+      }),
+    ).toEqual({ kind: 'miss' });
+
     // Chunk-only persisted cache yields a valid prefix lookup when file grows.
     setPersistedTranscriptIndexCacheMinBytesForTest(0);
     expect(
@@ -3694,5 +3718,99 @@ describe('session-transcript-index-cache', () => {
         chunkInc.chunkState!.chunkRoot,
       );
     }
+  });
+
+  it('prunes .v4.json and .v4.proj.json in independent maxFiles buckets while protecting sibling pairs via keepPrefix (R1-5)', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    setPersistedTranscriptIndexCacheLimitsForTest({
+      maxFiles: 2,
+      maxTotalBytes: 64 * 1024 * 1024,
+    });
+    const cacheDir = persistedTranscriptIndexCacheDir(tmpDir);
+    await fs.mkdir(cacheDir, { recursive: true });
+
+    const files = [
+      path.join(tmpDir, 'prune-pair-a.jsonl'),
+      path.join(tmpDir, 'prune-pair-b.jsonl'),
+      path.join(tmpDir, 'prune-pair-c.jsonl'),
+    ];
+    for (const fp of files) {
+      await createBackingFile(fp, 2048);
+    }
+
+    // Write .v4.json for B (older) and C (middle) first.
+    const nowSec = Math.floor(Date.now() / 1000);
+    for (const [idxPos, mtimeOffset] of [
+      [1, 200],
+      [2, 100],
+    ] as const) {
+      const fp = files[idxPos]!;
+      const st = await fs.stat(fp);
+      const index = makeSampleIndex(fp, {
+        snapshotSize: st.size,
+        lastUpdated: new Date(st.mtimeMs).toISOString(),
+        fileIdentity: { dev: st.dev, ino: st.ino },
+      });
+      const incrementalState = makeSampleIncrementalState(st.size);
+      expect(
+        await writePersistedTranscriptIndex({
+          runtimeBaseDir: tmpDir,
+          index,
+          incrementalState,
+          estimatedIndexBytes: 4096,
+        }),
+      ).toBe(true);
+      await flushPersistedTranscriptIndexMaintenanceForTest();
+      const p = persistedTranscriptIndexCachePath(tmpDir, fp);
+      const t = nowSec - mtimeOffset;
+      await fs.utimes(p, t, t);
+    }
+
+    // Seed sibling .v4.proj.json files for all three sessions right before
+    // writing session A's .v4.json, with session A's projection oldest and C's
+    // newest. Writing A's .v4.json triggers prune with keepPrefix = A, which
+    // must protect BOTH A's .v4.json AND A's oldest .v4.proj.json while evicting
+    // B's .v4.json and B's .v4.proj.json.
+    const projPaths = files.map((fp) =>
+      persistedTranscriptTurnProjectionCachePath(tmpDir, fp),
+    );
+    for (let i = 0; i < projPaths.length; i++) {
+      await fs.writeFile(projPaths[i]!, `{"proj":${i}}\n`, 'utf8');
+      const t = nowSec - (300 - i * 60);
+      await fs.utimes(projPaths[i]!, t, t);
+    }
+
+    const stA = await fs.stat(files[0]!);
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir: tmpDir,
+        index: makeSampleIndex(files[0]!, {
+          snapshotSize: stA.size,
+          lastUpdated: new Date(stA.mtimeMs).toISOString(),
+          fileIdentity: { dev: stA.dev, ino: stA.ino },
+        }),
+        incrementalState: makeSampleIncrementalState(stA.size),
+        estimatedIndexBytes: 4096,
+      }),
+    ).toBe(true);
+    await flushPersistedTranscriptIndexMaintenanceForTest();
+
+    const remaining = await fs.readdir(cacheDir);
+    const remainingIdx = remaining.filter(
+      (n) =>
+        n.endsWith(`.v${PERSISTED_INDEX_CACHE_VERSION}.json`) &&
+        !n.endsWith(`.v${PERSISTED_INDEX_CACHE_VERSION}.proj.json`),
+    );
+    const remainingProj = remaining.filter((n) =>
+      n.endsWith(`.v${PERSISTED_INDEX_CACHE_VERSION}.proj.json`),
+    );
+    // Independent buckets: maxFiles=2 retains 2 .v4.json AND 2 .v4.proj.json (4 total).
+    expect(remainingIdx).toHaveLength(2);
+    expect(remainingProj).toHaveLength(2);
+    // Sibling protection: session A's .v4.proj.json survived despite having the oldest mtime,
+    // while session B's .v4.proj.json was evicted instead.
+    expect(remainingProj).toContain(path.basename(projPaths[0]!));
+    expect(remainingProj).toContain(path.basename(projPaths[2]!));
+    expect(remainingProj).not.toContain(path.basename(projPaths[1]!));
   });
 });
