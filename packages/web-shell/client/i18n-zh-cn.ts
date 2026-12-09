@@ -751,7 +751,7 @@ export const ZH: Messages = {
   'githubPrs.reviewRequired': '需要审查',
   'githubPrs.checksPassing': '检查通过',
   'githubPrs.checksFailing': '检查失败',
-  'githubPrs.checksPending': '检查进行中',
+  'githubPrs.checksPending': '检查待完成',
   'githubPrs.open': (v) => `在 GitHub 上打开拉取请求 #${v?.number ?? ''}`,
   'sessionsOverview.bindPr': '绑定 PR',
   'sessionsOverview.bindPrPlaceholder': 'PR 编号或 URL',
