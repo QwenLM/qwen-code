@@ -421,8 +421,11 @@ function checkReusableWorkflowPermissions(dir) {
 // Independent enumeration of local reusable callers, computed from the raw
 // workflow text rather than from `parseWorkflowPermissions`: a caller the
 // parser silently drops leaves `checked` + `skipped` shorter than this count
-// and fails the assertion below. The line scan skips block-scalar content and
-// recognizes quoted `uses` keys and quoted values.
+// and fails the assertion below. The line scan skips block-scalar content,
+// recognizes quoted `uses` keys and quoted values, and counts only the
+// job-level `uses` key (four-space indent under `jobs:`); a `with:` input or
+// `env:`/`secrets:`/`outputs:`/`services:` entry named `uses` at deeper indent
+// is not a caller and must not inflate the population.
 function countLocalReusableWorkflowCalls(dir) {
   let count = 0;
   for (const file of readdirSync(dir).sort()) {
@@ -438,7 +441,7 @@ function countLocalReusableWorkflowCalls(dir) {
       }
       if (/^\s*#/.test(line)) continue;
       if (
-        /^(\s*)(["']?)uses\2\s*:\s*["']?\.\/\.github\/workflows\//.test(line)
+        /^ {4}(["']?)uses\1\s*:\s*["']?\.\/\.github\/workflows\//.test(line)
       ) {
         count++;
       }
@@ -1422,6 +1425,54 @@ describe('reusable workflow permissions contract', () => {
     assert.deepEqual(errors, []);
     assert.deepEqual(checked, []);
     assert.deepEqual(skipped, ['caller.yml:build->callee.yml']);
+  });
+
+  it('counts only job-level uses keys, not with/env entries named uses, and reconciles checked+skipped against the population', (t) => {
+    const dir = mkdtempSync(
+      join(tmpdir(), 'reusable-perms-nested-uses-count-'),
+    );
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'leaf.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'jobs:',
+        '  gate:',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  checked_caller:',
+        '    permissions: { contents: read }',
+        '    uses: ./.github/workflows/leaf.yml',
+        '    with:',
+        '      uses: ./.github/workflows/leaf.yml',
+        '  unverified_caller:',
+        '    uses: ./.github/workflows/leaf.yml',
+        '    env:',
+        '      uses: ./.github/workflows/leaf.yml',
+      ].join('\n') + '\n',
+    );
+    assert.equal(
+      countLocalReusableWorkflowCalls(dir),
+      2,
+      'the coverage counter must count only the two job-level uses keys, not the with/env keys named uses',
+    );
+    const { checked, skipped, errors } = checkReusableWorkflowPermissions(dir);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(checked, ['caller.yml:checked_caller->leaf.yml']);
+    assert.deepEqual(skipped, ['caller.yml:unverified_caller->leaf.yml']);
+    assert.equal(
+      checked.length + skipped.length,
+      countLocalReusableWorkflowCalls(dir),
+      'checked + skipped must reconcile with the raw caller population even when skipped is non-empty',
+    );
   });
 
   it('ignores job-level service identifiers that reuse structural key names', (t) => {
