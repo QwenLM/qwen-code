@@ -1056,4 +1056,133 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     const pruneResult = await mgrEmpty.pruneUnusedVersions();
     expect(pruneResult.pruned).toEqual([]);
   });
+
+  it('rejects a host-local workspace install for an already-declared name instead of silently leaving the old version selected', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+    const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
+
+    const mgr = await makeManager(wsMain, true);
+    const v1 = await mgr.installExtension(
+      { type: 'local', source: srcV1 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+    expect(mgr.getLoadedExtensions().map((ext) => ext.id)).toEqual([v1.id]);
+
+    await expect(
+      mgr.installExtension(
+        { type: 'local', source: srcV2 },
+        undefined,
+        undefined,
+        wsMain,
+        undefined,
+        {
+          scope: 'workspace',
+          workspacePath: wsMain,
+          versioned: true,
+          declarationOwned: false,
+        },
+      ),
+    ).rejects.toThrow(/already declared/i);
+
+    // The declaration still selects v1 and v2 was never installed.
+    expect(
+      readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['foo']
+        ?.versionKey,
+    ).toBe(v1.installMetadata!.versionKey);
+    expect(mgr.getLoadedExtensions().map((ext) => ext.id)).toEqual([v1.id]);
+  });
+
+  it('clears a stale host-local workspace binding when a declaration is uninstalled so it cannot resurrect', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const srcV0 = await createLocalSource(sourcesDir, 'foo', '0.0.0');
+    const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+
+    const mgr = await makeManager(wsMain, true);
+    // Pre-declaration host-local workspace binding (the legacy model).
+    await mgr.installExtension(
+      { type: 'local', source: srcV0 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      { scope: 'workspace', workspacePath: wsMain, versioned: true },
+    );
+    // Transition to declarations.
+    const v1 = await mgr.installExtension(
+      { type: 'local', source: srcV1 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+    expect(mgr.getLoadedExtensions().map((ext) => ext.id)).toEqual([v1.id]);
+
+    // Uninstall the declaration; the old v0 host-local binding must not resurrect.
+    await mgr.uninstallExtension('foo', false, wsMain);
+    expect(
+      readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['foo'],
+    ).toBeUndefined();
+    expect(mgr.getLoadedExtensions()).toEqual([]);
+  });
+
+  it('fails closed when a declaration write fails, surfacing the error instead of silently succeeding', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+    const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
+
+    const mgr = await makeManager(wsMain, true);
+    await mgr.installExtension(
+      { type: 'local', source: srcV1 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+
+    // A symlink escaping the workspace makes the next declaration write fail
+    // closed; the install must surface that instead of reporting success.
+    const manifestPath = getWorkspaceExtensionsManifestPath(wsMain);
+    const outside = path.join(path.dirname(wsMain), 'outside-decl.json');
+    await fs.writeFile(outside, JSON.stringify({ version: 1, extensions: {} }));
+    await fs.rm(manifestPath);
+    fsSync.symlinkSync(outside, manifestPath);
+
+    await expect(
+      mgr.installExtension(
+        { type: 'local', source: srcV2 },
+        undefined,
+        undefined,
+        wsMain,
+        undefined,
+        {
+          scope: 'workspace',
+          workspacePath: wsMain,
+          versioned: true,
+          declarationOwned: true,
+        },
+      ),
+    ).rejects.toThrow(/Cannot update|symlink/i);
+  });
 });

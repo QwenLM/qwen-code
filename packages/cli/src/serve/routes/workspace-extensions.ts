@@ -2047,7 +2047,11 @@ export function registerWorkspaceExtensionRoutes(
           onRuntimeReconciled(
             runtime,
             desired.desiredGeneration,
-            desired.desiredManifestRevision,
+            options.skillsOnly
+              ? (appliedManifestRevisionByWorkspaceId.get(
+                  runtime.workspaceId,
+                ) ?? null)
+              : desired.desiredManifestRevision,
           );
         },
         reserveRuntimeReconciliation,

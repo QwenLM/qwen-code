@@ -1897,6 +1897,69 @@ describe('extension management v2 REST', () => {
     }
   });
 
+  it('does not let a skills-only refresh advance an unapplied manifest revision', async () => {
+    vi.useFakeTimers();
+    const h = await makeHarness();
+    const extension = mockExtensionManager();
+    extension.skills = [
+      {
+        name: 'alpha',
+        description: 'alpha',
+        body: 'alpha',
+        level: 'extension',
+        filePath: '/extensions/demo/alpha/SKILL.md',
+      },
+    ];
+    const snapshot =
+      await ExtensionManager.prototype.getExtensionStoreSnapshot();
+    vi.spyOn(settingsModule, 'loadSettings').mockReturnValue({
+      merged: {},
+      forScope: () => ({ settings: {} }),
+    } as unknown as settingsModule.LoadedSettings);
+    // A skill-state mutation that does not advance the store generation: the
+    // only movement in desiredGeneration is the manifest revision bump, which
+    // a skills-only refresh must not certify as an applied full reconciliation.
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'setExtensionSkillStates',
+    ).mockImplementation(async (_id, _workspace, _updates, committed) => {
+      committed?.(snapshot.generation);
+      return snapshot;
+    });
+    const base = `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`;
+    try {
+      await vi.advanceTimersByTimeAsync(30_000);
+      const before = await auth(request(h.app).get(base));
+      expect(before.body.appliedManifestRevision).toBeNull();
+
+      await fsp.mkdir(path.join(h.secondary.workspaceCwd, '.qwen'), {
+        recursive: true,
+      });
+      await fsp.writeFile(
+        path.join(h.secondary.workspaceCwd, '.qwen', 'extensions.json'),
+        JSON.stringify({ version: 1, extensions: {} }),
+      );
+
+      const state = await auth(
+        request(h.app)
+          .put(`${base}/${extensionId}/state`)
+          .send({ skills: [{ name: 'alpha', state: 'disabled' }] }),
+      );
+      await expect(
+        pollOperation(h.app, state.body.operationId),
+      ).resolves.toMatchObject({ status: 'succeeded' });
+
+      const after = await auth(request(h.app).get(base));
+      expect(after.body.desiredManifestRevision).toBeTypeOf('string');
+      expect(after.body.appliedManifestRevision).not.toBe(
+        after.body.desiredManifestRevision,
+      );
+    } finally {
+      vi.useRealTimers();
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
   it('reconciles runtimes when the authoritative generation rolls back', async () => {
     vi.useFakeTimers();
     const h = await makeHarness();

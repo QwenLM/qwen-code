@@ -1520,10 +1520,12 @@ export class ExtensionManager {
       name,
     );
     if (!removed.removed || !removed.declaration || !removed.name) return null;
+    const removedName = removed.name;
+    const removedDeclaration = removed.declaration;
     if (clearLocalSettings) {
       const id = resolveDeclaredExtensionId(
-        removed.name,
-        removed.declaration,
+        removedName,
+        removedDeclaration,
         workspacePath,
       );
       const envPath = this.extensionStore.workspaceEnvFilePath(
@@ -1531,7 +1533,7 @@ export class ExtensionManager {
         workspacePath,
       );
       await fs.promises.rm(envPath, { force: true }).catch(() => undefined);
-      await clearWorkspaceExtensionSettings(removed.name, id, {
+      await clearWorkspaceExtensionSettings(removedName, id, {
         workspaceDir: workspacePath,
         workspaceEnvFilePath: envPath,
       }).catch(() => undefined);
@@ -1539,7 +1541,29 @@ export class ExtensionManager {
     if (this.isCurrentTrustedWorkspace(workspacePath)) {
       this.workspaceManifest = removed.manifest;
     }
-    return await this.extensionStore.readSnapshot();
+    // Detach any lingering host-local workspace binding for this name so
+    // removing the declaration cannot resurrect an older workspace-bound
+    // version selected under the pre-declaration host-local model.
+    const snapshot = await this.extensionStore.readSnapshot();
+    const canonicalWorkspace = canonicalizeWorkspacePath(workspacePath);
+    const staleBindings = Object.entries(snapshot.extensions)
+      .filter(
+        ([, policy]) =>
+          policy.name.toLowerCase() === removedName.toLowerCase() &&
+          Object.hasOwn(policy.workspaceOverrides, canonicalWorkspace),
+      )
+      .map(([extensionId, policy]) => ({
+        id: extensionId,
+        name: policy.name,
+      }));
+    return staleBindings.length > 0
+      ? (
+          await this.extensionStore.clearWorkspaceActivations(
+            staleBindings,
+            workspacePath,
+          )
+        ).snapshot
+      : snapshot;
   }
 
   async clearExtensionWorkspaceActivation(
@@ -3705,6 +3729,25 @@ export class ExtensionManager {
                 newExtensionName,
               )?.declaration
             : undefined;
+        if (existingDeclaration) {
+          // A host-local workspace install (--local-only or a source that
+          // cannot be declared) is shadowed by an existing declaration, which
+          // has absolute selection precedence. Reject it instead of reporting
+          // a successful install that never changes the selected version.
+          const { declaration: wouldWriteDeclaration } =
+            resolveWorkspaceCommitDeclaration(
+              !isUpdate && useVersionedSlot,
+              installMetadata,
+              initialActivation,
+            );
+          if (!wouldWriteDeclaration) {
+            throw new Error(
+              `Extension "${newExtensionName}" is already declared in this workspace's .qwen/extensions.json. ` +
+                'A host-local install cannot override a declared extension; reinstall without --local-only ' +
+                'to update the declaration, or remove the declaration first.',
+            );
+          }
+        }
         const commitWorkspaceSettings =
           initialActivation.scope === 'workspace' && useVersionedSlot
             ? await prepareWorkspaceExtensionSettings(
