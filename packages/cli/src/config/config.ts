@@ -195,6 +195,7 @@ export interface CliArgs {
   openaiApiKey: string | undefined;
   openaiBaseUrl: string | undefined;
   openaiLoggingDir: string | undefined;
+  serviceTier?: string | undefined;
   proxy: string | undefined;
   insecure?: boolean | undefined;
   includeDirectories: string[] | undefined;
@@ -1901,6 +1902,7 @@ export async function loadCliConfig(
             openaiBaseUrl: argv.openaiBaseUrl,
             openaiLogging: argv.openaiLogging,
             openaiLoggingDir: argv.openaiLoggingDir,
+            serviceTier: argv.serviceTier,
           },
           settings,
           selectedAuthType,

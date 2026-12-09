@@ -13,7 +13,12 @@ export type ResponsesApiVerbosity = 'low' | 'medium' | 'high';
 // xhigh, max) is a superset of the unified ReasoningEffort ladder.
 export type ResponsesApiReasoningEffort = ReasoningEffort | 'none' | 'minimal';
 export type ResponsesApiReasoningSummary = 'auto' | 'concise' | 'detailed';
-export type ResponsesApiServiceTier = 'auto' | 'priority';
+export type ResponsesApiServiceTier =
+  | 'auto'
+  | 'default'
+  | 'flex'
+  | 'priority'
+  | string;
 
 export interface ResponsesApiTextControls {
   format?: ResponsesApiTextFormat;

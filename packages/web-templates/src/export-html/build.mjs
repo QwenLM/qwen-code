@@ -117,7 +117,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // unchanged at 1,932,619 bytes, FORBIDDEN_DOCUMENT_INPUTS passes) measures
 // 2,189,651 injected JS bytes; retain the derived 713 / 1,713 byte warning and
 // ceiling margins below.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_189_651;
+// This branch adds all 42 auth.modelSelection.* keys across EN and ZH-CN;
+// on its own base that measured +2,332 JS bytes, so the merged tree is
+// derived rather than re-measured here (2,189,651 + 2,332 = 2,191,983).
+// Re-measure and re-anchor if the injected-asset gate disagrees.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_191_983;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
@@ -287,8 +291,8 @@ const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // growth is warned. The identity placeholder can change byte length when it
 // is replaced, so the budget measures the actual injected asset below,
 // including the metadata checks: 2,155,023 bytes with ChatSurface merged.
-// The latest measured merged tree re-tracks this ceiling to 1,713 bytes above
-// MEASURED_DOCUMENT_RUNTIME_BYTES, and stays coupled
+// The latest merged tree re-tracks this ceiling to 2,193,696,
+// which is 1,713 bytes above its 2,191,983-byte measurement, and stays coupled
 // to the warning threshold instead of becoming an independent literal.
 const MAX_DOCUMENT_RUNTIME_BYTES = DOCUMENT_RUNTIME_WARNING_BYTES + 1_000;
 
