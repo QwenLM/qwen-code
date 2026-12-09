@@ -161,7 +161,13 @@ function diffHunksComplete(diffText) {
     let oldSeen = 0;
     let newSeen = 0;
     i++;
-    while (i < lines.length && !lines[i].startsWith('@@ ')) {
+    // Stop at the next file section as well as the next hunk so the next
+    // section's `---`/`+++` header lines are never counted as hunk body.
+    while (
+      i < lines.length &&
+      !lines[i].startsWith('@@ ') &&
+      !lines[i].startsWith('diff --git ')
+    ) {
       const body = lines[i];
       if (body[0] === '+') newSeen++;
       else if (body[0] === '-') oldSeen++;

@@ -1259,6 +1259,26 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
     assert.equal(incomplete, null);
   });
 
+  it('preserves a multi-file compare diff instead of failing closed', () => {
+    const twoFile = [
+      'diff --git a/src/a.ts b/src/a.ts',
+      'index 1111111..2222222 100644',
+      '--- a/src/a.ts',
+      '+++ b/src/a.ts',
+      '@@ -1,1 +1,1 @@',
+      '-old',
+      '+new',
+      'diff --git a/src/b.ts b/src/b.ts',
+      'index 3333333..4444444 100644',
+      '--- a/src/b.ts',
+      '+++ b/src/b.ts',
+      '@@ -1,1 +1,1 @@',
+      '-old2',
+      '+new2',
+    ].join('\n');
+    assert.ok(canonicalDiffHash(twoFile, 2));
+  });
+
   it('distinguishes CRLF from LF content line endings', () => {
     const lf = canonicalDiffHash(makeDiff({ added: '+  return "hi";' }), 1);
     const crlf = canonicalDiffHash(makeDiff({ added: '+  return "hi";\r' }), 1);
