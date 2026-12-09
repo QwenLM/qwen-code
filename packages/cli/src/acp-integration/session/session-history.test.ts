@@ -1147,7 +1147,7 @@ describe('Session', () => {
             undefined,
             [],
             undefined,
-            records,
+            records === undefined ? undefined : async () => records(),
             inheritedTail,
           ),
         );
