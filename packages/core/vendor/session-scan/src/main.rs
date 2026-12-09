@@ -1,9 +1,13 @@
 // Copyright 2026 Qwen Team
 // SPDX-License-Identifier: Apache-2.0
-
-// Zero-dependency Rust CLI helper for parallel session directory scanning,
-// transcript pruning/hashing, search, usage/ledger aggregation, artifact
-// scanning, and PR command scanning.
+//
+// Zero-dependency Rust CLI helper for parallel session directory scanning.
+// Also covers transcript pruning/hashing, search, usage/ledger aggregation,
+// artifact scanning, and PR command scanning.
+// Invoked on the fast track by `SessionService.listSessions({ forCatalog: true })`
+// and `SessionService.listAllProjectSessionIds()`; any unreadable, managed,
+// malformed, or race-mutated file is marked `"fallback"` so TypeScript runs the
+// authoritative legacy reader without semantic drift.
 
 mod artifacts;
 mod catalog;
