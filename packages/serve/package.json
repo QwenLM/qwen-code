@@ -20,7 +20,10 @@
   },
   "dependencies": {
     "@qwen-code/acp-bridge": "file:../acp-bridge",
-    "@qwen-code/qwen-code-core": "file:../core"
+    "@qwen-code/qwen-code-core": "file:../core",
+    "proper-lockfile": "^4.1.2",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.0"
   },
   "devDependencies": {
     "typescript": "^5.0.0"
