@@ -12,6 +12,51 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const timeoutMinutes = Number(process.env['TB_TIMEOUT_MINUTES'] || '5');
 const testTimeoutMs = timeoutMinutes * 60 * 1000;
 const isSelfHostedRunner = process.env['RUNNER_ENVIRONMENT'] === 'self-hosted';
+const sandboxMode = process.env['QWEN_SANDBOX']?.toLowerCase().trim();
+const isContainerSandbox = sandboxMode === 'docker' || sandboxMode === 'podman';
+
+// Suites that never enter a container sandbox: they either force
+// QWEN_SANDBOX='false' / InteractiveSession({ inheritEnv: false }), run pure
+// host-process harnesses, or already describe.skipIf under container sandboxes.
+// Excluding them here avoids both redundant host-only execution and ~70s of
+// serial Vitest module collection on Docker/Podman CI lanes.
+//
+// Keep honest: this list is hand-maintained and its failure mode is silent — a
+// suite that needs the container but matches an entry is removed from the
+// Docker/Podman lane and the job still passes. Re-derive it by listing the
+// suites that force QWEN_SANDBOX='false' /
+// InteractiveSession({ inheritEnv: false }) and diffing them against
+// `git ls-files 'integration-tests/**/*.test.ts'`.
+const containerSandboxExcludes = isContainerSandbox
+  ? [
+      '**/interactive/mods-*.test.ts',
+      '**/interactive/tui-*.test.ts',
+      '**/interactive/statusline-parity.test.ts',
+      '**/cli/mods-*.test.ts',
+      '**/cli/daemon-invocation-context.test.ts',
+      '**/cli/daemon-workflow-background.test.ts',
+      '**/cli/daemon-workflow-intent.test.ts',
+      '**/cli/daemon-workflow-mode.test.ts',
+      '**/cli/external-context-mem0-daemon-*.test.ts',
+      '**/cli/qwen-serve-liveness-grace.test.ts',
+      '**/cli/qwen-serve-generated-ui-state.test.ts',
+      '**/cli/qwen-serve-mod-rows.test.ts',
+      '**/cli/qwen-serve-scheduled-task-delete.test.ts',
+      '**/cli/qwen-serve-tool-timing.test.ts',
+      '**/cli/qwen-serve-baseline.test.ts',
+      '**/cli/qwen-serve-conversations-root.test.ts',
+      '**/cli/qwen-serve-feedback.test.ts',
+      '**/cli/qwen-serve-restart-recovery.test.ts',
+      '**/cli/qwen-serve-standalone-concurrency.test.ts',
+      '**/cli/qwen-serve-streaming.test.ts',
+      '**/cli/qwen-serve-turn-resources.test.ts',
+      '**/cli/qwen-daemon-vs-cli-benchmark.test.ts',
+      '**/cli/qwen-daemon-startup-benchmark.test.ts',
+      '**/cli/hosted-harness-process.test.ts',
+      '**/cli/hosted-latency-baseline.test.ts',
+      '**/cli/update-target-version.test.ts',
+    ]
+  : [];
 
 export default defineConfig({
   test: {
@@ -27,6 +72,7 @@ export default defineConfig({
       '**/qwen-daemon-loadtest*',
       '**/qwen-daemon-first-output-benchmark*',
       '**/node_modules/**',
+      ...containerSandboxExcludes,
     ],
     retry: 2,
     fileParallelism: true,
