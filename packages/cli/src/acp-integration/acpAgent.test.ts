@@ -6883,6 +6883,29 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await agentPromise;
     });
 
+    it('publishes storage.getProjectRoot() as projectRoot when distinct from cwd', async () => {
+      const innerConfig = await setupSessionMocks('hosted-anchor');
+      innerConfig.storage.getProjectRoot.mockReturnValue(
+        '/tmp/main-repo-anchor',
+      );
+      vi.mocked(loadSettings).mockReturnValue(messagingOn());
+      const { agent, agentPromise } =
+        await bootInitializedAcpAgent(messagingOn());
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      await vi.waitFor(() =>
+        expect(mockRegisterSession).toHaveBeenCalledWith(
+          expect.objectContaining({
+            sessionId: 'hosted-anchor',
+            cwd: '/tmp',
+            projectRoot: '/tmp/main-repo-anchor',
+          }),
+        ),
+      );
+
+      mockConnectionState.resolve();
+      await agentPromise;
+    });
+
     it('records the daemon as the registrant when it spawned this process', async () => {
       const previous = process.env['QWEN_CODE_SERVE'];
       process.env['QWEN_CODE_SERVE'] = '1';
