@@ -114,9 +114,9 @@ import {
   isValidSessionId,
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
-} from '../../config/session-id.js';
-import { isChannelDeliveryError } from '../../runtime/channel-delivery-ipc.js';
-import { parseChannelDelivery } from '../../runtime/channel-delivery.js';
+} from '@qwen-code/serve/support/config/session-id.js';
+import { isChannelDeliveryError } from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
+import { parseChannelDelivery } from '@qwen-code/serve/support/runtime/channel-delivery.js';
 import {
   canonicalizeWorkspaceAsync,
   BranchWhilePromptActiveError,
@@ -254,7 +254,7 @@ import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
   isHiddenCatalogSource,
-} from '../../runtime/agent-session-source.js';
+} from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import {
   omitSkillDetailsForSdkSurface,
   omitSkillDetailsFromReplayArrays,

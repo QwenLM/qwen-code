@@ -69,11 +69,11 @@ import { classifyTopLevelConversationSource } from '../../runtime/live-session-s
 import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
-} from '../../config/session-id.js';
+} from '@qwen-code/serve/support/config/session-id.js';
 import {
   HIDDEN_CATALOG_SOURCE_TYPES,
   isHiddenCatalogSource,
-} from '../../runtime/agent-session-source.js';
+} from '@qwen-code/serve/support/runtime/agent-session-source.js';
 
 const DEFAULT_SESSION_PAGE_SIZE = 20;
 const MAX_SESSION_PAGE_SIZE = 100;
@@ -1762,6 +1762,7 @@ async function loadAllPersistedSummaries(
   // the storage API unchanged and performs that merge in memory.
   const sessions: BridgeSessionSummary[] = [];
   const storageMetaById = new Map<string, PersistedSessionStorageMeta>();
+  const retryFilenames = new Set<string>();
   let truncated = false;
   let scanPages = 0;
   let catalogReadFallbacks = 0;
@@ -1778,6 +1779,11 @@ async function loadAllPersistedSummaries(
     });
     signal.throwIfAborted();
     catalogReadFallbacks += page.catalogReadFallbacks ?? 0;
+    if (page.retryFilenames !== undefined) {
+      for (const name of page.retryFilenames) {
+        retryFilenames.add(name);
+      }
+    }
     const remaining = MAX_ORGANIZED_SESSIONS - sessions.length;
     for (const item of page.items.slice(0, remaining)) {
       const summary = toSummary(item);
@@ -1788,7 +1794,7 @@ async function loadAllPersistedSummaries(
       });
     }
     cursor = page.nextCursor;
-    if (page.items.length === 0) {
+    if (page.items.length === 0 && (page.retryFilenames?.length ?? 0) === 0) {
       break;
     }
     if (
@@ -1815,6 +1821,7 @@ async function loadAllPersistedSummaries(
     storageMetaById,
     summaryById: bySessionId,
     promptTimesBySessionId: new Map<string, PersistedSessionPromptTimeEntry>(),
+    ...(retryFilenames.size > 0 ? { retryFilenames } : {}),
   };
 }
 

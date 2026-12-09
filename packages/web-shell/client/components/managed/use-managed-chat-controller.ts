@@ -382,9 +382,16 @@ export function useManagedChatController({
     detail.events,
   );
   const truncatedLabel = t('managed.truncated');
+  const userShellLabels = useMemo(
+    () => ({
+      timedOut: t('managed.userShell.timedOut'),
+      exitCode: (code: number) => t('managed.userShell.exitCode', { code }),
+    }),
+    [t],
+  );
   const messages = useMemo(
-    () => owner.projectMessages(detail.events, truncatedLabel),
-    [owner, detail.events, truncatedLabel],
+    () => owner.projectMessages(detail.events, truncatedLabel, userShellLabels),
+    [owner, detail.events, truncatedLabel, userShellLabels],
   );
   const factsRef = useRef(new WeakMap<BindingOwner, BindingFacts>());
   factsRef.current.set(owner, {

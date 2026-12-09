@@ -1077,18 +1077,21 @@ export class TestRig {
 
 export async function runForcedToolCallScenario(options: {
   rig: TestRig;
-  toolCall: FakeOpenAIToolCall;
+  toolCall?: FakeOpenAIToolCall;
+  toolCalls?: FakeOpenAIToolCall[];
   prompt: string;
   finalResponse: string;
 }): Promise<Array<Record<string, unknown>>> {
-  const { rig, toolCall, prompt, finalResponse } = options;
+  const { rig, toolCall, toolCalls, prompt, finalResponse } = options;
+  const sequence = toolCalls ?? (toolCall ? [toolCall] : []);
   let streamingRequestIndex = 0;
   const fakeServer = await startFakeOpenAIServer(({ body }) => {
     if (body['stream'] !== true) {
       return { content: '{"selected_memories":[]}' };
     }
-    if (streamingRequestIndex++ === 0) {
-      return { toolCalls: [toolCall] };
+    const nextCall = sequence[streamingRequestIndex++];
+    if (nextCall) {
+      return { toolCalls: [nextCall] };
     }
     return { content: finalResponse };
   }, fakeServerHostOptions());

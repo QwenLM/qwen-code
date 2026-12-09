@@ -160,6 +160,9 @@ type Writer = (destination: string) => unknown;
 type Consent = (options?: unknown) => Promise<void>;
 type LoaderInternals = {
   loadExtensionsFromExtensionsDir: (...args: unknown[]) => Promise<unknown>;
+  loadExtensionsFromVersionsDir: (
+    ...args: unknown[]
+  ) => Promise<Array<{ id: string } | null>>;
 };
 
 /** Writes each file (strings as-is, anything else as JSON) under `root`. */
@@ -1332,26 +1335,33 @@ describe('extension tests', () => {
       expect(fs.existsSync(installed.path)).toBe(false);
     });
 
-    it('commits workspace initial activation with the installed artifact', async () => {
+    it('installs a primary artifact when only workspace activation is requested', async () => {
       const archivePath = archive('workspace-ext.zip', 'workspace-ext');
       const { manager } = await ready();
 
-      const extension = await manager.installExtension(
-        { type: 'local', source: archivePath },
-        () => Promise.resolve(),
-        undefined,
-        tempWorkspaceDir,
-        undefined,
-        { scope: 'workspace', workspacePath: tempWorkspaceDir },
-      );
+      const prepared = await prepare(manager, archivePath, {
+        cwd: tempWorkspaceDir,
+        initialActivation: {
+          scope: 'workspace',
+          workspacePath: tempWorkspaceDir,
+        },
+      });
+      const { extension } = await manager.commitPreparedExtension(prepared);
 
+      expect(extension?.installDir).toBe(
+        path.join(userExtensionsDir, 'workspace-ext'),
+      );
+      expect(extension?.versionSlot).toBeUndefined();
       await expect(
-        manager.getExtensionActivation(extension.id, tempWorkspaceDir),
+        manager.getExtensionActivation(prepared.identity.id, tempWorkspaceDir),
       ).resolves.toMatchObject({
         default: 'disabled',
         workspace: 'enabled',
         effective: 'enabled',
       });
+      await expect(
+        manager.getExtensionActivation(prepared.identity.id, tempHomeDir),
+      ).resolves.toMatchObject({ effective: 'disabled' });
     });
 
     it('prepares without mutating the store and commits exactly once', async () => {
@@ -2149,6 +2159,22 @@ describe('extension tests', () => {
       await manager.uninstallExtension('my-extension', false);
 
       expect(events).toEqual(lifecycle('uninstallExtension'));
+    });
+
+    it('uninstalls by the source path the CLI documents', async () => {
+      const { manager } = await readyInstalled();
+
+      await expect(
+        manager.uninstallExtension(tempWorkspaceDir, false),
+      ).resolves.toBeDefined();
+    });
+
+    it('uninstalls by a differently cased name', async () => {
+      const { manager } = await readyInstalled();
+
+      await expect(
+        manager.uninstallExtension('My-Extension', false),
+      ).resolves.toBeDefined();
     });
 
     it('uninstalls a committed extension by id when it cannot be loaded', async () => {
@@ -3020,6 +3046,38 @@ describe('extension tests', () => {
 
       expect(extensions).toHaveLength(1);
       expect(extensions[0].name).toBe('ext2');
+    });
+
+    it('loads versioned extension slots in bounded batches', async () => {
+      const manager = createExtensionManager();
+      let active = 0;
+      let maximumActive = 0;
+      let completed = 0;
+      vi.spyOn(manager, 'loadExtension').mockImplementation(async (context) => {
+        active++;
+        maximumActive = Math.max(maximumActive, active);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        active--;
+        completed++;
+        return { id: context.extensionDir } as Awaited<
+          ReturnType<ExtensionManager['loadExtension']>
+        >;
+      });
+      const versionsDir = path.join(tempHomeDir, 'extension-versions', 'demo');
+      for (let index = 0; index < 9; index++) {
+        fs.mkdirSync(path.join(versionsDir, `slot-${index}`), {
+          recursive: true,
+        });
+      }
+      const internals = manager as unknown as LoaderInternals;
+      const loaded = await internals.loadExtensionsFromVersionsDir(
+        path.dirname(versionsDir),
+        tempHomeDir,
+      );
+      expect(completed).toBe(9);
+      expect(loaded).toHaveLength(9);
+      expect(maximumActive).toBeGreaterThan(1);
+      expect(maximumActive).toBeLessThanOrEqual(4);
     });
 
     it('keeps the previous cache when refreshCache fails before replacement', async () => {

@@ -260,7 +260,8 @@ export class AcpWsTransport implements DaemonTransport {
       });
     }
 
-    return synthesizeResponse(200, response.result);
+    const status = mapping.responseStatus ?? 200;
+    return synthesizeResponse(status, status === 204 ? null : response.result);
   }
 
   async *subscribeEvents(

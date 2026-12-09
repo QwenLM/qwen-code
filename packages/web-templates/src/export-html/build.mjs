@@ -117,7 +117,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // unchanged at 1,932,619 bytes, FORBIDDEN_DOCUMENT_INPUTS passes) measures
 // 2,189,651 injected JS bytes; retain the derived 713 / 1,713 byte warning and
 // ceiling margins below.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_189_651;
+// Managed WebShell user-shell status copy (#19560: `managed.userShell.timedOut`
+// and `managed.userShell.exitCode` keys across en/zh-CN/zh-TW/ru/ar plus the
+// managed-session message projection; third-party input mix unchanged,
+// FORBIDDEN_DOCUMENT_INPUTS passes) measures 2,191,367 injected JS bytes;
+// retain the derived 713 / 1,713 byte warning and ceiling margins below.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_191_367;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

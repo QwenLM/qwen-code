@@ -18,6 +18,7 @@ import type { UsageSummaryRecord } from './usageHistoryService.js';
 
 const RUST_USAGE_REPLAY_DEFAULT_MIN_FILES = 16;
 const RUST_USAGE_REPLAY_DEFAULT_MIN_BYTES = 1024 * 1024;
+const RUST_USAGE_DISCOVERY_DEFAULT_MIN_DIRS = 32;
 const RUST_TOKEN_LEDGER_DEFAULT_MIN_BYTES = 256 * 1024;
 
 const MAX_LEDGER_STDOUT_BYTES = 64 * 1024 * 1024;
@@ -84,6 +85,32 @@ function getRustUsageReplayMinBytes(): number {
   return Number.isFinite(parsed) && parsed >= 0
     ? parsed
     : RUST_USAGE_REPLAY_DEFAULT_MIN_BYTES;
+}
+
+export function getRustUsageDiscoveryMinDirs(): number {
+  const raw = process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS']?.trim();
+  if (!raw) return RUST_USAGE_DISCOVERY_DEFAULT_MIN_DIRS;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 0
+    ? parsed
+    : RUST_USAGE_DISCOVERY_DEFAULT_MIN_DIRS;
+}
+
+function hasControlSeparator(s: string): boolean {
+  return s.includes('\n') || s.includes('\r') || s.includes('\t');
+}
+
+export function isNativeUsageDiscoveryEligible(
+  projDirCount: number,
+  cachedCountForRoot: number,
+  projectsDir: string,
+): boolean {
+  if (hasControlSeparator(projectsDir)) return false;
+  if (!resolveUsageScannerBinary()) return false;
+  const minDirs = getRustUsageDiscoveryMinDirs();
+  return (
+    projDirCount >= minDirs || (minDirs > 0 && cachedCountForRoot >= minDirs)
+  );
 }
 
 export function getRustTokenLedgerMinBytes(): number {
@@ -170,6 +197,8 @@ export interface RustUsageTranscriptData {
   readonly toolsByName: readonly RustUsageToolTuple[];
   readonly linesAdded: number;
   readonly linesRemoved: number;
+  readonly executionIdsOmitted?: boolean;
+  readonly hasRequestExecutionIds?: boolean;
   readonly requestExecutionIds?: readonly string[];
   readonly successfulRequestExecutionIds?: readonly string[];
   readonly postRunApiEvents?: readonly RustPostRunApiEvent[];
@@ -267,15 +296,79 @@ function parseRustUsageOkPayload(
     return null;
   }
 
+  let executionIdsOmitted = false;
+  if (obj['executionIdsOmitted'] !== undefined) {
+    if (typeof obj['executionIdsOmitted'] !== 'boolean') return null;
+    executionIdsOmitted = obj['executionIdsOmitted'];
+  }
+  let hasRequestExecutionIds = false;
+  if (obj['hasRequestExecutionIds'] !== undefined) {
+    if (
+      !executionIdsOmitted ||
+      typeof obj['hasRequestExecutionIds'] !== 'boolean'
+    ) {
+      return null;
+    }
+    hasRequestExecutionIds = obj['hasRequestExecutionIds'];
+  }
   let requestExecutionIds: string[] | undefined;
   if (obj['requestExecutionIds'] !== undefined) {
-    if (!isStringArray(obj['requestExecutionIds'])) return null;
+    if (executionIdsOmitted || !isStringArray(obj['requestExecutionIds'])) {
+      return null;
+    }
     requestExecutionIds = obj['requestExecutionIds'];
   }
   let successfulRequestExecutionIds: string[] | undefined;
   if (obj['successfulRequestExecutionIds'] !== undefined) {
-    if (!isStringArray(obj['successfulRequestExecutionIds'])) return null;
+    if (
+      executionIdsOmitted ||
+      !isStringArray(obj['successfulRequestExecutionIds'])
+    ) {
+      return null;
+    }
     successfulRequestExecutionIds = obj['successfulRequestExecutionIds'];
+  }
+  if (obj['allExecutionIdsSuccessful'] !== undefined) {
+    if (
+      executionIdsOmitted ||
+      typeof obj['allExecutionIdsSuccessful'] !== 'boolean'
+    ) {
+      return null;
+    }
+    if (obj['allExecutionIdsSuccessful']) {
+      if (
+        !requestExecutionIds ||
+        successfulRequestExecutionIds !== undefined ||
+        obj['failedRequestExecutionIds'] !== undefined
+      ) {
+        return null;
+      }
+      successfulRequestExecutionIds = requestExecutionIds;
+    }
+  }
+  if (obj['failedRequestExecutionIds'] !== undefined) {
+    if (
+      executionIdsOmitted ||
+      !requestExecutionIds ||
+      successfulRequestExecutionIds !== undefined ||
+      !isStringArray(obj['failedRequestExecutionIds'])
+    ) {
+      return null;
+    }
+    const failedSet = new Set(obj['failedRequestExecutionIds']);
+    if (failedSet.size !== obj['failedRequestExecutionIds'].length) {
+      return null;
+    }
+    const reqSet = new Set(requestExecutionIds);
+    for (const id of failedSet) {
+      if (!reqSet.has(id)) return null;
+    }
+    const rebuiltSuccessful = requestExecutionIds.filter(
+      (id) => !failedSet.has(id),
+    );
+    if (rebuiltSuccessful.length > 0) {
+      successfulRequestExecutionIds = rebuiltSuccessful;
+    }
   }
   let postRunApiEvents: RustPostRunApiEvent[] | undefined;
   if (obj['postRunApiEvents'] !== undefined) {
@@ -331,6 +424,8 @@ function parseRustUsageOkPayload(
     toolsByName,
     linesAdded: filesRaw[0],
     linesRemoved: filesRaw[1],
+    ...(executionIdsOmitted ? { executionIdsOmitted: true } : {}),
+    ...(hasRequestExecutionIds ? { hasRequestExecutionIds: true } : {}),
     ...(requestExecutionIds ? { requestExecutionIds } : {}),
     ...(successfulRequestExecutionIds ? { successfulRequestExecutionIds } : {}),
     ...(postRunApiEvents ? { postRunApiEvents } : {}),
@@ -635,10 +730,16 @@ export interface RustUsageCandidate {
   readonly filePath: string;
   readonly size: number;
   readonly afterMs?: number;
+  readonly keepExecutionIds?: boolean;
+}
+
+export interface SummarizeUsageTranscriptsOptions {
+  readonly omitExecutionIds?: boolean;
 }
 
 export async function summarizeUsageTranscriptsWithRust(
   candidates: readonly RustUsageCandidate[],
+  options?: SummarizeUsageTranscriptsOptions,
 ): Promise<Map<string, RustUsageFileOutcome> | null> {
   if (candidates.length === 0) return null;
   const binary = resolveUsageScannerBinary();
@@ -655,11 +756,7 @@ export async function summarizeUsageTranscriptsWithRust(
 
   const eligible: RustUsageCandidate[] = [];
   for (const c of candidates) {
-    if (
-      c.filePath.includes('\n') ||
-      c.filePath.includes('\r') ||
-      c.filePath.includes('\t')
-    ) {
+    if (hasControlSeparator(c.filePath)) {
       continue;
     }
     if (c.afterMs !== undefined && !Number.isSafeInteger(c.afterMs)) {
@@ -668,6 +765,11 @@ export async function summarizeUsageTranscriptsWithRust(
     eligible.push(c);
   }
   if (eligible.length === 0) return null;
+
+  const omitExecutionIds = options?.omitExecutionIds === true;
+  const args = omitExecutionIds
+    ? ['summarize-usage', '--files-stdin', '--omit-execution-ids']
+    : ['summarize-usage', '--files-stdin'];
 
   return new Promise<Map<string, RustUsageFileOutcome> | null>((resolve) => {
     let settled = false;
@@ -678,7 +780,7 @@ export async function summarizeUsageTranscriptsWithRust(
     let protocolError = false;
     let timedOut = false;
 
-    const child = spawnImpl(binary, ['summarize-usage', '--files-stdin'], {
+    const child = spawnImpl(binary, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -722,9 +824,14 @@ export async function summarizeUsageTranscriptsWithRust(
       // Child may exit early before consuming stdin; close handler decides outcome.
     });
     const stdinPayload = eligible
-      .map((c) =>
-        c.afterMs !== undefined ? `${c.filePath}\t${c.afterMs}` : c.filePath,
-      )
+      .map((c) => {
+        if (omitExecutionIds && c.keepExecutionIds) {
+          return `${c.filePath}\t${c.afterMs ?? ''}\tk`;
+        }
+        return c.afterMs !== undefined
+          ? `${c.filePath}\t${c.afterMs}`
+          : c.filePath;
+      })
       .join('\n');
     child.stdin?.end(`${stdinPayload}\n`);
 
@@ -852,6 +959,464 @@ export async function summarizeUsageTranscriptsWithRust(
         return;
       }
       finish(results);
+    });
+  });
+}
+
+export interface RustUsageCachedFingerprint {
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly mtimeSecs?: number;
+  readonly mtimeNanos?: number;
+}
+
+export interface RustUsageDiscoveryOptions {
+  readonly projectsDir: string;
+  readonly sinceMs?: number;
+  readonly omitExecutionIds?: boolean;
+  readonly selectedSessions?: ReadonlySet<string>;
+  readonly keepExecutionIdSessions?: ReadonlySet<string>;
+  readonly deferredSessions?: ReadonlySet<string>;
+  readonly exemptPaths?: ReadonlySet<string>;
+  readonly afterMsByPath?: ReadonlyMap<string, number>;
+  readonly cachedFingerprints?: ReadonlyMap<string, RustUsageCachedFingerprint>;
+}
+
+export interface RustUsageDiscoveredMeta {
+  readonly path: string;
+  readonly isRegularEntry: boolean;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly mtimeSecs: number;
+  readonly mtimeNanos: number;
+}
+
+export type RustUsageDiscoveredEntry =
+  | {
+      readonly kind: 'stat_err';
+      readonly path: string;
+      readonly isRegularEntry: boolean;
+      readonly error: string;
+    }
+  | {
+      readonly kind: 'non_regular';
+      readonly path: string;
+      readonly isRegularEntry: boolean;
+    }
+  | {
+      readonly kind: 'old' | 'unchanged' | 'deferred';
+      readonly meta: RustUsageDiscoveredMeta;
+    }
+  | {
+      readonly kind: 'scanned';
+      readonly meta: RustUsageDiscoveredMeta;
+      readonly outcome: RustUsageFileOutcome;
+    };
+
+export interface RustUsageDiscoveryResult {
+  readonly entries: readonly RustUsageDiscoveredEntry[];
+  readonly dirErrors: ReadonlyArray<{
+    readonly dir: string;
+    readonly error: string;
+  }>;
+}
+
+function parseRustUsageMeta(
+  obj: Record<string, unknown>,
+): RustUsageDiscoveredMeta | null {
+  if (
+    typeof obj['path'] !== 'string' ||
+    typeof obj['reg'] !== 'boolean' ||
+    !isFiniteNumber(obj['size']) ||
+    obj['size'] < 0 ||
+    !isFiniteNumber(obj['mtimeMs']) ||
+    typeof obj['ms'] !== 'number' ||
+    !Number.isSafeInteger(obj['ms']) ||
+    typeof obj['mn'] !== 'number' ||
+    !Number.isSafeInteger(obj['mn'])
+  ) {
+    return null;
+  }
+  return {
+    path: obj['path'],
+    isRegularEntry: obj['reg'],
+    size: obj['size'],
+    mtimeMs: obj['mtimeMs'],
+    mtimeSecs: obj['ms'],
+    mtimeNanos: obj['mn'],
+  };
+}
+
+/**
+ * Runs a single background `qwen-session-scan summarize-usage --projects-dir`
+ * pass that enumerates `<projectsDir>/*\/chats/*.jsonl`, skips unchanged files
+ * matching caller-supplied `(size, mtime)` fingerprints, and concurrently
+ * summarizes eligible changed/new transcripts. Returns `null` on any binary,
+ * protocol, or timeout failure so the caller falls back cleanly to Node
+ * discovery + JS replay.
+ */
+export async function discoverAndSummarizeUsageWithRust(
+  options: RustUsageDiscoveryOptions,
+): Promise<RustUsageDiscoveryResult | null> {
+  if (hasControlSeparator(options.projectsDir)) return null;
+  if (options.sinceMs !== undefined && !Number.isFinite(options.sinceMs)) {
+    return null;
+  }
+  const binary = resolveUsageScannerBinary();
+  if (!binary) return null;
+
+  const manifestLines: string[] = [];
+  if (options.selectedSessions) {
+    for (const sid of options.selectedSessions) {
+      if (!sid || hasControlSeparator(sid)) return null;
+      manifestLines.push(`S\t${sid}`);
+    }
+  }
+  if (options.keepExecutionIdSessions) {
+    for (const sid of options.keepExecutionIdSessions) {
+      if (!sid || hasControlSeparator(sid)) return null;
+      manifestLines.push(`K\t${sid}`);
+    }
+  }
+  if (options.deferredSessions) {
+    for (const sid of options.deferredSessions) {
+      if (!sid || hasControlSeparator(sid)) return null;
+      manifestLines.push(`D\t${sid}`);
+    }
+  }
+  if (options.exemptPaths) {
+    for (const p of options.exemptPaths) {
+      if (!p || hasControlSeparator(p)) return null;
+      manifestLines.push(`E\t${p}`);
+    }
+  }
+  if (options.afterMsByPath) {
+    for (const [p, afterMs] of options.afterMsByPath) {
+      if (!p || hasControlSeparator(p) || !Number.isSafeInteger(afterMs)) {
+        return null;
+      }
+      manifestLines.push(`A\t${p}\t${afterMs}`);
+    }
+  }
+  if (options.cachedFingerprints) {
+    for (const [p, fp] of options.cachedFingerprints) {
+      if (!p || hasControlSeparator(p)) continue;
+      if (!Number.isSafeInteger(fp.size) || fp.size < 0) continue;
+      if (
+        fp.mtimeSecs !== undefined &&
+        fp.mtimeNanos !== undefined &&
+        Number.isSafeInteger(fp.mtimeSecs) &&
+        Number.isSafeInteger(fp.mtimeNanos)
+      ) {
+        manifestLines.push(
+          `C\t${p}\t${fp.size}\t${fp.mtimeSecs}\t${fp.mtimeNanos}`,
+        );
+      } else if (Number.isFinite(fp.mtimeMs)) {
+        manifestLines.push(`C\t${p}\t${fp.size}\t${fp.mtimeMs}`);
+      }
+    }
+  }
+
+  const args = [
+    'summarize-usage',
+    '--projects-dir',
+    options.projectsDir,
+    '--manifest-stdin',
+  ];
+  if (options.sinceMs !== undefined) {
+    args.push('--since-ms', String(options.sinceMs));
+  }
+  if (options.omitExecutionIds) {
+    args.push('--omit-execution-ids');
+  }
+
+  return new Promise<RustUsageDiscoveryResult | null>((resolve) => {
+    let settled = false;
+    const entriesByIdx = new Map<number, RustUsageDiscoveredEntry>();
+    const dirErrors: Array<{ readonly dir: string; readonly error: string }> =
+      [];
+    let sawHeader = false;
+    let sawDone = false;
+    let expectedDiscovered = -1;
+    let emptyLineCount = 0;
+    let protocolError = false;
+    let timedOut = false;
+
+    const child = spawnImpl(binary, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    const rl = readline.createInterface({
+      input: child.stdout!,
+      crlfDelay: Infinity,
+    });
+
+    const watchdog = createSessionScanInactivityWatchdog(
+      'summarize-usage-discover',
+      child,
+      () => {
+        timedOut = true;
+        finish(null);
+      },
+      debugLogger,
+    );
+
+    const finish = (value: RustUsageDiscoveryResult | null): void => {
+      if (settled) return;
+      settled = true;
+      watchdog.clear();
+      rl.close();
+      resolve(value);
+    };
+
+    const failProtocol = (): void => {
+      protocolError = true;
+      child.kill('SIGKILL');
+      finish(null);
+    };
+
+    const stderrChunks: string[] = [];
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => {
+      if (stderrChunks.length < 8) stderrChunks.push(chunk);
+    });
+
+    child.stdin?.on('error', () => {
+      // Child may exit early before consuming stdin; close handler decides outcome.
+    });
+    child.stdin?.end(
+      manifestLines.length > 0 ? `${manifestLines.join('\n')}\n` : '',
+    );
+
+    rl.on('line', (line) => {
+      if (settled || protocolError) return;
+      if (!line) {
+        emptyLineCount += 1;
+        if (emptyLineCount > MAX_EMPTY_STDOUT_LINES) {
+          failProtocol();
+        }
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        failProtocol();
+        return;
+      }
+      if (
+        typeof parsed !== 'object' ||
+        parsed === null ||
+        Array.isArray(parsed)
+      ) {
+        failProtocol();
+        return;
+      }
+      const obj = parsed as Record<string, unknown>;
+      const type = obj['type'];
+      if (type === 'header') {
+        if (sawHeader || sawDone || obj['version'] !== 1) {
+          failProtocol();
+          return;
+        }
+        sawHeader = true;
+        watchdog.reset();
+        return;
+      }
+      if (type === 'done') {
+        const discovered = obj['discovered'];
+        if (
+          !sawHeader ||
+          sawDone ||
+          typeof discovered !== 'number' ||
+          !Number.isInteger(discovered) ||
+          discovered < 0
+        ) {
+          failProtocol();
+          return;
+        }
+        sawDone = true;
+        expectedDiscovered = discovered;
+        watchdog.reset();
+        return;
+      }
+      if (type === 'dir_err') {
+        if (
+          !sawHeader ||
+          sawDone ||
+          typeof obj['dir'] !== 'string' ||
+          typeof obj['err'] !== 'string'
+        ) {
+          failProtocol();
+          return;
+        }
+        dirErrors.push({ dir: obj['dir'], error: obj['err'] });
+        watchdog.reset();
+        return;
+      }
+      if (type === 'disc') {
+        if (!sawHeader || sawDone) {
+          failProtocol();
+          return;
+        }
+        const idx = obj['idx'];
+        if (
+          typeof idx !== 'number' ||
+          !Number.isInteger(idx) ||
+          idx < 0 ||
+          entriesByIdx.has(idx)
+        ) {
+          failProtocol();
+          return;
+        }
+        const st = obj['st'];
+        if (st === 'stat_err') {
+          if (
+            typeof obj['path'] !== 'string' ||
+            typeof obj['reg'] !== 'boolean' ||
+            typeof obj['err'] !== 'string'
+          ) {
+            failProtocol();
+            return;
+          }
+          entriesByIdx.set(idx, {
+            kind: 'stat_err',
+            path: obj['path'],
+            isRegularEntry: obj['reg'],
+            error: obj['err'],
+          });
+          watchdog.reset();
+          return;
+        }
+        if (st === 'non_regular') {
+          if (
+            typeof obj['path'] !== 'string' ||
+            typeof obj['reg'] !== 'boolean'
+          ) {
+            failProtocol();
+            return;
+          }
+          entriesByIdx.set(idx, {
+            kind: 'non_regular',
+            path: obj['path'],
+            isRegularEntry: obj['reg'],
+          });
+          watchdog.reset();
+          return;
+        }
+        if (st === 'old' || st === 'unchanged' || st === 'deferred') {
+          const meta = parseRustUsageMeta(obj);
+          if (!meta) {
+            failProtocol();
+            return;
+          }
+          entriesByIdx.set(idx, { kind: st, meta });
+          watchdog.reset();
+          return;
+        }
+        failProtocol();
+        return;
+      }
+      if (type === 'file') {
+        if (!sawHeader || sawDone) {
+          failProtocol();
+          return;
+        }
+        const idx = obj['idx'];
+        if (
+          typeof idx !== 'number' ||
+          !Number.isInteger(idx) ||
+          idx < 0 ||
+          entriesByIdx.has(idx)
+        ) {
+          failProtocol();
+          return;
+        }
+        const meta = parseRustUsageMeta(obj);
+        if (!meta) {
+          failProtocol();
+          return;
+        }
+        const status = obj['status'];
+        if (status === 'empty' || status === 'skip' || status === 'fallback') {
+          entriesByIdx.set(idx, {
+            kind: 'scanned',
+            meta,
+            outcome: { status },
+          });
+          watchdog.reset();
+          return;
+        }
+        if (status === 'ok') {
+          const data = parseRustUsageOkPayload(obj);
+          if (!data) {
+            failProtocol();
+            return;
+          }
+          entriesByIdx.set(idx, {
+            kind: 'scanned',
+            meta,
+            outcome: { status: 'ok', data },
+          });
+          watchdog.reset();
+          return;
+        }
+        failProtocol();
+        return;
+      }
+      failProtocol();
+    });
+
+    child.on('error', (err: NodeJS.ErrnoException) => {
+      rl.close();
+      if (err.code && PERMANENT_SPAWN_ERROR_CODES.has(err.code)) {
+        retireUsageBinary(binary, `spawn error ${err.code}`);
+      } else {
+        debugLogger.debug(
+          `Rust summarize-usage --projects-dir spawn error: ${err.message}`,
+        );
+      }
+      finish(null);
+    });
+
+    child.on('close', (code, signal) => {
+      rl.close();
+      if (settled || timedOut || protocolError) {
+        finish(null);
+        return;
+      }
+      if (code === 2 || code === 126 || code === 127) {
+        retireUsageBinary(
+          binary,
+          `exit code ${code}${stderrChunks.length ? `: ${stderrChunks.join('').trim()}` : ''}`,
+        );
+        finish(null);
+        return;
+      }
+      if (
+        code !== 0 ||
+        signal !== null ||
+        !sawHeader ||
+        !sawDone ||
+        entriesByIdx.size !== expectedDiscovered
+      ) {
+        debugLogger.debug(
+          `Rust summarize-usage --projects-dir fallback (code=${code}, signal=${signal}, done=${sawDone}, entries=${entriesByIdx.size}/${expectedDiscovered})`,
+        );
+        finish(null);
+        return;
+      }
+      const ordered: RustUsageDiscoveredEntry[] = new Array(expectedDiscovered);
+      for (let i = 0; i < expectedDiscovered; i++) {
+        const entry = entriesByIdx.get(i);
+        if (!entry) {
+          finish(null);
+          return;
+        }
+        ordered[i] = entry;
+      }
+      finish({ entries: ordered, dirErrors });
     });
   });
 }
