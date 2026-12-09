@@ -1488,7 +1488,11 @@ test('mobile @ shortcut opens the reference menu at the selection @smoke', async
   await expect(textarea).toHaveValue('prefix@ suffix');
   await expect(textarea).toBeFocused();
   await expect
-    .poll(() => textarea.evaluate((element) => element.selectionStart))
+    .poll(() =>
+      textarea.evaluate(
+        (element: HTMLTextAreaElement) => element.selectionStart,
+      ),
+    )
     .toBe(7);
 
   await referenceMenu.getByRole('option', { name: /^Files\b/ }).tap();
@@ -1503,7 +1507,11 @@ test('mobile @ shortcut opens the reference menu at the selection @smoke', async
     'notes.md',
   );
   await expect
-    .poll(() => textarea.evaluate((element) => element.selectionStart))
+    .poll(() =>
+      textarea.evaluate(
+        (element: HTMLTextAreaElement) => element.selectionStart,
+      ),
+    )
     .toBe(6);
   await page.keyboard.type('!');
   await expect(textarea).toHaveValue('prefix! suffix');

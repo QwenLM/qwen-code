@@ -3077,6 +3077,54 @@ describe('refreshWorkspaceSessionPrStates', () => {
       });
     });
 
+    it('projects isDraft, mergeStateStatus, and unresolvedReviewThreads from watch state', async () => {
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        await writePrWatchState(watchDir, identity42, {
+          pr: identity42,
+          state: 'open',
+          observedAt: '2026-11-09T00:00:00.000Z',
+          detailObservedAt: '2026-11-09T00:00:00.000Z',
+          commentsObservedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'd'.repeat(40),
+          isDraft: true,
+          checks: 'passing',
+          mergeableObserved: 'mergeable',
+          mergeStateStatus: 'draft',
+          unresolvedReviewThreads: 3,
+          unresolvedReviewThreadsTruncated: true,
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [],
+        });
+        const prPath = sessionService.getPrSessionPathForArchiveState(
+          SESSION_A,
+          'active',
+        );
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+            now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+          },
+        );
+        expect(result.updated).toBe(1);
+        expect((await readSessionPrs(prPath))?.[0]?.activity).toEqual({
+          observedAt: '2026-11-09T00:00:00.000Z',
+          commentsObservedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'd'.repeat(40),
+          isDraft: true,
+          checks: 'passing',
+          mergeable: 'mergeable',
+          mergeStateStatus: 'draft',
+          unresolvedReviewThreads: 3,
+          unresolvedReviewThreadsTruncated: true,
+        });
+      });
+    });
+
     it('propagates merged watch state without attaching watch activity for unlisted PRs (R1-3 / R2-10)', async () => {
       await seedBinding();
       const prPath = sessionService.getPrSessionPathForArchiveState(
