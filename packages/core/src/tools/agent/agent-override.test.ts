@@ -346,25 +346,34 @@ describe('createApprovalModeOverride bound-tool isolation', () => {
     return { stripDangerousRulesForAutoMode, restoreDangerousRules };
   }
 
-  /**
-   * Parent with a fake permission manager (optionally already in trusted
-   * AUTO mode), then its `mode` override.
-   */
-  async function overrideWithFakeRules(
-    mode: ApprovalMode,
-    { parentInAuto = false } = {},
-  ) {
+  /** Parent with a fake permission manager, then its `mode` override. */
+  async function overrideWithFakeRules(mode: ApprovalMode) {
     const parent = await createParentWithRegistry();
     const rules = attachFakePermissionManager(parent);
-    if (parentInAuto) {
-      vi.spyOn(parent, 'isTrustedFolder').mockReturnValue(true);
-      parent.setApprovalMode(ApprovalMode.AUTO);
-    }
     const { config: child, cleanup } = await createApprovalModeOverride(
       parent,
       mode,
     );
     return { child, cleanup, ...rules };
+  }
+
+  async function overrideWithAutoParentRules() {
+    const parent = await createParentWithRegistry(
+      new Config({ ...baseParams, permissions: { allow: ['Bash(*)'] } }),
+    );
+    vi.spyOn(parent, 'isTrustedFolder').mockReturnValue(true);
+    const manager = new PermissionManager(parent);
+    manager.initialize();
+    Object.defineProperty(parent, 'permissionManager', {
+      value: manager,
+      writable: true,
+    });
+    parent.setApprovalMode(ApprovalMode.AUTO);
+    const override = await createApprovalModeOverride(
+      parent,
+      ApprovalMode.AUTO,
+    );
+    return { parent, manager, ...override };
   }
 
   it('copies the current plan-exit event before isolating approval mode', async () => {
@@ -635,30 +644,30 @@ describe('createApprovalModeOverride bound-tool isolation', () => {
   });
 
   it('does not restore AUTO rules on cleanup when the parent is already in AUTO mode', async () => {
-    const { cleanup, stripDangerousRulesForAutoMode, restoreDangerousRules } =
-      await overrideWithFakeRules(ApprovalMode.AUTO, { parentInAuto: true });
-
-    expect(stripDangerousRulesForAutoMode).toHaveBeenCalledTimes(1);
+    const { parent, manager, cleanup } = await overrideWithAutoParentRules();
+    expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
 
     cleanup();
-    expect(restoreDangerousRules).not.toHaveBeenCalled();
+    expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
+    parent.setApprovalMode(ApprovalMode.DEFAULT);
+    expect(manager.getAllowRawStrings()).toContain('Bash(*)');
   });
 
   it('does not restore AUTO rules when a child leaves AUTO while the parent stays in AUTO', async () => {
     const {
-      child,
+      parent,
+      manager,
+      config: child,
       cleanup,
-      stripDangerousRulesForAutoMode,
-      restoreDangerousRules,
-    } = await overrideWithFakeRules(ApprovalMode.AUTO, { parentInAuto: true });
+    } = await overrideWithAutoParentRules();
 
     child.setApprovalMode(ApprovalMode.DEFAULT);
-
-    expect(stripDangerousRulesForAutoMode).toHaveBeenCalledTimes(1);
-    expect(restoreDangerousRules).not.toHaveBeenCalled();
+    expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
 
     cleanup();
-    expect(restoreDangerousRules).not.toHaveBeenCalled();
+    expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
+    parent.setApprovalMode(ApprovalMode.DEFAULT);
+    expect(manager.getAllowRawStrings()).toContain('Bash(*)');
   });
 
   it('restores the inherited permission manager when AUTO-parent mode changes throw', async () => {

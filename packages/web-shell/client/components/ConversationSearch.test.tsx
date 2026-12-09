@@ -235,7 +235,11 @@ it.each(['搜索', '[a.b]'])(
     expect(document.querySelector('mark')?.textContent).toBe(query);
     const match = document.querySelector<HTMLButtonElement>('ol button')!;
     await act(async () => match.click());
-    expect(scrollToMessage).toHaveBeenCalledWith('message-0');
+    expect(scrollToMessage).toHaveBeenCalledWith(
+      'message-0',
+      undefined,
+      expect.objectContaining({ snippet: '请搜索代码 [a.b]' }),
+    );
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   },
 );
@@ -578,7 +582,11 @@ it('keeps the selected live identity and Enter target when historical results ar
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
     ),
   );
-  expect(scrollToMessage).toHaveBeenCalledWith('message-2');
+  expect(scrollToMessage).toHaveBeenCalledWith(
+    'message-2',
+    undefined,
+    expect.objectContaining({ snippet: 'Message 2' }),
+  );
   expect(scrollToSearchHit).not.toHaveBeenCalled();
 });
 

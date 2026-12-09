@@ -43,6 +43,8 @@ import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
+import { PRETTIER_CACHE_LOCATION } from '../lint.js';
+
 const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
 const failureIssue = parse(
   readFileSync('.github/workflows/main-ci-failure-issue.yml', 'utf8'),
@@ -712,6 +714,10 @@ const gateRunsOn = (cond, event, results = {}) => {
     // re-derive this helper's verdict before adding such a gate.
     [/needs\.classify_pr\.outputs\.skip_ci/g, '"false"'],
     [/needs\.classify_pr\.outputs\.ci_profile/g, '"full"'],
+    [
+      /needs\.classify_pr\.outputs\.web_shell_smoke/g,
+      JSON.stringify(results.web_shell_smoke ?? 'true'),
+    ],
     // One rule per result term: an earlier constant would consume the term
     // before `results` could override it. `?? 'success'` is a normal run.
     [
@@ -753,6 +759,13 @@ it('defers PR browser smoke until every required check passes', () => {
   const noIntegration = { integration_no_ak_result: 'skipped' };
   expect(gateRunsOn(smoke, 'pull_request', noIntegration)).toBe(false);
   expect(gateRunsOn(smoke, 'workflow_dispatch', noIntegration)).toBe(true);
+  expect(gateRunsOn(smoke, 'pull_request', { web_shell_smoke: 'false' })).toBe(
+    false,
+  );
+  expect(gateRunsOn(smoke, 'pull_request', { web_shell_smoke: '' })).toBe(true);
+  expect(
+    gateRunsOn(smoke, 'workflow_dispatch', { web_shell_smoke: 'false' }),
+  ).toBe(true);
 });
 
 it('reports the browser smoke result only when the shards ran', () => {
@@ -770,6 +783,61 @@ it('reports the browser smoke result only when the shards ran', () => {
       web_shell_e2e_smoke: 'skipped',
     }),
   ).toBe(false);
+});
+
+it('fails open when the web-shell smoke classifier misbehaves', () => {
+  // The gate (`web_shell_e2e_smoke`) reads `web_shell_smoke || 'true'`, so the
+  // only thing stopping a non-verdict classifier output (`False`, noise, a
+  // mode name) or a non-zero classifier exit from silently skipping both smoke
+  // shards is this guard. Execute the real extracted step against a stubbed
+  // classifier: a non-`true`/`false` verdict must fall back to `true`, as must
+  // a classifier that prints `false` while exiting non-zero.
+  const step = ci.jobs.classify_pr.steps.find((s) => s.id === 'ci_profile');
+  expect(step, 'classify_pr ci_profile step missing').toBeDefined();
+  const run = String(step.run);
+
+  const classify = (webShellOut, webShellRc) => {
+    const root = mkdtempSync(join(tmpdir(), 'classify-guard-'));
+    try {
+      const stubDir = join(root, 'trusted-ci-classifier/.github/scripts/ci');
+      mkdirSync(stubDir, { recursive: true });
+      // The step calls the classifier twice: once for the profile (no mode →
+      // must answer `full` so the smoke branch is reached) and once with mode
+      // `web_shell_smoke` (arg 3), which feeds the controlled output here.
+      writeFileSync(
+        join(stubDir, 'classify-pr-profile.sh'),
+        `#!/bin/bash
+if [ "$3" = "web_shell_smoke" ]; then
+  printf '%s' '${webShellOut}'
+  exit ${webShellRc}
+fi
+echo full
+exit 0
+`,
+      );
+      chmodSync(join(stubDir, 'classify-pr-profile.sh'), 0o755);
+      const out = join(root, 'output');
+      execFileSync('bash', ['-c', run], {
+        cwd: root,
+        env: {
+          ...process.env,
+          GITHUB_EVENT_NAME: 'pull_request',
+          PR_NUMBER: '42',
+          GITHUB_REPOSITORY: 'o/r',
+          GITHUB_OUTPUT: out,
+        },
+        stdio: 'pipe',
+      });
+      const m = readFileSync(out, 'utf8').match(/web_shell_smoke=(\S+)/);
+      return m ? m[1] : null;
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  expect(classify('false', 0)).toBe('false');
+  expect(classify('nonsense', 0)).toBe('true');
+  expect(classify('false', 3)).toBe('true');
 });
 
 // Asserts both directions: the jobs that must run on `event` do, and every
@@ -1599,6 +1667,7 @@ describe('post-merge push lane', () => {
       'Check lockfile',
       'Check desktop workspace isolation',
       'Check TUI dependency direction',
+      'Check serve package boundary',
       'Install linters',
       'Run ESLint',
       'Run actionlint',
@@ -1671,6 +1740,29 @@ describe('post-merge push lane', () => {
         )
         .map((x) => x.name),
     ).toEqual(FULL_PAYLOAD);
+    // Runner-local Prettier cache under XDG_CACHE_HOME replaces actions/cache:
+    // cross-runner restores miss prettier --experimental-cli's absolute-path
+    // cacheVersion and recursive hashFiles('**/...') globs cost ~34s per run.
+    expect(stepByName.has('Restore Prettier cache')).toBe(false);
+    expect(stepByName.has('Save Prettier cache')).toBe(false);
+    expect(stepByName.has('Report Prettier cache')).toBe(false);
+    const runPrettierBody = String(stepByName.get('Run Prettier')?.run ?? '');
+    expect(runPrettierBody).toContain(`cache_dst="${PRETTIER_CACHE_LOCATION}"`);
+    expect(runPrettierBody).toContain(
+      'cache_src="${XDG_CACHE_HOME:-}/prettier-cli-cache.json"',
+    );
+    expect(runPrettierBody).toContain('"${GITHUB_EVENT_NAME:-}" = "push"');
+    expect(runPrettierBody).toContain('mv -f "$tmp_cache" "$cache_src"');
+    const copyInIdx = runPrettierBody.indexOf(
+      'cp -f "$cache_src" "$cache_dst"',
+    );
+    const lintRunIdx = runPrettierBody.indexOf(
+      'node scripts/lint.js --prettier',
+    );
+    const saveIdx = runPrettierBody.indexOf('mv -f "$tmp_cache" "$cache_src"');
+    expect(copyInIdx).toBeGreaterThan(-1);
+    expect(lintRunIdx).toBeGreaterThan(copyInIdx);
+    expect(saveIdx).toBeGreaterThan(lintRunIdx);
     const generateNotices = stepByName.get(
       'Generate Web Shell and VS Code companion notices',
     ).run;
@@ -1708,6 +1800,7 @@ describe('post-merge push lane', () => {
       'Check lockfile': 'npm run check:lockfile',
       'Check desktop workspace isolation': 'npm run check:desktop-isolation',
       'Check TUI dependency direction': 'npm run check:tui-dep-direction',
+      'Check serve package boundary': 'npm run check:serve-boundary',
       'Install linters': 'node scripts/lint.js --setup',
       'Run ESLint': 'node scripts/lint.js --eslint',
       'Run actionlint': 'node scripts/lint.js --actionlint',
@@ -1722,7 +1815,7 @@ describe('post-merge push lane', () => {
       'Check Web Shell and VS Code companion notices are up-to-date':
         'git status --porcelain packages/vscode-ide-companion/NOTICES.txt',
       'Run .github/scripts helper tests':
-        'node --test --test-concurrency=1 ${{ env.HELPER_TESTS }}',
+        'node --test --test-concurrency=4 ${{ env.HELPER_TESTS }}',
     };
     expect(
       Object.keys(LOAD_BEARING_RUN).sort(),
@@ -1730,7 +1823,7 @@ describe('post-merge push lane', () => {
     ).toEqual([...FULL_PAYLOAD].sort());
     // Whole literal, not the `ci_profile == 'full'` substring filtered above:
     // an appended `&&` clause still matches that substring while dropping the
-    // step from the unattended post-merge lane. Thirteen gates are identical;
+    // step from the unattended post-merge lane. Fourteen gates are identical;
     // Run Prettier also runs on docs_only and github_ci_only, because the
     // post-merge push lint checks every file with the lockfile's Prettier and
     // a profile that skips this lane lets a formatting-only break merge green
@@ -2020,7 +2113,7 @@ describe('GitHub helper tests', () => {
     );
   });
 
-  it('runs every invocation serially', () => {
+  it('bounds concurrency on every helper-test invocation', () => {
     const helperSteps = Object.values(ci.jobs)
       .flatMap((job) => job.steps ?? [])
       .filter((step) => String(step.run ?? '').includes('env.HELPER_TESTS'));
@@ -2033,9 +2126,29 @@ describe('GitHub helper tests', () => {
         .filter((segment) => segment.startsWith('node --test'));
       expect(invocations, step.name).not.toHaveLength(0);
       for (const invocation of invocations) {
-        expect(invocation, step.name).toContain('--test-concurrency=1');
+        const match = invocation.match(/--test-concurrency=(\d+)/);
+        expect(match, step.name).not.toBeNull();
+        const concurrency = Number(match[1]);
+        expect(concurrency, step.name).toBeGreaterThanOrEqual(1);
+        expect(concurrency, step.name).toBeLessThanOrEqual(4);
       }
     }
+  });
+
+  it('pins the dependency-free fast lane to concurrency 4', () => {
+    // The dep-free fast lane is the path most fork PRs take, and its ~3x
+    // wall-clock win is this PR's headline gain. The bound above (1..4)
+    // accepts a silent revert to serial, so pin the exact value here or a
+    // future edit gives the parallelization back without a red test.
+    const step = Object.values(ci.jobs)
+      .flatMap((job) => job.steps ?? [])
+      .find((candidate) =>
+        String(candidate.run ?? '').includes('env.HELPER_TESTS_DEP_FREE'),
+      );
+    expect(step, 'dep-free fast lane missing').toBeDefined();
+    expect(String(step.run)).toContain(
+      'node --test --test-concurrency=4 ${{ env.HELPER_TESTS_DEP_FREE }}',
+    );
   });
 
   it('routes the battery tmpdir off the host /tmp tmpfs', () => {
@@ -2077,8 +2190,10 @@ describe('GitHub helper tests', () => {
     );
     expect(step, 'helper-tests step missing').toBeDefined();
     const invocations =
-      String(step.run).match(/node --test --test-concurrency=1/g) ?? [];
+      String(step.run).match(/node --test --test-concurrency=(\d+)/g) ?? [];
     expect(invocations).toHaveLength(2);
+    // Retry falls back to serial execution to absorb contention flakes.
+    expect(invocations[1]).toBe('node --test --test-concurrency=1');
     expect(String(step.run)).toContain('||');
     // The retry re-runs the SAME battery, not a cheaper subset.
     expect(String(step.run)).not.toContain('HELPER_TESTS_DEP_FREE');

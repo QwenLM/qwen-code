@@ -279,7 +279,7 @@ export function installAccessLogMiddleware(
           durationMs: Math.max(0, Math.round(monotonicNow() - startMs)),
         };
         if (status >= 400) daemonLog.warn('request completed', ctx);
-        else daemonLog.info('request completed', ctx);
+        else daemonLog.info('request completed', ctx, { accessLog: true });
       } catch {
         // Logging failure must not affect the request.
       }

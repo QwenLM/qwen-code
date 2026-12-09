@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getEventListeners } from 'node:events';
 import { TurnBoundaryCompactionEngine } from './compactionEngine.js';
+import { hasAvailableSkillDetailBodies } from './available-commands-retention.js';
 import {
   DEFAULT_MAX_QUEUED_BYTES,
   EventBus,
@@ -312,6 +313,232 @@ describe('EventBus', () => {
     expect(bus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(0);
     expect(JSON.stringify(bus.snapshotReplay())).not.toContain('private body');
     bus.close();
+  });
+
+  it('retains compact body-free skill details once without duplicate snapshot or re-serialization', async () => {
+    const engine = new TurnBoundaryCompactionEngine();
+    const bus = new EventBus(100, undefined, engine);
+    const compactUpdate = {
+      type: 'session_update',
+      data: {
+        sessionId: 's1',
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [{ name: 'review', description: 'Review code' }],
+          _meta: {
+            availableSkills: ['review'],
+            availableSkillDetails: [
+              {
+                name: 'review',
+                description: 'Review code',
+                filePath: '/skills/review/SKILL.md',
+                level: 'project',
+                modelInvocable: true,
+              },
+            ],
+          },
+        },
+      },
+    };
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const published = bus.publish(compactUpdate)!;
+    // Publish serializes the compact event once for sizing; it must not run a
+    // second stringify pass for a stripped projection copy.
+    expect(stringify).toHaveBeenCalledTimes(1);
+    stringify.mockRestore();
+
+    const expectedBytes = Buffer.byteLength(JSON.stringify(published));
+    expect(bus.retentionSnapshot()).toMatchObject({
+      ringCount: 1,
+      ringBytes: expectedBytes,
+      availableCommandsSnapshotBytes: 0,
+    });
+    expect(engine.snapshot().liveJournal[0]).toBe(published);
+    expect(bus.snapshotReplay()?.liveJournal[0]).toBe(published);
+
+    const replay = await collect(bus.subscribe({ lastEventId: 0 }), 2);
+    expect(replay[0]).toBe(published);
+
+    const plainBus = new EventBus();
+    const plainSeedStringify = vi.spyOn(JSON, 'stringify');
+    plainBus.seedReplayEvents([compactUpdate]);
+    expect(plainSeedStringify).not.toHaveBeenCalled();
+    plainSeedStringify.mockRestore();
+    expect(plainBus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(0);
+    plainBus.close();
+
+    const seedStringify = vi.spyOn(JSON, 'stringify');
+    const seeded = bus.seedReplayEvents([compactUpdate]);
+    // Only the compaction engine sizes the seeded frame; retainCommandSnapshot
+    // must not serialize compact body-free snapshots a second time.
+    expect(seedStringify).toHaveBeenCalledTimes(1);
+    seedStringify.mockRestore();
+    expect(bus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(0);
+    expect(bus.snapshotReplay()?.compactedTurns[0]).toBe(seeded[0]);
+    bus.close();
+  });
+
+  it('evicts a legacy body-bearing snapshot when superseded by compact body-free skill details', () => {
+    const bus = new EventBus(10, undefined, new TurnBoundaryCompactionEngine());
+    bus.publish({
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [],
+          _meta: {
+            availableSkillDetails: [{ name: 'review', body: 'legacy body' }],
+          },
+        },
+      },
+    });
+    expect(
+      bus.retentionSnapshot().availableCommandsSnapshotBytes,
+    ).toBeGreaterThan(0);
+
+    const compact = bus.publish({
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [],
+          _meta: {
+            availableSkillDetails: [
+              { name: 'review', description: 'Review code', level: 'project' },
+            ],
+          },
+        },
+      },
+    })!;
+    expect(bus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(0);
+    expect(JSON.stringify(bus.snapshotReplay())).not.toContain('legacy body');
+    expect(bus.snapshotReplay()?.liveJournal.at(-1)).toBe(compact);
+    bus.close();
+  });
+
+  it('evicts a legacy body-bearing snapshot in the same seedReplayEvents batch when superseded by compact or no-meta updates', () => {
+    const legacyBodyFrame = {
+      type: 'session_update',
+      data: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: 'review', description: 'Review code' }],
+        _meta: {
+          availableSkills: ['review'],
+          availableSkillDetails: [
+            { name: 'review', body: 'seeded legacy body marker' },
+          ],
+        },
+      },
+    };
+    const compactFrame = {
+      type: 'session_update',
+      data: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: 'review', description: 'Review code' }],
+        _meta: {
+          availableSkills: ['review'],
+          availableSkillDetails: [
+            { name: 'review', description: 'Review code', level: 'project' },
+          ],
+        },
+      },
+    };
+    const noMetaFrame = {
+      type: 'session_update',
+      data: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: 'help', description: 'Help' }],
+      },
+    };
+
+    const compactBus = new EventBus(
+      10,
+      undefined,
+      new TurnBoundaryCompactionEngine(),
+    );
+    const seededCompact = compactBus.seedReplayEvents([
+      legacyBodyFrame,
+      compactFrame,
+    ]);
+    expect(compactBus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(
+      0,
+    );
+    expect(JSON.stringify(compactBus.snapshotReplay())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(JSON.stringify(compactBus.liveJournalSnapshot())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(compactBus.snapshotReplay()?.compactedTurns.at(-1)).toBe(
+      seededCompact[1],
+    );
+    compactBus.close();
+
+    const noMetaBus = new EventBus(
+      10,
+      undefined,
+      new TurnBoundaryCompactionEngine(),
+    );
+    const seededNoMeta = noMetaBus.seedReplayEvents([
+      legacyBodyFrame,
+      noMetaFrame,
+    ]);
+    expect(noMetaBus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(
+      0,
+    );
+    expect(JSON.stringify(noMetaBus.snapshotReplay())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(JSON.stringify(noMetaBus.liveJournalSnapshot())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(noMetaBus.snapshotReplay()?.compactedTurns.at(-1)).toBe(
+      seededNoMeta[1],
+    );
+    noMetaBus.close();
+  });
+
+  it('classifies body-bearing vs compact availableSkillDetails shapes fail-closed', () => {
+    const wrap = (availableSkillDetails: unknown) => ({
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [],
+          _meta: { availableSkillDetails },
+        },
+      },
+    });
+    expect(
+      hasAvailableSkillDetailBodies(
+        wrap([
+          {
+            name: 'review',
+            description: 'Review code',
+            filePath: '/skills/review/SKILL.md',
+            level: 'project',
+            modelInvocable: true,
+          },
+        ]),
+      ),
+    ).toBe(false);
+    expect(
+      hasAvailableSkillDetailBodies(wrap({ review: { name: 'review' } })),
+    ).toBe(false);
+    expect(hasAvailableSkillDetailBodies(wrap([]))).toBe(false);
+    expect(hasAvailableSkillDetailBodies(wrap({}))).toBe(false);
+    expect(hasAvailableSkillDetailBodies(wrap(null))).toBe(false);
+    expect(
+      hasAvailableSkillDetailBodies(wrap([{ name: 'review', body: 'md' }])),
+    ).toBe(true);
+    expect(
+      hasAvailableSkillDetailBodies(wrap({ review: { body: 'md' } })),
+    ).toBe(true);
+    expect(
+      hasAvailableSkillDetailBodies(wrap([{ name: 'review', body: null }])),
+    ).toBe(true);
+    expect(hasAvailableSkillDetailBodies(wrap(['raw-body']))).toBe(true);
+    expect(hasAvailableSkillDetailBodies(wrap('raw-string'))).toBe(true);
   });
 
   it('bounds retained bytes and preserves eviction and replay watermarks', async () => {
@@ -2458,6 +2685,106 @@ describe('EventBus', () => {
       });
       expect(() => bus.publish({ type: 'foo', data: 1 })).not.toThrow();
       expect(bus.snapshotReplay()?.degraded).toBe(true);
+    });
+  });
+
+  describe('client subscriber eviction and last-subscriber hook', () => {
+    it('closeClientSubscribers closes only subscriptions matching clientId without firing onLastSubscriberRemoved', async () => {
+      const onLastSubscriberRemoved = vi.fn();
+      const bus = new EventBus(10, undefined, undefined, {
+        onLastSubscriberRemoved,
+      });
+
+      const iterA = bus
+        .subscribe({ clientId: 'client-a' })
+        [Symbol.asyncIterator]();
+      const iterB = bus
+        .subscribe({ clientId: 'client-b' })
+        [Symbol.asyncIterator]();
+      const iterAnon = bus.subscribe()[Symbol.asyncIterator]();
+      expect(bus.subscriberCount).toBe(3);
+
+      expect(bus.closeClientSubscribers('client-a')).toBe(1);
+      expect(bus.subscriberCount).toBe(2);
+      expect(await iterA.next()).toEqual({ value: undefined, done: true });
+
+      bus.publish({ type: 'ping', data: 1 });
+      expect((await iterB.next()).value?.type).toBe('ping');
+      expect((await iterAnon.next()).value?.type).toBe('ping');
+
+      expect(bus.closeClientSubscribers('client-b')).toBe(1);
+      expect(bus.subscriberCount).toBe(1);
+      expect(await iterB.next()).toEqual({ value: undefined, done: true });
+      expect(onLastSubscriberRemoved).not.toHaveBeenCalled();
+
+      await iterAnon.return?.();
+      expect(bus.subscriberCount).toBe(0);
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+    });
+
+    it('fires onLastSubscriberRemoved only on live transition to zero, never on pre-aborted subscribe or bus.close()', () => {
+      const onLastSubscriberRemoved = vi.fn();
+      const bus = new EventBus(10, undefined, undefined, {
+        onLastSubscriberRemoved,
+      });
+
+      const preAborted = new AbortController();
+      preAborted.abort();
+      bus.subscribe({ signal: preAborted.signal });
+      expect(onLastSubscriberRemoved).not.toHaveBeenCalled();
+
+      const a = new AbortController();
+      const b = new AbortController();
+      bus.subscribe({ signal: a.signal });
+      bus.subscribe({ signal: b.signal });
+      a.abort();
+      expect(onLastSubscriberRemoved).not.toHaveBeenCalled();
+      b.abort();
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+
+      const c = new AbortController();
+      bus.subscribe({ signal: c.signal });
+      bus.close();
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+    });
+
+    it('defers onLastSubscriberRemoved until after publish fan-out completes on slow-client eviction', () => {
+      const order: string[] = [];
+      const onLastSubscriberRemoved = vi.fn(() => {
+        order.push('last-removed');
+        bus.close();
+      });
+      const bus = new EventBus(10, undefined, undefined, {
+        onLastSubscriberRemoved,
+      });
+
+      const slowA = new AbortController();
+      const slowB = new AbortController();
+      bus.subscribe({
+        maxQueued: 1,
+        signal: slowA.signal,
+        onSubscriberDiagnostic: (d) => {
+          if (d.type === 'client_evicted') order.push('evicted-a');
+          return true;
+        },
+      });
+      bus.subscribe({
+        maxQueued: 1,
+        signal: slowB.signal,
+        onSubscriberDiagnostic: (d) => {
+          if (d.type === 'client_evicted') order.push('evicted-b');
+          return true;
+        },
+      });
+      bus.publish({ type: 'fill', data: 1 });
+      // Second publish overflows both subscribers; `onLastSubscriberRemoved`
+      // must run only after fan-out finishes evicting every subscriber so
+      // calling `bus.close()` inside it never disrupts in-flight iteration.
+      const published = bus.publish({ type: 'overflow', data: 2 });
+      expect(published?.type).toBe('overflow');
+      expect(order).toEqual(['evicted-a', 'evicted-b', 'last-removed']);
+      expect(bus.subscriberCount).toBe(0);
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
     });
   });
 });

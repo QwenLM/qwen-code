@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.api.TenantContextArgumentResolver;
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.api.TerminalTicketController;
 import com.alibaba.qwen.code.managedagent.api.TerminalTicketStore;
+import com.alibaba.qwen.code.managedagent.api.UserShellController;
 import com.alibaba.qwen.code.managedagent.api.WorkspaceDiscoveryController;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
@@ -69,6 +70,8 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceTerminalRelayService;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceUserShellService;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -299,6 +302,10 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellTerminalTicketRequest")),
                     entry(ApiModels.WebShellTerminalTicket.class,
                             List.of("WebShellTerminalTicket")),
+                    entry(ApiModels.WebShellUserShellRequest.class,
+                            List.of("WebShellUserShellRequest")),
+                    entry(ApiModels.UserShellCommandResult.class,
+                            List.of("UserShellCommandResult")),
                     entry(ApiModels.WebShellActivityQueryRequest.class,
                             List.of("WebShellActivityQueryRequest")),
                     entry(ApiModels.ManagedMcpServerPin.class,
@@ -636,6 +643,33 @@ class ManagedAgentApiContractTest {
                 .path("description").asText();
         assertThat(description).contains("most recent limit current message Items");
         assertThat(description).contains("actual message projection coverage for SSE continuation");
+    }
+
+    @Test
+    void userShellOutcomeSurvivesTranscriptMaterializationWithoutATurn() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String sessionId = json(mvc.perform(post(WEB_SHELL + "/sessions/create")
+                .principal(actor(tenant)).header(TENANT, tenant).contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                        "idempotencyKey", UUID.randomUUID().toString(), "agentId", "qwen-code", "input", List.of()))))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString())
+                .path("sessionId").asText();
+        String executionId = "cmd-test-outcome";
+        store.appendPublicEventIfAbsent(tenant, sessionId, null, "user_shell.completed",
+                Map.of("id", executionId, "command", "printf marker", "output", "marker", "exitCode", 0),
+                false, executionId);
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            JsonNode transcript = json(mvc.perform(post(WEB_SHELL + "/transcript/query")
+                    .principal(actor(tenant)).header(TENANT, tenant).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"sessionId\":\"%s\"}".formatted(sessionId)))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+            assertThat(transcript.path("items").size()).isEqualTo(1);
+            JsonNode outcome = transcript.path("items").get(0);
+            assertThat(outcome.path("itemId").asText()).isEqualTo(executionId);
+            assertThat(outcome.path("turnId").asText()).isEmpty();
+            assertThat(outcome.path("type").asText()).isEqualTo("user_shell");
+            assertThat(outcome.path("attributes").path("output").asText()).isEqualTo("marker");
+        });
     }
 
     @Test
@@ -1938,6 +1972,9 @@ class ManagedAgentApiContractTest {
                 post(WEB_SHELL + "/sessions/terminal-ticket").header(TENANT, tenant)
                         .principal(actor(tenant)),
                 "{\"sessionId\":\"" + sessionId + "\",\"terminalId\":\"term-contract\"}");
+        exchange(drift, "webShellExecute", 409,
+                post(WEB_SHELL + "/sessions/shell").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"" + sessionId + "\",\"command\":\"printf probe\"}");
         exchange(drift, "registerWebShellClientFiles", 404,
                 post(WEB_SHELL + "/client-files/register").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + sideSession + "\",\"connectionId\":\"conn-contract\"}");
@@ -4376,6 +4413,15 @@ class ManagedAgentApiContractTest {
                             mock(com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations.class),
                             settings),
                     mock(TerminalTicketStore.class));
+        }
+
+        @Bean
+        public UserShellController contractUserShell(
+                com.alibaba.qwen.code.managedagent.session.ManagedAgentService sessions,
+                com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings settings) {
+            RuntimeBrokerOperations broker = mock(RuntimeBrokerOperations.class);
+            return new UserShellController(new WorkspaceUserShellService(sessions, broker,
+                    new WorkspaceTerminalRelayService(sessions, broker, settings), null));
         }
     }
 }
