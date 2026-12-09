@@ -100,7 +100,7 @@ import {
   scheduledTaskRunSessionName,
   scheduledTaskRunSourceId,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
-} from '../../runtime/scheduled-task-run.js';
+} from '@qwen-code/serve/support/runtime/scheduled-task-run.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
 
 // The per-file create cap, shared with the scheduler's MAX_JOBS. The scheduler
