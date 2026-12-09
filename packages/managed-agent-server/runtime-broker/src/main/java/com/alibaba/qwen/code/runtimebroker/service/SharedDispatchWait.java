@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -25,6 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.requireOpen;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unavailable;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unwrap;
 
@@ -43,7 +45,13 @@ final class SharedDispatchWait {
                 RuntimePublicationGrant grant, String externalChannelId);
     }
 
+    /** Attempts one bounded reconciliation for a blocking {@code UNKNOWN} occupant. */
+    interface OccupantReconciler {
+        CompletionStage<ToolExecutionRecord> reconcile(ToolExecutionRecord unknown);
+    }
+
     private final RuntimeBindingRegistry bindingRegistry;
+    private final RuntimeExecutionState executionState;
     private final RuntimeBindingRepository bindingRepository;
     private final ToolExecutionRepository executionRepository;
     private final ScheduledExecutorService scheduler;
@@ -53,6 +61,7 @@ final class SharedDispatchWait {
     private final Duration resultWindow;
     private final Clock clock;
     private final AtomicBoolean closed;
+    private volatile OccupantReconciler occupantReconciler;
     private final ConcurrentMap<String, Awaiting> awaiting =
             new ConcurrentHashMap<>();
 
@@ -61,6 +70,7 @@ final class SharedDispatchWait {
     }
 
     SharedDispatchWait(RuntimeBindingRegistry bindingRegistry,
+            RuntimeExecutionState executionState,
             RuntimeBindingRepository bindingRepository,
             ToolExecutionRepository executionRepository,
             ScheduledExecutorService scheduler,
@@ -68,6 +78,7 @@ final class SharedDispatchWait {
             Duration dispatchLeaseDuration, Duration resultWindow, Clock clock,
             AtomicBoolean closed) {
         this.bindingRegistry = bindingRegistry;
+        this.executionState = executionState;
         this.bindingRepository = bindingRepository;
         this.executionRepository = executionRepository;
         this.scheduler = scheduler;
@@ -77,6 +88,10 @@ final class SharedDispatchWait {
         this.resultWindow = resultWindow;
         this.clock = clock;
         this.closed = closed;
+    }
+
+    void setOccupantReconciler(OccupantReconciler reconciler) {
+        this.occupantReconciler = reconciler;
     }
 
     /**
@@ -125,6 +140,8 @@ final class SharedDispatchWait {
         }
         Instant deadline = clock.instant().plus(resultWindow);
         AtomicInteger attempt = new AtomicInteger();
+        Set<String> reconciledOccupants = ConcurrentHashMap.newKeySet();
+        boolean sharedRead = verifiedPayload != null && verifiedPayload.readOnly();
         Runnable tick = new Runnable() {
             @Override
             public void run() {
@@ -182,6 +199,32 @@ final class SharedDispatchWait {
                             prepared.getExecutionCallId(), brokerOwnerId,
                             dispatchLeaseDuration, verifiedPayload);
                     if (next == null) {
+                        ToolExecutionRecord blocker = executionRepository.findSharedSlotBlocker(
+                                context.binding().getBindingId(),
+                                context.binding().getGeneration(),
+                                prepared.getExecutionCallId(), sharedRead);
+                        if (blocker != null
+                                && blocker.getState() == ToolExecutionRecord.State.UNKNOWN) {
+                            handleUnknownOccupant(prepared, blocker,
+                                    reconciledOccupants, this, queued);
+                            return;
+                        }
+                        if (blocker != null && isLapsedActiveOccupant(blocker)) {
+                            ToolExecutionRecord fenced =
+                                    executionState.fenceLapsedClaim(blocker);
+                            if (fenced != null && (fenced.isTerminal()
+                                    || fenced.getState()
+                                            == ToolExecutionRecord.State.UNKNOWN)) {
+                                if (!rescheduleImmediate(this)) {
+                                    settleStrandedPrepared(prepared, "dispatch_failed",
+                                            "Shared Workspace dispatch failed before claim");
+                                    queued.completeExceptionally(unavailable(
+                                            "runtime_admission_closed",
+                                            "Runtime broker is closing"));
+                                }
+                                return;
+                            }
+                        }
                         scheduler.schedule(this,
                                 RuntimeExecutionDispatcher.v3PollDelayMillis(
                                         attempt.getAndIncrement()),
@@ -280,6 +323,96 @@ final class SharedDispatchWait {
                     RuntimeExecutionDispatcher.v3PollDelayMillis(
                             attempt.getAndIncrement()),
                     TimeUnit.MILLISECONDS);
+            return true;
+        } catch (RuntimeException | Error rejected) {
+            return false;
+        }
+    }
+
+    private void handleUnknownOccupant(ToolExecutionRecord prepared,
+            ToolExecutionRecord blocker, Set<String> reconciledOccupants,
+            Runnable tick, CompletableFuture<Void> queued) {
+        OccupantReconciler reconciler = occupantReconciler;
+        if (reconciler == null
+                || !reconciledOccupants.add(blocker.getExecutionCallId())) {
+            failBlockedByUnknown(prepared, blocker, queued);
+            return;
+        }
+        safeStage(() -> reconciler.reconcile(blocker))
+                .whenComplete((reconciled, error) -> {
+                    if (queued.isDone() || closed.get()) {
+                        return;
+                    }
+                    if (error != null) {
+                        Throwable cause = unwrap(error);
+                        if (cause instanceof Error jvmError) {
+                            try {
+                                settleStrandedPrepared(prepared, "dispatch_failed",
+                                        "Shared Workspace dispatch failed before claim");
+                            } catch (RuntimeException | Error settleFailure) {
+                                jvmError.addSuppressed(settleFailure);
+                            }
+                            queued.completeExceptionally(jvmError);
+                            return;
+                        }
+                    }
+                    boolean resolved = error == null && reconciled != null
+                            && reconciled.isTerminal();
+                    if (!resolved) {
+                        try {
+                            ToolExecutionRecord latest = executionRepository
+                                    .findByExecutionCallId(blocker.getExecutionCallId());
+                            resolved = latest == null || latest.isTerminal();
+                        } catch (RuntimeException ignored) {
+                            resolved = false;
+                        }
+                    }
+                    if (resolved) {
+                        if (!rescheduleImmediate(tick) && !queued.isDone()) {
+                            try {
+                                settleStrandedPrepared(prepared, "dispatch_failed",
+                                        "Shared Workspace dispatch failed before claim");
+                            } catch (RuntimeException | Error ignored) {
+                                // Best-effort settle while broker is closing.
+                            }
+                            queued.completeExceptionally(unavailable(
+                                    "runtime_admission_closed",
+                                    "Runtime broker is closing"));
+                        }
+                        return;
+                    }
+                    failBlockedByUnknown(prepared, blocker, queued);
+                });
+    }
+
+    private void failBlockedByUnknown(ToolExecutionRecord prepared,
+            ToolExecutionRecord blocker, CompletableFuture<Void> queued) {
+        String message = "Shared Workspace dispatch slot is blocked by unresolved"
+                + " UNKNOWN execution " + blocker.getExecutionCallId()
+                + "; reconcile or retire the Workspace before continuing";
+        try {
+            settleStrandedPrepared(prepared, "dispatch_blocked", message);
+        } catch (RuntimeException | Error settleFailure) {
+            RuntimeBrokerException refusal =
+                    conflict("runtime_execution_conflict", message);
+            refusal.addSuppressed(settleFailure);
+            queued.completeExceptionally(refusal);
+            return;
+        }
+        queued.completeExceptionally(conflict("runtime_execution_conflict", message));
+    }
+
+    private boolean isLapsedActiveOccupant(ToolExecutionRecord blocker) {
+        ToolExecutionRecord.State state = blocker.getState();
+        return (state == ToolExecutionRecord.State.EXECUTING
+                || state == ToolExecutionRecord.State.CANCEL_REQUESTED)
+                && blocker.getDispatchLeaseUntil() != null
+                && !blocker.getDispatchLeaseUntil().isAfter(clock.instant());
+    }
+
+    private boolean rescheduleImmediate(Runnable tick) {
+        try {
+            scheduler.schedule(tick, 0, TimeUnit.MILLISECONDS);
             return true;
         } catch (RuntimeException | Error rejected) {
             return false;

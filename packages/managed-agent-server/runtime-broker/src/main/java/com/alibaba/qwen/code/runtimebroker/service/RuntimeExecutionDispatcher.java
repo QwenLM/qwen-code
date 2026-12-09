@@ -100,9 +100,14 @@ final class RuntimeExecutionDispatcher {
         this.renewalScheduler = renewalScheduler;
         this.closed = closed;
         this.sharedDispatchWait = new SharedDispatchWait(bindingRegistry,
-                bindingRepository, executionRepository, scheduler,
+                executionState, bindingRepository, executionRepository, scheduler,
                 this::dispatchClaimed, brokerOwnerId, dispatchLeaseDuration,
                 v3ResultWindow, clock, closed);
+    }
+
+    void setSharedSlotOccupantReconciler(
+            SharedDispatchWait.OccupantReconciler reconciler) {
+        sharedDispatchWait.setOccupantReconciler(reconciler);
     }
 
     boolean isInvoking(String executionCallId) {
