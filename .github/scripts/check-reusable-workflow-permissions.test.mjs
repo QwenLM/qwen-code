@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -22,7 +28,12 @@ function stripComment(value) {
     const ch = value[i];
     if (ch === "'" && !inDouble) inSingle = !inSingle;
     else if (ch === '"' && !inSingle) inDouble = !inDouble;
-    else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(value[i - 1]))) {
+    else if (
+      ch === '#' &&
+      !inSingle &&
+      !inDouble &&
+      (i === 0 || /\s/.test(value[i - 1]))
+    ) {
       return value.slice(0, i).trim();
     }
   }
@@ -55,7 +66,9 @@ function parseFlowPermissions(raw, context) {
   for (const part of inner.split(',')) {
     const idx = part.indexOf(':');
     if (idx < 0) {
-      throw new Error(`${context}: unsupported flow permissions entry '${part}'`);
+      throw new Error(
+        `${context}: unsupported flow permissions entry '${part}'`,
+      );
     }
     const scope = unquote(part.slice(0, idx));
     const level = parsePermissionLevel(part.slice(idx + 1), context);
@@ -65,7 +78,9 @@ function parseFlowPermissions(raw, context) {
 }
 
 function parsePermissionsAt(lines, startIndex, indent, context) {
-  const rest = stripComment(lines[startIndex].slice(indent).replace(/^(['"]?)permissions\1\s*:/, ''));
+  const rest = stripComment(
+    lines[startIndex].slice(indent).replace(/^(['"]?)permissions\1\s*:/, ''),
+  );
   if (rest) {
     const value = unquote(rest);
     if (value === 'read-all' || value === 'write-all') {
@@ -85,7 +100,9 @@ function parsePermissionsAt(lines, startIndex, indent, context) {
     const entry = line.slice(lineIndent);
     const match = /^(['"]?)([a-z0-9-]+)\1\s*:\s*(.+)$/.exec(entry);
     if (!match) {
-      throw new Error(`${context}: unsupported permissions line '${entry.trim()}'`);
+      throw new Error(
+        `${context}: unsupported permissions line '${entry.trim()}'`,
+      );
     }
     scopes[match[2]] = parsePermissionLevel(match[3], context);
   }
@@ -114,8 +131,19 @@ function parseWorkflowPermissions(source, file) {
     if (/^\s*#/.test(line)) continue;
 
     if (indent === 0) {
-      inJobs = /^(['"]?)jobs\1\s*:\s*(?:#.*)?$/.test(line);
       currentJob = null;
+      const jobsMatch = /^(['"]?)jobs\1\s*:(.*)$/.exec(line);
+      if (jobsMatch) {
+        const jobsValue = stripComment(jobsMatch[2]);
+        if (jobsValue) {
+          throw new Error(
+            `${file}: unsupported inline jobs mapping '${jobsValue}'`,
+          );
+        }
+        inJobs = true;
+      } else {
+        inJobs = false;
+      }
       if (/^(['"]?)permissions\1\s*:/.test(line)) {
         topPermissions = parsePermissionsAt(lines, i, 0, `${file} top-level`);
       }
@@ -138,6 +166,12 @@ function parseWorkflowPermissions(source, file) {
         currentJob = { name: jobMatch[2], uses: null, permissions: null };
         jobs.set(currentJob.name, currentJob);
       } else {
+        const inlineJob = /^ {2}(['"]?)([\w-]+)\1\s*:(.*)$/.exec(line);
+        if (inlineJob && stripComment(inlineJob[3])) {
+          throw new Error(
+            `${file}: unsupported inline mapping for job '${inlineJob[2]}'`,
+          );
+        }
         currentJob = null;
       }
       continue;
@@ -178,7 +212,9 @@ function mergeRequired(target, perm) {
     return;
   }
   for (const [scope, level] of Object.entries(perm.scopes)) {
-    if (PERMISSION_RANK[level] > PERMISSION_RANK[target.scopes[scope] ?? 'none']) {
+    if (
+      PERMISSION_RANK[level] > PERMISSION_RANK[target.scopes[scope] ?? 'none']
+    ) {
       target.scopes[scope] = level;
     }
   }
@@ -200,7 +236,9 @@ function checkReusableWorkflowPermissions(dir) {
     if (stack.has(file)) return { allLevel: null, scopes: {} };
     const wf = parsed.get(file);
     if (!wf) {
-      throw new Error(`Referenced local reusable workflow '${file}' does not exist`);
+      throw new Error(
+        `Referenced local reusable workflow '${file}' does not exist`,
+      );
     }
     stack.add(file);
     const req = { allLevel: null, scopes: {} };
@@ -224,6 +262,7 @@ function checkReusableWorkflowPermissions(dir) {
   }
 
   const checked = [];
+  const skipped = [];
   const errors = [];
   for (const [callerFile, wf] of parsed.entries()) {
     for (const job of wf.jobs.values()) {
@@ -234,8 +273,13 @@ function checkReusableWorkflowPermissions(dir) {
       const callerPerm = job.permissions ?? wf.topPermissions;
       // When neither the caller job nor the caller workflow sets explicit
       // `permissions`, GitHub applies the repository's default token scope
-      // rather than restricting unlisted scopes to `none`.
-      if (!callerPerm) continue;
+      // rather than restricting unlisted scopes to `none`. The checker cannot
+      // see that default, so it reports the caller as unverified instead of
+      // treating it as successfully checked.
+      if (!callerPerm) {
+        skipped.push(`${callerFile}:${job.name}->${calleeFile}`);
+        continue;
+      }
 
       const required = requiredFor(calleeFile);
       if (callerPerm.kind === 'all') {
@@ -272,17 +316,24 @@ function checkReusableWorkflowPermissions(dir) {
     }
   }
 
-  return { checked, errors };
+  return { checked, skipped, errors };
 }
 
 describe('reusable workflow permissions contract', () => {
   it('ensures every local reusable workflow caller grants a superset of callee permissions', () => {
-    const { checked, errors } = checkReusableWorkflowPermissions(workflowsDir);
+    const { checked, skipped, errors } =
+      checkReusableWorkflowPermissions(workflowsDir);
     assert.ok(
       checked.includes('qwen-triage.yml:approval-gate->approval-gate.yml'),
       'expected qwen-triage.yml -> approval-gate.yml call to be checked',
     );
     assert.deepEqual(errors, []);
+    assert.ok(
+      skipped.includes(
+        'release.yml:audio_capture_prebuilds->audio-capture-prebuilds.yml',
+      ),
+      'expected callers without explicit permissions to be reported as unverified',
+    );
   });
 
   it('catches the #19687/#19721 startup_failure when a caller omits a permission added to the callee', (t) => {
@@ -379,21 +430,108 @@ describe('reusable workflow permissions contract', () => {
     const { errors } = checkReusableWorkflowPermissions(dir);
     assert.equal(errors.length, 3);
     assert.ok(
-      errors.some((e) =>
-        e.includes("job 'inherited_read_all'") && e.includes('statuses: write'),
+      errors.some(
+        (e) =>
+          e.includes("job 'inherited_read_all'") &&
+          e.includes('statuses: write'),
       ),
     );
     assert.ok(
-      errors.some((e) =>
-        e.includes("job 'explicit_empty'") && e.includes('contents: read'),
+      errors.some(
+        (e) =>
+          e.includes("job 'explicit_empty'") && e.includes('contents: read'),
       ),
     );
     assert.ok(
-      errors.some((e) =>
-        e.includes("job 'explicit_empty'") && e.includes('statuses: write'),
+      errors.some(
+        (e) =>
+          e.includes("job 'explicit_empty'") && e.includes('statuses: write'),
       ),
     );
     assert.ok(!errors.some((e) => e.includes("job 'sufficient'")));
+  });
+
+  it('aggregates a transitive callee permission through nested reusable workflows', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-transitive-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'leaf.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'jobs:',
+        '  post:',
+        '    permissions:',
+        '      statuses: write',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'middle.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  delegate:',
+        '    uses: ./.github/workflows/leaf.yml',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  missing_transitive:',
+        '    permissions: { contents: read }',
+        '    uses: ./.github/workflows/middle.yml',
+        '  sufficient:',
+        '    permissions: { contents: read, statuses: write }',
+        '    uses: ./.github/workflows/middle.yml',
+      ].join('\n') + '\n',
+    );
+    const { errors } = checkReusableWorkflowPermissions(dir);
+    // `statuses: write` is required only by leaf.yml and is not declared by
+    // middle.yml; the caller must still grant it because the checker
+    // aggregates transitive callee permissions.
+    assert.ok(
+      errors.some(
+        (e) =>
+          e.includes("job 'missing_transitive'") &&
+          e.includes('statuses: write'),
+      ),
+    );
+    assert.ok(!errors.some((e) => e.includes("job 'sufficient'")));
+  });
+
+  it('fails closed on unsupported inline job mappings instead of silently skipping them', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-inline-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  inline: { uses: ./.github/workflows/leaf.yml }',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'leaf.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'jobs:',
+        '  gate:',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    assert.throws(
+      () => checkReusableWorkflowPermissions(dir),
+      /unsupported inline mapping for job 'inline'/,
+    );
   });
 
   it('registers check-reusable-workflow-permissions.test.mjs in both HELPER_TESTS lists in ci.yml', () => {
@@ -404,7 +542,9 @@ describe('reusable workflow permissions contract', () => {
       assert.ok(
         match[1]
           .split(/\s+/)
-          .includes('.github/scripts/check-reusable-workflow-permissions.test.mjs'),
+          .includes(
+            '.github/scripts/check-reusable-workflow-permissions.test.mjs',
+          ),
         `${key} must include .github/scripts/check-reusable-workflow-permissions.test.mjs`,
       );
     }

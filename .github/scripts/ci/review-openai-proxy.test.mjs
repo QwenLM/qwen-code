@@ -125,10 +125,7 @@ test('moves the model key behind the bearer and path boundary', async () => {
       (await request('/v1/chat/completions', 'short-run-token', true)).status,
       200,
     );
-    assert.equal(
-      (await request('/v1/responses', 'wrong', true)).status,
-      401,
-    );
+    assert.equal((await request('/v1/responses', 'wrong', true)).status, 401);
     assert.equal(
       (await request('/v1/responses', 'short-run-token', false)).status,
       403,
