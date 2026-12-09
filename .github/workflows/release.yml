@@ -328,12 +328,16 @@ jobs:
       - *release_disk_floor_gate
       - *install_release_dependencies
 
-      # This materializes the repo-root dist packed below.
-      - name: 'Check Serve Fast Path Bundle'
-        run: 'npm run check:serve-fast-path-bundle'
-
       - name: 'Build Project'
         run: 'npm run build'
+
+      # This materializes the repo-root dist packed below.
+      - name: 'Check Serve Fast Path Bundle'
+        env:
+          DEV: 'true'
+        run: |-
+          npm run bundle
+          node scripts/check-serve-fast-path-bundle.js
 
       - *reset_release_workflow_scripts
       - *checkout_release_workflow_scripts
