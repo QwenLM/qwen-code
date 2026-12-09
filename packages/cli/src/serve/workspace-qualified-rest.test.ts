@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promises as fsp, realpathSync } from 'node:fs';
@@ -51,6 +53,39 @@ const baseOpts: ServeOptions = {
 
 function host(): string {
   return `127.0.0.1:${baseOpts.port}`;
+}
+
+async function enableMcpServer(
+  app: ReturnType<typeof createServeApp>,
+  url: string,
+  scope: 'user' | 'workspace',
+) {
+  const socket = new Socket();
+  const payload = JSON.stringify({ scope });
+  const req = new IncomingMessage(socket);
+  req.method = 'POST';
+  req.url = url;
+  req.headers = {
+    authorization: 'Bearer secret',
+    host: host(),
+    'content-type': 'application/json',
+    'content-length': String(Buffer.byteLength(payload)),
+  };
+
+  const res = new ServerResponse(req);
+  return new Promise<{ status: number; body: unknown }>((resolve, reject) => {
+    res.end = ((body: string) => {
+      try {
+        resolve({ status: res.statusCode, body: JSON.parse(body) });
+      } catch (error) {
+        reject(error);
+      }
+      return res;
+    }) as typeof res.end;
+    app(req, res);
+    req.push(payload);
+    req.push(null);
+  });
 }
 
 function makeBridge(): AcpSessionBridge {
@@ -1979,10 +2014,30 @@ describe('workspace-qualified core REST', () => {
     { source: '.mcp.json', name: 'channel_loop', status: 409 },
     { source: 'invalid .mcp.json entry', name: 'channel_loop', status: 200 },
     { source: 'no definition', name: 'channel_loop', status: 200 },
+    { source: 'unreadable .mcp.json', name: 'channel_loop', status: 409 },
+    { source: 'unparseable .mcp.json', name: 'channel_loop', status: 409 },
+    {
+      source: 'workspace settings',
+      name: 'channel_loop',
+      status: 409,
+      rejectsStatus: true,
+    },
+    {
+      source: '.mcp.json',
+      name: 'channel_loop',
+      status: 409,
+      rejectsStatus: true,
+    },
+    {
+      source: 'no definition',
+      name: 'channel_loop',
+      status: 200,
+      rejectsStatus: true,
+    },
     { source: 'no definition', name: 'docs', status: 409 },
   ])(
-    'handles enabling $name under a User wildcard with $source',
-    async ({ source, name, status }) => {
+    'handles enabling $name under a User wildcard with $source (live status rejects: $rejectsStatus)',
+    async ({ source, name, status, rejectsStatus }) => {
       const h = await makeHarness({ token: 'secret' });
       const previousQwenHome = process.env['QWEN_HOME'];
       const qwenHome = path.join(h.scratch, 'qwen-home');
@@ -2010,6 +2065,17 @@ describe('workspace-qualified core REST', () => {
           );
         }
 
+        if (rejectsStatus) {
+          vi.mocked(
+            h.secondaryWorkspaceService.getWorkspaceMcpStatus,
+          ).mockRejectedValue(new Error('status unavailable'));
+        }
+        if (source === 'unreadable .mcp.json') {
+          await fsp.mkdir(path.join(h.secondaryCwd, '.mcp.json'));
+        }
+        if (source === 'unparseable .mcp.json') {
+          await fsp.writeFile(path.join(h.secondaryCwd, '.mcp.json'), '{');
+        }
         if (source === 'invalid .mcp.json entry') {
           await fsp.writeFile(
             path.join(h.secondaryCwd, '.mcp.json'),
@@ -2017,14 +2083,21 @@ describe('workspace-qualified core REST', () => {
           );
         }
 
-        const response = await request(h.app)
-          .post(
-            `/workspaces/${encodeURIComponent(h.secondaryId)}/config/mcp/${encodeURIComponent(name)}/enable`,
-          )
-          .set('Authorization', 'Bearer secret')
-          .set('Host', host())
-          .send({ scope: 'workspace' });
+        const response = await enableMcpServer(
+          h.app,
+          `/workspaces/${encodeURIComponent(h.secondaryId)}/config/mcp/${encodeURIComponent(name)}/enable`,
+          'workspace',
+        );
 
+        if (rejectsStatus) {
+          expect(
+            h.secondaryWorkspaceService.getWorkspaceMcpStatus,
+          ).toHaveBeenCalledWith(
+            expect.objectContaining({
+              route: 'POST /workspaces/:workspace/config/mcp/:server/enable',
+            }),
+          );
+        }
         expect(response.status).toBe(status);
         if (status === 409) {
           expect(response.body).toMatchObject({
@@ -2053,7 +2126,8 @@ describe('workspace-qualified core REST', () => {
   it.each([
     { source: 'workspace settings', status: 409 },
     { source: '.mcp.json', status: 409 },
-    { source: 'session runtime', status: 200 },
+    { source: 'first-party session runtime', status: 200 },
+    { source: 'non-first-party session runtime', status: 409 },
     { source: 'live workspace runtime', status: 409 },
     { source: 'legacy workspace settings', status: 200 },
     { source: 'no definition', status: 200 },
@@ -2098,7 +2172,7 @@ describe('workspace-qualified core REST', () => {
           );
         }
         if (
-          source === 'session runtime' ||
+          source.endsWith('session runtime') ||
           source === 'live workspace runtime'
         ) {
           vi.mocked(
@@ -2109,16 +2183,21 @@ describe('workspace-qualified core REST', () => {
             ).getWorkspaceMcpStatus(...args);
             return {
               ...baseline,
-              servers: source === 'session runtime' ? [] : baseline.servers,
+              servers: source.endsWith('session runtime')
+                ? []
+                : baseline.servers,
+              ...(source === 'non-first-party session runtime'
+                ? { nonFirstPartyWildcardExemptServers: ['channel_loop'] }
+                : {}),
             };
           });
         }
 
-        const response = await request(h.app)
-          .post('/workspace/config/mcp/channel_loop/enable')
-          .set('Authorization', 'Bearer secret')
-          .set('Host', host())
-          .send({ scope: 'user' });
+        const response = await enableMcpServer(
+          h.app,
+          '/workspace/config/mcp/channel_loop/enable',
+          'user',
+        );
 
         if (source === 'legacy workspace settings') {
           expect(await fsp.readFile(legacySettingsPath)).toEqual(legacyBytes);

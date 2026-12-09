@@ -13,8 +13,13 @@ import {
   SettingScope,
   type LoadedSettings,
 } from '../../../config/settings.js';
+import { RadioButtonSelect } from '../shared/RadioButtonSelect.js';
+import { ServerListStep } from './steps/ServerListStep.js';
 import { MCPManagementDialog } from './MCPManagementDialog.js';
 import { renderWithProviders } from '../../../test-utils/render.js';
+
+vi.mock('../shared/RadioButtonSelect.js', { spy: true });
+vi.mock('./steps/ServerListStep.js', { spy: true });
 
 vi.mock('../../../config/mcpApprovals.js', () => ({
   loadMcpApprovals: vi.fn(() => ({
@@ -74,23 +79,27 @@ describe('MCPManagementDialog', () => {
         getMcpServers: () => ({ channel_loop: { type: 'sdk', scope } }),
         getToolRegistry: () => ({ getAllTools: () => [], disableMcpServer }),
       });
-      const { lastFrame, stdin, unmount } = renderWithProviders(
+      const { lastFrame, unmount } = renderWithProviders(
         <MCPManagementDialog onClose={vi.fn()} />,
         { config },
       );
 
       try {
         await vi.waitFor(() => expect(lastFrame()).toContain('channel_loop'));
-        await act(async () => stdin.write('\r'));
-        await vi.waitFor(() => expect(lastFrame()).toContain('Reconnect'));
-        await act(async () => stdin.write('\u001b[B'));
-        await act(async () => stdin.write('\r'));
+        const { onSelect: selectServer } = vi
+          .mocked(ServerListStep)
+          .mock.calls.at(-1)![0];
+        await act(async () => selectServer(0));
+        await vi.waitFor(() => expect(lastFrame()).toContain('Disable'));
+        const { onSelect } = vi.mocked(RadioButtonSelect).mock.calls.at(-1)![0];
+        await act(async () => onSelect('toggle-disable'));
 
         expect(forScope).toHaveBeenCalledWith(targetScope);
-        expect(setValue).toHaveBeenCalledWith(targetScope, 'mcp.excluded', [
-          '*',
-          'channel_loop',
-        ]);
+        expect(setValue).toHaveBeenCalledExactlyOnceWith(
+          targetScope,
+          'mcp.excluded',
+          ['*', 'channel_loop'],
+        );
         expect(disableMcpServer).toHaveBeenCalledWith('channel_loop');
       } finally {
         unmount();

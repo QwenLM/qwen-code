@@ -446,7 +446,7 @@ The `mcp` object in your `settings.json` defines global rules for all MCP server
 
 Both lists support glob patterns: `*` matches any sequence of characters and `?` matches a single character (for example, `"*puppeteer*"` matches every server whose name contains `puppeteer`). Entries without glob characters are matched exactly. When a server matches both lists, `mcp.excluded` takes precedence.
 
-Outside safe mode, the built-in first-party `channel_loop` runtime server is exempt from `mcp.excluded` glob wildcards. In safe mode, glob wildcards can also match `channel_loop`. Add the exact `"channel_loop"` entry to `mcp.excluded` to disable it in any mode. The `mcp.allowed` list still filters configured servers normally.
+Outside safe and bare modes, the built-in first-party `channel_loop` runtime server is exempt from `mcp.excluded` glob wildcards. Add the exact `"channel_loop"` entry to `mcp.excluded` to disable it. Safe and bare modes skip `mcp.excluded` from settings. Use `--disable-mcp-server channel_loop` in those modes. The `mcp.allowed` list still filters configured servers normally.
 
 Example:
 

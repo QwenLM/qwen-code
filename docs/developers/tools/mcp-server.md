@@ -61,7 +61,7 @@ The `mcp` object in your `settings.json` allows you to define global rules for a
 
 - **`mcp.serverCommand`** (string): A global command to start an MCP server.
 - **`mcp.allowed`** (array of strings): A list of MCP server names to allow. If this is set, only servers from this list (matching the keys in the `mcpServers` object) will be connected to.
-- **`mcp.excluded`** (array of strings): A denylist of MCP server names and glob patterns. `*` matches any sequence of characters and `?` matches one character. Outside safe mode, the built-in first-party `channel_loop` runtime server is exempt from glob wildcards. In safe mode, globs can also match `channel_loop`. Add the exact `"channel_loop"` entry to disable it in any mode.
+- **`mcp.excluded`** (array of strings): A denylist of MCP server names and glob patterns. `*` matches any sequence of characters and `?` matches one character. Outside safe and bare modes, the built-in first-party `channel_loop` runtime server is exempt from `mcp.excluded` glob wildcards. Add the exact `"channel_loop"` entry to `mcp.excluded` to disable it. Safe and bare modes skip `mcp.excluded` from settings. Use `--disable-mcp-server channel_loop` in those modes.
 
 **Example:**
 

@@ -196,6 +196,7 @@ import {
   findBlockingMcpExcludedPatterns,
   isMcpServerExcluded,
   isWildcardExemptFirstPartyMcpServer,
+  WILDCARD_EXEMPT_FIRST_PARTY_MCP_SERVERS,
 } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
@@ -8557,12 +8558,34 @@ class QwenAgent implements Agent {
 
       const sharedTokenStorage =
         scope === 'workspace' ? new MCPOAuthTokenStorage() : undefined;
+      const nonFirstPartyWildcardExemptServers: string[] = [];
+      if (scope === 'workspace') {
+        const configs = new Set<Config>([
+          config,
+          this.config,
+          ...(this.workspaceMcpDiscoveryConfig
+            ? [this.workspaceMcpDiscoveryConfig]
+            : []),
+          ...this.getActiveSessions().map((session) => session.getConfig()),
+        ]);
+        for (const name of WILDCARD_EXEMPT_FIRST_PARTY_MCP_SERVERS) {
+          for (const candidate of configs) {
+            if (candidate.hasNonFirstPartyMcpServerConfig(name)) {
+              nonFirstPartyWildcardExemptServers.push(name);
+              break;
+            }
+          }
+        }
+      }
 
       return {
         v: STATUS_SCHEMA_VERSION,
         workspaceCwd,
         initialized: true,
         discoveryState: this.discoveryState(config),
+        ...(nonFirstPartyWildcardExemptServers.length > 0
+          ? { nonFirstPartyWildcardExemptServers }
+          : {}),
         servers: await Promise.all(
           Object.entries(servers).map(async ([name, server]) => {
             const disabled = config.isMcpServerDisabled(name);

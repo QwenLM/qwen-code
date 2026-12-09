@@ -407,14 +407,18 @@ function registerFor(
                         evalSettings = undefined;
                       }
                     }
-                    const liveServer = mcpStatus?.initialized
-                      ? mcpStatus.servers?.find(
-                          (server) => server.name === serverName,
-                        )
-                      : undefined;
+                    const hasLiveNonFirstPartyDefinition =
+                      mcpStatus?.initialized
+                        ? (mcpStatus.nonFirstPartyWildcardExemptServers?.includes(
+                            serverName,
+                          ) ??
+                          mcpStatus.servers?.some(
+                            (server) => server.name === serverName,
+                          ))
+                        : false;
                     const hasNonFirstPartyDefinition =
                       isWildcardExempt &&
-                      (liveServer !== undefined ||
+                      (hasLiveNonFirstPartyDefinition ||
                         evalSettings === undefined ||
                         Object.hasOwn(
                           evalSettings.merged.mcpServers ?? {},

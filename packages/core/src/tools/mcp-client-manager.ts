@@ -383,6 +383,7 @@ export interface McpClientManagerOptions {
 export class McpClientManager {
   private clients: Map<string, McpClient> = new Map();
   private readonly heldPoolSdkBudgetNames = new Set<string>();
+  private readonly poolSdkBudgetTokens = new Map<string, Set<object>>();
   private readonly toolRegistry: ToolRegistry;
   private readonly cliConfig: Config;
   private discoveryState: MCPDiscoveryState = MCPDiscoveryState.NOT_STARTED;
@@ -432,11 +433,10 @@ export class McpClientManager {
    * slot (operator's previously-healthy server shouldn't be
    * permanently demoted by a transient timeout).
    *
-   * Lifetime: `add` after `tryReserveSlot` returns `'reserved'`
-   * with the `.has` guard, `delete` in success / catch / finally
-   * cleanup. Idempotent — multiple deletes are no-ops.
+   * The value is the hold token in pool mode. Standalone reservations
+   * are tracked by name and use an undefined value.
    */
-  private readonly freshReservations = new Set<string>();
+  private readonly freshReservations = new Map<string, object | undefined>();
   /**
    * Servers refused during the most recent `discoverAllMcpTools*` pass.
    * Reset at the start of each pass; survives between passes so a
@@ -667,14 +667,26 @@ export class McpClientManager {
     return had;
   }
 
-  private recordPoolSdkBudgetHold(name: string): void {
+  private recordPoolSdkBudgetHold(name: string, token: object = this): object {
     const budget = this.pool?.getBudget();
-    if (!budget) return;
+    if (!budget) return token;
+    let tokens = this.poolSdkBudgetTokens.get(name);
+    if (!tokens) {
+      tokens = new Set();
+      this.poolSdkBudgetTokens.set(name, tokens);
+    }
+    tokens.add(token);
     this.heldPoolSdkBudgetNames.add(name);
     recordSdkBudgetHold(budget, name, this);
+    return token;
   }
 
-  private releasePoolSdkBudgetHold(name: string): void {
+  private releasePoolSdkBudgetHold(name: string, token?: object): void {
+    if (token) {
+      const tokens = this.poolSdkBudgetTokens.get(name);
+      if (!tokens?.delete(token) || tokens.size > 0) return;
+    }
+    this.poolSdkBudgetTokens.delete(name);
     this.heldPoolSdkBudgetNames.delete(name);
     const budget = this.pool?.getBudget();
     if (!budget || !releaseSdkBudgetHold(budget, name, this)) return;
@@ -682,7 +694,7 @@ export class McpClientManager {
     const poolHolds = this.pool?.hasNameHolder
       ? this.pool.hasNameHolder(name)
       : Boolean(this.pool?.getSnapshot?.().byName[name]?.entryCount);
-    if (!poolHolds) budget.release(name);
+    if (!poolHolds && !this.pooledConnections.has(name)) budget.release(name);
   }
 
   /**
@@ -1430,14 +1442,18 @@ export class McpClientManager {
     // rediscovery").
     let weReservedSlot =
       reservation === 'reserved' && this.reservedSlots.has(serverName);
-    if (
+    const previousSdkHolds = [
+      ...(this.poolSdkBudgetTokens.get(serverName) ?? []),
+    ];
+    const sdkHoldToken =
       poolBudget &&
       poolBudget.getMode() !== 'off' &&
       poolBudget.getBudget() !== undefined
-    ) {
+        ? this.recordPoolSdkBudgetHold(serverName, {})
+        : undefined;
+    if (sdkHoldToken) {
       // A session can be a new holder even when another session reserved the name.
-      weReservedSlot = !this.heldPoolSdkBudgetNames.has(serverName);
-      this.recordPoolSdkBudgetHold(serverName);
+      weReservedSlot = previousSdkHolds.length === 0;
     }
     // mark this name in
     // `freshReservations` so the `runWithDiscoveryTimeout` timeout
@@ -1450,7 +1466,7 @@ export class McpClientManager {
     // invocation.
     const expectedEpoch = this.bumpServerMutationEpoch(serverName);
     if (weReservedSlot) {
-      this.freshReservations.add(serverName);
+      this.freshReservations.set(serverName, sdkHoldToken);
     }
 
     this.stopHealthCheck(serverName);
@@ -1469,8 +1485,11 @@ export class McpClientManager {
       if (
         this.getServerMutationEpoch(serverName) !== expectedEpoch ||
         this.clients.get(serverName) !== existingClient
-      )
+      ) {
+        if (sdkHoldToken)
+          this.releasePoolSdkBudgetHold(serverName, sdkHoldToken);
         return;
+      }
       this.clients.delete(serverName);
       // Purge the OLD config's tools/prompts before rediscovery. `discover()`
       // only adds/overwrites by name and never purges, and `disconnect()`
@@ -1508,6 +1527,7 @@ export class McpClientManager {
     this.clients.set(serverName, client);
     this.eventEmitter?.emit('mcp-client-update', this.clients);
 
+    let discovered = false;
     try {
       await client.connect();
       if (isSuperseded()) {
@@ -1539,6 +1559,11 @@ export class McpClientManager {
       // snapshots immediately reflect reality. Mirrors the same
       // pattern in `readResource`'s late-reserve branch.
       this.dropRefusalEntry(serverName);
+      discovered = true;
+      if (sdkHoldToken) {
+        for (const token of previousSdkHolds)
+          this.releasePoolSdkBudgetHold(serverName, token);
+      }
       // fix #4: hysteresis is driven inline by
       // `tryReserveSlot` (upward) and `releaseSlotName` (downward).
       // The standalone `evaluateBudgetState` that used to live here
@@ -1588,7 +1613,6 @@ export class McpClientManager {
         }
         if (isSuperseded()) return;
         this.releaseSlotName(serverName);
-        this.releasePoolSdkBudgetHold(serverName);
         this.clients.delete(serverName);
         this.connectedConfigKeys.delete(serverName);
       }
@@ -1599,6 +1623,8 @@ export class McpClientManager {
         )}`,
       );
     } finally {
+      if (!discovered && sdkHoldToken)
+        this.releasePoolSdkBudgetHold(serverName, sdkHoldToken);
       if (this.getServerMutationEpoch(serverName) === expectedEpoch) {
         this.startHealthCheck(serverName);
         this.eventEmitter?.emit('mcp-client-update', this.clients);
@@ -1742,7 +1768,29 @@ export class McpClientManager {
           cliConfig.isMcpServerDisabled(name) ||
           cliConfig.isMcpServerPendingApproval?.(name)
         ) {
-          await this.removeServer(name);
+          if (this.pooledConnections.has(name)) {
+            const client = this.clients.get(name);
+            const staleSweepHolds = [
+              ...(this.poolSdkBudgetTokens.get(name) ?? []),
+            ];
+            this.stopHealthCheck(name);
+            try {
+              await client?.disconnect({ publishStatus: false });
+            } catch (error) {
+              debugLogger.error(
+                `Error disconnecting stray client '${name}': ${getErrorMessage(error)}`,
+              );
+            }
+            if (this.clients.get(name) === client) {
+              this.clients.delete(name);
+              this.connectedConfigKeys.delete(name);
+              for (const token of staleSweepHolds) {
+                this.releasePoolSdkBudgetHold(name, token);
+              }
+            }
+          } else {
+            await this.removeServer(name);
+          }
         }
       }
       const acquirePromises = Object.entries(servers).map(
@@ -2299,7 +2347,8 @@ export class McpClientManager {
       await discovery;
       if (
         !isCurrentAttempt() ||
-        this.getServerMutationEpoch(serverName) !== discoveryEpoch
+        this.getServerMutationEpoch(serverName) !== discoveryEpoch ||
+        this.clients.get(serverName)?.getStatus() !== MCPServerStatus.CONNECTED
       ) {
         return;
       }
@@ -2595,6 +2644,15 @@ export class McpClientManager {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(async () => {
         timedOut = true;
+        const timeoutError = new Error(
+          `MCP server '${serverName}' discovery timed out after ${timeoutMs}ms`,
+        );
+        if (this.getServerMutationEpoch(serverName) !== discoveryEpoch) {
+          reject(timeoutError);
+          return;
+        }
+        const freshReservation = this.freshReservations.has(serverName);
+        const sdkHoldToken = this.freshReservations.get(serverName);
         // CRITICAL: rejecting `runWithDiscoveryTimeout` does NOT cancel
         // the underlying `discoverMcpToolsForServer` — it keeps trying
         // to `connect()` / `discover()`, and if the slow server
@@ -2651,6 +2709,14 @@ export class McpClientManager {
             );
           }
         }
+        const currentClient = this.clients.get(serverName);
+        if (
+          this.getServerMutationEpoch(serverName) !== discoveryEpoch ||
+          (currentClient && currentClient !== client)
+        ) {
+          reject(timeoutError);
+          return;
+        }
         // Drop any tools/prompts/resources that registered during the
         // disconnect window. No-op if the server hadn't reached `discover()`
         // yet, so it's safe to always call. A server that registered prompts /
@@ -2685,9 +2751,10 @@ export class McpClientManager {
         // Originally treated all timeouts as "release"
         // R8 #4 caught the asymmetry with the connect-failure
         // path's `weReservedSlot` guard. Now they match.
-        if (this.freshReservations.has(serverName)) {
+        if (freshReservation) {
           this.releaseSlotName(serverName);
-          this.releasePoolSdkBudgetHold(serverName);
+          if (sdkHoldToken)
+            this.releasePoolSdkBudgetHold(serverName, sdkHoldToken);
           this.freshReservations.delete(serverName);
         }
         // And drop any stale refusal entry — operator intent shifts
@@ -2695,13 +2762,11 @@ export class McpClientManager {
         // shouldn't keep tagging a now-slotless server as
         // `disabledReason: 'budget'`.
         this.dropRefusalEntry(serverName);
-        reject(
-          new Error(
-            `MCP server '${serverName}' discovery timed out after ${timeoutMs}ms`,
-          ),
-        );
+        reject(timeoutError);
       }, timeoutMs);
-      fn().then(
+      const discovery = fn();
+      const discoveryEpoch = this.getServerMutationEpoch(serverName);
+      discovery.then(
         (value) => {
           clearTimeout(timer);
           // Suppress success after timeout — the timeout already
@@ -2877,7 +2942,7 @@ export class McpClientManager {
     // newly-created lazy spawns — never for a reuse of an already-
     // CONNECTED client (`client !== undefined` branch).
     let weReservedSlot = false;
-    let weReservedPoolHold = false;
+    let sdkHoldToken: object | undefined;
     const poolBudget = this.pool?.getBudget();
     // hoist the
     // serverConfig lookup so the timeout-wrapped connect site
@@ -2943,8 +3008,7 @@ export class McpClientManager {
         poolBudget?.getBudget() !== undefined &&
         poolBudget.getMode() !== 'off'
       ) {
-        weReservedPoolHold = !this.heldPoolSdkBudgetNames.has(serverName);
-        this.recordPoolSdkBudgetHold(serverName);
+        sdkHoldToken = this.recordPoolSdkBudgetHold(serverName, {});
       }
       if (reservation === 'refused') {
         // R7 #7 helper: refuseAndLog records the entry + emits the
@@ -3111,21 +3175,20 @@ export class McpClientManager {
         // `await client.disconnect()` closes that transport
         // before dropping the reference — mirrors the R7 #3 +
         // R8 #1 fixes in the discovery-side catch blocks.
-        if (
-          (weReservedSlot || weReservedPoolHold) &&
-          this.clients.get(serverName) === client
-        ) {
+        const ownsReservation = weReservedSlot || sdkHoldToken !== undefined;
+        if (ownsReservation && this.clients.get(serverName) === client) {
           try {
             await client.disconnect();
           } catch {
             // best-effort transport cleanup
           }
-          if (this.clients.get(serverName) === client) {
-            if (weReservedPoolHold) this.releasePoolSdkBudgetHold(serverName);
-            if (weReservedSlot) this.releaseSlotName(serverName);
-            this.clients.delete(serverName);
-            this.eventEmitter?.emit('mcp-client-update', this.clients);
-          }
+        }
+        if (sdkHoldToken)
+          this.releasePoolSdkBudgetHold(serverName, sdkHoldToken);
+        if (ownsReservation && this.clients.get(serverName) === client) {
+          if (weReservedSlot) this.releaseSlotName(serverName);
+          this.clients.delete(serverName);
+          this.eventEmitter?.emit('mcp-client-update', this.clients);
         }
         throw err;
       }
@@ -3312,6 +3375,7 @@ export class McpClientManager {
     const budget = this.pool?.getBudget();
     const isSdk = isSdkMcpServerConfig(config);
     let poolReservation: 'reserved' | 'already_held' | undefined;
+    let sdkHoldToken: object | undefined;
     if (budget) {
       // Pool mode: use workspace budget
       const mode = budget.getMode();
@@ -3324,7 +3388,7 @@ export class McpClientManager {
           throw new McpBudgetWouldExceedError(name);
         }
         poolReservation = reservation;
-        if (isSdk) this.recordPoolSdkBudgetHold(name);
+        if (isSdk) sdkHoldToken = this.recordPoolSdkBudgetHold(name, {});
         // In warn mode, if the budget is at or above capacity and this
         // is a new reservation, return a soft refusal
         if (
@@ -3334,7 +3398,7 @@ export class McpClientManager {
           budget.getReservedCount() > budget.getBudget()!
         ) {
           // Roll back the reservation — we're not actually spawning
-          if (isSdk) this.releasePoolSdkBudgetHold(name);
+          if (sdkHoldToken) this.releasePoolSdkBudgetHold(name, sdkHoldToken);
           else budget.release(name);
           return {
             name,
@@ -3380,6 +3444,9 @@ export class McpClientManager {
       this.stopHealthCheck(name);
     }
     const existingClient = this.clients.get(name);
+    const replacedSdkHolds = [
+      ...(this.poolSdkBudgetTokens.get(name) ?? []),
+    ].filter((token) => token !== sdkHoldToken);
     if (existingClient) {
       const replacementEpoch = this.getServerMutationEpoch(name);
       this.stopHealthCheck(name);
@@ -3389,6 +3456,7 @@ export class McpClientManager {
         /* best effort */
       }
       if (this.getServerMutationEpoch(name) !== replacementEpoch) {
+        if (sdkHoldToken) this.releasePoolSdkBudgetHold(name, sdkHoldToken);
         return { name, skipped: true, reason: 'not_present' };
       }
       this.clients.delete(name);
@@ -3438,7 +3506,9 @@ export class McpClientManager {
           throw new SupersededPoolAcquireError(name);
         }
         this.pooledConnections.set(name, conn);
-        this.releasePoolSdkBudgetHold(name);
+        for (const token of replacedSdkHolds) {
+          this.releasePoolSdkBudgetHold(name, token);
+        }
         toolCount = conn.toolsSnapshot.length;
       } else {
         // Standalone mode: create a per-session McpClient
@@ -3467,6 +3537,8 @@ export class McpClientManager {
         }
         this.eventEmitter?.emit('mcp-client-update', this.clients);
         toolCount = this.toolRegistry.getToolsByServer(name).length;
+        for (const token of replacedSdkHolds)
+          this.releasePoolSdkBudgetHold(name, token);
       }
     } catch (err) {
       const superseded =
@@ -3493,8 +3565,9 @@ export class McpClientManager {
         }
         if (this.clients.get(name) === client) this.clients.delete(name);
       }
-      // A replacement can inherit the manager's name-scoped hold while the
-      // old acquire or disconnect is still pending.
+      for (const token of replacedSdkHolds)
+        this.releasePoolSdkBudgetHold(name, token);
+      if (sdkHoldToken) this.releasePoolSdkBudgetHold(name, sdkHoldToken);
       if (
         shouldCommit() ||
         (!Object.hasOwn(this.cliConfig.getRuntimeMcpServers(), name) &&
@@ -3502,10 +3575,10 @@ export class McpClientManager {
           !this.pooledConnections.has(name))
       ) {
         if (budget) {
-          if (this.heldPoolSdkBudgetNames.has(name)) {
-            this.releasePoolSdkBudgetHold(name);
-          } else if (
+          if (
+            !sdkHoldToken &&
             poolReservation === 'reserved' &&
+            !this.heldPoolSdkBudgetNames.has(name) &&
             !hasSdkBudgetHolders(budget, name) &&
             !this.pool?.hasNameHolder?.(name)
           ) {

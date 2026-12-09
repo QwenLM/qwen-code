@@ -19,6 +19,8 @@ import {
   type ChannelPromptImage,
 } from './ChannelAgentBridge.js';
 
+import { CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX } from './ChannelLoopTools.js';
+
 class EventQueue implements AsyncGenerator<DaemonChannelEvent> {
   private events: DaemonChannelEvent[] = [];
   private waiters: Array<{
@@ -390,6 +392,24 @@ describe('DaemonChannelBridge', () => {
       await bridge.start();
       await expect(bridge.newSession('/repo')).resolves.toBe('session-1');
 
+      const notice = vi.fn();
+      bridge.on('turnNotice', notice);
+      session.prompt.mockImplementation(async () => {
+        events.push(turnCompleteEvent());
+        return { stopReason: 'end_turn' };
+      });
+      const reply = await bridge.prompt('session-1', 'hello');
+      expect(notice).toHaveBeenCalledExactlyOnceWith(
+        'session-1',
+        expect.any(String),
+      );
+      for (const text of [reply, notice.mock.calls[0]![1]]) {
+        expect(text.startsWith(CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX)).toBe(
+          true,
+        );
+        expect(text).toContain('registration rejected\\n');
+        expect(text).not.toContain('\u001b');
+      }
       expect(bridge.lastDaemonError).toBe(error);
       expect(stderr).toHaveBeenCalledExactlyOnceWith(
         expect.stringMatching(

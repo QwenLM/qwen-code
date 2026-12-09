@@ -30,7 +30,7 @@ import {
 import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { isMcpServerExcluded } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import {
   loadSettings,
   SettingScope as CliSettingScope,
@@ -588,7 +588,7 @@ export const InstalledTab = ({
           // Disable: add to excluded + disconnect.
           const excluded =
             settings.forScope(targetScope).settings.mcp?.excluded ?? [];
-          if (!matchesAnyServerPattern(item.name, excluded)) {
+          if (!isMcpServerExcluded(item.name, excluded)) {
             settings.setValue(targetScope, 'mcp.excluded', [
               ...excluded,
               item.name,

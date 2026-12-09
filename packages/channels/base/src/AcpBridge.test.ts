@@ -13,6 +13,7 @@ import {
 import {
   CHANNEL_LOOP_MCP_SERVER_NAME,
   CHANNEL_LOOP_MCP_TOOLS,
+  CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX,
   SESSION_MCP_RUNTIME_ADD_METHOD,
   SESSION_MCP_RUNTIME_REMOVE_METHOD,
 } from './ChannelLoopTools.js';
@@ -1054,34 +1055,61 @@ describe('AcpBridge', () => {
     expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(false);
   });
 
-  it('sanitizes skipped session binding reasons', async () => {
-    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-    const extMethod = vi.fn().mockResolvedValue({
-      skipped: true,
-      reason: 'budget\n\u001b[31mforged',
-    });
-    const bridge = new AcpBridge({
-      cliEntryPath: '/tmp/qwen',
-      cwd: '/tmp',
-    }) as unknown as TestableAcpBridge;
-    bridge.connection = { extMethod };
-    bridge.channelLoopMcpServer = {};
+  it.each(['skipped', 'failed'])(
+    'sanitizes %s session binding reasons',
+    async (outcome) => {
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      const reason = 'budget\n\u001b[31mforged';
+      const extMethod =
+        outcome === 'skipped'
+          ? vi.fn().mockResolvedValue({ skipped: true, reason })
+          : vi.fn().mockRejectedValue(new Error(reason + 'x'.repeat(600)));
+      const bridge = new AcpBridge({
+        cliEntryPath: '/tmp/qwen',
+        cwd: '/tmp',
+      }) as unknown as TestableAcpBridge;
+      bridge.child = { killed: false, exitCode: null };
+      bridge.connection = {
+        extMethod,
+        prompt: vi.fn(async () => {
+          bridge.emit('textChunk', 's-1', 'Model text');
+          return { stopReason: 'end_turn' };
+        }),
+      };
+      const notice = vi.fn();
+      bridge.on('turnNotice', notice);
+      bridge.channelLoopMcpServer = {};
 
-    try {
-      await bridge.registerChannelLoopMcpServer('s-1');
-      expect(stderr).toHaveBeenCalledExactlyOnceWith(
-        expect.stringMatching(
-          /^\[AcpBridge\] Warning: .*s-1.*skipped: budget\\n.*forged\n$/,
-        ),
-      );
-      const output = stderr.mock.calls.flat().join('');
-      expect(output).not.toContain('budget\n');
-      expect(output.trimEnd()).not.toContain('\n');
-      expect(output).not.toContain('\u001b');
-    } finally {
-      stderr.mockRestore();
-    }
-  });
+      try {
+        await bridge.registerChannelLoopMcpServer('s-1');
+        const reply = await bridge.prompt('s-1', 'hello');
+        expect(notice).toHaveBeenCalledExactlyOnceWith(
+          's-1',
+          expect.any(String),
+        );
+        for (const text of [reply, notice.mock.calls[0]![1]]) {
+          expect(text.startsWith(CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX)).toBe(
+            true,
+          );
+          expect(text).toContain('budget\\n');
+          expect(text).not.toContain('\u001b');
+        }
+        expect(stderr).toHaveBeenCalledOnce();
+        const output = stderr.mock.calls.flat().join('');
+        const prefix =
+          '[AcpBridge] Warning: Channel loop MCP server binding for session s-1 ';
+        expect(output.startsWith(prefix + outcome + ': budget\\n')).toBe(true);
+        expect(
+          Array.from(output.trimEnd().slice(prefix.length)).length,
+        ).toBeLessThanOrEqual(512);
+        expect(output).not.toContain('budget\n');
+        expect(output.trimEnd()).not.toContain('\n');
+        expect(output).not.toContain('\u001b');
+      } finally {
+        stderr.mockRestore();
+      }
+    },
+  );
 
   it('formats plain JSON-RPC errors into distinct bind warnings', async () => {
     const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);

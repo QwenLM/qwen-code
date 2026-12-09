@@ -1407,7 +1407,10 @@ import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
 } from '@qwen-code/acp-bridge/externalToolGuard';
-import type { ServeWorkspaceSkillsStatus } from '@qwen-code/acp-bridge/status';
+import type {
+  ServeWorkspaceMcpStatus,
+  ServeWorkspaceSkillsStatus,
+} from '@qwen-code/acp-bridge/status';
 import {
   resolveOutputLanguageOrPreserveAuto,
   updateOutputLanguageFile,
@@ -2742,6 +2745,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     });
 
     mockConfig = {
+      hasNonFirstPartyMcpServerConfig: vi.fn().mockReturnValue(false),
       storage: {
         getProjectRoot: vi.fn().mockReturnValue('/tmp'),
         getProjectDir: vi.fn().mockReturnValue('/tmp'),
@@ -38754,6 +38758,40 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     return { agent, agentPromise, notifications };
   }
 
+  it.each([false, true])(
+    'reports session-only non-first-party wildcard exemptions (firstParty: %s)',
+    async (firstParty) => {
+      const { agent, agentPromise } = await getAgent();
+      const internals = agent as unknown as {
+        sessions: Map<string, { getConfig: () => Config }>;
+      };
+      const sessionConfig = {
+        ...mockConfig,
+        getMcpServers: () => ({
+          channel_loop: firstParty ? { type: 'sdk' } : { command: 'node' },
+        }),
+        hasNonFirstPartyMcpServerConfig: (name: string) =>
+          name === 'channel_loop' && !firstParty,
+      } as unknown as Config;
+      internals.sessions.set('session-a', { getConfig: () => sessionConfig });
+      try {
+        const status = (await agent.extMethod(
+          SERVE_STATUS_EXT_METHODS.workspaceMcp,
+          {},
+        )) as unknown as ServeWorkspaceMcpStatus;
+        expect(status.errors).toBeUndefined();
+        expect(status.servers).toEqual([]);
+        expect(status.nonFirstPartyWildcardExemptServers).toEqual(
+          firstParty ? undefined : ['channel_loop'],
+        );
+      } finally {
+        internals.sessions.clear();
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
   it('rechecks MCP approvals against the admitted workspace after session/cd', async () => {
     const root = '/tmp/acp-workspace';
     const server = { command: 'fixture', scope: 'workspace' as const };
@@ -38939,6 +38977,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       getMcpBudgetMode: vi.fn().mockReturnValue(undefined),
     };
     const discoveryConfig = {
+      hasNonFirstPartyMcpServerConfig: vi.fn().mockReturnValue(false),
       storage: { getProjectRoot: vi.fn().mockReturnValue('/tmp') },
       initialize: vi.fn().mockResolvedValue(undefined),
       reinitializeMcpServers: vi.fn().mockResolvedValue(undefined),
@@ -39470,6 +39509,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       getServerStatus: vi.fn().mockReturnValue(MCPServerStatus.DISCONNECTED),
     };
     const discoveryConfig = {
+      hasNonFirstPartyMcpServerConfig: vi.fn().mockReturnValue(false),
       storage: { getProjectRoot: vi.fn().mockReturnValue('/tmp') },
       initialize: vi.fn().mockResolvedValue(undefined),
       setMcpTransportPool: vi.fn(),

@@ -1154,7 +1154,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
       `${CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX}${sanitizeLogText(reason, 200)}).`,
     );
     process.stderr.write(
-      `[AcpBridge] Warning: Channel loop MCP server binding for session ${sanitizeLogText(sessionId, 128)} ${reason}\n`,
+      `[AcpBridge] Warning: Channel loop MCP server binding for session ${sanitizeLogText(sessionId, 128)} ${sanitizeLogText(reason, 512)}\n`,
     );
   }
 

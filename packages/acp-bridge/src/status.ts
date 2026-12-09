@@ -528,6 +528,7 @@ export interface ServeWorkspaceMcpStatus {
   source?: 'live' | 'cache';
   discoveryState?: ServeMcpDiscoveryState;
   servers: ServeWorkspaceMcpServerStatus[];
+  nonFirstPartyWildcardExemptServers?: string[];
   errors?: ServeStatusCell[];
   /** The budget feature: live MCP client count (sum across all transports). */
   clientCount?: number;

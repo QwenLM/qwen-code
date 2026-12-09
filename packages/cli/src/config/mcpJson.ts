@@ -110,5 +110,14 @@ export function hasProjectMcpServerDefinition(
   projectRoot: string,
   serverName: string,
 ): boolean {
-  return Object.hasOwn(loadProjectMcpServers(projectRoot).servers, serverName);
+  const loaded = loadProjectMcpServers(projectRoot, { strict: true });
+  return (
+    Object.hasOwn(loaded.servers, serverName) ||
+    (loaded.path !== undefined &&
+      loaded.errors.some(
+        (error) =>
+          error.startsWith('Failed to read ') ||
+          error.startsWith('Failed to parse '),
+      ))
+  );
 }
