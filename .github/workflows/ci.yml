@@ -732,7 +732,7 @@ jobs:
 
       # base_key is the key the base commit's own push run saved under. A
       # bare prefix restore returns the NEWEST entry, which can be many main
-      # commits away from this branch; once any root file or build script
+      # commits away from this branch; once any allowlisted global build input
       # differs, every workspace rebuilds ("29 of 29 workspaces changed").
       # The base commit is fetched treeless-of-blobs: the key reads blob ids
       # from its trees, never file contents. A failed fetch only drops back
