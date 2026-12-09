@@ -168,7 +168,7 @@ describe('hookIfMatches', () => {
   it.each(['glob', 'grep_search'])(
     'checks the workspace search scope for %s',
     (toolName) => {
-      const getWorkspaceDirectories = () => [root, '/repo/notes'];
+      const getWorkspaceSearchDirectories = () => [root, '/repo/notes'];
       const matches = (
         condition: string,
         toolInput: Record<string, unknown>,
@@ -179,7 +179,7 @@ describe('hookIfMatches', () => {
           HookEventName.PermissionRequest,
           { cwd: root, tool_name: toolName, tool_input: toolInput },
           root,
-          { getWorkspaceDirectories },
+          { getWorkspaceSearchDirectories },
           match,
         );
 
@@ -194,17 +194,48 @@ describe('hookIfMatches', () => {
     },
   );
 
-  it('uses ordinary approval when workspace search directories are unknown', () => {
+  it('requires search directories bound to the invocation for approval', () => {
     expect(
       hookIfMatches(
         'Read(//repo)',
         HookEventName.PermissionRequest,
         { cwd: root, tool_name: 'grep_search', tool_input: { path: '' } },
         root,
-        { getWorkspaceDirectories: () => [] },
+        { getWorkspaceDirectories: () => [root] },
         'approval',
       ),
     ).toBe(false);
+  });
+
+  it('uses the resolved file for a scoped native Read approval', () => {
+    const requested = '/repo/notes/overview.md';
+    const getResolvedReadApprovalPath = vi.fn<() => string | undefined>(
+      () => '/repo/archive/overview.md',
+    );
+    const match = (condition: string, nativeRead = true) =>
+      hookIfMatches(
+        condition,
+        HookEventName.PermissionRequest,
+        {
+          cwd: root,
+          tool_name: 'read_file',
+          tool_input: { file_path: requested },
+        },
+        root,
+        nativeRead ? { getResolvedReadApprovalPath } : undefined,
+        'approval',
+      );
+
+    expect(match('Read(notes/**)')).toBe(false);
+    expect(match('Read(archive/**)')).toBe(true);
+    expect(getResolvedReadApprovalPath).toHaveBeenCalled();
+
+    getResolvedReadApprovalPath.mockClear();
+    expect(match('Read(notes/**)', false)).toBe(false);
+    expect(getResolvedReadApprovalPath).not.toHaveBeenCalled();
+
+    getResolvedReadApprovalPath.mockReturnValue(undefined);
+    expect(match('Read(notes/**)')).toBe(false);
   });
 
   it('does not match another tool', () => {

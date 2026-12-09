@@ -162,11 +162,20 @@ class GrepToolInvocation extends BaseToolInvocation<
   RipGrepToolParams,
   ToolResult
 > {
+  private workspaceSearchDirectories?: readonly string[];
+
   constructor(
     private readonly config: Config,
     params: RipGrepToolParams,
   ) {
     super(params);
+  }
+
+  getWorkspaceSearchDirectories(): readonly string[] {
+    this.workspaceSearchDirectories ??= this.config
+      .getWorkspaceContext()
+      .getDirectories();
+    return this.workspaceSearchDirectories;
   }
 
   /**
@@ -204,11 +213,7 @@ class GrepToolInvocation extends BaseToolInvocation<
         searchPaths.push(searchDirAbs);
         searchDirDisplay = this.params.path;
       } else {
-        // No path specified — search all workspace directories
-        const workspaceDirs = this.config
-          .getWorkspaceContext()
-          .getDirectories();
-        searchPaths.push(...workspaceDirs);
+        searchPaths.push(...this.getWorkspaceSearchDirectories());
         searchDirDisplay = '.';
       }
 
@@ -656,9 +661,10 @@ class GrepToolInvocation extends BaseToolInvocation<
 
   private getIgnoreRootForSearchPath(searchPath: string): string | undefined {
     const resolvedSearchPath = path.resolve(searchPath);
-    for (const workspaceDir of this.config
-      .getWorkspaceContext()
-      .getDirectories()) {
+    const workspaceDirectories = this.params.path
+      ? this.config.getWorkspaceContext().getDirectories()
+      : this.getWorkspaceSearchDirectories();
+    for (const workspaceDir of workspaceDirectories) {
       const resolvedWorkspaceDir = path.resolve(workspaceDir);
       const relative = path.relative(resolvedWorkspaceDir, resolvedSearchPath);
       if (

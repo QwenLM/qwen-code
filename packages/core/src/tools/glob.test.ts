@@ -20,6 +20,7 @@ import { tildeifyPath } from '../utils/paths.js';
 import { ToolErrorType } from './tool-error.js';
 import * as glob from 'glob';
 import type { Path as GlobResultPath } from 'glob';
+import * as globSearch from './glob-search.js';
 
 vi.mock('glob', { spy: true });
 
@@ -408,6 +409,36 @@ describe('GlobTool', () => {
       }
       return dir;
     };
+
+    it.each([true, false])(
+      'searches the workspace directories captured on first use (read before execution: %s)',
+      async (readBeforeExecution) => {
+        const additionalDirectories: string[] = [];
+        const invocation = workspaceTool(additionalDirectories).build({
+          pattern: '*.txt',
+        });
+        if (readBeforeExecution) {
+          expect(invocation.getWorkspaceSearchDirectories?.()).toEqual([
+            tempRootDir,
+          ]);
+        }
+        const additionalDirectory = path.join(tempRootDir, 'notes');
+        additionalDirectories.push(additionalDirectory);
+
+        const search = vi.spyOn(globSearch, 'searchGlobDirectory');
+        try {
+          search.mockResolvedValue({ entries: [], hitLimit: false });
+          expect((await invocation.execute(abortSignal)).error).toBeUndefined();
+          expect(search.mock.calls.map(([{ searchDir }]) => searchDir)).toEqual(
+            readBeforeExecution
+              ? [tempRootDir]
+              : [tempRootDir, additionalDirectory],
+          );
+        } finally {
+          search.mockRestore();
+        }
+      },
+    );
 
     it('should search across all workspace directories when no path is specified', async () => {
       const secondDir = await makeSecondDir({

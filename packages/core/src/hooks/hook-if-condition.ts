@@ -62,6 +62,8 @@ export type HookPermissionContext = Pick<
   Pick<PermissionManagerConfig, 'getToolRegistry'> & {
     projectRoot?: string;
     getWorkspaceDirectories?: () => readonly string[];
+    getWorkspaceSearchDirectories?: () => readonly string[] | undefined;
+    getResolvedReadApprovalPath?: () => string | undefined;
     readFileUsesResolvedPath?: () => boolean;
   };
 
@@ -171,6 +173,9 @@ export function hookIfMatches(
   const searchesWorkspace =
     (toolName === ToolNames.GREP || toolName === ToolNames.GLOB) &&
     (filePath === undefined || filePath === '');
+  const readFileUsesResolvedPath =
+    toolName === ToolNames.READ_FILE &&
+    permissionContext?.readFileUsesResolvedPath?.();
   const matcher = new PermissionManager({
     getToolRegistry: permissionContext?.getToolRegistry,
     getPermissionsAllow: () => [],
@@ -192,10 +197,7 @@ export function hookIfMatches(
       ctx.filePath = undefined;
     } else if (pathParameter === 'path') {
       ctx.filePath = resolvePath(projectRoot, filePath);
-    } else if (
-      toolName === ToolNames.READ_FILE &&
-      permissionContext?.readFileUsesResolvedPath?.()
-    ) {
+    } else if (readFileUsesResolvedPath) {
       ctx.filePath = path.resolve(filePath);
     } else {
       ctx.filePath = filePath;
@@ -203,21 +205,37 @@ export function hookIfMatches(
   }
   if (match === 'dispatch') matcher.initialize();
   if (searchesWorkspace && rule.specifierKind === 'path' && rule.specifier) {
-    const directories = permissionContext?.getWorkspaceDirectories?.() ?? [];
+    const searchDirectories =
+      permissionContext?.getWorkspaceSearchDirectories?.();
     if (match === 'approval') {
       return (
-        directories.length > 0 &&
-        directories.every((filePath) =>
+        !!searchDirectories?.length &&
+        searchDirectories.every((filePath) =>
           matcher.matchesRuleForApproval(rule, { ...ctx, filePath }),
         )
       );
     }
+    const directories =
+      searchDirectories ?? permissionContext?.getWorkspaceDirectories?.() ?? [];
     return directories.some(
       (filePath) =>
         matcher.findMatchingDenyRule({ ...ctx, filePath }) !== undefined,
     );
   }
-  if (match === 'approval') return matcher.matchesRuleForApproval(rule, ctx);
+  if (match === 'approval') {
+    if (
+      toolName === ToolNames.READ_FILE &&
+      rule.specifierKind === 'path' &&
+      rule.specifier
+    ) {
+      const resolvedPath = permissionContext?.getResolvedReadApprovalPath?.();
+      return (
+        resolvedPath !== undefined &&
+        matcher.matchesRuleForApproval(rule, ctx, resolvedPath)
+      );
+    }
+    return matcher.matchesRuleForApproval(rule, ctx);
+  }
   if (matcher.findMatchingDenyRule(ctx) !== undefined) return true;
   // Rules do not look inside command substitutions, so a hook that a
   // substitution might concern runs rather than being skipped.

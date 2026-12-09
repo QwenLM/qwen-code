@@ -855,6 +855,39 @@ describe('RipGrepTool', () => {
   });
 
   describe('multi-directory workspace', () => {
+    it.each([true, false])(
+      'searches the workspace directories captured on first use (read before execution: %s)',
+      async (readBeforeExecution) => {
+        const workspaceContext = createMockWorkspaceContext(tempRootDir);
+        const tool = new RipGrepTool({
+          ...mockConfig,
+          getWorkspaceContext: () => workspaceContext,
+        } as unknown as Config);
+        const invocation = tool.build({ pattern: 'notes' });
+        if (readBeforeExecution) {
+          expect(invocation.getWorkspaceSearchDirectories?.()).toEqual([
+            tempRootDir,
+          ]);
+        }
+        const additionalDirectory = path.join(tempRootDir, 'notes');
+        vi.mocked(workspaceContext.getDirectories).mockReturnValue([
+          tempRootDir,
+          additionalDirectory,
+        ]);
+
+        rgReturns('');
+        expect((await invocation.execute(abortSignal)).error).toBeUndefined();
+        expect(runRipgrep).toHaveBeenCalledOnce();
+        const [args] = rg.mock.calls[0];
+        expect(args.slice(args.indexOf('--threads') + 2)).toEqual(
+          readBeforeExecution
+            ? [tempRootDir]
+            : [tempRootDir, additionalDirectory],
+        );
+        expect(workspaceContext.getDirectories).toHaveBeenCalledOnce();
+      },
+    );
+
     it('should search across all workspace directories when no path is specified', async () => {
       const secondDir = await makeSecondDir();
       await fs.writeFile(

@@ -25007,6 +25007,91 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it.each([[false], [null], [['notes']]])(
+    'qwen/settings/setHook rejects a non-string hook condition %j',
+    async (condition) => {
+      const settings = makeCoreSettings();
+      const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
+      try {
+        await expect(
+          agent.extMethod('qwen/settings/setHook', {
+            scope: 'user',
+            event: 'PreToolUse',
+            hook: {
+              hooks: [
+                { type: 'http', url: 'https://example.test', if: condition },
+              ],
+            },
+          }),
+        ).rejects.toThrow('Hook "if" must be a string');
+        expect(settings.setValue).not.toHaveBeenCalled();
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
+  it('qwen/settings/setHook requires an explicit edit to a malformed stored hook condition', async () => {
+    const settings = makeCoreSettings();
+    const http = { type: 'http', url: 'https://example.test', if: false };
+    const notes = {
+      type: 'http',
+      url: 'https://notes.example.test',
+      if: 'Read(notes/**)',
+    };
+    (settings.user.settings as Record<string, unknown>)['hooks'] = {
+      PreToolUse: [{ hooks: [http, notes] }],
+    };
+    const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
+    try {
+      const result = (await agent.extMethod('qwen/settings/getCore', {})) as {
+        user: {
+          hooks: Array<{ hook: { hooks: Array<Record<string, unknown>> } }>;
+        };
+      };
+      const definition = result.user.hooks[0]!.hook;
+      definition.hooks[0]!['description'] = 'Edited description';
+      const update = {
+        scope: 'user',
+        event: 'PreToolUse',
+        index: 0,
+        hook: definition,
+      };
+
+      await expect(
+        agent.extMethod('qwen/settings/setHook', update),
+      ).rejects.toThrow(/existing hook.*"if"/i);
+      await expect(
+        agent.extMethod('qwen/settings/setHook', {
+          ...update,
+          hook: { ...definition, hooks: [...definition.hooks].reverse() },
+        }),
+      ).rejects.toThrow(/existing hook.*"if"/i);
+      expect(settings.setValue).not.toHaveBeenCalled();
+
+      definition.hooks[0]!['if'] = '';
+      await agent.extMethod('qwen/settings/setHook', update);
+      expect(settings.setValue).toHaveBeenCalledWith(
+        SettingScope.User,
+        'hooks',
+        {
+          PreToolUse: [
+            {
+              hooks: [
+                { ...http, if: '', description: 'Edited description' },
+                notes,
+              ],
+            },
+          ],
+        },
+      );
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('qwen/settings/setHook rejects a blank exec command', async () => {
     const settings = makeCoreSettings();
     const { agent, agentPromise } = await bootCoreSettingsAgent(settings);

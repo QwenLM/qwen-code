@@ -666,6 +666,7 @@ export class PermissionManager {
   private createRuleMatcher(
     ctx: PermissionCheckContext,
     pathCtx: PathMatchContext | undefined,
+    resolvedFilePath?: string,
   ): (rule: PermissionRule, restrictive?: boolean) => boolean {
     const {
       toolName,
@@ -678,11 +679,14 @@ export class PermissionManager {
       mcpIdentity,
     } = ctx;
     const sourcePath =
+      resolvedFilePath === undefined &&
       filePath &&
       getTurnSkillSourcePath(
         path.resolve(pathCtx?.cwd ?? process.cwd(), filePath),
       );
-    const filePaths = sourcePath ? [filePath, sourcePath] : [filePath];
+    const filePaths = sourcePath
+      ? [filePath, sourcePath]
+      : [resolvedFilePath ?? filePath];
     return (rule, restrictive = false) =>
       filePaths.some((permissionPath) =>
         matchesRule(
@@ -1500,6 +1504,7 @@ export class PermissionManager {
   matchesRuleForApproval(
     rule: PermissionRule,
     input: PermissionCheckContext,
+    resolvedFilePath?: string,
   ): boolean {
     const ctx = this.normalizePermissionContext(input);
     const { toolName, command, cwd, mcpIdentity } = ctx;
@@ -1516,7 +1521,7 @@ export class PermissionManager {
       !SHELL_TOOL_NAMES.has(resolveToolName(toolName)) ||
       (!rule.specifier && !rule.toolParamMatchers?.length)
     ) {
-      return this.createRuleMatcher(ctx, pathCtx)(rule);
+      return this.createRuleMatcher(ctx, pathCtx, resolvedFilePath)(rule);
     }
 
     if (

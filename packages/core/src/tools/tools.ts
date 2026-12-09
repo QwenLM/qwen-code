@@ -88,6 +88,12 @@ export interface ToolInvocation<
    */
   getPermissionMatchParams?(): Record<string, unknown>;
 
+  /** Returns the directories this invocation will use for a workspace-wide search. */
+  getWorkspaceSearchDirectories?(): readonly string[];
+
+  /** Returns the permission path and binds a verified native Read destination. */
+  getResolvedReadApprovalPath?(): string | undefined;
+
   /**
    * Whether a host-level allow decision may be confirmed without forwarding
    * an interaction payload. Tools that collect data through their approval

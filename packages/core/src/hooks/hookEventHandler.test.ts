@@ -996,10 +996,11 @@ describe('HookEventHandler', () => {
         }),
       });
       const toolConfig = createBaseConfig();
+      const searchDirectories = ['/test/child', '/test/child/notes'];
       Object.assign(toolConfig, {
         getProjectRoot: () => '/test/child',
         getWorkspaceContext: () => ({
-          getDirectories: () => ['/test/child', '/test/child/notes'],
+          getDirectories: () => searchDirectories,
         }),
       });
       const getPermissionContext = () => ({
@@ -1045,7 +1046,10 @@ describe('HookEventHandler', () => {
         undefined,
         undefined,
         undefined,
-        getPermissionContext,
+        () => ({
+          ...getPermissionContext(),
+          getWorkspaceSearchDirectories: () => searchDirectories,
+        }),
       );
       expectRan([notes], eventName);
       expect(

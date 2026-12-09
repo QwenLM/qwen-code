@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { getTurnSkillSourcePath } from '../skills/turn-skill-snapshot.js';
@@ -11,6 +12,25 @@ import { Storage } from '../config/storage.js';
 import { isAnyAutoMemPath } from '../memory/paths.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import { isSubpaths, realpathNearestExisting } from '../utils/paths.js';
+
+export function resolveFileReadApprovalPaths(
+  requestedPath: string,
+): { openPath: string; policyPath: string } | undefined {
+  const request = path.resolve(requestedPath);
+  try {
+    const openPath = fs.realpathSync.native(request);
+    // Use the skill's source path while the staged path still names the copy.
+    const source =
+      openPath === request ? getTurnSkillSourcePath(request) : undefined;
+    return {
+      openPath,
+      policyPath:
+        source === undefined ? openPath : fs.realpathSync.native(source),
+    };
+  } catch {
+    return undefined;
+  }
+}
 
 export function getFileReadDefaultPermission(
   config: Config,

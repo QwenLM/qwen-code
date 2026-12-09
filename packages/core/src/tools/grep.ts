@@ -247,6 +247,7 @@ class GrepToolInvocation extends BaseToolInvocation<
   ToolResult
 > {
   private readonly fileExclusions: FileExclusions;
+  private workspaceSearchDirectories?: readonly string[];
 
   constructor(
     private readonly config: Config,
@@ -254,6 +255,13 @@ class GrepToolInvocation extends BaseToolInvocation<
   ) {
     super(params);
     this.fileExclusions = config.getFileExclusions();
+  }
+
+  getWorkspaceSearchDirectories(): readonly string[] {
+    this.workspaceSearchDirectories ??= this.config
+      .getWorkspaceContext()
+      .getDirectories();
+    return this.workspaceSearchDirectories;
   }
 
   /**
@@ -294,10 +302,7 @@ class GrepToolInvocation extends BaseToolInvocation<
         searchDirs.push(searchDirAbs);
         searchLocationDescription = `in path "${this.params.path}"`;
       } else {
-        // No path specified — search all workspace directories
-        const workspaceDirs = this.config
-          .getWorkspaceContext()
-          .getDirectories();
+        const workspaceDirs = this.getWorkspaceSearchDirectories();
         searchDirs.push(...workspaceDirs);
         searchLocationDescription =
           workspaceDirs.length > 1

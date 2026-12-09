@@ -18464,10 +18464,13 @@ export class Session implements SessionContext {
           let invocation = buildInvocation(args);
           builtInvocation = invocation;
           toolBuildSucceeded = true;
+          const getWorkspaceSearchDirectories = () =>
+            invocation.getWorkspaceSearchDirectories?.();
           let permissionMatchParams: Record<string, unknown> | undefined;
           getResultPermissionContext = () => ({
             toolName: policyToolName,
             config: this.config,
+            getWorkspaceSearchDirectories,
             toolParams: permissionMatchParams,
             toolAliases: invocation.permissionAliases,
             mcpIdentity: invocation.mcpIdentity,
@@ -18825,7 +18828,11 @@ export class Session implements SessionContext {
               callId,
               abortSignal,
               hookOwner,
-              () => ({ ...ctx, config: this.config }),
+              () => ({
+                ...ctx,
+                config: this.config,
+                getWorkspaceSearchDirectories,
+              }),
             );
             const permissionDeniedHookCancellation =
               cancelBeforeExecutionIfAborted(toolName);
@@ -19160,7 +19167,13 @@ export class Session implements SessionContext {
                 undefined,
                 activeToolAbortSignal,
                 hookOwner,
-                () => ({ ...pmCtx, config: this.config }),
+                () => ({
+                  ...pmCtx,
+                  config: this.config,
+                  getWorkspaceSearchDirectories,
+                  getResolvedReadApprovalPath: () =>
+                    invocation.getResolvedReadApprovalPath?.(),
+                }),
               );
               const permissionHookCancellation =
                 cancelBeforeExecutionIfAborted(toolName);

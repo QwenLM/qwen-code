@@ -516,6 +516,40 @@ describe('GrepTool', () => {
   });
 
   describe('multi-directory workspace', () => {
+    it.each([true, false])(
+      'searches the workspace directories captured on first use (read before execution: %s)',
+      async (readBeforeExecution) => {
+        const additionalDirectories: string[] = [];
+        const invocation = multiDirTool(additionalDirectories).build({
+          pattern: 'notes',
+        });
+        if (readBeforeExecution) {
+          expect(invocation.getWorkspaceSearchDirectories?.()).toEqual([
+            tempRootDir,
+          ]);
+        }
+        const additionalDirectory = path.join(tempRootDir, 'notes');
+        additionalDirectories.push(additionalDirectory);
+
+        const search = vi.spyOn(
+          invocation as unknown as {
+            performGrepSearch(options: { path: string }): Promise<{
+              matches: [];
+              incomplete: boolean;
+            }>;
+          },
+          'performGrepSearch',
+        );
+        search.mockResolvedValue({ matches: [], incomplete: false });
+        expect((await invocation.execute(abortSignal)).error).toBeUndefined();
+        expect(search.mock.calls.map(([options]) => options.path)).toEqual(
+          readBeforeExecution
+            ? [tempRootDir]
+            : [tempRootDir, additionalDirectory],
+        );
+      },
+    );
+
     it('should search across all workspace directories when no path is specified', async () => {
       // Despite the title, with no path the search covers only the target
       // directory (first workspace directory), not every workspace directory.

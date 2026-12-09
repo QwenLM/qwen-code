@@ -47,7 +47,11 @@ import { FileOperationEvent } from '../telemetry/types.js';
 import { isAnyAutoMemPath } from '../memory/paths.js';
 import { memoryFreshnessNote } from '../memory/memoryAge.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { getFileReadDefaultPermission } from './file-read-permission.js';
+import { StandardFileSystemService } from '../services/fileSystemService.js';
+import {
+  getFileReadDefaultPermission,
+  resolveFileReadApprovalPaths,
+} from './file-read-permission.js';
 import {
   formatVisionBridgeNotice,
   runVisionBridge,
@@ -94,6 +98,12 @@ class ReadFileToolInvocation extends BaseToolInvocation<
   ToolResult
 > {
   private recordedStats: Stats | undefined;
+  private readApproval?: {
+    fileSystem: StandardFileSystemService;
+    withReadFile: StandardFileSystemService['withReadFile'];
+    openPath: string;
+    policyPath: string;
+  };
 
   constructor(
     private config: Config,
@@ -145,17 +155,57 @@ class ReadFileToolInvocation extends BaseToolInvocation<
     );
   }
 
+  getResolvedReadApprovalPath(): string | undefined {
+    const fileSystem = this.config.getFileSystemService();
+    const withReadFile = fileSystem.withReadFile;
+    if (!(fileSystem instanceof StandardFileSystemService) || !withReadFile) {
+      return undefined;
+    }
+    const approval = this.readApproval;
+    if (approval) {
+      return approval.fileSystem === fileSystem &&
+        approval.withReadFile === withReadFile
+        ? approval.policyPath
+        : undefined;
+    }
+    const paths = resolveFileReadApprovalPaths(this.params.file_path);
+    if (!paths) return undefined;
+    this.readApproval = { ...paths, fileSystem, withReadFile };
+    return paths.policyPath;
+  }
+
   async execute(signal: AbortSignal): Promise<ToolResult> {
     signal.throwIfAborted();
     this.recordedStats = undefined;
     const cacheGeneration = this.config.getFileReadCache().getClearGeneration();
     const fileSystem = this.config.getFileSystemService();
+    const approval = this.readApproval;
+    if (approval) {
+      const paths =
+        fileSystem === approval.fileSystem &&
+        fileSystem.withReadFile === approval.withReadFile
+          ? resolveFileReadApprovalPaths(this.params.file_path)
+          : undefined;
+      if (
+        !paths ||
+        paths.openPath !== approval.openPath ||
+        paths.policyPath !== approval.policyPath
+      ) {
+        const message =
+          'The path or file service changed after permission was checked. Retry the read.';
+        return {
+          llmContent: message,
+          returnDisplay: message,
+          error: { message, type: ToolErrorType.EXECUTION_DENIED },
+        };
+      }
+    }
     if (!fileSystem.withReadFile)
       return this.executeContent(signal, cacheGeneration);
     try {
       const result = await fileSystem.withReadFile(
         {
-          path: path.resolve(this.params.file_path),
+          path: approval?.openPath ?? path.resolve(this.params.file_path),
           mediaDelivery: this.config.isOmniEnabled?.() ? 'omni' : 'inline',
           signal,
         },

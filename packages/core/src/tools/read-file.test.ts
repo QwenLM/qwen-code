@@ -1155,6 +1155,84 @@ describe('ReadFileTool', () => {
     });
   });
 
+  describe('scoped read approval', () => {
+    const readResult: ToolResult = { llmContent: 'Notes', returnDisplay: '' };
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('opens the resolved path recorded for approval', async () => {
+      const service = new StandardFileSystemService();
+      const openRead = vi
+        .spyOn(service, 'withReadFile')
+        .mockResolvedValue(readResult);
+      const resolved = inRoot('overview.md');
+      const resolvePath = vi
+        .spyOn(fs.realpathSync, 'native')
+        .mockReturnValue(resolved);
+      const invocation = new ReadFileTool(
+        makeConfig({ getFileSystemService: () => service }),
+      ).build({ file_path: inRoot('reference.md') });
+
+      expect(invocation.getResolvedReadApprovalPath?.()).toBe(resolved);
+      expect(await invocation.execute(abortSignal)).toBe(readResult);
+      expect(resolvePath).toHaveBeenCalledTimes(2);
+      expect(openRead).toHaveBeenCalledWith(
+        expect.objectContaining({ path: resolved }),
+        expect.any(Function),
+      );
+    });
+
+    it.each(['destination', 'filesystem service'])(
+      'stops the read if the %s changes after approval',
+      async (change) => {
+        const service = new StandardFileSystemService();
+        const replacement = new StandardFileSystemService();
+        const openRead = vi
+          .spyOn(service, 'withReadFile')
+          .mockResolvedValue(readResult);
+        const openReplacement = vi
+          .spyOn(replacement, 'withReadFile')
+          .mockResolvedValue(readResult);
+        const resolved = inRoot('overview.md');
+        const resolvePath = vi
+          .spyOn(fs.realpathSync, 'native')
+          .mockReturnValue(resolved);
+        let currentService = service;
+        const invocation = new ReadFileTool(
+          makeConfig({ getFileSystemService: () => currentService }),
+        ).build({ file_path: inRoot('reference.md') });
+
+        expect(invocation.getResolvedReadApprovalPath?.()).toBe(resolved);
+        if (change === 'destination') {
+          resolvePath.mockReturnValue(inRoot('revised-overview.md'));
+        } else {
+          currentService = replacement;
+        }
+
+        expect((await invocation.execute(abortSignal)).error?.type).toBe(
+          ToolErrorType.EXECUTION_DENIED,
+        );
+        expect(openRead).not.toHaveBeenCalled();
+        expect(openReplacement).not.toHaveBeenCalled();
+      },
+    );
+
+    it('does not verify a path for a delegated service', () => {
+      const resolvePath = vi
+        .spyOn(fs.realpathSync, 'native')
+        .mockReturnValue(inRoot('overview.md'));
+      const service = { withReadFile: vi.fn() };
+      const invocation = new ReadFileTool(
+        makeConfig({ getFileSystemService: () => service }),
+      ).build({ file_path: inRoot('reference.md') });
+
+      expect(invocation.getResolvedReadApprovalPath?.()).toBeUndefined();
+      expect(resolvePath).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getDefaultPermission', () => {
     it.each([
       ['should return allow for paths within workspace', 'test.txt', 'allow'],

@@ -2670,13 +2670,27 @@ function redactHookSecrets(hook: QwenHookDefinition): QwenHookDefinition {
   };
 }
 
-function restoreRedactedHookSecrets(
+function prepareHookDefinitionForSave(
   hook: QwenHookDefinition,
   prior: Record<string, unknown>,
 ): QwenHookDefinition {
   const priorHooks = Array.isArray(prior['hooks'])
     ? (prior['hooks'] as unknown[])
     : [];
+  const hasMalformedCondition = priorHooks.some((value) => {
+    const config = toRecord(value);
+    return Object.hasOwn(config, 'if') && typeof config['if'] !== 'string';
+  });
+  // A group edit can reorder or replace handlers, which have no stable IDs.
+  if (
+    hasMalformedCondition &&
+    hook.hooks.some(({ if: condition }) => condition === undefined)
+  ) {
+    throw RequestError.invalidParams(
+      undefined,
+      'An existing hook has a non-string "if". Set a string for each hook in this group. Use "" to clear a condition.',
+    );
+  }
   return {
     ...hook,
     hooks: hook.hooks.map((config, i) => {
@@ -2804,7 +2818,11 @@ function normalizeHookConfig(
     if (typeof input['once'] === 'boolean') config.once = input['once'];
   }
   const condition = configured?.['if'] ?? input['if'];
-  if (typeof condition === 'string') config.if = condition;
+  if (typeof condition === 'string') {
+    config.if = condition;
+  } else if (configured === undefined && Object.hasOwn(input, 'if')) {
+    throw RequestError.invalidParams(undefined, 'Hook "if" must be a string');
+  }
   const timeout = normalizeOptionalNumber(input['timeout']);
   if (timeout !== undefined) config.timeout = timeout;
   for (const key of ['name', 'description', 'statusMessage'] as const) {
@@ -16498,7 +16516,7 @@ class QwenAgent implements Agent {
         // Restore any `__redacted__` env/header values the client echoed back
         // from getCore against the hook being replaced, so masking on read
         // never persists the sentinel over a real secret.
-        const hook = restoreRedactedHookSecrets(
+        const hook = prepareHookDefinitionForSave(
           incomingHook,
           isReplace ? toRecord(eventHooks[index as number]) : {},
         );

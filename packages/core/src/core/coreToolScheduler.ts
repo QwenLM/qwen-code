@@ -6632,7 +6632,16 @@ export class CoreToolScheduler {
     invocation: AnyToolInvocation,
     context: PermissionCheckContext,
   ): GetHookPermissionContext {
-    const getPermissionContext = () => ({ ...context, config: this.config });
+    const getWorkspaceSearchDirectories =
+      invocation.getWorkspaceSearchDirectories?.bind(invocation);
+    const getResolvedReadApprovalPath =
+      invocation.getResolvedReadApprovalPath?.bind(invocation);
+    const getPermissionContext = () => ({
+      ...context,
+      config: this.config,
+      getWorkspaceSearchDirectories,
+      getResolvedReadApprovalPath,
+    });
     this.hookPermissionContexts.set(invocation, getPermissionContext);
     return getPermissionContext;
   }
@@ -6648,7 +6657,12 @@ export class CoreToolScheduler {
     const invocation = scheduledCall.invocation;
     const getPermissionContext =
       this.hookPermissionContexts.get(invocation) ??
-      (() => ({ config: this.config, toolName: canonicalName }));
+      (() => ({
+        config: this.config,
+        toolName: canonicalName,
+        getWorkspaceSearchDirectories:
+          invocation.getWorkspaceSearchDirectories?.bind(invocation),
+      }));
     const toolInput = scheduledCall.request.args as Record<string, unknown>;
 
     // Normalize shell-escaped path params so Post hooks see actual

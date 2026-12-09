@@ -109,6 +109,7 @@ class GlobToolInvocation extends BaseToolInvocation<
   ToolResult
 > {
   private fileService: FileDiscoveryService;
+  private workspaceSearchDirectories?: readonly string[];
 
   constructor(
     private config: Config,
@@ -118,6 +119,13 @@ class GlobToolInvocation extends BaseToolInvocation<
   ) {
     super(params);
     this.fileService = config.getFileService();
+  }
+
+  getWorkspaceSearchDirectories(): readonly string[] {
+    this.workspaceSearchDirectories ??= this.config
+      .getWorkspaceContext()
+      .getDirectories();
+    return this.workspaceSearchDirectories;
   }
 
   getDescription(): string {
@@ -247,10 +255,7 @@ class GlobToolInvocation extends BaseToolInvocation<
         searchDirs.push(searchDirAbs);
         searchLocationDescription = `within ${searchDirAbs}`;
       } else {
-        // No path specified — search all workspace directories
-        const workspaceDirs = this.config
-          .getWorkspaceContext()
-          .getDirectories();
+        const workspaceDirs = this.getWorkspaceSearchDirectories();
         searchDirs.push(...workspaceDirs);
         searchLocationDescription =
           workspaceDirs.length > 1
