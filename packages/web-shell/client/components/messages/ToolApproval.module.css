@@ -223,6 +223,14 @@
   overflow-y: auto;
 }
 
+/* Says the daemon takes approvals only on its own machine. */
+.localOnly {
+  margin-top: 8px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 18px;
+}
+
 /* Kept in the accessibility tree (used as the alertdialog's aria-describedby
    and the option group's label) but visually hidden — the tool name header and
    the option labels already convey the choice to sighted users. */

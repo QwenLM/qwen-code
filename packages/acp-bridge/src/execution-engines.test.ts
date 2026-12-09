@@ -2084,6 +2084,7 @@ describe('ACP Bridge execution engines', () => {
             cwd: WS_A,
             direction: 'backward',
             limit: 1,
+            flushOnly: true,
           },
         },
       ]);
