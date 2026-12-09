@@ -2,7 +2,7 @@
 
 [English](mobile-new-session-controls-row.md) | [简体中文](mobile-new-session-controls-row.zh-CN.md)
 
-状态：已实现并验证。基线：`origin/main` `f918e632fb4`（2026-12-09）。
+状态：已实现并验证。基线：`origin/main` `7eeb28f931b`（2026-12-09）。
 
 ## 问题
 
@@ -65,7 +65,7 @@
 
 ## 验证计划与验收标准
 
-- 单元测试（`toolbarDropdown.test.ts`、`ChatEditor.test.tsx`、`ChatEditor.css.test.ts`、`AppTasksAndWorkflows.test.tsx`、`WorkspaceBindingCreator.test.tsx`）覆盖全部六个门控分支、`modelLabelReady` 未就绪态、省略号 CSS 合同、附件键盘高度上限、焦点移交以及调用方 props 接线。
+- 单元测试（`toolbarDropdown.test.ts`、`ChatEditor.test.tsx`、`ChatEditor.css.test.ts`、`AppTasksAndWorkflows.test.tsx`、`WorkspaceBindingCreator.test.tsx`）覆盖全部六个门控分支、`modelLabelReady` 未就绪态、省略号 CSS 合同、附件键盘高度上限、焦点移交、调用方 props 接线，以及完全省略 `mobileControlsRow` 时对外默认保持关闭。
 - 移动端 Playwright E2E（`web-shell.composer.mobile.spec.ts` `@smoke`）在 `mobile-chromium` 与 `mobile-webkit`（iPhone 13）双引擎通过，验收：
   - 390×844 与 375×667 竖屏新建会话页在 `+`/语音/发送行上方以 44 px 单行清晰展示审批模式与模型标签，零页面横向溢出。
   - 超长模型名在同行内优雅省略且不裁切审批模式。

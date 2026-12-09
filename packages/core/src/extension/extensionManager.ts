@@ -121,6 +121,7 @@ import { refreshExtensionRuntime } from './extension-runtime-refresh.js';
 import {
   ExtensionStore,
   ExtensionStoreInUseError,
+  canonicalizeWorkspacePath,
   isExtensionVersionSlot,
   type ExtensionActivation,
   type ExtensionActivationResult,
@@ -131,6 +132,15 @@ import {
   type PruneUnusedVersionsResult,
   type WorkspaceActivation,
 } from './extension-store.js';
+import {
+  findWorkspaceExtensionDeclaration,
+  getWorkspaceExtensionsManifestPath,
+  readWorkspaceExtensionsManifest,
+  resolveDeclaredInstallMetadata,
+  type WorkspaceExtensionDeclaration,
+  type WorkspaceExtensionDiagnostic,
+  type WorkspaceExtensionsManifest,
+} from './workspace-extension-manifest.js';
 import {
   computeDirectoryContentHash,
   computeVersionKey,
@@ -584,6 +594,9 @@ export class ExtensionManager {
   private usageStatisticsEnabled?: boolean;
   private proxy?: string;
   private isWorkspaceTrusted: boolean;
+  private workspaceManifest: WorkspaceExtensionsManifest | null = null;
+  private workspaceManifestError?: string;
+  private workspaceManifestDiagnostics: WorkspaceExtensionDiagnostic[] = [];
   private readonly locale: string;
   private requestConsent: (options?: ExtensionRequestOptions) => Promise<void>;
   private requestSetting?: (setting: ExtensionSetting) => Promise<string>;
@@ -1417,6 +1430,27 @@ export class ExtensionManager {
     snapshot: ExtensionStoreSnapshot | undefined,
   ): Extension {
     const extension = this.findExtensionById(extensionId);
+    if (
+      this.workspaceManifest &&
+      canonicalizeWorkspacePath(workspacePath) ===
+        canonicalizeWorkspacePath(this.workspaceDir)
+    ) {
+      const declared = findWorkspaceExtensionDeclaration(
+        this.workspaceManifest,
+        extension.name,
+      );
+      if (declared) {
+        const declaredId = resolveDeclaredExtensionId(
+          declared.name,
+          declared.declaration,
+          this.workspaceDir,
+        );
+        if (declaredId !== extensionId) {
+          throw new Error(`Extension with id ${extensionId} does not exist.`);
+        }
+        return extension;
+      }
+    }
     if (snapshot) {
       const selectedId = this.extensionStore.getWorkspaceExtensionId(
         snapshot,
@@ -1507,13 +1541,64 @@ export class ExtensionManager {
     return candidates.find((extension) => !extension.versionSlot);
   }
 
+  private readTrustedWorkspaceManifest(): {
+    manifest: WorkspaceExtensionsManifest | null;
+    error?: string;
+  } {
+    if (!this.isWorkspaceTrusted) {
+      return { manifest: null };
+    }
+    const { manifest, error } = readWorkspaceExtensionsManifest(
+      this.workspaceDir,
+    );
+    return { manifest, error };
+  }
+
+  getWorkspaceExtensionManifest(): WorkspaceExtensionsManifest | null {
+    return this.workspaceManifest;
+  }
+
+  getWorkspaceExtensionDiagnostics(): readonly WorkspaceExtensionDiagnostic[] {
+    return this.workspaceManifestDiagnostics;
+  }
+
   private applyStoreActivation(snapshot: ExtensionStoreSnapshot): void {
     this.storeSnapshot = snapshot;
-    for (const extension of this.getAllLoadedExtensions()) {
+    const allLoaded = this.getAllLoadedExtensions();
+    const loadedIds = new Set(allLoaded.map((extension) => extension.id));
+    const manifestInvalid = Boolean(this.workspaceManifestError);
+    for (const extension of allLoaded) {
       extension.artifactGeneration =
         snapshot.extensions[extension.id]?.artifactGeneration;
+      const declared = findWorkspaceExtensionDeclaration(
+        this.workspaceManifest,
+        extension.name,
+      );
+      if (declared) {
+        const declaredId = resolveDeclaredExtensionId(
+          declared.name,
+          declared.declaration,
+          this.workspaceDir,
+        );
+        if (extension.id !== declaredId) {
+          extension.isActive = false;
+        } else if (this.enabledExtensionNamesOverride.length > 0) {
+          extension.isActive = this.isEnabled(extension.name);
+        } else {
+          // The manifest is the per-workspace authority: `enabled !== false`
+          // activates the declared slot even over the store's default/workspace
+          // activation, which is otherwise `disabled` for version slots outside
+          // their install workspace.
+          extension.isActive = declared.declaration.enabled !== false;
+        }
+        continue;
+      }
       if (this.enabledExtensionNamesOverride.length > 0) {
         extension.isActive = this.isEnabled(extension.name);
+        continue;
+      }
+      if (manifestInvalid) {
+        extension.isActive = false;
         continue;
       }
       extension.isActive =
@@ -1524,6 +1609,36 @@ export class ExtensionManager {
           this.workspaceDir,
         ).effective === 'enabled';
     }
+    const diagnostics: WorkspaceExtensionDiagnostic[] = [];
+    if (this.workspaceManifestError) {
+      diagnostics.push({
+        kind: 'invalid_manifest',
+        message: this.workspaceManifestError,
+      });
+    }
+    if (this.workspaceManifest) {
+      for (const [name, declaration] of Object.entries(
+        this.workspaceManifest.extensions,
+      )) {
+        if (declaration.enabled === false) continue;
+        const expectedExtensionId = resolveDeclaredExtensionId(
+          name,
+          declaration,
+          this.workspaceDir,
+        );
+        if (!loadedIds.has(expectedExtensionId)) {
+          diagnostics.push({
+            kind: 'missing',
+            name,
+            expectedExtensionId,
+            source: declaration.source,
+            versionKey: declaration.versionKey,
+            message: `Extension "${name}" is declared in .qwen/extensions.json but its artifact is not installed in the host-local store, so it stays inactive.`,
+          });
+        }
+      }
+    }
+    this.workspaceManifestDiagnostics = diagnostics;
   }
 
   private async refreshToolsAfterActivation(
@@ -1846,6 +1961,7 @@ export class ExtensionManager {
     // Stamping post-load would mask that change until something else moved.
     const dirFingerprintBeforeLoad =
       requestedNames.size === 0 ? this.extensionDirFingerprint() : undefined;
+    const manifestResult = this.readTrustedWorkspaceManifest();
     const { value: extensions, snapshot } =
       await this.extensionStore.readConsistent(async () => {
         const loaded = await this.loadAllInstalledExtensions(
@@ -1871,6 +1987,8 @@ export class ExtensionManager {
       this.cacheInitialized = true;
     }
     this.extensionCache = nextCache;
+    this.workspaceManifest = manifestResult.manifest;
+    this.workspaceManifestError = manifestResult.error;
     this.applyStoreActivation(snapshot);
     // Only a full refresh establishes a baseline. A name-filtered refresh leaves
     // the cache partial, so claiming the whole directory is up to date would let
@@ -1933,9 +2051,15 @@ export class ExtensionManager {
           })),
         };
       });
+    const { manifest, error } = this.readTrustedWorkspaceManifest();
     return {
       snapshot,
-      extensions: this.selectWorkspaceExtensions(extensions, snapshot),
+      extensions: this.selectWorkspaceExtensions(
+        extensions,
+        snapshot,
+        manifest,
+        Boolean(error),
+      ),
     };
   }
 
@@ -1943,6 +2067,7 @@ export class ExtensionManager {
     snapshot: ExtensionStoreSnapshot;
     extension: Extension | null;
   }> {
+    const { manifest, error } = this.readTrustedWorkspaceManifest();
     const { value: extensions, snapshot } =
       await this.extensionStore.readConsistent(async () => {
         const loaded = await this.loadAllInstalledExtensions(
@@ -1963,6 +2088,8 @@ export class ExtensionManager {
         (entry) => entry.name.toLowerCase() === name.toLowerCase(),
       ),
       snapshot,
+      manifest,
+      Boolean(error),
     );
     return { snapshot, extension: extension ?? null };
   }
@@ -2059,6 +2186,9 @@ export class ExtensionManager {
         parts.push(`ver:${extName}/${slot}:${stamp}`);
       }
     }
+    parts.push(
+      `manifest:${this.isWorkspaceTrusted ? ExtensionManager.stampPath(getWorkspaceExtensionsManifestPath(this.workspaceDir), false) : 'untrusted'}`,
+    );
     // Sorted so directory iteration order cannot make an unchanged set look
     // moved.
     return parts.sort().join('|');
@@ -2179,6 +2309,9 @@ export class ExtensionManager {
   selectWorkspaceExtensions(
     extensions: readonly Extension[],
     snapshot: ExtensionStoreSnapshot | undefined,
+    manifest: WorkspaceExtensionsManifest | null = this.workspaceManifest,
+    manifestInvalid: boolean = manifest === null &&
+      Boolean(this.workspaceManifestError),
   ): Extension[] {
     const byName = new Map<string, Extension>();
     const selected = snapshot
@@ -2189,6 +2322,23 @@ export class ExtensionManager {
       : undefined;
     for (const extension of extensions) {
       const key = extension.name.toLowerCase();
+      const declared = findWorkspaceExtensionDeclaration(
+        manifest,
+        extension.name,
+      );
+      if (declared) {
+        // A trusted workspace manifest owns selection for this name: match
+        // strictly its declared extensionId and never fall back to global
+        // primary or another slot when disabled or missing locally.
+        const declaredId = resolveDeclaredExtensionId(
+          declared.name,
+          declared.declaration,
+          this.workspaceDir,
+        );
+        if (extension.id === declaredId) byName.set(key, extension);
+        continue;
+      }
+      if (manifestInvalid) continue;
       if (selected) {
         // The snapshot names exactly one artifact per workspace and name.
         // Never seed a name from an arbitrary slot: another workspace's
@@ -4589,6 +4739,17 @@ export function getExtensionId(
     );
   }
   return baseId;
+}
+
+export function resolveDeclaredExtensionId(
+  name: string,
+  declaration: WorkspaceExtensionDeclaration,
+  workspaceDir: string,
+): string {
+  return getExtensionId(
+    { name, version: '' },
+    resolveDeclaredInstallMetadata(name, declaration, workspaceDir),
+  );
 }
 
 function parseSkillStates(value: unknown): Record<string, boolean> | undefined {

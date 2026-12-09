@@ -2,7 +2,7 @@
 
 [English](mobile-new-session-controls-row.md) | [简体中文](mobile-new-session-controls-row.zh-CN.md)
 
-Status: Implemented and verified. Baseline: `origin/main` `f918e632fb4` (2026-12-09).
+Status: Implemented and verified. Baseline: `origin/main` `7eeb28f931b` (2026-12-09).
 
 ## Problem
 
@@ -65,7 +65,7 @@ While `showMobileControlsRow` is true:
 
 ## Validation and Acceptance Criteria
 
-- Unit tests (`toolbarDropdown.test.ts`, `ChatEditor.test.tsx`, `ChatEditor.css.test.ts`, `AppTasksAndWorkflows.test.tsx`, `WorkspaceBindingCreator.test.tsx`) verify all six gates, pending `modelLabelReady` behavior, ellipsis CSS contracts, attachments keyboard cap, focus handoff, and prop wiring.
+- Unit tests (`toolbarDropdown.test.ts`, `ChatEditor.test.tsx`, `ChatEditor.css.test.ts`, `AppTasksAndWorkflows.test.tsx`, `WorkspaceBindingCreator.test.tsx`) verify all six gates, pending `modelLabelReady` behavior, ellipsis CSS contracts, attachments keyboard cap, focus handoff, prop wiring, and the embedder-facing default staying off when `mobileControlsRow` is omitted entirely.
 - Mobile Playwright E2E (`web-shell.composer.mobile.spec.ts` `@smoke`) passes on both `mobile-chromium` and `mobile-webkit` (iPhone 13), verifying:
   - 390×844 and 375×667 portrait new-session views show full approval mode and model labels on one 44 px row above `+`/Voice/Send with zero horizontal page overflow.
   - Ultra-long model names ellipsize cleanly without clipping approval mode.

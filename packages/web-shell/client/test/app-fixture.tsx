@@ -352,6 +352,7 @@ type ChatEditorTestProps = {
   contextChipPlacement?: 'toolbar' | 'below' | 'header';
   mobileControlsRow?: boolean;
   liveVoicePortalContainer?: HTMLElement | null;
+  collapsedVoice?: import('../components/composer/CollapsedComposerBar').CollapsedComposerVoiceBridge;
   composerIntegrations?: ComposerIntegrations;
   onSkillsOpenChange?: (open: boolean) => void;
   skillsLoading?: boolean;
