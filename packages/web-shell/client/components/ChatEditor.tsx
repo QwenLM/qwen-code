@@ -78,10 +78,7 @@ import {
   getComposerTagValue,
   getFollowupCompletion,
 } from '../hooks/useComposerCore';
-import {
-  getPastedImageUpload,
-  type PreparePastedImage,
-} from '../hooks/pasted-image-uploads';
+import type { PreparePastedImage } from '../hooks/pasted-image-uploads';
 import { AtMentionPanel } from './AtMentionPanel';
 import {
   useFileUpload,
@@ -90,6 +87,7 @@ import {
 } from '../hooks/useFileUpload';
 import { fileReferenceInsertText } from '../hooks/useAtMentionMenu';
 import { AddMenu } from './composer/AddMenu';
+import { PastedImageUploadStatus } from './composer/PastedImageUploadStatus';
 import { computePrependSkillTransaction } from './composer/prependSkillInvocation';
 import { cssUrlVar } from '../utils/cssUrlVar';
 import { getShadowAwareActiveElement } from '../utils/dom';
@@ -137,6 +135,7 @@ import {
   ArrowDownIcon,
   ArrowRightIcon,
   ArrowUpIcon,
+  AtSignIcon,
   BlocksIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -407,6 +406,7 @@ interface ChatEditorProps {
   addMenuScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   workspaceFeaturesEnabled?: boolean;
   fileReferenceActions?: AtMentionWorkspaceActions;
   fileUploadTarget?: UseFileUploadOptions & {
@@ -2221,6 +2221,7 @@ export const ChatEditor = memo(
       addMenuScopeKey,
       disableLegacyHistoryFallback,
       shellModeEnabled = true,
+      oneShotShellMode,
       workspaceFeaturesEnabled = true,
       fileReferenceActions,
       fileUploadTarget,
@@ -2440,6 +2441,7 @@ export const ChatEditor = memo(
       disableLegacyHistoryFallback:
         disableLegacyHistoryFallback ?? composerScopeKey === 'standalone',
       shellModeEnabled,
+      oneShotShellMode,
       attachmentsEnabled,
       workspaceFeaturesEnabled,
       fileReferenceActions,
@@ -4041,7 +4043,10 @@ export const ChatEditor = memo(
         <AddMenu
           simpleMode={isSimple}
           onOpenChange={(open) => {
-            if (open) core.closeSlashMenu();
+            if (open) {
+              core.closeSlashMenu();
+              if (isMobile) core.closeAtMenu();
+            }
           }}
           key={JSON.stringify([
             addMenuScopeKey ?? sessionId,
@@ -5169,11 +5174,6 @@ export const ChatEditor = memo(
               <div className={styles.images} data-web-shell-composer-images>
                 {core.pastedImages.map((img, i) => {
                   const src = `data:${img.media_type};base64,${img.data}`;
-                  const upload = getPastedImageUpload(img);
-                  const progress =
-                    upload?.status === 'uploading'
-                      ? Math.min(99, Math.round(upload.progress * 100))
-                      : undefined;
                   return (
                     <div key={i} className={styles.imageThumb}>
                       <img
@@ -5183,29 +5183,7 @@ export const ChatEditor = memo(
                           onImagePreview ? () => onImagePreview(src) : undefined
                         }
                       />
-                      {progress !== undefined && (
-                        <div className={styles.imageUploadStatus}>
-                          <progress
-                            aria-label={t('composer.upload.uploading')}
-                            max={100}
-                            value={progress}
-                          />
-                          <span>{progress}%</span>
-                        </div>
-                      )}
-                      {(upload?.status === 'done' ||
-                        upload?.status === 'error') && (
-                        <span
-                          className={styles.imageUploadStatus}
-                          role="status"
-                        >
-                          {t(
-                            upload.status === 'done'
-                              ? 'composer.upload.done'
-                              : 'composer.upload.error',
-                          )}
-                        </span>
-                      )}
+                      <PastedImageUploadStatus image={img} />
                       <button
                         type="button"
                         className={styles.imageRemove}
@@ -5461,6 +5439,7 @@ export const ChatEditor = memo(
                 anchorRef={containerRef}
                 panelRef={atPanelRef}
                 compact={compactOverlays}
+                mobile={Boolean(core.mobileComposer)}
                 onSelect={core.selectAtCompletion}
                 onAccept={core.acceptAtCompletion}
                 onBack={() => {
@@ -5551,6 +5530,20 @@ export const ChatEditor = memo(
                   >
                     <SlashIcon />
                   </button>
+                  <button
+                    type="button"
+                    className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
+                    disabled={disabled}
+                    aria-label={t('composerMobile.insertAt')}
+                    aria-haspopup="listbox"
+                    aria-expanded={hasAtMenu}
+                    title={t('composerMobile.insertAt')}
+                    data-web-shell-mobile-insert-at
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => core.pressEditingKey('at')}
+                  >
+                    <AtSignIcon aria-hidden="true" />
+                  </button>
                   {/* Beside the Up/Down recall keys: the Add drawer buries
                       this below every attachment and reference page, which
                       is too deep for the only entry to past prompts. */}
@@ -5604,6 +5597,7 @@ export const ChatEditor = memo(
                         onClick={() => {
                           clearSlashPanelPointerState();
                           core.closeSlashMenu();
+                          core.closeAtMenu();
                           core.mobileComposer?.textareaRef.current?.blur();
                         }}
                       >
@@ -5624,6 +5618,7 @@ export const ChatEditor = memo(
                           textarea?.selectionEnd ?? 0,
                         ];
                         core.closeSlashMenu();
+                        core.closeAtMenu();
                         setExpandedEditor(true);
                       }}
                     >

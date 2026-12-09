@@ -9,7 +9,7 @@ import type {
   AgentAdapterEvent,
   SessionAgentPermissionPrompt,
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
-import { AGENT_SESSION_SOURCE_TYPE } from '../../../runtime/agent-session-source.js';
+import { AGENT_SESSION_SOURCE_TYPE } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import { createQwenAcpAdapter, type QwenAcpAdapterBridge } from './qwen-acp.js';
 
 const WS = '/ws';

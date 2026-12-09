@@ -87,6 +87,9 @@ import {
 import {
   attachmentUriForName,
   daemonPromptImageToBlob,
+  imageAttachmentMimeType,
+  imageAttachmentName,
+  normalizePromptImages,
   toDaemonPromptContent,
   withAttachmentTokens,
 } from './promptContent.js';
@@ -114,7 +117,6 @@ import type {
   DaemonConnectionState,
   DaemonNoticeOperation,
   DaemonPromptFile,
-  DaemonPromptImage,
   DaemonPromptSettledEvent,
   DaemonPromptStatus,
   DaemonSessionActions,
@@ -150,26 +152,6 @@ function normalizePromptFiles(
     ...(file.text !== undefined ? { text: file.text } : {}),
     mimeType:
       file.mimeType || file.mediaType || file.media_type || 'text/plain',
-  }));
-}
-
-function imageAttachmentMimeType(mimeType: string): string {
-  return mimeType.split(';', 1)[0]?.trim().toLowerCase() || mimeType;
-}
-
-function imageAttachmentName(mimeType: string): string {
-  const extension = imageAttachmentMimeType(mimeType)
-    .slice('image/'.length)
-    .split('+', 1)[0];
-  return `image.${extension === 'jpg' ? 'jpeg' : extension || 'img'}`;
-}
-
-function normalizePromptImages(images: readonly DaemonPromptImage[] = []) {
-  return images.map((image) => ({
-    image,
-    data: image.data,
-    mimeType:
-      image.mimeType || image.mediaType || image.media_type || 'image/*',
   }));
 }
 

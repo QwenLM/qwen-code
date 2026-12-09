@@ -1207,7 +1207,7 @@ test('uploads an Extension archive from the manager @smoke', async ({
     );
   expect(uploadHeaders['content-type']).toBe('application/octet-stream');
   expect(uploadHeaders['x-qwen-client-id']).toBe(scenario.clientId);
-  expect(uploadBody?.toString()).toBe('archive-content');
+  expect((uploadBody as Buffer | null)?.toString()).toBe('archive-content');
   await expect(
     page.getByRole('heading', { name: 'Add Extension' }),
   ).toHaveCount(0);
@@ -1650,6 +1650,7 @@ test('selects and scrolls scheduled-task prompt references @smoke', async ({
   page,
 }, testInfo) => {
   const extensions = Array.from({ length: 20 }, (_, index) => ({
+    kind: 'extension' as const,
     id: `extension-${index + 1}`,
     name: `extension-${index + 1}`,
     displayName: `Extension ${index + 1}`,
@@ -1657,7 +1658,16 @@ test('selects and scrolls scheduled-task prompt references @smoke', async ({
     version: '1.0.0',
     isActive: true,
     path: `/extensions/${index + 1}`,
-    capabilities: {},
+    capabilities: {
+      mcpServerCount: 0,
+      skillCount: 0,
+      agentCount: 0,
+      hookCount: 0,
+      commandCount: 0,
+      contextFileCount: 0,
+      channelCount: 0,
+      hasSettings: false,
+    },
   }));
   const scenario = createWebShellDaemonScenario({
     extensions: { extensions },

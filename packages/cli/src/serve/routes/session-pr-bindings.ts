@@ -19,7 +19,7 @@ import type { DaemonLogger } from '../daemon-logger.js';
 import { collectActivePrWatches, prWatchKey } from './session-pr-watches.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
-import { isHiddenCatalogSource } from '../../runtime/agent-session-source.js';
+import { isHiddenCatalogSource } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
