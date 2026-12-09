@@ -329,11 +329,17 @@ it sends the launch, then maps B's stream:
   turn past the tool's wait since PR #18974.
 - **No resend.** A never resends a launch. A request that fails after it was
   sent is reported as possibly started on B, as a dispatch that times out
-  mid-write is reported today. So v1 needs no idempotency key.
+  mid-write is reported today. A request that never connected (refused,
+  name not found, connect timeout) is reported as not started. So v1 needs
+  no idempotency key.
 - **Liveness.** B writes a keepalive every 15 seconds. A treats 60 seconds
   without a byte, a closed connection or a failed request as lost contact.
   The tool still waits at most five minutes for a first-turn result, as it
-  does for a local launch.
+  does for a local launch. A keeps its own timer for this, started when B
+  accepts the launch plus a few seconds for B's answer to arrive, so a
+  target that only sends keepalives cannot hold the caller's turn.
+  When the timer fires, the tool returns the same timeout result as a
+  local launch.
 - **Lost contact.**
   - A `first-turn` call that is still waiting returns an error saying the
     child may still be running on B, with its session id if known. If the
@@ -350,7 +356,12 @@ it sends the launch, then maps B's stream:
   launch.
 - **A's caps.** A bounds its open remote launches as if they ran locally:
   `serve.maxConcurrentSubSessionsPerCaller` per caller and
-  `serve.maxConcurrentSubSessionsTotal` in all.
+  `serve.maxConcurrentSubSessionsTotal` in all. As locally, a `first-turn`
+  launch stops counting once the tool call has its answer, while its record
+  keeps following B under the record cap.
+- **Delivery checks the caller.** A checks that the caller's workspace is
+  still trusted and active just before it delivers a remote completion, as
+  it does for a completion from another local workspace.
 
 ### Web Shell
 

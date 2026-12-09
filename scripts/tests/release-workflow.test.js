@@ -5984,9 +5984,31 @@ describe('release lane runner routing', () => {
     });
   });
 
+  it('splits no-sandbox integration suites across parallel matrix jobs', () => {
+    const job = releaseYaml.jobs.integration_none;
+    expect(job.strategy?.['fail-fast']).toBe(false);
+    expect(job.strategy?.matrix?.suite).toEqual(['cli', 'interactive']);
+    const testStep = job.steps.find((step) =>
+      String(step.run ?? '').includes('test:integration:'),
+    );
+    expect(testStep?.run).toBe(
+      'npm run test:integration:${{ matrix.suite }}:sandbox:none',
+    );
+  });
+
+  it('uses prebuilt sandbox packaging on Linux when the target ref supports it', () => {
+    expect(dockerIntegrationScript).toContain(
+      `if [ "$(uname -s)" = 'Linux' ] && [ -f scripts/build_sandbox.js ] && grep -q -- "'prebuilt'" scripts/build_sandbox.js; then`,
+    );
+    expect(dockerIntegrationScript).toContain('prebuilt_args=(--prebuilt)');
+    expect(dockerIntegrationScript).toContain(
+      'npm run build:sandbox -- -s ${prebuilt_args[@]+"${prebuilt_args[@]}"} --no-prune -i "$sandbox_image" 7>&- 8>&- 9>&-',
+    );
+  });
+
   it('passes the runner environment to integration test configuration', () => {
     for (const [name, expectedSteps] of [
-      ['integration_none', 2],
+      ['integration_none', 1],
       ['integration_docker', 1],
     ]) {
       const job = releaseYaml.jobs[name];
