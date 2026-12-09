@@ -20,12 +20,16 @@ import { MessageDeletionToolbar } from './MessageDeletionToolbar';
 import { GlobalTurnNavigation } from './GlobalTurnNavigation';
 import styles from './TranscriptViewport.module.css';
 import { useTranscriptViewport } from '../hooks/useTranscriptViewport';
-import { useOptionalDaemonHistoryNavigationStore } from '../daemon/session/DaemonSessionProvider';
+import {
+  useDaemonConnection,
+  useOptionalDaemonHistoryNavigationStore,
+} from '../daemon/session/DaemonSessionProvider';
 import { useChatNavigationVisible } from '../hooks/useChatNavigationVisible';
 import { useI18n } from '../i18n';
 import { TurnCallsProvider, useOpenTurnCalls } from '../turnCallsContext';
 import { SESSION_TIMELINE_MIN_VISIBLE_ENTRIES } from '../constants/sessions';
 import { ModRowsProvider } from './messages/ModAssistantMessage';
+import { findLatestHookStatisticsPrompt } from './messages/hook-statistics-turns';
 import {
   followRangeFromRows,
   LiveTranscriptViewport,
@@ -65,7 +69,22 @@ const DaemonSessionTranscriptViewport = forwardRef<
 ) {
   const { onCanScrollToBottomChange } = props;
   const { t } = useI18n();
+  const { sessionId, localPrompt, backgroundTurn } = useDaemonConnection();
   const viewport = useTranscriptViewport(props.messages, t);
+  const sendingPrompt =
+    localPrompt?.sessionId === sessionId ? localPrompt : undefined;
+  const latestPrompt =
+    props.isResponding && !viewport.historical
+      ? findLatestHookStatisticsPrompt(props.messages)
+      : undefined;
+  const activeHookPromptBlockId =
+    latestPrompt &&
+    latestPrompt.id !== sendingPrompt?.previousPromptBlockId &&
+    (sendingPrompt ||
+      !backgroundTurn ||
+      latestPrompt.promptId === backgroundTurn.turnId)
+      ? latestPrompt.id
+      : undefined;
   const deletion = useMessageDeletion(
     viewport.messages,
     props.isResponding === true ||
@@ -540,6 +559,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
                 ref={list}
                 messages={viewport.messages}
                 hookStatisticsSessionId={props.sourceSessionId}
+                activeHookPromptBlockId={activeHookPromptBlockId}
                 deletion={historical ? undefined : deletion}
                 mcpAppSessionId={props.mcpAppSessionId ?? props.sourceSessionId}
                 timelineAction={

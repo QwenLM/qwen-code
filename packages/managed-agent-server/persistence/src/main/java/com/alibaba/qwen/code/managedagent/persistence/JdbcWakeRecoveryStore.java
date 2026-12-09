@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore;
@@ -119,6 +120,14 @@ public class JdbcWakeRecoveryStore
                         Long.valueOf(row.getLong("journal_revision"))
                                 .equals(row.getObject("wake_seal_revision", Long.class))),
                 hinted, defaultWorkspace, limit);
+    }
+
+    public TraceContext latestTurnTraceContext(Candidate candidate) {
+        return jdbc.query("SELECT traceparent, tracestate FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
+                        + " AND traceparent IS NOT NULL ORDER BY id DESC LIMIT 1",
+                (row, index) -> TraceContext.parse(row.getString("traceparent"), row.getString("tracestate")),
+                candidate.tenantId(), candidate.sessionId()).stream()
+                .filter(Objects::nonNull).findFirst().orElse(null);
     }
 
     /** A durable delay survives a failed load or a process dying after this claim. */

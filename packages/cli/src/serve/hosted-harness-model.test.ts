@@ -16,6 +16,8 @@ import {
   type LlmPreparedRequestCallback,
 } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import * as agentLoop from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import * as sessionTracing from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
+import type { Span } from '@opentelemetry/api';
 import { createHash } from 'node:crypto';
 import * as classifier from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import { getRuntimeContentGenerator } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
@@ -4456,6 +4458,34 @@ describe('createHostedLoopFireClassifier', () => {
 
 describe('Hosted model-round-only migration parity (#17248)', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it.each([false, true])(
+    'hands the route interaction span to the model call (unified loop: %s)',
+    async (unified) => {
+      const span = {} as Span;
+      const active = vi
+        .spyOn(sessionTracing, 'getActiveInteractionSpan')
+        .mockImplementation((promptId) =>
+          promptId === input.promptId ? span : undefined,
+        );
+      try {
+        const model = config([
+          { type: LlmEventType.Content, value: 'done' },
+          { type: LlmEventType.Finished },
+        ]);
+        state.config['isUnifiedAgentLoopEnabled'] = () => unified;
+        await runHostedHarnessTextTurn(input);
+        expect(model.sendOptions).toEqual([
+          expect.objectContaining({
+            type: SendMessageType.UserQuery,
+            interactionSpan: span,
+          }),
+        ]);
+      } finally {
+        active.mockRestore();
+      }
+    },
+  );
 
   it('runs the shared round with the setting on and matches the legacy text round', async () => {
     const events = [
