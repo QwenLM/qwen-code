@@ -157,6 +157,13 @@ jobs:
             const crateDir = "packages/core/vendor/session-scan";
             const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
             const srcFiles = ["Cargo.toml", "Cargo.lock"];
+            for (const manifest of srcFiles) {
+              const mst = fs.lstatSync(path.join(crateDir, manifest));
+              assert.equal(mst.isSymbolicLink() || !mst.isFile(), false, `non-regular manifest ${manifest}`);
+            }
+            const srcRoot = path.join(crateDir, "src");
+            const srcRootSt = fs.lstatSync(srcRoot);
+            assert.equal(srcRootSt.isSymbolicLink() || !srcRootSt.isDirectory(), false, "src/ must be a regular directory");
             const walkSrc = (absDir, relDir) => {
               for (const entry of fs.readdirSync(absDir).sort(cmp)) {
                 const absPath = path.join(absDir, entry);
@@ -167,7 +174,7 @@ jobs:
                 else if (st.isFile() && entry.endsWith(".rs")) srcFiles.push(relPath);
               }
             };
-            walkSrc(path.join(crateDir, "src"), "src");
+            walkSrc(srcRoot, "src");
             srcFiles.sort(cmp);
             assert.ok(srcFiles.includes("src/main.rs"), "missing src/main.rs");
             assert.ok(srcFiles.filter((f) => f.endsWith(".rs")).length > 1, "expected modular Rust sources");

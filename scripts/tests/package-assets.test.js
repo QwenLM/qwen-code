@@ -1047,6 +1047,16 @@ describe('package asset scripts', () => {
     );
     writeFile(
       rootDir,
+      'packages/core/vendor/session-scan/COPYING',
+      'license\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/ripgrep/COPYING',
+      'ripgrep-license\n',
+    );
+    writeFile(
+      rootDir,
       'packages/core/vendor/landlock-run/src/qwen-landlock-run.c',
       'int main(void) { return 0; }\n',
     );
@@ -1070,6 +1080,14 @@ describe('package asset scripts', () => {
           'qwen-session-scan',
         ),
       ),
+    ).toBe(true);
+    expect(
+      existsSync(
+        path.join(rootDir, 'dist', 'vendor', 'session-scan', 'COPYING'),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'ripgrep', 'COPYING')),
     ).toBe(true);
     for (const skipped of [
       'src',

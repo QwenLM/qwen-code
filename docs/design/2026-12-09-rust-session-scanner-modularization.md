@@ -17,7 +17,7 @@ Keeping all capabilities inside one file creates constant merge contention acros
 
 - Split `packages/core/vendor/session-scan/src/qwen-session-scan.rs` into a standard, zero-dependency Rust 2021 Cargo binary crate (`packages/core/vendor/session-scan/Cargo.toml`, `Cargo.lock`, `src/*.rs`) with a clean acyclic module graph.
 - Preserve **100% behavioral, security, and CLI wire-protocol parity** across all nine subcommands — zero logic edits and zero CLI flag or JSON/TSV output changes.
-- Keep offline, deterministic compilation (`cargo build --release --frozen`) and zero third-party crate dependencies while preventing any Cargo metadata or `target/` artifacts from leaking into `dist/vendor/` or release tarballs.
+- Keep offline, deterministic compilation (`cargo build --release --frozen`) and zero third-party crate dependencies while preventing any Cargo metadata or `target/` artifacts from leaking into `dist/vendor/` or CLI/`@qwen-code/native-*` release tarballs (`@qwen-code/qwen-code-core` intentionally ships `vendor/` crate sources alongside the binaries, matching `vendor/landlock-run/src/`, while `.gitignore` excludes `target/`).
 - Replace the single-file SHA-256 source stamp with a deterministic, path-and-length-framed Cargo source-tree SHA-256 covering `Cargo.toml`, `Cargo.lock`, and every `src/**/*.rs` file.
 - Verify all five Rust targets (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `riscv64gc-unknown-linux-musl`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`) compile warning-free under `-D warnings` and keep all four vendored binaries synchronized.
 
@@ -66,19 +66,19 @@ Dependency direction is strictly layered:
 
 ### 3. Asset Packaging & CI Verification
 
-- `scripts/copy_bundle_assets.js` excludes `src`, `target`, `Cargo.toml`, `Cargo.lock`, and `.gitignore` directly under `packages/core/vendor/<helper>/` so only runtime binaries are copied to `dist/vendor/`.
+- `scripts/copy_bundle_assets.js` excludes `src`, `target`, `Cargo.toml`, `Cargo.lock`, and `.gitignore` directly under `packages/core/vendor/<helper>/` so only runtime assets (prebuilt binaries and companion files such as `ripgrep/COPYING`) are copied to `dist/vendor/`.
 - `.github/workflows/verify-session-scan-helper.yml` switches Windows `not(unix)` typechecking to `cargo check --release --frozen --target x86_64-pc-windows-msvc`, Rust unit tests to `cargo test --release --frozen`, independent digest verification to the canonical Cargo source-tree SHA-256, and `LEDGER_SCHEMA_VERSION` parity check to `src/ledger.rs`.
 - `packages/core/src/services/session-scanner.test.ts` and `usage-scanner.test.ts` update their source anchors (`src/platform.rs`, `src/ledger.rs`, and independent Cargo source-tree SHA-256 verification).
 
 ## Design Decisions & Rationale
 
-| Decision                 | Chosen Approach                                                                                        | Rationale                                                                                                                                                                    |
-| ------------------------ | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Crate root location      | `packages/core/vendor/session-scan/Cargo.toml` + `src/*.rs`                                            | Idiomatic Cargo layout recognized out of the box by `cargo`, `rust-analyzer`, and IDEs while preserving existing `packages/core/vendor/session-scan/<target>/` binary paths. |
-| Release profile          | `opt-level = 2`, `debug = 0`, `strip = "symbols"`                                                      | Matches prior `rustc -O -C debuginfo=0 -C strip=symbols` flags and keeps binary sizes at or below baseline (`x64-linux` and `riscv64-linux` both shrink slightly).           |
-| Lockfile handling        | Commit 7-line zero-dep `Cargo.lock` and pass `--frozen`                                                | Guarantees offline deterministic builds and prevents `build_session_scan.mjs` or CI from dirtying the worktree with generated lockfiles.                                     |
-| Source digest framing    | Path + byte-length + content separated by NUL bytes                                                    | Prevents concatenation collisions across files and ensures any edit to `Cargo.toml`, `Cargo.lock`, or any `.rs` module invalidates stale vendored binaries.                  |
-| Independent verification | Workflow and core test recompute the tree hash directly rather than importing `build_session_scan.mjs` | Ensures digest bugs in the build script are caught by independent verifiers while `scripts/tests/session-scan-build.test.js` directly pins the helper's edge cases.          |
+| Decision                 | Chosen Approach                                                                                        | Rationale                                                                                                                                                                                                   |
+| ------------------------ | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Crate root location      | `packages/core/vendor/session-scan/Cargo.toml` + `src/*.rs`                                            | Idiomatic Cargo layout recognized out of the box by `cargo`, `rust-analyzer`, and IDEs while preserving existing `packages/core/vendor/session-scan/<target>/` binary paths.                                |
+| Release profile          | `opt-level = 2`, `debug = 0`, `strip = "symbols"`                                                      | Matches prior `rustc -O -C debuginfo=0 -C strip=symbols` flags and keeps binary sizes near baseline (`x64-linux` `-1,184` B, `riscv64-linux` `-20,288` B, `arm64-linux` `0` B, `arm64-darwin` `+33,296` B). |
+| Lockfile handling        | Commit 7-line zero-dep `Cargo.lock` and pass `--frozen`                                                | Guarantees offline deterministic builds and prevents `build_session_scan.mjs` or CI from dirtying the worktree with generated lockfiles.                                                                    |
+| Source digest framing    | Path + byte-length + content separated by NUL bytes                                                    | Prevents concatenation collisions across files and ensures any edit to `Cargo.toml`, `Cargo.lock`, or any `.rs` module invalidates stale vendored binaries.                                                 |
+| Independent verification | Workflow and core test recompute the tree hash directly rather than importing `build_session_scan.mjs` | Ensures digest bugs in the build script are caught by independent verifiers while `scripts/tests/session-scan-build.test.js` directly pins the helper's edge cases.                                         |
 
 ## Constraints & Risks
 

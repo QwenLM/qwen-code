@@ -280,6 +280,15 @@ describe('session-scanner helper resolution', () => {
       );
       const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
       const files: string[] = ['Cargo.toml', 'Cargo.lock'];
+      for (const manifest of files) {
+        const mst = fs.lstatSync(path.join(crateDir, manifest));
+        expect(mst.isSymbolicLink()).toBe(false);
+        expect(mst.isFile()).toBe(true);
+      }
+      const srcRoot = path.join(crateDir, 'src');
+      const srcRootSt = fs.lstatSync(srcRoot);
+      expect(srcRootSt.isSymbolicLink()).toBe(false);
+      expect(srcRootSt.isDirectory()).toBe(true);
       const walk = (absDir: string, relDir: string) => {
         for (const entry of fs.readdirSync(absDir).sort(cmp)) {
           const absPath = path.join(absDir, entry);
@@ -293,7 +302,7 @@ describe('session-scanner helper resolution', () => {
           }
         }
       };
-      walk(path.join(crateDir, 'src'), 'src');
+      walk(srcRoot, 'src');
       files.sort(cmp);
       expect(files).toContain('src/main.rs');
       expect(files.filter((f) => f.endsWith('.rs')).length).toBeGreaterThan(1);
