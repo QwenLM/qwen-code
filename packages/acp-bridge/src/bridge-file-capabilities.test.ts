@@ -7,6 +7,7 @@
 import * as fs from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
+import { SESSION_EXECUTION_ENGINE_META_KEY } from './bridgeOptions.js';
 import type { AcpSessionBridge } from './bridgeTypes.js';
 import {
   LOAD_REPLAY_BULK_MODE,
@@ -399,6 +400,93 @@ describe('ACP bridge file capabilities', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('maps a wedged flushOnly barrier to an unavailable snapshot, not an internal error', async () => {
+    const handle = makeChannel({
+      extMethodImpl: (method: string) =>
+        method === SERVE_STATUS_EXT_METHODS.sessionTranscript
+          ? new Promise(() => {})
+          : {},
+    });
+    bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      readLocalTranscriptPage: async (req) => ({
+        v: 1,
+        sessionId: req.sessionId,
+        events: [],
+        hasMore: false,
+      }),
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+    vi.useFakeTimers();
+    try {
+      let captured: unknown;
+      const pending = bridge
+        .getSessionTranscriptPage({ sessionId: session.sessionId })
+        .catch((error: unknown) => {
+          captured = error;
+        });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await pending;
+      expect(captured).toMatchObject({
+        code: -32010,
+        data: { errorKind: 'transcript_snapshot_unavailable' },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('unlinks the staged envelope when the restore execution-engine receipt mismatches', async () => {
+    const stagedRefHolder: { ref?: unknown } = {};
+    const handle = makeChannel({
+      newSessionImpl: () => ({
+        sessionId: '44444444-5555-4666-8777-888888888888',
+        _meta: { [SESSION_EXECUTION_ENGINE_META_KEY]: 'managed' },
+      }),
+      loadSessionImpl: () => ({
+        _meta: {
+          [SESSION_EXECUTION_ENGINE_META_KEY]: 'legacy',
+          ...(stagedRefHolder.ref !== undefined
+            ? { [STAGED_LOAD_REPLAY_META_KEY]: stagedRefHolder.ref }
+            : {}),
+        },
+      }),
+    });
+    bridge = makeBridge({
+      channelFactory: undefined,
+      delegateReadTextFileToClient: false,
+      stageLargeSameHostWrites: true,
+      executionEngines: {
+        legacy: async () => handle.channel,
+        managed: async () => handle.channel,
+        select: () => 'managed',
+      },
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const cap = parseSameHostStagingCapability(
+      handle.agent.initializeCalls[0]!.clientCapabilities!._meta,
+    );
+    expect(cap).toBeDefined();
+    const stagingDir = cap!.dir;
+    const staged = await writeStagedPayload(
+      stagingDir,
+      JSON.stringify({ v: 1, updates: [], hasMore: false }),
+      'json',
+    );
+    stagedRefHolder.ref = staged.ref;
+
+    await expect(
+      bridge.loadSession({
+        sessionId: '55555555-6666-4777-8888-999999999999',
+        workspaceCwd: WS_A,
+        historyReplay: 'response',
+        historyPageSize: 10,
+      }),
+    ).rejects.toThrow(/receipt does not match/);
+    expect(await fs.readdir(stagingDir)).toEqual([]);
   });
 
   it('unlinks staged LOAD_REPLAY files when a timed-out loadSession resolves late', async () => {

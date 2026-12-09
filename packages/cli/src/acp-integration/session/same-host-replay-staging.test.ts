@@ -198,6 +198,42 @@ describe('same-host replay staging and agent helpers', () => {
     expect(fullStatus.deletedWorkflowRunIds).toBeUndefined();
   });
 
+  it('caps the tombstones shipped per tasks poll so the payload cannot grow without bound', async () => {
+    const workspaceCwd = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-tomb-ws-')),
+    );
+    dirsToCleanup.push(workspaceCwd);
+    const config = {
+      storage: new Storage(workspaceCwd),
+      getTargetDir: () => workspaceCwd,
+      getSessionRuntimeBaseDir: () => undefined,
+      getBackgroundTaskRegistry: () => ({ getAll: () => [] }),
+      getBackgroundShellRegistry: () => ({ getAll: () => [] }),
+      getMonitorRegistry: () => ({ getAll: () => [] }),
+      getWorkflowRunRegistry: () => ({ list: () => [] }),
+      getCronScheduler: () => undefined,
+    } as unknown as Config;
+    const ids = Array.from({ length: 200 }, (_, i) => `wf_tomb_${i}`);
+    const build = () =>
+      buildSessionTasksStatusForAgent({
+        sessionId: 'sess-tomb',
+        config,
+        includeWorkflows: true,
+        includeWorkflowHistory: false,
+        recoverInterruptedWorkflows: async () => {},
+        refreshWorkflowHistory: async () => [],
+        getUnpersistedWorkflowHistory: () => [],
+        getDeletedWorkflowRunIds: () => ids,
+      });
+
+    const first = await build();
+    const second = await build();
+    expect(first.deletedWorkflowRunIds).toHaveLength(64);
+    expect(second.deletedWorkflowRunIds).toEqual(first.deletedWorkflowRunIds);
+    // The most recent deletions are the ones that can race a directory read.
+    expect(first.deletedWorkflowRunIds).toEqual(ids.slice(-64));
+  });
+
   it('validates flushOnly flag in parseSessionTranscriptParams', () => {
     const pattern = /^[0-9a-f-]{32,36}$/i;
     const validId = '11111111-2222-4333-8444-555555555555';

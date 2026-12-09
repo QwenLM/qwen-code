@@ -7,7 +7,19 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const mkdtempGate = vi.hoisted(() => ({ hang: false }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    mkdtemp: ((...args: Parameters<typeof actual.mkdtemp>) =>
+      mkdtempGate.hang
+        ? new Promise<string>(() => {})
+        : actual.mkdtemp(...args)) as typeof actual.mkdtemp,
+  };
+});
 import { MAX_RETAINED_SNAPSHOTS } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
 import { LOAD_REPLAY_META_KEY } from './bridgeTypes.js';
 import {
@@ -424,5 +436,21 @@ describe('same-host staging helpers', () => {
       smallMerged.tasks.find((t) => t.id === 'wf-unpersisted')?.description,
     ).toBe('in-memory');
     expect(smallMerged.tasks.some((t) => t.id === 'wf-tombstoned')).toBe(false);
+  });
+});
+
+describe('same-host staging shutdown with a hung creation', () => {
+  it('resolves cleanup even when the staging-dir creation never settles', async () => {
+    mkdtempGate.hang = true;
+    try {
+      const manager = createSameHostStagingManager(true);
+      void manager.getCapability();
+      // bridge.shutdown() awaits this inside Promise.allSettled; a hung
+      // TMPDIR must not pin shutdown (and leak the child) forever.
+      await expect(manager.cleanup()).resolves.toBeUndefined();
+      expect(manager.getDir()).toBeUndefined();
+    } finally {
+      mkdtempGate.hang = false;
+    }
   });
 });

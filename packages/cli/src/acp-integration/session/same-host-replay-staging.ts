@@ -27,6 +27,13 @@ import type { WorkflowSnapshot } from '@qwen-code/qwen-code-core/agents/workflow
 import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { buildSessionTasksStatus } from './tasksSnapshot.js';
 
+/**
+ * Upper bound on tombstones shipped per tasks poll. The daemon retains at
+ * most `MAX_RETAINED_SNAPSHOTS` (30) historical runs, so this leaves ample
+ * headroom for deletes racing a single directory read.
+ */
+const MAX_REPORTED_WORKFLOW_TOMBSTONES = 64;
+
 export interface ParsedSessionTranscriptParams {
   sessionId: string;
   cursor?: string;
@@ -251,11 +258,20 @@ export async function buildSessionTasksStatusForAgent(options: {
   );
   if (includeWorkflows && !includeWorkflowHistory) {
     const deletedWorkflowRunIds = getDeletedWorkflowRunIds?.() ?? [];
+    // Tombstones only cover the race between the daemon's directory read and
+    // a concurrent delete; the session keeps every id it ever deleted, so
+    // emitting all of them would grow this ~4s poll without bound. Older
+    // deletions are already absent from disk, which the daemon re-reads
+    // whenever the directory signature changes.
+    const recentTombstones =
+      deletedWorkflowRunIds.length > MAX_REPORTED_WORKFLOW_TOMBSTONES
+        ? deletedWorkflowRunIds.slice(-MAX_REPORTED_WORKFLOW_TOMBSTONES)
+        : deletedWorkflowRunIds;
     return {
       ...status,
       workflowHistoryAnchor: resolveWorkflowHistoryStorageAnchor(config),
-      ...(deletedWorkflowRunIds.length > 0
-        ? { deletedWorkflowRunIds: [...deletedWorkflowRunIds] }
+      ...(recentTombstones.length > 0
+        ? { deletedWorkflowRunIds: [...recentTombstones] }
         : {}),
     };
   }

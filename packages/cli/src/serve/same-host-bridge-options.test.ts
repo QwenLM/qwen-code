@@ -8,6 +8,28 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const workflowReadGate = vi.hoisted(() => ({ hang: false }));
+vi.mock(
+  '@qwen-code/qwen-code-core/agents/workflow-snapshot.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/agents/workflow-snapshot.js')
+      >();
+    return {
+      ...actual,
+      listWorkflowSnapshotsInDir: ((
+        ...args: Parameters<typeof actual.listWorkflowSnapshotsInDir>
+      ) =>
+        workflowReadGate.hang
+          ? new Promise<never>(() => {})
+          : actual.listWorkflowSnapshotsInDir(
+              ...args,
+            )) as typeof actual.listWorkflowSnapshotsInDir,
+    };
+  },
+);
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { WorkflowSnapshot } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
@@ -15,7 +37,10 @@ import type { WorkflowSnapshot } from '@qwen-code/qwen-code-core/agents/workflow
 // readLocalTranscriptPage does not spend the test timeout transforming the
 // replay graph under load (already allowlisted by check:serve-boundary).
 import '../acp-integration/session/history-replay-page.js';
-import { createSameHostBridgeOptions } from './same-host-bridge-options.js';
+import {
+  createSameHostBridgeOptions,
+  mapLocalTranscriptReadError,
+} from './same-host-bridge-options.js';
 
 describe('createSameHostBridgeOptions', () => {
   const dirsToCleanup: string[] = [];
@@ -375,6 +400,30 @@ describe('createSameHostBridgeOptions', () => {
     });
     expect(midTurnHasFailedUpdate).toBe(false);
 
+    // R2-7: the mirrored pair (false -> true) is what kills a reduction to
+    // the after-sample alone — a tool call settling between the samples must
+    // not be finalized on this page either.
+    let mirroredCount = 0;
+    const mirroredPage = await opts.readLocalTranscriptPage!(
+      { sessionId, direction: 'backward', limit: 10 },
+      {
+        shouldFinalizeDangling: () => {
+          mirroredCount += 1;
+          return mirroredCount !== 1;
+        },
+      },
+    );
+    expect(mirroredCount).toBe(2);
+    expect(
+      mirroredPage.events.some((e) => {
+        const data = e.data as Record<string, unknown>;
+        return (
+          data?.['sessionUpdate'] === 'tool_call_update' &&
+          data?.['toolCallId'] === 'call-dangling-1'
+        );
+      }),
+    ).toBe(false);
+
     // Positive control: returning true on both samples finalizes the dangling tool_call.
     const idlePage = await opts.readLocalTranscriptPage!(
       { sessionId, direction: 'backward', limit: 10 },
@@ -444,5 +493,157 @@ describe('createSameHostBridgeOptions', () => {
         limit: 1,
       }),
     ).rejects.toBeInstanceOf(SessionNotFoundError);
+  });
+});
+
+describe('mapLocalTranscriptReadError', () => {
+  const sessionId = '99999999-8888-4777-8666-555555555555';
+
+  async function makeDeps() {
+    const reader = await import(
+      '@qwen-code/qwen-code-core/services/session-transcript-reader.js'
+    );
+    const sdk = await import('@agentclientprotocol/sdk');
+    const errors = await import('@qwen-code/acp-bridge/bridgeErrors');
+    return {
+      reader,
+      deps: {
+        ...reader,
+        RequestError: sdk.RequestError,
+        SessionNotFoundError: errors.SessionNotFoundError,
+      },
+    };
+  }
+
+  it('maps every error class to its own code and errorKind', async () => {
+    const { reader, deps } = await makeDeps();
+    const req = { sessionId };
+    const map = (error: unknown) =>
+      mapLocalTranscriptReadError(
+        error,
+        req,
+        deps as unknown as Parameters<typeof mapLocalTranscriptReadError>[2],
+      );
+
+    expect(map(new reader.InvalidSessionTranscriptCursorError())).toMatchObject(
+      {
+        code: -32602,
+        data: { errorKind: 'invalid_transcript_cursor' },
+      },
+    );
+    expect(
+      map(new reader.InvalidSessionTranscriptTurnAnchorError()),
+    ).toMatchObject({
+      code: -32602,
+      data: { errorKind: 'invalid_turn_anchor' },
+    });
+    expect(map(new RangeError('limit out of range'))).toMatchObject({
+      code: -32602,
+      data: { errorKind: 'invalid_transcript_limit' },
+    });
+    expect(
+      map(new reader.SessionTranscriptSnapshotUnavailableError(sessionId)),
+    ).toMatchObject({
+      code: -32010,
+      data: { errorKind: 'transcript_snapshot_unavailable', sessionId },
+    });
+    expect(
+      map(new reader.SessionTranscriptTooLargeError(sessionId, 900, 500)),
+    ).toMatchObject({
+      code: -32011,
+      data: {
+        errorKind: 'transcript_too_large',
+        snapshotSize: 900,
+        maxBytes: 500,
+      },
+    });
+    expect(
+      map(new reader.SessionTranscriptPageTooLargeError(sessionId, 800, 400)),
+    ).toMatchObject({
+      code: -32012,
+      data: {
+        errorKind: 'transcript_page_too_large',
+        pageBytes: 800,
+        maxBytes: 400,
+      },
+    });
+  });
+
+  it('splits ENOENT by anchor: cursor and snapshot re-anchor, unanchored is a missing session', async () => {
+    const { deps } = await makeDeps();
+    const enoent = Object.assign(new Error('missing'), { code: 'ENOENT' });
+    const map = (req: {
+      sessionId: string;
+      cursor?: string;
+      snapshot?: string;
+    }) =>
+      mapLocalTranscriptReadError(
+        enoent,
+        req,
+        deps as unknown as Parameters<typeof mapLocalTranscriptReadError>[2],
+      );
+
+    expect(map({ sessionId, cursor: 'c1' })).toMatchObject({
+      code: -32010,
+      data: { errorKind: 'transcript_snapshot_unavailable' },
+    });
+    // Snapshot-only anchoring must re-anchor too; dropping the snapshot term
+    // from the mapper turns this into SessionNotFoundError.
+    expect(map({ sessionId, snapshot: 's1' })).toMatchObject({
+      code: -32010,
+      data: { errorKind: 'transcript_snapshot_unavailable' },
+    });
+    expect(map({ sessionId })).toBeInstanceOf(SessionNotFoundError);
+  });
+});
+
+describe('local workflow history read bound', () => {
+  it('fails on the bound instead of hanging when the workflow directory read stalls', async () => {
+    const workspaceCwd = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-hang-ws-')),
+    );
+    const runtimeBaseDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-hang-rt-')),
+    );
+    try {
+      const storage = new Storage(workspaceCwd, runtimeBaseDir);
+      const wfDir = storage.getWorkflowRunsDir();
+      await fs.mkdir(wfDir, { recursive: true });
+      await fs.writeFile(
+        path.join(wfDir, 'wf_aa000000.json'),
+        JSON.stringify({ runId: 'wf_aa000000' }),
+        'utf8',
+      );
+      const opts = createSameHostBridgeOptions({
+        workspaceCwd,
+        fsFactory: (() => {}) as never,
+        allowSameHostToolWritesOutsideWorkspace: true,
+        isWorkspaceTrusted: () => true,
+        sessionRuntimeBaseDir: runtimeBaseDir,
+      });
+      workflowReadGate.hang = true;
+      vi.useFakeTimers();
+      try {
+        let captured: unknown;
+        const pending = opts.readLocalWorkflowHistory!({
+          workspaceCwd,
+          effectiveCwd: workspaceCwd,
+          anchor: 'workspace',
+        }).catch((error: unknown) => {
+          captured = error;
+        });
+        await vi.advanceTimersByTimeAsync(60_000);
+        await pending;
+        expect(captured).toMatchObject({
+          data: { errorKind: 'workflow_history_timeout' },
+        });
+      } finally {
+        vi.useRealTimers();
+        workflowReadGate.hang = false;
+      }
+    } finally {
+      await fs.rm(workspaceCwd, { recursive: true, force: true });
+      await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+    }
   });
 });

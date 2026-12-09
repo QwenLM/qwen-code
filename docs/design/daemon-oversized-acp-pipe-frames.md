@@ -121,6 +121,13 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   Exposure is same-UID only and bounded by daemon lifetime; a periodic sweep
   of aged staged refs is deliberately not added, because the timeout branch
   has no ref to act on and a directory-wide sweep would race live restores.
+  The receipt-mismatch discard is awaited before the error surfaces, so the
+  file is already gone when the caller sees the rejection.
+- `SameHostStagingManager.cleanup()` abandons a creation that has not
+  settled rather than awaiting it: `bridge.shutdown()` awaits cleanup inside
+  `Promise.allSettled`, so a hung `TMPDIR` must not pin shutdown and leak the
+  child. The disposed branch still removes the directory if the creation
+  ever completes.
 
 ### 2. Same-Host Daemon-Local Transcript Refresh & `flushOnly` Barrier
 
@@ -143,6 +150,9 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   initializes a replay `Config` and touches the workspace filesystem; expiry
   surfaces as `transcript_snapshot_unavailable` (`-32010`) so the client
   re-anchors instead of seeing a missing session.
+- The `flushOnly` barrier's own expiry maps to the same
+  `transcript_snapshot_unavailable` (`-32010`), so a wedged child does not
+  surface as an opaque `-32603` internal error.
 - Replay tool metadata comes from a cached lightweight read-only `Config`
   (`acquireLightweightTranscriptReplayConfig`, same lenient flags as
   `QwenAgent.getTranscriptReplayConfig`). The cache holds at most 32
@@ -170,6 +180,15 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   filters child-reported `deletedWorkflowRunIds` tombstones, deduplicates
   against live/unpersisted workflow IDs, caps at `MAX_RETAINED_SNAPSHOTS`, and
   merges/sorts by `startTime` identically to `buildSessionTasksStatus`.
+- The local read is bounded by `LOCAL_WORKFLOW_HISTORY_TIMEOUT_MS` (60 s),
+  matching the bound the channel RPC it replaces had; expiry rejects with
+  `workflow_history_timeout` instead of pinning the ~4 s tasks poll and the
+  HTTP request behind it on a hung mount.
+- The child ships at most `MAX_REPORTED_WORKFLOW_TOMBSTONES` (64) deletion
+  tombstones per poll — the most recent ones, which are the only ones that
+  can race a directory read. The session keeps every id it ever deleted, so
+  emitting all of them would grow this poll without bound; older deletions
+  are already absent from the disk the daemon re-reads.
 
 ### 4. Bounded Oversized-Frame Retention in `EventBus`
 

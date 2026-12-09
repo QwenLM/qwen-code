@@ -1455,11 +1455,12 @@ describe('history replay page', () => {
   });
 });
 
-describe('lightweight transcript replay config leases', () => {
-  const constructed = vi.hoisted(
-    () => [] as Array<{ cwd: string; stopped: number }>,
-  );
+const constructed = vi.hoisted(
+  () => [] as Array<{ cwd: string; stopped: number }>,
+);
+const failingCwds = vi.hoisted(() => new Set<string>());
 
+describe('lightweight transcript replay config leases', () => {
   vi.mock(
     '@qwen-code/qwen-code-core/config/config.js',
     async (importOriginal) => {
@@ -1470,7 +1471,11 @@ describe('lightweight transcript replay config leases', () => {
           this.entry = { cwd: params.cwd, stopped: 0 };
           constructed.push(this.entry);
         }
-        async initialize(): Promise<void> {}
+        async initialize(): Promise<void> {
+          if (failingCwds.has(this.entry.cwd)) {
+            throw new Error('replay config initialize failed');
+          }
+        }
         getToolRegistry() {
           return {
             stop: () => {
@@ -1531,5 +1536,33 @@ describe('lightweight transcript replay config leases', () => {
     }
     expect(newerEntry.stopped).toBe(1);
     expect(olderEntry.stopped).toBe(0);
+  });
+});
+
+describe('lightweight replay config failed initialization', () => {
+  it('retires a failed entry so the next acquire rebuilds it instead of caching undefined', async () => {
+    const { acquireLightweightTranscriptReplayConfig } = await import(
+      './history-replay-page.js'
+    );
+    const cwd = '/virtual/lease-init-failure';
+    failingCwds.add(cwd);
+    try {
+      const first = await acquireLightweightTranscriptReplayConfig(cwd);
+      expect(first.config).toBeUndefined();
+      expect(() => first.release()).not.toThrow();
+      const buildsAfterFailure = constructed.filter(
+        (c) => c.cwd === cwd,
+      ).length;
+      expect(buildsAfterFailure).toBe(1);
+
+      // Self-heal: the transient failure must not be cached.
+      failingCwds.delete(cwd);
+      const second = await acquireLightweightTranscriptReplayConfig(cwd);
+      expect(second.config).toBeDefined();
+      second.release();
+      expect(constructed.filter((c) => c.cwd === cwd).length).toBe(2);
+    } finally {
+      failingCwds.delete(cwd);
+    }
   });
 });

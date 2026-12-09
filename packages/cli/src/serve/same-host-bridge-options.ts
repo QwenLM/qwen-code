@@ -16,6 +16,7 @@ import type { WorkflowHistoryStorageAnchor } from '@qwen-code/acp-bridge/workflo
 import { createBridgeFileSystemAdapter } from './bridge-file-system-adapter.js';
 
 const MAX_WORKFLOW_HISTORY_CACHE_DIRS = 64;
+const LOCAL_WORKFLOW_HISTORY_TIMEOUT_MS = 60_000;
 
 type LocalTranscriptDeps = {
   RequestError: typeof import('@agentclientprotocol/sdk').RequestError;
@@ -40,6 +41,7 @@ type LocalWorkflowDeps = {
   Storage: typeof import('@qwen-code/qwen-code-core/config/storage.js').Storage;
   listWorkflowSnapshotsInDir: typeof import('@qwen-code/qwen-code-core/agents/workflow-snapshot.js').listWorkflowSnapshotsInDir;
   serializeWorkflowSnapshot: typeof import('@qwen-code/acp-bridge/workflowHistory').serializeWorkflowSnapshot;
+  RequestError: typeof import('@agentclientprotocol/sdk').RequestError;
 };
 
 let transcriptDepsPromise: Promise<LocalTranscriptDeps> | undefined;
@@ -102,10 +104,12 @@ function loadLocalWorkflowDeps(): Promise<LocalWorkflowDeps> {
       const workflowHistoryMod = await import(
         '@qwen-code/acp-bridge/workflowHistory'
       );
+      const sdkMod = await import('@agentclientprotocol/sdk');
       return {
         Storage: storageMod.Storage,
         listWorkflowSnapshotsInDir: snapshotMod.listWorkflowSnapshotsInDir,
         serializeWorkflowSnapshot: workflowHistoryMod.serializeWorkflowSnapshot,
+        RequestError: sdkMod.RequestError,
       };
     })();
   }
@@ -146,7 +150,7 @@ async function computeWorkflowDirSignature(
   return { status: 'ok', signature: parts.join('|') };
 }
 
-function mapLocalTranscriptReadError(
+export function mapLocalTranscriptReadError(
   error: unknown,
   req: BridgeSessionTranscriptPageRequest,
   deps: LocalTranscriptDeps,
@@ -360,49 +364,80 @@ export function createSameHostBridgeOptions(
     const deps = await loadLocalWorkflowDeps();
     const resolvedBaseDir =
       sessionRuntimeBaseDir ?? deps.Storage.getRuntimeBaseDir();
-    return deps.Storage.runWithResolvedRuntimeBaseDir(
-      resolvedBaseDir,
-      async () => {
-        const anchorCwd =
-          params.anchor === 'effective'
-            ? params.effectiveCwd
-            : params.workspaceCwd;
-        const dir = new deps.Storage(
-          anchorCwd,
-          resolvedBaseDir,
-        ).getWorkflowRunsDir();
-        const sig = await computeWorkflowDirSignature(dir);
-        if (sig.status === 'missing') {
-          workflowHistoryCache.delete(dir);
-          return [];
-        }
-        if (sig.status === 'error') {
-          return workflowHistoryCache.get(dir)?.tasks ?? [];
-        }
-        if (sig.signature === '') {
-          workflowHistoryCache.delete(dir);
-          return [];
-        }
-        const cached = workflowHistoryCache.get(dir);
-        if (cached && cached.signature === sig.signature) {
-          return cached.tasks;
-        }
-        const snapshots = await deps.listWorkflowSnapshotsInDir(dir);
-        const tasks = snapshots.map((snapshot) =>
-          deps.serializeWorkflowSnapshot(snapshot),
+    // The channel read this replaces was bounded by the bridge's request
+    // timeout. A hung workflow mount must not pin the ~4s tasks poll (and
+    // the HTTP request behind it) forever, so bound the local read too.
+    let timer: NodeJS.Timeout | undefined;
+    const bound = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new deps.RequestError(
+            -32603,
+            `Workflow history read timed out after ${LOCAL_WORKFLOW_HISTORY_TIMEOUT_MS}ms`,
+            { errorKind: 'workflow_history_timeout' },
+          ),
         );
-        if (
-          !workflowHistoryCache.has(dir) &&
-          workflowHistoryCache.size >= MAX_WORKFLOW_HISTORY_CACHE_DIRS
-        ) {
-          const oldestKey = workflowHistoryCache.keys().next().value;
-          if (oldestKey !== undefined) workflowHistoryCache.delete(oldestKey);
-        }
-        workflowHistoryCache.set(dir, { signature: sig.signature, tasks });
-        return tasks;
-      },
-    );
+      }, LOCAL_WORKFLOW_HISTORY_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([
+        readLocalWorkflowHistoryUncapped(params, deps, resolvedBaseDir),
+        bound,
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   };
+
+  const readLocalWorkflowHistoryUncapped = async (
+    params: {
+      workspaceCwd: string;
+      effectiveCwd: string;
+      anchor: WorkflowHistoryStorageAnchor;
+    },
+    deps: Awaited<ReturnType<typeof loadLocalWorkflowDeps>>,
+    resolvedBaseDir: string,
+  ): Promise<ServeSessionWorkflowTaskStatus[]> =>
+    deps.Storage.runWithResolvedRuntimeBaseDir(resolvedBaseDir, async () => {
+      const anchorCwd =
+        params.anchor === 'effective'
+          ? params.effectiveCwd
+          : params.workspaceCwd;
+      const dir = new deps.Storage(
+        anchorCwd,
+        resolvedBaseDir,
+      ).getWorkflowRunsDir();
+      const sig = await computeWorkflowDirSignature(dir);
+      if (sig.status === 'missing') {
+        workflowHistoryCache.delete(dir);
+        return [];
+      }
+      if (sig.status === 'error') {
+        return workflowHistoryCache.get(dir)?.tasks ?? [];
+      }
+      if (sig.signature === '') {
+        workflowHistoryCache.delete(dir);
+        return [];
+      }
+      const cached = workflowHistoryCache.get(dir);
+      if (cached && cached.signature === sig.signature) {
+        return cached.tasks;
+      }
+      const snapshots = await deps.listWorkflowSnapshotsInDir(dir);
+      const tasks = snapshots.map((snapshot) =>
+        deps.serializeWorkflowSnapshot(snapshot),
+      );
+      if (
+        !workflowHistoryCache.has(dir) &&
+        workflowHistoryCache.size >= MAX_WORKFLOW_HISTORY_CACHE_DIRS
+      ) {
+        const oldestKey = workflowHistoryCache.keys().next().value;
+        if (oldestKey !== undefined) workflowHistoryCache.delete(oldestKey);
+      }
+      workflowHistoryCache.set(dir, { signature: sig.signature, tasks });
+      return tasks;
+    });
 
   return {
     delegateReadTextFileToClient: false,

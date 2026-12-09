@@ -100,7 +100,12 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   `writeStagedPayload()` 之后被杀死且从未返回响应，Daemon 无从得知 `fileName`，
   该 `0600` 文件会留在 `0700` 暂存目录中，直到 `bridge.shutdown()` 删除整个目录。
   暴露面仅限同 UID，且以 Daemon 生命周期为上界；此处刻意不引入按龄清扫，因为
-  超时分支没有可操作的 ref，而目录级清扫会与进行中的恢复竞争。
+  超时分支没有可操作的 ref，而目录级清扫会与进行中的恢复竞争。收据不匹配分支
+  的清理是 await 后才抛出错误，调用方看到拒绝时文件已删除。
+- `SameHostStagingManager.cleanup()` 对尚未落定的创建选择放弃而非 await：
+  `bridge.shutdown()` 在 `Promise.allSettled` 中等待 cleanup，卡死的 `TMPDIR`
+  不能让 shutdown 永不返回并泄漏子进程。若创建最终完成，disposed 分支仍会
+  删除该目录。
 
 ### 2. 同机热附着本地直读 Transcript 与零负载 `flushOnly` 屏障
 
@@ -121,6 +126,9 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   `max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS)`——该路径会初始化回放
   `Config` 并访问工作区文件系统；超时对外表现为
   `transcript_snapshot_unavailable`（`-32010`），让客户端重新锚定而不是误判会话不存在。
+- `flushOnly` 屏障自身的超时同样映射为
+  `transcript_snapshot_unavailable`（`-32010`），子进程卡死不会对外表现为
+  不透明的 `-32603` 内部错误。
 - 回放的工具元数据来自带缓存的轻量只读 `Config`
   （`acquireLightweightTranscriptReplayConfig`，lenient 标志与
   `QwenAgent.getTranscriptReplayConfig` 一致）。缓存按 LRU 最多保留 32 个
@@ -145,6 +153,13 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   序列化并过滤子进程上报的 `deletedWorkflowRunIds` 墓碑、与活跃/未落盘
   workflow 按 `id` 去重、截断 `MAX_RETAINED_SNAPSHOTS` 后按 `startTime` 排序，
   输出与 `buildSessionTasksStatus` 完全一致。
+- 本地直读受 `LOCAL_WORKFLOW_HISTORY_TIMEOUT_MS`（60 秒）约束，与它所替代的
+  通道 RPC 的预算一致；超时以 `workflow_history_timeout` 拒绝，而不是让约 4 秒
+  一次的 tasks 轮询及其背后的 HTTP 请求在卡死挂载上无限挂起。
+- 子进程每次轮询最多上报 `MAX_REPORTED_WORKFLOW_TOMBSTONES`（64）条删除墓碑，
+  且取最近的一批——只有它们可能与目录读取竞争。会话会保留历史上所有删除 id，
+  全量上报会让该轮询载荷单调增长；更早的删除在磁盘上已不存在，而 Daemon 会
+  重新读取磁盘。
 
 ### 4. `EventBus` 超大帧内存留存有界化
 

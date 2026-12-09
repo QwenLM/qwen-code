@@ -9683,7 +9683,7 @@ export function createSessionControlPlane(
         try {
           assertEngineReceipt(state, engine);
         } catch (error) {
-          void discardStagedLoadReplayState(state, sameHostStaging.getDir());
+          await discardStagedLoadReplayState(state, sameHostStaging.getDir());
           restoreLifecycle.phase = 'abandoned';
           restoreChannel.pendingRestoreIds.delete(req.sessionId);
           restoreChannel.client.markRestoreAbandoned(req.sessionId);

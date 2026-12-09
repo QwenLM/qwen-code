@@ -250,6 +250,7 @@ export function createSameHostStagingManager(
 ): SameHostStagingManager {
   let dir: string | undefined;
   let pending: Promise<string> | undefined;
+  let creationSettled = false;
   let disposed = false;
 
   return {
@@ -259,6 +260,7 @@ export function createSameHostStagingManager(
         if (!pending) {
           pending = createSameHostStagingDir().then(
             async (created) => {
+              creationSettled = true;
               if (disposed) {
                 await cleanupSameHostStagingDir(created);
                 throw new Error('Same-host staging disposed during creation');
@@ -267,6 +269,7 @@ export function createSameHostStagingManager(
               return created;
             },
             (err) => {
+              creationSettled = true;
               pending = undefined;
               throw err;
             },
@@ -294,7 +297,10 @@ export function createSameHostStagingManager(
       pending = undefined;
       const created = dir;
       dir = undefined;
-      if (inFlight) {
+      // A creation that never settles (hung TMPDIR) must not pin shutdown:
+      // `bridge.shutdown()` awaits this in Promise.allSettled. The disposed
+      // branch above removes the directory if the creation ever completes.
+      if (inFlight && creationSettled) {
         const resolved = await inFlight.catch(() => undefined);
         if (resolved) await cleanupSameHostStagingDir(resolved);
       }

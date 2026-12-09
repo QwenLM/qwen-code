@@ -42,12 +42,22 @@ export async function requestSessionTranscriptPageWithLocalRead(params: {
   const { req, readLocal } = params;
   if (!readLocal || req.flushOnly) return params.viaChannel(req);
   if (req.cursor === undefined && params.isLive(req.sessionId)) {
-    await params.viaChannel({
-      sessionId: req.sessionId,
-      direction: 'backward',
-      limit: 1,
-      flushOnly: true,
-    });
+    try {
+      await params.viaChannel({
+        sessionId: req.sessionId,
+        direction: 'backward',
+        limit: 1,
+        flushOnly: true,
+      });
+    } catch (err) {
+      // A wedged child must not surface as an opaque internal error: the
+      // barrier is a freshness step, so its expiry means the same
+      // "re-anchor later" as an expired local read.
+      if (err instanceof BridgeTimeoutError) {
+        throw snapshotUnavailable(req.sessionId);
+      }
+      throw err;
+    }
   }
   return readLocalTranscriptPageBounded(
     readLocal,
@@ -71,15 +81,19 @@ export async function readLocalTranscriptPageBounded(
     );
   } catch (err) {
     if (err instanceof BridgeTimeoutError) {
-      throw new RequestError(
-        -32010,
-        `Transcript snapshot is unavailable for session ${req.sessionId}`,
-        {
-          errorKind: 'transcript_snapshot_unavailable',
-          sessionId: req.sessionId,
-        },
-      );
+      throw snapshotUnavailable(req.sessionId);
     }
     throw err;
   }
+}
+
+function snapshotUnavailable(sessionId: string): RequestError {
+  return new RequestError(
+    -32010,
+    `Transcript snapshot is unavailable for session ${sessionId}`,
+    {
+      errorKind: 'transcript_snapshot_unavailable',
+      sessionId,
+    },
+  );
 }
