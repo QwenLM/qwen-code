@@ -1217,6 +1217,13 @@ export class ExtensionManager {
     onCommitted?: ExtensionCommitCallback,
   ): Promise<ExtensionStoreMutationResult> {
     const extension = this.findExtensionById(extensionId);
+    if (extension.versionSlot) {
+      this.findWorkspaceExtensionById(
+        extensionId,
+        this.workspaceDir,
+        this.storeSnapshot,
+      );
+    }
     const endMutation = this.beginMutation('setExtensionDefaultActivation');
     try {
       const snapshot = await this.extensionStore.setDefaultActivation(
@@ -1265,7 +1272,14 @@ export class ExtensionManager {
     activation: InitialExtensionActivation,
     onCommitted?: ExtensionCommitCallback,
   ): Promise<ExtensionStoreMutationResult> {
-    const extension = this.findExtensionById(extensionId);
+    const extension =
+      activation.scope === 'workspace'
+        ? this.findWorkspaceExtensionById(
+            extensionId,
+            activation.workspacePath,
+            this.storeSnapshot,
+          )
+        : this.findExtensionById(extensionId);
     const endMutation = this.beginMutation('setExtensionActivationScope');
     try {
       const snapshot = await this.extensionStore.setActivationScope(
@@ -1412,6 +1426,8 @@ export class ExtensionManager {
       if (selectedId !== extensionId) {
         throw new Error(`Extension with id ${extensionId} does not exist.`);
       }
+    } else if (extension.versionSlot) {
+      throw new Error(`Extension with id ${extensionId} does not exist.`);
     }
     return extension;
   }
@@ -3184,13 +3200,17 @@ export class ExtensionManager {
       signal?.throwIfAborted();
       try {
         const sourceBeforeConversion = localSourcePath;
-        const { extensionDir, originSource, externalContent } =
-          await convertCompatibleExtension(
-            sourceBeforeConversion,
-            installMetadata.pluginName,
-            installMetadata.networkPolicy,
-            signal,
-          );
+        const {
+          extensionDir,
+          originSource,
+          externalContent,
+          contentSourceDir,
+        } = await convertCompatibleExtension(
+          sourceBeforeConversion,
+          installMetadata.pluginName,
+          installMetadata.networkPolicy,
+          signal,
+        );
         signal?.throwIfAborted();
 
         if (extensionDir !== sourceBeforeConversion) {
@@ -3243,9 +3263,9 @@ export class ExtensionManager {
           initialActivation.scope === 'workspace' &&
           initialActivation.versioned === true;
         if (useVersionedSlot) {
-          // Hash the content actually installed (the converted plugin), not
-          // the marketplace root it was selected from: sibling plugins must
-          // not change this plugin's identity.
+          // Hash the isolated pre-conversion plugin source (not the marketplace
+          // root and not converted manifests with per-install hook paths) so
+          // sibling plugins and temp paths never alter a plugin's identity.
           const contentHash =
             installMetadata.type === 'local' ||
             installMetadata.type === 'archive-url' ||
@@ -3254,7 +3274,10 @@ export class ExtensionManager {
               installMetadata.credentialPersistence !== 'stored' &&
               installMetadata.type !== 'snapshot')
               ? await computeDirectoryContentHash(
-                  externalContent ? localSourcePath : sourceBeforeConversion,
+                  contentSourceDir ??
+                    (externalContent
+                      ? localSourcePath
+                      : sourceBeforeConversion),
                   skipSymlinks,
                 )
               : undefined;

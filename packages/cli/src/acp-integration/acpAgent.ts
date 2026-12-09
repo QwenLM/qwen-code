@@ -16572,7 +16572,7 @@ class QwenAgent implements Agent {
         const extensionManager = new ExtensionManager({
           workspaceDir: settingsCwd,
           isWorkspaceTrusted:
-            isWorkspaceTrusted(settings.merged).isTrusted ?? true,
+            isWorkspaceTrusted(settings.merged).isTrusted === true,
           locale: getCurrentLanguage(),
         });
         await extensionManager.refreshCache();

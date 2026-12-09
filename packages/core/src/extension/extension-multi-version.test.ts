@@ -718,11 +718,23 @@ describe('single-store multi-version extensions', () => {
     await expect(
       mgrB.clearExtensionWorkspaceActivation(v2.id, wsA),
     ).rejects.toThrow(missing);
+    await expect(
+      mgrB.setExtensionActivationScope(v2.id, {
+        scope: 'workspace',
+        workspacePath: wsA,
+      }),
+    ).rejects.toThrow(missing);
+
+    const mgrA = await makeManager(wsA);
+    await expect(
+      mgrA.setExtensionDefaultActivation(v2.id, 'disabled'),
+    ).rejects.toThrow(missing);
 
     const afterRejects = await mgrB.getExtensionStoreSnapshot();
     const slot = afterRejects.extensions[v2.id]!;
     expect(slot.skillWorkspaceOverrides ?? {}).toEqual({});
     expect(Object.values(slot.workspaceOverrides)).not.toContain('disabled');
+    expect(Object.keys(slot.workspaceOverrides)).toHaveLength(1);
 
     // The owning workspace keeps its mutation path.
     const committed = await mgrB.setExtensionSkillStates(v2.id, wsB, [
@@ -731,5 +743,136 @@ describe('single-store multi-version extensions', () => {
     expect(
       Object.values(committed.extensions[v2.id]?.skillWorkspaceOverrides ?? {}),
     ).toEqual([{ demo: false }]);
+  });
+
+  it('keeps relative marketplace plugin identity stable across sibling edits and hook-bearing copies', async () => {
+    const { root, sourcesDir, versionsDir, wsA, wsB, makeManager } =
+      await setupHarness();
+    const wsC = path.join(root, 'ws-c');
+    await fs.mkdir(wsC, { recursive: true });
+
+    const writeMarketplace = async (dir: string, barText: string) => {
+      await fs.mkdir(path.join(dir, '.claude-plugin'), { recursive: true });
+      await fs.mkdir(path.join(dir, 'plugins', 'foo', '.claude-plugin'), {
+        recursive: true,
+      });
+      await fs.mkdir(path.join(dir, 'plugins', 'foo', 'hooks'), {
+        recursive: true,
+      });
+      await fs.mkdir(path.join(dir, 'plugins', 'foo', 'scripts'), {
+        recursive: true,
+      });
+      await fs.mkdir(path.join(dir, 'plugins', 'bar', '.claude-plugin'), {
+        recursive: true,
+      });
+      await fs.writeFile(
+        path.join(dir, '.claude-plugin', 'marketplace.json'),
+        JSON.stringify({
+          name: 'demo-mp',
+          owner: { name: 'Owner', email: 'owner@example.com' },
+          plugins: [
+            {
+              name: 'foo',
+              version: '1.0.0',
+              source: './plugins/foo',
+              hooks: './hooks/hooks.json',
+            },
+            { name: 'bar', version: '1.0.0', source: './plugins/bar' },
+          ],
+        }),
+      );
+      await fs.writeFile(
+        path.join(dir, 'plugins', 'foo', '.claude-plugin', 'plugin.json'),
+        JSON.stringify({ name: 'foo', version: '1.0.0' }),
+      );
+      await fs.writeFile(
+        path.join(dir, 'plugins', 'foo', 'hooks', 'hooks.json'),
+        JSON.stringify({
+          hooks: {
+            SessionStart: [
+              {
+                hooks: [
+                  {
+                    type: 'command',
+                    command: '${CLAUDE_PLUGIN_ROOT}/scripts/run.sh',
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      );
+      await fs.writeFile(
+        path.join(dir, 'plugins', 'foo', 'scripts', 'run.sh'),
+        'echo ok\n',
+      );
+      await fs.writeFile(
+        path.join(dir, 'plugins', 'foo', 'README.md'),
+        'foo v1\n',
+      );
+      await fs.writeFile(
+        path.join(dir, 'plugins', 'bar', '.claude-plugin', 'plugin.json'),
+        JSON.stringify({ name: 'bar', version: '1.0.0' }),
+      );
+      await fs.writeFile(
+        path.join(dir, 'plugins', 'bar', 'README.md'),
+        barText,
+      );
+    };
+
+    const mpA = path.join(sourcesDir, 'mp-a');
+    const mpB = path.join(sourcesDir, 'mp-b');
+    await writeMarketplace(mpA, 'bar v1\n');
+    await writeMarketplace(mpB, 'bar different\n');
+
+    const mgrA = await makeManager(wsA);
+    const first = await installWorkspaceVersion(mgrA, wsA, {
+      type: 'local',
+      source: mpA,
+      pluginName: 'foo',
+    });
+
+    // Relative marketplace conversion must not leak a plugin<sha> dir into mpA.
+    expect(
+      (await fs.readdir(mpA)).filter((entry) => entry.startsWith('plugin')),
+    ).toEqual(['plugins']);
+
+    // Mutating sibling plugin `bar` in mpA must not change `foo`'s id or slot.
+    await fs.writeFile(
+      path.join(mpA, 'plugins', 'bar', 'README.md'),
+      'bar edited\n',
+    );
+    const mgrB = await makeManager(wsB);
+    const afterSiblingEdit = await installWorkspaceVersion(mgrB, wsB, {
+      type: 'local',
+      source: mpA,
+      pluginName: 'foo',
+    });
+    expect(afterSiblingEdit.id).toBe(first.id);
+    expect(afterSiblingEdit.versionSlot).toBe(first.versionSlot);
+
+    // Same hook-bearing `foo` installed from another path must reuse the slot.
+    const mgrC = await makeManager(wsC);
+    const fromCopy = await installWorkspaceVersion(mgrC, wsC, {
+      type: 'local',
+      source: mpB,
+      pluginName: 'foo',
+    });
+    expect(fromCopy.id).toBe(first.id);
+    expect(fromCopy.versionSlot).toBe(first.versionSlot);
+    expect(await fs.readdir(path.join(versionsDir, 'foo'))).toHaveLength(1);
+
+    // Changing `foo`'s own files produces a distinct version slot.
+    await fs.writeFile(
+      path.join(mpB, 'plugins', 'foo', 'README.md'),
+      'foo v2\n',
+    );
+    const changed = await installWorkspaceVersion(mgrC, wsC, {
+      type: 'local',
+      source: mpB,
+      pluginName: 'foo',
+    });
+    expect(changed.id).not.toBe(first.id);
+    expect(await fs.readdir(path.join(versionsDir, 'foo'))).toHaveLength(2);
   });
 });
