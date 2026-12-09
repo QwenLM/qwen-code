@@ -478,8 +478,11 @@ export function OpenTuiFooter({
                     onMouseUp={(event) => {
                       if (event.button !== MouseButton.LEFT) return;
                       // A selectable-text click starts a zero-length selection;
-                      // a drag leaves text. Only the former is a tap.
-                      if (renderer.getSelection?.()?.getSelectedText().trim()) {
+                      // any selected text, including whitespace, means a drag.
+                      if (
+                        (renderer.getSelection?.()?.getSelectedText() ?? '')
+                          .length > 0
+                      ) {
                         return;
                       }
                       onOpenEffort?.();

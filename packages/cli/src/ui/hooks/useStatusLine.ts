@@ -356,21 +356,21 @@ export function useStatusLineState(
   )
     ? getReasoningEffortsForConfig(config)
     : [];
+  // Derive the click target from the same debounced snapshot that renders the
+  // line. Reading the live config here makes the segment describe a tier the
+  // footer has not painted yet, so the two can disagree for one debounce.
   const reasoningSegment =
-    reasoningConfig &&
-    reasoningConfig.effort &&
+    presetData?.reasoning?.effort &&
     // The displayed tier must be one the picker can preselect. A toggle-only
     // model (empty ladder) or a stale tier outside a narrower ladder stays
     // inert instead of opening a picker that would persist row 0.
-    reasoningEfforts.includes(reasoningConfig.effort)
+    reasoningEfforts.includes(presetData.reasoning.effort)
       ? {
           text: formatModelWithReasoning(
-            currentModel
-              ? config.getModelsConfig().getModelDisplayName(currentModel)
-              : config.getModelDisplayName(),
-            reasoningConfig,
+            presetData.modelDisplayName,
+            presetData.reasoning,
           ),
-          effort: reasoningConfig.effort,
+          effort: presetData.reasoning.effort,
         }
       : undefined;
   const prevStateRef = useRef<{

@@ -557,6 +557,31 @@ describe('OpenTuiFooter', () => {
     expect(onOpenEffort).toHaveBeenCalledOnce();
   });
 
+  it('treats a whitespace-only selection as a drag', () => {
+    const onOpenEffort = vi.fn();
+    render(
+      <Footer
+        config={fakeConfig()}
+        streaming={false}
+        onOpenEffort={onOpenEffort}
+        statusLine={{
+          lines: ['qwen3-coder-plus high'],
+          useThemeColors: true,
+          respectUserColors: false,
+          hideContextIndicator: false,
+          reasoningSegment: {
+            text: 'qwen3-coder-plus high',
+            effort: 'high',
+          },
+        }}
+      />,
+    );
+
+    mocks.state.selectionText = ' ';
+    fireEvent.mouseUp(screen.getByText('high'), { button: 0 });
+    expect(onOpenEffort).not.toHaveBeenCalled();
+  });
+
   it('keeps the tier inert during a streaming turn', () => {
     render(
       <Footer

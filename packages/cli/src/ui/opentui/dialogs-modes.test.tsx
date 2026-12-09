@@ -1925,6 +1925,13 @@ describe('OpenTuiEffortDialog', () => {
     expect(screen.queryByText(/No effort configured/)).toBeNull();
   });
 
+  it('prefers the footer tier when the live tier differs', () => {
+    renderEffortDialog('high', undefined, false, 'max');
+
+    expect(isSelected('max — ')).toBe(true);
+    expect(isSelected('high — ')).toBe(false);
+  });
+
   it('reports a persistence failure instead of pretending it saved', () => {
     const harness = renderEffortDialog('max');
     harness.setValue.mockImplementationOnce(() => {

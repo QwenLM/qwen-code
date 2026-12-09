@@ -567,6 +567,44 @@ describe('useStatusLine', () => {
       });
     });
 
+    it('keeps the clickable segment on the rendered line until the debounce catches up', () => {
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: { effort: 'high' },
+      });
+      setStatusLineConfig({
+        type: 'preset',
+        items: ['model-with-reasoning'],
+      });
+      const { result, rerender } = renderHook(() => useStatusLine());
+
+      expect(result.current.lines).toEqual(['Test Model high']);
+      expect(result.current.reasoningSegment?.effort).toBe('high');
+
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: { effort: 'max' },
+      });
+      rerender();
+
+      // The line is still the debounced high tier, so the click target must
+      // describe that same line rather than the live max tier.
+      expect(result.current.lines).toEqual(['Test Model high']);
+      expect(result.current.reasoningSegment).toEqual({
+        text: 'Test Model high',
+        effort: 'high',
+      });
+
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(result.current.lines).toEqual(['Test Model max']);
+      expect(result.current.reasoningSegment).toEqual({
+        text: 'Test Model max',
+        effort: 'max',
+      });
+    });
+
     it('leaves a toggle-only model effort inert even with a stale tier', () => {
       mockConfig.getContentGeneratorConfig.mockReturnValue({
         contextWindowSize: 131072,

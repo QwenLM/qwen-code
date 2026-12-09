@@ -1237,6 +1237,15 @@ describe('OpenTuiApp shell wiring', () => {
     expect(mocks.state.footerProps?.['onOpenEffort']).toBeTypeOf('function');
   });
 
+  it('does not offer the footer effort picker over the statusline dialog', async () => {
+    renderApp({
+      streaming: false,
+      initialDialog: { dialog: 'statusline' },
+    });
+    await settle();
+    expect(mocks.state.footerProps?.['onOpenEffort']).toBeUndefined();
+  });
+
   it('opens the effort picker with the footer source when idle', async () => {
     renderApp({ streaming: false });
     await settle();
