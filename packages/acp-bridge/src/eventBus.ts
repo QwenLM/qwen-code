@@ -743,6 +743,7 @@ export class EventBus {
       this.oversizedExpiryTargetId = undefined;
       if (!this.closed) {
         this.evictExpiredOversizedEntries();
+        this.rescheduleOversizedExpiryTimer();
       }
     }, delayMs);
     this.oversizedExpiryTimer.unref?.();

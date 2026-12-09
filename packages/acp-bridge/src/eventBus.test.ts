@@ -2876,5 +2876,40 @@ describe('EventBus', () => {
         vi.useRealTimers();
       }
     });
+
+    it('re-arms the oversized expiry timer if a timer fires 1ms early relative to Date.now()', () => {
+      vi.useFakeTimers();
+      try {
+        let wallNow = 10_000;
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallNow);
+        const bus = new EventBus(100, 10, undefined, {
+          oversizedFrameThresholdBytes: 1024,
+          maxOversizedRingBytes: 1024 * 1024,
+          oversizedFrameRetentionMs: 5_000,
+        });
+
+        bus.publish({ type: 'big', data: 'z'.repeat(2048) });
+        expect(vi.getTimerCount()).toBe(1);
+
+        // Simulate libuv waking 1ms before wall-clock Date.now() reaches TTL.
+        wallNow = 14_999;
+        vi.advanceTimersByTime(5_000);
+        // Frame is not yet expired, AND timer must still be re-armed (not dropped!).
+        expect(bus.retentionSnapshot().ringCount).toBe(1);
+        expect(vi.getTimerCount()).toBe(1);
+
+        // 1ms later wall clock crosses TTL and the re-armed timer evicts it.
+        wallNow = 15_000;
+        vi.advanceTimersByTime(1);
+        expect(bus.retentionSnapshot().ringCount).toBe(0);
+        expect(bus.retentionSnapshot().ringBytes).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+
+        bus.close();
+        nowSpy.mockRestore();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

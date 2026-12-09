@@ -30,7 +30,7 @@ type LocalTranscriptDeps = {
 type LocalWorkflowDeps = {
   Storage: typeof import('@qwen-code/qwen-code-core/config/storage.js').Storage;
   listWorkflowSnapshotsInDir: typeof import('@qwen-code/qwen-code-core/agents/workflow-snapshot.js').listWorkflowSnapshotsInDir;
-  serializeWorkflowSnapshot: typeof import('../acp-integration/session/tasksSnapshot.js').serializeWorkflowSnapshot;
+  serializeWorkflowSnapshot: typeof import('@qwen-code/acp-bridge/sameHostStaging').serializeWorkflowSnapshot;
 };
 
 let transcriptDepsPromise: Promise<LocalTranscriptDeps> | undefined;
@@ -74,13 +74,11 @@ function loadLocalWorkflowDeps(): Promise<LocalWorkflowDeps> {
       const snapshotMod = await import(
         '@qwen-code/qwen-code-core/agents/workflow-snapshot.js'
       );
-      const tasksMod = await import(
-        '../acp-integration/session/tasksSnapshot.js'
-      );
+      const stagingMod = await import('@qwen-code/acp-bridge/sameHostStaging');
       return {
         Storage: storageMod.Storage,
         listWorkflowSnapshotsInDir: snapshotMod.listWorkflowSnapshotsInDir,
-        serializeWorkflowSnapshot: tasksMod.serializeWorkflowSnapshot,
+        serializeWorkflowSnapshot: stagingMod.serializeWorkflowSnapshot,
       };
     })();
   }
@@ -103,7 +101,7 @@ async function computeWorkflowDirSignature(
     entries.map(async (name) => {
       try {
         const stat = await fs.stat(path.join(dir, name), { bigint: true });
-        return `${name}:${stat.mtimeNs.toString()}:${stat.size.toString()}`;
+        return `${name}:${stat.ino.toString()}:${stat.mtimeNs.toString()}:${stat.size.toString()}`;
       } catch {
         return `${name}:missing`;
       }
@@ -161,7 +159,7 @@ export function createSameHostBridgeOptions(
 
   const readLocalTranscriptPage = async (
     req: BridgeSessionTranscriptPageRequest,
-    options?: { finalizeDangling?: boolean },
+    options?: { shouldFinalizeDangling?: () => boolean },
   ): Promise<BridgeSessionTranscriptPage> => {
     const deps = await loadLocalTranscriptDeps();
     const resolvedBaseDir =
@@ -175,6 +173,7 @@ export function createSameHostBridgeOptions(
           undefined,
           { allowPersistedIndexCache: isWorkspaceTrusted() },
         );
+        const finalizeBeforeRead = options?.shouldFinalizeDangling?.() ?? true;
         let page;
         try {
           page = await reader.readPage(req.sessionId, {
@@ -203,10 +202,11 @@ export function createSameHostBridgeOptions(
             req.sessionId,
           );
         }
+        const finalizeAfterRead = options?.shouldFinalizeDangling?.() ?? true;
         const replay = await deps.replayTranscriptRecordPage({
           sessionId: req.sessionId,
           page,
-          finalizeDangling: options?.finalizeDangling ?? true,
+          finalizeDangling: finalizeBeforeRead && finalizeAfterRead,
           encodeCursor: (state) =>
             deps.encodeSessionTranscriptCursor(state, workspaceCwd),
         });

@@ -22,7 +22,7 @@ import {
   readAgentMetaAsync,
   sanitizeFilenameComponent,
 } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
-import { snapshotArgsUnavailable } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
+import { serializeWorkflowSnapshot } from '@qwen-code/acp-bridge/sameHostStaging';
 import {
   nextCronJobFireMs,
   type CronJob,
@@ -280,76 +280,7 @@ function serializeWorkflowTask(
   };
 }
 
-export function serializeWorkflowSnapshot(
-  snapshot: WorkflowSnapshot,
-): ServeSessionWorkflowTaskStatus {
-  return {
-    kind: 'workflow',
-    id: snapshot.runId,
-    ...optionalField('parentSessionId', snapshot.parentSessionId),
-    isHistorical: true,
-    ...optionalField('argsOmitted', snapshot.argsOmitted),
-    // The daemon's own answer, so a client never offers a retry or rerun it
-    // would refuse. `args` itself stays off the wire: it can be 256 KiB, and
-    // it is the caller's data.
-    ...optionalField(
-      'argsUnavailable',
-      // `true as const`: the field is `true | undefined`, and a plain `true`
-      // in this position widens to `boolean`.
-      snapshotArgsUnavailable(snapshot) === undefined
-        ? undefined
-        : (true as const),
-    ),
-    ...optionalField('toolUseId', snapshot.toolUseId),
-    ...optionalField('workflowName', snapshot.workflowName),
-    ...optionalField(
-      'sourceRef',
-      snapshot.sourceRef && { ...snapshot.sourceRef },
-    ),
-    ...optionalField(
-      'workflowCalls',
-      snapshot.workflowCalls?.map((call) => ({ ...call })),
-    ),
-    ...optionalField('workflowCallsTruncated', snapshot.workflowCallsTruncated),
-    ...optionalField('sourceRunId', snapshot.sourceRunId),
-    ...optionalField('startMode', snapshot.startMode),
-    label:
-      snapshot.meta?.name ??
-      snapshot.workflowName ??
-      snapshot.description ??
-      snapshot.runId,
-    description:
-      snapshot.meta?.description ?? snapshot.description ?? snapshot.runId,
-    status: snapshot.status,
-    startTime: snapshot.startTime,
-    ...optionalField('endTime', snapshot.endTime),
-    runtimeMs: runtimeMs(snapshot, snapshot.endTime ?? snapshot.startTime),
-    isBackgrounded: false,
-    currentPhase: snapshot.phases.at(-1) ?? null,
-    phaseVisits: (snapshot.phaseVisits ?? []).map((visit) => ({ ...visit })),
-    ...optionalField('plannedPhases', plannedPhases(snapshot.meta)),
-    dispatches: (snapshot.dispatches ?? []).map((dispatch) => ({
-      ...dispatch,
-      dependsOn: [...dispatch.dependsOn],
-    })),
-    agentsDispatched: snapshot.agentsDispatched,
-    agentsCompleted: snapshot.agentsCompleted,
-    agentsRespawned: snapshot.agentsRespawned ?? 0,
-    ...optionalField(
-      'sizeWarning',
-      snapshot.sizeWarning ? { ...snapshot.sizeWarning } : undefined,
-    ),
-    tokensSpent: snapshot.tokensSpent,
-    tokenBudgetTotal: snapshot.tokenBudgetTotal,
-    recentLogs: [...snapshot.recentLogs],
-    ...optionalField(
-      'events',
-      snapshot.events?.map((event) => ({ ...event })),
-    ),
-    pendingApprovalCount: 0,
-    ...optionalField('error', snapshot.error),
-  };
-}
+export { serializeWorkflowSnapshot };
 
 function serializeSessionScheduledTask(
   job: CronJob,

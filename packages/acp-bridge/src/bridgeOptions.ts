@@ -612,7 +612,7 @@ export interface BridgeOptions {
    */
   readLocalTranscriptPage?: (
     req: BridgeSessionTranscriptPageRequest,
-    options?: { finalizeDangling?: boolean },
+    options?: { shouldFinalizeDangling?: () => boolean },
   ) => Promise<BridgeSessionTranscriptPage>;
   /**
    * Same-host optimization: read persisted historical workflow snapshots

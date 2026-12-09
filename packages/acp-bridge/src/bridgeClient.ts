@@ -3991,13 +3991,13 @@ export class BridgeClient implements Client {
       const stagingDir = this.getSameHostStagingDir?.();
       if (!stagingDir) {
         throw RequestError.invalidParams(
-          undefined,
+          { errorKind: 'staged_write_failed' },
           'Staged write metadata is not enabled for this client',
         );
       }
       if (params.content !== '') {
         throw RequestError.invalidParams(
-          undefined,
+          { errorKind: 'staged_write_failed' },
           'Staged write request must carry empty inline content',
         );
       }
@@ -4012,7 +4012,7 @@ export class BridgeClient implements Client {
         );
       } catch (err) {
         throw RequestError.invalidParams(
-          undefined,
+          { errorKind: 'staged_write_failed' },
           err instanceof Error ? err.message : String(err),
         );
       }

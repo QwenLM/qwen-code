@@ -192,6 +192,27 @@ describe('same-host staging helpers', () => {
         '0700',
       );
       await fs.chmod(dir, 0o700);
+
+      // Symlinked staging directory itself must be rejected.
+      const dirLink = path.join(outsideDir, 'stage-link');
+      await fs.symlink(dir, dirLink);
+      await expect(writeStagedPayload(dirLink, 'data', 'txt')).rejects.toThrow(
+        'not a regular directory',
+      );
+
+      // Named pipe (FIFO) must fail immediately via O_NONBLOCK without blocking.
+      const { execFileSync } = await import('node:child_process');
+      const fifoName = `${'3'.repeat(32)}.txt`;
+      const fifoPath = path.join(dir, fifoName);
+      execFileSync('mkfifo', ['-m', '600', fifoPath]);
+      await expect(
+        readAndUnlinkStagedPayload(
+          dir,
+          { v: 1, fileName: fifoName, byteLength: 0 },
+          'txt',
+          1024,
+        ),
+      ).rejects.toThrow('not a regular file');
     }
   });
 

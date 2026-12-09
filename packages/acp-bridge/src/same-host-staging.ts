@@ -8,7 +8,11 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { MAX_RETAINED_SNAPSHOTS } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
+import {
+  MAX_RETAINED_SNAPSHOTS,
+  snapshotArgsUnavailable,
+  type WorkflowSnapshot,
+} from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
 import {
   openNoFollow,
   readRangeAsync,
@@ -409,5 +413,90 @@ export function mergeLocalWorkflowHistoryTasks(
   return {
     ...status,
     tasks: mergedTasks,
+  };
+}
+
+function optionalField<K extends string, V>(
+  key: K,
+  value: V | undefined,
+): { [P in K]: V } | Record<string, never> {
+  return value !== undefined
+    ? ({ [key]: value } as { [P in K]: V })
+    : ({} as Record<string, never>);
+}
+
+function plannedPhasesFromMeta(
+  meta: WorkflowSnapshot['meta'] | undefined,
+): ServeSessionWorkflowTaskStatus['plannedPhases'] {
+  if (!meta?.phases?.length) return undefined;
+  return meta.phases.map(({ title, detail }) =>
+    detail === undefined ? { title } : { title, detail },
+  );
+}
+
+export function serializeWorkflowSnapshot(
+  snapshot: WorkflowSnapshot,
+): ServeSessionWorkflowTaskStatus {
+  const end = snapshot.endTime ?? snapshot.startTime;
+  return {
+    kind: 'workflow',
+    id: snapshot.runId,
+    ...optionalField('parentSessionId', snapshot.parentSessionId),
+    isHistorical: true,
+    ...optionalField('argsOmitted', snapshot.argsOmitted),
+    ...optionalField(
+      'argsUnavailable',
+      snapshotArgsUnavailable(snapshot) === undefined
+        ? undefined
+        : (true as const),
+    ),
+    ...optionalField('toolUseId', snapshot.toolUseId),
+    ...optionalField('workflowName', snapshot.workflowName),
+    ...optionalField(
+      'sourceRef',
+      snapshot.sourceRef && { ...snapshot.sourceRef },
+    ),
+    ...optionalField(
+      'workflowCalls',
+      snapshot.workflowCalls?.map((call) => ({ ...call })),
+    ),
+    ...optionalField('workflowCallsTruncated', snapshot.workflowCallsTruncated),
+    ...optionalField('sourceRunId', snapshot.sourceRunId),
+    ...optionalField('startMode', snapshot.startMode),
+    label:
+      snapshot.meta?.name ??
+      snapshot.workflowName ??
+      snapshot.description ??
+      snapshot.runId,
+    description:
+      snapshot.meta?.description ?? snapshot.description ?? snapshot.runId,
+    status: snapshot.status,
+    startTime: snapshot.startTime,
+    ...optionalField('endTime', snapshot.endTime),
+    runtimeMs: Math.max(0, end - snapshot.startTime),
+    isBackgrounded: false,
+    currentPhase: snapshot.phases.at(-1) ?? null,
+    phaseVisits: (snapshot.phaseVisits ?? []).map((visit) => ({ ...visit })),
+    ...optionalField('plannedPhases', plannedPhasesFromMeta(snapshot.meta)),
+    dispatches: (snapshot.dispatches ?? []).map((dispatch) => ({
+      ...dispatch,
+      dependsOn: [...dispatch.dependsOn],
+    })),
+    agentsDispatched: snapshot.agentsDispatched,
+    agentsCompleted: snapshot.agentsCompleted,
+    agentsRespawned: snapshot.agentsRespawned ?? 0,
+    ...optionalField(
+      'sizeWarning',
+      snapshot.sizeWarning ? { ...snapshot.sizeWarning } : undefined,
+    ),
+    tokensSpent: snapshot.tokensSpent,
+    tokenBudgetTotal: snapshot.tokenBudgetTotal,
+    recentLogs: [...snapshot.recentLogs],
+    ...optionalField(
+      'events',
+      snapshot.events?.map((event) => ({ ...event })),
+    ),
+    pendingApprovalCount: 0,
+    ...optionalField('error', snapshot.error),
   };
 }

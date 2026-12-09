@@ -8400,13 +8400,15 @@ export function createSessionControlPlane(
           flushOnly: true,
         });
       }
-      const afterFlush = byId.get(req.sessionId);
-      const finalizeDangling = !(
-        afterFlush?.promptActive ||
-        afterFlush?.goalTurnActive ||
-        !!afterFlush?.backgroundTurn
-      );
-      return opts.readLocalTranscriptPage(req, { finalizeDangling });
+      const shouldFinalizeDangling = () => {
+        const current = byId.get(req.sessionId);
+        return !(
+          current?.promptActive ||
+          current?.goalTurnActive ||
+          !!current?.backgroundTurn
+        );
+      };
+      return opts.readLocalTranscriptPage(req, { shouldFinalizeDangling });
     }
     return requestSessionTranscriptPageViaChannel(req);
   }
