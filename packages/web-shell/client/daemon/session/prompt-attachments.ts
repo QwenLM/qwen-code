@@ -14,20 +14,13 @@ import { extractHttpStatus } from './httpErrors.js';
 import {
   attachmentUriForName,
   daemonPromptImageToBlob,
+  imageAttachmentMimeType,
+  imageAttachmentName,
+  type normalizePromptImages,
   toDaemonPromptContent,
   withAttachmentTokens,
 } from './promptContent.js';
-
-export function imageAttachmentMimeType(mimeType: string): string {
-  return mimeType.split(';', 1)[0]?.trim().toLowerCase() || mimeType;
-}
-
-export function imageAttachmentName(mimeType: string): string {
-  const extension = imageAttachmentMimeType(mimeType)
-    .slice('image/'.length)
-    .split('+', 1)[0];
-  return `image.${extension === 'jpg' ? 'jpeg' : extension || 'img'}`;
-}
+import { takePastedImageAttachment } from '../../hooks/pasted-image-uploads.js';
 
 export class AttachmentUploadError extends Error {
   constructor(readonly reason: unknown) {
@@ -38,7 +31,7 @@ export class AttachmentUploadError extends Error {
 export async function promptContentWithUploadedAttachments(
   session: DaemonSessionClient,
   text: string,
-  images: ReadonlyArray<{ data: string; mimeType: string }>,
+  images: ReturnType<typeof normalizePromptImages>,
   files: ReadonlyArray<{
     name: string;
     data: Blob;
@@ -54,6 +47,13 @@ export async function promptContentWithUploadedAttachments(
   fileReferences: DaemonSessionAttachmentReference[];
 }> {
   if (discardAttachments) {
+    await removeUploadedAttachments(
+      session,
+      images.flatMap(({ image }) => {
+        const attachment = takePastedImageAttachment(image, session);
+        return attachment ? [attachment] : [];
+      }),
+    );
     return {
       content: toDaemonPromptContent(text),
       references: [],
@@ -80,15 +80,17 @@ export async function promptContentWithUploadedAttachments(
       fileReferences: [],
     };
   }
+  signal?.throwIfAborted();
   const results = await Promise.allSettled([
     ...uploadableImages.map(
       async (image) =>
-        await session.uploadAttachment(
+        takePastedImageAttachment(image.image, session) ??
+        (await session.uploadAttachment(
           daemonPromptImageToBlob(image),
           imageAttachmentName(image.mimeType),
           imageAttachmentMimeType(image.mimeType),
           signal,
-        ),
+        )),
     ),
     ...uploadableFiles.map(
       async (file) =>

@@ -25,7 +25,7 @@ import {
   getConversationRootPath,
   revalidateConversationRoot,
 } from './conversation-workspace.js';
-import { ConversationDirectoryIdentityError } from '../../utils/conversation-directory-identity.js';
+import { ConversationDirectoryIdentityError } from '@qwen-code/serve/support/utils/conversation-directory-identity.js';
 import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
 
 const plantOnExpectedInspect = vi.hoisted(() => ({ armed: false }));
@@ -37,11 +37,11 @@ vi.mock('node:os', async (importOriginal) => {
 });
 
 vi.mock(
-  '../../utils/conversation-directory-identity.js',
+  '@qwen-code/serve/support/utils/conversation-directory-identity.js',
   async (importOriginal) => {
     const actual =
       await importOriginal<
-        typeof import('../../utils/conversation-directory-identity.js')
+        typeof import('@qwen-code/serve/support/utils/conversation-directory-identity.js')
       >();
     return {
       ...actual,

@@ -34,6 +34,7 @@ import {
 } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { getActiveInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/config/config.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import type {
@@ -1412,6 +1413,9 @@ async function runPreparedHostedHarnessTextTurn(
           // already delivered content replays the request, and the RETRY
           // handling below retracts the orphaned prefix (#13319).
           retractDeliveredOutputOnRetry: true,
+          // The Turn route opened this span; without it core opens its own
+          // root and ends the route's span as cancelled.
+          interactionSpan: getActiveInteractionSpan(input.promptId),
           ...(input.prepareModel ||
           input.modelScope?.diagnosticsEnabled ||
           input.publicChildModelRoute ||
