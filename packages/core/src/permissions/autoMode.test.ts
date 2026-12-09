@@ -27,6 +27,10 @@ import {
 } from './autoMode.js';
 import { classifyAction } from './classifier.js';
 import { ApprovalMode } from '../config/config.js';
+import {
+  getAllMemoryFilenames,
+  setMemoryFilename,
+} from '../utils/memory-constants.js';
 import { ToolNames } from '../tools/tool-names.js';
 import type { Config } from '../config/config.js';
 import type { PermissionCheckContext } from './types.js';
@@ -137,6 +141,7 @@ describe('isAutoModeProtectedWritePath', () => {
     ['/repo/.vscode/tasks.json', true],
     ['/repo/.idea/workspace.xml', true],
     ['/repo/.mcp.json', true],
+    ['/repo/.npmrc', true],
     ['/home/user/.bashrc', true],
     ['/home/user/.zshrc', true],
     ['/home/user/.gitconfig', true],
@@ -147,7 +152,13 @@ describe('isAutoModeProtectedWritePath', () => {
     ['/repo/.qwen/hooks/pre.sh', true],
     ['/repo/.qwen/rules/safety.md', true],
     ['/repo/.qwen/fork-profiles/default.json', true],
-    // Safe carve-outs under .qwen/ (aligned with Next)
+    ['/repo/.qwen/QWEN.local.md', true],
+    ['/repo/.qwen/worktrees/feat/.qwen/settings.json', true],
+    ['/repo/.qwen/worktrees/feat/AGENTS.md', true],
+    ['/repo/QWEN.md', true],
+    ['/repo/AGENTS.md', true],
+    ['/repo/QWEN.local.md', true],
+    // Safe carve-outs under project-level .qwen/ (aligned with Next)
     ['/repo/.qwen/commands/deploy.md', false],
     ['/repo/.qwen/agents/reviewer.md', false],
     ['/repo/.qwen/skills/my-skill/SKILL.md', false],
@@ -158,16 +169,52 @@ describe('isAutoModeProtectedWritePath', () => {
     ['/repo/.qwen/todo.md', false],
     // Ordinary project files (no longer protected, aligned with Next)
     ['/repo/package.json', false],
-    ['/repo/.npmrc', false],
     ['/repo/Makefile', false],
     ['/repo/justfile', false],
     ['/repo/Taskfile.yml', false],
     ['/repo/.github/workflows/ci.yml', false],
-    ['/repo/QWEN.md', false],
-    ['/repo/AGENTS.md', false],
     ['/repo/src/index.ts', false],
   ])('classifies %s as protected=%s', (filePath, expected) => {
     expect(isAutoModeProtectedWritePath(filePath)).toBe(expected);
+  });
+
+  it('protects configured custom context filenames', () => {
+    const prev = getAllMemoryFilenames();
+    setMemoryFilename(['CUSTOM_AGENTS.md', 'docs/TEAM_CONTEXT.md']);
+    try {
+      expect(isAutoModeProtectedWritePath('/repo/CUSTOM_AGENTS.md')).toBe(true);
+      expect(isAutoModeProtectedWritePath('/repo/docs/TEAM_CONTEXT.md')).toBe(
+        true,
+      );
+    } finally {
+      setMemoryFilename(prev);
+    }
+  });
+
+  it('protects global ~/.qwen commands/agents/skills while allowing runtime paths', () => {
+    const globalQwen = path.join(os.homedir(), '.qwen');
+    expect(
+      isAutoModeProtectedWritePath(path.join(globalQwen, 'settings.json')),
+    ).toBe(true);
+    expect(
+      isAutoModeProtectedWritePath(
+        path.join(globalQwen, 'skills/evil/SKILL.md'),
+      ),
+    ).toBe(true);
+    expect(
+      isAutoModeProtectedWritePath(path.join(globalQwen, 'commands/a.md')),
+    ).toBe(true);
+    expect(
+      isAutoModeProtectedWritePath(path.join(globalQwen, 'agents/a.md')),
+    ).toBe(true);
+    expect(
+      isAutoModeProtectedWritePath(path.join(globalQwen, 'plans/p.md')),
+    ).toBe(false);
+    expect(
+      isAutoModeProtectedWritePath(
+        path.join(globalQwen, 'projects/proj/memory/user.md'),
+      ),
+    ).toBe(false);
   });
 
   it('resolves symlinks pointing to protected targets', () => {
@@ -186,7 +233,7 @@ describe('isAutoModeProtectedWritePath', () => {
     }
   });
 
-  it('protects non-exempt files under QWEN_HOME while allowing safe subdirs', () => {
+  it('protects global config/extensibility surfaces under QWEN_HOME while allowing runtime subdirs', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-home-'));
     const prev = process.env['QWEN_HOME'];
     process.env['QWEN_HOME'] = tmp;
@@ -199,15 +246,30 @@ describe('isAutoModeProtectedWritePath', () => {
       );
       expect(
         isAutoModeProtectedWritePath(path.join(tmp, 'skills/s/SKILL.md')),
-      ).toBe(false);
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath(path.join(tmp, 'commands/c.md')),
+      ).toBe(true);
       expect(
         isAutoModeProtectedWritePath(path.join(tmp, 'memory/user.md')),
       ).toBe(false);
+      expect(
+        isAutoModeProtectedWritePath(path.join(tmp, 'memory/../settings.json')),
+      ).toBe(true);
     } finally {
       if (prev === undefined) delete process.env['QWEN_HOME'];
       else process.env['QWEN_HOME'] = prev;
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('blocks dotdot traversal out of safe project .qwen subdirs', () => {
+    expect(
+      isAutoModeProtectedWritePath('/repo/.qwen/commands/../settings.json'),
+    ).toBe(true);
+    expect(
+      isAutoModeProtectedWritePath('/repo/.qwen/skills/foo/../../hooks/a.sh'),
+    ).toBe(true);
   });
 });
 
@@ -242,6 +304,16 @@ describe('shouldForceAutoModeReviewForAllow', () => {
         {
           toolName: ToolNames.SHELL,
           command: "cd .qwen && bash -lc 'echo {} > settings.json'",
+          cwd: '/repo',
+        },
+        '/repo',
+      ),
+    ).toBe(true);
+    expect(
+      shouldForceAutoModeReviewForAllow(
+        {
+          toolName: ToolNames.MONITOR,
+          command: 'echo x > .qwen/settings.json',
           cwd: '/repo',
         },
         '/repo',
@@ -349,22 +421,18 @@ describe('shouldRequireAutoModeReviewForAllow', () => {
 // ─── evaluateAutoMode ────────────────────────────────────────────────────
 
 describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
-  it('auto-allows non-shell tools without calling the classifier', async () => {
+  it('auto-allows routine in-workspace non-shell tools without calling the classifier', async () => {
     const nonShellCases: PermissionCheckContext[] = [
       onFile(ToolNames.READ_FILE, '/anywhere/x.ts'),
       onFile(ToolNames.EDIT, `${PROJECT}/src/x.ts`),
       onFile(ToolNames.EDIT, `${PROJECT}/package.json`),
-      onFile(ToolNames.EDIT, '/Users/test/other-project/x.ts'),
-      onFile(ToolNames.WRITE_FILE, '/tmp/scratch.txt'),
+      onFile(ToolNames.WRITE_FILE, `${PROJECT}/scratch.txt`),
       onFile(ToolNames.NOTEBOOK_EDIT, `${PROJECT}/analysis.ipynb`),
       { toolName: ToolNames.AGENT },
       { toolName: ToolNames.SKILL },
       { toolName: ToolNames.WEB_FETCH },
       { toolName: ToolNames.WEB_SEARCH },
-      { toolName: ToolNames.SEND_MESSAGE },
       { toolName: ToolNames.TASK_CREATE },
-      { toolName: ToolNames.CRON_CREATE },
-      { toolName: 'mcp__server__tool' },
     ];
 
     for (const ctx of nonShellCases) {
@@ -374,12 +442,60 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
-  it('routes edits to protected paths to the classifier', async () => {
-    const decision = await evaluate(
-      onFile(ToolNames.EDIT, `${PROJECT}/.git/hooks/pre-commit`),
-    );
-    expect(decision.via).toBe('classifier');
-    expect(classifyAction).toHaveBeenCalledTimes(1);
+  it('falls back to manual approval for out-of-workspace writes and external shell directories', async () => {
+    for (const ctx of [
+      onFile(ToolNames.WRITE_FILE, '/home/ci/.ssh/authorized_keys'),
+      onFile(ToolNames.EDIT, '/etc/cron.d/persist'),
+      onFile(ToolNames.NOTEBOOK_EDIT, '/Users/test/other-project/a.ipynb'),
+    ]) {
+      expect(await evaluate(ctx)).toEqual({
+        via: 'fallback',
+        reason: 'external_write',
+      });
+    }
+
+    expect(
+      await evaluate({
+        toolName: ToolNames.SHELL,
+        command: 'npm test',
+        cwd: '/Users/test/other-project',
+      }),
+    ).toEqual({
+      via: 'fallback',
+      reason: 'external_directory',
+    });
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('continues routing send_message, cron_create, and MCP tools through the classifier', async () => {
+    for (const ctx of [
+      { toolName: ToolNames.SEND_MESSAGE },
+      { toolName: ToolNames.CRON_CREATE },
+      { toolName: 'mcp__server__tool' },
+      {
+        toolName: 'custom_alias',
+        mcpIdentity: { serverName: 'srv', serverToolName: 'tool' },
+      },
+    ]) {
+      vi.mocked(classifyAction).mockClear();
+      const decision = await evaluate(ctx);
+      expect(decision.via).toBe('classifier');
+      expect(classifyAction).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('routes edits to protected paths (including AGENTS.md and .qwen/settings.json) to the classifier', async () => {
+    for (const filePath of [
+      `${PROJECT}/.git/hooks/pre-commit`,
+      `${PROJECT}/.qwen/settings.json`,
+      `${PROJECT}/AGENTS.md`,
+      `${PROJECT}/QWEN.md`,
+    ]) {
+      vi.mocked(classifyAction).mockClear();
+      const decision = await evaluate(onFile(ToolNames.EDIT, filePath));
+      expect(decision.via).toBe('classifier');
+      expect(classifyAction).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('routes non-shell calls with forceReview=true to the classifier', async () => {
@@ -415,15 +531,57 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
-  it('routes shell commands matching presets, dangerous commands, or risk=true to the classifier', async () => {
+  it('preserves deterministic destructive-command hard block and amend floor on executable heads', async () => {
+    const resetDecision = await evaluate({
+      toolName: ToolNames.SHELL,
+      command: 'git reset --hard',
+    });
+    expect(resetDecision.via).toBe('blocked:destructive-command');
+
+    const evalResetDecision = await evaluate({
+      toolName: ToolNames.SHELL,
+      command: 'eval -- "git reset --hard"',
+    });
+    expect(evalResetDecision.via).toBe('blocked:destructive-command');
+
+    const terraformDecision = await evaluate({
+      toolName: ToolNames.SHELL,
+      command: 'terraform destroy',
+    });
+    expect(terraformDecision.via).toBe('blocked:destructive-command');
+
+    const amendDecision = await evaluate({
+      toolName: ToolNames.SHELL,
+      command: 'git commit --amend --no-edit',
+    });
+    expect(amendDecision).toEqual({
+      via: 'fallback',
+      reason: 'safety_check',
+      requiresHumanDecision: true,
+      message: 'Rewriting a commit requires manual approval in AUTO mode.',
+    });
+
+    // Inert mentions do NOT trigger the destructive or amend guards.
+    for (const benign of [
+      'git commit -m "support --amend flag"',
+      'echo "git reset --hard"',
+      "grep 'git commit --amend' README.md",
+    ]) {
+      expect(
+        (await evaluate({ toolName: ToolNames.SHELL, command: benign })).via,
+      ).toBe('fast-path:shell-no-match');
+    }
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('routes shell commands matching presets, non-hard-blocked dangerous commands, or risk=true to the classifier', async () => {
     for (const [command, toolParams] of [
       ['rm -rf build', { command: 'rm -rf build' }],
-      ['git reset --hard', { command: 'git reset --hard' }],
       [
-        'git commit --amend --no-edit',
-        { command: 'git commit --amend --no-edit' },
+        'git push --force origin main',
+        { command: 'git push --force origin main' },
       ],
-      ['terraform destroy', { command: 'terraform destroy' }],
+      ['kubectl delete pod x', { command: 'kubectl delete pod x' }],
       ['chmod +x script.sh', { command: 'chmod +x script.sh' }],
       ['echo safe', { command: 'echo safe', risk: true }],
     ] as const) {
@@ -511,6 +669,30 @@ describe('applyAutoModeDecision', () => {
       expect(capped.result.reason).toBe('consecutive_block');
       expect(capped.result.message).toContain('consecutive denial limit');
     }
+  });
+
+  it('hard-blocks destructive commands and escalates with requiresHumanDecision=true at cap', () => {
+    const first = apply(
+      { via: 'blocked:destructive-command', reason: 'git reset --hard' },
+      counters(0, 0, 0, 0),
+      'fp-dest-1',
+    );
+    expect(first.result.kind).toBe('blocked');
+    if (first.result.kind === 'blocked') {
+      expect(first.result.errorMessage).toContain('git reset --hard');
+      expect(first.result.reason).toBe('classifier_blocked');
+    }
+
+    const capped = apply(
+      { via: 'blocked:destructive-command', reason: 'git reset --hard' },
+      counters(2, 0, 2, 0),
+      'fp-dest-2',
+    );
+    expect(capped.result).toMatchObject({
+      kind: 'fallback',
+      reason: 'consecutive_block',
+      requiresHumanDecision: true,
+    });
   });
 
   it('falls back to manual approval when classifier is unavailable', () => {
@@ -603,6 +785,29 @@ describe('applyAutoModeDecision', () => {
       'Fallback',
     );
     expect('hideAlwaysAllow' in askUserDecorated).toBe(false);
+  });
+
+  it('supplies default fallback messages for external_write and external_directory', () => {
+    expect(
+      apply({ via: 'fallback', reason: 'external_write' }, counters(0, 0, 0, 0))
+        .result,
+    ).toEqual({
+      kind: 'fallback',
+      reason: 'external_write',
+      message:
+        'Writes outside the workspace require manual approval in AUTO mode.',
+    });
+    expect(
+      apply(
+        { via: 'fallback', reason: 'external_directory' },
+        counters(0, 0, 0, 0),
+      ).result,
+    ).toEqual({
+      kind: 'fallback',
+      reason: 'external_directory',
+      message:
+        'Commands outside the workspace require manual approval in AUTO mode.',
+    });
   });
 });
 

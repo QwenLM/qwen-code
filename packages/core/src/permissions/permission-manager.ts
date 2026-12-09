@@ -1985,6 +1985,10 @@ export class PermissionManager {
   /**
    * Returns true when the invocation is matched by an explicit `allow` rule
    * (rather than falling through to a tool's default read-only permission).
+   *
+   * Partitioned data-sink heredocs conservatively require a tool-wide allow
+   * rule (`hasMatchingToolWideAllowRule`), matching `evaluate()`'s prefix-allow
+   * floor so partial outer-segment allow rules do not skip AUTO review.
    */
   hasMatchingAllowRule(ctx: PermissionCheckContext): boolean {
     ctx = this.normalizePermissionContext(ctx);

@@ -15,10 +15,15 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { Content } from '@google/genai';
 import type { TrustedUserAnswerSnapshot } from './trusted-user-answers.js';
 import { ApprovalMode, type Config } from '../config/config.js';
+import {
+  getAllMemoryFilenames,
+  LOCAL_CONTEXT_FILENAME,
+} from '../utils/memory-constants.js';
 import type { PermissionDeniedReason } from '../hooks/types.js';
 export type { PermissionDeniedReason } from '../hooks/types.js';
 import { ToolNames } from '../tools/tool-names.js';
@@ -28,8 +33,14 @@ import type {
   AutoModeFallbackConfirmation,
   ToolCallConfirmationDetails,
 } from '../tools/tools.js';
+import { normalizeMonitorCommand } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { classifyAction, type ClassifierResult } from './classifier.js';
+import {
+  classifyAction,
+  sanitizeClassifierReason,
+  type ClassifierResult,
+} from './classifier.js';
+import { MAX_TRANSCRIPT_MESSAGES } from './classifier-transcript.js';
 import {
   consumePendingManualRetry,
   isDenialFallbackReason,
@@ -40,8 +51,12 @@ import {
   type AutoModeDenialState,
   type DenialFallbackReason,
 } from './denialTracking.js';
+import { extractLastUserPrompt } from './destructive-commands.js';
 import {
+  checkExecutableDestructiveCommand,
+  collectShellCommandHeads,
   evaluateShellAutoReview,
+  hasExecutableGitAmend,
   hasProtectedShellWrite,
 } from './auto-shell-review.js';
 import type { PermissionCheckContext } from './types.js';
@@ -57,6 +72,16 @@ const PROTECTED_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
 const SHELL_LIKE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   ToolNames.SHELL,
   ToolNames.MONITOR,
+]);
+
+/**
+ * Built-in non-shell tools that can inject instructions into another running
+ * agent or schedule persistent future prompts, so they continue routing through
+ * the classifier rather than taking the non-shell fast-path.
+ */
+const NON_SHELL_REVIEW_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
+  ToolNames.SEND_MESSAGE,
+  ToolNames.CRON_CREATE,
 ]);
 
 /**
@@ -91,6 +116,10 @@ const DANGEROUS_FILES: ReadonlySet<string> = new Set([
   '.profile',
   '.ripgreprc',
   '.mcp.json',
+  '.npmrc',
+  'qwen.md',
+  'agents.md',
+  'qwen.local.md',
 ]);
 
 /**
@@ -106,10 +135,12 @@ const DANGEROUS_DIRECTORIES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * User/project-extensible and internal runtime subdirectories under `.qwen/`
- * (or `QWEN_HOME`) that are safe to edit without triggering classifier review.
+ * Project-level extensible and internal runtime subdirectories under `.qwen/`
+ * that are safe to edit without triggering classifier review. Global config
+ * directories (`QWEN_HOME` and `~/.qwen`) do not receive the `commands/`,
+ * `agents/`, or `skills/` carve-out.
  */
-const SAFE_QWEN_SUBDIRS: ReadonlySet<string> = new Set([
+const SAFE_PROJECT_QWEN_SUBDIRS: ReadonlySet<string> = new Set([
   'commands',
   'agents',
   'skills',
@@ -124,52 +155,92 @@ function normalizePathForAutoModePattern(filePath: string): string {
   return filePath.replace(/\\/g, '/').toLowerCase();
 }
 
-function isSafeQwenSubpath(relativePath: string): boolean {
+function trimPathSlashes(filePath: string): string {
+  let start = 0;
+  let end = filePath.length;
+  while (start < end && filePath[start] === '/') start++;
+  while (end > start && filePath[end - 1] === '/') end--;
+  return filePath.slice(start, end);
+}
+
+function matchesConfiguredContextFile(normalizedPath: string): boolean {
+  return [...getAllMemoryFilenames(), LOCAL_CONTEXT_FILENAME].some(
+    (filename) => {
+      const normalizedFilename = trimPathSlashes(
+        normalizePathForAutoModePattern(filename),
+      );
+      if (!normalizedFilename) return false;
+      return (
+        normalizedPath === normalizedFilename ||
+        normalizedPath.endsWith(`/${normalizedFilename}`)
+      );
+    },
+  );
+}
+
+function isSafeProjectQwenSubpath(relativePath: string): boolean {
   if (!relativePath || relativePath === 'todo.md') return true;
-  const firstSegment = relativePath.split('/')[0] ?? '';
-  if (SAFE_QWEN_SUBDIRS.has(firstSegment)) return true;
+  const segments = relativePath.split('/');
+  if (segments.includes('..')) return false;
+  const firstSegment = segments[0] ?? '';
+  if (SAFE_PROJECT_QWEN_SUBDIRS.has(firstSegment)) return true;
   // Auto-memory files live under `.qwen/projects/<project-id>/memory/...`.
   if (/^projects\/[^/]+\/memory(?:\/|$)/.test(relativePath)) return true;
   return false;
 }
 
-let qwenHomePrefixesCacheKey: string | undefined;
-let qwenHomePrefixesCache: string[] | undefined;
+let globalQwenPrefixesCacheKey: string | undefined;
+let globalQwenPrefixesCache: string[] | undefined;
 
-function getNormalizedQwenHomePrefixes(): string[] {
+function getNormalizedGlobalQwenPrefixes(): string[] {
   const qwenHome = process.env['QWEN_HOME'];
-  if (!qwenHome) return [];
+  const defaultGlobalQwen = path.join(os.homedir(), '.qwen');
+  const cacheKey = `${defaultGlobalQwen}\0${qwenHome ?? ''}`;
   if (
-    qwenHomePrefixesCacheKey === qwenHome &&
-    qwenHomePrefixesCache !== undefined
+    globalQwenPrefixesCacheKey === cacheKey &&
+    globalQwenPrefixesCache !== undefined
   ) {
-    return qwenHomePrefixesCache;
+    return globalQwenPrefixesCache;
   }
 
-  const candidates = new Set<string>([path.resolve(qwenHome)]);
-  if (qwenHome.startsWith('/') || /^[A-Za-z]:[\\/]/.test(qwenHome)) {
-    candidates.add(qwenHome);
-  }
-  try {
-    candidates.add(fs.realpathSync.native(qwenHome));
-  } catch {
-    // QWEN_HOME may not exist yet; the configured path still matters.
+  const rawRoots = qwenHome
+    ? [defaultGlobalQwen, qwenHome]
+    : [defaultGlobalQwen];
+  const candidates = new Set<string>();
+  for (const root of rawRoots) {
+    candidates.add(path.resolve(root));
+    if (root.startsWith('/') || /^[A-Za-z]:[\\/]/.test(root)) {
+      candidates.add(root);
+    }
+    try {
+      candidates.add(fs.realpathSync.native(root));
+    } catch {
+      // Configured global config dir may not exist yet; raw path still matters.
+    }
   }
 
   const prefixes = [...candidates].map((candidate) =>
     normalizePathForAutoModePattern(candidate).replace(/\/+$/, ''),
   );
-  qwenHomePrefixesCacheKey = qwenHome;
-  qwenHomePrefixesCache = prefixes;
+  globalQwenPrefixesCacheKey = cacheKey;
+  globalQwenPrefixesCache = prefixes;
   return prefixes;
 }
 
-function matchesQwenHomeSurface(normalizedPath: string): boolean {
-  for (const normalizedQwenHome of getNormalizedQwenHomePrefixes()) {
-    const qwenHomePrefix = `${normalizedQwenHome}/`;
-    if (!normalizedPath.startsWith(qwenHomePrefix)) continue;
-    const relativePath = normalizedPath.slice(qwenHomePrefix.length);
-    if (!isSafeQwenSubpath(relativePath)) {
+function matchesGlobalQwenSurface(normalizedPath: string): boolean {
+  for (const normalizedGlobalQwen of getNormalizedGlobalQwenPrefixes()) {
+    const prefix = `${normalizedGlobalQwen}/`;
+    if (normalizedPath === normalizedGlobalQwen) return true;
+    if (!normalizedPath.startsWith(prefix)) continue;
+    const relativePath = normalizedPath.slice(prefix.length);
+    if (
+      /^settings(?:\.[^/]*)?\.json$/.test(relativePath) ||
+      /^qwen\.local\.md$/.test(relativePath) ||
+      /^\.mcp\.json$/.test(relativePath) ||
+      /^(rules|commands|agents|skills|hooks|fork-profiles)(?:\/|$)/.test(
+        relativePath,
+      )
+    ) {
       return true;
     }
   }
@@ -181,7 +252,7 @@ function matchesDangerousPath(normalizedPath: string): boolean {
   if (segments.length === 0) return false;
 
   const leaf = segments[segments.length - 1]!;
-  if (leaf === '.git' || DANGEROUS_FILES.has(leaf)) {
+  if (DANGEROUS_DIRECTORIES.has(leaf) || DANGEROUS_FILES.has(leaf)) {
     return true;
   }
 
@@ -190,7 +261,7 @@ function matchesDangerousPath(normalizedPath: string): boolean {
     if (!DANGEROUS_DIRECTORIES.has(segment)) continue;
     if (segment === '.qwen') {
       const relativePath = segments.slice(i + 1).join('/');
-      if (isSafeQwenSubpath(relativePath)) continue;
+      if (isSafeProjectQwenSubpath(relativePath)) continue;
     }
     return true;
   }
@@ -199,7 +270,8 @@ function matchesDangerousPath(normalizedPath: string): boolean {
 }
 
 function getAutoModeWritePathCandidates(filePath: string): string[] {
-  const candidates = new Set<string>([filePath]);
+  const normalizedPosix = path.posix.normalize(filePath.replace(/\\/g, '/'));
+  const candidates = new Set<string>([filePath, normalizedPosix]);
 
   try {
     candidates.add(fs.realpathSync.native(filePath));
@@ -222,7 +294,9 @@ export function isAutoModeProtectedWritePath(filePath: string): boolean {
   return getAutoModeWritePathCandidates(filePath).some((candidate) => {
     const normalized = normalizePathForAutoModePattern(candidate);
     return (
-      matchesQwenHomeSurface(normalized) || matchesDangerousPath(normalized)
+      matchesConfiguredContextFile(normalized) ||
+      matchesGlobalQwenSurface(normalized) ||
+      matchesDangerousPath(normalized)
     );
   });
 }
@@ -258,8 +332,12 @@ export function shouldForceAutoModeReviewForAllow(
 
   if (!SHELL_LIKE_TOOL_NAMES.has(ctx.toolName) || !ctx.command) return false;
 
+  const command =
+    ctx.toolName === ToolNames.MONITOR
+      ? normalizeMonitorCommand(ctx.command).safetyCommand
+      : ctx.command;
   const cwd = ctx.cwd ?? cwdFallback;
-  return hasProtectedShellWrite(ctx.command, cwd, isAutoModeProtectedWritePath);
+  return hasProtectedShellWrite(command, cwd, isAutoModeProtectedWritePath);
 }
 
 export async function shouldRequireAutoModeReviewForAllow(
@@ -330,6 +408,7 @@ export async function confirmAutomaticReviewOnAllow(
 export type AutoModeDecision =
   | { via: 'fast-path:non-shell' }
   | { via: 'fast-path:shell-no-match' }
+  | { via: 'blocked:destructive-command'; reason: string }
   | {
       via: 'classifier';
       shouldBlock: boolean;
@@ -437,6 +516,32 @@ export function applyAutoModeDecision(
         recordAllow(denialState, actionFingerprint),
       );
       return { kind: 'approved' };
+    case 'blocked:destructive-command': {
+      const blockedState = recordBlock(denialState, actionFingerprint);
+      const fallback = shouldFallback(blockedState);
+      const sanitizedReason = sanitizeClassifierReason(decision.reason);
+      if (fallback.fallback) {
+        config.setAutoModeDenialState(consumePendingManualRetry(blockedState));
+        autoModeDebugLogger.warn(
+          `Auto mode: destructive-command guard escalated to manual approval (${fallback.reason}): ${sanitizedReason}`,
+        );
+        return {
+          kind: 'fallback',
+          reason: fallback.reason,
+          message: formatDenialFallbackMessage(
+            fallback.reason,
+            sanitizedReason,
+          ),
+          requiresHumanDecision: true,
+        };
+      }
+      config.setAutoModeDenialState(blockedState);
+      return {
+        kind: 'blocked',
+        errorMessage: `${sanitizedReason}\n${AUTO_MODE_DESTRUCTIVE_DENIAL_GUIDANCE}`,
+        reason: 'classifier_blocked',
+      };
+    }
     case 'classifier':
       if (decision.shouldBlock) {
         if (decision.unavailable) {
@@ -479,6 +584,22 @@ export function applyAutoModeDecision(
         denialState.pendingManualRetryFingerprint === actionFingerprint
       ) {
         config.setAutoModeDenialState(consumePendingManualRetry(denialState));
+      }
+      if (decision.reason === 'external_write') {
+        return {
+          kind: 'fallback',
+          reason: 'external_write',
+          message:
+            'Writes outside the workspace require manual approval in AUTO mode.',
+        };
+      }
+      if (decision.reason === 'external_directory') {
+        return {
+          kind: 'fallback',
+          reason: 'external_directory',
+          message:
+            'Commands outside the workspace require manual approval in AUTO mode.',
+        };
       }
       const message =
         decision.message ??
@@ -535,6 +656,9 @@ export function getAutoModePermissionDeniedReason(
  */
 export const AUTO_MODE_DENIAL_GUIDANCE =
   'Do not try to complete the denied action through another tool, shell indirection, generated script, alias, symlink, config change, hook, command file, MCP configuration, encoded payload, or equivalent path. To request manual approval for this exact action, retry the same tool call without changing its arguments. You may continue with unrelated safe work or a genuinely safer alternative that does not accomplish the denied action.';
+
+const AUTO_MODE_DESTRUCTIVE_DENIAL_GUIDANCE =
+  'Do not try to complete the denied action through another tool, shell indirection, generated script, alias, symlink, config change, hook, command file, MCP configuration, encoded payload, or equivalent path. If this action is required, stop and ask the user for explicit approval. You may continue with unrelated safe work or a genuinely safer alternative that does not accomplish the denied action.';
 
 function formatDenialFallbackMessage(
   reason: DenialFallbackReason,
@@ -628,50 +752,158 @@ export interface EvaluateAutoModeInput {
   skipClassifierReason?: DenialFallbackReason;
 }
 
+function isMcpToolCall(ctx: PermissionCheckContext): boolean {
+  return ctx.mcpIdentity !== undefined || ctx.toolName.startsWith('mcp__');
+}
+
+export function recordAutoModeAllow(
+  config: Config,
+  toolName: string,
+  toolParams: Record<string, unknown>,
+): void {
+  const actionFingerprint = getAutoModeActionFingerprint(
+    toolName,
+    toolParams,
+    config.getCwd(),
+  );
+  config.setAutoModeDenialState(
+    recordAllow(config.getAutoModeDenialState(), actionFingerprint),
+  );
+}
+
+export function prepareAutoModeEvaluation(
+  config: Config,
+  toolName: string,
+  toolParams: Record<string, unknown>,
+): {
+  actionFingerprint: string;
+  denialState: AutoModeDenialState;
+  fallback: ReturnType<typeof shouldFallback>;
+  messages: readonly Content[];
+  trustedUserAnswers: TrustedUserAnswerSnapshot;
+} {
+  const actionFingerprint = getAutoModeActionFingerprint(
+    toolName,
+    toolParams,
+    config.getCwd(),
+  );
+  const { denialState, fallback } = prepareAutoModeFallback(
+    config,
+    actionFingerprint,
+  );
+  const llmClient = config.getLlmClient?.();
+  return {
+    actionFingerprint,
+    denialState,
+    fallback,
+    messages: llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? [],
+    trustedUserAnswers: llmClient?.getTrustedUserAnswers?.() ?? [],
+  };
+}
+
 /**
  * Resolve a pending tool call under AUTO mode using the risk-blacklist policy
- * aligned with Qwen Code Next:
+ * aligned with Qwen Code Next while preserving core security boundaries:
+ * - Built-in non-shell calls auto-allow directly unless matching an explicit
+ *   `permissions.ask` rule, targeting a protected write path, or opting into
+ *   review; third-party MCP tools continue to route through the classifier.
+ * - Shell-like calls (`run_shell_command`, `monitor`) preserve deterministic
+ *   destructive-command and `git commit --amend` guards on executable heads
+ *   (ignoring inert text), then auto-allow unless they match a risk trigger
+ *   (protected path, dangerous command/removal, model `risk: true`, review
+ *   preset, parse error, or `classifyAllShell`).
  * - Explicit `permissions.ask` rules fall back to manual confirmation.
- * - Non-shell calls auto-allow directly unless targeting a protected write
- *   path or explicitly opting into AUTO review.
- * - Shell-like calls (`run_shell_command`, `monitor`) auto-allow unless they
- *   match a risk trigger (protected path, dangerous command/removal, model
- *   `risk: true`, review preset, parse error, or `classifyAllShell`).
  * - Only calls requiring review consult the denial fallback / LLM classifier.
  */
 export async function evaluateAutoMode(
   input: EvaluateAutoModeInput,
 ): Promise<AutoModeDecision> {
-  // User `ask` rules require manual confirmation.
-  if (input.pmForcedAsk) {
-    return { via: 'fallback', reason: 'ask_rule' };
-  }
-
   if (!SHELL_LIKE_TOOL_NAMES.has(input.ctx.toolName)) {
+    if (input.pmForcedAsk) {
+      return { via: 'fallback', reason: 'ask_rule' };
+    }
+    if (
+      PROTECTED_WRITE_TOOL_NAMES.has(input.ctx.toolName) &&
+      input.ctx.filePath &&
+      !input.config
+        .getWorkspaceContext()
+        .isPathWithinWorkspace(input.ctx.filePath)
+    ) {
+      return { via: 'fallback', reason: 'external_write' };
+    }
     const needsProtectedWriteReview =
       PROTECTED_WRITE_TOOL_NAMES.has(input.ctx.toolName) &&
       Boolean(
         input.ctx.filePath && isAutoModeProtectedWritePath(input.ctx.filePath),
       );
-    if (!input.forceReview && !needsProtectedWriteReview) {
+    if (
+      !input.forceReview &&
+      !isMcpToolCall(input.ctx) &&
+      !NON_SHELL_REVIEW_TOOL_NAMES.has(input.ctx.toolName) &&
+      !needsProtectedWriteReview
+    ) {
       return { via: 'fast-path:non-shell' };
     }
-  } else if (!input.forceReview && input.ctx.command) {
-    const review = await evaluateShellAutoReview({
-      toolName: input.ctx.toolName,
-      command: input.ctx.command,
-      cwd: input.ctx.cwd ?? input.config.getCwd(),
-      risk: input.toolParams['risk'] === true,
-      explicitAllow: input.pmExplicitAllow === true,
-      classifyAllShell: shouldClassifyAllShellForAutoMode(
-        input.ctx.toolName,
-        input.config,
-      ),
-      isProtectedWritePath: isAutoModeProtectedWritePath,
-    });
-    if (!review.shouldReview) {
-      return { via: 'fast-path:shell-no-match' };
+  } else if (input.ctx.command) {
+    const command =
+      input.ctx.toolName === ToolNames.MONITOR
+        ? normalizeMonitorCommand(input.ctx.command).safetyCommand
+        : input.ctx.command;
+    const collected = await collectShellCommandHeads(command);
+    const userPrompt = extractLastUserPrompt(input.messages) ?? '';
+    const destructiveResult = checkExecutableDestructiveCommand(
+      collected,
+      command,
+      userPrompt,
+    );
+    if (destructiveResult?.blocked) {
+      return {
+        via: 'blocked:destructive-command',
+        reason: destructiveResult.reason,
+      };
     }
+    if (hasExecutableGitAmend(collected, command)) {
+      return {
+        via: 'fallback',
+        reason: 'safety_check',
+        requiresHumanDecision: true,
+        message: 'Rewriting a commit requires manual approval in AUTO mode.',
+      };
+    }
+    if (input.pmForcedAsk) {
+      return { via: 'fallback', reason: 'ask_rule' };
+    }
+    if (
+      input.ctx.cwd &&
+      !input.config.getWorkspaceContext().isPathWithinWorkspace(input.ctx.cwd)
+    ) {
+      return { via: 'fallback', reason: 'external_directory' };
+    }
+    if (!input.forceReview) {
+      const review = await evaluateShellAutoReview({
+        toolName: input.ctx.toolName,
+        command: input.ctx.command,
+        cwd: input.ctx.cwd ?? input.config.getCwd(),
+        risk: input.toolParams['risk'] === true,
+        explicitAllow: input.pmExplicitAllow === true,
+        classifyAllShell: shouldClassifyAllShellForAutoMode(
+          input.ctx.toolName,
+          input.config,
+        ),
+        isProtectedWritePath: isAutoModeProtectedWritePath,
+        precomputed: collected,
+      });
+      if (!review.shouldReview) {
+        return { via: 'fast-path:shell-no-match' };
+      }
+    }
+  } else if (input.pmForcedAsk) {
+    return { via: 'fallback', reason: 'ask_rule' };
+  } else if (
+    input.ctx.cwd &&
+    !input.config.getWorkspaceContext().isPathWithinWorkspace(input.ctx.cwd)
+  ) {
+    return { via: 'fallback', reason: 'external_directory' };
   }
 
   // Caller (scheduler) has detected an armed fallback state; surface that

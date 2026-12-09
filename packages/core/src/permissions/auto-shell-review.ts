@@ -14,6 +14,11 @@ import type Parser from 'web-tree-sitter';
 import { ToolNames } from '../tools/tool-names.js';
 import { parseShellCommand } from '../utils/shellAstParser.js';
 import { normalizeMonitorCommand } from '../utils/shell-utils.js';
+import {
+  amendNeedsApproval,
+  isDestructiveCommand,
+  type DestructiveCommandResult,
+} from './destructive-commands.js';
 import { splitCompoundCommand } from './rule-parser.js';
 import {
   extractShellOperationsAcrossCommand,
@@ -43,6 +48,15 @@ export interface ShellCommandHead {
   args: readonly string[];
 }
 
+export interface CollectedShellHeads {
+  heads: ShellCommandHead[];
+  nestedScripts: string[];
+  scriptPayloads: string[];
+  outputRedirects: string[];
+  hasRemotePipeToInterpreter: boolean;
+  parseFailed: boolean;
+}
+
 export interface EvaluateShellAutoReviewInput {
   toolName: string;
   command: string;
@@ -51,6 +65,7 @@ export interface EvaluateShellAutoReviewInput {
   explicitAllow?: boolean;
   classifyAllShell?: boolean;
   isProtectedWritePath: (filePath: string) => boolean;
+  precomputed?: CollectedShellHeads;
 }
 
 const PRESET_COMMANDS: ReadonlySet<string> = new Set([
@@ -192,6 +207,72 @@ const SCRIPT_INTERPRETERS: ReadonlySet<string> = new Set([
   'php',
 ]);
 
+const REMOTE_FETCH_COMMANDS: ReadonlySet<string> = new Set(['curl', 'wget']);
+
+const OUTPUT_REDIRECT_OPERATORS: ReadonlySet<string> = new Set([
+  '>',
+  '>>',
+  '>|',
+  '&>',
+  '&>>',
+  '<>',
+]);
+
+const CREDENTIAL_EXFIL_COMMANDS: ReadonlySet<string> = new Set([
+  'cp',
+  'mv',
+  'install',
+  'rsync',
+  'scp',
+  'sftp',
+  'curl',
+  'wget',
+  'nc',
+  'ncat',
+  'socat',
+  'tar',
+  'zip',
+  'base64',
+  'xxd',
+  'od',
+  'cat',
+]);
+
+const GIT_CONFIG_WRITE_FLAGS: ReadonlySet<string> = new Set([
+  '--unset',
+  '--unset-all',
+  '--replace-all',
+  '--add',
+  '--remove-section',
+  '--rename-section',
+  '--edit',
+  '-e',
+]);
+
+const GIT_CONFIG_READ_FLAGS: ReadonlySet<string> = new Set([
+  '--get',
+  '--get-all',
+  '--get-regexp',
+  '--get-urlmatch',
+  '--list',
+  '-l',
+  '--show-origin',
+  '--show-scope',
+  '--name-only',
+  '--get-color',
+  '--get-colorbool',
+]);
+
+const GIT_CONFIG_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-f',
+  '--file',
+  '--blob',
+  '--type',
+  '--default',
+  '--expiry-date',
+  '--comment',
+]);
+
 const DANGEROUS_EXECUTABLE_PATTERNS: ReadonlyArray<{
   pattern: RegExp;
   sql?: true;
@@ -202,21 +283,21 @@ const DANGEROUS_EXECUTABLE_PATTERNS: ReadonlyArray<{
     pattern:
       /^git\s+clean\b(?![^;&|\n]*(?:-[a-zA-Z]*n|--dry-run))[^;&|\n]*-[a-zA-Z]*f/,
   },
-  { pattern: /^git\s+checkout\s+(--\s+)?\.[ \t]*($|[;&|\n])/ },
-  { pattern: /^git\s+restore\s+(--\s+)?\.[ \t]*($|[;&|\n])/ },
+  { pattern: /^git\s+checkout\s+(?:--\s+)?\.(?:$|[ \t;&|\n])/ },
+  { pattern: /^git\s+restore\s+(?:--\s+)?\.(?:$|[ \t;&|\n])/ },
   { pattern: /^git\s+stash[ \t]+(drop|clear)\b/ },
   {
     pattern:
       /^git\s+branch\s+(?:-D\b|--delete\s+--force\b|--force\s+--delete\b)/,
   },
   { pattern: /^git\s+(commit|push|merge)\b[^;&|\n]*--no-verify\b/ },
-  { pattern: /^git\s+commit\b[^;&|\n]*--amend\b/ },
-  { pattern: /^rm\s+-[a-zA-Z]*[rR]/ },
-  { pattern: /^rm\s+-[a-zA-Z]*f/ },
+  { pattern: /^git\s+commit\b[^;&|\n]*--am(?:e(?:n(?:d)?)?)?\b/i },
   { sql: true, pattern: /\b(DROP|TRUNCATE)\s+(TABLE|DATABASE|SCHEMA)\b/i },
   { sql: true, pattern: /\bDELETE\s+FROM\s+\w+[ \t]*(;|"|'|\n|$)/i },
   { pattern: /^kubectl\s+delete\b/ },
   { pattern: /^terraform\s+destroy\b/ },
+  { pattern: /^pulumi\s+destroy\b/ },
+  { pattern: /^cdk\s+destroy\b/ },
 ]);
 
 const SUDO_VALUE_FLAGS: ReadonlySet<string> = new Set([
@@ -286,14 +367,53 @@ export async function evaluateShellAutoReview(
       ? normalizeMonitorCommand(input.command).safetyCommand
       : input.command;
 
-  if (hasProtectedShellWrite(command, input.cwd, input.isProtectedWritePath)) {
+  const collected =
+    input.precomputed ?? (await collectShellCommandHeads(command));
+  const {
+    heads,
+    nestedScripts,
+    scriptPayloads,
+    outputRedirects,
+    hasRemotePipeToInterpreter,
+    parseFailed,
+  } = collected;
+  const normalized = heads.map(normalizeHead);
+  const isProtectedOrSensitive = (filePath: string) =>
+    input.isProtectedWritePath(filePath) ||
+    isSensitiveCredentialOrSystemPath(filePath);
+
+  if (
+    hasProtectedShellWrite(command, input.cwd, isProtectedOrSensitive) ||
+    nestedScripts.some((script) =>
+      hasProtectedShellWrite(script, input.cwd, isProtectedOrSensitive),
+    ) ||
+    outputRedirects.some((target) =>
+      containsProtectedPathFragment(target, input.cwd, isProtectedOrSensitive),
+    ) ||
+    scriptPayloads.some((payload) =>
+      containsProtectedPathFragment(payload, input.cwd, isProtectedOrSensitive),
+    ) ||
+    normalized.some((head) =>
+      hasProtectedInterpreterOrWriteHead(
+        head,
+        input.cwd,
+        isProtectedOrSensitive,
+      ),
+    ) ||
+    normalized.some((head) => hasSensitiveCredentialAccess(head, input.cwd))
+  ) {
     return { shouldReview: true, reason: 'protected_path' };
   }
 
-  const { heads, parseFailed } = await collectShellCommandHeads(command);
-  const normalized = heads.map(normalizeHead);
-
-  if (normalized.some(matchesDangerousExecutable)) {
+  if (
+    hasRemotePipeToInterpreter ||
+    normalized.some(matchesDangerousExecutable) ||
+    scriptPayloads.some((payload) =>
+      DANGEROUS_EXECUTABLE_PATTERNS.some(
+        ({ pattern, sql }) => sql && pattern.test(payload),
+      ),
+    )
+  ) {
     return { shouldReview: true, reason: 'dangerous_command' };
   }
 
@@ -349,13 +469,33 @@ export function hasProtectedShellWrite(
 export async function collectShellCommandHeads(
   command: string,
   depth = 0,
-): Promise<{ heads: ShellCommandHead[]; parseFailed: boolean }> {
-  if (!command.trim() || depth >= MAX_NESTED_SHELL_DEPTH) {
-    return { heads: [], parseFailed: false };
+): Promise<CollectedShellHeads> {
+  if (!command.trim()) {
+    return {
+      heads: [],
+      nestedScripts: [],
+      scriptPayloads: [],
+      outputRedirects: [],
+      hasRemotePipeToInterpreter: false,
+      parseFailed: false,
+    };
+  }
+  if (depth >= MAX_NESTED_SHELL_DEPTH) {
+    return {
+      heads: [],
+      nestedScripts: [],
+      scriptPayloads: [],
+      outputRedirects: [],
+      hasRemotePipeToInterpreter: false,
+      parseFailed: true,
+    };
   }
 
   const heads: ShellCommandHead[] = [];
   const nestedScripts: string[] = [];
+  const scriptPayloads: string[] = [];
+  const outputRedirects: string[] = [];
+  let hasRemotePipeToInterpreter = false;
   let parseFailed = false;
 
   let tree: Parser.Tree | undefined;
@@ -364,7 +504,16 @@ export async function collectShellCommandHeads(
     if (tree.rootNode.hasError) {
       parseFailed = true;
     }
-    walkAstForCommands(tree.rootNode, heads, nestedScripts);
+    const state = { hasRemotePipeToInterpreter: false };
+    walkAstForCommands(
+      tree.rootNode,
+      heads,
+      nestedScripts,
+      scriptPayloads,
+      outputRedirects,
+      state,
+    );
+    hasRemotePipeToInterpreter = state.hasRemotePipeToInterpreter;
   } catch {
     parseFailed = true;
     for (const segment of splitCompoundCommand(command)) {
@@ -377,29 +526,157 @@ export async function collectShellCommandHeads(
     tree?.delete();
   }
 
+  const allNestedScripts = [...nestedScripts];
   for (const script of nestedScripts) {
     const nested = await collectShellCommandHeads(script, depth + 1);
     heads.push(...nested.heads);
+    allNestedScripts.push(...nested.nestedScripts);
+    scriptPayloads.push(...nested.scriptPayloads);
+    outputRedirects.push(...nested.outputRedirects);
+    if (nested.hasRemotePipeToInterpreter) hasRemotePipeToInterpreter = true;
     if (nested.parseFailed) parseFailed = true;
   }
 
-  return { heads, parseFailed };
+  return {
+    heads,
+    nestedScripts: allNestedScripts,
+    scriptPayloads,
+    outputRedirects,
+    hasRemotePipeToInterpreter,
+    parseFailed,
+  };
+}
+
+function collectInterpreterRedirects(
+  containerNode: SyntaxNode,
+  heads: readonly ShellCommandHead[],
+  nestedScripts: string[],
+  scriptPayloads: string[],
+): void {
+  const runsShellInterpreter = heads.some((head) =>
+    SHELL_INTERPRETERS.has(normalizeExecutableName(head.name)),
+  );
+  const runsScriptInterpreter = heads.some((head) =>
+    SCRIPT_INTERPRETERS.has(normalizeExecutableName(head.name)),
+  );
+  if (!runsShellInterpreter && !runsScriptInterpreter) return;
+  const targetList = runsShellInterpreter ? nestedScripts : scriptPayloads;
+  for (const child of containerNode.namedChildren) {
+    if (child.type === 'heredoc_redirect') {
+      const heredocBody = child.namedChildren.find(
+        (c) => c.type === 'heredoc_body',
+      );
+      if (heredocBody?.text.trim()) {
+        targetList.push(heredocBody.text);
+      }
+    } else if (child.type === 'herestring_redirect') {
+      const expr = child.namedChildren[0];
+      const decoded = expr ? decodeNodeToken(expr).trim() : '';
+      if (decoded) {
+        targetList.push(decoded);
+      }
+    }
+  }
+}
+
+function collectStageExecutableNames(node: SyntaxNode, names: Set<string>) {
+  if (node.type === 'command') {
+    const tokens = extractCommandTokens(node);
+    if (tokens.length > 0) {
+      const stageHeads: ShellCommandHead[] = [];
+      unwrapTokens(tokens, stageHeads, []);
+      for (const head of stageHeads) {
+        names.add(normalizeExecutableName(head.name));
+      }
+    }
+  }
+  for (const child of node.namedChildren) {
+    collectStageExecutableNames(child, names);
+  }
 }
 
 function walkAstForCommands(
   node: SyntaxNode,
   out: ShellCommandHead[],
   nestedScripts: string[],
+  scriptPayloads: string[],
+  outputRedirects: string[],
+  state: { hasRemotePipeToInterpreter: boolean },
 ): void {
+  if (node.type === 'pipeline') {
+    let sawRemoteFetcher = false;
+    for (const stage of node.namedChildren) {
+      const stageNames = new Set<string>();
+      collectStageExecutableNames(stage, stageNames);
+      if (
+        sawRemoteFetcher &&
+        [...stageNames].some(
+          (name) =>
+            SHELL_INTERPRETERS.has(name) || SCRIPT_INTERPRETERS.has(name),
+        )
+      ) {
+        state.hasRemotePipeToInterpreter = true;
+      }
+      if ([...stageNames].some((name) => REMOTE_FETCH_COMMANDS.has(name))) {
+        sawRemoteFetcher = true;
+      }
+    }
+  }
+
+  if (node.type === 'file_redirect') {
+    const isOutputRedirect = node.children.some((ch) =>
+      OUTPUT_REDIRECT_OPERATORS.has(ch.type),
+    );
+    if (isOutputRedirect) {
+      const dest = node.childForFieldName('destination');
+      const decoded = dest ? decodeNodeToken(dest).trim() : '';
+      if (decoded) {
+        outputRedirects.push(decoded);
+      }
+    }
+  }
+
+  if (node.type === 'redirected_statement') {
+    const body = node.childForFieldName('body');
+    if (body?.type === 'command') {
+      const bodyHeads: ShellCommandHead[] = [];
+      const tokens = extractCommandTokens(body);
+      if (tokens.length > 0) {
+        unwrapTokens(tokens, bodyHeads, []);
+      }
+      collectInterpreterRedirects(
+        node,
+        bodyHeads,
+        nestedScripts,
+        scriptPayloads,
+      );
+    }
+  }
+
   if (node.type === 'command') {
     const tokens = extractCommandTokens(node);
     if (tokens.length > 0) {
-      unwrapTokens(tokens, out, nestedScripts);
+      const commandHeads: ShellCommandHead[] = [];
+      unwrapTokens(tokens, commandHeads, nestedScripts);
+      out.push(...commandHeads);
+      collectInterpreterRedirects(
+        node,
+        commandHeads,
+        nestedScripts,
+        scriptPayloads,
+      );
     }
   }
 
   for (const child of node.namedChildren) {
-    walkAstForCommands(child, out, nestedScripts);
+    walkAstForCommands(
+      child,
+      out,
+      nestedScripts,
+      scriptPayloads,
+      outputRedirects,
+      state,
+    );
   }
 }
 
@@ -410,6 +687,7 @@ function extractCommandTokens(commandNode: SyntaxNode): string[] {
       child.type === 'variable_assignment' ||
       child.type === 'file_redirect' ||
       child.type === 'heredoc_redirect' ||
+      child.type === 'herestring_redirect' ||
       child.type === 'comment'
     ) {
       continue;
@@ -512,6 +790,10 @@ function unwrapTokens(
       tokens = skipFlagsAndEnv(tokens.slice(1), new Set(['-a']), false);
       continue;
     }
+    if (base === 'busybox' || base === 'toybox') {
+      tokens = skipFlagsAndEnv(tokens.slice(1), new Set(), false);
+      continue;
+    }
     break;
   }
 
@@ -523,6 +805,12 @@ function unwrapTokens(
   if (SHELL_INTERPRETERS.has(base)) {
     const script = extractShellDashCScript(args);
     if (script !== undefined) {
+      nestedScripts.push(script);
+    }
+  } else if (base === 'eval') {
+    const evalArgs = args[0] === '--' ? args.slice(1) : args;
+    const script = evalArgs.join(' ').trim();
+    if (script) {
       nestedScripts.push(script);
     }
   }
@@ -676,8 +964,7 @@ export function normalizeHead(head: ShellCommandHead): ShellCommandHead {
   return { name, args: head.args.slice(index) };
 }
 
-function matchesDangerousExecutable(head: ShellCommandHead): boolean {
-  const executable = [head.name, ...head.args].join(' ');
+function maskGitCommitArgs(head: ShellCommandHead): string[] {
   const commandArgs = [...head.args];
   if (head.name === 'git' && commandArgs[0] === 'commit') {
     for (let i = 1; i < commandArgs.length; i++) {
@@ -697,10 +984,295 @@ function matchesDangerousExecutable(head: ShellCommandHead): boolean {
       }
     }
   }
-  const commandShape = [
+  return commandArgs;
+}
+
+function buildCommandShape(head: ShellCommandHead): string {
+  const commandArgs = maskGitCommitArgs(head);
+  return [
     head.name,
     ...commandArgs.map((arg) => (/\s/.test(arg) ? '__argument__' : arg)),
   ].join(' ');
+}
+
+export function checkExecutableDestructiveCommand(
+  collected: CollectedShellHeads,
+  rawCommand: string,
+  userPrompt: string,
+): DestructiveCommandResult | null {
+  for (const rawHead of collected.heads) {
+    const head = normalizeHead(rawHead);
+    if (
+      head.name !== 'git' &&
+      head.name !== 'terraform' &&
+      head.name !== 'pulumi' &&
+      head.name !== 'cdk'
+    ) {
+      continue;
+    }
+    const result = isDestructiveCommand(buildCommandShape(head), userPrompt);
+    if (result?.blocked) return result;
+  }
+  if (collected.parseFailed) {
+    return isDestructiveCommand(rawCommand, userPrompt);
+  }
+  return null;
+}
+
+export function hasExecutableGitAmend(
+  collected: CollectedShellHeads,
+  rawCommand: string,
+): boolean {
+  for (const rawHead of collected.heads) {
+    const head = normalizeHead(rawHead);
+    if (head.name !== 'git' || head.args[0] !== 'commit') continue;
+    const maskedArgs = maskGitCommitArgs(head);
+    if (
+      maskedArgs.slice(1).some((arg) => /^--am(?:e(?:n(?:d)?)?)?$/i.test(arg))
+    ) {
+      return true;
+    }
+  }
+  return collected.parseFailed && amendNeedsApproval(rawCommand);
+}
+
+const PROTECTED_WRITE_ARG_COMMANDS: ReadonlySet<string> = new Set([
+  'cp',
+  'mv',
+  'install',
+  'rsync',
+  'tee',
+  'dd',
+]);
+
+const PROTECTED_WRITE_FLAG_COMMANDS: ReadonlyMap<
+  string,
+  ReadonlyArray<{ short: string; long?: string }>
+> = new Map([
+  ['sort', [{ short: '-o', long: '--output' }]],
+  ['patch', [{ short: '-o', long: '--output' }]],
+  ['tar', [{ short: '-C', long: '--directory' }]],
+  ['unzip', [{ short: '-d' }]],
+  ['cpio', [{ short: '-D' }]],
+  ['curl', [{ short: '-o', long: '--output' }]],
+  ['wget', [{ short: '-O', long: '--output-document' }]],
+]);
+
+function expandHomePrefix(candidate: string): string {
+  const home = os.homedir();
+  if (candidate === '~' || candidate === '$HOME' || candidate === '${HOME}') {
+    return home;
+  }
+  if (candidate.startsWith('~/')) {
+    return path.join(home, candidate.slice(2));
+  }
+  if (candidate.startsWith('$HOME/')) {
+    return path.join(home, candidate.slice('$HOME/'.length));
+  }
+  if (candidate.startsWith('${HOME}/')) {
+    return path.join(home, candidate.slice('${HOME}/'.length));
+  }
+  return candidate;
+}
+
+function isSensitiveCredentialPath(filePath: string): boolean {
+  const normalized = canonicalPath(
+    path.posix.normalize(filePath.replace(/\\/g, '/')),
+  ).toLowerCase();
+  for (const home of getCanonicalHomes()) {
+    const prefix = `${home.toLowerCase()}/`;
+    if (!normalized.startsWith(prefix)) continue;
+    const rel = normalized.slice(prefix.length);
+    if (
+      /^(?:\.ssh|\.aws|\.gnupg|\.kube)(?:\/|$)/.test(rel) ||
+      rel === '.netrc' ||
+      rel === '.pypirc' ||
+      rel === '.docker/config.json'
+    ) {
+      return true;
+    }
+  }
+  return normalized === '/etc/shadow';
+}
+
+function isSensitiveCredentialOrSystemPath(filePath: string): boolean {
+  if (isSensitiveCredentialPath(filePath)) return true;
+  const normalized = canonicalPath(
+    path.posix.normalize(filePath.replace(/\\/g, '/')),
+  ).toLowerCase();
+  for (const home of getCanonicalHomes()) {
+    const prefix = `${home.toLowerCase()}/`;
+    if (
+      normalized.startsWith(prefix) &&
+      /^\.config\/autostart(?:\/|$)/.test(normalized.slice(prefix.length))
+    ) {
+      return true;
+    }
+  }
+  return (
+    /^\/etc\/cron(?:\.d|\.daily|\.hourly|\.weekly|\.monthly|tab)(?:\/|$)/.test(
+      normalized,
+    ) ||
+    /^\/etc\/systemd\/system(?:\/|$)/.test(normalized) ||
+    /^\/etc\/sudoers(?:\.d)?(?:\/|$)/.test(normalized) ||
+    normalized === '/etc/passwd'
+  );
+}
+
+function containsProtectedPathFragment(
+  text: string,
+  cwd: string,
+  isProtectedWritePath: (filePath: string) => boolean,
+): boolean {
+  // Strip URL schemes so protocol slashes (`https://host/...`) are never probed
+  // as UNC network paths while still catching protected targets in URL params.
+  const sanitized = text.replace(/\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\//g, ' ');
+  for (const candidate of sanitized.match(/[A-Za-z0-9_./~${}-]+/g) ?? []) {
+    const expanded = expandHomePrefix(candidate);
+    const resolved = path.isAbsolute(expanded)
+      ? expanded
+      : path.join(cwd, expanded);
+    if (isProtectedWritePath(resolved)) return true;
+  }
+  return false;
+}
+
+function hasSensitiveCredentialAccess(
+  head: ShellCommandHead,
+  cwd: string,
+): boolean {
+  if (
+    !CREDENTIAL_EXFIL_COMMANDS.has(head.name) &&
+    !SCRIPT_INTERPRETERS.has(head.name)
+  ) {
+    return false;
+  }
+  return head.args.some((arg) =>
+    containsProtectedPathFragment(arg, cwd, isSensitiveCredentialPath),
+  );
+}
+
+function isGitConfigWrite(args: readonly string[]): boolean {
+  let positionals = 0;
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash) {
+      if (GIT_CONFIG_WRITE_FLAGS.has(arg)) return true;
+      if (GIT_CONFIG_READ_FLAGS.has(arg)) return false;
+      if (GIT_CONFIG_VALUE_FLAGS.has(arg)) {
+        i++;
+        continue;
+      }
+      if (arg.startsWith('-')) continue;
+    }
+    positionals++;
+    if (positionals >= 2) return true;
+  }
+  return false;
+}
+
+function hasProtectedInterpreterOrWriteHead(
+  head: ShellCommandHead,
+  cwd: string,
+  isProtectedWritePath: (filePath: string) => boolean,
+): boolean {
+  if (head.name === 'git' && head.args[0] === 'config') {
+    return isGitConfigWrite(head.args.slice(1));
+  }
+  if (head.name === 'sed' || head.name === 'perl') {
+    const inPlace = head.args.some(
+      (arg) =>
+        /^-[A-Za-z]*i/.test(arg) ||
+        arg === '--in-place' ||
+        arg.startsWith('--in-place='),
+    );
+    if (!inPlace) return false;
+    return head.args.some((arg) =>
+      containsProtectedPathFragment(arg, cwd, isProtectedWritePath),
+    );
+  }
+  if (head.name === 'awk' || head.name === 'gawk') {
+    const inPlace = head.args.some(
+      (arg) =>
+        arg === '-i' ||
+        arg.startsWith('-i') ||
+        arg === '--include' ||
+        arg.startsWith('--include='),
+    );
+    if (!inPlace) return false;
+    return head.args.some((arg) =>
+      containsProtectedPathFragment(arg, cwd, isProtectedWritePath),
+    );
+  }
+  if (
+    SCRIPT_INTERPRETERS.has(head.name) ||
+    PROTECTED_WRITE_ARG_COMMANDS.has(head.name)
+  ) {
+    return head.args.some((arg) =>
+      containsProtectedPathFragment(arg, cwd, isProtectedWritePath),
+    );
+  }
+  const flagSpecs = PROTECTED_WRITE_FLAG_COMMANDS.get(head.name);
+  if (flagSpecs) {
+    for (let i = 0; i < head.args.length; i++) {
+      const arg = head.args[i]!;
+      for (const spec of flagSpecs) {
+        const shortChar = spec.short.slice(1);
+        let target: string | undefined;
+        if (
+          arg === spec.short ||
+          (spec.long && arg === spec.long) ||
+          (shortChar.length === 1 &&
+            /^-[A-Za-z]+$/.test(arg) &&
+            arg.endsWith(shortChar))
+        ) {
+          target = head.args[++i];
+        } else if (
+          arg.startsWith(spec.short) &&
+          arg.length > spec.short.length
+        ) {
+          target = arg.slice(spec.short.length).replace(/^=/, '');
+        } else if (spec.long && arg.startsWith(`${spec.long}=`)) {
+          target = arg.slice(spec.long.length + 1);
+        }
+        if (target !== undefined) {
+          if (
+            containsProtectedPathFragment(target, cwd, isProtectedWritePath)
+          ) {
+            return true;
+          }
+          break;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function hasDangerousRmFlag(head: ShellCommandHead): boolean {
+  if (head.name !== 'rm') return false;
+  for (const arg of head.args) {
+    if (arg === '--') break;
+    if (
+      arg === '--recursive' ||
+      arg === '--force' ||
+      /^-[a-zA-Z]*[rRf]/.test(arg)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesDangerousExecutable(head: ShellCommandHead): boolean {
+  if (hasDangerousRmFlag(head)) return true;
+  const executable = [head.name, ...head.args].join(' ');
+  const commandShape = buildCommandShape(head);
 
   for (const { pattern, sql } of DANGEROUS_EXECUTABLE_PATTERNS) {
     if (sql) {
@@ -715,9 +1287,10 @@ function matchesDangerousExecutable(head: ShellCommandHead): boolean {
       }
     } else if (
       (head.name === 'git' ||
-        head.name === 'rm' ||
         head.name === 'kubectl' ||
-        head.name === 'terraform') &&
+        head.name === 'terraform' ||
+        head.name === 'pulumi' ||
+        head.name === 'cdk') &&
       pattern.test(commandShape)
     ) {
       return true;

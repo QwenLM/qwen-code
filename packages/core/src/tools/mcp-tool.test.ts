@@ -1201,18 +1201,18 @@ describe('DiscoveredMCPTool', () => {
     });
 
     it.each([
-      ['a trusted server in a trusted folder', true, true],
-      ['a trusted server in an untrusted folder', true, false],
-      ['an untrusted server in a trusted folder', false, true],
-      ['a server with no trust setting', undefined, true],
+      ['a trusted server in a trusted folder', true, true, true],
+      ['a trusted server in an untrusted folder', true, false, false],
+      ['an untrusted server in a trusted folder', false, true, false],
+      ['a server with no trust setting', undefined, true, false],
     ] as const)(
-      'does not force AUTO review on allow for %s',
-      (_title, trust, isTrusted) => {
+      'requires AUTO review on allow for %s',
+      (_title, trust, isTrusted, expected) => {
         const invocation = mkTool({
           trust,
           config: { isTrustedFolder: () => isTrusted },
         }).build({ param: 'mock' });
-        expect(invocation.requiresAutoReviewOnAllow?.()).toBe(false);
+        expect(invocation.requiresAutoReviewOnAllow?.()).toBe(expected);
       },
     );
   });

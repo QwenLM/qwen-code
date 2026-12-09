@@ -7306,49 +7306,11 @@ describe('CoreToolScheduler', () => {
     },
   );
 
-  it('routes git reset --hard through AUTO classifier review', async () => {
-    runSideQueryMock.mockResolvedValueOnce({ shouldBlock: false });
-    const execute = vi.fn().mockResolvedValue(textResult('executed'));
-    const harness = autoScheduler(askingTool({ kind: Kind.Execute, execute }), {
-      disableHooks: true,
-    });
-
-    await scheduleAndSettle(
-      harness,
-      shellRequest('git-reset-hard-auto', 'git reset --hard'),
-    );
-
-    expect(runSideQueryMock).toHaveBeenCalledOnce();
-    expect(execute).toHaveBeenCalledOnce();
-    const [call] = firstBatch<CompletedToolCall>(
-      harness.onAllToolCallsComplete,
-    );
-    expect(call.status).toBe('success');
-  });
-
-  it('routes git commit --amend through AUTO classifier review', async () => {
-    queueClassifierBlocks('amend not requested');
-    const execute = vi.fn().mockResolvedValue(textResult('executed'));
-    const harness = hookedAutoScheduler(
-      askingTool({ kind: Kind.Execute, execute }),
-    );
-
-    await scheduleAndSettle(
-      harness,
-      shellRequest('git-amend-auto-block', 'git commit --amend --no-edit'),
-    );
-
-    expect(runSideQueryMock).toHaveBeenCalledTimes(2);
-    expect(execute).not.toHaveBeenCalled();
-    const [call] = firstBatch<CompletedToolCall>(
-      harness.onAllToolCallsComplete,
-    );
-    expect(call.status).toBe('error');
-    expect(call.response.errorType).toBe(ToolErrorType.EXECUTION_DENIED);
-  });
-
-  it('escalates git reset --hard to manual confirmation when classifier block reaches the session cap', async () => {
-    queueClassifierBlocks('work-destroying git reset');
+  it('does not let a PermissionRequest hook allow waive a destructive-command escalation', async () => {
+    // Counterpart to the test above. The escalation shares its reason code with
+    // the classifier arm, so without `requiresHumanDecision` this hook allow
+    // would schedule a command the deterministic guard classified as
+    // work-destroying, with no human in the loop.
     const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
     const execute = vi.fn().mockResolvedValue(textResult('executed'));
     const harness = autoScheduler(
@@ -7362,23 +7324,183 @@ describe('CoreToolScheduler', () => {
         execute,
       }),
       {
+        messageBus: permissionRequestHookBus({ behavior: 'allow' }),
+        disableHooks: false,
+        // One below maxTotalDenials, so this denial reaches the session cap and
+        // the destructive arm escalates instead of hard-blocking.
         autoModeDenialState: denialState({ totalBlock: 19 }),
         setAutoModeDenialState: vi.fn(),
+      },
+    );
+
+    await harness.scheduler.schedule(
+      shellRequest('destructive-hook-waiver', 'git reset --hard'),
+      new AbortController().signal,
+    );
+
+    // The hook fired and answered `allow`, but the call must still be waiting
+    // on a human rather than scheduled. `reportedCalls` flattens every snapshot
+    // ever emitted, and this test schedules exactly one call, so the last
+    // snapshot is that call's current state.
+    await vi.waitFor(() =>
+      expect(reportedCalls(harness.onToolCallsUpdate).at(-1)?.status).toBe(
+        'awaiting_approval',
+      ),
+    );
+    expect(onConfirmSpy).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('does not let a PermissionRequest hook allow waive an amend approval', async () => {
+    // The amend floor rides the plain fallback arm, so `requiresHumanDecision`
+    // is the only thing stopping this hook from rewriting a commit unattended.
+    const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
+    const execute = vi.fn().mockResolvedValue(textResult('executed'));
+    const harness = autoScheduler(
+      askingTool({
+        kind: Kind.Execute,
+        getConfirmationDetails: vi
+          .fn()
+          .mockResolvedValue(
+            execDetails(
+              'Run command',
+              'git commit --amend',
+              'git',
+              onConfirmSpy,
+            ),
+          ),
+        execute,
+      }),
+      {
+        messageBus: permissionRequestHookBus({ behavior: 'allow' }),
+        disableHooks: false,
+      },
+    );
+
+    await harness.scheduler.schedule(
+      shellRequest('amend-hook-waiver', 'git commit --amend --no-edit'),
+      new AbortController().signal,
+    );
+
+    await vi.waitFor(() =>
+      expect(reportedCalls(harness.onToolCallsUpdate).at(-1)?.status).toBe(
+        'awaiting_approval',
+      ),
+    );
+    // "always allow" would persist a rule that waives the guard.
+    const waiting = reportedCalls(harness.onToolCallsUpdate).find(
+      (call) => call.status === 'awaiting_approval',
+    ) as WaitingToolCall;
+    expect(waiting.confirmationDetails).toMatchObject({
+      hideAlwaysAllow: true,
+      autoModeFallback: {
+        reason: 'safety_check',
+        message: expect.stringContaining('requires manual approval'),
+      },
+    });
+    expect(onConfirmSpy).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('does not reset AUTO denial counters when an amend approval is granted', async () => {
+    // The amend floor is a deterministic policy, not a recovery prompt: it is
+    // reached with the counters at any value, so approving one amend is not
+    // evidence that a denial streak is over. Arming this callId for the reset
+    // (as the denial-fallback reasons do) cleared a live streak on the main
+    // permission path only — the pending-tool sweep and the ACP host never
+    // armed it, so the same approval had two different effects.
+    const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
+    const execute = vi.fn().mockResolvedValue(textResult('executed'));
+    const setAutoModeDenialState = vi.fn();
+    const streak = denialState({ consecutiveBlock: 2, totalBlock: 5 });
+    const harness = autoScheduler(
+      askingTool({
+        kind: Kind.Execute,
+        getConfirmationDetails: vi
+          .fn()
+          .mockResolvedValue(
+            execDetails(
+              'Run command',
+              'git commit --amend',
+              'git',
+              onConfirmSpy,
+            ),
+          ),
+        execute,
+      }),
+      {
+        autoModeDenialState: streak,
+        setAutoModeDenialState,
         disableHooks: true,
       },
     );
 
     await harness.scheduler.schedule(
-      shellRequest('git-reset-hard-cap', 'git reset --hard'),
+      shellRequest('amend-counter-reset', 'git commit --amend --no-edit'),
       new AbortController().signal,
     );
 
     const waiting = await waitForApproval(harness.onToolCallsUpdate);
+    // The dialog still carries the explanation and the hidden always-allow.
     expect(waiting.confirmationDetails).toMatchObject({
       hideAlwaysAllow: true,
-      autoModeFallback: { reason: 'total_denial' },
+      autoModeFallback: { reason: 'safety_check' },
     });
-    expect(runSideQueryMock).toHaveBeenCalledTimes(2);
+
+    await waiting.confirmationDetails.onConfirm(
+      ToolConfirmationOutcome.ProceedOnce,
+    );
+
+    // The fallback path itself records no counter change, and the approval
+    // must not either: the streak survives.
+    expect(setAutoModeDenialState).not.toHaveBeenCalled();
+  });
+
+  it('denies a destructive-command escalation in non-interactive STREAM_JSON instead of offering it to the host', async () => {
+    // Counterpart to the test above for the other programmatic approver.
+    // STREAM_JSON is exempt from the non-interactive deny because a host can
+    // answer `can_use_tool`, but that host is not a human — so handing it this
+    // dialog lets `{behavior:'allow'}` resolve to ProceedOnce and run the
+    // work-destroying command. Without a human channel the escalation must
+    // deny, as it did before the escalation existed.
+    const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
+    const execute = vi.fn().mockResolvedValue(textResult('executed'));
+    const harness = autoScheduler(
+      askingTool({
+        kind: Kind.Execute,
+        getConfirmationDetails: vi
+          .fn()
+          .mockResolvedValue(
+            execDetails('Run command', 'git reset --hard', 'git', onConfirmSpy),
+          ),
+        execute,
+      }),
+      {
+        isInteractive: false,
+        inputFormat: InputFormat.STREAM_JSON,
+        // One below maxTotalDenials, so this denial reaches the session cap and
+        // the destructive arm escalates instead of hard-blocking.
+        autoModeDenialState: denialState({ totalBlock: 19 }),
+        setAutoModeDenialState: vi.fn(),
+      },
+    );
+
+    await scheduleAndSettle(
+      harness,
+      shellRequest('destructive-stream-json', 'git reset --hard'),
+    );
+
+    const [denied] = firstBatch<CompletedToolCall>(
+      harness.onAllToolCallsComplete,
+    );
+    expect(denied.status).toBe('error');
+    expect(denied.response.errorType).toBe(ToolErrorType.EXECUTION_DENIED);
+    // `awaiting_approval` is the only status PermissionController's
+    // update callback picks up to emit `can_use_tool`, so never reaching it
+    // is what keeps the escalation off the wire.
+    expect(
+      reportedCalls(harness.onToolCallsUpdate).map((c) => c.status),
+    ).not.toContain('awaiting_approval');
     expect(onConfirmSpy).not.toHaveBeenCalled();
     expect(execute).not.toHaveBeenCalled();
   });
@@ -10043,14 +10165,33 @@ describe('CoreToolScheduler request queueing', () => {
     ).toBe(true);
   });
 
-  it('routes pending git commit --amend through AUTO classifier review', async () => {
-    runSideQueryMock.mockResolvedValueOnce({ shouldBlock: false });
-    const { onToolCallsUpdate } = await autoApprovePendingProtectedWrite({
-      command: 'git commit --amend --no-edit',
-    });
+  it('hides persistent approval when a pending amend requires a human', async () => {
+    const { internals, onToolCallsUpdate } =
+      await autoApprovePendingProtectedWrite({
+        command: 'git commit --amend --no-edit',
+      });
 
-    expect(runSideQueryMock).toHaveBeenCalledOnce();
-    expect(lastBatch(onToolCallsUpdate)[0]?.status).toBe('scheduled');
+    expect(internals.toolCalls[0]).toMatchObject({
+      status: 'awaiting_approval',
+      confirmationDetails: {
+        // The dialog must not offer "always allow": that option would persist
+        // the amend floor away, so it is hidden with the fallback decoration.
+        hideAlwaysAllow: true,
+        autoModeFallback: {
+          reason: 'safety_check',
+          message: 'Rewriting a commit requires manual approval in AUTO mode.',
+        },
+      },
+    });
+    expect(
+      reportedCalls(onToolCallsUpdate).some(
+        (call) =>
+          call.status === 'awaiting_approval' &&
+          'autoModeFallback' in call.confirmationDetails &&
+          call.confirmationDetails.autoModeFallback?.reason === 'safety_check',
+      ),
+    ).toBe(true);
+    expect(runSideQueryMock).not.toHaveBeenCalled();
   });
 
   it('routes an exact retry through manual approval during pending re-evaluation', async () => {

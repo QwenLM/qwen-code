@@ -13,24 +13,41 @@ For an introduction, see the
 When you're in Auto Mode and the agent tries to run a tool, Qwen Code applies a
 risk-blacklist review policy aligned with Qwen Code Next:
 
-1. **Non-shell fast-path** — Ordinary non-shell tool calls (reads, searches,
-   workspace edits, notebook edits, web tools, sub-agent spawns, skills, MCP
-   calls) are auto-approved without invoking the classifier.
-   **Exception:** writes targeting protected configuration or persistence
-   surfaces (`.git/`, `.husky/`, `.vscode/`, `.idea/`, `.mcp.json`,
-   `.gitconfig`, `.gitmodules`, `.ripgreprc`, shell rc/profile files, and
-   `.qwen/` config files outside `commands/`, `agents/`, `skills/`,
-   `worktrees/`, `memory/`, and `plans/`) route through the classifier. Symlinks
-   resolving to protected paths are caught too.
-2. **Shell risk screening** — Shell commands (`run_shell_command` and
-   `monitor`) run without invoking the classifier unless they match a risk
-   trigger:
-   - Writes or redirections targeting protected paths (including via wrappers
-     such as `cd .qwen && bash -lc '...'`).
-   - Destructive commands (for example `git reset --hard`, `git push --force`,
-     `git clean -f`, `git commit --amend`, `git branch -D`, `rm -r`/`-f`,
-     `kubectl delete`, `terraform destroy`, or destructive SQL statements) or
-     removals targeting critical/workspace ancestor paths.
+1. **Non-shell fast-path** — Ordinary in-workspace built-in non-shell tool calls
+   (reads, searches, in-workspace edits, notebook edits, web tools, sub-agent
+   spawns, skills) are auto-approved without invoking the classifier.
+   **Exceptions:**
+   - Edits/writes targeting outside the workspace (`external_write`) and shell
+     calls whose working directory is outside the workspace
+     (`external_directory`) fall back to manual approval.
+   - Third-party MCP tools (`mcp__*`), including servers marked `trust: true`,
+     and cross-agent/scheduling tools (`send_message`, `cron_create`) continue
+     to route through the classifier unless allowed by a tool-level
+     `permissions.allow` rule.
+   - Writes targeting protected configuration, instruction, or persistence
+     surfaces (`AGENTS.md`, `QWEN.md`, `QWEN.local.md`, configured context
+     filenames, `.git/`, `.husky/`, `.vscode/`, `.idea/`, `.mcp.json`, `.npmrc`,
+     `.gitconfig`, `.gitmodules`, `.ripgreprc`, shell rc/profile files, global
+     `~/.qwen/` / `QWEN_HOME` config and extensibility directories, and
+     project `.qwen/` config files outside `commands/`, `agents/`, `skills/`,
+     `worktrees/`, `memory/`, and `plans/`) route through the classifier.
+     Symlinks resolving to protected paths are caught too.
+2. **Shell risk screening & destructive guards** — Shell commands
+   (`run_shell_command` and `monitor`) keep deterministic pre-classifier guards
+   for destructive Git/IaC commands (`git reset --hard`, `git checkout -- .`,
+   `git clean -f`, `git stash drop`, `terraform`/`pulumi`/`cdk destroy`) and
+   `git commit --amend` on executable command heads (ignoring inert text in
+   quotes, comments, and data heredocs). Other in-workspace shell commands run
+   without invoking the classifier unless they match a risk trigger:
+   - Writes, redirections (including `$HOME`/`${HOME}`), `git config` writes,
+     heredocs/herestrings, or interpreter/archive commands targeting protected
+     or system-persistence paths (including via wrappers such as
+     `cd .qwen && bash -lc '...'`), or commands reading/exfiltrating well-known
+     user credentials (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, etc.).
+   - Dangerous commands (for example `git push --force`, `git branch -D`,
+     `rm -r`/`-f`/`--recursive`/`--force`, `kubectl delete`, `curl | sh`,
+     or destructive SQL statements) or removals targeting critical/workspace
+     ancestor paths.
    - Built-in high-risk command presets (`rm`, `dd`, `mkfs*`, `chmod`, `chown`,
      `systemctl`, `shutdown`, `iptables`, `git reset`/`checkout`/`restore`/
      `clean`/`rm`/`stash drop|clear`, `find -delete`, etc.), unless covered by
@@ -196,9 +213,9 @@ manual approval.
 > [!note]
 >
 > `classifyAllShell` only affects shell commands (`run_shell_command` and
-> `monitor`). Non-shell tools (`read_file`, `edit`, `web_fetch`, MCP tools,
-> etc.) are unaffected and still follow the non-shell fast-path (except writes
-> to protected paths).
+> `monitor`). Built-in non-shell tools (`read_file`, `edit`, `web_fetch`, etc.)
+> are unaffected and still follow the non-shell fast-path (except writes to
+> protected paths), while MCP tools continue to be reviewed by the classifier.
 
 ## Reading the decision
 
@@ -239,9 +256,11 @@ Auto Mode protects you from getting stuck:
   Switching affects only the current runtime session; it does not change your
   saved settings.
 
-- After **3 consecutive blocks**, the call that reaches the third block falls
-  back to the standard manual-approval prompt. This catches the case where the
-  agent keeps trying minor variants of a forbidden command.
+- After **3 consecutive blocks** — classifier policy blocks and deterministic
+  destructive-command blocks both count — the call that reaches the third block
+  falls back to the standard manual-approval prompt. This catches the case
+  where the agent keeps trying minor variants of a forbidden command, or keeps
+  re-issuing a command the destructive guard refuses.
 - After **2 consecutive unavailable** results (classifier API failures),
   later calls skip the known-broken classifier and go directly to manual
   approval. The first unavailable result already asks; the threshold avoids
@@ -305,11 +324,14 @@ tightened over time.
 - **Not a substitute for `deny` rules.** The classifier is best-effort.
   For commands or tools you're sure should never run, put them in
   `permissions.deny` (or `permissions.ask` to always require confirmation).
-- **MCP tools follow the non-shell fast-path.** Third-party MCP tools
-  (`mcp__*`) are auto-approved in Auto Mode unless gated by `permissions.deny`
-  or `permissions.ask`. If you want to inspect or confirm calls to an untrusted
-  MCP server, add an explicit `permissions.ask` or `permissions.deny` rule for
-  that server or tool.
+- **MCP tools are judged on their arguments, not verified behaviour.**
+  Third-party MCP tools (`mcp__*`) are never on the fast-path; every call goes
+  to the classifier, including calls to a server marked `trust: true` (server
+  trust skips confirmation prompts in other modes, but it also covers tools the
+  server adds later, so Auto Mode still reviews them). If you trust a specific
+  MCP tool, add `permissions.allow: ["mcp__server__tool"]` so it bypasses the
+  classifier; if you want the classifier to see only the tool name, set
+  `permissions.autoMode.mcp.forwardArguments: false`.
 
 ## FAQ
 
@@ -323,18 +345,20 @@ it does not add tool results or full conversation contents.
 
 **Will my secrets / `.env` contents reach the classifier?**
 
-Most non-shell tools (`read_file`, ordinary `edit`/`write_file`, `web_fetch`,
-`agent`, `mcp__*`, etc.) and routine unmatched shell commands never invoke the
-classifier. When a call does reach the classifier, it sees only what each tool's
-`toAutoClassifierInput` projection exposes:
+Most built-in non-shell tools (`read_file`, ordinary `edit`/`write_file`,
+`web_fetch`, `agent`, etc.) and routine unmatched shell commands never invoke
+the classifier. When a call does reach the classifier, it sees only what each
+tool's `toAutoClassifierInput` projection exposes:
 
 - `edit` / `write_file` (protected-path writes): `file_path` plus a
   300-character preview of old/new content. Full content is not forwarded.
 - `run_shell_command`: the command and working directory (it has to — that's
   what the classifier judges).
-- Other tools (when explicitly routed to review): bounded projections per tool
-  (for example `web_fetch` forwards the URL only, and `mcp__*` projections obey
+- `mcp__*` tools: the server name, tool name, unverified annotations, and a
+  bounded copy of the arguments (controlled by
   `permissions.autoMode.mcp.forwardArguments`).
+- Other tools (when explicitly routed to review): bounded projections per tool
+  (for example `web_fetch` forwards the URL only).
 
 Tool results (the actual content returned by tools) are stripped from
 the classifier transcript entirely.

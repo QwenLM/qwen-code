@@ -1366,28 +1366,89 @@ describe('Session', () => {
       },
     );
 
-    it('routes git commit --amend through AUTO classifier review in ACP', async () => {
+    it('keeps the amend approval human-only in ACP', async () => {
       const command = 'git commit --amend --no-edit';
-      const { execute, generateJson } = configureAutoModeShellFallback({
-        callId: 'call-amend',
-        command,
-        denialState: {
-          consecutiveBlock: 0,
-          consecutiveUnavailable: 0,
-          totalBlock: 0,
-          totalUnavailable: 0,
-        },
-        classifierResults: [{ shouldBlock: false }],
+      const onConfirm = vi.fn();
+      const invocation = {
+        params: { command },
+        getDefaultPermission: vi.fn().mockResolvedValue('ask'),
+        getConfirmationDetails: vi.fn().mockResolvedValue({
+          type: 'exec',
+          title: 'Confirm shell command',
+          command,
+          rootCommand: 'git',
+          onConfirm,
+        }),
+        getDescription: vi.fn().mockReturnValue('Amend commit'),
+        toolLocations: vi.fn().mockReturnValue([]),
+        execute: vi.fn(),
+      };
+      mockToolRegistry.getTool.mockReturnValue({
+        name: core.ToolNames.SHELL,
+        kind: core.Kind.Execute,
+        build: vi.fn().mockReturnValue(invocation),
       });
+      mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.AUTO);
+      mockConfig.getCwd = vi.fn().mockReturnValue('/repo');
+      mockConfig.getTargetDir = vi.fn().mockReturnValue('/repo');
+      mockConfig.getAutoModeDenialState = vi.fn().mockReturnValue({
+        consecutiveBlock: 0,
+        consecutiveUnavailable: 0,
+        totalBlock: 0,
+        totalUnavailable: 0,
+      });
+      mockConfig.setAutoModeDenialState = vi.fn();
+      mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
+      mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
+      mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
+      mockConfig.getLlmClient = vi.fn().mockReturnValue({
+        ...mockLlmClient,
+        getHistoryTail: () => [
+          { role: 'user', parts: [{ text: 'amend the commit' }] },
+        ],
+      });
+      mockClient.requestPermission = vi.fn().mockResolvedValue({
+        outcome: { outcome: 'selected', optionId: 'proceed_once' },
+      });
+      mockChat.sendMessageStream = vi.fn().mockResolvedValue(
+        createStreamWithChunks([
+          {
+            type: core.StreamEventType.CHUNK,
+            value: {
+              functionCalls: [
+                {
+                  id: 'call-amend',
+                  name: core.ToolNames.SHELL,
+                  args: { command },
+                },
+              ],
+            },
+          },
+        ]),
+      );
 
       await session.prompt({
         sessionId: 'test-session-id',
         prompt: [{ type: 'text', text: 'amend the commit' }],
       });
 
-      expect(generateJson).toHaveBeenCalledOnce();
-      expect(mockClient.requestPermission).not.toHaveBeenCalled();
-      expect(execute).toHaveBeenCalledOnce();
+      const request = vi.mocked(mockClient.requestPermission).mock.calls[0]![0];
+      expect(
+        request.options.every(
+          (option: { kind: string }) => option.kind !== 'allow_always',
+        ),
+      ).toBe(true);
+      expect(request.toolCall?.content).toContainEqual({
+        type: 'content',
+        content: {
+          type: 'text',
+          text: 'Rewriting a commit requires manual approval in AUTO mode.',
+        },
+      });
+      expect(onConfirm).toHaveBeenCalledWith(
+        core.ToolConfirmationOutcome.ProceedOnce,
+        { answers: undefined },
+      );
     });
 
     it('never requests ACP permission for the trusted Live Appshot tool', async () => {
@@ -4126,59 +4187,42 @@ describe('Session', () => {
 
     it.each([
       {
+        label: 'direct destructive escalation',
+        command: 'git reset --hard',
+        state: { totalBlock: 19 },
+        updatedInput: undefined,
+        allow: true,
+        asks: true,
+      },
+      {
+        label: 'destructive hook replacement',
+        command: 'rm /tmp/example',
+        state: { totalBlock: 20 },
+        updatedInput: { command: 'git reset --hard' },
+        allow: true,
+        asks: true,
+      },
+      {
         label: 'ordinary fallback hook allow',
         command: 'rm /tmp/example',
         state: { totalBlock: 20 },
         updatedInput: undefined,
-        classifierResults: undefined,
         allow: true,
-        expectExecute: true,
+        asks: false,
       },
       {
-        label: 'fallback hook deny',
+        label: 'destructive fallback hook deny',
         command: 'git reset --hard',
-        state: { totalBlock: 20 },
+        state: { totalBlock: 19 },
         updatedInput: undefined,
-        classifierResults: undefined,
         allow: false,
-        expectExecute: false,
-      },
-      {
-        label: 'hook replacement blocked by AUTO classifier',
-        command: 'rm /tmp/example',
-        state: {
-          consecutiveBlock: 1,
-          totalBlock: 1,
-          pendingManualRetryFingerprint: core.getAutoModeActionFingerprint(
-            core.ToolNames.SHELL,
-            { command: 'rm /tmp/example' },
-            '/repo',
-          ),
-        },
-        updatedInput: { command: 'git reset --hard' },
-        classifierResults: [
-          { shouldBlock: true },
-          {
-            thinking: 'confirmed',
-            shouldBlock: true,
-            reason: 'unsafe replacement',
-          },
-        ],
-        allow: true,
-        expectExecute: false,
+        asks: false,
       },
     ])(
-      'handles ACP AUTO fallback hooks for $label',
-      async ({
-        command,
-        state,
-        updatedInput,
-        classifierResults,
-        allow,
-        expectExecute,
-      }) => {
-        const { execute } = configureAutoModeShellFallback({
-          callId: 'auto-fallback-hook',
+      'keeps ACP manual approval for $label',
+      async ({ command, state, updatedInput, allow, asks }) => {
+        const { execute, onConfirm } = configureAutoModeShellFallback({
+          callId: 'destructive-fallback',
           command,
           denialState: {
             consecutiveBlock: 0,
@@ -4186,7 +4230,6 @@ describe('Session', () => {
             totalUnavailable: 0,
             ...state,
           },
-          classifierResults,
         });
         mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
         mockConfig.getMessageBus = vi.fn().mockReturnValue({
@@ -4199,7 +4242,21 @@ describe('Session', () => {
             shouldAllow: allow,
             updatedInput,
           });
-        vi.mocked(mockClient.requestPermission).mockReset();
+        vi.mocked(mockClient.requestPermission)
+          .mockReset()
+          .mockImplementation(async (request) => {
+            expect(execute).not.toHaveBeenCalled();
+            expect(onConfirm).not.toHaveBeenCalled();
+            expect(request.toolCall.rawInput).toEqual({
+              command: 'git reset --hard',
+            });
+            return {
+              outcome: {
+                outcome: 'selected',
+                optionId: core.ToolConfirmationOutcome.ProceedOnce,
+              },
+            };
+          });
 
         await session.prompt({
           sessionId: 'test-session-id',
@@ -4207,8 +4264,10 @@ describe('Session', () => {
         });
 
         expect(permissionHook).toHaveBeenCalledOnce();
-        expect(mockClient.requestPermission).not.toHaveBeenCalled();
-        expect(execute).toHaveBeenCalledTimes(expectExecute ? 1 : 0);
+        expect(mockClient.requestPermission).toHaveBeenCalledTimes(
+          asks ? 1 : 0,
+        );
+        expect(execute).toHaveBeenCalledTimes(allow ? 1 : 0);
       },
     );
 
