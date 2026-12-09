@@ -15,7 +15,7 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowUpIcon, XIcon } from 'lucide-react';
+import { ArrowUpIcon, PencilIcon, XIcon } from 'lucide-react';
 import type { DaemonVoiceMode } from '@qwen-code/sdk';
 import {
   useConnection,
@@ -42,7 +42,7 @@ const HOLD_THRESHOLD_MS = 250;
 
 export interface VoiceButtonProps {
   /** Insert the final transcript into the composer (user reviews, then sends). */
-  onInsert: (text: string) => void;
+  onInsert: (text: string, options?: { focus?: boolean }) => void;
   onActiveChange?: (active: boolean) => void;
   onAvailableChange?: (available: boolean) => void;
   disabled?: boolean;
@@ -52,6 +52,10 @@ export interface VoiceButtonProps {
   portalVariant?: 'collapsed';
   /** Direct send while recording in collapsed mode (flushes and submits). */
   onSend?: () => void;
+  /** Submit a reviewed transcript directly from the collapsed review card. */
+  onSendTranscript?: (text: string) => void;
+  /** Current session identifier so pending collapsed previews clear on switch. */
+  sessionKey?: string;
   sendDisabled?: boolean;
   sendLoading?: boolean;
 }
@@ -109,6 +113,8 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       portalContainer,
       portalVariant,
       onSend,
+      onSendTranscript,
+      sessionKey,
       sendDisabled,
       sendLoading,
     },
@@ -118,6 +124,19 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     const connection = useConnection();
     const signals = useWorkspaceEventSignals();
     const { t } = useI18n();
+    const onInsertRef = useRef(onInsert);
+    onInsertRef.current = onInsert;
+    const onSendTranscriptRef = useRef(onSendTranscript);
+    onSendTranscriptRef.current = onSendTranscript;
+    const isCollapsed = Boolean(
+      portalContainer && portalVariant === 'collapsed',
+    );
+    const isCollapsedRef = useRef(isCollapsed);
+    isCollapsedRef.current = isCollapsed;
+    const [pendingTranscript, setPendingTranscript] = useState<string | null>(
+      null,
+    );
+    const interimScrollRef = useRef<HTMLSpanElement>(null);
     const features = workspace.capabilities?.features ?? [];
     const captureSupported = supportsVoiceCapture(target, features);
     const settingsVersion =
@@ -249,7 +268,11 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         const trimmed = text.trim();
         if (trimmed) {
           setHasNoSpeech(false);
-          onInsert(trimmed);
+          if (isCollapsedRef.current && onSendTranscriptRef.current) {
+            setPendingTranscript(trimmed);
+          } else {
+            onInsertRef.current(trimmed);
+          }
         } else {
           setHasNoSpeech(true);
         }
@@ -317,6 +340,34 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       [flush, isActive],
     );
     const isRecording = status === 'recording';
+
+    useEffect(() => {
+      if (isActive) setPendingTranscript(null);
+    }, [isActive]);
+
+    useEffect(() => {
+      if (!isCollapsed || status !== 'recording' || !interimText) return;
+      const el = interimScrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    }, [interimText, isCollapsed, status]);
+
+    const prevSessionKeyRef = useRef(sessionKey);
+    const prevOwnerKeyRef = useRef(target?.ownerKey);
+    useEffect(() => {
+      const sessionChanged = prevSessionKeyRef.current !== sessionKey;
+      const ownerChanged = prevOwnerKeyRef.current !== target?.ownerKey;
+      prevSessionKeyRef.current = sessionKey;
+      prevOwnerKeyRef.current = target?.ownerKey;
+      if (sessionChanged || ownerChanged) {
+        setPendingTranscript(null);
+        return;
+      }
+      if (!isCollapsed && pendingTranscript !== null) {
+        const text = pendingTranscript;
+        setPendingTranscript(null);
+        onInsertRef.current(text, { focus: false });
+      }
+    }, [isCollapsed, pendingTranscript, sessionKey, target?.ownerKey]);
 
     useEffect(() => {
       onActiveChange?.(isActive);
@@ -483,9 +534,6 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       }
     };
 
-    const isCollapsed = Boolean(
-      portalContainer && portalVariant === 'collapsed',
-    );
     const visibleLevels = isCollapsed
       ? levels.slice(-COLLAPSED_BAR_COUNT)
       : levels;
@@ -582,8 +630,15 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       );
     }
 
-    const showInterim = (isRecording && interimText) || isError || isNotice;
-    const showCollapsedSend = isCollapsed && isRecording && Boolean(onSend);
+    const showReviewCard =
+      isCollapsed && !isActive && !isError && pendingTranscript !== null;
+    const showInterim =
+      !showReviewCard && ((isRecording && interimText) || isError || isNotice);
+    const showCollapsedSend =
+      isCollapsed &&
+      isRecording &&
+      Boolean(onSend) &&
+      interimText.trim().length > 0;
     const sendLabel = sendLoading ? t('common.loading') : t('editor.send');
 
     const content = (
@@ -611,9 +666,82 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
             )}
           </button>
         )}
+        {showReviewCard && (
+          <div
+            className={styles.reviewCard}
+            data-web-shell-collapsed-voice-review=""
+          >
+            <div
+              className={styles.reviewText}
+              data-web-shell-collapsed-voice-review-text=""
+              role="status"
+              aria-live="polite"
+            >
+              {pendingTranscript}
+            </div>
+            <div className={styles.reviewActions}>
+              <button
+                type="button"
+                className={styles.reviewDiscardBtn}
+                data-web-shell-collapsed-voice-discard=""
+                aria-label={t('queue.delete')}
+                title={t('queue.delete')}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setPendingTranscript(null);
+                }}
+              >
+                <XIcon size={16} aria-hidden="true" />
+              </button>
+              <div className={styles.reviewPrimaryActions}>
+                <button
+                  type="button"
+                  className={styles.reviewEditBtn}
+                  data-web-shell-collapsed-voice-edit=""
+                  aria-label={t('queue.edit')}
+                  title={t('queue.edit')}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    const text = pendingTranscript;
+                    setPendingTranscript(null);
+                    onInsertRef.current(text, { focus: false });
+                  }}
+                >
+                  <PencilIcon size={14} aria-hidden="true" />
+                  <span>{t('queue.edit')}</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.reviewSendBtn}
+                  disabled={Boolean(sendDisabled || sendLoading)}
+                  data-web-shell-collapsed-voice-review-send=""
+                  aria-label={sendLabel}
+                  title={sendLabel}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (sendDisabled || sendLoading) return;
+                    const text = pendingTranscript;
+                    setPendingTranscript(null);
+                    onSendTranscriptRef.current?.(text);
+                  }}
+                >
+                  {sendLoading ? (
+                    <span className={styles.sendSpinner} aria-hidden="true" />
+                  ) : (
+                    <ArrowUpIcon size={18} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {showInterim && (
           <span
-            className={`${styles.interim}${isError ? ` ${styles.error}` : ''}${isError || isNotice ? ` ${styles.feedback}` : ''}`}
+            ref={isCollapsed && isRecording ? interimScrollRef : undefined}
+            className={`${styles.interim}${isCollapsed && isRecording ? ` ${styles.collapsedInterim}` : ''}${isError ? ` ${styles.error}` : ''}${isError || isNotice ? ` ${styles.feedback}` : ''}`}
+            data-web-shell-collapsed-voice-interim={
+              isCollapsed && isRecording ? '' : undefined
+            }
           >
             <span role="status" aria-live="polite">
               {isError

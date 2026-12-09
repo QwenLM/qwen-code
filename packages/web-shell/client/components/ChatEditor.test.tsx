@@ -221,8 +221,12 @@ const uploadWorkspaceState = vi.hoisted(() => ({
 const voiceButtonState = vi.hoisted(() => ({
   onActiveChange: undefined as ((active: boolean) => void) | undefined,
   onAvailableChange: undefined as ((available: boolean) => void) | undefined,
-  onInsert: undefined as ((text: string) => void) | undefined,
+  onInsert: undefined as
+    | ((text: string, options?: { focus?: boolean }) => void)
+    | undefined,
   onSend: undefined as (() => void) | undefined,
+  onSendTranscript: undefined as ((text: string) => void) | undefined,
+  sessionKey: undefined as string | undefined,
   portalContainer: undefined as HTMLElement | null | undefined,
   portalVariant: undefined as 'collapsed' | undefined,
   flush: vi.fn(async () => ''),
@@ -393,6 +397,8 @@ const TestVoiceButton = forwardRef<
     onAvailableChange,
     onInsert,
     onSend,
+    onSendTranscript,
+    sessionKey,
     portalContainer,
     portalVariant,
   },
@@ -402,6 +408,8 @@ const TestVoiceButton = forwardRef<
   voiceButtonState.onAvailableChange = onAvailableChange;
   voiceButtonState.onInsert = onInsert;
   voiceButtonState.onSend = onSend;
+  voiceButtonState.onSendTranscript = onSendTranscript;
+  voiceButtonState.sessionKey = sessionKey;
   voiceButtonState.portalContainer = portalContainer;
   voiceButtonState.portalVariant = portalVariant;
   useImperativeHandle(ref, () => ({ flush: voiceButtonState.flush }), []);
@@ -484,6 +492,8 @@ afterEach(() => {
   voiceButtonState.onAvailableChange = undefined;
   voiceButtonState.onInsert = undefined;
   voiceButtonState.onSend = undefined;
+  voiceButtonState.onSendTranscript = undefined;
+  voiceButtonState.sessionKey = undefined;
   voiceButtonState.portalContainer = undefined;
   voiceButtonState.portalVariant = undefined;
   voiceButtonState.flush.mockReset().mockResolvedValue('');
@@ -9942,6 +9952,19 @@ describe('ChatEditor composerIntegrations boundary', () => {
     expect(composerCoreState.insertText).toHaveBeenCalledWith(
       'direct send phrase ',
     );
+    expect(composerCoreState.focus).not.toHaveBeenCalled();
+    expect(onTranscriptInserted).not.toHaveBeenCalled();
+
+    // Collapsed Review Card Send: inserts without focusing or expanding and submits directly.
+    composerCoreState.submitText.mockClear();
+    composerCoreState.focus.mockClear();
+    composerCoreState.insertText.mockClear();
+    onTranscriptInserted.mockClear();
+    act(() => voiceButtonState.onSendTranscript?.('reviewed collapsed prompt'));
+    expect(composerCoreState.insertText).toHaveBeenCalledWith(
+      'reviewed collapsed prompt ',
+    );
+    expect(composerCoreState.submitText).toHaveBeenCalledOnce();
     expect(composerCoreState.focus).not.toHaveBeenCalled();
     expect(onTranscriptInserted).not.toHaveBeenCalled();
 

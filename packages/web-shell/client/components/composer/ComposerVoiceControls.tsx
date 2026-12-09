@@ -33,6 +33,7 @@ export interface UseComposerVoiceBridgeOptions {
   getComposerText: () => string;
   insertComposerText: (text: string) => void;
   focusComposer: () => void;
+  submitComposerText: () => void;
   isSimple: boolean;
   sessionId: string | undefined;
   atWorkspaceCwd: string | undefined;
@@ -50,6 +51,7 @@ export function useComposerVoiceBridge({
   getComposerText,
   insertComposerText,
   focusComposer,
+  submitComposerText,
   isSimple,
   sessionId,
   atWorkspaceCwd,
@@ -96,10 +98,15 @@ export function useComposerVoiceBridge({
     [getComposerText, insertComposerText, focusComposer],
   );
 
-  const insertVoiceTextRef = useRef(insertVoiceText);
+  const submitComposerTextRef = useRef(submitComposerText);
+  submitComposerTextRef.current = submitComposerText;
+
+  const insertVoiceTextRef = useRef<
+    (text: string, options?: { focus?: boolean }) => void
+  >(() => {});
   // Capture snapshots onInsert; use current state and reveal the editor
   // before insertion triggers focus and textarea sizing.
-  insertVoiceTextRef.current = (text) => {
+  insertVoiceTextRef.current = (text, options) => {
     if (isSimple && voiceActive) {
       pendingVoiceInsertRef.current = {
         text,
@@ -111,7 +118,7 @@ export function useComposerVoiceBridge({
       insertVoiceText(text, false);
       collapsedVoice?.onTranscriptInserted?.();
     } else {
-      insertVoiceText(text);
+      insertVoiceText(text, options?.focus ?? true);
     }
   };
 
@@ -168,8 +175,19 @@ export function useComposerVoiceBridge({
   ]);
 
   const onInsertVoice = useCallback(
-    (text: string) => insertVoiceTextRef.current(text),
+    (text: string, options?: { focus?: boolean }) =>
+      insertVoiceTextRef.current(text, options),
     [],
+  );
+
+  const onSendCollapsedVoiceTranscript = useCallback(
+    (text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      insertVoiceText(trimmed, false);
+      submitComposerTextRef.current();
+    },
+    [insertVoiceText],
   );
 
   const canOpenMobileLiveVoice =
@@ -187,6 +205,7 @@ export function useComposerVoiceBridge({
     liveVoiceRef,
     voicePortalContainer,
     onInsertVoice,
+    onSendCollapsedVoiceTranscript,
     onMobileLiveVoice: canOpenMobileLiveVoice
       ? () => setLiveVoiceOpen(true)
       : undefined,
@@ -217,10 +236,12 @@ export interface ComposerVoiceControlsProps {
   voiceTarget: VoiceWorkspaceTarget | undefined;
   voiceStatusRevision?: VoiceStatusRevision;
   voicePortalContainer: HTMLElement | null;
+  sessionKey?: string;
   onCollapsedVoiceSend?: () => void;
+  onCollapsedVoiceSendTranscript?: (text: string) => void;
   submitBlocked: boolean;
   submitLoading: boolean;
-  onInsertVoice: (text: string) => void;
+  onInsertVoice: (text: string, options?: { focus?: boolean }) => void;
 }
 
 export function ComposerVoiceControls({
@@ -244,7 +265,9 @@ export function ComposerVoiceControls({
   voiceTarget,
   voiceStatusRevision,
   voicePortalContainer,
+  sessionKey,
   onCollapsedVoiceSend,
+  onCollapsedVoiceSendTranscript,
   submitBlocked,
   submitLoading,
   onInsertVoice,
@@ -282,7 +305,11 @@ export function ComposerVoiceControls({
             statusRevision={voiceStatusRevision}
             portalContainer={voicePortalContainer}
             portalVariant={voicePortalContainer ? 'collapsed' : undefined}
+            sessionKey={sessionKey}
             onSend={voicePortalContainer ? onCollapsedVoiceSend : undefined}
+            onSendTranscript={
+              voicePortalContainer ? onCollapsedVoiceSendTranscript : undefined
+            }
             sendDisabled={submitBlocked}
             sendLoading={submitLoading}
             onInsert={onInsertVoice}

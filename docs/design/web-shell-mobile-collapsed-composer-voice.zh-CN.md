@@ -69,10 +69,10 @@
 
 - **iOS 长按防护（展开态与收起态一并生效）：** 为 `VoiceButton.module.css` 的 `.iconBtn` 和 `.pill` 增加 `touch-action: none`、`user-select: none`、`-webkit-user-select: none`、`-webkit-touch-callout: none`，并在 `hold` 模式下阻止 `contextmenu`，防止 iOS Safari 将长按劫持为选字或触发 `pointercancel`。
 - **同节点复用保住 `setPointerCapture`：** 在 `idle → connecting → recording` 切换期间，保持主 `{control}` `<button>` 始终位于 `.root` 的第 0 个子节点，避免 React 卸载重建 `<button>` 导致长按中途丢指针捕获。
-- **原地录音胶囊：** 收起态使用紧凑 8 柱波形（视口宽 `<= 300px` 时隐藏波形柱），`interimText` / 错误 / `voice.noSpeech` 气泡紧贴胶囊正上方浮出且不溢出视口。
-- **审阅与直发双流：**
-  - 常规松手 / 点停止：`onFinal(text)` 写入草稿时**不调用 `focusComposer()`**（防止非手势聚焦卡死 iOS `document.activeElement` 或误弹软键盘），并触发 `expandMobileComposerIfCollapsed()` 展开输入框供用户核对发送。
-  - 免展开直接发送（录音胶囊旁渲染 `data-web-shell-collapsed-voice-send`）：触发 `core.submitText()` → `voiceButtonRef.flush()` → 无聚焦无展开写入草稿并直接提交，发完继续保持收起阅读态。
+- **原地录音胶囊与多行实时预览卡片：** 收起态使用紧凑 8 柱波形（视口宽 `<= 300px` 时隐藏波形柱）。流式 `interimText` 以右沿与胶囊齐平（`inset-inline-end: -46px`）的全宽多行可滚动卡片呈现（`14px`、`white-space: normal`、`max-height: min(160px, 28vh)`，新字到达自动滚到底部），取代桌面端 12px 单行省略截断。
+- **防盲发直发 + 停录后原地确认预览卡片：**
+  - 录音胶囊旁的直发按钮（`data-web-shell-collapsed-voice-send`）仅在已有可见 `interimText` 时显示（非流式/批式 ASR 录音中不显示直发，杜绝盲发）；点击经 `core.submitText()` → `voiceButtonRef.flush()` 直接提交并保持收起。
+  - 常规松手 / 点停止后，`onFinal(text)` 不立即撑开整块输入框，而是在胶囊上方原地展示紧凑确认预览卡片（`data-web-shell-collapsed-voice-review`），完整多行展示转写全文并提供三个明确动作：**丢弃**（不污染草稿）、**编辑**（无聚焦写入草稿并展开输入框修改）与**发送**（无聚焦写入并直接提交、继续保持收起）。同会话内手动点展开按钮时自动无损带入待确认文本；切换会话或工作区时自动清空，避免跨会话串草稿。
 
 ### 5. 窄屏避让（`<= 560px`、320px、240px）
 

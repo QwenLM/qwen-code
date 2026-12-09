@@ -1311,6 +1311,7 @@ describe('VoiceButton', () => {
     expect(slot.querySelector('button')).toBe(idleBtn);
 
     mocks.capture.status = 'recording';
+    mocks.capture.interimText = '';
     renderCollapsed();
     const recordingBtn = slot.querySelector<HTMLButtonElement>(
       '[data-web-shell-collapsed-voice-pill]',
@@ -1320,7 +1321,23 @@ describe('VoiceButton', () => {
       slot.querySelectorAll('[data-web-shell-voice-waveform] > span').length,
     ).toBe(8);
 
-    // Direct Send renders beside the recording pill and forwards clicks.
+    // Without interim text (e.g. non-streaming ASR), Direct Send stays hidden
+    // so users never send blind before reviewing text.
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-send]'),
+    ).toBeNull();
+
+    // Once streaming interim text arrives, the multi-line interim card and
+    // Direct Send both render.
+    mocks.capture.interimText = 'Streaming multi-line preview sentence';
+    renderCollapsed();
+    const interimCard = slot.querySelector<HTMLElement>(
+      '[data-web-shell-collapsed-voice-interim]',
+    );
+    expect(interimCard).not.toBeNull();
+    expect(interimCard!.textContent).toContain(
+      'Streaming multi-line preview sentence',
+    );
     const sendBtn = slot.querySelector<HTMLButtonElement>(
       '[data-web-shell-collapsed-voice-send]',
     );
@@ -1343,6 +1360,8 @@ describe('VoiceButton', () => {
       )!.disabled,
     ).toBe(true);
 
+    mocks.capture.status = 'idle';
+    mocks.capture.interimText = '';
     act(() => root.unmount());
     mounted.pop();
     container.remove();
@@ -1350,7 +1369,135 @@ describe('VoiceButton', () => {
     expect(onAvailableChange).toHaveBeenLastCalledWith(false);
   });
 
-  it('hardens VoiceButton.module.css against iOS Safari long-press text selection and callouts', () => {
+  it('shows the collapsed post-recording review card with Discard, Edit, Send, expand handoff, and session-switch isolation', async () => {
+    mocks.workspace.client.workspaceVoice.mockResolvedValue(
+      voiceStatus(true, '/tmp/workspace', 'tap'),
+    );
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    const onInsert = vi.fn();
+    const onSendTranscript = vi.fn();
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    const renderWith = (opts?: {
+      collapsed?: boolean;
+      sessionKey?: string;
+      sendDisabled?: boolean;
+    }) => {
+      const collapsed = opts?.collapsed ?? true;
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <VoiceButton
+              disabled={false}
+              onInsert={onInsert}
+              onSendTranscript={onSendTranscript}
+              target={legacyTarget}
+              portalContainer={collapsed ? slot : null}
+              portalVariant={collapsed ? 'collapsed' : undefined}
+              sessionKey={opts?.sessionKey ?? 'session-1'}
+              sendDisabled={opts?.sendDisabled}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    renderWith();
+    await flush();
+
+    // Final transcript while collapsed opens the in-place review card instead
+    // of immediately calling onInsert.
+    act(() => {
+      mocks.onFinal?.('Full dictated sentence to review.');
+    });
+    expect(onInsert).not.toHaveBeenCalled();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review-text]')
+        ?.textContent,
+    ).toBe('Full dictated sentence to review.');
+
+    // 1) Discard drops the pending transcript without inserting or sending.
+    click(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-discard]',
+      )!,
+    );
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+    expect(onInsert).not.toHaveBeenCalled();
+    expect(onSendTranscript).not.toHaveBeenCalled();
+
+    // 2) Edit clears the card and inserts with { focus: false } to expand for editing.
+    act(() => {
+      mocks.onFinal?.('Sentence to edit before sending');
+    });
+    click(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-edit]',
+      )!,
+    );
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+    expect(onInsert).toHaveBeenCalledWith('Sentence to edit before sending', {
+      focus: false,
+    });
+
+    // 3) Send submits directly via onSendTranscript and respects sendDisabled.
+    act(() => {
+      mocks.onFinal?.('Ready to send from review card');
+    });
+    renderWith({ sendDisabled: true });
+    expect(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-review-send]',
+      )!.disabled,
+    ).toBe(true);
+    renderWith({ sendDisabled: false });
+    click(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-review-send]',
+      )!,
+    );
+    expect(onSendTranscript).toHaveBeenCalledWith(
+      'Ready to send from review card',
+    );
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+
+    // 4) Manually expanding in the same session flushes pendingTranscript without losing words.
+    onInsert.mockClear();
+    act(() => {
+      mocks.onFinal?.('Preserve on manual expand');
+    });
+    renderWith({ collapsed: false, sessionKey: 'session-1' });
+    expect(onInsert).toHaveBeenCalledWith('Preserve on manual expand', {
+      focus: false,
+    });
+
+    // 5) Switching sessions while expanding discards pendingTranscript instead of leaking it.
+    onInsert.mockClear();
+    renderWith({ collapsed: true, sessionKey: 'session-1' });
+    act(() => {
+      mocks.onFinal?.('Must not leak to session 2');
+    });
+    renderWith({ collapsed: false, sessionKey: 'session-2' });
+    expect(onInsert).not.toHaveBeenCalled();
+
+    act(() => root.unmount());
+    mounted.pop();
+    container.remove();
+    slot.remove();
+  });
+
+  it('hardens VoiceButton.module.css against iOS Safari long-press text selection and enables multi-line collapsed preview wrapping', () => {
     const css = readFileSync(
       join(dirname(fileURLToPath(import.meta.url)), 'VoiceButton.module.css'),
       'utf8',
@@ -1363,5 +1510,14 @@ describe('VoiceButton', () => {
       expect(block).toContain('-webkit-user-select: none');
       expect(block).toContain('-webkit-touch-callout: none');
     }
+    const collapsedInterimBlock =
+      css.match(/\.collapsedRoot \.collapsedInterim\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(collapsedInterimBlock).toContain('white-space: normal');
+    expect(collapsedInterimBlock).toContain('overflow-wrap: anywhere');
+    expect(collapsedInterimBlock).toContain('overflow-y: auto');
+    const reviewTextBlock = css.match(/\.reviewText\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(reviewTextBlock).toContain('white-space: pre-wrap');
+    expect(reviewTextBlock).toContain('overflow-wrap: anywhere');
+    expect(reviewTextBlock).toContain('overflow-y: auto');
   });
 });

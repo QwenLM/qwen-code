@@ -3120,6 +3120,7 @@ export const ChatEditor = memo(
       getComposerText,
       insertComposerText,
       focusComposer,
+      submitComposerText: core.submitText,
       isSimple,
       sessionId,
       atWorkspaceCwd,
@@ -4788,7 +4789,11 @@ export const ChatEditor = memo(
                   voiceTarget={voiceTarget}
                   voiceStatusRevision={voiceStatusRevision}
                   voicePortalContainer={voiceBridge.voicePortalContainer}
+                  sessionKey={sessionId}
                   onCollapsedVoiceSend={core.submitText}
+                  onCollapsedVoiceSendTranscript={
+                    voiceBridge.onSendCollapsedVoiceTranscript
+                  }
                   submitBlocked={core.submitBlocked}
                   submitLoading={submitLoading}
                   onInsertVoice={voiceBridge.onInsertVoice}

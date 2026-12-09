@@ -69,10 +69,10 @@ Both `LiveVoiceButton` and `VoiceButton` remain mounted inside `ChatEditor` as s
 
 - **iOS long-press protection (expanded + collapsed):** Apply `touch-action: none`, `user-select: none`, `-webkit-user-select: none`, and `-webkit-touch-callout: none` to `.iconBtn` and `.pill` in `VoiceButton.module.css`, and prevent `contextmenu` during `hold` mode so iOS Safari does not hijack a hold gesture into text selection or `pointercancel`.
 - **Same-element reconciliation for `setPointerCapture`:** Keep the primary `{control}` `<button>` at child index 0 inside `.root` across `idle → connecting → recording` so the captured DOM element is never remounted mid-hold.
-- **In-place collapsed recording pill:** Uses a compact 8-bar waveform (hiding bars below `300px` viewport width) and floats `interimText` / error / `voice.noSpeech` feedback directly above the capsule within viewport bounds.
-- **Review vs. Direct Send:**
-  - Normal stop / hold release: `onFinal(text)` inserts the text into the composer **without calling `focusComposer()`** (avoiding non-gesture iOS focus wedging / unwanted keyboard popup) and triggers `expandMobileComposerIfCollapsed()` so the user can review and send.
-  - Direct Send (`data-web-shell-collapsed-voice-send`, shown beside the recording pill when `onSend` is provided): invokes `core.submitText()` → `voiceButtonRef.flush()` → inserts without focusing or expanding → submits directly while keeping the composer collapsed.
+- **In-place collapsed recording pill & multi-line live preview:** Uses a compact 8-bar waveform (hiding bars below `300px` viewport width). Streaming `interimText` renders inside a full-width multi-line scrollable card (`14px`, `white-space: normal`, `max-height: min(160px, 28vh)`, auto-scrolled to the newest spoken words) aligned flush with the capsule right edge (`inset-inline-end: -46px`) instead of single-line ellipsis truncation.
+- **No-blind-send Direct Send + post-recording collapsed review card:**
+  - Direct Send (`data-web-shell-collapsed-voice-send`) appears beside the recording pill only once visible `interimText` is present (so non-streaming/batch ASR models never permit blind submission before words are visible); tapping it invokes `core.submitText()` → `voiceButtonRef.flush()` and stays collapsed.
+  - On normal stop / hold release, `onFinal(text)` opens an in-place collapsed review card (`data-web-shell-collapsed-voice-review`) above the capsule displaying the complete multi-line transcript with three explicit actions: **Discard** (clears without touching the draft), **Edit** (inserts without `focus()` and expands the composer for editing), and **Send** (inserts without `focus()` and submits directly while staying collapsed). Manually expanding in the same session hands the pending transcript off to the composer without losing text; switching sessions or workspaces discards it cleanly.
 
 ### 5. Narrow-Viewport Clearance (`<= 560px`, 320px, 240px)
 

@@ -3408,6 +3408,12 @@ test('collapsed mobile composer surfaces voice dictation and active Live Voice c
   await page.setViewportSize({ width: 390, height: 844 });
   await installFakeAudioCapture(page);
 
+  const streamingLongText =
+    'Please check the collapsed composer diff on line 42, verify that long dictated sentences wrap cleanly onto multiple lines without ellipsis truncation, and confirm the send button stays reachable.';
+  const batchReviewText =
+    'Batch transcript ready to review in place before sending, editing, or discarding without expanding the full input box.';
+  const editReviewText = 'Review in full composer before sending';
+
   let voiceTurn = 0;
   await page.routeWebSocket(/\/voice\/stream(?:\?|$)/, (ws) => {
     const turn = ++voiceTurn;
@@ -3416,7 +3422,7 @@ test('collapsed mobile composer surfaces voice dictation and active Live Voice c
       ws.send(
         JSON.stringify({
           type: 'interim',
-          text: 'Check the diff on line 42',
+          text: streamingLongText,
         }),
       );
     }
@@ -3424,7 +3430,11 @@ test('collapsed mobile composer surfaces voice dictation and active Live Voice c
       if (typeof message !== 'string') return;
       if (message.includes('"stop"')) {
         const finalText =
-          turn === 1 ? 'Check the diff on line 42' : 'Review before sending';
+          turn === 1
+            ? streamingLongText
+            : turn === 2
+              ? batchReviewText
+              : editReviewText;
         ws.send(JSON.stringify({ type: 'final', text: finalText }));
         ws.close();
       }
@@ -3526,15 +3536,21 @@ test('collapsed mobile composer surfaces voice dictation and active Live Voice c
     path: testInfo.outputPath('collapsed-capsule-390-idle.png'),
   });
 
-  // 1) Collapsed Direct Send: tap voice -> interim + recording pill + direct send
-  //    render in place while hiding inactive Live trigger, and tapping Send
-  //    submits while staying collapsed.
+  // 1) Streaming collapsed Direct Send: tap voice -> multi-line interim card +
+  //    recording pill + direct send render in place while hiding inactive Live
+  //    trigger, and tapping Send submits while staying collapsed.
   await voiceTrigger.tap();
   const voicePill = page.locator('[data-web-shell-collapsed-voice-pill]');
   const directSend = page.locator('[data-web-shell-collapsed-voice-send]');
+  const interimCard = page.locator('[data-web-shell-collapsed-voice-interim]');
   await expect(voicePill).toBeVisible();
   await expect(directSend).toBeVisible();
-  await expect(page.getByText('Check the diff on line 42')).toBeVisible();
+  await expect(interimCard).toBeVisible();
+  await expect(interimCard).toContainText(streamingLongText);
+  const interimBox = (await interimCard.boundingBox())!;
+  expect(interimBox.height).toBeGreaterThan(44);
+  expect(interimBox.x).toBeGreaterThanOrEqual(12);
+  expect(interimBox.x + interimBox.width).toBeLessThanOrEqual(390 - 12);
   await expect(liveTrigger).toBeHidden();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     390,
@@ -3546,7 +3562,7 @@ test('collapsed mobile composer surfaces voice dictation and active Live Voice c
   await directSend.tap();
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   expect(JSON.stringify(daemon.promptRequests()[0]?.body)).toContain(
-    'Check the diff on line 42',
+    'verify that long dictated sentences wrap cleanly',
   );
   await expect(expandButton).toBeVisible();
   await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
@@ -3561,14 +3577,68 @@ test('collapsed mobile composer surfaces voice dictation and active Live Voice c
     page.locator('[data-web-shell-collapsed-composer-running-indicator]'),
   ).toHaveCount(0);
 
-  // 2) Collapsed stop-to-review: tap voice -> tap recording pill to stop ->
-  //    composer auto-expands with transcript and does NOT focus the textarea.
+  // 2) Non-streaming / batch ASR review card: no interim arrives so Direct Send
+  //    stays hidden during recording (no blind send); stopping opens the in-place
+  //    review card with full multi-line text and Discard / Edit / Send actions.
+  await voiceTrigger.tap();
+  await expect(voicePill).toBeVisible();
+  await expect(directSend).toHaveCount(0);
+  await voicePill.tap();
+
+  const reviewCard = page.locator('[data-web-shell-collapsed-voice-review]');
+  const reviewText = page.locator(
+    '[data-web-shell-collapsed-voice-review-text]',
+  );
+  const reviewSend = page.locator(
+    '[data-web-shell-collapsed-voice-review-send]',
+  );
+  const reviewEdit = page.locator('[data-web-shell-collapsed-voice-edit]');
+  const reviewDiscard = page.locator(
+    '[data-web-shell-collapsed-voice-discard]',
+  );
+  await expect(reviewCard).toBeVisible();
+  await expect(reviewText).toHaveText(batchReviewText);
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+  const reviewBox = (await reviewCard.boundingBox())!;
+  expect(reviewBox.height).toBeGreaterThan(80);
+  expect(reviewBox.x).toBeGreaterThanOrEqual(12);
+  expect(reviewBox.x + reviewBox.width).toBeLessThanOrEqual(390 - 12);
+  await expect(reviewDiscard).toBeVisible();
+  await expect(reviewEdit).toBeVisible();
+  await expect(reviewSend).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath('collapsed-capsule-390-review.png'),
+  });
+
+  // Tap Send on the review card -> submits directly and stays collapsed.
+  await reviewSend.tap();
+  await expect(reviewCard).toHaveCount(0);
+  await expect.poll(() => daemon.promptRequests().length).toBe(2);
+  expect(JSON.stringify(daemon.promptRequests()[1]?.body)).toContain(
+    batchReviewText,
+  );
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+  const sentMeta2 = (
+    daemon.promptRequests()[1]?.body as { _meta?: { promptId?: string } }
+  )?._meta;
+  await daemon.sendEvent(
+    turnCompleteEvent(sentMeta2?.promptId ?? 'prompt-e2e', { id: 101 }),
+  );
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-running-indicator]'),
+  ).toHaveCount(0);
+
+  // 3) Review card -> Edit: inserts transcript and expands composer without
+  //    focusing the textarea (no forced iOS keyboard popup).
   await voiceTrigger.tap();
   await expect(voicePill).toBeVisible();
   await voicePill.tap();
+  await expect(reviewCard).toBeVisible();
+  await expect(reviewText).toHaveText(editReviewText);
+  await reviewEdit.tap();
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
-  await expect(textarea).toHaveValue('Review before sending ');
+  await expect(textarea).toHaveValue(`${editReviewText} `);
   await expect(textarea).not.toBeFocused();
 
   // Clear draft and re-collapse to verify active Live Voice capsule.
@@ -3582,6 +3652,7 @@ test('collapsed mobile composer surfaces voice dictation and active Live Voice c
   await expect(page.locator('[data-live-hangup]')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.locator('[data-live-hangup]')).toHaveCount(0);
+  await expect(page.locator('[data-slot="dialog-overlay"]')).toHaveCount(0);
 
   const liveActiveGroup = page.locator(
     '[data-web-shell-collapsed-live-active]',
@@ -3592,6 +3663,7 @@ test('collapsed mobile composer surfaces voice dictation and active Live Voice c
   await expect(liveTrigger).toHaveAttribute('data-active', 'true');
   await expect(liveTrigger).toHaveAttribute('data-state', 'speaking');
   await expect(liveMute).toHaveAttribute('aria-pressed', 'false');
+  await expect(liveMute).toBeEnabled();
   await expect(bar.locator('[data-live-hangup]')).toHaveCount(0);
 
   await liveMute.tap();
