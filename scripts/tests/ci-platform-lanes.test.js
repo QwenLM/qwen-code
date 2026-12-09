@@ -714,6 +714,10 @@ const gateRunsOn = (cond, event, results = {}) => {
     // re-derive this helper's verdict before adding such a gate.
     [/needs\.classify_pr\.outputs\.skip_ci/g, '"false"'],
     [/needs\.classify_pr\.outputs\.ci_profile/g, '"full"'],
+    [
+      /needs\.classify_pr\.outputs\.web_shell_smoke/g,
+      JSON.stringify(results.web_shell_smoke ?? 'true'),
+    ],
     // One rule per result term: an earlier constant would consume the term
     // before `results` could override it. `?? 'success'` is a normal run.
     [
@@ -755,6 +759,13 @@ it('defers PR browser smoke until every required check passes', () => {
   const noIntegration = { integration_no_ak_result: 'skipped' };
   expect(gateRunsOn(smoke, 'pull_request', noIntegration)).toBe(false);
   expect(gateRunsOn(smoke, 'workflow_dispatch', noIntegration)).toBe(true);
+  expect(gateRunsOn(smoke, 'pull_request', { web_shell_smoke: 'false' })).toBe(
+    false,
+  );
+  expect(gateRunsOn(smoke, 'pull_request', { web_shell_smoke: '' })).toBe(true);
+  expect(
+    gateRunsOn(smoke, 'workflow_dispatch', { web_shell_smoke: 'false' }),
+  ).toBe(true);
 });
 
 it('reports the browser smoke result only when the shards ran', () => {
@@ -772,6 +783,61 @@ it('reports the browser smoke result only when the shards ran', () => {
       web_shell_e2e_smoke: 'skipped',
     }),
   ).toBe(false);
+});
+
+it('fails open when the web-shell smoke classifier misbehaves', () => {
+  // The gate (`web_shell_e2e_smoke`) reads `web_shell_smoke || 'true'`, so the
+  // only thing stopping a non-verdict classifier output (`False`, noise, a
+  // mode name) or a non-zero classifier exit from silently skipping both smoke
+  // shards is this guard. Execute the real extracted step against a stubbed
+  // classifier: a non-`true`/`false` verdict must fall back to `true`, as must
+  // a classifier that prints `false` while exiting non-zero.
+  const step = ci.jobs.classify_pr.steps.find((s) => s.id === 'ci_profile');
+  expect(step, 'classify_pr ci_profile step missing').toBeDefined();
+  const run = String(step.run);
+
+  const classify = (webShellOut, webShellRc) => {
+    const root = mkdtempSync(join(tmpdir(), 'classify-guard-'));
+    try {
+      const stubDir = join(root, 'trusted-ci-classifier/.github/scripts/ci');
+      mkdirSync(stubDir, { recursive: true });
+      // The step calls the classifier twice: once for the profile (no mode →
+      // must answer `full` so the smoke branch is reached) and once with mode
+      // `web_shell_smoke` (arg 3), which feeds the controlled output here.
+      writeFileSync(
+        join(stubDir, 'classify-pr-profile.sh'),
+        `#!/bin/bash
+if [ "$3" = "web_shell_smoke" ]; then
+  printf '%s' '${webShellOut}'
+  exit ${webShellRc}
+fi
+echo full
+exit 0
+`,
+      );
+      chmodSync(join(stubDir, 'classify-pr-profile.sh'), 0o755);
+      const out = join(root, 'output');
+      execFileSync('bash', ['-c', run], {
+        cwd: root,
+        env: {
+          ...process.env,
+          GITHUB_EVENT_NAME: 'pull_request',
+          PR_NUMBER: '42',
+          GITHUB_REPOSITORY: 'o/r',
+          GITHUB_OUTPUT: out,
+        },
+        stdio: 'pipe',
+      });
+      const m = readFileSync(out, 'utf8').match(/web_shell_smoke=(\S+)/);
+      return m ? m[1] : null;
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  expect(classify('false', 0)).toBe('false');
+  expect(classify('nonsense', 0)).toBe('true');
+  expect(classify('false', 3)).toBe('true');
 });
 
 // Asserts both directions: the jobs that must run on `event` do, and every
@@ -1601,6 +1667,7 @@ describe('post-merge push lane', () => {
       'Check lockfile',
       'Check desktop workspace isolation',
       'Check TUI dependency direction',
+      'Check serve package boundary',
       'Install linters',
       'Run ESLint',
       'Run actionlint',
@@ -1733,6 +1800,7 @@ describe('post-merge push lane', () => {
       'Check lockfile': 'npm run check:lockfile',
       'Check desktop workspace isolation': 'npm run check:desktop-isolation',
       'Check TUI dependency direction': 'npm run check:tui-dep-direction',
+      'Check serve package boundary': 'npm run check:serve-boundary',
       'Install linters': 'node scripts/lint.js --setup',
       'Run ESLint': 'node scripts/lint.js --eslint',
       'Run actionlint': 'node scripts/lint.js --actionlint',
@@ -1755,7 +1823,7 @@ describe('post-merge push lane', () => {
     ).toEqual([...FULL_PAYLOAD].sort());
     // Whole literal, not the `ci_profile == 'full'` substring filtered above:
     // an appended `&&` clause still matches that substring while dropping the
-    // step from the unattended post-merge lane. Thirteen gates are identical;
+    // step from the unattended post-merge lane. Fourteen gates are identical;
     // Run Prettier also runs on docs_only and github_ci_only, because the
     // post-merge push lint checks every file with the lockfile's Prettier and
     // a profile that skips this lane lets a formatting-only break merge green

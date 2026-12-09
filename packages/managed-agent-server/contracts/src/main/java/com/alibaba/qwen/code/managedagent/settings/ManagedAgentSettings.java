@@ -203,7 +203,6 @@ public interface ManagedAgentSettings {
             public Duration getScanDelay();
         }
         public interface Retention {
-            public boolean isEnabled();
             public Duration getMaxAge();
             public int getBatchSize();
             public Duration getScanDelay();

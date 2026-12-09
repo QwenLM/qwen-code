@@ -211,11 +211,61 @@ describe('parseVerifyPrWatchGate', () => {
   });
 
   it('consumes value flags like the gate script parseArgs', () => {
-    // --state-root eats the numeric value; the PR is the positional 42.
+    // --state-root eats the numeric-looking path; the PR is the positional 42.
     expect(
       parseVerifyPrWatchGate(
-        'node /clone/scripts/verify-pr-watch-gate.mjs --state-root 2026 42 --repo acme/widgets --cli /bin/qwen',
+        'node /clone/scripts/verify-pr-watch-gate.mjs --state-root /tmp/2026 42 --repo acme/widgets --cli /bin/qwen',
       ),
+    ).toEqual({ kind: 'watch', repo: 'acme/widgets', pr: 42 });
+  });
+
+  // Each of these exits 2 in scripts/verify-pr-watch-gate.mjs, so the gate
+  // never fires. Reading one as a watch stamps `watching: true` on a dead
+  // watch and gates off bound delivery for that PR.
+  it.each([
+    '--state-root ./rel',
+    '--state-root 2026',
+    "--state-root ''",
+    '--reset-cursor',
+    '--bogus',
+    '999',
+  ])('mirrors the tightened gate script rejecting %s', (suffix) => {
+    expect(
+      parseVerifyPrWatchGate(
+        `node /clone/scripts/verify-pr-watch-gate.mjs 42 --repo acme/widgets --cli /bin/qwen ${suffix}`,
+      ),
+    ).toEqual({ kind: 'none' });
+  });
+
+  it.each(['--cli', '--repo', '--state-root'])(
+    'mirrors the tightened gate script rejecting a valueless %s',
+    (flag) => {
+      expect(
+        parseVerifyPrWatchGate(
+          `node /clone/scripts/verify-pr-watch-gate.mjs 42 --repo acme/widgets ${flag}`,
+        ),
+      ).toEqual({ kind: 'none' });
+    },
+  );
+
+  it('mirrors the tightened gate rejecting a flag-shaped flag value', () => {
+    expect(
+      parseVerifyPrWatchGate(
+        'node /clone/scripts/verify-pr-watch-gate.mjs 42 --repo acme/widgets --cli --repo acme/widgets',
+      ),
+    ).toEqual({ kind: 'none' });
+  });
+
+  it('still reads the documented standing-watch shapes after tightening', () => {
+    const script = 'node /clone/scripts/verify-pr-watch-gate.mjs';
+    const base = '42 --repo acme/widgets --cli /bin/qwen';
+    expect(parseVerifyPrWatchGate(`${script} ${base}`)).toEqual({
+      kind: 'watch',
+      repo: 'acme/widgets',
+      pr: 42,
+    });
+    expect(
+      parseVerifyPrWatchGate(`${script} ${base} --state-root /tmp/trusted`),
     ).toEqual({ kind: 'watch', repo: 'acme/widgets', pr: 42 });
   });
 

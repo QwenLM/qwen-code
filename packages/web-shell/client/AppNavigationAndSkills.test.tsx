@@ -2327,6 +2327,41 @@ describe('App session callbacks', () => {
     );
   });
 
+  it('sends a short custom tag without saving its expanded text as a title', async () => {
+    mockConnection.sessionId = undefined;
+    mockConnection.displayName = undefined;
+    const updateMetadata = vi.fn(async () => ({}));
+    mockSessionActions.createSession.mockResolvedValueOnce({
+      sessionId: 'session-1',
+      updateMetadata,
+    });
+    const { container } = renderApp();
+    await flush();
+
+    const text = 'Deployment instructions';
+    const annotation: DaemonInputAnnotation = {
+      type: 'reference',
+      start: 0,
+      end: text.length,
+      text,
+      reference: { id: 'deployment', label: 'Deployment checklist' },
+    };
+    testState.prompt = text;
+    testState.inputAnnotations = [annotation];
+    await clickSubmit(container);
+
+    await vi.waitFor(() => {
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+        text,
+        expect.objectContaining({ inputAnnotations: [annotation] }),
+      );
+    });
+    expect(updateMetadata).not.toHaveBeenCalled();
+    expect(
+      sessionCatalogController.setPendingSessionTitle,
+    ).not.toHaveBeenCalled();
+  });
+
   it('dispatches the first prompt detached when the user switches sessions during creation', async () => {
     mockConnection.sessionId = undefined;
     mockConnection.displayName = undefined;
@@ -4027,6 +4062,35 @@ describe('App session callbacks', () => {
     expect(rawEnqueuePrompt.mock.calls[0]?.[0]).toBe(
       'hello during active turn',
     );
+    expect(mockFollowup.clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders follow-up suggestions in the App transcript tail and submits only the chosen text', async () => {
+    mockFollowup.followupSuggestions = ['Compare costs', 'Show totals'];
+    testState.prompt = 'existing draft';
+    const { container } = renderApp();
+    await flush();
+
+    const chips = container.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-followup-chip]',
+    );
+    expect(Array.from(chips).map((chip) => chip.textContent)).toEqual([
+      'Compare costs',
+      'Show totals',
+    ]);
+    expect(chips[0]?.disabled).toBe(false);
+
+    await act(async () => {
+      chips[1]!.click();
+      await flush();
+    });
+
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+      'Show totals',
+      expect.objectContaining({ retry: undefined }),
+    );
+    expect(testState.prompt).toBe('existing draft');
+    expect(mockFollowup.clear).toHaveBeenCalled();
   });
 
   it('inserts a prompt before the first stream event reaches the client', async () => {

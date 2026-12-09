@@ -117,6 +117,8 @@ export const HTTP_MANAGED_SESSION_STORE_CONTRACT = {
 
 const MAX_ATTACHMENT_INPUT_BYTES = 8 * 1024 * 1024;
 const MAX_NATIVE_SNAPSHOT_PAGE_BYTES = 16 * 1024 * 1024;
+// A restore reads its pages one after another; the store also cuts each at 8 MiB.
+const RESTORE_PAGE_LIMIT = 1_000;
 
 export function managedSessionInlineResourceBytes(kind: string): number {
   if (kind === 'managed-checkpoint')
@@ -1315,13 +1317,14 @@ class ManagedSessionStoreHttpClient {
     promptId: string,
     initialOnly?: boolean,
   ): Promise<ManagedQueuedUserMessage[]> {
-    await this.assertWritable();
+    // The claim itself checks the writer and its lease under the head lock.
+    await this.ensureWriter();
     let value: unknown;
     try {
       value = await this.json('/user-messages:claim', 'POST', {
         workspaceId: this.sessionKey.workspaceId,
         writerId: this.writerId,
-        writerGeneration: this.grant!.writerGeneration,
+        writerGeneration: this.requireGrant().writerGeneration,
         promptId,
         initialOnly: initialOnly ?? false,
       });
@@ -1877,8 +1880,8 @@ class ManagedSessionStoreHttpClient {
     while (afterRevision < head.journalRevision) {
       await this.ensureWriter();
       const limit = usesSnapshot
-        ? Math.min(100, head.journalRevision - afterRevision)
-        : 100;
+        ? Math.min(RESTORE_PAGE_LIMIT, head.journalRevision - afterRevision)
+        : RESTORE_PAGE_LIMIT;
       const page = asRecord(
         await this.json(
           `/transactions?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}&afterRevision=${afterRevision}&limit=${limit}`,
@@ -4588,7 +4591,8 @@ export function collectNestedResourceRefs(
     ref.kind === 'managed-definition' ||
     ref.kind === 'managed-action-options' ||
     ref.kind === 'managed-hook-plan' ||
-    ref.kind === 'managed-hook-message-chunks'
+    ref.kind === 'managed-hook-message-chunks' ||
+    ref.kind === 'managed-hook-input-chunks'
   ) {
     // A config_install record names its own bundle, root snapshot and the
     // stage/enable acknowledgements (managed-session-resource-references.ts),
@@ -4601,8 +4605,14 @@ export function collectNestedResourceRefs(
       MANAGED_SESSION_LIMITS.maxEventBytes,
     );
     if (ref.kind === 'managed-hook-plan')
-      return collectRefs([(record as { messagesRef?: unknown }).messagesRef]);
-    if (ref.kind === 'managed-hook-message-chunks')
+      return collectRefs([
+        (record as { messagesRef?: unknown }).messagesRef,
+        (record as { inputRef?: unknown }).inputRef,
+      ]);
+    if (
+      ref.kind === 'managed-hook-message-chunks' ||
+      ref.kind === 'managed-hook-input-chunks'
+    )
       return collectRefs((record as { parts: unknown[] }).parts);
     if (ref.kind === 'managed-config_install') {
       // Exclude previousRecordRef: it belongs to the predecessor's own
@@ -4663,6 +4673,7 @@ function isReferenceContainer(kind: string): boolean {
       'managed-action-options',
       'managed-hook-plan',
       'managed-hook-message-chunks',
+      'managed-hook-input-chunks',
       MANAGED_MESSAGE_CHUNKS_KIND,
       'managed-tool-outcome-chunks',
       // Phase 3b: a draining Harness commits a manifest it never staged in
