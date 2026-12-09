@@ -1305,6 +1305,7 @@ export const ZH: Messages = {
   'explain.retry': '重试',
   'explain.failed': '无法生成解释，请重试。',
   'explain.loading': '正在解释…',
+  'explain.stopped': '解释已停止。',
   'explain.tooLong': '所选内容或问题过长，请缩短后重试。',
   'agentMessage.status.failed': '失败',
   'agentMessage.status.cancelled': '已停止',

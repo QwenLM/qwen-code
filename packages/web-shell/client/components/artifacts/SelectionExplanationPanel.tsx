@@ -4,21 +4,32 @@ import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 
 export function SelectionExplanationPanel({
+  tabId,
   chat,
+  onInputMount,
   onDraftChange,
   onAsk,
   onStop,
 }: {
+  tabId: string;
   chat: SelectionExplanation;
+  onInputMount?: (tabId: string, input: HTMLTextAreaElement) => void;
   onDraftChange: (draft: string) => void;
   onAsk: (question?: string) => void;
   onStop: () => void;
 }) {
   const { t } = useI18n();
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => inputRef.current?.focus({ preventScroll: true }), []);
+  useEffect(() => {
+    if (inputRef.current) onInputMount?.(tabId, inputRef.current);
+  }, [tabId, onInputMount]);
   const turns = chat.pending ? [...chat.turns, chat.pending] : chat.turns;
   const error = chat.draftTooLong ? 'tooLong' : chat.error;
+  const status = chat.running
+    ? 'explain.loading'
+    : chat.pending && !chat.error
+      ? 'explain.stopped'
+      : null;
 
   return (
     <section
@@ -40,7 +51,7 @@ export function SelectionExplanationPanel({
             {answer && <p>{answer}</p>}
           </div>
         ))}
-        {chat.running && <p role="status">{t('explain.loading')}</p>}
+        {status && <p role="status">{t(status)}</p>}
         {error && <p role="alert">{t(`explain.${error}`)}</p>}
       </div>
       <form

@@ -225,6 +225,7 @@ it('does not cancel a running task when x is typed in Explain', async () => {
     keyboardShortcuts: true,
     children: (
       <SelectionExplanationPanel
+        tabId="test-explanation"
         chat={{
           selection: 'A quote',
           language: 'en',
@@ -239,6 +240,8 @@ it('does not cancel a running task when x is typed in Explain', async () => {
     ),
   });
   const input = container.querySelector('textarea');
+  expect(input).not.toBeNull();
+  input?.focus();
   expect(input).toBe(document.activeElement);
   await act(async () => vi.advanceTimersByTimeAsync(50));
   const key = () =>

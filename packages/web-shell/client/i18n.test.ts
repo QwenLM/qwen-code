@@ -616,6 +616,7 @@ describe('web-shell i18n catalog', () => {
     'explain.retry',
     'explain.failed',
     'explain.loading',
+    'explain.stopped',
     'explain.tooLong',
     'assistant.selectionActions',
     'assistant.branchSelection',

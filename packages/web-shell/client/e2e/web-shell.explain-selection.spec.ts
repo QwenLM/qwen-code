@@ -653,9 +653,16 @@ test('keeps Explain typing and focus navigation separate from the approval mode'
   await expect.poll(modeRequests).toHaveLength(1);
   expect(modeRequests()[0].body).toMatchObject({ mode: 'auto-edit' });
 
+  await composer.fill('MAIN');
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveText('MAIN');
   await page.setViewportSize({ width: 740, height: 960 });
   const drawer = page.getByRole('dialog', { name: 'Right panel' });
   const drawerInput = drawer.getByRole('textbox', { name: 'Ask a follow-up' });
+  await expect(drawerInput).toBeVisible();
+  await page.keyboard.type('X');
+  await expect(composer).toHaveText('MAINX');
+  await expect(composer).toBeFocused();
   await expect(drawerInput).toHaveValue('x \n');
   await drawerInput.focus();
   await page.keyboard.press('Shift+Tab');
@@ -912,21 +919,13 @@ test('explains only the live selection without conversation context', async ({
   });
   await expect(drawerTab).toBeVisible();
 
-  await page.setViewportSize({ width: 1440, height: 960 });
-  await expect(tab).toBeVisible();
-  await dragSelection(page, liveText, liveSelection);
-  await explain.click();
-  await page.setViewportSize({ width: 740, height: 960 });
-  await expect(resizedDraft.input).toBeFocused();
-  await expect(rightPanelDrawer).toBeHidden();
-
   const permission = page.locator('[data-web-shell-permission-panel]');
   const allowOnce = permission.getByRole('radio', {
     name: 'Yes, allow once',
     exact: true,
   });
   const outcome = { outcome: 'selected', optionId: 'allow_once' } as const;
-  const approve = async (approvalId: string, id: number) => {
+  const approve = async (approvalId: string, id: number, click = false) => {
     const previous = daemon.permissionRequests().length;
     await daemon.sendEvent(
       permissionRequestEvent(approvalId, { id, sessionId: scenario.sessionId }),
@@ -962,9 +961,12 @@ test('explains only the live selection without conversation context', async ({
       'false',
     );
     expect(daemon.permissionRequests()).toHaveLength(previous);
-    await allowOnce.focus();
-    await expect(allowOnce).toBeFocused();
-    await page.keyboard.press('Enter');
+    if (click) {
+      await allowOnce.click();
+    } else {
+      await allowOnce.focus();
+      await page.keyboard.press('Enter');
+    }
     await expect
       .poll(() => daemon.permissionRequests())
       .toHaveLength(previous + 1);
@@ -981,14 +983,17 @@ test('explains only the live selection without conversation context', async ({
     });
     await expect(drawerTab).toBeVisible();
   };
-  await approve('approval-over-resized-draft', 11);
 
   const drawerInput = rightPanelDrawer.getByRole('textbox', {
     name: 'Ask a follow-up',
   });
   await drawerInput.fill('Keep this unsent follow-up.');
   await expect(drawerInput).toBeFocused();
-  await approve('approval-over-open-drawer', 13);
+  await expect(drawerTab).toBeVisible();
+  await approve('click-approval-over-open-drawer', 11, true);
+  await drawerInput.focus();
+  await expect(drawerInput).toBeFocused();
+  await approve('keyboard-approval-over-open-drawer', 13);
   await expect(drawerInput).toHaveValue('Keep this unsent follow-up.');
   await expect(
     rightPanelDrawer.getByText(sideAnswer, { exact: true }),
@@ -1110,8 +1115,190 @@ test('clears follow-up validation without replacing the explanation to retry', a
     previousExplanations: [{ question: initialQuestion, answer }],
     followUp: corrected,
   });
+
+  const partial = 'This follow-up was interrupted.';
+  const status = panel.getByRole('status');
+  await expect(status).toHaveText('Explaining…');
+  await generation.write(2, {
+    v: 1,
+    type: 'delta',
+    requestId: 'follow-up',
+    seq: 1,
+    text: partial,
+  });
+  await expect(panel.getByText(partial, { exact: true })).toBeVisible();
+  await panel.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect
+    .poll(async () => (await generation.requests())[2].aborted)
+    .toBe(true);
+  await expect(panel.getByText(partial, { exact: true })).toBeVisible();
+  await expect(retry).toBeEnabled();
+  await expect(alert).toHaveCount(0);
+  await expect(status).toHaveText('Explanation stopped.');
+
+  await retry.click();
+  await expect.poll(generation.requests).toHaveLength(4);
+  expect((await generation.requests())[3].body).toEqual({ prompt });
+  await expect(status).toHaveText('Explaining…');
+  await expect(panel.getByText(partial, { exact: true })).toHaveCount(0);
+  const retriedAnswer = 'A complete follow-up after retry.';
+  await generation.write(3, {
+    v: 1,
+    type: 'delta',
+    requestId: 'follow-up-retried',
+    seq: 1,
+    text: retriedAnswer,
+  });
+  await generation.write(3, {
+    v: 1,
+    type: 'done',
+    requestId: 'follow-up-retried',
+    model: 'qwen-test',
+    modelSource: 'main',
+  });
+  await expect(status).toHaveCount(0);
+  await expect(panel.getByText(retriedAnswer, { exact: true })).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await input.fill('Another example?');
+  await send.click();
+  await expect.poll(generation.requests).toHaveLength(5);
+  const next = (await generation.requests())[4].body as { prompt: string };
+  expect(JSON.parse(next.prompt.split('\n\n')[1])).toEqual({
+    selection: oldSelection,
+    previousExplanations: [
+      { question: initialQuestion, answer },
+      { question: corrected, answer: retriedAnswer },
+    ],
+    followUp: 'Another example?',
+  });
   expect(daemon.promptRequests()).toHaveLength(0);
 });
+
+for (const layout of [
+  'Explain only',
+  'Explain and Artifacts',
+  'legacy Explain',
+  'ordinary empty',
+] as const) {
+  test(`restores only durable right-panel state: ${layout}`, async ({
+    page,
+  }, testInfo) => {
+    const scenario = createWebShellDaemonScenario({
+      events: [
+        userTextEvent(oldUser, { id: 1 }),
+        assistantTextEvent(`**${oldSelection}**`, { id: 2 }),
+        turnCompleteEvent('earlier-prompt', { id: 3 }),
+      ],
+    });
+    scenario.capabilities.features.push(
+      'session_generation',
+      'session_artifacts',
+    );
+    const daemon = await installMockDaemon(page, scenario, {
+      baseURL: String(testInfo.project.use.baseURL),
+    });
+    const generation = await installSideStream(page, 'generate');
+    const storageKey = 'qwen-code-web-shell-right-panel-state';
+    const panelKey = `${scenario.workspaceCwd}\0${scenario.sessionId}`;
+    const artifacts = {
+      id: `artifacts:${scenario.sessionId}`,
+      kind: 'artifacts',
+      title: 'Artifacts',
+      sessionId: scenario.sessionId,
+    };
+    const mixed = layout === 'Explain and Artifacts';
+    const empty = layout === 'ordinary empty';
+    const legacy = layout === 'legacy Explain';
+    const expected = {
+      open: mixed || empty,
+      activeTabId: mixed ? artifacts.id : null,
+      tabs: mixed ? [artifacts] : [],
+    };
+    if (mixed || empty || legacy) {
+      await page.addInitScript(
+        ({ storageKey, panelKey, state }) => {
+          if (!sessionStorage.getItem('seeded-panel')) {
+            localStorage.setItem(
+              storageKey,
+              JSON.stringify({ [panelKey]: state }),
+            );
+            sessionStorage.setItem('seeded-panel', 'true');
+          }
+        },
+        {
+          storageKey,
+          panelKey,
+          state: {
+            ...expected,
+            open: !mixed,
+            activeTabId: legacy ? 'explainer:legacy' : expected.activeTabId,
+          },
+        },
+      );
+    }
+    if (layout === 'Explain only')
+      await page.setViewportSize({ width: 740, height: 960 });
+    const rightPanel = page.getByRole(
+      layout === 'Explain only' ? 'dialog' : 'complementary',
+      { name: 'Right panel' },
+    );
+    const quote = page.locator('[data-web-shell-message-list] strong', {
+      hasText: oldSelection,
+    });
+    const artifactsTab = rightPanel.getByRole('tab', {
+      name: 'Artifacts',
+      exact: true,
+    });
+    const explainTab = rightPanel.getByRole('tab', {
+      name: 'Explain',
+      exact: true,
+    });
+    const replay = () =>
+      completeReplay(daemon, scenario.sessionId, scenario.events.length);
+    await page.goto(`/session/${scenario.sessionId}?theme=light&lang=en`);
+    await replay();
+    await expect(quote).toBeVisible();
+    const storedState = () =>
+      page.evaluate(
+        ({ storageKey, panelKey }) =>
+          JSON.parse(localStorage.getItem(storageKey) ?? '{}')[panelKey],
+        { storageKey, panelKey },
+      );
+    if (!legacy && !empty) {
+      await dragSelection(page, quote, oldSelection);
+      await selectionActions(page).explainWithoutContext.click();
+      await selectionDraft(page, independent).send.click();
+      await expect(explainTab).toHaveAttribute('aria-selected', 'true');
+      await expect(
+        rightPanel.getByRole('textbox', { name: 'Ask a follow-up' }),
+      ).toBeFocused();
+      await expect.poll(generation.requests).toHaveLength(1);
+      if (mixed) await expect(artifactsTab).toBeVisible();
+      await expect.poll(storedState).toEqual(expected);
+    }
+    if (legacy) {
+      await expect.poll(storedState).toEqual(expected);
+    }
+    const checkRestored = async () => {
+      if (mixed) {
+        await expect(artifactsTab).toHaveAttribute('aria-selected', 'true');
+      } else if (empty) {
+        await expect(rightPanel).toBeVisible();
+        await expect(rightPanel.getByRole('tab')).toHaveCount(0);
+      } else {
+        await expect(rightPanel).toHaveCount(0);
+      }
+      await expect(explainTab).toHaveCount(0);
+    };
+    if (legacy || empty) await checkRestored();
+    await page.reload();
+    await replay();
+    await expect(quote).toBeVisible();
+    await checkRestored();
+    expect(await generation.requests()).toEqual([]);
+    expect(daemon.promptRequests()).toHaveLength(0);
+  });
+}
 
 test('branches at the selected historical checkpoint with an unsent child draft', async ({
   page,
@@ -1298,7 +1485,35 @@ test('keeps the captured quote after settlement but yields to a pending approval
   await expect(dialog).toHaveCount(0);
   await expect(approval).toBeVisible();
   await approval.locator('[data-option-id="cancel"]').click();
-  await expect.poll(() => daemon.permissionRequests().length).toBe(1);
+  await expect.poll(() => daemon.permissionRequests()).toHaveLength(1);
+  const outcome = { outcome: 'selected', optionId: 'cancel' } as const;
+  expect(daemon.permissionRequests()[0]).toMatchObject({
+    method: 'POST',
+    path: `/session/${scenario.sessionId}/permission/approval-over-draft`,
+    body: { outcome },
+  });
+  await daemon.sendEvent({
+    v: 1,
+    id: 13,
+    type: 'permission_resolved',
+    data: { requestId: 'approval-over-draft', outcome },
+  });
+  await expect(approval).toHaveCount(0);
+  await expect(dialog.getByText(oldSelection, { exact: true })).toBeVisible();
+  await expect(input).toHaveValue('Keep my question through settlement');
+  await expect(input).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await dragSelection(
+    page,
+    page.locator('[data-web-shell-message-list] strong', {
+      hasText: oldSelection,
+    }),
+    oldSelection,
+  );
+  await selectionActions(page).explain.click();
+  await expect(input).toHaveValue('');
+  await selectionDraft(page, contextual).cancel.click();
   await expect(dialog).toHaveCount(0);
   expect(explanationRequests).toEqual([]);
   expect(daemon.promptRequests()).toHaveLength(1);

@@ -2222,6 +2222,7 @@ const SIDEBAR_COLLAPSED_STORAGE_KEY = 'qwen-code-web-shell-sidebar-collapsed';
 const ENVIRONMENT_PANEL_OPEN_STORAGE_KEY =
   'qwen-code-web-shell-environment-panel-open';
 const RIGHT_PANEL_STATE_STORAGE_KEY = 'qwen-code-web-shell-right-panel-state';
+const EXPLANATION_TAB_ID_PREFIX = 'explainer:';
 const DETAILS_CHILDREN_STORAGE_KEY = 'qwen-code-web-shell-details-children';
 const DETAILS_TAB_ID_PREFIX = 'side-task:details:';
 
@@ -3180,6 +3181,19 @@ function getEvictedArtifactPanelStateKeys(keys: Iterable<string>): string[] {
   );
 }
 
+function normalizePersistedExplanationTab(
+  state: ArtifactPanelPersistedState,
+): ArtifactPanelPersistedState {
+  if (
+    !state.activeTabId?.startsWith(EXPLANATION_TAB_ID_PREFIX) ||
+    state.tabs.some((tab) => tab.id === state.activeTabId)
+  ) {
+    return state;
+  }
+  const activeTabId = state.tabs[0]?.id ?? null;
+  return { ...state, activeTabId, open: state.open && activeTabId !== null };
+}
+
 function readStoredArtifactPanelStates(
   key: string,
 ): Record<string, ArtifactPanelPersistedState> {
@@ -3199,7 +3213,7 @@ function readStoredArtifactPanelStates(
       if (!value || typeof value !== 'object') continue;
       const state = value as Record<string, unknown>;
       if (typeof state['open'] !== 'boolean') continue;
-      result[sessionKey] = {
+      result[sessionKey] = normalizePersistedExplanationTab({
         open: state['open'],
         activeTabId:
           typeof state['activeTabId'] === 'string'
@@ -3210,7 +3224,7 @@ function readStoredArtifactPanelStates(
               .map(parsePersistedArtifactPanelTab)
               .filter((tab): tab is PersistedArtifactPanelTab => Boolean(tab))
           : [],
-      };
+      });
     }
     for (const evictedKey of getEvictedArtifactPanelStateKeys(
       Object.keys(result),
@@ -6385,21 +6399,22 @@ export function App({
     const serializedTabs = serializeArtifactPanelTabs(artifactPanelTabs);
     const deferredTabs =
       artifactPanelDeferredPersistedTabsRef.current.get(panelStateKey) ?? [];
-    artifactPanelPersistedStatesRef.current[panelStateKey] = {
-      open: artifactPanelOpen,
-      activeTabId:
-        activeArtifactPanelTabId ??
-        (deferredTabs.some(
-          (tab) => tab.id === previousPersistedState?.activeTabId,
-        )
-          ? (previousPersistedState?.activeTabId ?? null)
-          : null),
-      tabs: mergePersistedArtifactPanelTabs(
-        serializedTabs,
-        deferredTabs,
-        previousPersistedState?.tabs,
-      ),
-    };
+    artifactPanelPersistedStatesRef.current[panelStateKey] =
+      normalizePersistedExplanationTab({
+        open: artifactPanelOpen,
+        activeTabId:
+          activeArtifactPanelTabId ??
+          (deferredTabs.some(
+            (tab) => tab.id === previousPersistedState?.activeTabId,
+          )
+            ? (previousPersistedState?.activeTabId ?? null)
+            : null),
+        tabs: mergePersistedArtifactPanelTabs(
+          serializedTabs,
+          deferredTabs,
+          previousPersistedState?.tabs,
+        ),
+      });
     writeStoredArtifactPanelStates(
       RIGHT_PANEL_STATE_STORAGE_KEY,
       artifactPanelPersistedStatesRef.current,
@@ -6596,10 +6611,20 @@ export function App({
     standalone &&
     !!connection.sessionId &&
     connection.capabilities?.features.includes('session_generation');
+  const explanationFocusTabRef = useRef<string | undefined>(undefined);
+  const focusExplanationInput = useCallback(
+    (id: string, input: HTMLTextAreaElement) => {
+      if (explanationFocusTabRef.current !== id) return;
+      explanationFocusTabRef.current = undefined;
+      input.focus({ preventScroll: true });
+    },
+    [],
+  );
   const openSelectionExplanation = useCallback(
     (text: string, question: string) => {
-      const id = `explainer:${randomUUID()}`;
+      const id = `${EXPLANATION_TAB_ID_PREFIX}${randomUUID()}`;
       if (!startExplanation(id, text, selectedLanguage, question)) return false;
+      explanationFocusTabRef.current = id;
       setArtifactPanelTabs((tabs) => [
         ...tabs,
         { id, kind: 'explainer', title: t('explain.title') },
@@ -6883,15 +6908,16 @@ export function App({
           ];
           const serializedTabs = serializeArtifactPanelTabs(state.tabs);
           delete artifactPanelPersistedStatesRef.current[sessionKey];
-          artifactPanelPersistedStatesRef.current[sessionKey] = {
-            open: state.open,
-            activeTabId: state.activeTabId,
-            tabs: mergePersistedArtifactPanelTabs(
-              serializedTabs,
-              retainedTabs,
-              previousPersistedState?.tabs,
-            ),
-          };
+          artifactPanelPersistedStatesRef.current[sessionKey] =
+            normalizePersistedExplanationTab({
+              open: state.open,
+              activeTabId: state.activeTabId,
+              tabs: mergePersistedArtifactPanelTabs(
+                serializedTabs,
+                retainedTabs,
+                previousPersistedState?.tabs,
+              ),
+            });
           writeStoredArtifactPanelStates(
             RIGHT_PANEL_STATE_STORAGE_KEY,
             artifactPanelPersistedStatesRef.current,
@@ -8485,7 +8511,9 @@ export function App({
           open:
             currentState.open &&
             (restorableTabs.length > 0 || currentState.tabs.length === 0),
-          activeTabId: currentState.activeTabId?.startsWith('explainer:')
+          activeTabId: currentState.activeTabId?.startsWith(
+            EXPLANATION_TAB_ID_PREFIX,
+          )
             ? (restorableTabs[0]?.id ?? null)
             : currentState.activeTabId,
           pendingRestore:
@@ -8581,15 +8609,16 @@ export function App({
       if (carriedState) {
         setArtifactPanelWidth(carriedState.width);
         setArtifactPanelFullscreen(artifactPanelFullscreenRef.current);
-        artifactPanelPersistedStatesRef.current[nextSessionId] = {
-          open: carriedState.open,
-          activeTabId: carriedState.activeTabId,
-          tabs: mergePersistedArtifactPanelTabs(
-            serializeArtifactPanelTabs(carriedState.tabs),
-            deferredDraftTabs,
-            previousDraftPersisted?.tabs,
-          ),
-        };
+        artifactPanelPersistedStatesRef.current[nextSessionId] =
+          normalizePersistedExplanationTab({
+            open: carriedState.open,
+            activeTabId: carriedState.activeTabId,
+            tabs: mergePersistedArtifactPanelTabs(
+              serializeArtifactPanelTabs(carriedState.tabs),
+              deferredDraftTabs,
+              previousDraftPersisted?.tabs,
+            ),
+          });
       }
       writeStoredArtifactPanelStates(
         RIGHT_PANEL_STATE_STORAGE_KEY,
@@ -15694,25 +15723,27 @@ export function App({
     managedWorkspaceCreationOpen ||
     scratchOutcomeUnknown !== 'clear' ||
     externalInteractionBlockCount > 0;
+  const ownedExplanationDraft =
+    explanationDraft?.key === explanationSessionKey &&
+    explanationDraft.owner.isCurrent()
+      ? explanationDraft
+      : null;
   const activeExplanationDraft =
-    explanationDraft &&
-    explanationDraft.key === explanationSessionKey &&
-    explanationDraft.owner.isCurrent() &&
     !otherModalDialogOpen &&
     !approvalOverlayActiveRef.current &&
     !managedMode &&
     activePanel === null &&
     mainView === 'chat' &&
     !artifactPanelFullscreen
-      ? explanationDraft
+      ? ownedExplanationDraft
       : null;
   useEffect(() => {
-    if (explanationDraft && !activeExplanationDraft) {
+    if (explanationDraft && !ownedExplanationDraft) {
       setExplanationDraft((current) =>
         current === explanationDraft ? null : current,
       );
     }
-  }, [explanationDraft, activeExplanationDraft]);
+  }, [explanationDraft, ownedExplanationDraft]);
   const explanationDraftOpen = activeExplanationDraft !== null;
   explanationDraftOpenRef.current = explanationDraftOpen;
   const modalDialogOpen = otherModalDialogOpen || explanationDraftOpen;
@@ -27435,7 +27466,9 @@ export function App({
       return chat ? (
         <SelectionExplanationPanel
           key={id}
+          tabId={id}
           chat={chat}
+          onInputMount={focusExplanationInput}
           onDraftChange={(draft) =>
             updateExplanation(id, (current) => ({
               ...current,

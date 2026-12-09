@@ -1194,6 +1194,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'explain.retry': '重試',
   'explain.failed': '無法產生解釋，請重試。',
   'explain.loading': '正在解釋…',
+  'explain.stopped': '解釋已停止。',
   'explain.tooLong': '所選內容或問題太長，請縮短後重試。',
   'agentMessage.status.failed': '失敗',
   'agentMessage.status.cancelled': '已停止',

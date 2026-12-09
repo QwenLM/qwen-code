@@ -1281,6 +1281,7 @@ const EN: Messages = {
   'explain.retry': 'Retry',
   'explain.failed': 'Could not generate an explanation. Try again.',
   'explain.loading': 'Explaining…',
+  'explain.stopped': 'Explanation stopped.',
   'explain.tooLong':
     'This selection or question is too long. Shorten it and try again.',
   // A workspace agent's reply in a chat session. These render in exported
