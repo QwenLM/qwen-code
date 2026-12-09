@@ -202,6 +202,25 @@ describe('workspace-extension-manifest', () => {
     expect(path.isAbsolute(worktree.source)).toBe(true);
   });
 
+  it('canonicalizes an absolute link declaration so a symlinked source matches the installed id', async () => {
+    const root = await makeTempDir('qwen-ws-decl-link-canon-');
+    const real = path.join(root, 'real-ext');
+    await fs.mkdir(real, { recursive: true });
+    const symlink = path.join(root, 'symlink-ext');
+    fsSync.symlinkSync(real, symlink);
+
+    const resolved = resolveDeclaredInstallMetadata(
+      'ext',
+      {
+        source: { type: 'link', source: symlink },
+        versionKey: `link:${await fs.realpath(real)}`,
+      },
+      root,
+    );
+    expect(resolved.source).toBe(await fs.realpath(real));
+    expect(resolved.versionKey).toBe(`link:${await fs.realpath(real)}`);
+  });
+
   it('keeps signed URLs and stored credentials host-local but permits standard SSH git locators', () => {
     const source = 'https://example.com/extension.zip?signature=fixture';
     expect(
@@ -846,15 +865,32 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(mgrWorktree.getWorkspaceExtensionDiagnostics()).toEqual([]);
     expect(mgrWorktree.getLoadedExtensions()[0]!.id).toBe(installed.id);
 
-    // Tampering with source content causes integrity mismatch on sync.
+    // Tampering with source content causes integrity mismatch on sync: the
+    // declaration pins the untampered content key, so the tampered artifact's
+    // digest no longer matches.
     const srcTamper = await createLocalSource(sourcesDir, 'bar', '1.0.0');
+    const tamperInstall = await mgrMain.installExtension(
+      { type: 'local', source: srcTamper },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+      },
+    );
+    const untamperedVersionKey = tamperInstall.installMetadata!.versionKey!;
+    await mgrMain.uninstallExtension('bar', false, wsMain);
+    await mgrMain.pruneUnusedVersions();
     await fs.writeFile(path.join(srcTamper, 'tampered.txt'), 'changed');
     await writeWorkspaceExtensionsManifest(wsWorktree, {
       version: 1,
       extensions: {
         bar: {
           source: { type: 'local', source: srcTamper },
-          versionKey: 'local:1.0.0:000000000000',
+          versionKey: untamperedVersionKey,
           enabled: true,
         },
       },

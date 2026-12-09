@@ -372,12 +372,17 @@ export function resolveDeclaredInstallMetadata(
   workspaceDir: string,
 ): ExtensionInstallMetadata {
   const { source } = declaration;
-  if (source.type === 'link' && !path.isAbsolute(source.source)) {
+  if (source.type === 'link') {
+    // The installer canonicalizes every declaration-owned link, so the
+    // resolved source must match, or a symlinked absolute path produces a
+    // different id than the installed artifact and sync fails on the original
+    // machine.
+    const resolvedSource = path.isAbsolute(source.source)
+      ? source.source
+      : path.resolve(workspaceDir, source.source);
     const resolved = {
       ...source,
-      source: canonicalizeWorkspacePath(
-        path.resolve(workspaceDir, source.source),
-      ),
+      source: canonicalizeWorkspacePath(resolvedSource),
     };
     // Relative locator keys are portable; the actual linked artifact is
     // checkout-local and must use the same key as a normal link install.
