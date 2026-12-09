@@ -4505,6 +4505,10 @@ export class Session implements SessionContext {
     return [...this.unpersistedWorkflowHistory.values()];
   }
 
+  getDeletedWorkflowRunIds(): readonly string[] {
+    return [...this.workflowDeletionSeqByRunId.keys()];
+  }
+
   async refreshWorkflowHistory(): Promise<readonly WorkflowSnapshot[]> {
     const deletionMark = this.workflowDeletionSeq;
     const persisted = await listWorkflowSnapshots(this.config);

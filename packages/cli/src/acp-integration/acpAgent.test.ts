@@ -4516,6 +4516,90 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('wires qwenSameHostStaging into AcpFileSystemService only for trusted managed parents', async () => {
+    const fsCapabilities = { readTextFile: false, writeTextFile: true };
+    const stagingCap = {
+      v: 1,
+      dir: '/tmp/qwen-acp-stage-test',
+      thresholdBytes: 131072,
+    };
+
+    const runWithParentTrust = async (trusted: boolean) => {
+      vi.mocked(AcpFileSystemService).mockClear();
+      capturedAgentFactory = undefined;
+      mockConnectionState.reset();
+      const sessionId = trusted ? 'sess-trusted' : 'sess-untrusted';
+      const innerConfig = {
+        ...makeInnerConfig(),
+        getTargetDir: vi.fn().mockReturnValue('/project'),
+        getSessionId: vi.fn().mockReturnValue(sessionId),
+      };
+      vi.mocked(loadSettings).mockReturnValue(makeSessionSettings());
+      vi.mocked(loadCliConfig).mockResolvedValueOnce(
+        innerConfig as unknown as Config,
+      );
+      vi.mocked(Session).mockImplementationOnce(
+        () =>
+          ({
+            getDefaultReasoningConfig: vi.fn(),
+            getId: vi.fn().mockReturnValue(sessionId),
+            shouldHintAskUserQuestionRestore: vi.fn().mockReturnValue(false),
+            getConfig: vi.fn().mockReturnValue(innerConfig),
+            sendAvailableCommandsUpdate: vi.fn().mockResolvedValue(undefined),
+            replayHistory: vi.fn().mockResolvedValue(undefined),
+            installMods: vi.fn(),
+            startCronScheduler: vi.fn(),
+            cancelMcpAppCalls: vi.fn(),
+            cancelPendingPrompt: vi.fn().mockResolvedValue(undefined),
+            waitForPromptIdle: vi.fn().mockResolvedValue(undefined),
+            dispose: vi.fn(),
+            takeQueuedPeerDeliveries: () => [],
+          }) as unknown as InstanceType<typeof Session>,
+      );
+      const agentPromise = runAcpAgent(
+        mockConfig,
+        makeSessionSettings(),
+        mockArgv,
+        trusted
+          ? { privateParentCapability: 'expected-capability' }
+          : undefined,
+      );
+      await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+      try {
+        const fakeConn = {
+          get closed() {
+            return mockConnectionState.promise;
+          },
+        } as AgentSideConnectionLike;
+        const agent = capturedAgentFactory!(fakeConn) as AgentLike;
+        await agent.initialize({
+          clientCapabilities: {
+            fs: fsCapabilities,
+            _meta: { qwenSameHostStaging: stagingCap },
+          },
+          ...(trusted
+            ? {
+                _meta: {
+                  'qwen-code/private-parent-capability': 'expected-capability',
+                },
+              }
+            : {}),
+        });
+        await agent.newSession({ cwd: '/project', mcpServers: [] });
+        return vi.mocked(AcpFileSystemService).mock.calls.at(-1)?.[4];
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    };
+
+    const trustedOptions = await runWithParentTrust(true);
+    expect(trustedOptions?.writeStaging).toEqual(stagingCap);
+
+    const untrustedOptions = await runWithParentTrust(false);
+    expect(untrustedOptions?.writeStaging).toBeUndefined();
+  });
+
   it('passes each concurrent newSession its own workspace settings instance', async () => {
     const settingsA = makeSessionSettings();
     const settingsB = makeSessionSettings();

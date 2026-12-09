@@ -11,26 +11,34 @@ import type {
   BridgeSessionTranscriptPage,
   BridgeSessionTranscriptPageRequest,
 } from '@qwen-code/acp-bridge/bridgeTypes';
-import type { WorkflowHistoryStorageAnchor } from '@qwen-code/acp-bridge/sameHostStaging';
 import type { ServeSessionWorkflowTaskStatus } from '@qwen-code/acp-bridge/status';
+import type { WorkflowHistoryStorageAnchor } from '@qwen-code/acp-bridge/workflowHistory';
 import { createBridgeFileSystemAdapter } from './bridge-file-system-adapter.js';
 
 const MAX_WORKFLOW_HISTORY_CACHE_DIRS = 64;
 
 type LocalTranscriptDeps = {
+  RequestError: typeof import('@agentclientprotocol/sdk').RequestError;
   SessionNotFoundError: typeof import('@qwen-code/acp-bridge/bridgeErrors').SessionNotFoundError;
   Storage: typeof import('@qwen-code/qwen-code-core/config/storage.js').Storage;
   SessionTranscriptReader: typeof import('@qwen-code/qwen-code-core/services/session-transcript-reader.js').SessionTranscriptReader;
+  InvalidSessionTranscriptCursorError: typeof import('@qwen-code/qwen-code-core/services/session-transcript-reader.js').InvalidSessionTranscriptCursorError;
+  InvalidSessionTranscriptTurnAnchorError: typeof import('@qwen-code/qwen-code-core/services/session-transcript-reader.js').InvalidSessionTranscriptTurnAnchorError;
   SessionTranscriptSnapshotUnavailableError: typeof import('@qwen-code/qwen-code-core/services/session-transcript-reader.js').SessionTranscriptSnapshotUnavailableError;
+  SessionTranscriptTooLargeError: typeof import('@qwen-code/qwen-code-core/services/session-transcript-reader.js').SessionTranscriptTooLargeError;
+  SessionTranscriptPageTooLargeError: typeof import('@qwen-code/qwen-code-core/services/session-transcript-reader.js').SessionTranscriptPageTooLargeError;
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES: number;
   encodeSessionTranscriptCursor: typeof import('@qwen-code/qwen-code-core/services/session-transcript-reader.js').encodeSessionTranscriptCursor;
   replayTranscriptRecordPage: typeof import('../acp-integration/session/history-replay-page.js').replayTranscriptRecordPage;
+  debugLogger: ReturnType<
+    typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js').createDebugLogger
+  >;
 };
 
 type LocalWorkflowDeps = {
   Storage: typeof import('@qwen-code/qwen-code-core/config/storage.js').Storage;
   listWorkflowSnapshotsInDir: typeof import('@qwen-code/qwen-code-core/agents/workflow-snapshot.js').listWorkflowSnapshotsInDir;
-  serializeWorkflowSnapshot: typeof import('@qwen-code/acp-bridge/sameHostStaging').serializeWorkflowSnapshot;
+  serializeWorkflowSnapshot: typeof import('@qwen-code/acp-bridge/workflowHistory').serializeWorkflowSnapshot;
 };
 
 let transcriptDepsPromise: Promise<LocalTranscriptDeps> | undefined;
@@ -39,6 +47,7 @@ let workflowDepsPromise: Promise<LocalWorkflowDeps> | undefined;
 function loadLocalTranscriptDeps(): Promise<LocalTranscriptDeps> {
   if (!transcriptDepsPromise) {
     transcriptDepsPromise = (async () => {
+      const sdkMod = await import('@agentclientprotocol/sdk');
       const errorsMod = await import('@qwen-code/acp-bridge/bridgeErrors');
       const storageMod = await import(
         '@qwen-code/qwen-code-core/config/storage.js'
@@ -46,19 +55,32 @@ function loadLocalTranscriptDeps(): Promise<LocalTranscriptDeps> {
       const readerMod = await import(
         '@qwen-code/qwen-code-core/services/session-transcript-reader.js'
       );
+      const loggerMod = await import(
+        '@qwen-code/qwen-code-core/utils/debugLogger.js'
+      );
       const replayMod = await import(
         '../acp-integration/session/history-replay-page.js'
       );
       return {
+        RequestError: sdkMod.RequestError,
         SessionNotFoundError: errorsMod.SessionNotFoundError,
         Storage: storageMod.Storage,
         SessionTranscriptReader: readerMod.SessionTranscriptReader,
+        InvalidSessionTranscriptCursorError:
+          readerMod.InvalidSessionTranscriptCursorError,
+        InvalidSessionTranscriptTurnAnchorError:
+          readerMod.InvalidSessionTranscriptTurnAnchorError,
         SessionTranscriptSnapshotUnavailableError:
           readerMod.SessionTranscriptSnapshotUnavailableError,
+        SessionTranscriptTooLargeError:
+          readerMod.SessionTranscriptTooLargeError,
+        SessionTranscriptPageTooLargeError:
+          readerMod.SessionTranscriptPageTooLargeError,
         SESSION_TRANSCRIPT_MAX_PAGE_BYTES:
           readerMod.SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
         encodeSessionTranscriptCursor: readerMod.encodeSessionTranscriptCursor,
         replayTranscriptRecordPage: replayMod.replayTranscriptRecordPage,
+        debugLogger: loggerMod.createDebugLogger('SERVE_LOCAL_TRANSCRIPT'),
       };
     })();
   }
@@ -74,29 +96,40 @@ function loadLocalWorkflowDeps(): Promise<LocalWorkflowDeps> {
       const snapshotMod = await import(
         '@qwen-code/qwen-code-core/agents/workflow-snapshot.js'
       );
-      const stagingMod = await import('@qwen-code/acp-bridge/sameHostStaging');
+      const workflowHistoryMod = await import(
+        '@qwen-code/acp-bridge/workflowHistory'
+      );
       return {
         Storage: storageMod.Storage,
         listWorkflowSnapshotsInDir: snapshotMod.listWorkflowSnapshotsInDir,
-        serializeWorkflowSnapshot: stagingMod.serializeWorkflowSnapshot,
+        serializeWorkflowSnapshot: workflowHistoryMod.serializeWorkflowSnapshot,
       };
     })();
   }
   return workflowDepsPromise;
 }
 
+type WorkflowDirSignatureResult =
+  | { status: 'missing' }
+  | { status: 'error' }
+  | { status: 'ok'; signature: string };
+
 async function computeWorkflowDirSignature(
   dir: string,
-): Promise<string | undefined> {
+): Promise<WorkflowDirSignatureResult> {
   let entries: string[];
   try {
     entries = (await fs.readdir(dir))
       .filter((name) => name.endsWith('.json'))
       .sort();
-  } catch {
-    return undefined;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { status: 'missing' };
+    }
+    return { status: 'error' };
   }
-  if (entries.length === 0) return '';
+  if (entries.length === 0) return { status: 'ok', signature: '' };
   const parts = await Promise.all(
     entries.map(async (name) => {
       try {
@@ -107,7 +140,73 @@ async function computeWorkflowDirSignature(
       }
     }),
   );
-  return parts.join('|');
+  return { status: 'ok', signature: parts.join('|') };
+}
+
+function mapLocalTranscriptReadError(
+  error: unknown,
+  req: BridgeSessionTranscriptPageRequest,
+  deps: LocalTranscriptDeps,
+): Error {
+  if (
+    error instanceof deps.InvalidSessionTranscriptCursorError ||
+    error instanceof deps.InvalidSessionTranscriptTurnAnchorError ||
+    error instanceof RangeError
+  ) {
+    return new deps.RequestError(
+      -32602,
+      error instanceof Error ? error.message : 'Invalid transcript',
+      {
+        errorKind:
+          error instanceof deps.InvalidSessionTranscriptCursorError
+            ? 'invalid_transcript_cursor'
+            : error instanceof deps.InvalidSessionTranscriptTurnAnchorError
+              ? 'invalid_turn_anchor'
+              : 'invalid_transcript_limit',
+      },
+    );
+  }
+  if (error instanceof deps.SessionTranscriptSnapshotUnavailableError) {
+    return new deps.RequestError(-32010, error.message, {
+      errorKind: 'transcript_snapshot_unavailable',
+      sessionId: req.sessionId,
+    });
+  }
+  if (error instanceof deps.SessionTranscriptTooLargeError) {
+    return new deps.RequestError(-32011, error.message, {
+      errorKind: 'transcript_too_large',
+      sessionId: req.sessionId,
+      snapshotSize: error.snapshotSize,
+      maxBytes: error.maxBytes,
+      ...(error.dimension !== 'snapshot' ? { dimension: error.dimension } : {}),
+      ...(error.measuredBytes !== undefined
+        ? { measuredBytes: error.measuredBytes }
+        : {}),
+      ...(error.retryable !== undefined ? { retryable: error.retryable } : {}),
+    });
+  }
+  if (error instanceof deps.SessionTranscriptPageTooLargeError) {
+    return new deps.RequestError(-32012, error.message, {
+      errorKind: 'transcript_page_too_large',
+      sessionId: req.sessionId,
+      pageBytes: error.pageBytes,
+      maxBytes: error.maxBytes,
+    });
+  }
+  if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+    if (typeof req.cursor === 'string' || typeof req.snapshot === 'string') {
+      return new deps.RequestError(
+        -32010,
+        `Transcript snapshot is unavailable for session ${req.sessionId}`,
+        {
+          errorKind: 'transcript_snapshot_unavailable',
+          sessionId: req.sessionId,
+        },
+      );
+    }
+    return new deps.SessionNotFoundError(req.sessionId);
+  }
+  return error instanceof Error ? error : new Error(String(error));
 }
 
 export interface SameHostBridgeOptionsInput {
@@ -192,23 +291,30 @@ export function createSameHostBridgeOptions(
             maxBytes: deps.SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
           });
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-            throw new deps.SessionNotFoundError(req.sessionId);
-          }
-          throw error;
+          throw mapLocalTranscriptReadError(error, req, deps);
         }
         if (page.records.some((record) => record.sessionId !== req.sessionId)) {
-          throw new deps.SessionTranscriptSnapshotUnavailableError(
-            req.sessionId,
+          throw new deps.RequestError(
+            -32010,
+            `Transcript snapshot is unavailable for session ${req.sessionId}`,
+            {
+              errorKind: 'transcript_snapshot_unavailable',
+              sessionId: req.sessionId,
+            },
           );
         }
         const finalizeAfterRead = options?.shouldFinalizeDangling?.() ?? true;
+        // Mirrors `readDaemonLocalTranscriptPage` in `routes/session.ts`:
+        // `replayTranscriptRecordPage` does not compute `skipFinalizeCallIds`
+        // (only cold `collectHistoryReplayUpdates` does), and omitting `config`
+        // avoids loading workspace settings/tool registries in the daemon.
         const replay = await deps.replayTranscriptRecordPage({
           sessionId: req.sessionId,
           page,
           finalizeDangling: finalizeBeforeRead && finalizeAfterRead,
           encodeCursor: (state) =>
             deps.encodeSessionTranscriptCursor(state, workspaceCwd),
+          logger: deps.debugLogger,
         });
         return {
           v: 1,
@@ -255,13 +361,20 @@ export function createSameHostBridgeOptions(
           anchorCwd,
           resolvedBaseDir,
         ).getWorkflowRunsDir();
-        const signature = await computeWorkflowDirSignature(dir);
-        if (signature === undefined || signature === '') {
+        const sig = await computeWorkflowDirSignature(dir);
+        if (sig.status === 'missing') {
+          workflowHistoryCache.delete(dir);
+          return [];
+        }
+        if (sig.status === 'error') {
+          return workflowHistoryCache.get(dir)?.tasks ?? [];
+        }
+        if (sig.signature === '') {
           workflowHistoryCache.delete(dir);
           return [];
         }
         const cached = workflowHistoryCache.get(dir);
-        if (cached && cached.signature === signature) {
+        if (cached && cached.signature === sig.signature) {
           return cached.tasks;
         }
         const snapshots = await deps.listWorkflowSnapshotsInDir(dir);
@@ -275,7 +388,7 @@ export function createSameHostBridgeOptions(
           const oldestKey = workflowHistoryCache.keys().next().value;
           if (oldestKey !== undefined) workflowHistoryCache.delete(oldestKey);
         }
-        workflowHistoryCache.set(dir, { signature, tasks });
+        workflowHistoryCache.set(dir, { signature: sig.signature, tasks });
         return tasks;
       },
     );

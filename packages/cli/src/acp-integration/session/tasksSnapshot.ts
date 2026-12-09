@@ -22,7 +22,7 @@ import {
   readAgentMetaAsync,
   sanitizeFilenameComponent,
 } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
-import { serializeWorkflowSnapshot } from '@qwen-code/acp-bridge/sameHostStaging';
+import { serializeWorkflowSnapshot } from '@qwen-code/acp-bridge/workflowHistory';
 import {
   nextCronJobFireMs,
   type CronJob,

@@ -16,9 +16,11 @@ import {
   parseSameHostStagingCapability,
   writeStagedPayload,
   type SameHostStagingCapability,
-  type SessionTasksResponseWithAnchor,
-  type WorkflowHistoryStorageAnchor,
 } from '@qwen-code/acp-bridge/sameHostStaging';
+import type {
+  SessionTasksResponseWithAnchor,
+  WorkflowHistoryStorageAnchor,
+} from '@qwen-code/acp-bridge/workflowHistory';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { WorkflowSnapshot } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
@@ -222,6 +224,7 @@ export async function buildSessionTasksStatusForAgent(options: {
   recoverInterruptedWorkflows: () => Promise<void>;
   refreshWorkflowHistory: () => Promise<readonly WorkflowSnapshot[]>;
   getUnpersistedWorkflowHistory: () => readonly WorkflowSnapshot[];
+  getDeletedWorkflowRunIds?: () => readonly string[];
 }): Promise<SessionTasksResponseWithAnchor> {
   const {
     sessionId,
@@ -231,6 +234,7 @@ export async function buildSessionTasksStatusForAgent(options: {
     recoverInterruptedWorkflows,
     refreshWorkflowHistory,
     getUnpersistedWorkflowHistory,
+    getDeletedWorkflowRunIds,
   } = options;
   if (includeWorkflows) await recoverInterruptedWorkflows();
   const workflowHistory = includeWorkflows
@@ -246,9 +250,13 @@ export async function buildSessionTasksStatusForAgent(options: {
     { includeWorkflows },
   );
   if (includeWorkflows && !includeWorkflowHistory) {
+    const deletedWorkflowRunIds = getDeletedWorkflowRunIds?.() ?? [];
     return {
       ...status,
       workflowHistoryAnchor: resolveWorkflowHistoryStorageAnchor(config),
+      ...(deletedWorkflowRunIds.length > 0
+        ? { deletedWorkflowRunIds: [...deletedWorkflowRunIds] }
+        : {}),
     };
   }
   return status;

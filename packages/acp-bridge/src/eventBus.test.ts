@@ -2911,5 +2911,43 @@ describe('EventBus', () => {
         vi.useRealTimers();
       }
     });
+
+    it('advances oldestOversizedExpiresAt accurately across budget evictions and TTL expiries', () => {
+      vi.useFakeTimers();
+      try {
+        const bus = new EventBus(100, 10, undefined, {
+          oversizedFrameThresholdBytes: 1024,
+          maxOversizedRingBytes: 3500,
+          oversizedFrameRetentionMs: 5_000,
+        });
+
+        // Publish big1 at t=0, big2 at t=2000 (both fit under 3500B cap).
+        const big1 = bus.publish({ type: 'big', data: 'a'.repeat(1400) })!;
+        vi.advanceTimersByTime(2_000);
+        const big2 = bus.publish({ type: 'big', data: 'b'.repeat(1400) })!;
+        // Publish big3 at t=3000 -> exceeds 3500B cap, evicting big1 so big2 becomes oldest!
+        vi.advanceTimersByTime(1_000);
+        const big3 = bus.publish({ type: 'big', data: 'c'.repeat(1400) })!;
+        expect(bus.retentionSnapshot().earliestEventId).toBe(big2.id);
+
+        // At t=5000 (when big1 WOULD have expired), big2 is still fresh (expires at t=7000).
+        vi.advanceTimersByTime(2_000);
+        expect(bus.retentionSnapshot().earliestEventId).toBe(big2.id);
+        expect(bus.retentionSnapshot().ringCount).toBe(2);
+
+        // At t=7000, big2 expires, leaving big3 (expires at t=8000).
+        vi.advanceTimersByTime(2_000);
+        expect(bus.retentionSnapshot().earliestEventId).toBe(big3.id);
+        expect(bus.retentionSnapshot().ringCount).toBe(1);
+
+        // At t=8000, big3 expires.
+        vi.advanceTimersByTime(1_000);
+        expect(bus.retentionSnapshot().ringCount).toBe(0);
+        expect(big1.id).toBeLessThan(big2.id!);
+        bus.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

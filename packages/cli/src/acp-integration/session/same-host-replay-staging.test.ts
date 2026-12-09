@@ -175,10 +175,12 @@ describe('same-host replay staging and agent helpers', () => {
       recoverInterruptedWorkflows,
       refreshWorkflowHistory,
       getUnpersistedWorkflowHistory: () => [unpersisted],
+      getDeletedWorkflowRunIds: () => ['wf_deleted_1'],
     });
     expect(recoverInterruptedWorkflows).toHaveBeenCalledTimes(1);
     expect(refreshWorkflowHistory).not.toHaveBeenCalled();
     expect(lightStatus.workflowHistoryAnchor).toBe('workspace');
+    expect(lightStatus.deletedWorkflowRunIds).toEqual(['wf_deleted_1']);
     expect(lightStatus.tasks.map((t) => t.id)).toEqual(['wf_mem']);
 
     const fullStatus = await buildSessionTasksStatusForAgent({
@@ -189,9 +191,11 @@ describe('same-host replay staging and agent helpers', () => {
       recoverInterruptedWorkflows,
       refreshWorkflowHistory,
       getUnpersistedWorkflowHistory: () => [unpersisted],
+      getDeletedWorkflowRunIds: () => ['wf_deleted_1'],
     });
     expect(refreshWorkflowHistory).toHaveBeenCalledTimes(1);
     expect(fullStatus.workflowHistoryAnchor).toBeUndefined();
+    expect(fullStatus.deletedWorkflowRunIds).toBeUndefined();
   });
 
   it('validates flushOnly flag in parseSessionTranscriptParams', () => {

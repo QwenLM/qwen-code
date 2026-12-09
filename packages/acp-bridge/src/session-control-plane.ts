@@ -13,11 +13,13 @@ import {
 } from './session-startup-config.js';
 import {
   createSameHostStagingManager,
-  mergeLocalWorkflowHistoryTasks,
   resolveStagedLoadReplayState,
+} from './same-host-staging.js';
+import {
+  mergeLocalWorkflowHistoryTasks,
   stripWorkflowHistoryAnchor,
   type SessionTasksResponseWithAnchor,
-} from './same-host-staging.js';
+} from './workflow-history.js';
 import {
   SessionRetirementError,
   SessionRetirementLedger,
@@ -15052,7 +15054,7 @@ export function createSessionControlPlane(
           ? { includeWorkflows: true, includeWorkflowHistory: false }
           : { includeWorkflows },
       );
-      const { clean, anchor } = stripWorkflowHistoryAnchor(raw);
+      const { clean, anchor, deletedRunIds } = stripWorkflowHistoryAnchor(raw);
       if (!omitWorkflowHistory || !anchor || !opts.readLocalWorkflowHistory) {
         return clean;
       }
@@ -15062,7 +15064,11 @@ export function createSessionControlPlane(
         effectiveCwd: entry?.effectiveCwd ?? boundWorkspace,
         anchor,
       });
-      return mergeLocalWorkflowHistoryTasks(clean, persistedHistory);
+      return mergeLocalWorkflowHistoryTasks(
+        clean,
+        persistedHistory,
+        deletedRunIds,
+      );
     },
 
     async getSessionTaskRuntime(sessionId, taskId) {

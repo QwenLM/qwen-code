@@ -10027,6 +10027,7 @@ class QwenAgent implements Agent {
       refreshWorkflowHistory: () => session.refreshWorkflowHistory(),
       getUnpersistedWorkflowHistory: () =>
         session.getUnpersistedWorkflowHistory(),
+      getDeletedWorkflowRunIds: () => session.getDeletedWorkflowRunIds(),
     });
   }
 

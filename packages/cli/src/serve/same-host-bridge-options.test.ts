@@ -224,6 +224,56 @@ describe('createSameHostBridgeOptions', () => {
     expect(updatedWs).not.toBe(firstWs);
     expect(updatedWs.map((t) => t.id)).toEqual(['wf_ws2', 'wf_ws1']);
 
+    // Atomic same-size / same-mtime rename replacement (different inode) invalidates cache.
+    const sameLenOrig = makeSnapshot('wf_ws1', 'workspace-run-A', 1000);
+    const sameLenNext = makeSnapshot('wf_ws1', 'workspace-run-B', 1000);
+    const origJson = JSON.stringify(sameLenOrig);
+    const nextJson = JSON.stringify(sameLenNext);
+    expect(Buffer.byteLength(nextJson, 'utf8')).toBe(
+      Buffer.byteLength(origJson, 'utf8'),
+    );
+    await fs.writeFile(wsFile, origJson, 'utf8');
+    const origStat = await fs.stat(wsFile);
+    const beforeIno = await opts.readLocalWorkflowHistory!({
+      workspaceCwd,
+      effectiveCwd,
+      anchor: 'workspace',
+    });
+    expect(beforeIno.find((t) => t.id === 'wf_ws1')?.description).toBe(
+      'workspace-run-A',
+    );
+    const tempReplacement = path.join(wsWorkflowsDir, '.wf_ws1.tmp');
+    await fs.writeFile(tempReplacement, nextJson, 'utf8');
+    await fs.utimes(tempReplacement, origStat.atime, origStat.mtime);
+    await fs.rename(tempReplacement, wsFile);
+    const afterStat = await fs.stat(wsFile);
+    expect(afterStat.ino).not.toBe(origStat.ino);
+    expect(afterStat.size).toBe(origStat.size);
+    const afterIno = await opts.readLocalWorkflowHistory!({
+      workspaceCwd,
+      effectiveCwd,
+      anchor: 'workspace',
+    });
+    expect(afterIno).not.toBe(beforeIno);
+    expect(afterIno.find((t) => t.id === 'wf_ws1')?.description).toBe(
+      'workspace-run-B',
+    );
+
+    // Transient non-ENOENT readdir error (real EACCES on POSIX non-root) preserves cached tasks.
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      await fs.chmod(wsWorkflowsDir, 0o000);
+      try {
+        const onTransientError = await opts.readLocalWorkflowHistory!({
+          workspaceCwd,
+          effectiveCwd,
+          anchor: 'workspace',
+        });
+        expect(onTransientError).toBe(afterIno);
+      } finally {
+        await fs.chmod(wsWorkflowsDir, 0o700);
+      }
+    }
+
     // Deleting all files clears cache and returns empty array.
     await fs.rm(wsFile);
     await fs.rm(path.join(wsWorkflowsDir, 'wf_ws2.json'));
@@ -233,5 +283,140 @@ describe('createSameHostBridgeOptions', () => {
       anchor: 'workspace',
     });
     expect(emptyWs).toEqual([]);
+  });
+
+  it('preserves child error taxonomy (ENOENT with cursor/snapshot -> -32010, invalid cursor -> -32602) and honors shouldFinalizeDangling double-sampling', async () => {
+    const workspaceCwd = await makeTempDir('qws-err-tax-ws-');
+    const runtimeBaseDir = await makeTempDir('qws-err-tax-rt-');
+    const sessionId = '33333333-4444-4555-8666-777777777777';
+
+    const opts = createSameHostBridgeOptions({
+      workspaceCwd,
+      fsFactory: makeFakeFsFactory(),
+      allowSameHostToolWritesOutsideWorkspace: true,
+      isWorkspaceTrusted: () => true,
+      sessionRuntimeBaseDir: runtimeBaseDir,
+    });
+
+    const storage = new Storage(workspaceCwd, runtimeBaseDir);
+    const chatsDir = path.join(storage.getProjectDir(), 'chats');
+    await fs.mkdir(chatsDir, { recursive: true });
+    const jsonlPath = path.join(chatsDir, `${sessionId}.jsonl`);
+    await fs.writeFile(
+      jsonlPath,
+      [
+        JSON.stringify({
+          uuid: 'u-1',
+          parentUuid: null,
+          sessionId,
+          timestamp: '2026-12-09T00:00:00.000Z',
+          type: 'user',
+          cwd: workspaceCwd,
+          version: '0.29.7',
+          message: { role: 'user', parts: [{ text: 'run tool' }] },
+        }),
+        JSON.stringify({
+          uuid: 'a-1',
+          parentUuid: 'u-1',
+          sessionId,
+          timestamp: '2026-12-09T00:00:01.000Z',
+          type: 'assistant',
+          cwd: workspaceCwd,
+          version: '0.29.7',
+          message: {
+            role: 'model',
+            parts: [
+              {
+                functionCall: {
+                  id: 'call-dangling-1',
+                  name: 'read_file',
+                  args: { file_path: '/tmp/a.txt' },
+                },
+              },
+            ],
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    // Invalid cursor maps to -32602 invalid_transcript_cursor.
+    await expect(
+      opts.readLocalTranscriptPage!({
+        sessionId,
+        cursor: 'not-a-valid-cursor',
+        limit: 10,
+      }),
+    ).rejects.toMatchObject({
+      code: -32602,
+      data: { errorKind: 'invalid_transcript_cursor' },
+    });
+
+    // Double-sample guard: returning true before read and false after read
+    // must keep the dangling tool_call non-finalized (kills single-sample mutant).
+    let sampleCount = 0;
+    const midTurnPage = await opts.readLocalTranscriptPage!(
+      { sessionId, direction: 'backward', limit: 10 },
+      {
+        shouldFinalizeDangling: () => {
+          sampleCount += 1;
+          return sampleCount === 1;
+        },
+      },
+    );
+    expect(sampleCount).toBe(2);
+    const midTurnHasFailedUpdate = midTurnPage.events.some((e) => {
+      const data = e.data as Record<string, unknown>;
+      return (
+        data?.['sessionUpdate'] === 'tool_call_update' &&
+        data?.['toolCallId'] === 'call-dangling-1' &&
+        data?.['status'] === 'failed'
+      );
+    });
+    expect(midTurnHasFailedUpdate).toBe(false);
+
+    // Positive control: returning true on both samples finalizes the dangling tool_call.
+    const idlePage = await opts.readLocalTranscriptPage!(
+      { sessionId, direction: 'backward', limit: 10 },
+      { shouldFinalizeDangling: () => true },
+    );
+    const idleHasFailedUpdate = idlePage.events.some((e) => {
+      const data = e.data as Record<string, unknown>;
+      return (
+        data?.['sessionUpdate'] === 'tool_call_update' &&
+        data?.['toolCallId'] === 'call-dangling-1' &&
+        data?.['status'] === 'failed'
+      );
+    });
+    expect(idleHasFailedUpdate).toBe(true);
+
+    // Obtain a real signed pagination cursor, remove the transcript file to trigger real ENOENT,
+    // and assert cursor-bearing ENOENT maps to -32010 transcript_snapshot_unavailable while
+    // anchor-less ENOENT still maps to SessionNotFoundError.
+    const firstPage = await opts.readLocalTranscriptPage!({
+      sessionId,
+      limit: 1,
+    });
+    expect(firstPage.nextCursor).toBeDefined();
+    await fs.rm(jsonlPath);
+
+    await expect(
+      opts.readLocalTranscriptPage!({
+        sessionId,
+        cursor: firstPage.nextCursor!,
+        limit: 1,
+      }),
+    ).rejects.toMatchObject({
+      code: -32010,
+      data: { errorKind: 'transcript_snapshot_unavailable', sessionId },
+    });
+
+    await expect(
+      opts.readLocalTranscriptPage!({
+        sessionId,
+        direction: 'backward',
+        limit: 1,
+      }),
+    ).rejects.toBeInstanceOf(SessionNotFoundError);
   });
 });

@@ -208,10 +208,21 @@ describe('ACP bridge file capabilities', () => {
       extMethodImpl: (method, params) => {
         extCalls.push({ method, params });
         if (method === SERVE_STATUS_EXT_METHODS.sessionTranscript) {
+          // Simulate an older child that ignores `flushOnly` and still returns
+          // a real record; the bridge must discard it and use readLocalTranscriptPage.
           return {
             v: 1,
             sessionId: params['sessionId'],
-            events: [],
+            events: [
+              {
+                v: 1,
+                type: 'session_update',
+                data: {
+                  sessionUpdate: 'user_message_chunk',
+                  content: { type: 'text', text: 'STALE_OLD_CHILD_RECORD' },
+                },
+              },
+            ],
             hasMore: false,
           };
         }
@@ -221,6 +232,7 @@ describe('ACP bridge file capabilities', () => {
             sessionId: params['sessionId'],
             now: 2000,
             workflowHistoryAnchor: 'workspace',
+            deletedWorkflowRunIds: ['wf-deleted-on-child'],
             tasks: [
               {
                 id: 'wf-live',
@@ -287,7 +299,10 @@ describe('ACP bridge file capabilities', () => {
     };
     const readLocalWorkflowHistory = vi
       .fn()
-      .mockResolvedValue([historicalWorkflow]);
+      .mockResolvedValue([
+        historicalWorkflow,
+        { ...historicalWorkflow, id: 'wf-deleted-on-child', startTime: 150 },
+      ]);
 
     bridge = makeBridge({
       channelFactory: async () => handle.channel,
@@ -325,6 +340,11 @@ describe('ACP bridge file capabilities', () => {
         JSON.stringify(e).includes('from local reader'),
       ),
     ).toBe(true);
+    expect(
+      warm.compactedReplay?.some((e) =>
+        JSON.stringify(e).includes('STALE_OLD_CHILD_RECORD'),
+      ),
+    ).toBe(false);
 
     // Tasks poll asks child with includeWorkflowHistory: false and merges locally.
     extCalls.length = 0;
@@ -347,6 +367,7 @@ describe('ACP bridge file capabilities', () => {
       anchor: 'workspace',
     });
     expect('workflowHistoryAnchor' in tasks).toBe(false);
+    expect('deletedWorkflowRunIds' in tasks).toBe(false);
     expect(tasks.tasks.map((t) => t.id)).toEqual(['wf-hist-1', 'wf-live']);
     expect(
       handle.agent.loadSessionCalls[0]?._meta?.[LOAD_REPLAY_PAGE_SIZE_META_KEY],

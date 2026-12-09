@@ -534,6 +534,7 @@ export class EventBus {
   private ringBytes = 0;
   private oversizedRingBytes = 0;
   private oversizedRingCount = 0;
+  private oldestOversizedExpiresAt = Infinity;
   private oversizedExpiryTimer?: ReturnType<typeof setTimeout>;
   private oversizedExpiryTargetId?: number;
   private ringEvictedEvents = 0;
@@ -707,6 +708,17 @@ export class EventBus {
     if (dropped.oversized) {
       this.oversizedRingBytes -= dropped.bytes;
       this.oversizedRingCount -= 1;
+      if (
+        this.oversizedRingCount === 0 ||
+        !Number.isFinite(this.oversizedFrameRetentionMs)
+      ) {
+        this.oldestOversizedExpiresAt = Infinity;
+      } else {
+        const nextOldest = this.ring.find((entry) => entry.oversized);
+        this.oldestOversizedExpiresAt = nextOldest
+          ? nextOldest.publishedAt + this.oversizedFrameRetentionMs
+          : Infinity;
+      }
     }
     this.ringEvictedEvents += 1;
     this.ringEvictedBytes += dropped.bytes;
@@ -750,10 +762,7 @@ export class EventBus {
   }
 
   private evictExpiredOversizedEntries(now = Date.now()): void {
-    if (
-      this.oversizedRingCount === 0 ||
-      !Number.isFinite(this.oversizedFrameRetentionMs)
-    ) {
+    if (this.oversizedRingCount === 0 || now < this.oldestOversizedExpiresAt) {
       return;
     }
     let lastExpiredIdx = -1;
@@ -789,6 +798,7 @@ export class EventBus {
     this.ringBytes = 0;
     this.oversizedRingBytes = 0;
     this.oversizedRingCount = 0;
+    this.oldestOversizedExpiresAt = Infinity;
     this.latestAvailableCommands = undefined;
   }
 
@@ -955,6 +965,12 @@ export class EventBus {
     if (oversized) {
       this.oversizedRingBytes += retainedBytes;
       this.oversizedRingCount += 1;
+      if (Number.isFinite(this.oversizedFrameRetentionMs)) {
+        const expiresAt = publishedAt + this.oversizedFrameRetentionMs;
+        if (expiresAt < this.oldestOversizedExpiresAt) {
+          this.oldestOversizedExpiresAt = expiresAt;
+        }
+      }
     }
     try {
       this.compactionEngine?.ingest(retained, retainedBytes);

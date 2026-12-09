@@ -9,11 +9,6 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-  MAX_RETAINED_SNAPSHOTS,
-  snapshotArgsUnavailable,
-  type WorkflowSnapshot,
-} from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
-import {
   openNoFollow,
   readRangeAsync,
 } from '@qwen-code/qwen-code-core/noFollowOpen';
@@ -22,11 +17,6 @@ import {
   type BridgeSessionState,
 } from './bridgeTypes.js';
 import { DAEMON_ACP_NDJSON_LIMITS } from './ndJsonStream.js';
-import type {
-  ServeSessionTaskStatus,
-  ServeSessionTasksStatus,
-  ServeSessionWorkflowTaskStatus,
-} from './status.js';
 
 /**
  * Capability advertised in `initialize.clientCapabilities._meta` by a
@@ -353,150 +343,10 @@ export async function resolveStagedLoadReplayState(
   return { ...state, _meta: nextMeta };
 }
 
-export type WorkflowHistoryStorageAnchor = 'workspace' | 'effective';
-
-export type SessionTasksResponseWithAnchor = ServeSessionTasksStatus & {
-  workflowHistoryAnchor?: WorkflowHistoryStorageAnchor;
-};
-
-export function stripWorkflowHistoryAnchor(
-  status: SessionTasksResponseWithAnchor,
-): {
-  clean: ServeSessionTasksStatus;
-  anchor: WorkflowHistoryStorageAnchor | undefined;
-} {
-  const rawAnchor = status.workflowHistoryAnchor;
-  const anchor =
-    rawAnchor === 'workspace' || rawAnchor === 'effective'
-      ? rawAnchor
-      : undefined;
-  if (!Object.hasOwn(status, 'workflowHistoryAnchor')) {
-    return { clean: status, anchor };
-  }
-  const { workflowHistoryAnchor: _omitted, ...clean } = status;
-  return { clean, anchor };
-}
-
-export function mergeLocalWorkflowHistoryTasks(
-  status: ServeSessionTasksStatus,
-  persistedHistory: readonly ServeSessionWorkflowTaskStatus[],
-): ServeSessionTasksStatus {
-  const nonHistoricalTasks: ServeSessionTaskStatus[] = [];
-  const unpersistedHistorical: ServeSessionWorkflowTaskStatus[] = [];
-  const liveWorkflowIds = new Set<string>();
-  for (const task of status.tasks) {
-    if (task.kind === 'workflow' && task.isHistorical === true) {
-      unpersistedHistorical.push(task);
-    } else {
-      nonHistoricalTasks.push(task);
-      if (task.kind === 'workflow') {
-        liveWorkflowIds.add(task.id);
-      }
-    }
-  }
-  const byRunId = new Map<string, ServeSessionWorkflowTaskStatus>();
-  for (const snapshot of persistedHistory) {
-    byRunId.set(snapshot.id, snapshot);
-  }
-  for (const snapshot of unpersistedHistorical) {
-    if (!byRunId.has(snapshot.id)) {
-      byRunId.set(snapshot.id, snapshot);
-    }
-  }
-  const retainedHistory = [...byRunId.values()]
-    .sort((a, b) => b.startTime - a.startTime)
-    .slice(0, MAX_RETAINED_SNAPSHOTS)
-    .filter((snapshot) => !liveWorkflowIds.has(snapshot.id));
-  const mergedTasks = [...nonHistoricalTasks, ...retainedHistory].sort(
-    (a, b) => a.startTime - b.startTime,
-  );
-  return {
-    ...status,
-    tasks: mergedTasks,
-  };
-}
-
-function optionalField<K extends string, V>(
-  key: K,
-  value: V | undefined,
-): { [P in K]: V } | Record<string, never> {
-  return value !== undefined
-    ? ({ [key]: value } as { [P in K]: V })
-    : ({} as Record<string, never>);
-}
-
-function plannedPhasesFromMeta(
-  meta: WorkflowSnapshot['meta'] | undefined,
-): ServeSessionWorkflowTaskStatus['plannedPhases'] {
-  if (!meta?.phases?.length) return undefined;
-  return meta.phases.map(({ title, detail }) =>
-    detail === undefined ? { title } : { title, detail },
-  );
-}
-
-export function serializeWorkflowSnapshot(
-  snapshot: WorkflowSnapshot,
-): ServeSessionWorkflowTaskStatus {
-  const end = snapshot.endTime ?? snapshot.startTime;
-  return {
-    kind: 'workflow',
-    id: snapshot.runId,
-    ...optionalField('parentSessionId', snapshot.parentSessionId),
-    isHistorical: true,
-    ...optionalField('argsOmitted', snapshot.argsOmitted),
-    ...optionalField(
-      'argsUnavailable',
-      snapshotArgsUnavailable(snapshot) === undefined
-        ? undefined
-        : (true as const),
-    ),
-    ...optionalField('toolUseId', snapshot.toolUseId),
-    ...optionalField('workflowName', snapshot.workflowName),
-    ...optionalField(
-      'sourceRef',
-      snapshot.sourceRef && { ...snapshot.sourceRef },
-    ),
-    ...optionalField(
-      'workflowCalls',
-      snapshot.workflowCalls?.map((call) => ({ ...call })),
-    ),
-    ...optionalField('workflowCallsTruncated', snapshot.workflowCallsTruncated),
-    ...optionalField('sourceRunId', snapshot.sourceRunId),
-    ...optionalField('startMode', snapshot.startMode),
-    label:
-      snapshot.meta?.name ??
-      snapshot.workflowName ??
-      snapshot.description ??
-      snapshot.runId,
-    description:
-      snapshot.meta?.description ?? snapshot.description ?? snapshot.runId,
-    status: snapshot.status,
-    startTime: snapshot.startTime,
-    ...optionalField('endTime', snapshot.endTime),
-    runtimeMs: Math.max(0, end - snapshot.startTime),
-    isBackgrounded: false,
-    currentPhase: snapshot.phases.at(-1) ?? null,
-    phaseVisits: (snapshot.phaseVisits ?? []).map((visit) => ({ ...visit })),
-    ...optionalField('plannedPhases', plannedPhasesFromMeta(snapshot.meta)),
-    dispatches: (snapshot.dispatches ?? []).map((dispatch) => ({
-      ...dispatch,
-      dependsOn: [...dispatch.dependsOn],
-    })),
-    agentsDispatched: snapshot.agentsDispatched,
-    agentsCompleted: snapshot.agentsCompleted,
-    agentsRespawned: snapshot.agentsRespawned ?? 0,
-    ...optionalField(
-      'sizeWarning',
-      snapshot.sizeWarning ? { ...snapshot.sizeWarning } : undefined,
-    ),
-    tokensSpent: snapshot.tokensSpent,
-    tokenBudgetTotal: snapshot.tokenBudgetTotal,
-    recentLogs: [...snapshot.recentLogs],
-    ...optionalField(
-      'events',
-      snapshot.events?.map((event) => ({ ...event })),
-    ),
-    pendingApprovalCount: 0,
-    ...optionalField('error', snapshot.error),
-  };
-}
+export {
+  mergeLocalWorkflowHistoryTasks,
+  serializeWorkflowSnapshot,
+  stripWorkflowHistoryAnchor,
+  type SessionTasksResponseWithAnchor,
+  type WorkflowHistoryStorageAnchor,
+} from './workflow-history.js';

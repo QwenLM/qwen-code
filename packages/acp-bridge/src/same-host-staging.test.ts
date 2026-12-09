@@ -333,19 +333,29 @@ describe('same-host staging helpers', () => {
       ],
     };
 
-    const { clean, anchor } = stripWorkflowHistoryAnchor(rawStatus);
+    const { clean, anchor, deletedRunIds } = stripWorkflowHistoryAnchor({
+      ...rawStatus,
+      deletedWorkflowRunIds: ['wf-tombstoned'],
+    });
     expect(anchor).toBe('workspace');
+    expect(deletedRunIds).toEqual(['wf-tombstoned']);
     expect('workflowHistoryAnchor' in clean).toBe(false);
+    expect('deletedWorkflowRunIds' in clean).toBe(false);
 
     const persisted: ServeSessionWorkflowTaskStatus[] = [
       makeWf('wf-live', 200, { description: 'persisted-shadowed-by-live' }),
       makeWf('wf-overlap', 400, { description: 'authoritative-persisted' }),
+      makeWf('wf-tombstoned', 450, { description: 'deleted-on-child' }),
       ...Array.from({ length: MAX_RETAINED_SNAPSHOTS + 5 }, (_, idx) =>
         makeWf(`wf-old-${idx}`, 1000 + idx),
       ),
     ];
 
-    const merged = mergeLocalWorkflowHistoryTasks(clean, persisted);
+    const merged = mergeLocalWorkflowHistoryTasks(
+      clean,
+      persisted,
+      deletedRunIds,
+    );
     const workflowTasks = merged.tasks.filter((t) => t.kind === 'workflow');
     const historicalWorkflows = workflowTasks.filter((t) => t.isHistorical);
     expect(merged.tasks[0]?.id).toBe('shell-1');
@@ -353,6 +363,9 @@ describe('same-host staging helpers', () => {
       workflowTasks.some((t) => t.id === 'wf-live' && !t.isHistorical),
     ).toBe(true);
     expect(historicalWorkflows.some((t) => t.id === 'wf-live')).toBe(false);
+    expect(historicalWorkflows.some((t) => t.id === 'wf-tombstoned')).toBe(
+      false,
+    );
     expect(historicalWorkflows.length).toBeLessThanOrEqual(
       MAX_RETAINED_SNAPSHOTS,
     );
@@ -363,15 +376,22 @@ describe('same-host staging helpers', () => {
       ),
     ).toBe(true);
 
-    // When persisted + unpersisted fit within cap, persisted wins on duplicate ID.
-    const smallMerged = mergeLocalWorkflowHistoryTasks(clean, [
-      makeWf('wf-overlap', 400, { description: 'authoritative-persisted' }),
-    ]);
+    // When persisted + unpersisted fit within cap, persisted wins on duplicate ID
+    // and tombstoned IDs are excluded even if still present in persistedHistory.
+    const smallMerged = mergeLocalWorkflowHistoryTasks(
+      clean,
+      [
+        makeWf('wf-overlap', 400, { description: 'authoritative-persisted' }),
+        makeWf('wf-tombstoned', 450, { description: 'deleted-on-child' }),
+      ],
+      deletedRunIds,
+    );
     expect(
       smallMerged.tasks.find((t) => t.id === 'wf-overlap')?.description,
     ).toBe('authoritative-persisted');
     expect(
       smallMerged.tasks.find((t) => t.id === 'wf-unpersisted')?.description,
     ).toBe('in-memory');
+    expect(smallMerged.tasks.some((t) => t.id === 'wf-tombstoned')).toBe(false);
   });
 });
