@@ -82,4 +82,20 @@ describe('filterModelSwitchMessages', () => {
     ];
     expect(filterModelSwitchMessages(messages)).toEqual(messages);
   });
+
+  it.each(['mid_turn_message_injected', 'stop_hook_notice'])(
+    'preserves a %s that starts with the model switch prefix',
+    (source) => {
+      const notice: Message = {
+        id: 'notice',
+        role: 'system',
+        variant: 'info',
+        content: 'Model switched: check this too',
+        source,
+        timestamp: 5,
+      };
+      const messages = [userMessage('user'), notice];
+      expect(filterModelSwitchMessages(messages)).toEqual(messages);
+    },
+  );
 });
