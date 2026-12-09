@@ -9,7 +9,7 @@
 
 ## 问题背景
 
-`packages/core/vendor/session-scan/src/qwen-session-scan.rs` 已膨胀至 **12,223 行**，全部堆叠在单一零依赖 Rust 源文件中并直接通过 `rustc` 编译。该文件同时承载 9 个 CLI 子命令（`scan-catalog`、`scan-project-ids`、`prune-transcript`、`verify-prefix`、`search-sessions`、`summarize-usage`、`aggregate-token-ledger`、`scan-artifacts`、`scan-pr-commands`）以及底层 OS 安全打开文件、严格 JSON 解析与 SIMD SHA-256 原语。
+`packages/core/vendor/session-scan/src/qwen-session-scan.rs` 在本次拆分所落到的合并基线上已膨胀至 **15,095 行**（分支点为 12,223 行，合并前基线分支的扫描器改动使其增长），全部堆叠在单一零依赖 Rust 源文件中并直接通过 `rustc` 编译。该文件同时承载 9 个 CLI 子命令（`scan-catalog`、`scan-project-ids`、`prune-transcript`、`verify-prefix`、`search-sessions`、`summarize-usage`、`aggregate-token-ledger`、`scan-artifacts`、`scan-pr-commands`）以及底层 OS 安全打开文件、严格 JSON 解析与 SIMD SHA-256 原语。
 
 所有能力集中在单一文件内导致并行推进的多项原生扫描优化单（#19401、#19402、#19515、#19595、#19604、#19605、#19606、#19607）频繁发生合并冲突，也使后续新增常驻 Daemon Worker（#19608 阶段二）的改动面难以清晰评审。
 
@@ -89,7 +89,7 @@
 ## 验证计划与验收标准
 
 1. **无损拆分与全目标 Rust 编译：**
-   - 原 `qwen-session-scan.rs` 每一行逻辑均无损归入 12 个模块，零逻辑变更。
+   - 原 `qwen-session-scan.rs`（**以合并基线上的版本为准**）每一行逻辑均无损归入 12 个模块，零逻辑变更。
    - 全部 5 个目标（`x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`、`riscv64gc-unknown-linux-musl`、`aarch64-apple-darwin`、`x86_64-pc-windows-msvc`）均在 `-D warnings` 下通过 `cargo check --release --frozen` 与 `cargo check --release --frozen --tests`。
    - `cargo test --release --frozen` 通过全部 18 项同模块 Rust 单元测试。
 2. **相对原单文件基线的 A/B 行为一致性：**

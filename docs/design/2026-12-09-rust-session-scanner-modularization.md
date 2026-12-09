@@ -9,7 +9,7 @@
 
 ## Problem Statement
 
-`packages/core/vendor/session-scan/src/qwen-session-scan.rs` grew to **12,223 lines** in a single zero-dependency Rust source file compiled directly with `rustc`. It now hosts nine CLI subcommands (`scan-catalog`, `scan-project-ids`, `prune-transcript`, `verify-prefix`, `search-sessions`, `summarize-usage`, `aggregate-token-ledger`, `scan-artifacts`, `scan-pr-commands`) plus shared OS file-opening, strict JSON parsing, and SIMD SHA-256 primitives.
+`packages/core/vendor/session-scan/src/qwen-session-scan.rs` grew to **15,095 lines** at the merge base this split lands on (12,223 at the branch point; base-branch scanner work grew it before the merge) in a single zero-dependency Rust source file compiled directly with `rustc`. It now hosts nine CLI subcommands (`scan-catalog`, `scan-project-ids`, `prune-transcript`, `verify-prefix`, `search-sessions`, `summarize-usage`, `aggregate-token-ledger`, `scan-artifacts`, `scan-pr-commands`) plus shared OS file-opening, strict JSON parsing, and SIMD SHA-256 primitives.
 
 Keeping all capabilities inside one file creates constant merge contention across parallel native scanner work (#19401, #19402, #19515, #19595, #19604, #19605, #19606, #19607) and makes adding a persistent daemon worker (Phase 2 of #19608) unnecessarily invasive to review.
 
@@ -89,7 +89,7 @@ Dependency direction is strictly layered:
 ## Validation Plan & Acceptance Criteria
 
 1. **Lossless split & cross-target Rust compilation:**
-   - Every original line of `qwen-session-scan.rs` is accounted for in the 12 extracted modules with zero logic edits.
+   - Every original line of `qwen-session-scan.rs` **as it stands at the merge base** is accounted for in the 12 extracted modules with zero logic edits.
    - `cargo check --release --frozen` and `cargo check --release --frozen --tests` pass with `-D warnings` on all five targets (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `riscv64gc-unknown-linux-musl`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`).
    - `cargo test --release --frozen` passes all 18 collocated Rust unit tests.
 2. **A/B behavioral parity against monolithic baseline:**

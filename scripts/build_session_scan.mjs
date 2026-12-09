@@ -142,7 +142,6 @@ const TARGETS = {
   },
   'riscv64-linux': {
     rustTarget: 'riscv64gc-unknown-linux-musl',
-    alwaysPassTarget: true,
     extraRustcArgs: [
       '-C',
       'target-feature=+crt-static',
@@ -216,8 +215,6 @@ function main() {
   mkdirSync(path.dirname(output), { recursive: true });
 
   const sourceSha256 = computeSessionScanSourceSha256(crateDir);
-  const hostKey = `${process.arch}-${process.platform}`;
-  const passTarget = Boolean(spec.alwaysPassTarget || targetKey !== hostKey);
   const cargo = process.env['CARGO'] || 'cargo';
   const tmpTargetDir = mkdtempSync(
     path.join(tmpdir(), 'qwen-session-scan-build-'),
@@ -242,7 +239,10 @@ function main() {
       '--frozen',
       '--target-dir',
       tmpTargetDir,
-      ...(passTarget ? ['--target', spec.rustTarget] : []),
+      // Always explicit: an ambient build.target / CARGO_BUILD_TARGET would
+      // otherwise redirect cargo's output into a triple-nested directory.
+      '--target',
+      spec.rustTarget,
     ];
 
     const childEnv = { ...process.env };
@@ -261,9 +261,12 @@ function main() {
       return;
     }
 
-    const builtBinaryPath = passTarget
-      ? path.join(tmpTargetDir, spec.rustTarget, 'release', spec.binaryName)
-      : path.join(tmpTargetDir, 'release', spec.binaryName);
+    const builtBinaryPath = path.join(
+      tmpTargetDir,
+      spec.rustTarget,
+      'release',
+      spec.binaryName,
+    );
 
     const binary = readFileSync(builtBinaryPath);
     if (!spec.verifyHeader(binary)) {

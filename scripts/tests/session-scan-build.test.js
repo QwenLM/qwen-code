@@ -318,7 +318,17 @@ describe('session-scan Cargo source tree digest', () => {
     });
     expect(runWorkflow(nested)).toBe(computeSessionScanSourceSha256(nested));
 
-    // 3. Fail-closed parity on missing src/main.rs and non-regular manifest
+    // 3. A crate collapsed back to a single src/main.rs must still digest, but the
+    // workflow's modularity guard has to reject it (R2-3).
+    const single = createTempCrate({
+      'Cargo.toml': 'm',
+      'Cargo.lock': 'l',
+      'src/main.rs': 'fn main() {}\n',
+    });
+    expect(computeSessionScanSourceSha256(single)).toMatch(/^[0-9a-f]{64}$/);
+    expect(() => runWorkflow(single)).toThrow(/expected modular Rust sources/);
+
+    // 4. Fail-closed parity on missing src/main.rs and non-regular manifest
     const noMain = createTempCrate({
       'Cargo.toml': 'm',
       'Cargo.lock': 'l',
@@ -428,4 +438,71 @@ describe('session-scan Cargo source tree digest', () => {
     );
     expect(leftovers).toEqual([]);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'overrides an ambient CARGO_BUILD_TARGET so the artifact is found where cargo wrote it',
+    () => {
+      const isolatedTmp = createTempDir('qwen-session-scan-target-tmp-');
+      const stubDir = createTempDir('qwen-session-scan-target-stub-');
+      const outPath = path.join(stubDir, 'out-bin');
+      const cargoStub = path.join(stubDir, 'fake-cargo.sh');
+      // Mimics cargo's real layout rule: an explicit --target wins, otherwise an
+      // ambient build.target/CARGO_BUILD_TARGET still nests the output by triple.
+      writeFileSync(
+        cargoStub,
+        [
+          '#!/bin/sh',
+          'td=""; triple=""',
+          'while [ $# -gt 0 ]; do',
+          '  case "$1" in',
+          '    --target-dir) td="$2"; shift 2 ;;',
+          '    --target) triple="$2"; shift 2 ;;',
+          '    *) shift ;;',
+          '  esac',
+          'done',
+          '[ -n "$triple" ] || triple="$CARGO_BUILD_TARGET"',
+          'if [ -n "$triple" ]; then dest="$td/$triple/release"; else dest="$td/release"; fi',
+          'mkdir -p "$dest"',
+          // Minimal ELF64 little-endian x86-64 header so verifyHeader accepts it.
+          'printf \'\\177ELF\\002\\001\\001\\000\\000\\000\\000\\000\\000\\000\\000\\000\\002\\000\\076\\000\' > "$dest/qwen-session-scan"',
+          'dd if=/dev/zero bs=1 count=44 >> "$dest/qwen-session-scan" 2>/dev/null',
+          'exit 0',
+          '',
+        ].join('\n'),
+      );
+      chmodSync(cargoStub, 0o755);
+
+      // Both arms diverge from the requested target: unset makes cargo write the
+      // flat release/ directory, a foreign triple makes it write another triple's.
+      for (const ambient of [undefined, 'aarch64-unknown-linux-gnu']) {
+        const env = {
+          ...process.env,
+          CARGO: cargoStub,
+          TMPDIR: isolatedTmp,
+          TEMP: isolatedTmp,
+          TMP: isolatedTmp,
+        };
+        delete env['CARGO_BUILD_TARGET'];
+        if (ambient) env['CARGO_BUILD_TARGET'] = ambient;
+
+        const res = spawnSync(
+          process.execPath,
+          [buildScriptPath, 'x64-linux', outPath],
+          { cwd: repoRoot, encoding: 'utf8', env },
+        );
+
+        expect(res.error).toBeUndefined();
+        expect(
+          res.status,
+          `ambient=${ambient ?? '<unset>'}: ${res.stderr}`,
+        ).toBe(0);
+        expect(readFileSync(outPath).length).toBe(64);
+        expect(
+          readdirSync(isolatedTmp).filter((name) =>
+            name.startsWith('qwen-session-scan-build-'),
+          ),
+        ).toEqual([]);
+      }
+    },
+  );
 });
