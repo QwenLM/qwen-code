@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredent
 import com.alibaba.qwen.code.managedagent.contracts.harness.PackagePreparationLinks;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
@@ -27,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -38,6 +40,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -506,8 +509,10 @@ public class HarnessWorkPoll {
 
     /** The channel stored each body without its credentials; the writer token is issued for the delivering placement. */
     private List<RequestItem> items(Poll poll, List<Request> delivered) {
-        List<RequestItem> items = new ArrayList<>();
-        for (Request request : delivered) {
+        List<RequestItem> items = new ArrayList<>(delivered.size());
+        var workspaces = new AtomicReference<Map<SessionKey, String>>();
+        for (int index = 0; index < delivered.size(); index++) {
+            Request request = delivered.get(index);
             if (request.sessionId() == null) {
                 byte[] body;
                 try {
@@ -526,9 +531,11 @@ public class HarnessWorkPoll {
                         request.deadline()));
                 continue;
             }
+            int from = index;
             byte[] body = bodyCredentials.restore(request.tenantId(), request.sessionId(), request.exchange().path(),
-                    request.exchange().body(), () -> credentials.issue(request.tenantId(), workspace(request),
-                            request.sessionId(), poll.instanceId(), poll.bootId(), request.placementEpoch()));
+                    request.exchange().body(), () -> credentials.issue(request.tenantId(),
+                            workspace(request, delivered, from, workspaces), request.sessionId(),
+                            poll.instanceId(), poll.bootId(), request.placementEpoch()));
             items.add(new RequestItem(request.requestId(), request.tenantId(), request.sessionId(),
                     request.placementEpoch(), request.exchange().method(), request.exchange().path(),
                     request.exchange().headers(), body, request.deadline()));
@@ -536,10 +543,22 @@ public class HarnessWorkPoll {
         return items;
     }
 
-    private String workspace(Request request) {
-        Placement placement = placements.get(request.tenantId(), request.sessionId());
-        return placement == null || placement.workspaceId() == null
-                ? settings.getSessionStore().getWorkspaceId() : placement.workspaceId();
+    private String workspace(Request request, List<Request> delivered, int from,
+            AtomicReference<Map<SessionKey, String>> cache) {
+        Map<SessionKey, String> resolved = cache.get();
+        if (resolved == null) {
+            Set<SessionKey> sessions = new LinkedHashSet<>();
+            for (int index = from; index < delivered.size(); index++) {
+                Request candidate = delivered.get(index);
+                if (candidate.sessionId() != null) {
+                    sessions.add(new SessionKey(candidate.tenantId(), candidate.sessionId()));
+                }
+            }
+            resolved = placements.findPlacedWorkspaces(sessions);
+            cache.set(resolved);
+        }
+        String workspace = resolved.get(new SessionKey(request.tenantId(), request.sessionId()));
+        return workspace == null ? settings.getSessionStore().getWorkspaceId() : workspace;
     }
 
     private boolean serves(Placement placement, Candidate candidate) {

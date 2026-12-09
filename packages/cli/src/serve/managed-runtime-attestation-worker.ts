@@ -42,6 +42,7 @@ import {
 import { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
 import { runPrivateRootShell } from './managed-private-root.js';
 import { registerManagedTerminalRoutes } from './managed-terminal-routes.js';
+import { registerManagedUserShellRoutes } from './managed-user-shell-routes.js';
 import { ManagedShellPublisherRegistry } from './managed-shell-publisher.js';
 import { registerManagedRuntimeToolRoutes } from './managed-runtime-tool-routes.js';
 import { resolveManagedRuntimeWorkerRoutePlan } from './managed-runtime-worker-routes.js';
@@ -439,6 +440,7 @@ export async function startManagedRuntimeAttestationWorker(
   if (terminals) {
     terminals.register(server);
     registerManagedTerminalRoutes(app, boot, terminals);
+    registerManagedUserShellRoutes(app, boot, terminals);
   }
 
   try {

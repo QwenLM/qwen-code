@@ -44,6 +44,10 @@ export function toExtensionSummary(ext: Extension): ServeExtensionSummary {
     ...(ext.installMetadata?.type
       ? { installType: ext.installMetadata.type }
       : {}),
+    ...(ext.installMetadata?.type === 'local' &&
+    ext.installMetadata.archiveSha256
+      ? { archiveSha256: ext.installMetadata.archiveSha256 }
+      : {}),
     ...(ext.installMetadata?.originSource
       ? { originSource: ext.installMetadata.originSource }
       : {}),

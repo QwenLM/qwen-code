@@ -1857,9 +1857,16 @@ export default {
   Cancel: 'Отмена',
   'Your answers:': 'Ваши ответы:',
   '(not answered)': '(не отвечено)',
+  '(Recommended)': '(Рекомендуется)',
   'Ready to submit your answers?': 'Готовы отправить свои ответы?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Навигация | ←/→: Переключение вкладок | Enter: Выбор',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Навигация | ←/→: Переключение вкладок | Space: Переключить | Enter: Подтвердить | Esc: Отмена',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Навигация | ←/→: Переключение вкладок | Enter: Выбор | Esc: Отмена',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Навигация | Space: Переключить | Enter: Подтвердить | Esc: Отмена',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Навигация | Enter: Выбор | Esc: Отмена',
   'Authenticate using Qwen OAuth': 'Аутентификация через Qwen OAuth',

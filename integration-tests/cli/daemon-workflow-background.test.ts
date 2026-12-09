@@ -15,7 +15,7 @@ import {
   type FakeOpenAIRequest,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
-import { sharedLoopRoundCount } from '../test-helper.js';
+import { loopEntryPaths, readDebugLogs } from '../test-helper.js';
 import {
   DEFAULT_CLI_BIN,
   spawnDaemon,
@@ -296,9 +296,15 @@ describe.skipIf(process.platform === 'win32').each([false, true])(
       // Give a duplicate delivery the chance to show up before counting.
       await new Promise((resolve) => setTimeout(resolve, 2_000));
       expect(server.requests.filter(isNotificationRequest)).toHaveLength(1);
-      // The arm label must be real: the shared arm runs the shared loop,
-      // the legacy arm never calls runModelRound.
-      expect(sharedLoopRoundCount(path.join(root, 'runtime')) > 0).toBe(shared);
+      // The arm label must be real: the session's turns run the loop the arm
+      // names. The workflow's agent runs the shared loop in both arms, so the
+      // session's own loop entries tell the arms apart.
+      const paths = loopEntryPaths(
+        readDebugLogs(path.join(root, 'runtime')),
+        'acp',
+      );
+      expect(paths.length).toBeGreaterThan(0);
+      expect(paths.every((loop) => loop === 'legacy')).toBe(!shared);
     }, 180_000);
   },
 );

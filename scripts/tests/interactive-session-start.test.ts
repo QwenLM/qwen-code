@@ -82,15 +82,12 @@ describe('InteractiveSession.start source pins (#13552)', () => {
     expect(source).toContain('Session closed while waiting for text:');
   });
 
-  it('pins the isolated-env loop-switch pass-through', () => {
-    // The nightly loop legs export the two switches; deleting the forwarding
-    // block (or narrowing it to one switch) leaves the inheritEnv:false
-    // suites on the default loop on every arm, and only a nightly run would
-    // notice. The guard must forward exactly the two switches, the assignment
-    // must be live code, and it must run before the child env is built from
-    // baseEnv — otherwise the forwarded values never reach the child.
+  it('pins loop switches and TMPDIR in the isolated env', () => {
+    // Isolated sessions need both nightly loop switches and the run's temp
+    // directory. Check the forwarded keys and their assignment before the
+    // child env is built from baseEnv.
     expect(source).toMatch(
-      /if \(options\?\.inheritEnv === false\) \{[\s\S]*?for \(const key of \[\s*'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',\s*'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',?\s*\]\)/,
+      /if \(options\?\.inheritEnv === false\) \{[\s\S]*?for \(const key of \[\s*'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',\s*'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',\s*'TMPDIR',?\s*\]\)/,
     );
     const forwardAt = source.search(
       /^\s*if \(process\.env\[key\] !== undefined\)\s*baseEnv\[key\]\s*=\s*process\.env\[key\];$/m,

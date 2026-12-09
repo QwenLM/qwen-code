@@ -1886,10 +1886,17 @@ export default {
   Cancel: 'Cancel·la',
   'Your answers:': 'Les vostres respostes:',
   '(not answered)': '(sense resposta)',
+  '(Recommended)': '(Recomanat)',
   'Ready to submit your answers?':
     'Preparats per enviar les vostres respostes?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Navegar | ←/→: Canviar de pestanya | Return: Seleccionar',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navegar | ←/→: Canviar de pestanya | Space: Alternar | Return: Confirmar | Esc: Cancel·lar',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Navegar | ←/→: Canviar de pestanya | Return: Seleccionar | Esc: Cancel·lar',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navegar | Space: Alternar | Return: Confirmar | Esc: Cancel·lar',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Navegar | Return: Seleccionar | Esc: Cancel·lar',
   'Authenticate using Qwen OAuth': "Autentica't amb Qwen OAuth",

@@ -238,6 +238,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/mods-prompt-submit.test.ts',
       './cli/mods-claude-332.test.ts',
       './cli/mods-env-settings-telemetry.test.ts',
+      './cli/mods-session-messages.test.ts',
       './cli/mods-acp.test.ts',
       './cli/qwen-serve-conversations-root.test.ts',
       './cli/qwen-serve-routes.test.ts',
