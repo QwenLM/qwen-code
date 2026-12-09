@@ -12704,9 +12704,8 @@ class QwenAgent implements Agent {
         }
 
         if (action === 'enable') {
-          const daemonRoot = this.config.getTargetDir();
           const settings = loadFreshSettingsForWorkspace(
-            daemonRoot,
+            this.config.getTargetDir(),
             config.getTargetDir(),
           );
           const changed = enableMcpServer(
@@ -12717,10 +12716,7 @@ class QwenAgent implements Agent {
               settings:
                 liveConfig.getTargetDir() === config.getTargetDir()
                   ? settings
-                  : loadFreshSettingsForWorkspace(
-                      daemonRoot,
-                      liveConfig.getTargetDir(),
-                    ),
+                  : loadRequestSettings(liveConfig.getTargetDir()),
             })),
           );
           await this.reconcileMcpServerAcrossLiveConfigs(
