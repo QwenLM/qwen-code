@@ -1191,6 +1191,28 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
       ),
       null,
     );
+    // A section truncated before its first hunk header must fail closed even
+    // though the section count matches.
+    assert.equal(
+      canonicalDiffHash(
+        [
+          'diff --git a/src/greet.ts b/src/greet.ts',
+          'index 1111111..2222222 100644',
+          '--- a/src/greet.ts',
+          '+++ b/src/greet.ts',
+        ].join('\n'),
+        1,
+      ),
+      null,
+    );
+  });
+
+  it('distinguishes CRLF from LF content line endings', () => {
+    const lf = canonicalDiffHash(makeDiff({ added: '+  return "hi";' }), 1);
+    const crlf = canonicalDiffHash(makeDiff({ added: '+  return "hi";\r' }), 1);
+    assert.ok(lf);
+    assert.ok(crlf);
+    assert.notEqual(lf, crlf);
   });
 
   it('selects only non-author, non-bot latest APPROVED reviews with valid commit SHA and submitted_at', () => {
@@ -1426,6 +1448,7 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
       }).state,
       'pending',
     );
+    assert.equal(compare406.compareCalls.length, 1);
 
     // 5. changed_files exceeds MAX_COMPARE_DIFF_FILES
     assert.deepEqual(

@@ -148,8 +148,8 @@ export function staleApprovalReviews(reviews, headSha, authorLogin = '') {
 // guarantees. Strips ONLY blob index SHAs (keeping trailing file modes) and
 // hunk line-number offsets (keeping function/section headers and every context,
 // added, removed, mode, and rename line verbatim with all whitespace intact).
-// Fails closed (returns null) on empty diffs, binary files, or file-count
-// mismatches (such as GitHub compare truncation).
+// Fails closed (returns null) on empty diffs, binary files, incomplete
+// sections, or file-count mismatches (such as GitHub compare truncation).
 export function canonicalDiffHash(diffText, expectedFileCount) {
   if (typeof diffText !== 'string' || !diffText.startsWith('diff --git ')) {
     return null;
@@ -157,15 +157,19 @@ export function canonicalDiffHash(diffText, expectedFileCount) {
   if (!Number.isInteger(expectedFileCount) || expectedFileCount <= 0) {
     return null;
   }
-  const normalizedInput = diffText.replace(/\r\n/g, '\n');
-  if (/^(?:Binary files |GIT binary patch)/m.test(normalizedInput)) {
+  if (/^(?:Binary files |GIT binary patch)/m.test(diffText)) {
     return null;
   }
-  const sections = normalizedInput.split(/(?=^diff --git )/m).filter(Boolean);
+  const sections = diffText.split(/(?=^diff --git )/m).filter(Boolean);
   if (sections.length !== expectedFileCount) {
     return null;
   }
-  const normalizedLines = normalizedInput.split('\n').map((line) => {
+  // A truncated compare can still report the expected section count; require
+  // every section to reach its hunk header so an incomplete patch fails closed.
+  if (sections.some((section) => !/^@@ /m.test(section))) {
+    return null;
+  }
+  const normalizedLines = diffText.split('\n').map((line) => {
     if (line.startsWith('index ')) {
       return line.replace(/^index [0-9a-f]+\.\.[0-9a-f]+/, 'index');
     }
