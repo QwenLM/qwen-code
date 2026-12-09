@@ -2271,7 +2271,6 @@ export function registerWorkspaceExtensionRoutes(
     const activationRecord = activation as Record<string, unknown>;
     const versioned = activationRecord['versioned'];
     const declarationOwnedParam = activationRecord['declarationOwned'];
-    const localOnly = activationRecord['localOnly'];
     if (versioned !== undefined && typeof versioned !== 'boolean') {
       res
         .status(400)
@@ -2287,19 +2286,6 @@ export function registerWorkspaceExtensionRoutes(
         .json({ error: '`activation.declarationOwned` must be a boolean' });
       return;
     }
-    if (localOnly !== undefined && typeof localOnly !== 'boolean') {
-      res
-        .status(400)
-        .json({ error: '`activation.localOnly` must be a boolean' });
-      return;
-    }
-    if (declarationOwnedParam === true && localOnly === true) {
-      res.status(400).json({
-        error:
-          '`activation.declarationOwned` and `activation.localOnly` cannot both be true',
-      });
-      return;
-    }
     let initialActivation:
       | { scope: 'user' }
       | {
@@ -2310,14 +2296,10 @@ export function registerWorkspaceExtensionRoutes(
         };
     let targetRuntime: WorkspaceRuntime | undefined;
     if (activationRecord['scope'] === 'user') {
-      if (
-        versioned !== undefined ||
-        declarationOwnedParam !== undefined ||
-        localOnly !== undefined
-      ) {
+      if (versioned !== undefined || declarationOwnedParam !== undefined) {
         res.status(400).json({
           error:
-            '`activation.versioned`, `declarationOwned`, and `localOnly` require workspace scope',
+            '`activation.versioned` and `declarationOwned` require workspace scope',
         });
         return;
       }
@@ -2327,13 +2309,10 @@ export function registerWorkspaceExtensionRoutes(
       typeof activationRecord['workspaceId'] === 'string' &&
       workspaceRegistry
     ) {
-      if (
-        versioned !== true &&
-        (declarationOwnedParam !== undefined || localOnly !== undefined)
-      ) {
+      if (versioned !== true && declarationOwnedParam !== undefined) {
         res.status(400).json({
           error:
-            '`activation.declarationOwned` and `localOnly` require `activation.versioned: true`',
+            '`activation.declarationOwned` requires `activation.versioned: true`',
         });
         return;
       }
@@ -2355,8 +2334,7 @@ export function registerWorkspaceExtensionRoutes(
               scope: 'workspace',
               workspacePath: runtime.workspaceCwd,
               versioned: true,
-              declarationOwned:
-                localOnly === true ? false : declarationOwnedParam !== false,
+              declarationOwned: declarationOwnedParam !== false,
             }
           : {
               scope: 'workspace',

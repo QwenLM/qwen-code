@@ -25,6 +25,7 @@ import {
   getWorkspaceExtensionsManifestPath,
   readWorkspaceExtensionsManifest,
   resolveDeclaredInstallMetadata,
+  syncDeclaredWorkspaceExtensions,
   upsertWorkspaceExtensionDeclaration,
   validateWorkspaceExtensionsManifest,
   writeWorkspaceExtensionsManifest,
@@ -861,6 +862,21 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     await expect(mgrWorktree.syncWorkspaceExtensions()).rejects.toThrow(
       /Integrity mismatch/,
     );
+  });
+
+  it('fails closed on a malformed manifest instead of reporting nothing declared', async () => {
+    await expect(
+      syncDeclaredWorkspaceExtensions({
+        manifest: null,
+        manifestError: 'Cannot parse .qwen/extensions.json',
+        diagnostics: [],
+        workspaceDir: '/tmp/ws',
+        loadedExtensions: [],
+        resolveId: () => 'id',
+        markDeclarationOwned: async () => {},
+        install: async () => ({ id: 'id', name: 'foo' }),
+      }),
+    ).rejects.toThrow(/Cannot parse/);
   });
 
   it('reports disabled-only declarations as a no-op sync instead of empty', async () => {

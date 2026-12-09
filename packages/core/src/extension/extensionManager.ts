@@ -1074,13 +1074,10 @@ export class ExtensionManager {
         (name, declaration) =>
           resolveDeclaredExtensionId(name, declaration, this.workspaceDir),
       );
-      if (options.protectedIds) {
-        for (const id of options.protectedIds) protectedIds.add(id);
-      }
-      const result = await this.extensionStore.pruneUnusedVersions({
-        ...options,
-        ...(protectedIds.size > 0 ? { protectedIds } : {}),
-      });
+      const result = await this.extensionStore.pruneUnusedVersions(
+        options,
+        protectedIds.size > 0 ? protectedIds : undefined,
+      );
       if (
         !options.dryRun &&
         (result.pruned.length > 0 || result.removedWorkspaceRefs > 0)
@@ -1311,7 +1308,9 @@ export class ExtensionManager {
             snapshot,
             workspacePath,
           ),
-        (identity) => snapshot.extensions[identity.id]?.name === identity.name,
+        (identity) =>
+          snapshot.extensions[identity.id]?.name?.toLowerCase() ===
+          identity.name.toLowerCase(),
         this.enabledExtensionNamesOverride.length > 0
           ? this.isEnabled(name)
           : undefined,
@@ -1477,22 +1476,43 @@ export class ExtensionManager {
   ): Promise<ExtensionStoreMutationResult> {
     const endMutation = this.beginMutation('setExtensionWorkspaceActivations');
     try {
-      const identities = this.resolveBatchExtensionIdentities(names);
-      let snapshot: ExtensionStoreSnapshot;
-      let updated = true;
-      if (activation === 'inherit') {
-        const outcome = await this.extensionStore.clearWorkspaceActivations(
-          identities,
+      const declaredNames: string[] = [];
+      const storeNames: string[] = [];
+      for (const name of names) {
+        const declared = this.isWorkspaceTrusted
+          ? findWorkspaceExtensionDeclaration(this.workspaceManifest, name)
+              ?.name
+          : undefined;
+        if (declared) declaredNames.push(declared);
+        else storeNames.push(name);
+      }
+      let snapshot = await this.extensionStore.readSnapshot();
+      let updated = declaredNames.length > 0;
+      for (const declaredName of declaredNames) {
+        const next = await this.toggleWorkspaceManifestExtension(
+          declaredName,
+          activation === 'enabled',
           workspacePath,
         );
-        snapshot = outcome.snapshot;
-        updated = outcome.updated;
-      } else {
-        snapshot = await this.extensionStore.setWorkspaceActivations(
-          identities,
-          workspacePath,
-          activation,
-        );
+        if (next) snapshot = next;
+      }
+      if (storeNames.length > 0) {
+        const identities = this.resolveBatchExtensionIdentities(storeNames);
+        if (activation === 'inherit') {
+          const outcome = await this.extensionStore.clearWorkspaceActivations(
+            identities,
+            workspacePath,
+          );
+          snapshot = outcome.snapshot;
+          updated = updated || outcome.updated;
+        } else {
+          snapshot = await this.extensionStore.setWorkspaceActivations(
+            identities,
+            workspacePath,
+            activation,
+          );
+          updated = true;
+        }
       }
       if (!updated) {
         this.applyStoreActivation(snapshot);
@@ -1501,7 +1521,7 @@ export class ExtensionManager {
       onCommitted?.(snapshot.generation);
       this.applyStoreActivation(snapshot);
       const warning = await this.refreshToolsAfterActivation(
-        `${identities.length} extensions`,
+        `${names.length} extensions`,
       );
       return warning
         ? { ...snapshot, updated: true, warnings: [warning] }
@@ -1539,12 +1559,12 @@ export class ExtensionManager {
     if (!removed.removed || !removed.declaration || !removed.name) return null;
     const removedName = removed.name;
     const removedDeclaration = removed.declaration;
+    const id = resolveDeclaredExtensionId(
+      removedName,
+      removedDeclaration,
+      workspacePath,
+    );
     if (clearLocalSettings) {
-      const id = resolveDeclaredExtensionId(
-        removedName,
-        removedDeclaration,
-        workspacePath,
-      );
       const envPath = this.extensionStore.workspaceEnvFilePath(
         id,
         workspacePath,
@@ -1559,7 +1579,7 @@ export class ExtensionManager {
       this.workspaceManifest = removed.manifest;
     }
     return await this.extensionStore.clearDeclarationWorkspaceOverrides(
-      removedName,
+      id,
       workspacePath,
     );
   }
@@ -2162,10 +2182,18 @@ export class ExtensionManager {
       const policy = current.extensions[id];
       const loaded = loadedById.get(id);
       if (policy?.versionSlot && !policy.declarationOwned && loaded) {
-        current = await this.extensionStore.markDeclarationOwned({
-          id,
-          name: loaded.name,
-        });
+        try {
+          current = await this.extensionStore.markDeclarationOwned({
+            id,
+            name: loaded.name,
+          });
+        } catch (error) {
+          // Adoption is opportunistic: a read-only refresh must not fail
+          // while another session holds a turn reader. Skip the marking and
+          // retry on the next refresh instead of surfacing `extension_store_in_use`.
+          if (error instanceof ExtensionStoreInUseError) return current;
+          throw error;
+        }
       }
     }
     return current;
@@ -3211,7 +3239,10 @@ export class ExtensionManager {
       };
     }
     return (await this.installExtensionInternal(
-      { ...installMetadata },
+      // An update must resolve the latest release, not re-resolve the version
+      // recorded from the previous install (`releaseTag`); the npm downloader
+      // otherwise pins to that stale tag.
+      { ...installMetadata, releaseTag: undefined },
       undefined,
       undefined,
       undefined,
@@ -3777,14 +3808,16 @@ export class ExtensionManager {
                 newExtensionName,
               )?.declaration
             : undefined;
-        if (existingDeclaration) {
+        if (existingDeclaration && !initialActivation.skipManifestWrite) {
           // A host-local workspace install (--local-only or a source that
           // cannot be declared) is shadowed by an existing declaration, which
           // has absolute selection precedence. Reject it instead of reporting
           // a successful install that never changes the selected version.
+          // Sync installs the declaration itself (`skipManifestWrite`) and
+          // marks the slot owned only after its identity verifies.
           const { declaration: wouldWriteDeclaration } =
             resolveWorkspaceCommitDeclaration(
-              !isUpdate && useVersionedSlot,
+              useVersionedSlot,
               installMetadata,
               initialActivation,
             );
@@ -4015,7 +4048,7 @@ export class ExtensionManager {
           useVersionedSlot && !isUpdate && Boolean(installMetadata.versionKey);
         const { declaration: workspaceDeclaration, commitActivation } =
           resolveWorkspaceCommitDeclaration(
-            !isUpdate && useVersionedSlot,
+            useVersionedSlot,
             installMetadata,
             initialActivation,
           );
@@ -4549,20 +4582,6 @@ export class ExtensionManager {
     const endMutation = this.beginMutation('uninstallExtension');
     try {
       const currentDir = cwd ?? this.workspaceDir;
-      if (!isUpdate) {
-        const snapshot = await this.removeWorkspaceManifestEntry(
-          extensionIdentifier,
-          currentDir,
-          true,
-        );
-        if (snapshot) {
-          onCommitted?.(snapshot.generation);
-          this.applyStoreActivation(snapshot);
-          const warning =
-            await this.refreshToolsAfterActivation(extensionIdentifier);
-          return warning ? { ...snapshot, warnings: [warning] } : snapshot;
-        }
-      }
       const extension = isUpdate
         ? this.getLoadedExtensions().find(
             (installed) =>
@@ -4572,6 +4591,23 @@ export class ExtensionManager {
                 extensionIdentifier.toLowerCase(),
           )
         : this.resolveUninstallIdentifier(extensionIdentifier, currentDir);
+      if (!isUpdate) {
+        // Resolve the identifier to a name first: a source path must still
+        // remove the matching declaration, not just the host-local artifact.
+        const snapshot = await this.removeWorkspaceManifestEntry(
+          extension?.name ?? extensionIdentifier,
+          currentDir,
+          true,
+        );
+        if (snapshot) {
+          onCommitted?.(snapshot.generation);
+          this.applyStoreActivation(snapshot);
+          const warning = await this.refreshToolsAfterActivation(
+            extension?.name ?? extensionIdentifier,
+          );
+          return warning ? { ...snapshot, warnings: [warning] } : snapshot;
+        }
+      }
       const policy = extension
         ? (await this.extensionStore.readSnapshot()).extensions[extension.id]
         : undefined;
@@ -4635,7 +4671,6 @@ export class ExtensionManager {
             scope: 'workspace',
             workspacePath: this.workspaceDir,
             versioned: true,
-            declarationOwned: true,
             skipManifestWrite: true,
           },
         ),

@@ -159,7 +159,6 @@ export interface PrunedExtensionVersion {
 export interface PruneUnusedVersionsOptions {
   dryRun?: boolean;
   pruneMissingWorkspaces?: boolean;
-  protectedIds?: ReadonlySet<string>;
   uninstall?: { identity: ExtensionIdentity; workspacePath: string };
 }
 
@@ -2049,6 +2048,10 @@ export class ExtensionStore {
   async markDeclarationOwned(
     identity: ExtensionIdentity,
   ): Promise<ExtensionStoreSnapshot> {
+    const existing = await this.readSnapshot();
+    if (existing.extensions[identity.id]?.declarationOwned) {
+      return existing;
+    }
     return await this.mutate(identity, (policy) => {
       policy.declarationOwned = true;
     });
@@ -2061,6 +2064,7 @@ export class ExtensionStore {
    */
   async pruneUnusedVersions(
     options: PruneUnusedVersionsOptions = {},
+    protectedIds?: ReadonlySet<string>,
   ): Promise<PruneUnusedVersionsResult> {
     return await this.withWritableLock(async () => {
       const snapshot =
@@ -2144,7 +2148,7 @@ export class ExtensionStore {
           policy.declarationOwned
         )
           continue;
-        if (options.protectedIds?.has(id)) continue;
+        if (protectedIds?.has(id)) continue;
         const hasWorkspaceRefs =
           Object.keys(policy.workspaceOverrides).length > 0;
         const hasSkillWorkspaceRefs = Object.values(
@@ -2335,26 +2339,34 @@ export class ExtensionStore {
   }
 
   async clearDeclarationWorkspaceOverrides(
-    name: string,
+    id: string,
     workspacePath: string,
   ): Promise<ExtensionStoreSnapshot> {
     const snapshot = await this.readSnapshot();
     const workspace = canonicalizeWorkspacePath(workspacePath);
-    const bindings = Object.entries(snapshot.extensions).filter(
-      ([, policy]) => policy.name.toLowerCase() === name.toLowerCase(),
-    );
-    // Detach host-local bindings so uninstall cannot resurrect an older slot.
-    const staleBindings = bindings
-      .filter(([, policy]) =>
-        Object.hasOwn(policy.workspaceOverrides, workspace),
-      )
-      .map(([id, policy]) => ({ id, name: policy.name }));
-    // A declaration can have skill overrides without an activation binding.
-    const staleSkillBindings = bindings
-      .filter(([, policy]) =>
-        Object.hasOwn(policy.skillWorkspaceOverrides ?? {}, workspace),
-      )
-      .map(([id, policy]) => ({ id, name: policy.name }));
+    const declared = snapshot.extensions[id];
+    if (!declared) return snapshot;
+    const name = declared.name.toLowerCase();
+    // Detach the declaration's own host-local activation binding, plus any
+    // sibling slot's host-local 'enabled' binding (which would otherwise
+    // resurrect an older version). A sibling's deliberate 'disabled' override
+    // is preserved.
+    const staleBindings = Object.entries(snapshot.extensions)
+      .filter(([pid, policy]) => {
+        if (pid === id)
+          return Object.hasOwn(policy.workspaceOverrides, workspace);
+        if (policy.name.toLowerCase() !== name) return false;
+        return policy.workspaceOverrides[workspace] === 'enabled';
+      })
+      .map(([pid, policy]) => ({ id: pid, name: policy.name }));
+    // Skill overrides are only detached for the declaration's own slot; a
+    // sibling slot's skill state is not a resurrection risk.
+    const staleSkillBindings = Object.hasOwn(
+      declared.skillWorkspaceOverrides ?? {},
+      workspace,
+    )
+      ? [{ id, name: declared.name }]
+      : [];
     if (staleBindings.length > 0) {
       await this.clearWorkspaceActivations(staleBindings, workspacePath);
     }

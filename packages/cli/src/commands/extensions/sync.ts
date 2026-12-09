@@ -5,7 +5,10 @@
  */
 
 import type { CommandModule } from 'yargs';
-import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import {
+  ExtensionManager,
+  isExtensionCommittedWithWarningsError,
+} from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import {
   resolveExtensionTelemetryProxy,
   resolveUsageStatisticsEnabled,
@@ -78,6 +81,10 @@ export async function handleSync(args: SyncArgs = {}) {
       );
     }
   } catch (error) {
+    if (isExtensionCommittedWithWarningsError(error)) {
+      writeStderrLine(`Warning: ${getErrorMessage(error)}`);
+      return;
+    }
     writeStderrLine(getErrorMessage(error));
     process.exit(1);
   }

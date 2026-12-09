@@ -450,6 +450,34 @@ describe('handleInstall', () => {
     );
   });
 
+  it('keeps a --local-only project-scope install host-local without writing a declaration', async () => {
+    mockParseInstallSource.mockResolvedValue({
+      type: 'git',
+      url: 'git@some-url',
+    });
+    mockInstallExtension.mockResolvedValue({ name: 'scoped-extension' });
+
+    await handleInstall({
+      source: 'git@some-url',
+      scope: 'project',
+      localOnly: true,
+    });
+
+    expect(mockInstallExtension).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.any(Function),
+      undefined,
+      expect.any(String),
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: expect.any(String),
+        versioned: true,
+        declarationOwned: false,
+      },
+    );
+  });
+
   it('keeps a committed install successful when saving scope preference fails', async () => {
     mockParseInstallSource.mockResolvedValue({
       type: 'git',

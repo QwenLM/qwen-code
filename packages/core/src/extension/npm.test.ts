@@ -327,6 +327,27 @@ describe('downloadFromNpmRegistry', () => {
     );
   });
 
+  it('pins the declared releaseTag when the source has no version', async () => {
+    mockGet((n) =>
+      n === 1
+        ? jsonResponse({
+            'dist-tags': { latest: '2.0.0' },
+            versions: {
+              '1.0.0': { dist: { tarball: `${TGZ}-1.0.0` } },
+              '2.0.0': { dist: { tarball: `${TGZ}-2.0.0` } },
+            },
+          })
+        : tarball(),
+    );
+
+    const result = await download({
+      source: 'some-package',
+      releaseTag: '1.0.0',
+    });
+
+    expect(result.version).toBe('1.0.0');
+  });
+
   it('does not send the ambient npm token to an override registry', async () => {
     vi.stubEnv('NPM_TOKEN', 'ambient-secret');
     mockNpmDownload(TGZ);

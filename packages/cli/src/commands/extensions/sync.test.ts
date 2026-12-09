@@ -20,6 +20,7 @@ import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionM
 
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
+const mockIsExtensionCommittedWithWarningsError = vi.hoisted(() => vi.fn());
 
 vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
@@ -36,6 +37,8 @@ vi.mock('../../config/trustedFolders.js', () => ({
 
 vi.mock('@qwen-code/qwen-code-core/extension/extensionManager.js', () => ({
   ExtensionManager: vi.fn(),
+  isExtensionCommittedWithWarningsError:
+    mockIsExtensionCommittedWithWarningsError,
 }));
 
 vi.mock('@qwen-code/qwen-code-core/telemetry/config.js', () => ({
@@ -124,6 +127,20 @@ describe('extensions sync command', () => {
 
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
       'No enabled workspace extensions require synchronization.',
+    );
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it('treats a committed-with-warnings error as a warning, not a hard failure', async () => {
+    mockSyncWorkspaceExtensions.mockRejectedValue(
+      new Error('Extension "foo" committed with warnings'),
+    );
+    mockIsExtensionCommittedWithWarningsError.mockReturnValue(true);
+
+    await handleSync({ consent: true });
+
+    expect(mockWriteStderrLine).toHaveBeenCalledWith(
+      expect.stringMatching(/^Warning: Extension "foo"/),
     );
     expect(exitSpy).not.toHaveBeenCalled();
   });

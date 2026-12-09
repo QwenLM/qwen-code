@@ -538,9 +538,13 @@ export async function downloadFromNpmRegistry(
   signal?: AbortSignal,
   archiveSafety: TarArchiveSafetyOptions = {},
 ): Promise<NpmDownloadResult> {
-  const { name, version: requestedVersion } = parseNpmPackageSource(
+  const { name, version: sourceVersion } = parseNpmPackageSource(
     installMetadata.source,
   );
+  // A declared install pins its resolved version in `releaseTag` while the
+  // source string stays bare (`foo`), so re-resolving must honor the pinned
+  // version rather than `dist-tags.latest`. An explicit source version wins.
+  const requestedVersion = sourceVersion ?? installMetadata.releaseTag;
   const scope = name.startsWith('@') ? name.split('/')[0] : undefined;
   const configuredRegistryUrl = resolveNpmRegistry(scope, undefined);
   const registryUrl = installMetadata.registryUrl || configuredRegistryUrl;

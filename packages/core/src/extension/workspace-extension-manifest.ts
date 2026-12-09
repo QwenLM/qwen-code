@@ -429,7 +429,6 @@ function relativizeLocalSource(
 export function buildWorkspaceExtensionDeclaration(
   installMetadata: ExtensionInstallMetadata,
   workspaceDir: string,
-  options?: { enabled?: boolean; settings?: Record<string, string> },
 ): WorkspaceExtensionDeclaration | null {
   if (
     !installMetadata.versionKey ||
@@ -475,10 +474,7 @@ export function buildWorkspaceExtensionDeclaration(
       source.type === 'link' && !path.isAbsolute(source.source)
         ? `link:${source.source}`
         : installMetadata.versionKey,
-    enabled: options?.enabled ?? true,
-    ...(options?.settings && Object.keys(options.settings).length > 0
-      ? { settings: options.settings }
-      : {}),
+    enabled: true,
   };
 }
 
@@ -860,10 +856,15 @@ export async function syncDeclaredWorkspaceExtensions<
     );
     const ext = await params.install({ ...metadata, versionKey: undefined });
     if (missing.expectedExtensionId && ext.id !== missing.expectedExtensionId) {
+      // The slot is committed without `declarationOwned` (the caller installs
+      // host-local then adopts after verify), so a mismatched artifact stays
+      // a reclaimable slot instead of an unprunable declaration-owned orphan.
       throw new Error(
         `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
       );
     }
+    // Adopt only after the identity verifies.
+    await params.markDeclarationOwned({ id: ext.id, name: ext.name });
     installed.push(ext);
   }
   return { installed, alreadyPresent, disabledCount };
