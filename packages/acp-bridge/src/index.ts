@@ -28,6 +28,8 @@ export * from './ndJsonStream.js';
 export * from './bridgeClient.js';
 export * from './bridge.js';
 export * from './bridgeFileSystem.js';
+export * from './same-host-staging.js';
+export * from './workflow-history.js';
 export * from './generation-stream.js';
 
 export { summarizeReplay } from './replay-summary.js';

@@ -41,6 +41,7 @@ import { isUtf8CompatibleEncoding } from '@qwen-code/qwen-code-core/utils/encodi
 import { loadIgnoreRules } from '@qwen-code/qwen-code-core/utils/filesearch/ignore.js';
 import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import type { WorkspaceGenerationGuard } from '../workspace-registry.js';
+import { isContainedRelative } from '../../utils/path-containment.js';
 import {
   type AuditContext,
   type AuditPublisher,
@@ -136,7 +137,7 @@ function buildGlobWalkIgnore(
 
   const toPosixWorkspaceRel = (full: string): string | undefined => {
     const rel = path.relative(searchRoot.workspace.path, full);
-    if (rel === '' || rel.startsWith('..')) return undefined;
+    if (rel === '' || !isContainedRelative(rel)) return undefined;
     return path.sep === '/' ? rel : rel.split(path.sep).join('/');
   };
 
