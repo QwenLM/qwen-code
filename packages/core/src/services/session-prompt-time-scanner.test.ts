@@ -19,10 +19,17 @@ import {
 import type { ChatRecord } from './chatRecordingService.js';
 import { USER_PROMPT_ALLOWED_SUBTYPES } from './last-user-prompt-time.js';
 import {
+  INDEX_CONTAINER_BASE_BYTES,
+  INDEX_ENTRY_BASE_BYTES,
+  INDEX_HINT_BASE_BYTES,
+  INDEX_MAP_ENTRY_BYTES,
+  INDEX_STRING_BYTES,
   RUST_PROMPT_TIME_SCAN_DEFAULT_MIN_BYTES,
   RUST_PROMPT_TIME_SCAN_DEFAULT_MIN_FILES,
   SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
   collectPromptTimeScanBatchCandidates,
+  estimatePromptScanNodeBytes,
+  estimateStringBytes,
   getActivePromptTimeScanBatchLookup,
   getRustPromptTimeScanMinBytes,
   getRustPromptTimeScanMinFiles,
@@ -148,6 +155,24 @@ describe('session-prompt-time-scanner protocol and guards', () => {
     expect(getRustPromptTimeScanMinFiles()).toBe(
       RUST_PROMPT_TIME_SCAN_DEFAULT_MIN_FILES,
     );
+  });
+
+  it('pins shared index memory-model constants and node estimator against Rust parity', () => {
+    expect(INDEX_ENTRY_BASE_BYTES).toBe(256);
+    expect(INDEX_HINT_BASE_BYTES).toBe(64);
+    expect(INDEX_CONTAINER_BASE_BYTES).toBe(64);
+    expect(INDEX_MAP_ENTRY_BYTES).toBe(48);
+    expect(INDEX_STRING_BYTES).toBe(2);
+    expect(estimateStringBytes('')).toBe(0);
+    expect(estimateStringBytes(null)).toBe(0);
+    expect(estimateStringBytes('a🚀')).toBe(6);
+    expect(
+      estimatePromptScanNodeBytes('u1', {
+        parentUuid: 'p12',
+        conversation: true,
+        lastUserPromptAt: '2026-12-09T01:00:00.000Z',
+      }),
+    ).toBe(432 + 2 * 4 + 3 * 2 + 24 * 2);
   });
 
   it('short-circuits lone UTF-16 surrogates to fallback without spawning', async () => {
