@@ -172,6 +172,7 @@ describe('globalSetup hermetic qwen home', () => {
     await teardown();
 
     expect(existsSync(runTmp)).toBe(false);
+    expect(process.env['TMPDIR']).toBe(tmpRoot);
     expect(await readdir(tmpRoot)).toEqual([]);
   });
 

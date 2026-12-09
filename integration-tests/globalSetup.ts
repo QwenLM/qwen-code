@@ -33,6 +33,7 @@ const rootDir = join(__dirname, '..');
 const integrationTestsDir = join(rootDir, '.integration-tests');
 let runDir = ''; // Make runDir accessible in teardown
 let runTmpDir = '';
+let previousTmpDir: string | undefined;
 let sdkE2eRunDir = ''; // SDK E2E test run directory
 
 // Resolved before the redirect below, so setup() can still find the host's
@@ -168,6 +169,7 @@ export async function setup() {
   // job on the host. Give the run its own temp dir, removed in teardown and
   // nested under the sweeper's prefix for runs that never reach teardown.
   runTmpDir = await mkdtemp(join(hostTmpDir, `${HERMETIC_HOME_PREFIX}t`));
+  previousTmpDir = process.env['TMPDIR'];
   process.env['TMPDIR'] = runTmpDir;
 
   // Setup for CLI integration tests
@@ -257,6 +259,12 @@ export async function teardown() {
   }
 
   if (runTmpDir) {
+    // Vitest can reload its config and run setup again in the same process.
+    if (previousTmpDir === undefined) {
+      delete process.env['TMPDIR'];
+    } else {
+      process.env['TMPDIR'] = previousTmpDir;
+    }
     await removeScratchDir(runTmpDir);
   }
 }
