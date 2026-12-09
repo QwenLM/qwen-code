@@ -6078,8 +6078,11 @@ describe('runQwenServe telemetry validation', () => {
     for (const [options] of createBridge.mock.calls) {
       expect(options).toMatchObject({
         delegateReadTextFileToClient: false,
+        stageLargeSameHostWrites: true,
         sessionRestoreTimeoutMs: 90_000,
       });
+      expect(options.readLocalTranscriptPage).toBeTypeOf('function');
+      expect(options.readLocalWorkflowHistory).toBeTypeOf('function');
     }
     for (const result of createBridge.mock.results) {
       expect(result.value.shutdown).toHaveBeenCalledWith({

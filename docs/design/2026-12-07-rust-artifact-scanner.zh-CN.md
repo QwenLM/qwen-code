@@ -127,6 +127,8 @@ PR #19612 在本节所述评审修复落地前即已合并，因此本节由跟�
 
 **批处理与预算。** 每工作线程的 `ArtifactScanScratch`（读缓冲、`pending` 尾行、未知键缓冲）在批内跨文件复用；`reset_for_next_file` 清空尾行，使正在追加、末条记录缺少换行的转录不会粘连到下一个文件。共享保留预算改为本地分批记账后再触碰全局原子量，消除跨核缓存行争用，同时保持延后重扫行为不变。
 
-**二进制重同步。** 本次改动再次移动了 Rust 源码摘要；合并 `origin/main` 后摘要又移动了一次——原生 `lastUserPromptAt` 扫描器与原生导出投影都改动同一个单文件辅助程序。四个随仓辅助程序（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）均经 `.github/workflows/verify-session-scan-helper.yml` 重新同步至源码 SHA-256 `7ad188ba0330`。其中 `x64-linux` 与 `riscv64-linux` 在本机重建；两个 ARM64 blob 取自该工作流 run `48329020282` 的产物（`16298220390` / `16298940280`），因为本机没有 ARM64 主机。两个 ARM64 blob 还与 `main` 上的 blob 做了逐字节比对：所有差异字节都落在 ELF GNU build-id note、Mach-O `LC_UUID` / `LC_CODE_SIGNATURE` 区域或内嵌摘要字符串之内，可执行代码没有任何一字节不同。因此重同步摘要不会静默丢掉已合入 main 的功能。上文原始状态行与验收清单中引用的摘要（`30f319575705`）描述的是 PR #19318 落地时的状态，作为历史记录原样保留，不代表当前二进制。
+**二进制重同步。** 每次合并 `origin/main` 都会移动 Rust 源码摘要——原生 `lastUserPromptAt` 扫描器、原生导出投影与原生跨会话搜索都改动同一个单文件辅助程序。当前源码 SHA-256 为 `504c7da8ce33`。`x64-linux` 与 `riscv64-linux` 在本机重建至该摘要；本机没有 ARM64 主机，故 ARM64 两份从本分支自己的 `.github/workflows/verify-session-scan-helper.yml` 产物重同步。在该重同步落地之前，ARM64 两份携带的是 `main` 对同一份生产代码的构建——因本 PR 的 Rust 改动仅限测试模块而安全，但摘要车道会判其过期，故这是合并前必修项而非已完成状态。
+
+重同步的核验不止于摘要车道（它只报「过期」，不会发现功能被丢）：每个新 ARM64 blob 都与 `main` 的做逐字节比对，所有差异字节必须落在 ELF GNU build-id note、Mach-O `LC_UUID` / `LC_CODE_SIGNATURE` 区域或内嵌摘要字符串之内，可执行代码不得有任何一字节不同。上文原始状态行与验收清单中引用的摘要（`30f319575705`）描述的是 PR #19318 落地时的状态，作为历史记录原样保留，不代表当前二进制。
 
 **验证。** 辅助程序校验工作流现在在全部原生 runner 上运行 Rust 单元测试（`matrix.rust_target == ''`），因此 ARM64 NEON 通道映射扫描会在 `arm64-linux` 与 `arm64-darwin` 上真实执行，而不再是编译后未被运行。本轮新增覆盖钉住了三条此前无守卫的路径，且每条都由「只有夹具在位时才变红」的变异确认：`parse_artifact_physical_line` 的转义已知键拒绝、`finalize_artifact_records` 的 `!has_dup_conv_uuid` 邻接快路径（无环链上的重复对话 UUID 不得选中挂在非活跃记录下的产物），以及由「两个文件末尾都无换行的单工作线程多文件批扫」触达的跨文件 `pending.clear()` 重置——这样见证的区分力就不借自批扫的最大文件优先排序。
