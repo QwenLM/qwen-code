@@ -15,6 +15,12 @@ import * as jsonl from '../utils/jsonl-utils.js';
 import type { ApiResponseEvent } from '../telemetry/types.js';
 import { outputIncludesThoughts } from '../telemetry/gen-ai-usage.js';
 import { MAIN_SOURCE } from '../utils/subagentNameContext.js';
+import {
+  aggregateTokenUsageMonthWithRust,
+  getRustTokenLedgerMinBytes,
+  isRustUsageScanDisabled,
+  type RustTokenLedgerResult,
+} from './usage-scanner.js';
 
 const debugLogger = createDebugLogger('TOKEN_USAGE');
 const USAGE_DIR_NAME = 'usage';
@@ -638,11 +644,127 @@ export function subtractTokenUsageFromDailyByModel(
   applyTokenUsageRecordToDaily(table, record, -1);
 }
 
+function applyRustTokenLedgerResult(
+  table: TokenUsageDailyByModel,
+  result: RustTokenLedgerResult,
+  filePath: string,
+): void {
+  const monthTable: TokenUsageDailyByModel = new Map();
+  const monthSessionIds = mutableLedgerSessionIds(monthTable);
+  for (const { day, models } of result.days) {
+    let byModel = table.get(day);
+    if (!byModel) {
+      byModel = new Map();
+      table.set(day, byModel);
+    }
+    const daySessionModels = monthSessionIds.get(day) ?? new Map();
+    monthSessionIds.set(day, daySessionModels);
+    for (const bucket of models) {
+      const existing = byModel.get(bucket.model);
+      if (existing) {
+        existing.requests += bucket.requests;
+        existing.inputTokens += bucket.inputTokens;
+        existing.outputTokens += bucket.outputTokens;
+        existing.cachedTokens += bucket.cachedTokens;
+        existing.thoughtsTokens += bucket.thoughtsTokens;
+        existing.totalTokens += bucket.totalTokens;
+        existing.apiDurationMs += bucket.apiDurationMs;
+      } else {
+        byModel.set(bucket.model, {
+          requests: bucket.requests,
+          inputTokens: bucket.inputTokens,
+          outputTokens: bucket.outputTokens,
+          cachedTokens: bucket.cachedTokens,
+          thoughtsTokens: bucket.thoughtsTokens,
+          totalTokens: bucket.totalTokens,
+          apiDurationMs: bucket.apiDurationMs,
+        });
+      }
+      daySessionModels.set(bucket.model, new Set<string>(bucket.sessionIds));
+
+      if (bucket.unidentifiedSessionIds !== null) {
+        let unidentified = unidentifiedLedgerSessionIds.get(monthTable);
+        if (!unidentified) {
+          unidentified = new Map();
+          unidentifiedLedgerSessionIds.set(monthTable, unidentified);
+        }
+        const unidentifiedModels = unidentified.get(day) ?? new Map();
+        unidentified.set(day, unidentifiedModels);
+        unidentifiedModels.set(
+          bucket.model,
+          new Set<string>(bucket.unidentifiedSessionIds),
+        );
+      }
+    }
+  }
+
+  if (result.incompleteEvidence) {
+    discardLedgerExecutionEvidence(monthTable);
+  } else if (result.validCount > 0) {
+    if (result.executionRecords.length > 0) {
+      const rowsByDate: LedgerExecutionRows = new Map();
+      for (const record of result.executionRecords) {
+        const models = rowsByDate.get(record.localDate) ?? new Map();
+        rowsByDate.set(record.localDate, models);
+        const list = models.get(record.model) ?? [];
+        list.push(record);
+        models.set(record.model, list);
+      }
+      ledgerExecutionRows.set(monthTable, rowsByDate);
+    }
+    ledgerExecutionCounts.set(monthTable, result.validCount);
+  }
+
+  mergeTokenUsageSessionIds(table, monthTable);
+  mergeLedgerExecutionRows(table, monthTable);
+
+  if (result.latestDay !== null) {
+    if (result.latestDayRecords !== null) {
+      for (const record of result.latestDayRecords) {
+        rememberLatestLedgerDay(table, record);
+      }
+    } else {
+      const previous = latestLedgerDayEvidence.get(table);
+      if (!previous || result.latestDay >= previous.day) {
+        latestLedgerDayEvidence.set(table, { day: result.latestDay });
+      }
+    }
+  }
+
+  if (result.dropped > 0) {
+    debugLogger.warn(
+      `Dropped ${result.dropped} invalid record(s) from ${filePath}`,
+    );
+  }
+}
+
 async function accumulateMonthByDay(
   filePath: string,
   sinceLocalDate: string,
   table: TokenUsageDailyByModel,
 ): Promise<void> {
+  if (!isRustUsageScanDisabled()) {
+    let fileSize: number | undefined;
+    try {
+      const stats = await fs.promises.stat(filePath);
+      if (stats.isFile()) {
+        fileSize = stats.size;
+      }
+    } catch {
+      // Let the legacy JS stream path surface the original filesystem error.
+    }
+    if (fileSize !== undefined && fileSize >= getRustTokenLedgerMinBytes()) {
+      const rustResult = await aggregateTokenUsageMonthWithRust(
+        filePath,
+        sinceLocalDate,
+        fileSize,
+      );
+      if (rustResult !== null) {
+        applyRustTokenLedgerResult(table, rustResult, filePath);
+        return;
+      }
+    }
+  }
   const fileStream = fs.createReadStream(filePath);
   const rl = readline.createInterface({
     input: fileStream,

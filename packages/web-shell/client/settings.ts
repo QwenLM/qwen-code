@@ -92,6 +92,7 @@ const BUILTIN_IDS = [
   'builtin:connections',
   'builtin:archived-sessions',
   'builtin:workspace-directories',
+  'builtin:desktop-conversations',
   'builtin:model-management',
 ] as const;
 

@@ -473,10 +473,11 @@ describe('acpRouteTable – matchRoute', () => {
     expect(result!.mapping.method).toBe('session/fork');
   });
 
-  it('POST /session/:id/detach maps to _qwen/session/detach', () => {
+  it('POST /session/:id/detach maps to _qwen/session/detach with 204 status', () => {
     const result = matchRoute('/session/s14/detach', 'POST');
     expect(result).not.toBeNull();
     expect(result!.mapping.method).toBe('_qwen/session/detach');
+    expect(result!.mapping.responseStatus).toBe(204);
   });
 
   // ---- Session diagnostic routes (_qwen/ prefix) ----------------------

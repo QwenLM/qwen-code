@@ -181,7 +181,7 @@ export class ModRuntime {
         this.answerTurnAbort(reply, root.id);
       else if (reply.type === 'prompt-queue')
         this.answerPromptQueue(reply, root.id);
-      else if (reply.type === 'read') this.answerRead(reply, root.id);
+      else if (reply.type === 'read') void this.answerRead(reply, root.id);
       else if (reply.type === 'store') {
         const remainingMs = reply.deadline - performance.now();
         if (remainingMs <= 0) return;
@@ -268,7 +268,8 @@ export class ModRuntime {
     store?: ModStore,
     // Whether this host raises `tool.call` and `tool.check`.
     tools = true,
-    // Answers `$.env.get` and `$.settings.read`; absent, Mods read neither.
+    // Answers `$.env.get`, `$.settings.read` and `$.session.messages`;
+    // absent, Mods read none of them.
     reads?: ModHostReads,
     // Whether the host writes telemetry to its debug log.
     isDebugLogEnabled?: () => boolean,
@@ -293,6 +294,7 @@ export class ModRuntime {
             context: { tokens: 0, window: 0 },
             rateLimits: [],
           },
+          identity: { kind: 'none', isVerified: false },
         })),
       plugins.some((plugin) => plugin.toolDialect === 'claude')
         ? resolveTool
@@ -841,17 +843,25 @@ export class ModRuntime {
     this.post({ type: 'prompt-queue-result', id: reply.id, refused }, root);
   }
 
-  private answerRead(
+  private async answerRead(
     reply: Extract<ModReply, { type: 'read' }>,
     root: number,
-  ): void {
+  ): Promise<void> {
     let value: unknown;
     let error: string | undefined;
     try {
       if (!this.reads)
-        throw new Error('This host gives Mods no environment or settings.');
+        throw new Error(
+          'This host gives Mods no environment, settings or transcript.',
+        );
       if (reply.read.method === 'env.get') {
         value = this.reads.env(reply.read.name);
+      } else if (reply.read.method === 'session.messages') {
+        const { last, after } = reply.read;
+        value = await this.reads.messages({
+          ...(last !== undefined && { last }),
+          ...(after !== undefined && { after }),
+        });
       } else {
         const { source } = reply.read;
         const settings = this.reads.settings();

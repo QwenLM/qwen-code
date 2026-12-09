@@ -243,6 +243,7 @@ import {
 } from './workspace-service/index.js';
 import { registerBrandRoutes } from './routes/brand.js';
 import { registerCapabilitiesRoutes } from './routes/capabilities.js';
+import { createAgentCollaborationSettingsReader } from './server/agent-collaboration-settings.js';
 import {
   createHostedHarnessContract,
   HOSTED_HARNESS_WORK_URL_ENV,
@@ -328,7 +329,12 @@ import {
 import {
   daemonInboundTraceIdCaptureMiddleware,
   daemonTelemetryMiddleware,
+  resolveDaemonTelemetryRoute,
 } from './server/telemetry.js';
+import {
+  installInFlightTrackingMiddleware,
+  type DaemonInFlightTracker,
+} from './server/in-flight-tracker.js';
 import { installAccessLogMiddleware } from './server/access-log.js';
 import { setupDeviceFlowRegistry } from './server/device-flow-registry.js';
 import {
@@ -366,7 +372,7 @@ import {
   type WorkspaceRuntimeProvenance,
 } from './managed-scratch-workspace.js';
 import {
-  isPortableAbsolutePath,
+  createDaemonTelemetryWorkspaceResolver,
   requireTrustedWorkspaceRuntime,
   resolveRegisteredWorkspaceRuntimeByPathSelector,
   resolveWorkspaceRuntimeFromParam,
@@ -456,7 +462,7 @@ import { registerA2ATransportRoutes } from './routes/a2a.js';
 import type {
   ChannelDeliveryAccepted,
   ChannelDeliveryRequest,
-} from '../runtime/channel-delivery-ipc.js';
+} from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
 import type { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 import {
   parseChannelWebhookConfigLenient,
@@ -779,6 +785,11 @@ export interface ServeAppDeps {
     statusCode: number,
     route?: string,
   ) => void;
+  /**
+   * Optional lightweight tracker for active HTTP routes, sampled when
+   * `daemon event loop stall detected` fires.
+   */
+  inFlightTracker?: DaemonInFlightTracker;
   workspace?: DaemonWorkspaceService;
   statusProvider?: DaemonStatusProvider;
   persistDisabledTools?: (
@@ -1907,32 +1918,12 @@ export function createServeApp(
   // without a daemon restart. A daemon that joined another coordinator as an
   // Agent Host may still coordinate its own workspace when that workspace
   // opts in (plan decision 5: being a runtime is independent of the flag).
-  // A settings file caught mid-edit (half-written JSON) keeps the last answer
-  // read for that workspace: reading it as "off" would strand every live run
-  // there within one recovery tick. The load asks the loader to report a
-  // broken workspace file rather than recover it — recovery rewrites the file
-  // to `{}`, which this predicate could not tell from a real opt-out, and the
-  // rewrite would make the opt-out permanent. User and system scopes already
-  // throw on a parse error.
-  const lastAgentCollaborationSetting = new Map<string, boolean>();
+  const readAgentCollaborationSetting =
+    createAgentCollaborationSettingsReader();
   const isAgentCollaborationEnabledFor = (workspaceCwd: string): boolean => {
     if (process.env['QWEN_CODE_ENABLE_AGENT_COLLABORATION'] === '1')
       return true;
-    try {
-      // A daemon-level probe, evaluated at boot and per request: its settings
-      // diagnostics belong to no session, and writing them into whichever one
-      // is ambient breaks untrusted-read log isolation.
-      const settings = runWithoutDebugLogSession(() =>
-        loadSettings(workspaceCwd, {
-          preserveInvalidWorkspaceSettings: true,
-        }),
-      );
-      const enabled = settings.merged.experimental?.agentCollaboration === true;
-      lastAgentCollaborationSetting.set(workspaceCwd, enabled);
-      return enabled;
-    } catch {
-      return lastAgentCollaborationSetting.get(workspaceCwd) ?? false;
-    }
+    return readAgentCollaborationSetting(workspaceCwd);
   };
   // `experimental.agentChainLimit` for session agents, read per use like the
   // opt-in above. Unreadable settings fall back to the default (unlimited).
@@ -2561,6 +2552,11 @@ export function createServeApp(
   // the Local Control listener keeps its own Host gate whatever the primary
   // bind is.
   app.use(hostAllowlist(opts.hostname, getPort));
+  installInFlightTrackingMiddleware(
+    app,
+    deps.inFlightTracker,
+    (req) => resolveDaemonTelemetryRoute(req)?.route,
+  );
 
   installRemoteSelfOriginMiddleware(
     app,
@@ -2835,6 +2831,16 @@ export function createServeApp(
     opts.profile === 'hosted-harness'
       ? createHostedHarnessContract(opts.hostedHarnessCapabilityDigest!)
       : undefined;
+  // Must precede the Hosted routes: a Hosted turn's trace parent is this span.
+  app.use(
+    daemonTelemetryMiddleware(
+      createDaemonTelemetryWorkspaceResolver(
+        workspaceRegistry,
+        primaryBoundWorkspace,
+      ),
+      deps.recordDaemonRequest,
+    ),
+  );
   installHostedHarnessContractMiddleware(app, hostedHarness);
   let stopHostedPackagePreparation: (() => Promise<void>) | undefined;
   let stopHostedWorkPoll: (() => Promise<void>) | undefined;
@@ -3003,34 +3009,6 @@ export function createServeApp(
     requireAuth: opts.requireAuth === true,
     trustedLoopbackMode,
   });
-
-  app.use(
-    daemonTelemetryMiddleware((req) => {
-      const pluralMatch = req.path.match(/^\/workspaces\/([^/]+)/);
-      const singularCatalogMatch = req.path.match(
-        /^\/workspace\/([^/]+)\/(?:sessions|session-info)(?:\/|$)/,
-      );
-      const rawSelector = pluralMatch?.[1] ?? singularCatalogMatch?.[1];
-      if (rawSelector) {
-        try {
-          const selector = decodeURIComponent(rawSelector);
-          const byId = workspaceRegistry.getByWorkspaceId(selector);
-          if (byId) return byId.workspaceCwd;
-          if (isPortableAbsolutePath(selector)) {
-            const runtime = resolveRegisteredWorkspaceRuntimeByPathSelector(
-              workspaceRegistry,
-              selector,
-            );
-            if (runtime) return runtime.workspaceCwd;
-          }
-        } catch {
-          return undefined;
-        }
-        return undefined;
-      }
-      return primaryBoundWorkspace;
-    }, deps.recordDaemonRequest),
-  );
 
   const buildWorkspaceCtx = createBuildWorkspaceCtx(primaryBoundWorkspace);
   registerSshWorkspaceBoundary(app, workspaceRegistry);

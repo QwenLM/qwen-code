@@ -31,7 +31,7 @@ import {
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { collectBoundSessionIds } from '../scheduled-task-keepalive.js';
 import { readSettingsSnapshot } from '../../config/settings.js';
-import { normalizeSessionIdForLookup } from '../../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
