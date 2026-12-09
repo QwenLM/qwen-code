@@ -253,6 +253,54 @@ async function tryReadCachedCloneWatches(
   return { view: refreshedView, realWorktrees: entry.realWorktrees };
 }
 
+/**
+ * Sole owner of the store-side guards shared by the single and batch listing
+ * paths: a scan is cached only when its pre-scan signatures survived, the
+ * primary worktree still resolves to the same clone, and (when the caller
+ * requires it) the requested cwd is inside the clone. `cacheable` is judged
+ * here alone so a future pre-scan signature is added in one place.
+ */
+async function maybeStoreCloneWatches(params: {
+  commonDir: string;
+  worktrees: string[];
+  realWorktrees: string[];
+  worktreesDirSigBefore: string | null;
+  scan: CloneScanResult;
+  view: AutofixPrWatchesView;
+  containedCwd?: string;
+}): Promise<void> {
+  const { worktreesDirSigBefore, scan } = params;
+  if (
+    worktreesDirSigBefore === null ||
+    scan.tmpDirSigs === null ||
+    !scan.snapshot.cacheable ||
+    params.realWorktrees.length === 0
+  ) {
+    return;
+  }
+  if (
+    (await resolveGitCommonDirAsync(params.worktrees[0]!))?.commonDir !==
+    params.commonDir
+  ) {
+    return;
+  }
+  const containedCwd = params.containedCwd;
+  if (
+    containedCwd !== undefined &&
+    !params.realWorktrees.some((wt) => isPathWithinOrEqual(containedCwd, wt))
+  ) {
+    return;
+  }
+  storeCachedCloneWatches({
+    commonDir: params.commonDir,
+    realWorktrees: params.realWorktrees,
+    worktreesDirSig: worktreesDirSigBefore,
+    tmpDirSigs: scan.tmpDirSigs,
+    snapshot: scan.snapshot,
+    view: params.view,
+  });
+}
+
 function storeCachedCloneWatches(params: {
   commonDir: string;
   realWorktrees: string[];
@@ -261,9 +309,6 @@ function storeCachedCloneWatches(params: {
   snapshot: StatusAsyncSnapshot;
   view: AutofixPrWatchesView;
 }): void {
-  if (!params.snapshot.cacheable || params.realWorktrees.length === 0) {
-    return;
-  }
   setBoundedLru(
     cloneWatchesCache,
     params.commonDir,
@@ -618,37 +663,25 @@ export async function listAutofixPrWatches(
   const worktrees = await cloneWorktreesOf(cwd);
   assertGenerationOpen?.();
   if (worktrees.length === 0) return { v: 1, available: false, watches: [] };
-  const { snapshot, tmpDirSigs } = await coalesceCloneScan(worktrees);
+  const scan = await coalesceCloneScan(worktrees);
   assertGenerationOpen?.();
-  const view = buildWatchesView(worktrees, snapshot.outcome);
+  const view = buildWatchesView(worktrees, scan.snapshot.outcome);
 
-  if (
-    commonDir &&
-    resolved.realCwd &&
-    worktreesDirSigBefore !== null &&
-    tmpDirSigs !== null &&
-    snapshot.cacheable
-  ) {
-    const [realWorktreesRaw, primaryResolved] = await Promise.all([
-      Promise.all(worktrees.map((wt) => realpath(wt).catch(() => undefined))),
-      resolveGitCommonDirAsync(worktrees[0]!),
-    ]);
-    const realWorktrees = realWorktreesRaw.filter(
-      (wt): wt is string => wt !== undefined,
-    );
-    if (
-      primaryResolved?.commonDir === commonDir &&
-      realWorktrees.some((wt) => isPathWithinOrEqual(resolved.realCwd, wt))
-    ) {
-      storeCachedCloneWatches({
-        commonDir,
-        realWorktrees,
-        worktreesDirSig: worktreesDirSigBefore,
-        tmpDirSigs,
-        snapshot,
-        view,
-      });
-    }
+  if (commonDir && resolved.realCwd) {
+    const realWorktrees = (
+      await Promise.all(
+        worktrees.map((wt) => realpath(wt).catch(() => undefined)),
+      )
+    ).filter((wt): wt is string => wt !== undefined);
+    await maybeStoreCloneWatches({
+      commonDir,
+      worktrees,
+      realWorktrees,
+      worktreesDirSigBefore,
+      scan,
+      view,
+      containedCwd: resolved.realCwd,
+    });
   }
   return view;
 }
@@ -1010,26 +1043,17 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
 
           if (verified.length > 0 && !controller.signal.aborted) {
             try {
-              const { snapshot, tmpDirSigs } =
-                await coalesceCloneScan(worktrees);
+              const scan = await coalesceCloneScan(worktrees);
               if (!controller.signal.aborted) {
-                const view = buildWatchesView(worktrees, snapshot.outcome);
-                if (
-                  worktreesDirSigBefore !== null &&
-                  tmpDirSigs !== null &&
-                  snapshot.cacheable &&
-                  (await resolveGitCommonDirAsync(worktrees[0]!))?.commonDir ===
-                    commonDir
-                ) {
-                  storeCachedCloneWatches({
-                    commonDir,
-                    realWorktrees,
-                    worktreesDirSig: worktreesDirSigBefore,
-                    tmpDirSigs,
-                    snapshot,
-                    view,
-                  });
-                }
+                const view = buildWatchesView(worktrees, scan.snapshot.outcome);
+                await maybeStoreCloneWatches({
+                  commonDir,
+                  worktrees,
+                  realWorktrees,
+                  worktreesDirSigBefore,
+                  scan,
+                  view,
+                });
                 for (const member of verified) {
                   recordAvailable(member, view);
                 }

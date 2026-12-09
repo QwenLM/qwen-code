@@ -372,4 +372,72 @@ describe('bridge getSessionStatsStatus caching', () => {
       await bridge.shutdown();
     }
   });
+
+  // Non-prompt settlement sites own no prompt slot, so nothing else would
+  // invalidate what their work changed: each must detach the fresh snapshot.
+  it.each([{ site: 'side-request' }, { site: 'automatic-turn' }])(
+    'invalidates cached stats immediately after a $site settles',
+    async ({ site }) => {
+      let promptCount = 1;
+      const handle = makeChannel({
+        extMethodImpl: async (method, params) => {
+          const sessionId =
+            typeof params['sessionId'] === 'string'
+              ? params['sessionId']
+              : 'unknown';
+          if (method === SERVE_STATUS_EXT_METHODS.sessionStats) {
+            return makeStats(
+              sessionId,
+              promptCount,
+              promptCount * 100,
+            ) as unknown as Record<string, unknown>;
+          }
+          if (method === SERVE_CONTROL_EXT_METHODS.sessionRecap) {
+            promptCount = 2;
+            return { sessionId, recap: 'settled' };
+          }
+          return {};
+        },
+      });
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      const countStatsCalls = () =>
+        handle.agent.extMethodCalls.filter(
+          ({ method }) => method === SERVE_STATUS_EXT_METHODS.sessionStats,
+        ).length;
+
+      try {
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        const { sessionId } = session;
+
+        const before = await bridge.getSessionStatsStatus(sessionId);
+        expect(before.promptCount).toBe(1);
+        await expect(bridge.getSessionStatsStatus(sessionId)).resolves.toEqual(
+          before,
+        );
+        expect(countStatsCalls()).toBe(1);
+
+        if (site === 'side-request') {
+          await bridge.generateSessionRecap(sessionId);
+        } else {
+          await handle.agentConnection.extNotification('_qwencode/start_turn', {
+            sessionId,
+            source: 'goal',
+          });
+          promptCount = 2;
+          await handle.agentConnection.extNotification('_qwencode/end_turn', {
+            sessionId,
+            source: 'goal',
+            reason: '',
+            promptId: `${sessionId}########1`,
+          });
+        }
+
+        const after = await bridge.getSessionStatsStatus(sessionId);
+        expect(countStatsCalls()).toBe(2);
+        expect(after.promptCount).toBe(2);
+      } finally {
+        await bridge.shutdown();
+      }
+    },
+  );
 });

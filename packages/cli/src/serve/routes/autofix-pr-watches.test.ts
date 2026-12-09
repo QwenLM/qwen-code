@@ -13,6 +13,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -1614,6 +1615,50 @@ describe('autofix-pr watch routes', () => {
     } finally {
       git(root, 'worktree', 'remove', '--force', linked);
       rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to cache a scan whose primary worktree resolved to another clone mid-scan', async () => {
+    const otherClone = realpathSync(
+      mkdtempSync(join(tmpdir(), 'autofix-swap-clone-')),
+    );
+    git(otherClone, 'init', '--quiet');
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const origRunStatusAsync = autofixPrStatus.runStatusAsync;
+    const dotGit = join(root, '.git');
+    const held = join(root, '.git-swap-hold');
+    let swapped = false;
+    const restore = () => {
+      if (!swapped) return;
+      rmSync(dotGit, { force: true });
+      renameSync(held, dotGit);
+      swapped = false;
+    };
+    vi.spyOn(autofixPrStatus, 'runStatusAsync').mockImplementationOnce(
+      async (args) => {
+        const snapshot = await origRunStatusAsync(args);
+        // Swap clone identity while the scan is in flight: the store guard
+        // re-resolves the primary worktree after the scan and must refuse.
+        renameSync(dotGit, held);
+        writeFileSync(dotGit, `gitdir: ${join(otherClone, '.git')}\n`);
+        swapped = true;
+        return snapshot;
+      },
+    );
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      // Restore the original identity: a refused store shows up as a fresh
+      // scan here, whereas a wrongly stored entry would serve a cache hit.
+      restore();
+      const second = await listAutofixPrWatches(root);
+      expect(second.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      restore();
+      rmSync(otherClone, { recursive: true, force: true });
     }
   });
 });
