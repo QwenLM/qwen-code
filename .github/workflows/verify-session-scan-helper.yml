@@ -598,7 +598,7 @@ jobs:
               assert.equal(peHeader.excludedInternalSystemCount, 3, "attribution_snapshot + microcompaction + ui_telemetry");
               assert.equal(peHeader.emittedRecordCount, 4);
               assert.equal(peHeader.firstCwd, tmp);
-              assert.equal(peFrames[5], 't\t{"status":"ok"}');
+              assert.equal(peFrames[5], "t\t{\"status\":\"ok\"}");
               const peRecs = peFrames.slice(1, 5).map((f) => { assert.ok(f.startsWith("r\t"), "missing record frame"); return JSON.parse(f.slice(2)); });
               assert.deepEqual(peRecs.map((r) => r.uuid), ["e0", "e1", "e2", "e-notif"], "off-chain branch and artifact tail must not be emitted");
               assert.equal(peRecs[0].cwd, tmp, "index 0 must retain cwd");
@@ -618,19 +618,19 @@ jobs:
                 assert.ok(c.includes(expect), `project-export ${name} must report ${expect}; got ${c.slice(0, 200)}`);
               };
               const peOne = peRec({ uuid: "u1", parentUuid: null, type: "user" });
-              peShape("unknown", peRec({ uuid: "u1", parentUuid: null, type: "system", subtype: "future_unknown_subtype" }) + "\n", [], '"reason":"unknown_subtype"');
-              peShape("gap", peRec({ uuid: "u2", parentUuid: "missing", type: "user" }) + "\n", [], '"reason":"history_gap"');
-              peShape("dup", peOne + "\n" + peOne + "\n", [], '"reason":"duplicate_uuid"');
-              peShape("glued", peOne + peOne + "\n", [], '"reason":"invalid_json"');
-              peShape("toolarge", peOne + "\n", ["--max-bytes", "10"], '"status":"too_large"');
-              peShape("changed", peOne + "\n", ["--expected-size", "999999"], '"status":"changed"');
+              peShape("unknown", peRec({ uuid: "u1", parentUuid: null, type: "system", subtype: "future_unknown_subtype" }) + "\n", [], "\"reason\":\"unknown_subtype\"");
+              peShape("gap", peRec({ uuid: "u2", parentUuid: "missing", type: "user" }) + "\n", [], "\"reason\":\"history_gap\"");
+              peShape("dup", peOne + "\n" + peOne + "\n", [], "\"reason\":\"duplicate_uuid\"");
+              peShape("glued", peOne + peOne + "\n", [], "\"reason\":\"invalid_json\"");
+              peShape("toolarge", peOne + "\n", ["--max-bytes", "10"], "\"status\":\"too_large\"");
+              peShape("changed", peOne + "\n", ["--expected-size", "999999"], "\"status\":\"changed\"");
               const peLink = path.join(tmp, "pe-symlink.jsonl");
               fs.symlinkSync(peFile, peLink);
               const peLinkArgs = ["project-export", peLink, "--expected-session-id", id1];
               const peLinkC = runHelper(committed, peLinkArgs, { encoding: "utf8", timeout: helperTimeout });
               const peLinkR = runHelper(rebuilt, peLinkArgs, { encoding: "utf8", timeout: helperTimeout });
               assert.equal(peLinkC, peLinkR, "committed and rebuilt project-export symlink outputs differ");
-              assert.ok(peLinkC.includes('"status":"fallback"'), "symlinked transcript must fall back, not be read");
+              assert.ok(peLinkC.includes("\"status\":\"fallback\""), "symlinked transcript must fall back, not be read");
             } finally {
               fs.rmSync(tmp, { recursive: true, force: true });
             }
