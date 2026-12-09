@@ -779,11 +779,16 @@ describe('loadOutputStyleCatalog', () => {
     const catalog = await loadOutputStyleCatalog({ projectRoot });
     expect(catalog.some((s) => s.name === 'notes')).toBe(false);
     expect(labels(catalog)).toContain('ok:user');
-    // The refusal names the root it escaped, not a missing-path error.
+    // The refusal names BOTH roots it escaped, not a missing-path error. The
+    // list is asserted exactly: `toContain(realpath(relocated))` cannot fail on
+    // a plain mkdtemp root, because the printed file path already carries that
+    // string -- so dropping the second canonical root would go unnoticed.
     const refusal = styleDebugLogger.warn.mock.calls
       .map((call) => String(call[0]))
       .find((m) => m.includes('notes.md'));
-    expect(refusal).toContain(await fs.realpath(relocated));
+    expect(refusal?.split('resolves outside ')[1]).toBe(
+      `${await fs.realpath(relocated)} and ${await fs.realpath(fakeHome)}`,
+    );
     expect(refusal).not.toContain('ENOENT');
   });
 
