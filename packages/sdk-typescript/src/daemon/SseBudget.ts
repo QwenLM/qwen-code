@@ -444,6 +444,28 @@ export class SseBudgetRegistry {
     const catchUpSignal = composeAbortSignals([signal, cycleCtrl.signal]);
 
     let res: Response | undefined;
+    // Idempotent cycle teardown: the frame window, a failed response,
+    // and the `replay_complete` boundary all funnel through here. On
+    // the boundary it runs BEFORE the boundary reaches the consumer,
+    // so a consumer that stops pulling right after the forwarded
+    // boundary cannot hold the replay connection (one of the
+    // browser's six per-origin streams) or the context-wide cycle
+    // lock — the frame window cannot wake a generator parked in a
+    // `yield`, so the close must not depend on a later pull.
+    let cycleClosed = false;
+    const closeCycle = async () => {
+      if (cycleClosed) return;
+      cycleClosed = true;
+      if (windowTimer !== undefined) clearTimeout(windowTimer);
+      // Detach the composed signal's fallback listeners from the
+      // caller's signal and stop any read the generator was parked in.
+      cycleCtrl.abort();
+      try {
+        await res?.body?.cancel();
+      } catch {
+        /* body already consumed or cancelled */
+      }
+    };
     try {
       try {
         res = await fetchFn(url, {
@@ -525,19 +547,21 @@ export class SseBudgetRegistry {
         if (event && typeof event.id === 'number') {
           cursor.value = event.id;
         }
+        if (event && event.type === 'replay_complete') {
+          // Close the body and free the cycle lock BEFORE the
+          // consumer receives the boundary: the transport forwards
+          // the demotion period's first one, and the consumer's pull
+          // of a forwarded boundary must not keep the replay
+          // connection or the lock open past the delivery.
+          await closeCycle();
+          this.endCycle();
+          yield event;
+          return;
+        }
         yield event;
-        if (event && event.type === 'replay_complete') break;
       }
     } finally {
-      if (windowTimer !== undefined) clearTimeout(windowTimer);
-      // Detach the composed signal's fallback listeners from the
-      // caller's signal and stop any read the generator was parked in.
-      cycleCtrl.abort();
-      try {
-        await res?.body?.cancel();
-      } catch {
-        /* body already consumed or cancelled */
-      }
+      await closeCycle();
     }
   }
 

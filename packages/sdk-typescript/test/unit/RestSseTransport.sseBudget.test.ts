@@ -427,10 +427,16 @@ describe('RestSseTransport SSE budget promotion', () => {
       await pump(itC, 1);
       await pump(itD, 1);
 
-      // E reconnects with a cursor and catches up (6..12; the
-      // boundary is swallowed by the transport and ends the cycle).
+      // E reconnects with a cursor and catches up (6..12). The
+      // demotion period forwards its FIRST replay boundary: the pane
+      // leaves replay mode as soon as it has caught up once.
       const itE = transport.subscribeEvents('E', { lastEventId: 5 });
       await pump(itE, 7);
+      const rBoundary = await itE.next();
+      expect(rBoundary.value?.type).toBe('replay_complete');
+      // The consumer loop pulls through the boundary: the cycle ends
+      // (body cancelled, lock freed) and E parks on the retry wait.
+      void itE.next();
 
       // A pane closes: its slot is released.
       await itA.return();
@@ -514,11 +520,19 @@ describe('RestSseTransport SSE budget promotion', () => {
       await pump(itC, 1);
       await pump(itD, 1);
 
-      // E's catch-up against the empty ring yields only the boundary;
-      // the request still carried Last-Event-ID 0 (a missing header
-      // would replay nothing even when the ring is full).
+      // E's catch-up against the empty ring yields only the boundary
+      // (the demotion period's first — forwarded); the request still
+      // carried Last-Event-ID 0 (a missing header would replay
+      // nothing even when the ring is full). Later cycles swallow
+      // their boundaries.
       const itE = transport.subscribeEvents('E');
-      const eNext = itE.next(); // boundary swallowed; E parks on the wait
+      const rBoundary = await itE.next();
+      expect(rBoundary.value?.type).toBe('replay_complete');
+      // The consumer's next pull stays pending across the remaining
+      // catch-up cycles (their boundaries are swallowed — nothing is
+      // yielded per cycle) and resolves with the first frame of the
+      // resumed live stream once a slot frees.
+      const pNext = itE.next();
       await vi.advanceTimersByTimeAsync(2 * SSE_CATCH_UP_RETRY_DELAY_MS);
       expect(connsFor(connections, 'E')[0].lastEventId).toBe(0);
       // Every catch-up body opened so far was closed at its cycle end.
@@ -526,11 +540,12 @@ describe('RestSseTransport SSE budget promotion', () => {
       expect(ringCancels).toBe(connsFor(connections, 'E').length);
 
       // A slot frees: the promoted LIVE request carries the same
-      // cursor-0 header, and delivery resumes from the ring start.
+      // cursor-0 header, and delivery resumes from the ring start —
+      // the pending pull resolves with the first replayed frame.
       released = true;
       await itA.return();
       const rE = await Promise.race([
-        eNext,
+        pNext,
         vi
           .advanceTimersByTimeAsync(3 * SSE_CATCH_UP_RETRY_DELAY_MS)
           .then(() => 'TIMEOUT' as const),
@@ -1061,8 +1076,14 @@ describe('RestSseTransport SSE budget turn await, readiness, epoch', () => {
       // into the request headers. The next cycle (after the retry
       // wait) replays from cursor 12 WITH the learned epoch — without
       // the write-back the daemon would force a whole-ring replay and
-      // a state_resync_required on every cycle.
-      void itE.next(); // forwarded first boundary → cycle end → wait
+      // a state_resync_required on every cycle. The demotion period
+      // forwards its first boundary; the consumer's next pull stays
+      // pending across the retry wait and the following cycle (whose
+      // boundary is swallowed) and resolves with the first live-phase
+      // frame once a slot frees.
+      const rBoundary = await itE.next();
+      expect(rBoundary.value?.type).toBe('replay_complete');
+      const pNext = itE.next();
       await vi.advanceTimersByTimeAsync(SSE_CATCH_UP_RETRY_DELAY_MS + 1);
       expect(requests.at(-1)).toEqual({
         lastEventId: '12',
@@ -1070,15 +1091,21 @@ describe('RestSseTransport SSE budget turn await, readiness, epoch', () => {
       });
 
       // A slot frees: the promoted LIVE request carries the same
-      // pair (the headers object is reused for the live fetch).
+      // pair (the headers object is reused for the live fetch). The
+      // cursor is at the ring end, so the live stream's first frame
+      // is the replay boundary itself.
       await itA.return();
       const rE = await Promise.race([
-        itE.next(),
+        pNext,
         vi
           .advanceTimersByTimeAsync(3 * SSE_CATCH_UP_RETRY_DELAY_MS)
           .then(() => 'TIMEOUT' as const),
       ]);
       expect(rE).not.toBe('TIMEOUT');
+      expect((rE as IteratorResult<DaemonEvent>).done).toBe(false);
+      expect((rE as IteratorResult<DaemonEvent>).value?.type).toBe(
+        'replay_complete',
+      );
       expect(requests.at(-1)).toEqual({
         lastEventId: '12',
         epoch: 'epoch-7',
