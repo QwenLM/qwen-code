@@ -167,6 +167,12 @@ public final class ApiModels {
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean childAgents, boolean btw, boolean recap,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean terminal,
             boolean clientFiles) {
+        @JsonProperty("userShell")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public Boolean userShell() {
+            return terminal;
+        }
+
         @JsonProperty("diagnostics")
         public boolean diagnostics() {
             return tasks;
@@ -326,6 +332,22 @@ public final class ApiModels {
     }
 
     public record WebShellTerminalTicket(String ticket, long expiresInSeconds) {
+    }
+
+    public record WebShellUserShellRequest(
+            @NotBlank @Pattern(regexp = "[A-Za-z0-9._-]{1,64}") String sessionId,
+            @NotBlank @Size(max = 8192) String command) {
+    }
+
+    public record UserShellCommandResult(
+            String sessionId,
+            String executionId,
+            String command,
+            String output,
+            int exitCode,
+            boolean truncated,
+            boolean timedOut,
+            boolean aborted) {
     }
 
     public record WebShellActivityQueryRequest(@NotBlank String sessionId, @NotBlank String kind,

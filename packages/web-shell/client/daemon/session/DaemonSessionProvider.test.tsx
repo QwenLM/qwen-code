@@ -26,8 +26,11 @@ import {
   type McpAppGeneratedUiInvalidation,
 } from '../../mcpAppHostContext.js';
 import { BrowserTurnNotifications } from '../../browser-turn-notifications';
+import { extractPendingPermission } from '../../adapters/transcriptAdapter.js';
 import { I18nProvider } from '../../i18n.js';
+import { AskUserQuestion } from '../../components/messages/AskUserQuestion.js';
 import { SessionRecoveryBanner } from '../../components/SessionRecoveryBanner.js';
+import { useDaemonChatControllerFromState } from '../useDaemonChatController.js';
 import { ModRowAskerContext } from '../../components/messages/mod-rows.js';
 import type { McpAppDisplay } from '../../components/messages/McpApp.js';
 import {
@@ -2909,6 +2912,41 @@ describe('DaemonSessionProvider', () => {
         timeoutMs: 70_000,
         sourceType: 'vscode',
       },
+      expect.any(String),
+    );
+  });
+
+  it('sends the expected workspace generation on restore', async () => {
+    sdkMocks.sessions.push(
+      createMockSession({
+        sessionId: 'remote-child',
+        workspaceCwd: '/mock-workspace',
+        events: createIdleEvents(),
+      }),
+    );
+    let actions: DaemonSessionActions | undefined;
+
+    function Harness() {
+      actions = useDaemonActions();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      sessionId: undefined,
+      workspaceGeneration: 'generation-b',
+    });
+    let loadPromise!: Promise<void>;
+    await act(async () => {
+      loadPromise = requireActions(actions).loadSession('remote-child');
+      await flushPromises();
+    });
+    await expect(loadPromise).resolves.toBeUndefined();
+
+    expect(sdkMocks.MockDaemonSessionClient.load).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'remote-child',
+      expect.objectContaining({ workspaceGeneration: 'generation-b' }),
       expect.any(String),
     );
   });
@@ -7316,6 +7354,432 @@ describe('DaemonSessionProvider', () => {
         toolCallId: 'tool-1',
       },
     });
+  });
+
+  it('clears an accepted AskUserQuestion and wakes SSE reconnect immediately when submitted during 503 backoff', async () => {
+    const respondToSessionPermission = vi.fn(async () => true);
+    const secondStreamStarted = createDeferred<void>();
+    const releaseSecondStream = createDeferred<void>();
+    let eventAttempts = 0;
+
+    const session = createMockSession({
+      respondToSessionPermission,
+      events: async function* sseWith503Outage() {
+        eventAttempts += 1;
+        if (eventAttempts === 1) {
+          yield {
+            id: 12,
+            v: 1,
+            type: 'permission_request',
+            data: {
+              requestId: 'permission-503',
+              sessionId: 'session-1',
+              title: 'Ask user 1 question',
+              toolCall: {
+                toolCallId: 'tool-503',
+                rawInput: {
+                  questions: [
+                    {
+                      header: 'Choice',
+                      question: 'Proceed?',
+                      options: [{ label: 'Option A' }],
+                    },
+                  ],
+                },
+              },
+              options: [
+                {
+                  optionId: 'proceed_once',
+                  name: 'Submit',
+                  kind: 'allow_once',
+                },
+              ],
+            },
+          };
+          throw new DaemonHttpError(
+            503,
+            { code: 'sse_connection_limit_exceeded' },
+            'SSE connection limit reached',
+          );
+        }
+        secondStreamStarted.resolve();
+        yield {
+          id: 13,
+          v: 1,
+          type: 'permission_resolved',
+          data: {
+            requestId: 'permission-503',
+            outcome: { outcome: 'selected', optionId: 'proceed_once' },
+          },
+        };
+        await releaseSecondStream.promise;
+      },
+    });
+    sdkMocks.sessions.push(session);
+
+    let actions: DaemonSessionActions | undefined;
+    let connection: DaemonConnectionState | undefined;
+    let requests: ReturnType<typeof useDaemonPendingPermissions> = [];
+    let blocks: readonly DaemonTranscriptBlock[] = [];
+
+    function Harness() {
+      actions = useDaemonActions();
+      connection = useDaemonConnection();
+      requests = useDaemonPendingPermissions();
+      blocks = useDaemonTranscriptBlocks();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      reconnectDelayMs: 60_000,
+      maxReconnectDelayMs: 60_000,
+    });
+    await vi.waitFor(() => {
+      expect(requests).toHaveLength(1);
+      expect(connection?.status).toBe('disconnected');
+    });
+    expect(eventAttempts).toBe(1);
+
+    await act(async () => {
+      await expect(
+        actions!.submitPermission('permission-503', 'proceed_once', {
+          '0': 'Option A',
+        }),
+      ).resolves.toBe(true);
+    });
+
+    // Immediately unblocked without waiting out the 60s reconnect backoff.
+    expect(requests).toHaveLength(0);
+    const permBlocksBeforeReconnect = blocks.filter(
+      (b): b is Extract<DaemonTranscriptBlock, { kind: 'permission' }> =>
+        b.kind === 'permission',
+    );
+    expect(permBlocksBeforeReconnect).toHaveLength(1);
+    expect(permBlocksBeforeReconnect[0]).toMatchObject({
+      requestId: 'permission-503',
+      resolved: 'selected:proceed_once',
+    });
+
+    // Backoff was broken immediately so the second SSE attempt started right away.
+    await secondStreamStarted.promise;
+    await vi.waitFor(() => {
+      const permBlocksAfterReconnect = blocks.filter(
+        (b): b is Extract<DaemonTranscriptBlock, { kind: 'permission' }> =>
+          b.kind === 'permission',
+      );
+      expect(permBlocksAfterReconnect).toHaveLength(1);
+      expect(permBlocksAfterReconnect[0]).toMatchObject({
+        requestId: 'permission-503',
+        resolved: 'selected:proceed_once',
+        eventId: 13,
+      });
+    });
+
+    releaseSecondStream.resolve();
+  });
+
+  it('reconciles an accepted AskUserQuestion when an active SSE stream drops before delivering permission_resolved', async () => {
+    const respondToSessionPermission = vi.fn(async () => true);
+    const dropFirstStream = createDeferred<void>();
+    let eventAttempts = 0;
+
+    const session = createMockSession({
+      respondToSessionPermission,
+      events: async function* dropMidSubmit() {
+        eventAttempts += 1;
+        if (eventAttempts === 1) {
+          yield {
+            id: 20,
+            v: 1,
+            type: 'permission_request',
+            data: {
+              requestId: 'permission-race',
+              sessionId: 'session-1',
+              title: 'Ask user 1 question',
+              options: [
+                {
+                  optionId: 'proceed_once',
+                  name: 'Submit',
+                  kind: 'allow_once',
+                },
+              ],
+            },
+          };
+          await dropFirstStream.promise;
+          throw new DaemonHttpError(
+            503,
+            { code: 'sse_connection_limit_exceeded' },
+            'SSE connection limit reached',
+          );
+        }
+        await new Promise<void>(() => {});
+      },
+    });
+    sdkMocks.sessions.push(session);
+
+    let actions: DaemonSessionActions | undefined;
+    let requests: ReturnType<typeof useDaemonPendingPermissions> = [];
+
+    function Harness() {
+      actions = useDaemonActions();
+      requests = useDaemonPendingPermissions();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      reconnectDelayMs: 60_000,
+      maxReconnectDelayMs: 60_000,
+    });
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+
+    await act(async () => {
+      await expect(
+        actions!.submitPermission('permission-race', 'proceed_once', {
+          '0': 'Yes',
+        }),
+      ).resolves.toBe(true);
+    });
+
+    // While the SSE stream is still alive, wait for the server's resolution event.
+    expect(requests).toHaveLength(1);
+
+    // Once the stream drops without delivering permission_resolved, reconcile locally.
+    await act(async () => {
+      dropFirstStream.resolve();
+      await flushPromises();
+    });
+    await vi.waitFor(() => expect(requests).toHaveLength(0));
+  });
+
+  it('keeps a consensus partial-vote permission pending if SSE drops before quorum', async () => {
+    const respondToSessionPermission = vi.fn(async () => true);
+    const emitPartialVote = createDeferred<void>();
+    const dropFirstStream = createDeferred<void>();
+    let eventAttempts = 0;
+
+    const session = createMockSession({
+      respondToSessionPermission,
+      events: async function* consensusPartialThenDrop() {
+        eventAttempts += 1;
+        if (eventAttempts === 1) {
+          yield {
+            id: 30,
+            v: 1,
+            type: 'permission_request',
+            data: {
+              requestId: 'permission-quorum',
+              sessionId: 'session-1',
+              title: 'Consensus approval',
+              options: [
+                {
+                  optionId: 'proceed_once',
+                  name: 'Allow',
+                  kind: 'allow_once',
+                },
+              ],
+            },
+          };
+          await emitPartialVote.promise;
+          yield {
+            id: 31,
+            v: 1,
+            type: 'permission_partial_vote',
+            data: {
+              requestId: 'permission-quorum',
+              sessionId: 'session-1',
+              votesReceived: 1,
+              votesNeeded: 1,
+              quorum: 2,
+              optionTallies: { proceed_once: 1 },
+            },
+          };
+          await dropFirstStream.promise;
+          throw new DaemonHttpError(503, {}, 'Transient outage');
+        }
+        await new Promise<void>(() => {});
+      },
+    });
+    sdkMocks.sessions.push(session);
+
+    let actions: DaemonSessionActions | undefined;
+    let connection: DaemonConnectionState | undefined;
+    let requests: ReturnType<typeof useDaemonPendingPermissions> = [];
+
+    function Harness() {
+      actions = useDaemonActions();
+      connection = useDaemonConnection();
+      requests = useDaemonPendingPermissions();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      reconnectDelayMs: 60_000,
+      maxReconnectDelayMs: 60_000,
+    });
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+
+    await act(async () => {
+      await expect(
+        actions!.submitPermission('permission-quorum', 'proceed_once'),
+      ).resolves.toBe(true);
+    });
+
+    await act(async () => {
+      emitPartialVote.resolve();
+      await flushPromises();
+    });
+    await act(async () => {
+      dropFirstStream.resolve();
+      await flushPromises();
+      await flushPromises();
+    });
+    expect(connection?.status).toBe('disconnected');
+
+    // Quorum was not reached, so the permission must remain pending.
+    expect(requests).toHaveLength(1);
+  });
+
+  it('unmounts AskUserQuestion and establishes the question intent when Submit succeeds during 503 SSE backoff', async () => {
+    const respondToSessionPermission = vi.fn(async () => true);
+    let eventAttempts = 0;
+
+    const session = createMockSession({
+      respondToSessionPermission,
+      events: async function* saturatedSse() {
+        eventAttempts += 1;
+        if (eventAttempts === 1) {
+          yield {
+            id: 40,
+            v: 1,
+            type: 'permission_request',
+            data: {
+              requestId: 'ask-ui-503',
+              sessionId: 'session-1',
+              title: 'Ask user 1 question',
+              toolCall: {
+                toolCallId: 'tool-ui-503',
+                rawInput: {
+                  questions: [
+                    {
+                      header: 'Action',
+                      question: 'Which option?',
+                      options: [{ label: 'Option A' }, { label: 'Option B' }],
+                    },
+                  ],
+                },
+              },
+              options: [
+                {
+                  optionId: 'allow-once',
+                  name: 'Submit',
+                  kind: 'allow_once',
+                },
+              ],
+            },
+          };
+        }
+        throw new DaemonHttpError(
+          503,
+          { code: 'sse_connection_limit_exceeded' },
+          'SSE connection limit reached',
+        );
+      },
+    });
+    sdkMocks.sessions.push(session);
+
+    let connection: DaemonConnectionState | undefined;
+    let controller:
+      | ReturnType<typeof useDaemonChatControllerFromState>
+      | undefined;
+
+    function QuestionUiHarness() {
+      connection = useDaemonConnection();
+      const actions = useDaemonActions();
+      const blocks = useDaemonTranscriptBlocks();
+      const transcriptHistory = useDaemonTranscriptHistory();
+      const pending = extractPendingPermission(blocks);
+      const pendingQuestions = pending
+        ? [{ id: pending.id, request: pending }]
+        : [];
+      controller = useDaemonChatControllerFromState({
+        connection,
+        actions,
+        transcriptHistory,
+        messages: [],
+        pendingApprovals: [],
+        pendingQuestions,
+        pendingSignature: pending ? `q:${pending.id}` : '',
+      });
+      const activeQuestion = controller.pendingQuestions[0];
+      if (!activeQuestion) return null;
+      return (
+        <div data-testid="question-overlay">
+          <AskUserQuestion
+            request={activeQuestion.request}
+            onError={vi.fn()}
+            onConfirm={async (id, _optionId, answers) => {
+              const res = await controller!.respondQuestion(
+                id,
+                Object.entries(answers ?? {}).map(([questionId, value]) => ({
+                  questionId,
+                  value,
+                })),
+              );
+              return res.admission === 'accepted';
+            }}
+          />
+        </div>
+      );
+    }
+
+    await renderWithProvider(
+      <I18nProvider>
+        <QuestionUiHarness />
+      </I18nProvider>,
+      {
+        autoConnect: true,
+        reconnectDelayMs: 60_000,
+        maxReconnectDelayMs: 60_000,
+      },
+    );
+
+    await vi.waitFor(() => {
+      expect(connection?.status).toBe('disconnected');
+      expect(
+        container!.querySelector('[data-testid="question-overlay"]'),
+      ).not.toBeNull();
+    });
+
+    const buttons = Array.from(container!.querySelectorAll('button'));
+    const submitBtn = buttons.find((btn) =>
+      btn.textContent?.includes('Submit'),
+    );
+    expect(submitBtn).toBeDefined();
+    expect(submitBtn!.disabled).toBe(false);
+
+    await act(async () => {
+      submitBtn!.click();
+      await flushPromises();
+      await flushPromises();
+    });
+
+    expect(respondToSessionPermission).toHaveBeenCalledWith('ask-ui-503', {
+      outcome: { outcome: 'selected', optionId: 'allow-once' },
+      answers: { '0': 'Option A' },
+    });
+    // Even though SSE retry still gets 503, the card unmounts cleanly instead
+    // of freezing on "Submitting...", and the question intent settles.
+    expect(
+      container!.querySelector('[data-testid="question-overlay"]'),
+    ).toBeNull();
+    expect(
+      controller?.operations.find(
+        (op) => op.kind === 'question' && op.target.requestId === 'ask-ui-503',
+      )?.state,
+    ).toBe('established');
   });
 
   it('exposes workspace event signals from daemon session events', async () => {
@@ -19290,6 +19754,58 @@ describe('DaemonSessionProvider', () => {
     expect(eventsCalls).toBe(1);
   });
 
+  it('stops reconnecting once the workspace generation it expects is gone', async () => {
+    sdkMocks.capabilities.mockResolvedValue({
+      v: 1,
+      mode: 'http-bridge',
+      features: [],
+      modelServices: [],
+      workspaceCwd: '/mock-workspace',
+    });
+    let eventsCalls = 0;
+    const message =
+      'This workspace was registered again since the session started.';
+    const changed = new DaemonHttpError(
+      409,
+      { error: message, code: 'workspace_changed' },
+      message,
+    );
+    sdkMocks.sessions.push(
+      createMockSession({
+        events: async function* changedEvents() {
+          eventsCalls += 1;
+          await Promise.resolve();
+          yield* [];
+          throw changed;
+        },
+      }),
+    );
+    let connection: DaemonConnectionState | undefined;
+
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      reconnectDelayMs: 1,
+      maxReconnectDelayMs: 1,
+      workspaceGeneration: 'generation-b',
+    });
+    await act(async () => {
+      await wait(50);
+      await flushPromises();
+    });
+
+    expect(connection).toMatchObject({
+      status: 'disconnected',
+      error: message,
+      errorStatus: 409,
+    });
+    expect(eventsCalls).toBe(1);
+  });
+
   it('stops reconnecting and surfaces the error on 413 transcript_too_large', async () => {
     sdkMocks.capabilities.mockResolvedValue({
       v: 1,
@@ -22145,7 +22661,13 @@ describe('DaemonSessionProvider', () => {
       },
     );
 
-    it.each(['ui.theme', 'experimental.sessionWorkflow'])(
+    it.each([
+      'ui.theme',
+      'experimental.sessionWorkflow',
+      // Session-scoped: a sibling's persisted approval-mode change must not
+      // tear down this session's generated UI or pay a context round trip.
+      'tools.approvalMode',
+    ])(
       'does not invalidate the live owner for a non-policy setting: %s',
       async (key) => {
         const fixture = await setupPolicySession();

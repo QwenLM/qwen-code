@@ -17,7 +17,7 @@ import {
   isReservedStandaloneSessionSource,
   readLoadableLiveConversationMetadata,
 } from '../../runtime/live-session-source.js';
-import { AGENT_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
+import { AGENT_SESSION_SOURCE_TYPE } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import {
   SessionNotFoundError,
   type BridgeRestoredSession,
@@ -1032,7 +1032,7 @@ export async function restoreSessionCore(options: {
     const responseSession = withPromptTerminals(
       session,
       action === 'load'
-        ? readRecentPromptTerminals(
+        ? await readRecentPromptTerminals(
             createWorkspaceRuntimeSessionService(runtime),
             sessionId,
           )

@@ -1,8 +1,11 @@
 package com.alibaba.qwen.code.managedagent.harness;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredentials;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Holder;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
@@ -59,7 +62,8 @@ final class HarnessRequestChannel extends HttpClient {
     private static final BooleanSupplier UNLEASED = () -> false;
     // The headers the Harness routes read; the holder supplies its own credential.
     private static final Set<String> HEADERS = Set.of("accept", "accept-encoding", "content-type",
-            "x-qwen-harness-protocol-version", "x-qwen-harness-boot-id", "x-qwen-client-id");
+            "x-qwen-harness-protocol-version", "x-qwen-harness-boot-id", "x-qwen-client-id",
+            TraceContext.TRACEPARENT, TraceContext.TRACESTATE);
 
     private final String instanceId;
     private final String bootId;
@@ -68,6 +72,7 @@ final class HarnessRequestChannel extends HttpClient {
     private final HolderWaits waits;
     private final Runnable queued;
     private final Supplier<byte[]> capabilities;
+    private final ManagedTracer tracer;
     private final ExecutorService waiters = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "managed-harness-request-channel");
         thread.setDaemon(true);
@@ -79,6 +84,12 @@ final class HarnessRequestChannel extends HttpClient {
 
     HarnessRequestChannel(String instanceId, String bootId, HarnessPlacementStore placements,
             HarnessRequestStore requests, HolderWaits waits, Runnable queued, Supplier<byte[]> capabilities) {
+        this(instanceId, bootId, placements, requests, waits, queued, capabilities, ManagedTracer.NOOP);
+    }
+
+    HarnessRequestChannel(String instanceId, String bootId, HarnessPlacementStore placements,
+            HarnessRequestStore requests, HolderWaits waits, Runnable queued, Supplier<byte[]> capabilities,
+            ManagedTracer tracer) {
         this.instanceId = instanceId;
         this.bootId = bootId;
         this.placements = placements;
@@ -86,6 +97,7 @@ final class HarnessRequestChannel extends HttpClient {
         this.waits = waits;
         this.queued = queued;
         this.capabilities = capabilities;
+        this.tracer = tracer == null ? ManagedTracer.NOOP : tracer;
     }
 
     /** Runs an action whose exchanges without a Session in their path are queued on this Session. */
@@ -134,13 +146,14 @@ final class HarnessRequestChannel extends HttpClient {
         String context = session.get();
         Long deadlineNanos = deadline.get();
         BooleanSupplier leased = lease.get();
-        return CompletableFuture.supplyAsync(() -> {
+        Supplier<HttpResponse<T>> task = () -> {
             try {
                 return exchange(request, handler, context, deadlineNanos, leased);
             } catch (IOException | InterruptedException failure) {
                 throw new CompletionException(failure);
             }
-        }, waiters);
+        };
+        return CompletableFuture.supplyAsync(tracer.wrap(task), waiters);
     }
 
     @Override
@@ -177,37 +190,82 @@ final class HarnessRequestChannel extends HttpClient {
         }
         Map<String, String> headers = new LinkedHashMap<>();
         request.headers().map().forEach((name, values) -> {
-            if (HEADERS.contains(name.toLowerCase(Locale.ROOT)) && !values.isEmpty()) {
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (HEADERS.contains(lower) && !values.isEmpty()) {
                 headers.put(name, values.getFirst());
             }
         });
+        String rawPath = request.uri().getRawPath();
         String query = request.uri().getRawQuery();
-        var exchange = new Exchange(request.method(), request.uri().getRawPath() + (query == null ? "" : "?" + query),
-                headers, HolderRequestCredentials.strip(request.uri().getRawPath(), body(request)));
-        Duration timeout = request.timeout().orElse(DEFAULT_TIMEOUT);
-        if (deadlineNanos != null) {
-            long remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
-            if (remaining <= 0) {
-                throw new HttpTimeoutException("The Turn's dispatch deadline has passed");
+        String canonicalRoute = canonicalHarnessRoute(rawPath);
+        boolean turnStart = "POST".equals(request.method())
+                && rawPath.startsWith("/session/") && rawPath.endsWith("/prompt");
+        try (var span = tracer.spanBuilder("managed_agent.harness.exchange")
+                .kind(ManagedTracer.SpanKind.CLIENT)
+                .attribute("http.request.method", request.method())
+                .attribute("http.route", canonicalRoute)
+                .attribute("session.id", sessionId)
+                .attribute("managed_agent.tenant_id", placement.tenantId())
+                .attribute("managed_agent.harness.instance_id", instanceId)
+                .attribute("managed_agent.harness.boot_id", bootId)
+                .attribute("managed_agent.harness.turn_start", turnStart)
+                .start()) {
+            span.traceContext().ifPresent(trace -> {
+                headers.keySet().removeIf(key -> TraceContext.TRACEPARENT.equalsIgnoreCase(key)
+                        || TraceContext.TRACESTATE.equalsIgnoreCase(key));
+                tracer.inject(trace, headers::put);
+            });
+            var exchange = new Exchange(request.method(), rawPath + (query == null ? "" : "?" + query),
+                    headers, HolderRequestCredentials.strip(rawPath, body(request)));
+            Duration timeout = request.timeout().orElse(DEFAULT_TIMEOUT);
+            if (deadlineNanos != null) {
+                long remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+                if (remaining <= 0) {
+                    var timeoutError = new HttpTimeoutException("The Turn's dispatch deadline has passed");
+                    span.recordError(timeoutError);
+                    throw timeoutError;
+                }
+                timeout = Duration.ofMillis(Math.min(timeout.toMillis(), remaining));
             }
-            timeout = Duration.ofMillis(Math.min(timeout.toMillis(), remaining));
+            String requestId = UUID.randomUUID().toString();
+            requests.enqueue(placement, requestId, exchange, timeout.toMillis());
+            queued.run();
+            Wait wait = await(placement, requestId, timeout, negotiation, deadlineNanos, leased);
+            if (wait.document() != null) {
+                span.setAttribute("http.response.status_code", 200);
+                return response(request, new HarnessRequestStore.Reply(200,
+                        Map.of("content-type", "application/json"), wait.document()), handler);
+            }
+            if (wait.outcome().state() == HarnessRequestStore.State.ANSWERED) {
+                int status = wait.outcome().reply().status();
+                span.setAttribute("http.response.status_code", status);
+                if (status >= 500) {
+                    span.setError("harness_http_" + status, "Harness answered HTTP " + status);
+                }
+                return response(request, wait.outcome().reply(), handler);
+            }
+            if (!wait.timedOut() && !wait.outcome().delivered()) {
+                // A takeover expired it before any poll received it, so it never ran.
+                var changed = changed();
+                span.recordError(changed);
+                throw changed;
+            }
+            var unknown = new HttpTimeoutException("The holder answered no reply; its outcome is unknown");
+            span.recordError(unknown);
+            throw unknown;
         }
-        String requestId = UUID.randomUUID().toString();
-        requests.enqueue(placement, requestId, exchange, timeout.toMillis());
-        queued.run();
-        Wait wait = await(placement.tenantId(), requestId, timeout, negotiation, deadlineNanos, leased);
-        if (wait.document() != null) {
-            return response(request, new HarnessRequestStore.Reply(200,
-                    Map.of("content-type", "application/json"), wait.document()), handler);
+    }
+
+    private static String canonicalHarnessRoute(String rawPath) {
+        if (rawPath == null) {
+            return "";
         }
-        if (wait.outcome().state() == HarnessRequestStore.State.ANSWERED) {
-            return response(request, wait.outcome().reply(), handler);
+        var matcher = SESSION_PATH.matcher(rawPath);
+        if (!matcher.matches()) {
+            return rawPath;
         }
-        if (!wait.timedOut() && !wait.outcome().delivered()) {
-            // A takeover expired it before any poll received it, so it never ran.
-            throw changed();
-        }
-        throw new HttpTimeoutException("The holder answered no reply; its outcome is unknown");
+        int end = matcher.end(1);
+        return "/session/:id" + rawPath.substring(end);
     }
 
     /** {@code document}: the holder's polled capabilities, which answered a negotiation instead of the item. */
@@ -217,17 +275,21 @@ final class HarnessRequestChannel extends HttpClient {
     private static final Outcome GONE = new Outcome(HarnessRequestStore.State.EXPIRED, true, null);
 
     /**
-     * Waits for the answer, never giving up before the item's stored deadline: its queued bound, which a leased
-     * caller renews, and from its delivery the holder's time to answer. A hand-off still stops at its dispatch
-     * deadline. On timeout the item is closed, so no later poll delivers it.
+     * Waits for the answer while this holder keeps live ownership of the Session, never giving up on a live holder
+     * before the item's stored deadline: its queued bound, which a leased caller renews while the holder stays live,
+     * and from its delivery the holder's time to answer. A hand-off still stops at its dispatch deadline. Once SQL
+     * shows the holder lost ownership, or on timeout, the item is closed so no later poll delivers or answers it.
      */
-    private Wait await(String tenant, String requestId, Duration timeout, boolean negotiation,
+    private Wait await(Placement placement, String requestId, Duration timeout, boolean negotiation,
             Long dispatchDeadline, BooleanSupplier leased) throws InterruptedException {
+        String tenant = placement.tenantId();
+        String sessionId = placement.sessionId();
         long timeoutNanos = timeout.toNanos();
         long deadline = System.nanoTime() + timeoutNanos;
         boolean delivered = false;
         boolean refused = false;
-        try (var signal = waits.item(tenant, requestId)) {
+        boolean checkHolder = false;
+        try (var signal = waits.item(tenant, requestId, sessionId)) {
             while (true) {
                 Outcome outcome = requests.find(tenant, requestId);
                 if (outcome == null) {
@@ -247,25 +309,38 @@ final class HarnessRequestChannel extends HttpClient {
                 }
                 long now = System.nanoTime();
                 if (outcome.delivered() != delivered) {
-                    // A delivery restarted the stored deadline before this read; a return to the queue kept it.
+                    // A delivery restarted the stored deadline up to one wait before this read, and a return to the
+                    // queue kept it. A dead holder's open poll also takes items, so waiting longer delays the retry.
                     delivered = outcome.delivered();
-                    deadline = now + timeoutNanos;
+                    long remainingMillis = requests.remainingMillis(tenant, requestId);
+                    now = System.nanoTime();
+                    deadline = now + TimeUnit.MILLISECONDS.toNanos(remainingMillis);
                     refused = false;
                 }
                 boolean renewing = !delivered && leased.getAsBoolean();
-                if (renewing && deadline - now < timeoutNanos / 2) {
+                boolean dueToRenew = renewing && deadline - now < timeoutNanos / 2;
+                if (checkHolder || dueToRenew) {
+                    checkHolder = false;
+                    if (!stillHolds(placement)) {
+                        // A holder whose claim reservation or writer lease lapsed can neither renew nor commit;
+                        // close now so the caller retries and records the demand a successor claims.
+                        Outcome closed = requests.close(tenant, requestId);
+                        return new Wait(closed == null ? GONE : closed, true, null);
+                    }
+                }
+                if (dueToRenew) {
                     if (requests.extendQueued(tenant, requestId)) {
                         deadline = System.nanoTime() + timeoutNanos;
                         refused = false;
                         continue;
-                    }
-                    if (!refused) {
+                    } else if (!refused) {
                         // A poll took the item and may have returned it since, or it lapsed; the next read tells.
                         refused = true;
                         continue;
+                    } else {
+                        // Refused again while it is still pending: it lapsed.
+                        deadline = now;
                     }
-                    // Refused again while it is still pending: it lapsed.
-                    deadline = now;
                 }
                 long end = dispatchDeadline == null ? deadline : Math.min(deadline, dispatchDeadline);
                 long remaining = end - System.nanoTime();
@@ -274,12 +349,25 @@ final class HarnessRequestChannel extends HttpClient {
                     return new Wait(closed == null ? GONE : closed, true, null);
                 }
                 long wait = renewing ? Math.min(remaining, deadline - timeoutNanos / 2 - now) : remaining;
-                signal.await(negotiation ? Math.min(wait, NEGOTIATION_RECHECK_NANOS) : wait);
+                boolean woken = signal.await(negotiation ? Math.min(wait, NEGOTIATION_RECHECK_NANOS) : wait);
+                // Negotiation polls in-memory capabilities every 100 ms; skip per-recheck holder reads unless woken.
+                checkHolder = woken || !negotiation;
             }
         } catch (InterruptedException interrupted) {
             requests.close(tenant, requestId);
             throw interrupted;
         }
+    }
+
+    private boolean stillHolds(Placement placement) {
+        Holder holder = placements.holder(placement.tenantId(), placement.sessionId());
+        Placement current = holder.placement();
+        return holder.pullHeld() && holder.live()
+                && current != null
+                && !"RELEASED".equals(current.state())
+                && instanceId.equals(current.instanceId())
+                && bootId.equals(current.bootId())
+                && current.epoch() == placement.epoch();
     }
 
     private static <T> HttpResponse<T> response(HttpRequest request, HarnessRequestStore.Reply reply,
