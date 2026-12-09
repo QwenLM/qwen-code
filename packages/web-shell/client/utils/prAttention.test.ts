@@ -1288,7 +1288,8 @@ describe('prAttention', () => {
       reviewDecision: 'approved' as const,
     };
 
-    // CLEAN and HAS_HOOKS both yield isMergeReady when unblocked.
+    // CLEAN and HAS_HOOKS both yield isMergeReady when unblocked, including
+    // repos without required reviews where reviewDecision is absent (R2-1).
     expect(
       derivePrAttention('s-mr', pr({ activity: baseClean })).isMergeReady,
     ).toBe(true);
@@ -1297,6 +1298,11 @@ describe('prAttention', () => {
         's-mr',
         pr({ activity: { ...baseClean, mergeStateStatus: 'has_hooks' } }),
       ).isMergeReady,
+    ).toBe(true);
+    const { reviewDecision: _noDecision, ...cleanWithoutDecision } = baseClean;
+    expect(
+      derivePrAttention('s-mr', pr({ activity: cleanWithoutDecision }))
+        .isMergeReady,
     ).toBe(true);
 
     // Each individual blocker clause prevents isMergeReady even if mergeStateStatus is clean.
@@ -1395,6 +1401,13 @@ describe('prAttention', () => {
       { unresolvedReviewThreads: 2 },
       { commentsObservedAt: undefined },
       { commentsObservedAt: '2026-12-01T09:55:00Z' },
+      {
+        commentsObservedAt: undefined,
+        latestComment: {
+          id: 'IC_legacy',
+          createdAt: '2026-12-01T09:50:00Z',
+        },
+      },
     ]) {
       expect(
         derivePrAttention(

@@ -49,7 +49,7 @@ Web Shell 会话列表目前展示绑定 PR 的编号和生命周期状态（`op
 - `failingChecks`（最多 5 条经控制字符清洗的检查名）与 `failingChecksTotal`（超过上限时的去重总失败数）。
 - `reviewDecision`：`approved`、`changes_requested` 或 `review_required`。
 - `latestComment`：最新可见评论摘要（`id`、`createdAt`、可选 `author`）。评论读取失败保留旧摘要与旧 `commentsObservedAt`；成功读取推进 `commentsObservedAt` 并在无可见评论时清空 `latestComment`。
-- `unresolvedReviewThreads` 与可选 `unresolvedReviewThreadsTruncated`：有界窗口（`reviewThreads(last: 100)`）内未解决的已提交行内评审线程数（过滤 `PENDING` 草稿评审线程）；当计数大于 0 且存在更早分页（`pageInfo.hasPreviousPage`）时标记 `unresolvedReviewThreadsTruncated: true`。评论查询成功且全部已解决（0 条）时清除；查询失败时与 `commentsObservedAt` 一并保留旧值。
+- `unresolvedReviewThreads` 与可选 `unresolvedReviewThreadsTruncated`：有界窗口（`reviewThreads(last: 100)`）内未解决的已提交行内评审线程数（过滤 `PENDING` 草稿评审线程）；当计数大于 0 且存在更早分页（`pageInfo.hasPreviousPage`）时标记 `unresolvedReviewThreadsTruncated: true`。评论查询成功且全部已解决（0 条）时清除；查询失败时与 `commentsObservedAt` 一并保留旧值。当 `hasPreviousPage === true` 且 `count === 0` 时刻意清零而不保留旧计数或永久阻断 `ready_to_merge`：GitHub 无法删除历史评审线程，若保留旧值或持续阻断，超过 100 条且已全部解决的长 PR 将永久挂警或永远无法显示可合并。在开启会话解决门禁的仓库中，若 100 条窗口之外仍有未解决线程，GitHub 自身的 `mergeStateStatus` 仍会保持 `blocked`；在**未开启该 ruleset** 的仓库中，早于最近 100 条的未解决线程属于有界窗口的已知提示级残余权衡，窗口读数会归零。
 
 现有完整详情 view 零额外配额地提供 head SHA、草稿状态、CI 状态、失败检查名/总数、评审结论、mergeability 与 `mergeStateStatus`。同一条有界 GitHub GraphQL 评论查询（`comments(last: 1)`、`reviews(last: 20)`、嵌套 `comments(last: 10)`，以及 `reviewThreads(last: 100)` 配合每条线程的 `comments(first: 1)` 评审状态探测，最多约 421 节点）在单次请求中同时覆盖 conversation 评论、已提交 review 正文、属于已提交 review 的行内评论，以及未解决已提交行内评审线程计数。review 的 `body` 仅在内存中用于忽略空正文 approval，从不返回或持久化。pending review、空 approval、编辑和删除评论造成的时间变化不产生新评论活动或未解决线程数。在可见条目中按 `(createdAt, nodeId)` 确定性地选出最新项。
 

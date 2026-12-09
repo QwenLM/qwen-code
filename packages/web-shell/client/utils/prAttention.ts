@@ -619,31 +619,25 @@ export function derivePrAttention(
   const unresolvedReviewThreadsTruncated =
     unresolvedReviewThreadsCount > 0 &&
     activity.unresolvedReviewThreadsTruncated === true;
-  const isMergeReady = Boolean(
+  const noOtherMergeBlocker =
     !isDraft &&
+    !hasConflict &&
+    !hasFailingCi &&
+    !hasPendingCi &&
+    activity.reviewDecision !== 'changes_requested' &&
+    activity.reviewDecision !== 'review_required' &&
+    hasFreshCommentObservation &&
+    unresolvedReviewThreadsCount === 0;
+  const isMergeReady = Boolean(
+    noOtherMergeBlocker &&
       (activity.mergeStateStatus === 'clean' ||
-        activity.mergeStateStatus === 'has_hooks') &&
-      !hasConflict &&
-      !hasFailingCi &&
-      !hasPendingCi &&
-      activity.reviewDecision !== 'changes_requested' &&
-      activity.reviewDecision !== 'review_required' &&
-      hasFreshCommentObservation &&
-      unresolvedReviewThreadsCount === 0,
+        activity.mergeStateStatus === 'has_hooks'),
   );
   const isBehind = Boolean(
     !isDraft && activity.mergeStateStatus === 'behind' && !hasConflict,
   );
   const isMergeBlocked = Boolean(
-    !isDraft &&
-      activity.mergeStateStatus === 'blocked' &&
-      !hasConflict &&
-      !hasFailingCi &&
-      !hasPendingCi &&
-      activity.reviewDecision !== 'changes_requested' &&
-      activity.reviewDecision !== 'review_required' &&
-      hasFreshCommentObservation &&
-      unresolvedReviewThreadsCount === 0,
+    noOtherMergeBlocker && activity.mergeStateStatus === 'blocked',
   );
   return {
     isDraft,

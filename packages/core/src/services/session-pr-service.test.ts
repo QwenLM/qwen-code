@@ -1351,36 +1351,118 @@ describe('updateSessionPrStates', () => {
       ).toBe(0);
     });
 
-    // Changing only unresolvedReviewThreads (including untruncated positive shape) or mergeStateStatus triggers a write.
-    const { unresolvedReviewThreadsTruncated: _drop, ...untruncated } = base;
+    // Single-field updates pin every new equality clause in sameActivity independently (R2-2).
+    const step1Draft = { ...base, isDraft: false };
     expect(
       await update([
         100,
-        {
-          url: entry(100).url,
-          state: 'open',
-          activity: { ...untruncated, unresolvedReviewThreads: 2 },
-        },
+        { url: entry(100).url, state: 'open', activity: step1Draft },
       ]),
     ).toBe(1);
-    expect((await read())?.[0]?.activity).toEqual({
-      ...untruncated,
-      unresolvedReviewThreads: 2,
+    expect((await read())?.[0]?.activity).toEqual(step1Draft);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: { ...step1Draft } },
+        ]),
+      ).toBe(0);
     });
+
+    const step2MergeState = {
+      ...step1Draft,
+      mergeStateStatus: 'blocked' as const,
+    };
     expect(
       await update([
         100,
-        {
-          url: entry(100).url,
-          state: 'open',
-          activity: {
-            ...base,
-            unresolvedReviewThreads: 2,
-            mergeStateStatus: 'blocked',
-          },
-        },
+        { url: entry(100).url, state: 'open', activity: step2MergeState },
       ]),
     ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(step2MergeState);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          {
+            url: entry(100).url,
+            state: 'open',
+            activity: { ...step2MergeState },
+          },
+        ]),
+      ).toBe(0);
+    });
+
+    const step3ThreadCount = {
+      ...step2MergeState,
+      unresolvedReviewThreads: 2,
+    };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: step3ThreadCount },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(step3ThreadCount);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          {
+            url: entry(100).url,
+            state: 'open',
+            activity: { ...step3ThreadCount },
+          },
+        ]),
+      ).toBe(0);
+    });
+
+    const { unresolvedReviewThreadsTruncated: _drop, ...step4Untruncated } =
+      step3ThreadCount;
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: step4Untruncated },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(step4Untruncated);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          {
+            url: entry(100).url,
+            state: 'open',
+            activity: { ...step4Untruncated },
+          },
+        ]),
+      ).toBe(0);
+    });
+
+    // Every valid mergeStateStatus enum value is accepted and persisted across updates.
+    const allMergeStates = [
+      'behind',
+      'clean',
+      'dirty',
+      'draft',
+      'has_hooks',
+      'unknown',
+      'unstable',
+      'blocked',
+    ] as const;
+    let currentActivity: Omit<typeof step4Untruncated, 'mergeStateStatus'> & {
+      mergeStateStatus: (typeof allMergeStates)[number];
+    } = step4Untruncated;
+    for (const status of allMergeStates) {
+      currentActivity = { ...currentActivity, mergeStateStatus: status };
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: currentActivity },
+        ]),
+      ).toBe(1);
+      expect((await read())?.[0]?.activity?.mergeStateStatus).toBe(status);
+    }
 
     // Malformed values for new fields are rejected without overwriting valid data.
     const invalidVariants = [
@@ -1407,11 +1489,7 @@ describe('updateSessionPrStates', () => {
         ]),
       ).toBe(0);
     }
-    expect((await read())?.[0]?.activity).toEqual({
-      ...base,
-      unresolvedReviewThreads: 2,
-      mergeStateStatus: 'blocked',
-    });
+    expect((await read())?.[0]?.activity).toEqual(currentActivity);
 
     // On-disk poisoning of one entry's new activity fields strips only that entry's
     // activity while preserving the binding itself and sibling entries.

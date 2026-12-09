@@ -100,6 +100,26 @@ describe('isDaemonSessionPrInfo', () => {
       },
     };
     expect(isDaemonSessionPrInfo({ ...valid, activity })).toBe(true);
+    for (const status of [
+      'behind',
+      'blocked',
+      'clean',
+      'dirty',
+      'draft',
+      'has_hooks',
+      'unknown',
+      'unstable',
+    ] as const) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: {
+            observedAt: activity.observedAt,
+            mergeStateStatus: status,
+          },
+        }),
+      ).toBe(true);
+    }
     expect(
       isDaemonSessionPrInfo({
         ...valid,

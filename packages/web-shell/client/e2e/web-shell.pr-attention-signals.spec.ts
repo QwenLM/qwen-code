@@ -640,7 +640,7 @@ test('keeps focus-open legend exclusive with details popover and scrolls long CI
   await expect(detailsDialog.locator('[data-pr-meta]')).toBeVisible();
 });
 
-test('surfaces unresolved review threads, ready-to-merge convergence, and draft PR state end-to-end', async ({
+test('surfaces unresolved review threads, ready-to-merge convergence, and draft PR state end-to-end @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 800 });

@@ -1138,6 +1138,7 @@ describe('SessionPrBadge', () => {
       'a[data-web-shell-pr-badge]',
     )!;
     expect(anchor.getAttribute('aria-label')).toContain('Ready to merge');
+    expect(anchor.getAttribute('aria-label')).not.toContain('Approved');
     act(() => {
       anchor.focus();
     });
@@ -1215,9 +1216,13 @@ describe('SessionPrBadge', () => {
         </I18nProvider>,
       );
     });
-    expect(
-      container.querySelector(`svg.${styles.sessionPrStateDraft}`),
-    ).not.toBeNull();
+    const draftSvg = container.querySelector(
+      `svg.${styles.sessionPrStateDraft}`,
+    );
+    expect(draftSvg).not.toBeNull();
+    expect(draftSvg?.classList.contains('lucide-git-pull-request-draft')).toBe(
+      true,
+    );
     expect(anchor.getAttribute('aria-label')).toContain('Draft');
     expect(
       container.querySelector('[data-pr-signal="ready_to_merge"]'),
@@ -1257,6 +1262,25 @@ describe('SessionPrBadge', () => {
       document.querySelector('[data-web-shell-pr-badge-tooltip] [data-pr-meta]')
         ?.textContent,
     ).toContain('Comments unavailable');
+
+    // 6. R2-1: CLEAN without reviewDecision (repo without required reviews) still shows Ready to merge.
+    const { reviewDecision: _noDecision, ...cleanNoDecisionActivity } =
+      readyPr.activity!;
+    const readyWithoutDecisionPr: DaemonSessionPrInfo = {
+      ...readyPr,
+      activity: cleanNoDecisionActivity,
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[readyWithoutDecisionPr]} sessionId="s-ready" />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-pr-signal="ready_to_merge"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-pr-signal="approved"]')).toBeNull();
 
     act(() => {
       anchor.blur();
