@@ -520,27 +520,22 @@ describe('reusable workflow permissions contract', () => {
     assert.deepEqual(skipped, []);
   });
 
-  it('does not count uses references inside block scalar step content', (t) => {
+  it('does not count uses references inside block scalar content', (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-block-scalar-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     writeFileSync(
       join(dir, 'caller.yml'),
       [
+        'name: |',
+        '    uses: ./.github/workflows/callee.yml',
         'on:',
         '  push:',
-        'jobs:',
-        '  build:',
-        '    runs-on: ubuntu-latest',
-        '    steps:',
-        '      - run: |',
-        '          echo "uses: ./.github/workflows/callee.yml"',
-        '          uses: ./.github/workflows/callee.yml',
       ].join('\n') + '\n',
     );
     assert.equal(
       countLocalReusableWorkflowCalls(dir),
       0,
-      'the coverage counter must ignore uses-shaped lines inside block scalars',
+      'the coverage counter must ignore a uses-shaped line inside block scalar content even at job-level indentation',
     );
   });
 
