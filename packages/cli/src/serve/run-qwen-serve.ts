@@ -35,6 +35,7 @@ import express, {
   type Response,
 } from 'express';
 import { resolveChannelLocale } from '../utils/channel-locale.js';
+import { isContainedRelative } from '../utils/path-containment.js';
 import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
 import {
   isHostedHarnessPullMode,
@@ -4210,21 +4211,13 @@ async function runQwenServeImpl(
       const second = workspaceInputs[j]!.cwd;
       const firstRel = path.relative(first, second);
       const secondRel = path.relative(second, first);
-      if (
-        firstRel &&
-        !firstRel.startsWith('..') &&
-        !path.isAbsolute(firstRel)
-      ) {
+      if (firstRel && isContainedRelative(firstRel)) {
         throw new Error(
           `Nested --workspace values are not supported: ` +
             `${JSON.stringify(second)} is inside ${JSON.stringify(first)}.`,
         );
       }
-      if (
-        secondRel &&
-        !secondRel.startsWith('..') &&
-        !path.isAbsolute(secondRel)
-      ) {
+      if (secondRel && isContainedRelative(secondRel)) {
         throw new Error(
           `Nested --workspace values are not supported: ` +
             `${JSON.stringify(first)} is inside ${JSON.stringify(second)}.`,

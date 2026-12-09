@@ -13,6 +13,7 @@ import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.j
 import type { LoadedSettings } from '../config/settings.js';
 import { loadSettings, reloadEnvironment } from '../config/settings.js';
 import { loadSettingsCached } from '../config/settings-cache.js';
+import { isContainedRelative } from '../utils/path-containment.js';
 
 const debugLogger = createDebugLogger('WORKSPACE_SETTINGS');
 
@@ -75,21 +76,11 @@ export function canonicalWorkspacePath(workspacePath: string): string {
 }
 
 /**
- * True when a `path.relative(root, target)` result stays inside `root`.
- *
- * `..` alone or a `../` prefix escapes; a child whose NAME merely starts with
- * `..` (e.g. `..config`) does not, so a bare `startsWith('..')` reads a legal
- * child as an escape. An absolute result is the Windows other-drive case,
- * where `path.relative` cannot express a `../` walk at all.
- *
- * Shared by the env boundary and the `session/cd` containment gates so the
- * three cannot drift apart again.
+ * Re-exported so the env boundary and the `session/cd` containment gates keep
+ * one escape test. The implementation lives in a dependency-free module the
+ * serve package can import as well.
  */
-export function isContainedRelative(rel: string): boolean {
-  return (
-    rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
-  );
-}
+export { isContainedRelative };
 
 /**
  * Strict identity: `dir` IS the daemon's bootstrap workspace root.
