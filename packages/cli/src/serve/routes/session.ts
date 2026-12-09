@@ -251,6 +251,7 @@ import {
   exportSessionTranscript,
   parseSessionExportFormat,
   sessionExportFormatValues,
+  writeSessionExportBody,
 } from '../server/session-export.js';
 import { setDaemonTelemetryWorkspace } from '../server/telemetry.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
@@ -1772,6 +1773,13 @@ export function registerSessionRoutes(
       });
       return;
     }
+    const exportAbort = new AbortController();
+    const onResponseClose = (): void => {
+      if (!res.writableEnded) {
+        exportAbort.abort();
+      }
+    };
+    res.once('close', onResponseClose);
     try {
       const result = await archiveCoordinator.runSharedMany([sessionId], () =>
         (async () => {
@@ -1806,20 +1814,31 @@ export function registerSessionRoutes(
               archiveState: target.archiveState,
               config: { getChannel: () => deps.exportChannel ?? 'daemon' },
               worktreeRoot,
+              preferStream: true,
+              signal: exportAbort.signal,
             });
           });
         })(),
       );
-      if (!result) return;
+      if (!result || exportAbort.signal.aborted) return;
       const filename = result.filename.replace(/["\\\r\n]/g, '_');
       res
         .status(200)
         .set('Cache-Control', 'no-store')
         .set('X-Content-Type-Options', 'nosniff')
         .set('Content-Type', result.mimeType)
-        .set('Content-Disposition', `attachment; filename="${filename}"`)
-        .send(result.content);
+        .set('Content-Disposition', `attachment; filename="${filename}"`);
+      await writeSessionExportBody(res, result);
     } catch (err) {
+      if (exportAbort.signal.aborted) {
+        return;
+      }
+      if (res.headersSent) {
+        if (!res.destroyed && !res.writableEnded) {
+          res.end();
+        }
+        return;
+      }
       if (target.workspaceQualified && err instanceof SessionNotFoundError) {
         res.status(404).json({
           error: err.message,
@@ -1835,6 +1854,8 @@ export function registerSessionRoutes(
           ? { workspaceCwd: target.runtime?.workspaceCwd }
           : {}),
       });
+    } finally {
+      res.off('close', onResponseClose);
     }
   };
 
