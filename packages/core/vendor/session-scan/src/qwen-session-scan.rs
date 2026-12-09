@@ -11948,6 +11948,36 @@ mod tests {
     }
 
     #[test]
+    fn key_position_requires_depth_one_not_a_nested_open() {
+        // `expect_key` stays armed across `{` and `[`, so `at_key` must test the
+        // depth itself: a key-shaped token inside a nested open is not a
+        // top-level key. Both of its depth conjuncts are load-bearing here.
+        assert!(matches!(
+            line_fork_check(br#"{[,"forkedFrom":"p"]}"#),
+            ForkCheck::Fallback
+        ));
+        assert_eq!(
+            scan_non_telemetry_usage_line(br#"{{"timestamp":"t"}}"#),
+            Ok((None, true))
+        );
+        assert_eq!(
+            scan_non_telemetry_usage_line(br#"{"a":1,["timestamp":"t"]}"#),
+            Ok((None, true))
+        );
+    }
+
+    #[test]
+    fn comma_inside_a_top_level_array_does_not_arm_a_key() {
+        // The comma arm needs its bracket conjunct as well as its brace one:
+        // a comma inside a top-level array must not arm key position, or the
+        // missing-comma `"timestamp"` after the array would be parsed as a
+        // top-level key instead of falling back.
+        assert!(
+            scan_non_telemetry_usage_line(br#"{"a":["x","y"] "timestamp":"t"}"#).is_err()
+        );
+    }
+
+    #[test]
     fn fork_check_matches_js_depth_one_rule() {
         // No raw substring -> Clean (the common fast path).
         assert!(matches!(
