@@ -352,7 +352,7 @@ import type {
   McpServerUnavailableReason,
 } from './mcp-server-config.js';
 import {
-  isMcpServerExcluded,
+  isMcpServerExcludedForConfig,
   isSdkMcpServerConfig,
   isWildcardExemptFirstPartyMcpServer,
   matchesAnyServerPattern,
@@ -9725,7 +9725,7 @@ export class Config {
     );
   }
 
-  private hasNonFirstPartyMcpServerConfig(serverName: string): boolean {
+  hasNonFirstPartyMcpServerConfig(serverName: string): boolean {
     if (this.isFirstPartyRuntimeMcpServer(serverName)) return false;
     return Boolean(
       this.runtimeMcpServers.has(serverName) ||
@@ -9738,10 +9738,10 @@ export class Config {
   }
 
   private isMcpServerExcludedByConfig(serverName: string): boolean {
-    return isWildcardExemptFirstPartyMcpServer(serverName) &&
-      this.hasNonFirstPartyMcpServerConfig(serverName)
-      ? matchesAnyServerPattern(serverName, this.excludedMcpServers)
-      : isMcpServerExcluded(serverName, this.excludedMcpServers);
+    return isMcpServerExcludedForConfig(serverName, this.excludedMcpServers, {
+      hasNonFirstPartyDefinition:
+        this.hasNonFirstPartyMcpServerConfig(serverName),
+    });
   }
 
   isMcpServerDisabled(serverName: string): boolean {

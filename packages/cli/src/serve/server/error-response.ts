@@ -1307,6 +1307,15 @@ export function sendBridgeError(
         });
         return;
       }
+      if (kind === 'mcp_excluded_by_pattern') {
+        const d = data as { patterns?: unknown };
+        res.status(409).json({
+          error: errorMessage(err),
+          code: 'mcp_excluded_by_pattern',
+          patterns: Array.isArray(d.patterns) ? d.patterns : [],
+        });
+        return;
+      }
       if (kind === 'mcp_budget_would_exceed') {
         const d = data as { serverName?: string };
         res.status(409).json({

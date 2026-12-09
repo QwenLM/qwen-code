@@ -193,6 +193,7 @@ import {
   SessionSourceError,
 } from '@qwen-code/qwen-code-core';
 import {
+  findBlockingMcpExcludedPatterns,
   isMcpServerExcluded,
   isWildcardExemptFirstPartyMcpServer,
 } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
@@ -3185,6 +3186,26 @@ function readRuntimeMcpAddRequest(
   };
 }
 
+function hasNonFirstPartyDefinitionOnConfig(
+  candidate: Config,
+  name: string,
+): boolean {
+  if (typeof candidate.hasNonFirstPartyMcpServerConfig === 'function') {
+    return candidate.hasNonFirstPartyMcpServerConfig(name);
+  }
+  return (
+    !candidate.isFirstPartyRuntimeMcpServer?.(name) &&
+    Boolean(
+      candidate.getRuntimeMcpServers?.()?.[name] ||
+        candidate.getMcpServers?.()?.[name] ||
+        candidate.getTopTierMcpServers?.()?.[name] ||
+        candidate
+          .getActiveExtensions?.()
+          ?.some((ext) => Boolean(ext.config.mcpServers?.[name])),
+    )
+  );
+}
+
 function getRuntimeMcpManager(config: Config): McpClientManager {
   const manager = config.getToolRegistry()?.getMcpClientManager();
   if (!manager) {
@@ -3194,6 +3215,42 @@ function getRuntimeMcpManager(config: Config): McpClientManager {
     );
   }
   return manager;
+}
+
+const SHADOWED_SETTINGS_RESTORE_WAIT_MS = 5_000;
+
+interface ShadowedSettingsRestoreTarget {
+  manager: McpClientManager;
+  config: Config;
+  label: string;
+}
+
+async function restoreShadowedSettingsMcpServers(
+  name: string,
+  targets: readonly ShadowedSettingsRestoreTarget[],
+): Promise<void> {
+  if (targets.length === 0) return;
+  const restoreAll = Promise.all(
+    targets.map(async ({ manager, config, label }) => {
+      try {
+        await manager.discoverMcpToolsForServer?.(name, config);
+      } catch (error) {
+        debugLogger.warn(
+          `Failed to restore settings MCP server '${name}' in ${label}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }),
+  );
+  let timer: NodeJS.Timeout | undefined;
+  const timeoutPromise = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, SHADOWED_SETTINGS_RESTORE_WAIT_MS);
+    timer.unref?.();
+  });
+  try {
+    await Promise.race([restoreAll, timeoutPromise]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function addRuntimeMcpServer(
@@ -8630,6 +8687,9 @@ class QwenAgent implements Agent {
               ...(hasOAuthTokens !== undefined ? { hasOAuthTokens } : {}),
               ...(requiresAuth ? { requiresAuth: true } : {}),
             };
+            if (config.isFirstPartyRuntimeMcpServer?.(name)) {
+              out.firstPartyRuntime = true;
+            }
             if (isGatedMcpScope(server.scope)) {
               const approvalState = approvals.getState(
                 scope === 'session'
@@ -12758,6 +12818,56 @@ class QwenAgent implements Agent {
 
         if (action === 'enable') {
           const settings = loadSettings(config.getTargetDir());
+          const configsToCheck = [
+            ...new Set([config, ...this.getLiveMcpConfigs(serverName)]),
+          ];
+          const settingsPatterns = [
+            SettingScope.SystemDefaults,
+            SettingScope.System,
+            SettingScope.User,
+            SettingScope.Workspace,
+          ].flatMap((scope) => {
+            const excluded =
+              settings.forScope(scope).settings.mcp?.excluded ?? [];
+            return scope === SettingScope.User ||
+              scope === SettingScope.Workspace
+              ? excluded.filter((pattern) => pattern !== serverName)
+              : excluded;
+          });
+          const blocking = [
+            ...new Set(
+              configsToCheck.flatMap((candidate) => {
+                const remainingPatterns = [
+                  ...new Set([
+                    ...settingsPatterns,
+                    ...(candidate.getExcludedMcpServers?.() ?? []).filter(
+                      (pattern) => pattern !== serverName,
+                    ),
+                  ]),
+                ];
+                return findBlockingMcpExcludedPatterns(
+                  serverName,
+                  remainingPatterns,
+                  {
+                    hasNonFirstPartyDefinition:
+                      hasNonFirstPartyDefinitionOnConfig(candidate, serverName),
+                  },
+                );
+              }),
+            ),
+          ];
+          if (blocking.length > 0) {
+            throw new RequestError(
+              -32009,
+              `MCP server is excluded by pattern: ${blocking.join(', ')}`,
+              {
+                errorKind: 'mcp_excluded_by_pattern',
+                patterns: blocking,
+                serverName,
+              },
+            );
+          }
+
           let settingsChanged = false;
           for (const scope of [SettingScope.User, SettingScope.Workspace]) {
             const scopeSettings = settings.forScope(scope).settings;
@@ -15606,9 +15716,23 @@ class QwenAgent implements Agent {
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove: {
         const request = readRuntimeMcpRequest(params);
-        const result = await getRuntimeMcpManager(
-          this.config,
-        ).removeRuntimeMcpServer(request.name, request.runtimeClientId);
+        const manager = getRuntimeMcpManager(this.config);
+        const result = await manager.removeRuntimeMcpServer(
+          request.name,
+          request.runtimeClientId,
+        );
+        const restoreTargets: ShadowedSettingsRestoreTarget[] = [];
+        if (
+          'removed' in result &&
+          result.removed &&
+          result.wasShadowingSettings
+        ) {
+          restoreTargets.push({
+            manager,
+            config: this.config,
+            label: 'workspace',
+          });
+        }
         // Mirror of the add fan-out (#5626): the runtime server was also
         // registered on each active session's manager, so deregistering it
         // must tear it down there too — otherwise an active session keeps a
@@ -15618,20 +15742,31 @@ class QwenAgent implements Agent {
         // sessions ⇒ no-op.
         await Promise.all(
           this.getActiveSessions().map(async (session) => {
-            const sessionManager = session
-              .getConfig()
+            const sessionConfig = session.getConfig();
+            const sessionManager = sessionConfig
               .getToolRegistry()
               ?.getMcpClientManager();
             if (!sessionManager) return;
             try {
-              await sessionManager.removeRuntimeMcpServer(
+              const sessionResult = await sessionManager.removeRuntimeMcpServer(
                 request.name,
                 request.runtimeClientId,
               );
+              if (
+                'removed' in sessionResult &&
+                sessionResult.removed &&
+                sessionResult.wasShadowingSettings
+              ) {
+                restoreTargets.push({
+                  manager: sessionManager,
+                  config: sessionConfig,
+                  label: `session ${sessionConfig.getSessionId()}`,
+                });
+              }
             } catch (sessionErr) {
               debugLogger.warn(
                 `workspaceMcpRuntimeRemove: failed to remove runtime MCP server ` +
-                  `'${request.name}' from active session ${session.getConfig().getSessionId()}: ` +
+                  `'${request.name}' from active session ${sessionConfig.getSessionId()}: ` +
                   `${
                     sessionErr instanceof Error
                       ? sessionErr.message
@@ -15641,6 +15776,7 @@ class QwenAgent implements Agent {
             }
           }),
         );
+        await restoreShadowedSettingsMcpServers(request.name, restoreTargets);
         return result as unknown as Record<string, unknown>;
       }
       case SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd: {
@@ -15683,12 +15819,13 @@ class QwenAgent implements Agent {
           { firstParty },
         );
         if (
-          firstParty &&
           'removed' in result &&
           result.removed &&
           result.wasShadowingSettings
         ) {
-          await manager.discoverMcpToolsForServer(request.name, sessionConfig);
+          await restoreShadowedSettingsMcpServers(request.name, [
+            { manager, config: sessionConfig, label: `session ${sessionId}` },
+          ]);
         }
         return result as unknown as Record<string, unknown>;
       }

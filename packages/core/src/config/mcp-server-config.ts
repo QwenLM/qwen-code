@@ -199,3 +199,30 @@ export class MCPServerConfig {
 export function isSdkMcpServerConfig(config: MCPServerConfig): boolean {
   return config.type === 'sdk';
 }
+
+export function findBlockingMcpExcludedPatterns(
+  name: string,
+  excludedPatterns: readonly string[] | undefined,
+  options?: { hasNonFirstPartyDefinition?: boolean },
+): string[] {
+  if (!excludedPatterns || excludedPatterns.length === 0) return [];
+  if (
+    isWildcardExemptFirstPartyMcpServer(name) &&
+    options?.hasNonFirstPartyDefinition !== true
+  ) {
+    return excludedPatterns.filter((pattern) => pattern === name);
+  }
+  return excludedPatterns.filter((pattern) =>
+    matchesServerPattern(name, pattern),
+  );
+}
+
+export function isMcpServerExcludedForConfig(
+  name: string,
+  excludedPatterns: readonly string[] | undefined,
+  options?: { hasNonFirstPartyDefinition?: boolean },
+): boolean {
+  return (
+    findBlockingMcpExcludedPatterns(name, excludedPatterns, options).length > 0
+  );
+}

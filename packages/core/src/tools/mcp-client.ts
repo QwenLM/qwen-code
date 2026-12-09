@@ -704,7 +704,7 @@ export class McpClient {
    */
   async discover(
     cliConfig: Config,
-    opts?: { preserveStatusOnFailure?: boolean },
+    opts?: { preserveStatusOnFailure?: boolean; shouldCommit?: () => boolean },
   ): Promise<void> {
     // legacy
     // `discover()` path (used by non-pool sessions and any direct
@@ -724,6 +724,7 @@ export class McpClient {
       cliConfig,
       { preserveStatusOnFailure: opts?.preserveStatusOnFailure },
     );
+    if (opts?.shouldCommit?.() === false) return;
     for (const tool of tools) {
       this.toolRegistry.registerTool(tool);
     }
@@ -861,12 +862,14 @@ export class McpClient {
    * shut down propagation from any in-flight `connect()` / `discover()`
    * whose catch will fire after the transport has been torn down.
    */
-  async disconnect(): Promise<void> {
+  async disconnect(opts?: { publishStatus?: boolean }): Promise<void> {
     // Set the local status BEFORE flipping `isDisconnecting`. A concurrent
     // `discover()` reading `this.status` would otherwise see the stale
     // CONNECTED value and try to register tools that we're about to drop.
     this.status = MCPServerStatus.DISCONNECTED;
-    updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
+    if (opts?.publishStatus !== false) {
+      updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
+    }
     this.isDisconnecting = true;
     if (this.transport) {
       // Streamable HTTP only: the SDK's `transport.close()` aborts local

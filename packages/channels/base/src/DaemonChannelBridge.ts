@@ -29,6 +29,7 @@ import { readAvailableCommandAltNames } from './AcpBridge.js';
 import { sanitizeLogText } from './sanitize.js';
 import {
   CHANNEL_LOOP_MCP_TOOLS,
+  CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX,
   ChannelLoopMcpServer,
   selectChannelToolsForSession,
   type JsonRpcMessage,
@@ -1596,7 +1597,7 @@ export class DaemonChannelBridge
         this.channelLoopMcpWarnedReasonBySession.set(sessionId, warnedReasons);
         this.pendingChannelLoopMcpNoticeBySession.set(
           sessionId,
-          `Warning: Channel loop tools are unavailable for this session (${sanitizeLogText(reason, 200)}).`,
+          `${CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX}${sanitizeLogText(reason, 200)}).`,
         );
         process.stderr.write(
           `[DaemonChannelBridge] Warning: Channel loop MCP server reconciliation for session ${sanitizeLogText(sessionId, 128)} failed: ${sanitizeLogText(reason, 512)}\n`,

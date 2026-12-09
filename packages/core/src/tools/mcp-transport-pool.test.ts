@@ -24,7 +24,11 @@ import { ResourceRegistry } from '../resources/resource-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { MCPServerStatus, updateMCPServerStatus } from './mcp-client.js';
-import { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
+import {
+  WorkspaceMcpBudget,
+  recordSdkBudgetHold,
+  releaseSdkBudgetHold,
+} from './mcp-workspace-budget.js';
 import { listDescendantPids, sigtermPids } from './pid-descendants.js';
 import {
   McpTransportPool,
@@ -597,6 +601,37 @@ describe('McpTransportPool', () => {
       expect(c2).toBeDefined();
       expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(1);
     });
+
+    it.each(['pooled', 'unpooled'])(
+      'does not attach a superseded %s acquire',
+      async (mode) => {
+        mockMcpSuccess();
+        const pool = mkPool({
+          pooledTransports: mode === 'pooled' ? pooled('stdio') : pooled(),
+          drainDelayMs: 100,
+        });
+        const { tools, prompts, resources, spies } = mkSessionRegistries();
+        await expect(
+          pool.acquire(
+            'srv',
+            new MCPServerConfig('node'),
+            's1',
+            tools,
+            prompts,
+            resources,
+            { shouldCommit: () => false },
+          ),
+        ).rejects.toHaveProperty('name', 'SupersededPoolAcquireError');
+        expect(spies.registerTool).not.toHaveBeenCalled();
+        expect(spies.registerPrompt).not.toHaveBeenCalled();
+        expect(spies.registerResource).not.toHaveBeenCalled();
+        if (mode === 'pooled') {
+          expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(0);
+          await vi.advanceTimersByTimeAsync(100);
+        }
+        expect(pool.getSnapshot().byName['srv']).toBeUndefined();
+      },
+    );
 
     it('release brings refs to 0 + drain timer expires → entry closed', async () => {
       const { pool } = await acquireOne({ pool: { drainDelayMs: 100 } });
@@ -1334,31 +1369,43 @@ describe('McpTransportPool', () => {
       expect(budget.getReservedSlots()).toEqual(['srvA']);
     });
 
-    it('rolls back the slot reservation on spawn failure', async () => {
-      // Mock connect to throw → entry never reaches `markActive`,
-      // pool's `entries.delete(id)` runs in the catch block.
-      const failingClient = {
-        connect: vi.fn().mockRejectedValue(new Error('boom')),
-        disconnect: vi.fn(),
-        close: vi.fn(),
-        registerCapabilities: vi.fn(),
-        setRequestHandler: vi.fn(),
-      };
-      vi.mocked(ClientLib.Client).mockReturnValue(
-        failingClient as unknown as ClientLib.Client,
-      );
-      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
-        close: vi.fn().mockResolvedValue(undefined),
-      } as unknown as SdkClientStdioLib.StdioClientTransport);
-      const budget = enforceBudget(1);
-      const pool = mkPool({ budget });
-      await expect(
-        acquire(pool, 'srvA', new MCPServerConfig('node'), 's1'),
-      ).rejects.toThrow();
-      // The slot was reserved pre-spawn, then released because spawn
-      // failed and no other entry holds the name. A subsequent
-      // acquire should succeed without hitting the cap.
-      expect(budget.getReservedSlots()).toEqual([]);
-    });
+    it.each([false, true])(
+      'rolls back the slot reservation on spawn failure (SDK holder: %s)',
+      async (hasSdkHolder) => {
+        const budget = enforceBudget(1);
+        const sdkHolder = {};
+        // Mock connect to throw → entry never reaches `markActive`,
+        // pool's `entries.delete(id)` runs in the catch block.
+        const failingClient = {
+          connect: vi.fn(async () => {
+            if (hasSdkHolder) {
+              expect(budget.tryReserve('srvA')).toBe('already_held');
+              recordSdkBudgetHold(budget, 'srvA', sdkHolder);
+            }
+            throw new Error('boom');
+          }),
+          disconnect: vi.fn(),
+          close: vi.fn(),
+          registerCapabilities: vi.fn(),
+          setRequestHandler: vi.fn(),
+        };
+        vi.mocked(ClientLib.Client).mockReturnValue(
+          failingClient as unknown as ClientLib.Client,
+        );
+        vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+          close: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SdkClientStdioLib.StdioClientTransport);
+        const pool = mkPool({ budget });
+        await expect(
+          acquire(pool, 'srvA', new MCPServerConfig('node'), 's1'),
+        ).rejects.toThrow('boom');
+        expect(budget.getReservedSlots()).toEqual(hasSdkHolder ? ['srvA'] : []);
+        if (hasSdkHolder) {
+          expect(releaseSdkBudgetHold(budget, 'srvA', sdkHolder)).toBe(true);
+          budget.release('srvA');
+        }
+        expect(budget.getReservedSlots()).toEqual([]);
+      },
+    );
   });
 });

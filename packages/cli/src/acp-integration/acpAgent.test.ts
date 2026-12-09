@@ -2878,9 +2878,14 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
-  it.each([false, true])(
-    'restores the settings channel_loop after first-party rollback when allowed (wildcard=%s)',
-    async (wildcard) => {
+  it.each([
+    { wildcard: false, firstParty: true, workspace: false },
+    { wildcard: true, firstParty: true, workspace: false },
+    { wildcard: false, firstParty: false, workspace: false },
+    { wildcard: false, firstParty: false, workspace: true },
+  ])(
+    'restores the settings channel_loop (wildcard=$wildcard, firstParty=$firstParty, workspace=$workspace)',
+    async ({ wildcard, firstParty, workspace }) => {
       const sessionId = 'session-shadowed-channel-loop';
       const name = 'channel_loop';
       const excluded = wildcard ? ['*'] : [];
@@ -2892,6 +2897,21 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         excluded,
         settingsMcpServers,
       );
+      const workspaceManager = {
+        removeRuntimeMcpServer: vi.fn().mockResolvedValue({
+          name,
+          removed: true,
+          wasShadowingSettings: true,
+        }),
+        discoverMcpToolsForServer: vi.fn(),
+      };
+      if (workspace) {
+        Object.assign(mockConfig, {
+          getToolRegistry: () => ({
+            getMcpClientManager: () => workspaceManager,
+          }),
+        });
+      }
       const settings = makeSessionSettings({
         mcp: { excluded },
         mcpServers: settingsMcpServers,
@@ -2913,7 +2933,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           sessionId,
           name,
           originatorClientId: 'channel',
-          firstParty: true,
+          firstParty,
         };
         await expect(
           agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd, {
@@ -2927,14 +2947,27 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
         await expect(
           agent.extMethod(
-            SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
+            workspace
+              ? SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove
+              : SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
             request,
           ),
-        ).resolves.toMatchObject({ removed: true, wasShadowingSettings: true });
+        ).resolves.toMatchObject({
+          removed: true,
+          wasShadowingSettings: true,
+        });
         expect(manager.getMcpClientAccounting().total).toBe(wildcard ? 0 : 1);
         expect(
           registry.getToolsByServer(name).map((tool) => tool.name),
         ).toEqual(wildcard ? [] : ['mcp__channel_loop__settings_channel_loop']);
+        if (workspace) {
+          expect(
+            workspaceManager.removeRuntimeMcpServer,
+          ).toHaveBeenCalledExactlyOnceWith(name, 'channel');
+          expect(
+            workspaceManager.discoverMcpToolsForServer,
+          ).toHaveBeenCalledExactlyOnceWith(name, mockConfig);
+        }
       } finally {
         mockConnectionState.resolve();
         await manager.stop();
@@ -2942,6 +2975,73 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       }
     },
   );
+
+  it('finishes workspace runtime removal before waiting on a hung settings restore', async () => {
+    const sessionId = 'session-hung-mcp-restore';
+    const name = 'channel_loop';
+    const removed = { name, removed: true, wasShadowingSettings: true };
+    const innerConfig = await setupSessionMocks(sessionId);
+    let completeSessionRemoval!: (result: typeof removed) => void;
+    const sessionRemoval = new Promise<typeof removed>((resolve) => {
+      completeSessionRemoval = resolve;
+    });
+    const sessionManager = {
+      removeRuntimeMcpServer: vi.fn().mockReturnValue(sessionRemoval),
+      discoverMcpToolsForServer: vi.fn(),
+    };
+    const workspaceManager = {
+      removeRuntimeMcpServer: vi.fn().mockResolvedValue(removed),
+      discoverMcpToolsForServer: vi.fn(() => new Promise<void>(() => {})),
+    };
+    Object.assign(innerConfig, {
+      getToolRegistry: () => ({ getMcpClientManager: () => sessionManager }),
+    });
+    Object.assign(mockConfig, {
+      getToolRegistry: () => ({ getMcpClientManager: () => workspaceManager }),
+    });
+    const settings = makeSessionSettings();
+    vi.mocked(loadSettings).mockReturnValue(settings);
+    const { agent, agentPromise } = await bootInitializedAcpAgent(settings);
+
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      vi.useFakeTimers();
+      const onRemoved = vi.fn();
+      const result = agent.extMethod(
+        SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
+        { name, originatorClientId: 'channel' },
+      );
+      void result.then(onRemoved);
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        workspaceManager.removeRuntimeMcpServer,
+      ).toHaveBeenCalledExactlyOnceWith(name, 'channel');
+      expect(
+        sessionManager.removeRuntimeMcpServer,
+      ).toHaveBeenCalledExactlyOnceWith(name, 'channel');
+      expect(workspaceManager.discoverMcpToolsForServer).not.toHaveBeenCalled();
+      expect(sessionManager.discoverMcpToolsForServer).not.toHaveBeenCalled();
+
+      completeSessionRemoval(removed);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        workspaceManager.discoverMcpToolsForServer,
+      ).toHaveBeenCalledExactlyOnceWith(name, mockConfig);
+      expect(
+        sessionManager.discoverMcpToolsForServer,
+      ).toHaveBeenCalledExactlyOnceWith(name, innerConfig);
+      expect(onRemoved).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onRemoved).toHaveBeenCalledExactlyOnceWith(removed);
+      await expect(result).resolves.toMatchObject(removed);
+    } finally {
+      vi.useRealTimers();
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
 
   it('protects a trusted session channel_loop from workspace and untrusted removals', async () => {
     const previousCapability = process.env[ACP_PRIVATE_PARENT_CAPABILITY_ENV];
@@ -38669,56 +38769,133 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     await agentPromise;
   });
 
-  it('adds an exact workspace MCP exclusion when disabling channel_loop under a wildcard', async () => {
-    const excluded = ['*'];
-    const setValue = vi.fn();
-    const setExcludedMcpServers = vi.fn();
-    const disableMcpServer = vi.fn();
-    vi.mocked(loadSettings).mockReturnValue({
-      forScope: vi.fn((scope: SettingScope) => ({
-        settings:
-          scope === SettingScope.User
-            ? {
-                mcpServers: { channel_loop: { command: 'user-cmd' } },
-                mcp: { excluded: [] },
-              }
-            : { mcp: { excluded } },
-      })),
-      setValue,
-    } as unknown as LoadedSettings);
-    Object.assign(mockConfig, {
-      getMcpServers: () => ({ channel_loop: { type: 'sdk' } }),
-      getRuntimeMcpServers: () => ({ channel_loop: { type: 'sdk' } }),
-      getExcludedMcpServers: () => excluded,
-      setExcludedMcpServers,
-      getToolRegistry: () => ({ disableMcpServer }),
-    });
+  it.each([false, true])(
+    'checks wildcard exclusions before enabling channel_loop (first party: %s)',
+    async (firstParty) => {
+      const excluded = ['*', 'channel_loop'];
+      const setValue = vi.fn();
+      const setExcludedMcpServers = vi.fn();
+      vi.mocked(loadSettings).mockReturnValue({
+        forScope: vi.fn((scope: SettingScope) => ({
+          settings:
+            scope === SettingScope.Workspace ? { mcp: { excluded } } : {},
+        })),
+        setValue,
+      } as unknown as LoadedSettings);
+      Object.assign(mockConfig, {
+        getMcpServers: () => ({ channel_loop: { type: 'sdk' } }),
+        getRuntimeMcpServers: () => ({ channel_loop: { type: 'sdk' } }),
+        isFirstPartyRuntimeMcpServer: () => firstParty,
+        getExcludedMcpServers: () => excluded,
+        setExcludedMcpServers,
+        getToolRegistry: () => ({ discoverToolsForServer: vi.fn() }),
+      });
 
-    const { agent, agentPromise } = await getAgent();
-    try {
-      await expect(
-        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+      const { agent, agentPromise } = await getAgent();
+      try {
+        const result = agent.extMethod(
+          SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
+          {
+            serverName: 'channel_loop',
+            action: 'enable',
+          },
+        );
+        if (firstParty) {
+          await expect(result).resolves.toMatchObject({
+            ok: true,
+            changed: true,
+          });
+          expect(setValue).toHaveBeenCalledExactlyOnceWith(
+            SettingScope.Workspace,
+            'mcp.excluded',
+            ['*'],
+          );
+          expect(setExcludedMcpServers).toHaveBeenCalledExactlyOnceWith(['*']);
+        } else {
+          await expect(result).rejects.toMatchObject({
+            data: { errorKind: 'mcp_excluded_by_pattern', patterns: ['*'] },
+          });
+          expect(setValue).not.toHaveBeenCalled();
+          expect(setExcludedMcpServers).not.toHaveBeenCalled();
+        }
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
+  it.each([
+    {
+      userDefinition: true,
+      runtime: true,
+      expectedScope: SettingScope.Workspace,
+    },
+    {
+      userDefinition: false,
+      runtime: false,
+      expectedScope: SettingScope.Workspace,
+    },
+    { userDefinition: true, runtime: false, expectedScope: SettingScope.User },
+  ])(
+    'scopes a channel_loop disable (user definition: $userDefinition, runtime: $runtime)',
+    async ({ userDefinition, runtime, expectedScope }) => {
+      const excluded = ['*'];
+      const setValue = vi.fn();
+      const setExcludedMcpServers = vi.fn();
+      const disableMcpServer = vi.fn();
+      vi.mocked(loadSettings).mockReturnValue({
+        forScope: vi.fn((scope: SettingScope) => ({
+          settings:
+            scope === SettingScope.User
+              ? {
+                  ...(userDefinition
+                    ? { mcpServers: { channel_loop: { command: 'user-cmd' } } }
+                    : {}),
+                  mcp: { excluded },
+                }
+              : { mcp: { excluded } },
+        })),
+        setValue,
+      } as unknown as LoadedSettings);
+      Object.assign(mockConfig, {
+        getMcpServers: () => ({ channel_loop: { type: 'sdk' } }),
+        getRuntimeMcpServers: () =>
+          runtime ? { channel_loop: { type: 'sdk' } } : {},
+        getExcludedMcpServers: () => excluded,
+        setExcludedMcpServers,
+        getToolRegistry: () => ({ disableMcpServer }),
+      });
+
+      const { agent, agentPromise } = await getAgent();
+      try {
+        await expect(
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+            serverName: 'channel_loop',
+            action: 'disable',
+          }),
+        ).resolves.toEqual({
           serverName: 'channel_loop',
           action: 'disable',
-        }),
-      ).resolves.toEqual({
-        serverName: 'channel_loop',
-        action: 'disable',
-        ok: true,
-        changed: true,
-      });
-      expect(setValue).toHaveBeenCalledExactlyOnceWith(
-        SettingScope.Workspace,
-        'mcp.excluded',
-        ['*', 'channel_loop'],
-      );
-      expect(setExcludedMcpServers).toHaveBeenCalledWith(['*', 'channel_loop']);
-      expect(disableMcpServer).toHaveBeenCalledWith('channel_loop');
-    } finally {
-      mockConnectionState.resolve();
-      await agentPromise;
-    }
-  });
+          ok: true,
+          changed: true,
+        });
+        expect(setValue).toHaveBeenCalledExactlyOnceWith(
+          expectedScope,
+          'mcp.excluded',
+          ['*', 'channel_loop'],
+        );
+        expect(setExcludedMcpServers).toHaveBeenCalledWith([
+          '*',
+          'channel_loop',
+        ]);
+        expect(disableMcpServer).toHaveBeenCalledWith('channel_loop');
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
 
   it('approves a gated MCP server and discovers its tools', async () => {
     const server = {

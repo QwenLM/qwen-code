@@ -47,6 +47,7 @@ import {
 import {
   CHANNEL_LOOP_MCP_SERVER_NAME,
   CHANNEL_LOOP_MCP_TOOLS,
+  CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX,
   CLIENT_MCP_MESSAGE_METHOD,
   CLIENT_MCP_OVER_WS_CONFIG_FLAG,
   ChannelLoopMcpServer,
@@ -58,6 +59,8 @@ import {
 import { sanitizeLogText } from './sanitize.js';
 export type { AvailableCommand, ToolCallEvent } from './ChannelAgentBridge.js';
 
+const CHANNEL_LOOP_SHADOWED_CONFLICT_REASON =
+  'skipped: conflicts with a configured MCP server';
 const MID_TURN_QUEUE_DRAIN_METHOD = 'craft/drainMidTurnQueue';
 const TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD =
   'craft/claimTodoStopGuardContinuation';
@@ -384,7 +387,12 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
   /** Bind the channel_loop server to every session this bridge already knows. */
   private bindKnownSessions(): void {
     for (const sessionId of this.knownSessionIds) {
-      if (!this.channelLoopMcpBoundSessions.has(sessionId)) {
+      if (
+        !this.channelLoopMcpBoundSessions.has(sessionId) &&
+        !this.channelLoopMcpWarnedReasonBySession
+          .get(sessionId)
+          ?.has(CHANNEL_LOOP_SHADOWED_CONFLICT_REASON)
+      ) {
         void this.registerChannelLoopMcpServer(sessionId);
       }
     }
@@ -447,6 +455,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     if (options?.sourceId) {
       this.sessionOwners.set(response.sessionId, options.sourceId);
     }
+    this.channelLoopMcpWarnedReasonBySession.delete(response.sessionId);
     await this.registerChannelLoopMcpServer(response.sessionId);
     return response.sessionId;
   }
@@ -469,6 +478,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     if (options?.sourceId) {
       this.sessionOwners.set(sessionId, options.sourceId);
     }
+    this.channelLoopMcpWarnedReasonBySession.delete(sessionId);
     await this.registerChannelLoopMcpServer(sessionId);
     return sessionId;
   }
@@ -490,7 +500,10 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     // and deduplicates concurrent attempts.
     if (
       this.knownSessionIds.has(sessionId) &&
-      !this.channelLoopMcpBoundSessions.has(sessionId)
+      !this.channelLoopMcpBoundSessions.has(sessionId) &&
+      !this.channelLoopMcpWarnedReasonBySession
+        .get(sessionId)
+        ?.has(CHANNEL_LOOP_SHADOWED_CONFLICT_REASON)
     ) {
       void this.registerChannelLoopMcpServer(sessionId);
     }
@@ -1099,7 +1112,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
         this.warnChannelLoopMcpBindFailure(
           sessionId,
           claim,
-          'skipped: conflicts with a configured MCP server',
+          CHANNEL_LOOP_SHADOWED_CONFLICT_REASON,
         );
         return false;
       }
@@ -1138,7 +1151,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     this.channelLoopMcpWarnedReasonBySession.set(sessionId, warnedReasons);
     this.pendingChannelLoopMcpNoticeBySession.set(
       sessionId,
-      `Warning: Channel loop tools are unavailable for this session (${sanitizeLogText(reason, 200)}).`,
+      `${CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX}${sanitizeLogText(reason, 200)}).`,
     );
     process.stderr.write(
       `[AcpBridge] Warning: Channel loop MCP server binding for session ${sanitizeLogText(sessionId, 128)} ${reason}\n`,

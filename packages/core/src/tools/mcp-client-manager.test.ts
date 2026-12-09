@@ -355,6 +355,7 @@ describe('McpClientManager', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
+      { shouldCommit: expect.any(Function) },
     );
     // Critical inverse invariant: pool path must NOT also spawn its
     // own McpClient (would double-spawn one process per session).
@@ -406,6 +407,7 @@ describe('McpClientManager', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
+      { shouldCommit: expect.any(Function) },
     );
     expect(McpClient).not.toHaveBeenCalled();
   });
@@ -3593,6 +3595,145 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
         returnDisplay: 'Still callable',
       });
       expect(callTool).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('releases a superseded settings acquire without replacing the runtime connection', async () => {
+    const name = 'srv';
+    const settingsCfg = { command: 'settings-server' };
+    const runtimeCfg = { command: 'runtime-server' };
+    const config = makeFakeConfig({ mcpServers: { [name]: settingsCfg } });
+    vi.spyOn(config, 'getPromptRegistry').mockReturnValue(new PromptRegistry());
+    vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+      new ResourceRegistry(),
+    );
+    const registry = new ToolRegistry(config);
+    const runtimeTool = new DiscoveredMCPTool(
+      { tool: vi.fn(), callTool: vi.fn() },
+      name,
+      'runtime_tool',
+      'Runtime tool',
+      { type: 'object', properties: {} },
+      false,
+    );
+    const staleConnection = mkConn(name);
+    const runtimeConnection = mkConn(name, { toolsSnapshot: [runtimeTool] });
+    let resolveSettings!: (connection: typeof staleConnection) => void;
+    const slowSettings = new Promise<typeof staleConnection>((resolve) => {
+      resolveSettings = resolve;
+    });
+    const acquire = vi
+      .fn()
+      .mockReturnValueOnce(slowSettings)
+      .mockImplementationOnce(async () => {
+        registry.registerTool(runtimeTool);
+        return runtimeConnection;
+      });
+    const manager = mkManager({
+      config,
+      toolRegistry: registry,
+      options: { pool: mkPool(acquire) },
+    });
+
+    const restoring = manager.discoverMcpToolsForServer(name, config);
+    expect(acquire).toHaveBeenCalledTimes(1);
+    await expect(
+      manager.addRuntimeMcpServer(name, runtimeCfg, 'client-1'),
+    ).resolves.toMatchObject({ shadowedSettings: true, toolCount: 1 });
+    expect(acquire.mock.calls.map(([, server]) => server)).toEqual([
+      settingsCfg,
+      runtimeCfg,
+    ]);
+
+    resolveSettings(staleConnection);
+    await restoring;
+    expect(registry.getToolsByServer(name)).toEqual([runtimeTool]);
+    expect(priv(manager, 'pooledConnections').get(name)).toBe(
+      runtimeConnection,
+    );
+    expect(staleConnection.release).toHaveBeenCalledOnce();
+    expect(staleConnection.on).not.toHaveBeenCalled();
+    expect(runtimeConnection.release).not.toHaveBeenCalled();
+  });
+
+  it.each(['resolves', 'rejects'])(
+    'preserves the runtime client when superseded standalone discovery %s',
+    async (outcome) => {
+      const name = 'srv';
+      const settingsCfg = { command: 'settings-server' };
+      const runtimeCfg = { command: 'runtime-server' };
+      const config = makeFakeConfig({ mcpServers: { [name]: settingsCfg } });
+      const prompts = new PromptRegistry();
+      vi.spyOn(config, 'getPromptRegistry').mockReturnValue(prompts);
+      vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+        new ResourceRegistry(),
+      );
+      const registry = new ToolRegistry(config);
+      const tool = (toolName: string) =>
+        new DiscoveredMCPTool(
+          { tool: vi.fn(), callTool: vi.fn() },
+          name,
+          toolName,
+          toolName,
+          { type: 'object', properties: {} },
+          false,
+        );
+      const runtimeTool = tool('runtime_tool');
+      const { McpClient: RealClient } =
+        await vi.importActual<typeof import('./mcp-client.js')>(
+          './mcp-client.js',
+        );
+      const staleClient = new RealClient(
+        name,
+        settingsCfg,
+        registry,
+        prompts,
+        config.getWorkspaceContext(),
+        false,
+      );
+      vi.spyOn(staleClient, 'connect').mockResolvedValue(undefined);
+      vi.spyOn(staleClient, 'disconnect').mockResolvedValue(undefined);
+      let settleListing!: () => void;
+      const list = vi
+        .spyOn(staleClient, 'discoverAndReturn')
+        .mockImplementation(
+          () =>
+            new Promise((resolve, reject) => {
+              settleListing = () => {
+                if (outcome === 'rejects')
+                  reject(new Error('old settings failed'));
+                else
+                  resolve({
+                    tools: [tool('stale_tool')],
+                    prompts: [],
+                    resources: [],
+                  });
+              };
+            }),
+        );
+      const runtimeClient = stubLiveClient();
+      runtimeClient.discover.mockImplementation(async () =>
+        registry.registerTool(runtimeTool),
+      );
+      vi.mocked(McpClient).mockReturnValueOnce(staleClient);
+      const manager = mkManager({
+        config,
+        toolRegistry: registry,
+        options: { budgetConfig: { clientBudget: 1, budgetMode: 'enforce' } },
+      });
+
+      const restoring = manager.discoverMcpToolsForServer(name, config);
+      await Promise.resolve();
+      expect(list).toHaveBeenCalledOnce();
+      await manager.addRuntimeMcpServer(name, runtimeCfg, 'client-1');
+      const runtimeKey = priv(manager, 'connectedConfigKeys').get(name);
+      settleListing();
+      await restoring;
+
+      expect(priv(manager, 'clients').get(name)).toBe(runtimeClient);
+      expect(priv(manager, 'connectedConfigKeys').get(name)).toBe(runtimeKey);
+      expect(registry.getToolsByServer(name)).toEqual([runtimeTool]);
+      expect(manager.getMcpClientAccounting().total).toBe(1);
     },
   );
 

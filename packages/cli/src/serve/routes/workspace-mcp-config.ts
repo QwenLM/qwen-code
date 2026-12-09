@@ -6,11 +6,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import {
-  isMcpServerExcluded,
-  isWildcardExemptFirstPartyMcpServer,
-  matchesAnyServerPattern,
-} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { findBlockingMcpExcludedPatterns } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import stripJsonComments from 'strip-json-comments';
 import { stripUtf8Bom } from '../../config/execution-sandbox-settings.js';
@@ -370,18 +366,18 @@ function registerFor(
                 const existing =
                   settings.forScope(settingScope).settings.mcp?.excluded ?? [];
                 if (action === 'enable') {
-                  const matchExcludedPattern =
-                    isWildcardExemptFirstPartyMcpServer(serverName) &&
-                    (Object.hasOwn(
-                      settings.merged.mcpServers ?? {},
-                      serverName,
-                    ) ||
-                      hasProjectMcpServerDefinition(
-                        target.workspaceCwd,
-                        serverName,
-                      ))
-                      ? matchesAnyServerPattern
-                      : isMcpServerExcluded;
+                  const runtimes = affectedRuntimes(
+                    deps.workspaceRegistry,
+                    target,
+                    scope,
+                  );
+                  const evaluationTargets: readonly McpConfigTarget[] =
+                    runtimes.length > 0
+                      ? runtimes.map((rt) => ({
+                          workspaceCwd: rt.workspaceCwd,
+                          runtime: rt,
+                        }))
+                      : [target];
                   const blockingScopes = [
                     SettingScope.SystemDefaults,
                     SettingScope.System,
@@ -390,17 +386,65 @@ function registerFor(
                       ? [SettingScope.Workspace]
                       : []),
                   ];
-                  blocking = blockingScopes.flatMap((candidateScope) =>
-                    (
-                      settings.forScope(candidateScope).settings.mcp
-                        ?.excluded ?? []
-                    ).filter(
-                      (pattern) =>
-                        matchExcludedPattern(serverName, [pattern]) &&
-                        (candidateScope !== settingScope ||
-                          pattern !== serverName),
-                    ),
-                  );
+                  const blockingPatterns = new Set<string>();
+                  for (const evalTarget of evaluationTargets) {
+                    const evalSettings =
+                      evalTarget.workspaceCwd === target.workspaceCwd
+                        ? settings
+                        : loadSettings(evalTarget.workspaceCwd, {
+                            skipLoadEnvironment: true,
+                          });
+                    let mcpStatus;
+                    if (evalTarget.runtime) {
+                      try {
+                        mcpStatus =
+                          await evalTarget.runtime.workspaceService.getWorkspaceMcpStatus(
+                            {
+                              originatorClientId: undefined,
+                              route: `POST ${base}/config/mcp/:server/${action}`,
+                              workspaceCwd: evalTarget.workspaceCwd,
+                            },
+                          );
+                      } catch {
+                        // Fall back to persisted definitions when live status is unavailable.
+                      }
+                    }
+                    const liveServer = mcpStatus?.initialized
+                      ? mcpStatus.servers?.find(
+                          (server) => server.name === serverName,
+                        )
+                      : undefined;
+                    const hasNonFirstPartyDefinition =
+                      liveServer !== undefined
+                        ? liveServer.firstPartyRuntime !== true
+                        : Object.hasOwn(
+                            evalSettings.merged.mcpServers ?? {},
+                            serverName,
+                          ) ||
+                          hasProjectMcpServerDefinition(
+                            evalTarget.workspaceCwd,
+                            serverName,
+                          );
+                    const candidatePatterns = blockingScopes.flatMap(
+                      (candidateScope) =>
+                        (
+                          evalSettings.forScope(candidateScope).settings.mcp
+                            ?.excluded ?? []
+                        ).filter(
+                          (pattern) =>
+                            candidateScope !== settingScope ||
+                            pattern !== serverName,
+                        ),
+                    );
+                    for (const pattern of findBlockingMcpExcludedPatterns(
+                      serverName,
+                      candidatePatterns,
+                      { hasNonFirstPartyDefinition },
+                    )) {
+                      blockingPatterns.add(pattern);
+                    }
+                  }
+                  blocking = [...blockingPatterns];
                   if (blocking.length > 0) return;
                 }
                 next =

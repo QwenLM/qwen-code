@@ -44,6 +44,9 @@ import {
 // so SDK consumers see the same error class regardless of which path
 // (manager or pool) actually enforced the cap.
 import { BudgetExhaustedError } from './mcp-client-manager.js';
+import { SupersededPoolAcquireError } from './mcp-errors.js';
+
+export { SupersededPoolAcquireError } from './mcp-errors.js';
 
 const debugLogger = createDebugLogger('McpPool');
 
@@ -221,6 +224,7 @@ export class McpTransportPool {
     sessionToolRegistry: ToolRegistry,
     sessionPromptRegistry: PromptRegistry,
     sessionResourceRegistry: ResourceRegistry,
+    options?: { shouldCommit?: () => boolean },
   ): Promise<PooledConnection> {
     if (this.draining) {
       throw new Error(
@@ -247,6 +251,9 @@ export class McpTransportPool {
       // session caller. Also handles the leftover stale entry case
       // (any pre-existing zombie not yet evicted by `onClosed`).
       if (existing && !existing.isTerminated()) {
+        if (options?.shouldCommit?.() === false) {
+          throw new SupersededPoolAcquireError(serverName);
+        }
         // index update
         // happens AFTER `attach` succeeds. Pre-fix the order was
         // reversed; an `attach` rejection (e.g., entry transitioned
@@ -367,6 +374,7 @@ export class McpTransportPool {
           sessionToolRegistry,
           sessionPromptRegistry,
           sessionResourceRegistry,
+          options?.shouldCommit,
         );
       } catch (err) {
         // Only release if THIS acquire actually reserved a new slot.
@@ -455,6 +463,14 @@ export class McpTransportPool {
       throw new Error(
         `PoolEntry ${id} torn down before attach (concurrent release)`,
       );
+    }
+
+    if (options?.shouldCommit?.() === false) {
+      if (!entry.refs.has(sessionId)) this.indexDetach(sessionId, id);
+      if (entry.refs.size === 0) {
+        entry.startDrainTimer(this.opts.drainDelayMs);
+      }
+      throw new SupersededPoolAcquireError(serverName);
     }
 
     try {
@@ -1161,6 +1177,7 @@ export class McpTransportPool {
     sessionToolRegistry: ToolRegistry,
     sessionPromptRegistry: PromptRegistry,
     sessionResourceRegistry: ResourceRegistry,
+    shouldCommit?: () => boolean,
   ): Promise<PooledConnection> {
     const entryIndex = this.allocateEntryIndex(serverName);
     const id: ConnectionId =
@@ -1317,6 +1334,11 @@ export class McpTransportPool {
           `McpTransportPool is draining or unpooled ${id} was cancelled`,
         );
       }
+      if (shouldCommit?.() === false) {
+        this.indexDetach(sessionId, id);
+        await entry.forceShutdown('manual');
+        throw new SupersededPoolAcquireError(serverName);
+      }
       entry.markActive(snap.tools, snap.prompts, snap.resources);
       // Unpooled handle: snapshot replay through `view.applyTools` /
       // `applyPrompts` applies per-session `includeTools` / `excludeTools`
@@ -1331,6 +1353,7 @@ export class McpTransportPool {
       });
       return conn;
     } catch (err) {
+      if (err instanceof SupersededPoolAcquireError) throw err;
       // same listener-
       // leak as the pooled spawn-failure path. The unpooled
       // entry's ctor also registered a `statusChangeListener` via

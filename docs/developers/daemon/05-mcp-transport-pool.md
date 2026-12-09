@@ -163,10 +163,12 @@ sequenceDiagram
     E->>SRV: disconnect transport
     E->>P: emit 'closed'
     P->>P: entries.delete(id)
-    P->>P: if !hasNameSibling(name) → BDG.release(name)
+    P->>P: if !hasNameSibling(name) && !hasSdkBudgetHolders(BDG, name) → BDG.release(name)
 ```
 
 `hasNameSibling(name)` (`mcp-transport-pool.ts`) iterates both `entries.values()` and `spawnInFlight.keys()` parsing the latter with `parseConnectionId` (server names can legitimately contain `::`, so `startsWith` would false-positive on a sibling name beginning with `${name}::`).
+
+Pooled and unpooled transports share a `WorkspaceMcpBudget` with per-session SDK MCP servers. The SDK path records each manager's hold with `recordSdkBudgetHold` and removes it with `releaseSdkBudgetHold`. On drain, eviction, and spawn-failure rollback, the pool checks `hasSdkBudgetHolders` before releasing the reservation so a live SDK holder keeps the workspace slot.
 
 `releaseSession(sessionId)` reads from `sessionToEntries`, releases all referenced entries in O(refs), then clears the index entry. Used by the bridge's session-close path so it does not iterate the full entry map.
 
@@ -245,13 +247,13 @@ sequenceDiagram
 | Flag                          | `--mcp-client-budget=N`, `--mcp-budget-mode={off,warn,enforce}` | Forwarded to ACP child via `childEnvOverrides`; child constructs `WorkspaceMcpBudget` and passes to pool. |
 | Capability tags (conditional) | `mcp_workspace_pool`, `mcp_pool_restart`                        | Advertised together when pool is on. SDK pre-flights both to branch on pool-aware response shapes.        |
 
-### Unpooled entries (HTTP / SSE / SDK-MCP)
+### Unpooled entries (HTTP / SSE)
 
-Transports outside the configured `pooledTransports` allowlist (HTTP, SSE, and SDK-MCP by default) take a separate path: `createUnpooledConnection(name, cfg, sessionId, ...)` (`mcp-transport-pool.ts`) creates a per-session entry with id `${name}::unpooled-${entryIndex}`. Differences from pooled entries:
+Transports outside the configured `pooledTransports` allowlist (such as HTTP and SSE) take a separate path: `createUnpooledConnection(name, cfg, sessionId, ...)` (`mcp-transport-pool.ts`) creates a per-session entry with id `${name}::unpooled-${entryIndex}`. Differences from pooled entries:
 
 - Stored in `entries` AND tracked in `unpooledIds: Set<ConnectionId>` so `release` / `releaseSession` can fast-path the close-on-detach behavior (refs always max out at 1).
 - `McpClient.discover()` is used directly instead of pool replay; `applyTools` / `applyPrompts` are no-ops because the session's registries already hold what was registered (W77 / `skipReplay: true` in `attach()`).
-- Workspace budget still gates them — the F2 budget follow-up closed the prior loophole where unpooled connections bypassed `tryReserve`; the same `WorkspaceMcpBudget` slot is reserved and released on entry close (whether pooled or unpooled).
+- Workspace budget still gates them — the F2 budget follow-up closed the prior loophole where unpooled connections bypassed `tryReserve`; pooled and unpooled connections reserve the same workspace slot for a given name. Entry close releases the slot once no sibling connection or SDK holder needs it.
 
 The W77 race (`cb206da36`): `createUnpooledConnection` stores the entry in `this.entries` BEFORE awaiting `client.connect()` / `client.discover()`, but only indexes `sessionToEntries[sessionId]` AFTER `attach()` succeeds. A concurrent `closeStoredSession()` / `releaseSession(sessionId)` during the connect/discover window saw an empty index, let the unpooled spawn finish, and `attach()` then registered tools/prompts into an already-closed session. The fix:
 
