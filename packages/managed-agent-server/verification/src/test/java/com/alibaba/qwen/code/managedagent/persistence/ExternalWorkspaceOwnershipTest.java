@@ -539,6 +539,32 @@ class ExternalWorkspaceOwnershipTest {
     }
 
     @Test
+    void failedUnclaimedUserShellAcquisitionReleasesWithoutDiscardingClaimedSessions() throws Exception {
+        jdbc.update("UPDATE ma_session SET tool_profile = 'hosted-workspace-external-shell/1'");
+        prepareBinding("session", "harness", "shell-owner", WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST);
+        ownership.claim(context, session, binding, bindings);
+        var denied = sessions.findOrCreate(new RuntimeSessionRecord(
+                new RuntimeSession("harness", "terminal-denied", "terminal", binding.getRequest().getScope()),
+                binding.getBindingId(), binding.getGeneration(), RuntimeSessionRecord.State.ACQUIRING, 0, Instant.now()));
+        assertThatThrownBy(() -> ownership.claim(context, denied, binding, bindings))
+                .isInstanceOf(RuntimeBrokerException.class);
+        assertThat(bindings.beginSessionRelease(sessions, executions, denied).getState())
+                .isEqualTo(RuntimeSessionRecord.State.RELEASED);
+        assertThat(ownership.isHeld(context, session, binding, bindings)).isTrue();
+        ownership.release(context, session, binding, bindings);
+        assertThatThrownBy(() -> ownership.claim(context, denied, binding, bindings))
+                .isInstanceOf(RuntimeBrokerException.class);
+
+        var claimed = sessions.findOrCreate(new RuntimeSessionRecord(
+                new RuntimeSession("harness", "terminal-claimed", "terminal", binding.getRequest().getScope()),
+                binding.getBindingId(), binding.getGeneration(), RuntimeSessionRecord.State.ACQUIRING, 0, Instant.now()));
+        ownership.claim(context, claimed, binding, bindings);
+        assertThat(bindings.beginSessionRelease(sessions, executions, claimed).getState())
+                .isEqualTo(RuntimeSessionRecord.State.RELEASING);
+        assertThat(ownership.isHeld(context, claimed, binding, bindings)).isTrue();
+    }
+
+    @Test
     void malformedRegistrationPermanentlyRefusesOwnershipWithoutMutatingHolder() {
         ownership.claim(context, session, binding, bindings);
         var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");

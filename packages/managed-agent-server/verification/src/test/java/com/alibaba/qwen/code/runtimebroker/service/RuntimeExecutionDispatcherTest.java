@@ -281,6 +281,39 @@ class RuntimeExecutionDispatcherTest {
     }
 
     @Test
+    void settledExternalTerminalHoldDoesNotRequireAFileToolAcknowledgement() {
+        var fixture = new Fixture();
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
+        var request = new RuntimeProvisionRequest(scope, "harness", "external-workspace", "workspace");
+        when(fixture.binding.getRequest()).thenReturn(request);
+        when(fixture.binding.getLease()).thenReturn(fixture.lease);
+        when(fixture.binding.getBindingId()).thenReturn("binding");
+        when(fixture.binding.getGeneration()).thenReturn(7L);
+        var session = new RuntimeSession("harness", "runtime", "terminal", scope);
+        var record = new RuntimeSessionRecord(session, "binding", 7, RuntimeSessionRecord.State.RELEASED, 0, Instant.now());
+        when(fixture.sessions.findById(scope, "runtime")).thenReturn(record);
+        String digest = "sha256:" + "a".repeat(64);
+        var reference = Map.<String, Object>of("sessionId", "runtime", "promptId", "harness",
+                "callId", "cmd-1", "argsDigest", digest, "dispatchMode", "web_terminal_process");
+        var active = ToolExecutionRecord.prepared("hold:process", "hold:process", "binding", 7,
+                "harness", "runtime", "harness", "cmd-1", digest, reference);
+        var activeFailure = assertThrows(java.util.concurrent.CompletionException.class,
+                () -> fixture.dispatcher.acknowledgePersistedTools(fixture.binding, active).toCompletableFuture().join());
+        assertEquals("workspace_close_execution_unsettled", ((RuntimeBrokerException) activeFailure.getCause()).getCode());
+        var settled = new ToolExecutionRecord("hold:process", "hold:process", "binding", 7,
+                "harness", "runtime", "harness", "cmd-1", digest, reference,
+                ToolExecutionRecord.State.SETTLED, "success", Map.of("executionStatus", "success", "responseParts", List.of()),
+                1, false, null, null, 0, 0, Instant.now());
+        fixture.dispatcher.acknowledgePersistedTools(fixture.binding, settled).toCompletableFuture().join();
+        when(fixture.sessions.findById(scope, "runtime")).thenReturn(null);
+        var foreignFailure = assertThrows(java.util.concurrent.CompletionException.class,
+                () -> fixture.dispatcher.acknowledgePersistedTools(fixture.binding, settled).toCompletableFuture().join());
+        assertEquals("workspace_close_identity_unverified", ((RuntimeBrokerException) foreignFailure.getCause()).getCode());
+        verifyNoInteractions(fixture.transport);
+    }
+
+    @Test
     @Timeout(15)
     @SuppressWarnings("unchecked")
     void sharedDispatchWaitBacksOffAndAnswersConflictAtTheDeadline() throws Exception {
