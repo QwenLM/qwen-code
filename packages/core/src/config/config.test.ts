@@ -8108,7 +8108,7 @@ describe('Server Config (config.ts)', () => {
         }
       });
 
-      it.each(['acp', 'ink', 'opentui'] as const)(
+      it.each(['acp', 'opentui'] as const)(
         'keeps %s on its own loop when the setting is false',
         (surface) => {
           expect(
@@ -8119,7 +8119,7 @@ describe('Server Config (config.ts)', () => {
         },
       );
 
-      it.each(['acp', 'ink', 'opentui'] as const)(
+      it.each(['acp', 'opentui'] as const)(
         'keeps %s on its own loop when the environment turns it off',
         (surface) => {
           vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', `${surface}=0`);
@@ -8174,13 +8174,12 @@ describe('Server Config (config.ts)', () => {
       });
 
       it('forces only the surfaces named in an env list', () => {
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'acp=0,ink=0');
+        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'acp=0,opentui=0');
         const config = makeConfig();
         expect(config.isUnifiedAgentLoopEnabled('acp')).toBe(false);
-        expect(config.isUnifiedAgentLoopEnabled('ink')).toBe(false);
+        expect(config.isUnifiedAgentLoopEnabled('opentui')).toBe(false);
         // Unnamed surfaces fall back to their own defaults.
-        expect(config.isUnifiedAgentLoopEnabled('headless')).toBe(true);
-        expect(config.isUnifiedAgentLoopEnabled('opentui')).toBe(true);
+        expect(config.isUnifiedAgentLoopEnabled('ink')).toBe(true);
         expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(false);
       });
 
@@ -10876,6 +10875,7 @@ describe('Server Config (config.ts)', () => {
     [
       {
         cwd: NEW_DIR,
+        projectRoot: NEW_DIR,
         name: sessionRegistry.deriveSessionName(NEW_DIR, sessionId),
       },
       sessionRegistry.SHARED_RECORD_SLOT,

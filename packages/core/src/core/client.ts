@@ -45,6 +45,7 @@ import { Storage } from '../config/storage.js';
 import { recordStartupEvent } from '../utils/startupEventSink.js';
 import {
   collectResidentMemoryBodies,
+  formatMicrocompactionLog,
   microcompactHistory,
   type MicrocompactMeta,
   type MicrocompactOptions,
@@ -3841,8 +3842,9 @@ export class LlmClient {
       const projectRoot = this.config.getProjectRoot();
       const targetDir = this.config.getTargetDir?.() ?? projectRoot;
       const owner = this.config.getProjectMemoryOwner?.();
+      const history = this.getHistoryShallow();
       const mcResult = microcompactHistory(
-        this.getHistoryShallow(),
+        history,
         lastCompletionTimestamp,
         this.config.getClearContextOnIdle(),
         {
@@ -3858,6 +3860,9 @@ export class LlmClient {
       const m = mcResult.meta;
       const changed = m.tokensSaved > 0;
       if (changed) {
+        this.config
+          .getChatRecordingService()
+          ?.recordMicrocompaction(history, mcResult.history);
         // setHistory conservatively clears loaded-skill tracking.
         this.getChat().setHistory(
           mcResult.history,
@@ -3873,34 +3878,7 @@ export class LlmClient {
           );
         }
       }
-      if (m.triggerReason === 'size') {
-        const pendingNote =
-          m.pendingToolResultChars && m.pendingToolResultChars > 0
-            ? ` (+${m.pendingToolResultChars} pending)`
-            : '';
-        const virtualAfter =
-          (m.toolResultCharsAfter ?? 0) + (m.pendingToolResultChars ?? 0);
-        const targetNote =
-          m.toolResultsLowWatermark !== undefined
-            ? `, target ${m.toolResultsLowWatermark}` +
-              (virtualAfter > m.toolResultsLowWatermark
-                ? ' (soft-exceeded)'
-                : '')
-            : '';
-        debugLogger.info(
-          `[TOOL-RESULT MC] tool result chars ${m.toolResultCharsBefore} > ` +
-            `${m.toolResultsTotalCharsThreshold}, cleared ${m.toolsCleared} ` +
-            `tool result(s) (~${m.tokensSaved} tokens), history now ` +
-            `${m.toolResultCharsAfter}${pendingNote}${targetNote}, kept ` +
-            `${m.toolsKept} tool result(s)`,
-        );
-      } else {
-        debugLogger.info(
-          `[TIME-BASED MC] gap ${m.gapMinutes}min > ${m.thresholdMinutes}min, ` +
-            `cleared ${m.toolsCleared} tool result(s) + ${m.mediaCleared} media (~${m.tokensSaved} tokens), ` +
-            `kept ${m.toolsKept} tool / ${m.mediaKept} media`,
-        );
-      }
+      debugLogger.info(formatMicrocompactionLog(m));
       return changed;
     } catch (err) {
       debugLogger.error(

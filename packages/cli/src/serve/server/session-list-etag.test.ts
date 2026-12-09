@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import request from 'supertest';
@@ -13,6 +14,7 @@ import {
   SessionOrganizationService,
   SessionService,
   Storage,
+  WORKTREE_SESSION_FILE,
   createWorktreeSessionMarkerExclusive,
   sessionArtifactSummarySidecarPath,
   writeSessionArtifactSummarySidecar,
@@ -30,9 +32,12 @@ import {
   getPersistedSessionListCacheVersions,
 } from './session-list.js';
 import {
+  captureSessionListEtagBefore,
   clearSessionListEtagCache,
   matchesIfNoneMatch,
+  recordSessionListResponseEtag,
   resolveUsePersistedForSessionList,
+  tryFastSessionListNotModified,
 } from './session-list-etag.js';
 
 describe('matchesIfNoneMatch', () => {
@@ -723,48 +728,244 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     }
   });
 
-  it('isolates fast-path ETag entries across size, sortBy, view, and archiveState query options', async () => {
-    await writeTranscript(sessionA, 'alpha', '2026-06-01T00:01:00.000Z');
-    await writeTranscript(sessionB, 'beta', '2026-06-01T00:02:00.000Z');
+  it('isolates fast-path ETag entries across every query key field (size, cursor, archiveState, view, group, sortBy, parentSessionId, sourceType, sourceId, conversationKind)', async () => {
+    const sessionC = '550e8400-e29b-41d4-a716-446655440503';
+    const tOldMtime = new Date('2026-06-01T00:01:00.000Z');
+    const tMidMtime = new Date('2026-06-01T00:02:00.000Z');
+    const tNewMtime = new Date('2026-06-01T00:03:00.000Z');
+
+    // sessionA: older mtime, NEWEST lastUserPromptAt, sourceType=channel, sourceId=src-a
+    await fs.mkdir(chatsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(chatsDir, `${sessionA}.jsonl`),
+      [
+        JSON.stringify({
+          uuid: `${sessionA}-u1`,
+          parentUuid: null,
+          sessionId: sessionA,
+          timestamp: '2026-06-01T00:10:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'alpha newest prompt' }] },
+          cwd: workspaceCwd,
+        }),
+        JSON.stringify({
+          uuid: `${sessionA}-src`,
+          parentUuid: `${sessionA}-u1`,
+          sessionId: sessionA,
+          timestamp: '2026-06-01T00:10:01.000Z',
+          type: 'system',
+          subtype: 'session_source',
+          systemPayload: { sourceType: 'channel', sourceId: 'src-a' },
+          cwd: workspaceCwd,
+        }),
+      ].join('\n') + '\n',
+    );
+    await fs.utimes(
+      path.join(chatsDir, `${sessionA}.jsonl`),
+      tOldMtime,
+      tOldMtime,
+    );
+
+    // sessionB: middle mtime, older prompt, sourceType=channel, sourceId=src-b, parentSessionId=sessionA
+    await fs.writeFile(
+      path.join(chatsDir, `${sessionB}.jsonl`),
+      [
+        JSON.stringify({
+          uuid: `${sessionB}-u1`,
+          parentUuid: null,
+          sessionId: sessionB,
+          timestamp: '2026-06-01T00:02:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'beta child session' }] },
+          cwd: workspaceCwd,
+        }),
+        JSON.stringify({
+          uuid: `${sessionB}-parent`,
+          parentUuid: `${sessionB}-u1`,
+          sessionId: sessionB,
+          timestamp: '2026-06-01T00:02:01.000Z',
+          type: 'system',
+          subtype: 'parent_session',
+          systemPayload: { parentSessionId: sessionA },
+          cwd: workspaceCwd,
+        }),
+        JSON.stringify({
+          uuid: `${sessionB}-src`,
+          parentUuid: `${sessionB}-parent`,
+          sessionId: sessionB,
+          timestamp: '2026-06-01T00:02:02.000Z',
+          type: 'system',
+          subtype: 'session_source',
+          systemPayload: { sourceType: 'channel', sourceId: 'src-b' },
+          cwd: workspaceCwd,
+        }),
+      ].join('\n') + '\n',
+    );
+    await fs.utimes(
+      path.join(chatsDir, `${sessionB}.jsonl`),
+      tMidMtime,
+      tMidMtime,
+    );
+
+    // sessionC: newest mtime, oldest prompt, ungrouped top-level CLI session
+    await writeTranscript(
+      sessionC,
+      'gamma newest mtime',
+      '2026-06-01T00:01:00.000Z',
+    );
+    await fs.utimes(
+      path.join(chatsDir, `${sessionC}.jsonl`),
+      tNewMtime,
+      tNewMtime,
+    );
+
+    const orgService = Storage.runWithResolvedRuntimeBaseDir(
+      runtimeBaseDir,
+      () => new SessionOrganizationService(workspaceCwd),
+    );
+    const grp = await orgService.createGroup({
+      name: 'Group A',
+      color: 'blue',
+    });
+    await orgService.updateSessionOrganization(sessionA, { groupId: grp.id });
     await new Promise((r) => setTimeout(r, 80));
 
     const { get } = makeApp();
     const base = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions`;
 
-    const defaultPage = await get(`${base}?size=20`).expect(200);
-    const defaultEtag = defaultPage.headers['etag'] as string;
+    async function settleFastEtag(query: string): Promise<{
+      etag: string;
+      body: { sessions: Array<{ sessionId: string }>; nextCursor?: string };
+    }> {
+      const first = await get(`${base}?${query}`).expect(200);
+      const etag = first.headers['etag'] as string;
+      await new Promise((r) => setTimeout(r, 80));
+      await get(`${base}?${query}`).set('If-None-Match', etag).expect(304);
+      await new Promise((r) => setTimeout(r, 80));
+      // Confirm fast-304 cache entry is actively armed before testing variants.
+      const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
+      try {
+        await get(`${base}?${query}`).set('If-None-Match', etag).expect(304);
+        expect(lookupSpy).not.toHaveBeenCalled();
+      } finally {
+        lookupSpy.mockRestore();
+      }
+      return { etag, body: first.body };
+    }
 
-    // Settle fast ETag entry for `?size=20`.
-    await new Promise((r) => setTimeout(r, 80));
-    await get(`${base}?size=20`).set('If-None-Match', defaultEtag).expect(304);
+    const size1Page = await settleFastEtag('size=1');
+    expect(size1Page.body.nextCursor).toBeDefined();
 
-    // Distinct query parameters must never hit the `?size=20` fast 304 entry.
-    const size1 = await get(`${base}?size=1`)
-      .set('If-None-Match', defaultEtag)
-      .expect(200);
-    expect(size1.body.sessions).toHaveLength(1);
-    expect(size1.headers['etag']).not.toBe(defaultEtag);
+    // Table-driven single-field isolation: each pair differs in ONLY the named
+    // field while reusing the baseline's actively-settled ETag. Dropping that
+    // field from buildFastEtagCacheKey causes a false 304 here.
+    const singleFieldCases: Array<{
+      field: string;
+      baselineQuery: string;
+      variantQuery: string;
+    }> = [
+      {
+        field: 'size',
+        baselineQuery: 'size=20',
+        variantQuery: 'size=1',
+      },
+      {
+        field: 'cursor',
+        baselineQuery: 'size=1',
+        variantQuery: `size=1&cursor=${encodeURIComponent(size1Page.body.nextCursor!)}`,
+      },
+      {
+        field: 'archiveState',
+        baselineQuery: 'size=20',
+        variantQuery: 'size=20&archiveState=archived',
+      },
+      {
+        field: 'view',
+        baselineQuery: 'size=20',
+        variantQuery: 'size=20&view=organized',
+      },
+      {
+        field: 'group',
+        baselineQuery: 'view=organized&size=20',
+        variantQuery: `view=organized&size=20&group=${encodeURIComponent(grp.id)}`,
+      },
+      {
+        // R3-19: baseline is organized without sortBy; variant adds ONLY sortBy
+        // and reverses order (sessionA has older mtime but newer prompt time).
+        field: 'sortBy',
+        baselineQuery: 'view=organized&size=20',
+        variantQuery: 'view=organized&size=20&sortBy=lastUserPromptAt',
+      },
+      {
+        field: 'parentSessionId',
+        baselineQuery: 'size=20',
+        variantQuery: `size=20&parentSessionId=${encodeURIComponent(sessionA)}`,
+      },
+      {
+        field: 'sourceType',
+        baselineQuery: 'size=20',
+        variantQuery: 'size=20&sourceType=channel',
+      },
+      {
+        field: 'sourceId',
+        baselineQuery: 'size=20&sourceType=channel&sourceId=src-a',
+        variantQuery: 'size=20&sourceType=channel&sourceId=src-b',
+      },
+    ];
 
-    const archived = await get(`${base}?archiveState=archived&size=20`)
-      .set('If-None-Match', defaultEtag)
-      .expect(200);
-    expect(archived.body.sessions).toHaveLength(0);
-    expect(archived.headers['etag']).not.toBe(defaultEtag);
+    const settledCache = new Map<string, string>();
+    for (const tc of singleFieldCases) {
+      let baseEtag = settledCache.get(tc.baselineQuery);
+      if (baseEtag === undefined) {
+        baseEtag = (await settleFastEtag(tc.baselineQuery)).etag;
+        settledCache.set(tc.baselineQuery, baseEtag);
+      }
+      const res = await get(`${base}?${tc.variantQuery}`)
+        .set('If-None-Match', baseEtag)
+        .expect(200);
+      expect(res.headers['etag'], `field=${tc.field}`).not.toBe(baseEtag);
+    }
 
-    const organized = await get(`${base}?view=organized&size=20`)
-      .set('If-None-Match', defaultEtag)
-      .expect(200);
-    expect(organized.body.sessions).toHaveLength(2);
-
-    const sorted = await get(
-      `${base}?view=organized&sortBy=lastUserPromptAt&size=20`,
-    )
-      .set('If-None-Match', defaultEtag)
-      .expect(200);
-    expect(sorted.body.sessions).toHaveLength(2);
+    // Programmatic-only field `conversationKind`: must also isolate cache keys.
+    const versions = getPersistedSessionListCacheVersions({
+      runtimeBaseDir,
+      workspaceCwd,
+      archiveState: 'active',
+    });
+    expect(versions).toBeDefined();
+    const baseCtx = {
+      bridge,
+      workspaceCwd,
+      runtimeBaseDir,
+      worktreeRoot: undefined,
+      usePersisted: true,
+      liveOnly: false,
+      mergeLive: true,
+      allowSidecarWrite: true,
+      options: { size: 20 },
+    };
+    const capture = await captureSessionListEtagBefore(baseCtx);
+    const progEtag = 'W/"sl-0123456789abcdef01234567"';
+    await recordSessionListResponseEtag(
+      baseCtx,
+      capture,
+      { sessions: [] },
+      progEtag,
+      [],
+      versions,
+    );
+    expect(await tryFastSessionListNotModified(progEtag, baseCtx)).toBe(
+      progEtag,
+    );
+    expect(
+      await tryFastSessionListNotModified(progEtag, {
+        ...baseCtx,
+        options: { size: 20, conversationKind: 'standalone-top-level' },
+      }),
+    ).toBeUndefined();
   });
 
-  it('expires memoized fast 304 entries after UNWATCHED_ETAG_MAX_AGE_MS when no healthy watcher is active', async () => {
+  it('expires memoized fast 304 entries after UNWATCHED_ETAG_MAX_AGE_MS only when no healthy watcher is active (R3-21)', async () => {
     await writeTranscript(sessionA, 'unwatched ttl test');
     await new Promise((r) => setTimeout(r, 80));
 
@@ -785,28 +986,40 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     });
     expect(versions).toBeDefined();
 
-    // Simulate an unwatched slot (e.g. darwin or watcher fallback) via
-    // peekFreshVersion while keeping Date.now controllable.
     const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
-    const peekSpy = vi
-      .spyOn(PersistedSessionListCache.prototype, 'peekFreshVersion')
-      .mockResolvedValue({
+    const peekSpy = vi.spyOn(
+      PersistedSessionListCache.prototype,
+      'peekFreshVersion',
+    );
+    const baseNow = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow + 500);
+
+    try {
+      // 1. Healthy watcher: stays armed on fast 304 well past 2,000 ms (R3-21).
+      peekSpy.mockResolvedValue({
+        contentVersion: versions!.contentVersion,
+        sidecarVersion: versions!.sidecarVersion,
+        hasHealthyWatcher: true,
+        recordedAt: versions!.recordedAt,
+      });
+      nowSpy.mockReturnValue(baseNow + 10_000);
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+
+      // 2. Unwatched slot within 2,000 ms window -> fast 304 still hits.
+      peekSpy.mockResolvedValue({
         contentVersion: versions!.contentVersion,
         sidecarVersion: versions!.sidecarVersion,
         hasHealthyWatcher: false,
         recordedAt: versions!.recordedAt,
       });
-    const baseNow = Date.now();
-    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow + 500);
-
-    try {
-      // Within 2,000 ms unwatched window -> pre-scan fast 304 skips lookup.
+      nowSpy.mockReturnValue(baseNow + 500);
       lookupSpy.mockClear();
       await get(url).set('If-None-Match', etag).expect(304);
       expect(lookupSpy).not.toHaveBeenCalled();
 
-      // Once >= 2,000 ms has elapsed -> unwatched fast 304 expires and falls
-      // back to PersistedSessionListCache.lookup.
+      // 3. Unwatched slot once >= 2,000 ms elapsed -> expires and falls back to lookup.
       nowSpy.mockReturnValue(baseNow + 2_500);
       lookupSpy.mockClear();
       await get(url).set('If-None-Match', etag).expect(304);
@@ -814,6 +1027,575 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     } finally {
       nowSpy.mockRestore();
       peekSpy.mockRestore();
+      lookupSpy.mockRestore();
+    }
+  });
+
+  it('caps fastEtagEntries at 256 entries and evicts the least-recently-used entry (R3-22)', async () => {
+    await writeTranscript(sessionA, 'lru cap test');
+    await new Promise((r) => setTimeout(r, 80));
+
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?size=20`;
+    const initial = await get(url).expect(200);
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url)
+      .set('If-None-Match', initial.headers['etag'] as string)
+      .expect(304);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const versions = getPersistedSessionListCacheVersions({
+      runtimeBaseDir,
+      workspaceCwd,
+      archiveState: 'active',
+    });
+    expect(versions).toBeDefined();
+
+    // Clear the settled route entry so the 256-slot budget starts clean.
+    clearSessionListEtagCache();
+
+    const makeCtx = (cursor: string) => ({
+      bridge,
+      workspaceCwd,
+      runtimeBaseDir,
+      worktreeRoot: undefined,
+      usePersisted: true,
+      liveOnly: false,
+      mergeLive: true,
+      allowSidecarWrite: true,
+      options: { size: 20, cursor },
+    });
+    const etagFor = (i: number) => `W/"sl-${String(i).padStart(24, '0')}"`;
+
+    // Fill all 256 slots (c-0 .. c-255).
+    for (let i = 0; i < 256; i += 1) {
+      const ctx = makeCtx(`c-${i}`);
+      const capture = await captureSessionListEtagBefore(ctx);
+      await recordSessionListResponseEtag(
+        ctx,
+        capture,
+        { sessions: [] },
+        etagFor(i),
+        [],
+        versions,
+      );
+    }
+
+    // Re-touch c-0 so LRU recency moves c-0 to the tail and c-1 becomes oldest.
+    expect(
+      await tryFastSessionListNotModified(etagFor(0), makeCtx('c-0')),
+    ).toBe(etagFor(0));
+
+    // Inserting the 257th distinct key (c-256) must evict c-1 (LRU), keep c-0
+    // (recently refreshed), and retain c-256.
+    const ctx256 = makeCtx('c-256');
+    const cap256 = await captureSessionListEtagBefore(ctx256);
+    await recordSessionListResponseEtag(
+      ctx256,
+      cap256,
+      { sessions: [] },
+      etagFor(256),
+      [],
+      versions,
+    );
+
+    expect(
+      await tryFastSessionListNotModified(etagFor(1), makeCtx('c-1')),
+    ).toBeUndefined();
+    expect(
+      await tryFastSessionListNotModified(etagFor(0), makeCtx('c-0')),
+    ).toBe(etagFor(0));
+    expect(await tryFastSessionListNotModified(etagFor(256), ctx256)).toBe(
+      etagFor(256),
+    );
+  });
+
+  it('reuses orgStamp across fast-304 misses (<=2 org stats) and skips peekFreshVersion on live/org misses', async () => {
+    await writeTranscript(sessionA, 'org stat reuse test');
+    await new Promise((r) => setTimeout(r, 80));
+
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&size=20`;
+    const initial = await get(url).expect(200);
+    const etag1 = initial.headers['etag'] as string;
+
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', etag1).expect(304);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const orgStorePath = Storage.runWithResolvedRuntimeBaseDir(
+      runtimeBaseDir,
+      () => new SessionOrganizationService(workspaceCwd).getStorePath(),
+    );
+    const orgService = Storage.runWithResolvedRuntimeBaseDir(
+      runtimeBaseDir,
+      () => new SessionOrganizationService(workspaceCwd),
+    );
+    const fsPromisesObj = (await import('node:fs')).promises;
+    const realStat = fsPromisesObj.stat.bind(fsPromisesObj);
+    let orgStatCalls = 0;
+    const statSpy = vi
+      .spyOn(fsPromisesObj, 'stat')
+      .mockImplementation(async (targetPath, ...rest) => {
+        if (String(targetPath) === orgStorePath) {
+          orgStatCalls += 1;
+        }
+        return realStat(targetPath, ...rest);
+      });
+    const peekSpy = vi.spyOn(
+      PersistedSessionListCache.prototype,
+      'peekFreshVersion',
+    );
+
+    try {
+      // 1. Org-store mutation miss: orgStore stat'd at most 2x (reused in
+      // capture, checked once in record), and peekFreshVersion skipped (0x).
+      await orgService.updateSessionOrganization(sessionA, { isPinned: true });
+      orgStatCalls = 0;
+      peekSpy.mockClear();
+      const afterPin = await get(url).set('If-None-Match', etag1).expect(200);
+      expect(orgStatCalls).toBeLessThanOrEqual(2);
+      expect(peekSpy).not.toHaveBeenCalled();
+      const etag2 = afterPin.headers['etag'] as string;
+
+      // 2. Live-session mutation miss: sync liveFingerprint short-circuits
+      // before orgStore stat and peekFreshVersion in tryFast.
+      liveSessions = [
+        {
+          sessionId: 'live-only-stat-test',
+          cwd: workspaceCwd,
+          title: 'Live session',
+          createdAt: '2026-06-01T00:15:00.000Z',
+          updatedAt: '2026-06-01T00:15:00.000Z',
+        } as unknown as BridgeSessionSummary,
+      ];
+      orgStatCalls = 0;
+      peekSpy.mockClear();
+      await get(url).set('If-None-Match', etag2).expect(200);
+      expect(orgStatCalls).toBeLessThanOrEqual(2);
+      expect(peekSpy).not.toHaveBeenCalled();
+    } finally {
+      statSpy.mockRestore();
+      peekSpy.mockRestore();
+    }
+  });
+
+  it('validates worktree markers concurrently on 304 and uses settled lstat stamps on subsequent checks while catching rewrites/removals (issue #19594)', async () => {
+    const wtRoot = path.join(workspaceCwd, '.qwen', 'worktrees');
+    await fs.mkdir(wtRoot, { recursive: true });
+    const count = 10;
+    const sids: string[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const sid = `550e8400-e29b-41d4-a716-4466554406${String(i).padStart(2, '0')}`;
+      sids.push(sid);
+      await writeTranscript(sid, `wt ${i}`);
+      const wtPath = path.join(wtRoot, `slug-${i}`);
+      await fs.mkdir(wtPath, { recursive: true });
+      await createWorktreeSessionMarkerExclusive(wtPath, sid);
+      await writeWorktreeSession(path.join(chatsDir, `${sid}.worktree.json`), {
+        slug: `slug-${i}`,
+        worktreePath: wtPath,
+        worktreeBranch: `worktree/slug-${i}`,
+        originalCwd: workspaceCwd,
+        originalBranch: 'main',
+        worktreeBase: '0'.repeat(40),
+        originalHeadCommit: '0'.repeat(40),
+      });
+    }
+    // Let marker timestamps settle past the 50ms coarse FS tick window.
+    await new Promise((r) => setTimeout(r, 80));
+
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&size=50`;
+    const initial = await get(url).expect(200);
+    const etag = initial.headers['etag'] as string;
+    expect(etag).toMatch(/^W\/"sl-/);
+    // Warm past the initial prompt-time sidecar write + coarse clock tick so
+    // fast-path ETag is recorded on a settled catalog snapshot.
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', etag).expect(304);
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Clear and re-record cleanly once prompt-time sidecars have settled so the
+    // very next conditional request exercises the 1st fast-304 pass (cold
+    // markerStamp) and the following one exercises the 2nd pass (cached stamp).
+    clearSessionListEtagCache();
+    const settled = await get(url).expect(200);
+    const settledEtag = settled.headers['etag'] as string;
+
+    const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
+    const origLstat = fs.lstat;
+    let inFlightLstat = 0;
+    let maxConcurrentLstat = 0;
+    let markerLstatCalls = 0;
+    const lstatSpy = vi
+      .spyOn(fs, 'lstat')
+      .mockImplementation(async (p, ...rest) => {
+        if (String(p).endsWith(WORKTREE_SESSION_FILE)) {
+          markerLstatCalls += 1;
+          inFlightLstat += 1;
+          if (inFlightLstat > maxConcurrentLstat) {
+            maxConcurrentLstat = inFlightLstat;
+          }
+          try {
+            await new Promise((r) => setTimeout(r, 15));
+            return await origLstat(p, ...(rest as []));
+          } finally {
+            inFlightLstat -= 1;
+          }
+        }
+        return origLstat(p, ...(rest as []));
+      });
+
+    try {
+      // First 304 validates concurrently (maxConcurrentLstat > 1), doing preStat
+      // + postStat around readWorktreeSessionMarker (2*count lstats on default
+      // fsPromises) and populates settled marker stamps without calling lookup.
+      await get(url).set('If-None-Match', settledEtag).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+      expect(maxConcurrentLstat).toBeGreaterThan(1);
+      expect(markerLstatCalls).toBe(count * 2);
+
+      // Second 304 hits the lstat-stamp fast path: exactly 1 lstat per marker
+      // (no preStat/postStat/readWorktreeSessionMarker round-trip).
+      markerLstatCalls = 0;
+      await get(url).set('If-None-Match', settledEtag).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+      expect(markerLstatCalls).toBe(count);
+
+      // Rewriting a marker file with a foreign session ID must still invalidate
+      // fast 304 immediately even after markerStamp was cached.
+      const mutatedPath = path.join(wtRoot, 'slug-0', WORKTREE_SESSION_FILE);
+      await fs.writeFile(
+        mutatedPath,
+        '550e8400-e29b-41d4-a716-446655449999\n',
+        'utf-8',
+      );
+      const afterRewrite = await get(url)
+        .set('If-None-Match', settledEtag)
+        .expect(200);
+      expect(afterRewrite.headers['etag']).not.toBe(settledEtag);
+
+      // R1-6: Unsettled marker timestamps (inside the 50ms coarse FS clock
+      // window, pinned deterministically by setting mtime slightly ahead of
+      // Date.now()) must NOT be cached into markerStamp, so consecutive 304
+      // checks still run full two-pass lstat validation instead of the 1-lstat
+      // shortcut.
+      await fs.writeFile(mutatedPath, `${sids[0]}\n`, 'utf-8');
+      const futureSec = (Date.now() + 10_000) / 1000;
+      for (let i = 0; i < count; i += 1) {
+        await fs.utimes(
+          path.join(wtRoot, `slug-${i}`, WORKTREE_SESSION_FILE),
+          futureSec,
+          futureSec,
+        );
+      }
+      clearSessionListEtagCache();
+      const unsettled = await get(url).expect(200);
+      const unsettledEtag = unsettled.headers['etag'] as string;
+      markerLstatCalls = 0;
+      await get(url).set('If-None-Match', unsettledEtag).expect(304);
+      expect(markerLstatCalls).toBe(count * 2);
+      markerLstatCalls = 0;
+      await get(url).set('If-None-Match', unsettledEtag).expect(304);
+      expect(markerLstatCalls).toBe(count * 2);
+    } finally {
+      lstatSpy.mockRestore();
+      lookupSpy.mockRestore();
+    }
+  });
+
+  it('memoizes fast 304 for pages containing removed worktrees and invalidates on snapshot, twin, checkout, or parent-symlink changes (issue #19594)', async () => {
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: workspaceCwd });
+    const wtRoot = path.join(workspaceCwd, '.qwen', 'worktrees');
+    await fs.mkdir(wtRoot, { recursive: true });
+    const remSid = '550e8400-e29b-41d4-a716-446655440701';
+    const remArchiveKey = `${remSid}.1700000000000.1234.worktree-snapshot.tar.gz`;
+    const remMetaKey = `${remSid}.1700000000000.1234.worktree-snapshot.json`;
+    const remWtPath = path.join(wtRoot, 'removed-slug');
+    const makeMeta = () =>
+      JSON.stringify({
+        version: 2,
+        sessionId: remSid,
+        slug: 'removed-slug',
+        baseCommit: '0'.repeat(40),
+        headCommit: '0'.repeat(40),
+        branch: '',
+        dirty: { tracked: 0, untracked: 0, deleted: [] },
+        createdAt: 1700000000000,
+      });
+
+    await writeTranscript(remSid, 'removed worktree session');
+    await fs.writeFile(path.join(chatsDir, remArchiveKey), 'fake-tar-gz');
+    await fs.writeFile(path.join(chatsDir, remMetaKey), makeMeta());
+    await writeWorktreeSession(path.join(chatsDir, `${remSid}.worktree.json`), {
+      slug: 'removed-slug',
+      worktreePath: remWtPath,
+      worktreeBranch: 'worktree/removed-slug',
+      originalCwd: workspaceCwd,
+      workspaceCwd,
+      originalBranch: 'main',
+      worktreeBase: '0'.repeat(40),
+      originalHeadCommit: '0'.repeat(40),
+      worktreeRemoved: { archiveKey: remArchiveKey },
+    });
+    await new Promise((r) => setTimeout(r, 80));
+
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&size=20`;
+    const cold = await get(url).expect(200);
+    expect(cold.body.sessions[0]?.worktree?.worktreeRemoved?.archiveKey).toBe(
+      remArchiveKey,
+    );
+    expect(cold.body.sessions[0]?.worktree?.canRestore).toBe(true);
+    const etag1 = cold.headers['etag'] as string;
+    // Settle past the initial prompt-time sidecar write on first cold list.
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', etag1).expect(304);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
+    try {
+      // Steady-state conditional request hits fast 304 without touching lookup.
+      await get(url).set('If-None-Match', etag1).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+
+      // 1. Creating an archived twin in archived chats flips canRestore false
+      // and must invalidate fast 304.
+      const archivedDir = Storage.runWithResolvedRuntimeBaseDir(
+        runtimeBaseDir,
+        () =>
+          new SessionService(workspaceCwd).getChatsDirForArchiveState(
+            'archived',
+          ),
+      );
+      await fs.mkdir(archivedDir, { recursive: true });
+      await fs.writeFile(path.join(archivedDir, `${remSid}.jsonl`), '{}\n');
+      const afterTwin = await get(url).set('If-None-Match', etag1).expect(200);
+      expect(afterTwin.body.sessions[0]?.worktree?.canRestore).toBe(false);
+      const etag2 = afterTwin.headers['etag'] as string;
+      expect(etag2).not.toBe(etag1);
+
+      // Remove the archived twin, wait past the 50ms coarse FS tick on chats/
+      // (created by mkdir(chats/archive)), and re-warm fast 304.
+      await fs.unlink(path.join(archivedDir, `${remSid}.jsonl`));
+      await new Promise((r) => setTimeout(r, 80));
+      const restoredCanRestore = await get(url)
+        .set('If-None-Match', etag2)
+        .expect(200);
+      expect(restoredCanRestore.body.sessions[0]?.worktree?.canRestore).toBe(
+        true,
+      );
+      const etag3 = restoredCanRestore.headers['etag'] as string;
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag3).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+
+      // 1b (R1-3): An out-of-tree hardlink to the snapshot archive raises
+      // nlink 1 -> 2 without touching chats/ or chats/archive/ directory
+      // entries; the fast path must re-validate the memoized pair stamps and
+      // return 200 with canRestore=false.
+      const outOfTreeLink = path.join(tmpRoot, 'out-of-tree-backup.tar.gz');
+      await fs.link(path.join(chatsDir, remArchiveKey), outOfTreeLink);
+      try {
+        lookupSpy.mockClear();
+        const afterHardlink = await get(url)
+          .set('If-None-Match', etag3)
+          .expect(200);
+        expect(lookupSpy).toHaveBeenCalled();
+        expect(afterHardlink.body.sessions[0]?.worktree?.canRestore).toBe(
+          false,
+        );
+      } finally {
+        await fs.unlink(outOfTreeLink);
+      }
+      const afterHardlinkRemoved = await get(url).expect(200);
+      expect(afterHardlinkRemoved.body.sessions[0]?.worktree?.canRestore).toBe(
+        true,
+      );
+      const etag3b = afterHardlinkRemoved.headers['etag'] as string;
+      await new Promise((r) => setTimeout(r, 80));
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag3b).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+
+      // 2. Deleting the snapshot archive in chats/ flips canRestore false and
+      // invalidates fast 304.
+      await fs.unlink(path.join(chatsDir, remArchiveKey));
+      await new Promise((r) => setTimeout(r, 80));
+      const afterSnapshotDelete = await get(url)
+        .set('If-None-Match', etag3b)
+        .expect(200);
+      expect(afterSnapshotDelete.body.sessions[0]?.worktree?.canRestore).toBe(
+        false,
+      );
+      const etag4 = afterSnapshotDelete.headers['etag'] as string;
+      // Let lastDirMutationAt recorded during the post-unlink reconcile settle.
+      await new Promise((r) => setTimeout(r, 80));
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag4).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+
+      // 3 (R1-7). Reappearing directory at worktree.path invalidates fast 304
+      // (even if the response body happens to stay 304 via full recompute,
+      // lookup must run and response status must not be an error).
+      await fs.mkdir(remWtPath, { recursive: true });
+      lookupSpy.mockClear();
+      const afterReappear = await get(url).set('If-None-Match', etag4);
+      expect([200, 304]).toContain(afterReappear.status);
+      expect(lookupSpy).toHaveBeenCalled();
+      await fs.rm(remWtPath, { recursive: true, force: true });
+
+      // 4. Replacing .qwen/worktrees with a symlink invalidates fast 304.
+      await fs.writeFile(path.join(chatsDir, remArchiveKey), 'fake-tar-gz');
+      await new Promise((r) => setTimeout(r, 80));
+      const beforeSymlink = await get(url).expect(200);
+      expect(beforeSymlink.body.sessions[0]?.worktree?.canRestore).toBe(true);
+      const etag5 = beforeSymlink.headers['etag'] as string;
+      await new Promise((r) => setTimeout(r, 80));
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag5).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+
+      const gitDirTarget = path.join(workspaceCwd, '.git');
+      await fs.rm(wtRoot, { recursive: true, force: true });
+      await fs.symlink(gitDirTarget, wtRoot);
+      lookupSpy.mockClear();
+      const afterSymlink = await get(url)
+        .set('If-None-Match', etag5)
+        .expect(200);
+      expect(lookupSpy).toHaveBeenCalled();
+      expect(afterSymlink.body.sessions[0]?.worktree?.canRestore).toBe(false);
+
+      // 4b. Moving an ancestor (.qwen) into .git and symlinking it back
+      // preserves .qwen/worktrees dev/ino/mode on lstat, so realpath must
+      // invalidate fast 304 and flip canRestore to false.
+      await fs.unlink(wtRoot);
+      await fs.mkdir(wtRoot, { recursive: true });
+      await new Promise((r) => setTimeout(r, 80));
+      const beforeAncestorMove = await get(url).expect(200);
+      expect(beforeAncestorMove.body.sessions[0]?.worktree?.canRestore).toBe(
+        true,
+      );
+      const etag5b = beforeAncestorMove.headers['etag'] as string;
+      await new Promise((r) => setTimeout(r, 80));
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag5b).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+
+      const qwenDir = path.join(workspaceCwd, '.qwen');
+      const relocatedQwenDir = path.join(
+        workspaceCwd,
+        '.git',
+        'relocated-qwen',
+      );
+      await fs.rename(qwenDir, relocatedQwenDir);
+      await fs.symlink(relocatedQwenDir, qwenDir);
+      lookupSpy.mockClear();
+      const afterAncestorSymlink = await get(url)
+        .set('If-None-Match', etag5b)
+        .expect(200);
+      expect(lookupSpy).toHaveBeenCalled();
+      expect(afterAncestorSymlink.body.sessions[0]?.worktree?.canRestore).toBe(
+        false,
+      );
+      await fs.unlink(qwenDir);
+      await fs.rename(relocatedQwenDir, qwenDir);
+
+      // 5. Fail-closed control: when active canRestore relies on an interrupted
+      // two-phase snapshot move (hardlinked twin across chats/archive and chats/),
+      // fast 304 memoization is skipped — first with meta already moved, then
+      // with BOTH pair files present in chats/ at nlink === 2n (isolating the
+      // nlink === 1n guard alone).
+      await fs.link(
+        path.join(chatsDir, remArchiveKey),
+        path.join(archivedDir, remArchiveKey),
+      );
+      await fs.rename(
+        path.join(chatsDir, remMetaKey),
+        path.join(archivedDir, remMetaKey),
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      const interrupted = await get(url).expect(200);
+      expect(interrupted.body.sessions[0]?.worktree?.canRestore).toBe(true);
+      const etagInterrupted = interrupted.headers['etag'] as string;
+      await new Promise((r) => setTimeout(r, 80));
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etagInterrupted).expect(304);
+      expect(lookupSpy).toHaveBeenCalled();
+
+      // 5b. Isolate the nlink === 1n guard: both archive and meta exist in
+      // chats/, but both are hardlinked twins (nlink === 2n) with chats/archive/.
+      await fs.link(
+        path.join(archivedDir, remMetaKey),
+        path.join(chatsDir, remMetaKey),
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      const bothTwins = await get(url).expect(200);
+      expect(bothTwins.body.sessions[0]?.worktree?.canRestore).toBe(true);
+      const etagBothTwins = bothTwins.headers['etag'] as string;
+      await new Promise((r) => setTimeout(r, 80));
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etagBothTwins).expect(304);
+      expect(lookupSpy).toHaveBeenCalled();
+
+      // 5c. When canRestore is false because a corrupt same-key snapshot sits
+      // in chats/archive, skip fast-304 memoization so an in-place repair (no
+      // directory mtime change) cannot be masked by a stale 304.
+      await fs.unlink(path.join(chatsDir, remMetaKey));
+      await fs.writeFile(path.join(archivedDir, remMetaKey), '{corrupt');
+      await new Promise((r) => setTimeout(r, 80));
+      const corruptInArchive = await get(url).expect(200);
+      expect(corruptInArchive.body.sessions[0]?.worktree?.canRestore).toBe(
+        false,
+      );
+      const etagCorrupt = corruptInArchive.headers['etag'] as string;
+      await new Promise((r) => setTimeout(r, 80));
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etagCorrupt).expect(304);
+      expect(lookupSpy).toHaveBeenCalled();
+
+      // 5d (R1-4): Transient read error (EIO) while both valid snapshot pair
+      // files exist in chats/ yields canRestore=false; fast-304 memoization
+      // must be skipped so the next conditional request self-heals to
+      // canRestore=true instead of sticking at 304.
+      await fs.unlink(path.join(archivedDir, remArchiveKey));
+      await fs.unlink(path.join(archivedDir, remMetaKey));
+      await fs.writeFile(path.join(chatsDir, remMetaKey), makeMeta());
+      await new Promise((r) => setTimeout(r, 80));
+      const origReadFile = fs.readFile;
+      let injectedEio = false;
+      const eioSpy = vi
+        .spyOn(fs, 'readFile')
+        .mockImplementation(async (filePath, ...rest) => {
+          if (
+            String(filePath) === path.join(chatsDir, remMetaKey) &&
+            !injectedEio
+          ) {
+            injectedEio = true;
+            const err = new Error('transient EIO') as NodeJS.ErrnoException;
+            err.code = 'EIO';
+            throw err;
+          }
+          return origReadFile(filePath, ...(rest as []));
+        });
+      let etagAfterEio: string;
+      try {
+        clearSessionListEtagCache();
+        const transientRes = await get(url).expect(200);
+        expect(injectedEio).toBe(true);
+        expect(transientRes.body.sessions[0]?.worktree?.canRestore).toBe(false);
+        etagAfterEio = transientRes.headers['etag'] as string;
+      } finally {
+        eioSpy.mockRestore();
+      }
+      lookupSpy.mockClear();
+      const healedRes = await get(url)
+        .set('If-None-Match', etagAfterEio)
+        .expect(200);
+      expect(lookupSpy).toHaveBeenCalled();
+      expect(healedRes.body.sessions[0]?.worktree?.canRestore).toBe(true);
+    } finally {
       lookupSpy.mockRestore();
     }
   });

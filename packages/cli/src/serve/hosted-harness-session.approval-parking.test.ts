@@ -39,6 +39,11 @@ import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/
 import { type ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import {
+  endInteractionSpan,
+  endToolBlockedOnUserSpan,
+  endToolSpan,
+} from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import * as approvalContinuation from './hosted-approval-continuation.js';
 import { isHostedDurableMcpOwner } from './hosted-mcp-session.js';
 import {
@@ -57,6 +62,10 @@ import {
 } from './hosted-tool-approval.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { isHostedConfigScopedOwner } from './hosted-hook-session.js';
+
+vi.mock('@qwen-code/qwen-code-core/telemetry/session-tracing.js', {
+  spy: true,
+});
 
 describe('idle suspension', () => {
   beforeEach(setupHostedTextSession);
@@ -1641,6 +1650,9 @@ describe('idle suspension', () => {
     state.wakeStamps.length = 0;
     state.approvalSelections.set(SESSION_ID, { mode: 'default', revision: 0 });
     const park = vi.spyOn(HostedApprovalWaiters.prototype, 'park');
+    vi.mocked(endInteractionSpan).mockClear();
+    vi.mocked(endToolBlockedOnUserSpan).mockClear();
+    vi.mocked(endToolSpan).mockClear();
     mockApprovalTurn();
     try {
       const server = await app(true, undefined, true, { idleSuspendMs: 150 });
@@ -1649,6 +1661,16 @@ describe('idle suspension', () => {
         timeout: 5000,
       });
       expect(park).toHaveBeenCalledOnce();
+      // The frozen wait never settles, so the park itself ends its spans.
+      expect(vi.mocked(endToolBlockedOnUserSpan).mock.calls).toEqual([
+        [expect.anything(), { decision: 'parked', source: 'system' }],
+      ]);
+      expect(vi.mocked(endToolSpan).mock.calls).toEqual([
+        [expect.anything(), undefined],
+      ]);
+      expect(vi.mocked(endInteractionSpan).mock.calls).toEqual([
+        ['ok', { promptId: PROMPT_ID }],
+      ]);
       await vi.waitFor(
         async () => {
           expect((await statusOf(server, clientId)).status).toBe(404);
@@ -1682,6 +1704,7 @@ describe('idle suspension', () => {
         timeout: 5000,
       });
       expect(park).toHaveBeenCalledTimes(2);
+      expect(endInteractionSpan).toHaveBeenCalledTimes(2);
       expect(state.wakeStamps[1]).toEqual(state.wakeStamps[0]);
       await vi.waitFor(
         async () => {

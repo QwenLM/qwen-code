@@ -482,7 +482,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   },
   session_shell_command: {
     standing: 'managed',
-    evidence: 'tool:run_shell_command',
+    evidence: 'surface:SESSION_USER_SHELL',
   },
   mcp_workspace_pool: NO_MANAGED_EQUIVALENT('no Managed MCP pool'),
   mcp_pool_restart: NO_MANAGED_EQUIVALENT('no Managed MCP pool'),

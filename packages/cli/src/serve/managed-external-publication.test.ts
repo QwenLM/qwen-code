@@ -284,6 +284,7 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       '/internal/managed-runtime/v2/publication:begin',
       '/internal/managed-runtime/v2/publication:read',
       '/internal/managed-runtime/v2/publication:renew',
+      '/internal/managed-runtime/v2/publication:ack',
       '/internal/managed-runtime/v2/publication:stop-drained',
     ]);
     expect(worker.ready.publication?.url).toBeDefined();
@@ -352,7 +353,13 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
         });
         expect(response.status).toBe(status);
         expect(response.headers.get('cache-control')).toBe('no-store');
-        expect(await response.text()).not.toContain(root);
+        const text = await response.text();
+        expect(text).not.toContain(root);
+        if (status === 409) {
+          expect(JSON.parse(text).code).toBe(
+            'managed_runtime_identity_conflict',
+          );
+        }
       }
       const response = await fetch(endpoint, { method: 'POST', headers, body });
       expect(response.status).toBe(200);
@@ -381,6 +388,39 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
         protocolVersion: 2,
         state: 'pending',
       });
+      const ackNoop = await fetch(
+        `${origin}/internal/managed-runtime/v2/publication:ack`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            protocolVersion: 2,
+            channelId,
+            acknowledged: { stdout: -1, stderr: -1 },
+          }),
+        },
+      );
+      expect(ackNoop.status).toBe(200);
+      expect(await ackNoop.json()).toEqual({
+        protocolVersion: 2,
+        acknowledged: true,
+      });
+      const ackFuture = await fetch(
+        `${origin}/internal/managed-runtime/v2/publication:ack`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            protocolVersion: 2,
+            channelId,
+            acknowledged: { stdout: 0, stderr: -1 },
+          }),
+        },
+      );
+      expect(ackFuture.status).toBe(409);
+      expect((await ackFuture.json()).code).toBe(
+        'managed_runtime_publication_closed',
+      );
     }
   });
 
@@ -525,7 +565,7 @@ describe.skipIf(process.platform === 'win32')(
           executable: process.execPath,
           args: [
             '-e',
-            'process.stdout.write(Buffer.alloc(70000, 255)); process.stderr.write(Buffer.from([0,192,255]));',
+            'process.stdout.write(Buffer.alloc(300000, 255)); process.stderr.write(Buffer.from([0,192,255]));',
           ],
           cwd: root,
           env: {},
@@ -547,8 +587,9 @@ describe.skipIf(process.platform === 'win32')(
         state: 'undrained',
         channels: [channelId],
       });
+      const finalSequences = { stdout: -1, stderr: -1 };
       for (const [streamId, expected] of [
-        ['stdout', Buffer.alloc(70000, 255)],
+        ['stdout', Buffer.alloc(300000, 255)],
         ['stderr', Buffer.from([0, 192, 255])],
       ] as const) {
         const chunks: Buffer[] = [];
@@ -563,7 +604,7 @@ describe.skipIf(process.platform === 'win32')(
           expect(response.state).toBe('ready');
           if (response.state !== 'ready')
             throw new Error('capture not settled');
-          expect(response.receipt.byteLength).toBeLessThanOrEqual(32 * 1024);
+          expect(response.receipt.byteLength).toBeLessThanOrEqual(256 * 1024);
           expect(
             await publication!.read(
               channelId,
@@ -574,13 +615,21 @@ describe.skipIf(process.platform === 'win32')(
           ).toEqual(response);
           chunks.push(Buffer.from(response.bytes, 'base64'));
           if (response.receipt.eof) {
-            await publication!.read(channelId, streamId, sequence, sequence);
+            finalSequences[streamId] = sequence;
             break;
           }
           sequence++;
         }
         expect(Buffer.concat(chunks)).toEqual(expected);
       }
+      expect(finalSequences).toEqual({ stdout: 1, stderr: 0 });
+      // Acknowledging past delivered fails closed; valid ack drains both streams in one call.
+      await expect(
+        publication!.ack(channelId, { stdout: 2, stderr: 0 }),
+      ).rejects.toThrow('publication is closed');
+      await publication!.ack(channelId, finalSequences);
+      // Replaying the same ack is idempotent.
+      await publication!.ack(channelId, finalSequences);
       // Empty buffers alone cannot prove physical drain without the executor ledger.
       expect(await publication!.stopDrained(executor)).toEqual({
         state: 'unknown',
@@ -658,6 +707,7 @@ describe.skipIf(process.platform === 'win32')(
         });
         const envelope = await sink.finalize('success', []);
         await publication!.finish(identity, envelope);
+        const lastSequences = { stdout: -1, stderr: -1 };
         for (const streamId of ['stdout', 'stderr'] as const) {
           let sequence = 0;
           for (;;) {
@@ -669,11 +719,28 @@ describe.skipIf(process.platform === 'win32')(
             );
             if (read.state !== 'ready') throw new Error('capture not ready');
             if (read.receipt.eof) {
-              await publication!.read(channelId, streamId, sequence, sequence);
+              lastSequences[streamId] = sequence;
               break;
             }
             sequence++;
           }
+        }
+        // Exercise both publication:ack and legacy re-read acknowledgement paths.
+        if (index % 2 === 0) {
+          await publication!.ack(channelId, lastSequences);
+        } else {
+          await publication!.read(
+            channelId,
+            'stdout',
+            lastSequences.stdout,
+            lastSequences.stdout,
+          );
+          await publication!.read(
+            channelId,
+            'stderr',
+            lastSequences.stderr,
+            lastSequences.stderr,
+          );
         }
         return { channelId, callRequest, callCaptureId };
       };
@@ -1078,6 +1145,7 @@ it.skipIf(process.platform === 'win32')(
     );
     const result = executor.statusV3(reference).result!;
     expect(result.capture?.captureStatus).toBe('complete');
+    const lastSequences = { stdout: -1, stderr: -1 };
     for (const streamId of ['stdout', 'stderr'] as const) {
       let sequence = 0;
       for (;;) {
@@ -1093,12 +1161,13 @@ it.skipIf(process.platform === 'win32')(
             'publication-witness',
           );
         if (read.receipt.eof) {
-          await publication.read(channelId, streamId, sequence, sequence);
+          lastSequences[streamId] = sequence;
           break;
         }
         sequence++;
       }
     }
+    await publication.ack(channelId, lastSequences);
     // This lane retires on the drained stop itself. Its worker holds no
     // control-plane credential, so no ACK ever reaches its journal and waiting
     // for one would refuse every close; the acknowledged EOF sequences above
@@ -1109,7 +1178,7 @@ it.skipIf(process.platform === 'win32')(
       proof: { digest: expect.any(String), byteLength: expect.any(Number) },
     });
     expect(await publication.stopDrained(executor)).toEqual(drained);
-    expect((await publication.read(channelId, 'stdout', 0, 1)).state).toBe(
+    expect((await publication.read(channelId, 'stdout', 0, 0)).state).toBe(
       'ready',
     );
     await expect(

@@ -4301,6 +4301,18 @@ send or publish a delivery result.
 
 Validation: `prompt` must be a non-empty array of objects. Other failures return `400` before reaching the bridge.
 
+To override follow-up suggestions for this prompt, send
+`"_meta": {"qwen.daemon.followupSuggestionCount": 3}` alongside `prompt`.
+The supported values are integers from `0` to `3`. The value `0` suppresses
+generation. The value `1` requests a single hint in `suggestion`, and `2` or
+`3` requests up to that many entries in `suggestions`. Counts `1`–`3` take
+precedence over `ui.enableFollowupSuggestions: false` for that turn. An omitted
+or unrecognized value falls back to workspace settings without an HTTP 400
+for the override. PLAN mode, cancelled turns, and other turn-level suppression
+rules still apply.
+Any result arrives asynchronously as `followup_suggestion` on the session SSE
+stream. Match its `daemonPromptId` to the `promptId` from the 202 receipt.
+
 `idempotencyKey` is an optional non-empty string of at most 200 characters
 (invalid values return `400 invalid_idempotency_key`). It identifies the
 caller's EVENT, not the HTTP request: the first admission remembers the key

@@ -6582,6 +6582,33 @@ describe('createServeApp', () => {
       ).toThrow('cannot manage scheduled task sessions');
     });
 
+    it('records Hosted Harness requests in the telemetry middleware', async () => {
+      const recordDaemonRequest = vi.fn();
+      const app = createServeApp(
+        {
+          ...baseOpts,
+          profile: 'hosted-harness',
+          token: 'hosted-secret',
+          serveWebShell: false,
+          hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
+        },
+        undefined,
+        { recordDaemonRequest },
+      );
+      for (const path of ['/session/s1/prompt', '/session/s1/lifecycle']) {
+        const response = await request(app)
+          .post(path)
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .set('Authorization', 'Bearer hosted-secret')
+          .send({});
+        expect(recordDaemonRequest).toHaveBeenLastCalledWith(
+          expect.any(Number),
+          response.status,
+          `POST ${path.replace('s1', ':id')}`,
+        );
+      }
+    });
+
     it.each([true, false])(
       'advertises prompt-only generation for an open primary bridge with trusted=%s',
       async (trusted) => {
@@ -22708,6 +22735,7 @@ describe('createServeApp', () => {
         .send({
           prompt: [{ type: 'text', text: 'event' }],
           idempotencyKey: 'task-42',
+          _meta: { 'qwen.daemon.followupSuggestionCount': 2 },
         });
       expect(first.status).toBe(202);
 
@@ -22717,6 +22745,7 @@ describe('createServeApp', () => {
         .send({
           prompt: [{ type: 'text', text: 'event' }],
           idempotencyKey: 'task-42',
+          _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
         });
       expect(retry.status).toBe(202);
       expect(retry.body.promptId).toBe(first.body.promptId);
@@ -22730,6 +22759,7 @@ describe('createServeApp', () => {
         .send({
           prompt: [{ type: 'text', text: 'another event' }],
           idempotencyKey: 'task-43',
+          _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
         });
       expect(other.status).toBe(202);
       expect(other.body.promptId).not.toBe(first.body.promptId);
@@ -22737,6 +22767,12 @@ describe('createServeApp', () => {
       expect(bridge.promptCalls).toHaveLength(2);
       // The key is route-level admission metadata, never prompt content.
       expect(bridge.promptCalls[0]?.req).not.toHaveProperty('idempotencyKey');
+      expect(bridge.promptCalls[0]?.req._meta).toMatchObject({
+        'qwen.daemon.followupSuggestionCount': 2,
+      });
+      expect(bridge.promptCalls[1]?.req._meta).toMatchObject({
+        'qwen.daemon.followupSuggestionCount': 0,
+      });
     });
 
     it('requires proof from the admission runtime before accepting the skill effects check', async () => {
@@ -26434,7 +26470,7 @@ describe('createServeApp', () => {
       }
     });
 
-    it('invalidates a warm catalog on metadata update while keeping persistence asynchronous', async () => {
+    it('reconciles a warm catalog on metadata update while keeping persistence asynchronous', async () => {
       const sessionId = '550e8400-e29b-41d4-a716-446655440015';
       const createdAt = '2026-05-17T12:00:00.000Z';
       await writeStoredSession({
@@ -26464,6 +26500,10 @@ describe('createServeApp', () => {
       const listSessionsSpy = vi.spyOn(
         SessionService.prototype,
         'listSessions',
+      );
+      const readCatalogItemSpy = vi.spyOn(
+        SessionService.prototype,
+        'readCatalogSessionItem',
       );
       const app = createServeApp(
         { ...baseOpts, workspace: WS_BOUND, token: 'secret' },
@@ -26501,14 +26541,29 @@ describe('createServeApp', () => {
           { mergeLive: false, runtimeBaseDir: runtimeDir },
         );
         expect(persistedOnly.sessions[0]?.displayName).toBe('persisted title');
-        expect(listSessionsSpy).toHaveBeenCalledTimes(2);
+        if (process.platform === 'darwin') {
+          expect(listSessionsSpy).toHaveBeenCalledTimes(2);
+        } else {
+          // On watched platforms, metadata updates reconcile the affected
+          // session incrementally without wiping the warm catalog for a full
+          // listSessions rescan.
+          expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+          expect(readCatalogItemSpy).toHaveBeenCalledWith(
+            sessionId,
+            'active',
+            expect.anything(),
+          );
+        }
 
         expect((await list()).body.sessions).toEqual([
           expect.objectContaining({ sessionId, displayName: 'live title' }),
         ]);
-        expect(listSessionsSpy).toHaveBeenCalledTimes(2);
+        expect(listSessionsSpy).toHaveBeenCalledTimes(
+          process.platform === 'darwin' ? 2 : 1,
+        );
       } finally {
         listSessionsSpy.mockRestore();
+        readCatalogItemSpy.mockRestore();
       }
     });
 
@@ -42821,6 +42876,7 @@ describe('createServeApp', () => {
       expect(daemonLog.info).toHaveBeenCalledWith(
         'request completed',
         expect.objectContaining({ route: 'GET /capabilities', status: 200 }),
+        { accessLog: true },
       );
       // Wall rejects are still individually logged — from their own budget.
       expect(
@@ -42861,6 +42917,7 @@ describe('createServeApp', () => {
       expect(daemonLog.info).toHaveBeenCalledWith(
         'request completed',
         expect.objectContaining({ route: 'GET /capabilities', status: 200 }),
+        { accessLog: true },
       );
       expect(
         vi

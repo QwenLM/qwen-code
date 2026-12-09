@@ -429,6 +429,50 @@ describe('Hosted Harness work poll', () => {
     await vi.waitFor(() => expect(java.polls).toHaveLength(2));
   });
 
+  it.each(['1', '0'])(
+    'tells the prompt route when it received a prompt with QWEN_SERVE_DEBUG=%s',
+    async (debug) => {
+      vi.stubEnv('QWEN_SERVE_DEBUG', debug);
+      const before = Date.now();
+      const java = await controlPlane((poll) =>
+        poll === 1
+          ? {
+              status: 200,
+              body: {
+                claims: [],
+                requests: [
+                  {
+                    requestId: 'request-1',
+                    tenantId: 'tenant-a',
+                    sessionId: SESSION_ID,
+                    placementEpoch: 2,
+                    method: 'POST',
+                    path: `/session/${SESSION_ID}/prompt`,
+                    headers: {},
+                    body: null,
+                  },
+                ],
+              },
+            }
+          : undefined,
+      );
+      let received: string | undefined;
+      const app = express();
+      app.get('/capabilities', (_req, res) => {
+        res.json(DEFAULT_CAPABILITIES);
+      });
+      app.post('/session/:id/prompt', (req, res) => {
+        received = req.get('x-qwen-turn-received-at');
+        res.status(202).end();
+      });
+      start(java.url, localDispatch(app));
+
+      await vi.waitFor(() => expect(java.replies).toHaveLength(1));
+      if (debug === '0') expect(received).toBeUndefined();
+      else expect(Number(received)).toBeGreaterThanOrEqual(before);
+    },
+  );
+
   it('reports its free Turn slots, counting a delivered prompt until it is answered, and polls briefly while none is free', async () => {
     const prompt = {
       requestId: 'prompt-1',
@@ -501,6 +545,71 @@ describe('Hosted Harness work poll', () => {
         waitMillis: 20_000,
       }),
     );
+  });
+
+  it('polls briefly only while its claim loads take every cold-open slot', async () => {
+    let loadDone = false;
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? {
+            status: 200,
+            body: {
+              claims: [claim],
+              requests: [
+                {
+                  requestId: 'decision-1',
+                  tenantId: 'tenant-a',
+                  sessionId: '33333333-3333-4333-8333-333333333333',
+                  placementEpoch: 2,
+                  method: 'POST',
+                  path: '/session/33333333-3333-4333-8333-333333333333/decision',
+                  headers: {},
+                  body: null,
+                  deadline: Date.now() + 30_000,
+                },
+              ],
+            },
+          }
+        : loadDone
+          ? undefined
+          : { status: 200, body: { claims: [], requests: [] } },
+    );
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const app = express();
+    app.get('/capabilities', (_req, res) => {
+      res.json(DEFAULT_CAPABILITIES);
+    });
+    app.post('/session/:id/decision', (_req, res) => {
+      res.status(202).json({});
+    });
+    app.post('/session/:id/load', async (_req, res) => {
+      await finished;
+      res.json({});
+    });
+    // The slot stays taken after the load, as when the Session limit is full.
+    let polled = 0;
+    start(java.url, localDispatch(app), () => (polled++ === 0 ? 1 : 0));
+
+    await vi.waitFor(() => expect(java.polls.length).toBeGreaterThan(2));
+    expect(java.polls[0]!.body).toMatchObject({
+      freeSlots: 1,
+      waitMillis: 20_000,
+    });
+    expect(java.polls[2]!.body).toMatchObject({
+      freeSlots: 0,
+      waitMillis: 250,
+    });
+    finish();
+    await vi.waitFor(() =>
+      expect(java.polls.at(-1)!.body).toMatchObject({
+        freeSlots: 0,
+        waitMillis: 20_000,
+      }),
+    );
+    loadDone = true;
   });
 
   it('counts only delivered prompts against its Turn slots, and frees a refused prompt once its refusal is posted', async () => {

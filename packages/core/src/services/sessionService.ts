@@ -38,6 +38,23 @@ import {
   restoreGeneratedUiStates,
   type GeneratedUiStateRestore,
 } from './generated-ui-state.js';
+import {
+  SessionArtifactLibraryError,
+  SessionIdCaseConflictError,
+  SessionMoveError,
+  SessionStorageEntryError,
+  SessionTranscriptDurabilityError,
+  type SessionMoveRefusal,
+} from './session-errors.js';
+
+export {
+  SessionArtifactLibraryError,
+  SessionIdCaseConflictError,
+  SessionMoveError,
+  SessionStorageEntryError,
+  SessionTranscriptDurabilityError,
+  type SessionMoveRefusal,
+};
 
 import { Storage } from '../config/storage.js';
 import {
@@ -57,7 +74,6 @@ import type { FileHandle } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import type { Content, Part } from '@google/genai';
 import * as jsonl from '../utils/jsonl-utils.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
 import {
@@ -71,9 +87,9 @@ import type {
   ChatRecord,
   CustomTitleRecordPayload,
   FileHistorySnapshotRecordPayload,
+  MicrocompactionRecordPayload,
   TitleSource,
   UiTelemetryRecordPayload,
-  UserPromptRecordPayload,
 } from './chatRecordingService.js';
 import type { FileHistorySnapshot } from './fileHistoryService.js';
 import {
@@ -88,10 +104,6 @@ import {
 import { uiTelemetryService, type UiEvent } from '../telemetry/uiTelemetry.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { hasVerifiableInode } from '../utils/file-identity.js';
-import {
-  isUnverifiableIdentityError,
-  openNoFollow,
-} from '../utils/no-follow-open.js';
 import {
   clearRuntimeStatus,
   readRuntimeStatus,
@@ -165,6 +177,7 @@ export {
   parseSessionCursor,
 };
 import {
+  firstPromptLabelText,
   moveSessionTitleSidecar,
   readSessionTitleSidecar,
   readSessionTitleSidecarAsync,
@@ -345,104 +358,10 @@ interface MaintainableSessionSnapshot {
 
 const MAX_MAINTAINABLE_FIRST_RECORD_CODE_UNITS = 1024 * 1024;
 
-export class SessionStorageEntryError extends Error {
-  override readonly name = 'SessionStorageEntryError';
-
-  constructor(
-    readonly sessionId: string,
-    readonly reason:
-      | 'non_regular'
-      | 'foreign_project'
-      | 'unknown_project'
-      | 'ambiguous_project',
-  ) {
-    super(
-      reason === 'non_regular'
-        ? `Session storage entry for "${sessionId}" is not a regular file.`
-        : reason === 'foreign_project'
-          ? `Session "${sessionId}" belongs to a different workspace.`
-          : `Session "${sessionId}" does not have unambiguous workspace ownership.`,
-    );
-  }
-}
-
-export type SessionMoveRefusal =
-  | 'not_found'
-  | 'archived'
-  | 'worktree'
-  | 'managed'
-  | 'channel'
-  | 'artifact_snapshot'
-  | 'attachments'
-  | 'scheduled_task'
-  | 'cross_device'
-  | 'subagent_conflict'
-  | 'target_exists';
-
-export class SessionMoveError extends Error {
-  override readonly name = 'SessionMoveError';
-
-  constructor(
-    readonly sessionId: string,
-    readonly reason: SessionMoveRefusal,
-  ) {
-    super(`Session "${sessionId}" cannot be moved: ${reason}.`);
-  }
-}
-
-export class SessionTranscriptDurabilityError extends Error {
-  override readonly name = 'SessionTranscriptDurabilityError';
-
-  constructor(options: { cause: unknown }) {
-    super('Session transcript deletion durability could not be confirmed.', {
-      cause: options.cause,
-    });
-  }
-}
-
-export class SessionArtifactLibraryError extends Error {
-  override readonly name = 'SessionArtifactLibraryError';
-
-  constructor(
-    readonly sessionId: string,
-    readonly code:
-      | 'session_transcript_corrupt'
-      | 'artifact_mutation_requires_managed_authority',
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
 export interface SessionTranscriptParentIdentity {
   device: number;
   inode: number;
   inodeVerifiable: boolean;
-}
-
-export class SessionIdCaseConflictError extends Error {
-  override readonly name = 'SessionIdCaseConflictError';
-
-  // `candidateSessionId` is set only when one exact spelling was found
-  // persisted in both active and archived states, so callers can re-check
-  // the persisted spelling instead of the request-case id. `reason`
-  // separates a genuinely conflicted pair from a single transcript whose
-  // head is unreadable yet still occupies the id.
-  constructor(
-    readonly sessionId: string,
-    readonly candidateSessionId?: string,
-    readonly reason:
-      | 'case_conflict'
-      | 'unreadable_transcript' = 'case_conflict',
-  ) {
-    super(
-      reason === 'unreadable_transcript'
-        ? `Session "${candidateSessionId ?? sessionId}" is persisted but its transcript head is unreadable.`
-        : candidateSessionId === undefined
-          ? `Multiple persisted sessions match "${sessionId}" by case.`
-          : `Session "${candidateSessionId}" is persisted in both active and archived states.`,
-    );
-  }
 }
 
 /**
@@ -496,6 +415,12 @@ export interface ListSessionsResult {
   hasMore: boolean;
   /** Count of transcripts handled by the legacy reader during a catalog scan. */
   catalogReadFallbacks?: number;
+  /**
+   * Transcript filenames skipped during a `forCatalog` scan because a
+   * transient I/O error prevented reading a required sidecar (e.g. `.title.json`).
+   * Callers can hand these to incremental refresh instead of pinning degraded rows.
+   */
+  retryFilenames?: string[];
 }
 
 /**
@@ -2889,42 +2814,14 @@ export class SessionService {
   }
 
   /**
-   * Extracts the first user prompt text from a Content object.
-   */
-  private extractPromptText(message: Content | undefined): string {
-    if (!message?.parts) return '';
-
-    for (const part of message.parts as Part[]) {
-      if ('text' in part) {
-        const textPart = part as { text: string };
-        const text = textPart.text;
-        return this.truncatePromptForDisplay(text);
-      }
-    }
-    return '';
-  }
-
-  /**
    * Finds the first available prompt text by scanning the first N records,
    * preferring user messages. Returns an empty string if none found.
    */
   private extractFirstPromptFromRecords(records: ChatRecord[]): string {
     for (const record of records) {
       if (record.type !== 'user' || record.subtype !== undefined) continue;
-      const payload = record.systemPayload as
-        | UserPromptRecordPayload
-        | undefined;
-      if (payload?.displayText !== undefined) {
-        const displayText = payload.displayText;
-        if (displayText) {
-          return this.truncatePromptForDisplay(displayText);
-        }
-        continue;
-      }
-      const prompt = this.extractPromptText(record.message);
-      if (prompt) {
-        return prompt;
-      }
+      const prompt = firstPromptLabelText(record);
+      if (prompt) return this.truncatePromptForDisplay(prompt);
     }
     return '';
   }
@@ -3063,11 +2960,14 @@ export class SessionService {
   ): Promise<CatalogTranscriptMetadata | null | undefined> {
     let handle: FileHandle | undefined;
     try {
-      signal?.throwIfAborted();
-      handle = await openNoFollow(filePath, { nonBlocking: true });
-      signal?.throwIfAborted();
-      const initial = await handle.stat();
-      if (!initial.isFile() || initial.size === 0) return null;
+      const opened = await openRegularTranscriptFileWithStat(filePath, {
+        signal,
+        allowUnverifiableIdentityFallback: true,
+      });
+      if (!opened) return null;
+      handle = opened.handle;
+      const initial = opened.stats;
+      if (initial.size === 0) return null;
 
       const head = await readCatalogHeadWindow(
         handle,
@@ -3165,12 +3065,7 @@ export class SessionService {
       };
     } catch (error) {
       signal?.throwIfAborted();
-      const code = (error as NodeJS.ErrnoException).code;
-      if (
-        code === 'ENOENT' ||
-        code === 'ELOOP' ||
-        isUnverifiableIdentityError(error)
-      ) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         return null;
       }
       return undefined;
@@ -3193,14 +3088,15 @@ export class SessionService {
   > {
     let handle: FileHandle | undefined;
     try {
-      signal?.throwIfAborted();
-      handle = await openNoFollow(filePath, { nonBlocking: true });
-      const stat = await handle.stat();
-      signal?.throwIfAborted();
-      if (!stat.isFile()) return undefined;
+      const opened = await openRegularTranscriptFileWithStat(filePath, {
+        signal,
+        allowUnverifiableIdentityFallback: true,
+      });
+      if (!opened) return undefined;
+      handle = opened.handle;
       const tailSource = this.readSessionSourceFromTail(filePath, tailBuffer, {
         fd: handle.fd,
-        size: stat.size,
+        size: opened.stats.size,
       });
       const stream = handle.createReadStream();
       // The line reader closes the stream and its handle.
@@ -3321,6 +3217,7 @@ export class SessionService {
     let lastProcessedName: string | undefined;
     let hasMoreFiles = false;
     let catalogReadFallbacks = 0;
+    const retryFilenames: string[] = [];
 
     // Pre-allocate the tail-read buffer once and pass it to every
     // per-file metadata read. Without pooling, each session in the
@@ -3386,19 +3283,30 @@ export class SessionService {
       }
       const records = readResult.records.slice(0, MAX_PROMPT_SCAN_LINES);
       signal?.throwIfAborted();
-      const item = await this.buildSessionListItemFromRecords(
-        filePath,
-        file.mtime,
-        records,
-        readResult.complete,
-        archiveState,
-        forCatalog === true,
-        tailBuffer,
-        excludeSourceTypes,
-        signal,
-        catalog ?? undefined,
-        tailSource,
-      );
+      let item: SessionListItem | null;
+      try {
+        item = await this.buildSessionListItemFromRecords(
+          filePath,
+          file.mtime,
+          records,
+          readResult.complete,
+          archiveState,
+          forCatalog === true,
+          tailBuffer,
+          excludeSourceTypes,
+          signal,
+          catalog ?? undefined,
+          tailSource,
+          forCatalog === true,
+        );
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        if (forCatalog) {
+          retryFilenames.push(file.name);
+          continue;
+        }
+        throw error;
+      }
       if (item) items.push(item);
     }
     signal?.throwIfAborted();
@@ -3415,6 +3323,7 @@ export class SessionService {
       nextCursor,
       hasMore: hasMoreFiles,
       ...(forCatalog ? { catalogReadFallbacks } : {}),
+      ...(forCatalog && retryFilenames.length > 0 ? { retryFilenames } : {}),
     };
   }
 
@@ -3636,6 +3545,7 @@ export class SessionService {
     let lastProcessedName: string | undefined;
     let hasMoreFiles = false;
     let catalogReadFallbacks = 0;
+    const retryFilenames: string[] = [];
     let tailBuffer: Buffer | undefined;
 
     for (const entry of entries) {
@@ -3719,19 +3629,27 @@ export class SessionService {
       if (fallback === undefined) continue;
       const records = fallback.records.slice(0, MAX_PROMPT_SCAN_LINES);
       signal?.throwIfAborted();
-      const item = await this.buildSessionListItemFromRecords(
-        filePath,
-        entry.mtimeMs,
-        records,
-        true,
-        isArchived ? 'archived' : 'active',
-        true,
-        tailBuffer,
-        excludeSourceTypes,
-        signal,
-        undefined,
-        fallback.tailSource,
-      );
+      let item: SessionListItem | null;
+      try {
+        item = await this.buildSessionListItemFromRecords(
+          filePath,
+          entry.mtimeMs,
+          records,
+          true,
+          isArchived ? 'archived' : 'active',
+          true,
+          tailBuffer,
+          excludeSourceTypes,
+          signal,
+          undefined,
+          fallback.tailSource,
+          true,
+        );
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        retryFilenames.push(entry.name);
+        continue;
+      }
       if (item) items.push(item);
     }
     signal?.throwIfAborted();
@@ -3762,6 +3680,7 @@ export class SessionService {
       nextCursor,
       hasMore: hasMoreFiles,
       catalogReadFallbacks,
+      ...(retryFilenames.length > 0 ? { retryFilenames } : {}),
     };
   }
 
@@ -7121,6 +7040,8 @@ function remapSystemPayloadForFork(
   remappedArtifactIds: Map<string, string>,
 ): ChatRecord['systemPayload'] {
   if (record.type !== 'system') return record.systemPayload;
+  const remapPromptId = (promptId: string) =>
+    remapForkPromptId(promptId, sourceSessionId, newSessionId);
   if (record.subtype === 'chat_compression') {
     const payload = record.systemPayload as
       | { promptIds?: Array<string | null> }
@@ -7129,11 +7050,22 @@ function remapSystemPayloadForFork(
     return {
       ...(payload ?? {}),
       promptIds: payload.promptIds.map((promptId) =>
-        typeof promptId === 'string'
-          ? remapForkPromptId(promptId, sourceSessionId, newSessionId)
-          : promptId,
+        typeof promptId === 'string' ? remapPromptId(promptId) : promptId,
       ),
     } as ChatRecord['systemPayload'];
+  }
+  if (record.subtype === 'microcompaction') {
+    const payload = record.systemPayload as
+      | MicrocompactionRecordPayload
+      | undefined;
+    if (!Array.isArray(payload?.edits)) return record.systemPayload;
+    return {
+      edits: payload.edits.map((edit) =>
+        typeof edit?.promptId === 'string'
+          ? { ...edit, promptId: remapPromptId(edit.promptId) }
+          : edit,
+      ),
+    };
   }
   if (record.subtype === 'file_history_snapshot') {
     return remapFileHistorySnapshotPayload(
@@ -7149,11 +7081,7 @@ function remapSystemPayloadForFork(
     if (typeof payload?.rootAgentPromptId === 'string') {
       payload = {
         ...payload,
-        rootAgentPromptId: remapForkPromptId(
-          payload.rootAgentPromptId,
-          sourceSessionId,
-          newSessionId,
-        ),
+        rootAgentPromptId: remapPromptId(payload.rootAgentPromptId),
       };
     }
     if (isLifecycleUiTelemetryEvent(payload?.uiEvent)) {
@@ -7197,11 +7125,7 @@ function remapSystemPayloadForFork(
             ? {
                 tool_api_overlap_adjustment: {
                   ...adjustment,
-                  promptId: remapForkPromptId(
-                    adjustment.promptId,
-                    sourceSessionId,
-                    newSessionId,
-                  ),
+                  promptId: remapPromptId(adjustment.promptId),
                 },
               }
             : {}),
