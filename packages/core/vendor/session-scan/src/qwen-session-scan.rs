@@ -9978,7 +9978,7 @@ struct ArtifactLeanRecord {
     parent_uuid: ArenaStr, // len == 0 encodes None (empty parentUuid always falls back)
     role: ArtifactRecordRole,
     retained_delta: usize,
-    raw_artifact: Option<String>,
+    raw_artifact: Option<Vec<u8>>,
 }
 
 struct ArtifactRecordArena {
@@ -10047,7 +10047,7 @@ enum FileArtifactOutcome {
         first_cwd: Option<String>,
         first_version: Option<String>,
         artifact_parent_uuid: Option<String>,
-        artifact_records: Vec<String>,
+        artifact_records: Vec<Vec<u8>>,
     },
     Empty,
     LineTooLarge(usize),
@@ -10258,68 +10258,103 @@ fn parse_artifact_scan_request_line(line: &[u8]) -> Result<ArtifactScanRequest, 
     })
 }
 
+// Computes the UTF-16 code-unit length of a byte slice already validated as
+// RFC 3629 UTF-8 by the fused scanner, avoiding a second UTF-8 validation pass.
+#[inline]
+fn a_utf16_len_validated_utf8(b: &[u8]) -> usize {
+    if b.is_ascii() {
+        return b.len();
+    }
+    let mut u16_len = 0usize;
+    for &byte in b {
+        if (byte & 0xC0) != 0x80 {
+            u16_len += 1 + usize::from(byte >= 0xF0);
+        }
+    }
+    u16_len
+}
+
+#[inline]
+fn a_trim_json_ws(mut b: &[u8]) -> &[u8] {
+    while let Some(&first) = b.first() {
+        if matches!(first, b' ' | b'\t' | b'\r' | b'\n') {
+            b = &b[1..];
+        } else {
+            break;
+        }
+    }
+    while let Some(&last) = b.last() {
+        if matches!(last, b' ' | b'\t' | b'\r' | b'\n') {
+            b = &b[..b.len() - 1];
+        } else {
+            break;
+        }
+    }
+    b
+}
+
+const ARTIFACT_KEY_UUID: u32 = 1 << 0;
+const ARTIFACT_KEY_PARENT_UUID: u32 = 1 << 1;
+const ARTIFACT_KEY_SESSION_ID: u32 = 1 << 2;
+const ARTIFACT_KEY_TYPE: u32 = 1 << 3;
+const ARTIFACT_KEY_SUBTYPE: u32 = 1 << 4;
+const ARTIFACT_KEY_TIMESTAMP: u32 = 1 << 5;
+const ARTIFACT_KEY_CWD: u32 = 1 << 6;
+const ARTIFACT_KEY_VERSION: u32 = 1 << 7;
+const ARTIFACT_KEY_PROVENANCE: u32 = 1 << 8;
+const ARTIFACT_KEY_GIT_BRANCH: u32 = 1 << 9;
+const ARTIFACT_KEY_SYSTEM_PAYLOAD: u32 = 1 << 10;
+const ARTIFACT_KEY_MESSAGE: u32 = 1 << 11;
+const ARTIFACT_KEY_TOOL_CALL_RESULT: u32 = 1 << 12;
+const ARTIFACT_KEY_BACKGROUND_TURN: u32 = 1 << 13;
+const ARTIFACT_KEY_MODEL: u32 = 1 << 14;
+const ARTIFACT_KEY_USAGE_METADATA: u32 = 1 << 15;
+const ARTIFACT_KEY_CONTEXT_WINDOW_SIZE: u32 = 1 << 16;
+const ARTIFACT_KEY_PROMPT_ID: u32 = 1 << 17;
+const ARTIFACT_KEY_EXECUTION_CONTEXT: u32 = 1 << 18;
+const ARTIFACT_KEY_DAEMON_PROMPT_ID: u32 = 1 << 19;
+
 #[inline(always)]
 fn artifact_known_key_bit(key: &[u8]) -> u32 {
-    const K_UUID: u32 = 1 << 0;
-    const K_PARENT_UUID: u32 = 1 << 1;
-    const K_SESSION_ID: u32 = 1 << 2;
-    const K_TYPE: u32 = 1 << 3;
-    const K_SUBTYPE: u32 = 1 << 4;
-    const K_TIMESTAMP: u32 = 1 << 5;
-    const K_CWD: u32 = 1 << 6;
-    const K_VERSION: u32 = 1 << 7;
-    const K_PROVENANCE: u32 = 1 << 8;
-    const K_GIT_BRANCH: u32 = 1 << 9;
-    const K_SYSTEM_PAYLOAD: u32 = 1 << 10;
-    const K_MESSAGE: u32 = 1 << 11;
-    const K_TOOL_CALL_RESULT: u32 = 1 << 12;
-    const K_BACKGROUND_TURN: u32 = 1 << 13;
-    const K_MODEL: u32 = 1 << 14;
-    const K_USAGE_METADATA: u32 = 1 << 15;
-    const K_CONTEXT_WINDOW_SIZE: u32 = 1 << 16;
-    const K_PROMPT_ID: u32 = 1 << 17;
-    const K_EXECUTION_CONTEXT: u32 = 1 << 18;
-    const K_DAEMON_PROMPT_ID: u32 = 1 << 19;
-
     match key.len() {
-        3 => if key == b"cwd" { K_CWD } else { 0 },
+        3 => if key == b"cwd" { ARTIFACT_KEY_CWD } else { 0 },
         4 => match key {
-            b"uuid" => K_UUID,
-            b"type" => K_TYPE,
+            b"uuid" => ARTIFACT_KEY_UUID,
+            b"type" => ARTIFACT_KEY_TYPE,
             _ => 0,
         },
-        5 => if key == b"model" { K_MODEL } else { 0 },
+        5 => if key == b"model" { ARTIFACT_KEY_MODEL } else { 0 },
         7 => match key {
-            b"subtype" => K_SUBTYPE,
-            b"version" => K_VERSION,
-            b"message" => K_MESSAGE,
+            b"subtype" => ARTIFACT_KEY_SUBTYPE,
+            b"version" => ARTIFACT_KEY_VERSION,
+            b"message" => ARTIFACT_KEY_MESSAGE,
             _ => 0,
         },
-        8 => if key == b"promptId" { K_PROMPT_ID } else { 0 },
+        8 => if key == b"promptId" { ARTIFACT_KEY_PROMPT_ID } else { 0 },
         9 => match key {
-            b"sessionId" => K_SESSION_ID,
-            b"timestamp" => K_TIMESTAMP,
-            b"gitBranch" => K_GIT_BRANCH,
+            b"sessionId" => ARTIFACT_KEY_SESSION_ID,
+            b"timestamp" => ARTIFACT_KEY_TIMESTAMP,
+            b"gitBranch" => ARTIFACT_KEY_GIT_BRANCH,
             _ => 0,
         },
         10 => match key {
-            b"parentUuid" => K_PARENT_UUID,
-            b"provenance" => K_PROVENANCE,
+            b"parentUuid" => ARTIFACT_KEY_PARENT_UUID,
+            b"provenance" => ARTIFACT_KEY_PROVENANCE,
             _ => 0,
         },
         13 => match key {
-            b"systemPayload" => K_SYSTEM_PAYLOAD,
-            b"usageMetadata" => K_USAGE_METADATA,
+            b"systemPayload" => ARTIFACT_KEY_SYSTEM_PAYLOAD,
+            b"usageMetadata" => ARTIFACT_KEY_USAGE_METADATA,
             _ => 0,
         },
         14 => match key {
-            b"toolCallResult" => K_TOOL_CALL_RESULT,
-            b"backgroundTurn" => K_BACKGROUND_TURN,
-            b"daemonPromptId" => K_DAEMON_PROMPT_ID,
+            b"toolCallResult" => ARTIFACT_KEY_TOOL_CALL_RESULT,
+            b"backgroundTurn" => ARTIFACT_KEY_BACKGROUND_TURN,
+            b"daemonPromptId" => ARTIFACT_KEY_DAEMON_PROMPT_ID,
             _ => 0,
         },
-        16 => if key == b"executionContext" { K_EXECUTION_CONTEXT } else { 0 },
-        17 => if key == b"contextWindowSize" { K_CONTEXT_WINDOW_SIZE } else { 0 },
+        16 => if key == b"executionContext" { ARTIFACT_KEY_EXECUTION_CONTEXT } else { 0 },
+        17 => if key == b"contextWindowSize" { ARTIFACT_KEY_CONTEXT_WINDOW_SIZE } else { 0 },
         _ => 0,
     }
 }
@@ -10332,15 +10367,6 @@ fn parse_artifact_physical_line(
     extra_keys: &mut Vec<(usize, usize)>,
     arena: &mut ArtifactRecordArena,
 ) -> ParsedArtifactLine {
-    const K_UUID: u32 = 1 << 0;
-    const K_PARENT_UUID: u32 = 1 << 1;
-    const K_SESSION_ID: u32 = 1 << 2;
-    const K_TYPE: u32 = 1 << 3;
-    const K_SUBTYPE: u32 = 1 << 4;
-    const K_TIMESTAMP: u32 = 1 << 5;
-    const K_CWD: u32 = 1 << 6;
-    const K_VERSION: u32 = 1 << 7;
-
     let ascii_trimmed = trim_ascii(trimmed_cr);
     if ascii_trimmed.is_empty() {
         return ParsedArtifactLine::Blank;
@@ -10443,7 +10469,7 @@ fn parse_artifact_physical_line(
         let vs = i;
 
         let ve = match known_bit {
-            K_UUID => {
+            ARTIFACT_KEY_UUID => {
                 let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
                     return ParsedArtifactLine::Fallback;
                 };
@@ -10453,7 +10479,7 @@ fn parse_artifact_physical_line(
                 uuid_raw = Some((&trimmed_cr[vs..end], has_esc));
                 end
             }
-            K_PARENT_UUID => {
+            ARTIFACT_KEY_PARENT_UUID => {
                 if trimmed_cr[vs] == b'"' {
                     let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
                         return ParsedArtifactLine::Fallback;
@@ -10470,7 +10496,7 @@ fn parse_artifact_physical_line(
                     return ParsedArtifactLine::Fallback;
                 }
             }
-            K_SESSION_ID => {
+            ARTIFACT_KEY_SESSION_ID => {
                 let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
                     return ParsedArtifactLine::Fallback;
                 };
@@ -10489,7 +10515,7 @@ fn parse_artifact_physical_line(
                 has_valid_sid = true;
                 end
             }
-            K_TYPE => {
+            ARTIFACT_KEY_TYPE => {
                 let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
                     return ParsedArtifactLine::Fallback;
                 };
@@ -10516,28 +10542,28 @@ fn parse_artifact_physical_line(
                 type_info = Some(info);
                 end
             }
-            K_SUBTYPE => {
+            ARTIFACT_KEY_SUBTYPE => {
                 let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
                     return ParsedArtifactLine::Fallback;
                 };
                 subtype_raw = Some((&trimmed_cr[vs..end], has_esc));
                 end
             }
-            K_TIMESTAMP => {
+            ARTIFACT_KEY_TIMESTAMP => {
                 let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
                     return ParsedArtifactLine::Fallback;
                 };
                 ts_raw = Some((&trimmed_cr[vs..end], has_esc));
                 end
             }
-            K_CWD if capture_first_meta => {
+            ARTIFACT_KEY_CWD if capture_first_meta => {
                 let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
                     return ParsedArtifactLine::Fallback;
                 };
                 cwd_raw = Some((&trimmed_cr[vs..end], has_esc));
                 end
             }
-            K_VERSION if capture_first_meta => {
+            ARTIFACT_KEY_VERSION if capture_first_meta => {
                 let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
                     return ParsedArtifactLine::Fallback;
                 };
@@ -10683,13 +10709,13 @@ fn parse_artifact_physical_line(
         if trimmed_cr.contains(&b'\r') || trimmed_cr.contains(&b'\n') {
             return ParsedArtifactLine::Fallback;
         }
-        let Ok(line_str) = std::str::from_utf8(trimmed_cr) else {
-            return ParsedArtifactLine::Fallback;
-        };
-        let delta = 256usize.saturating_add(a_utf16_len(line_str).saturating_mul(2));
-        let clean = line_str
-            .trim_matches(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n'))
-            .to_string();
+        // Every byte of `trimmed_cr` has already been validated as strict RFC 3629 UTF-8
+        // (ASCII structural tokens/whitespace + fused UTF-8 string scans above), so count
+        // UTF-16 code units and trim JSON whitespace directly on bytes without re-validating.
+        let delta = 256usize.saturating_add(
+            a_utf16_len_validated_utf8(trimmed_cr).saturating_mul(2),
+        );
+        let clean = a_trim_json_ws(trimmed_cr).to_vec();
         (delta, Some(clean))
     } else {
         let fields_u16 = uuid_u16
@@ -11447,7 +11473,7 @@ fn finalize_artifact_records(
         }
     }
 
-    let mut artifact_records: Vec<String> = Vec::with_capacity(selected_uuids.len());
+    let mut artifact_records: Vec<Vec<u8>> = Vec::with_capacity(selected_uuids.len());
     for rec in records {
         if rec.role == ArtifactRecordRole::Artifact
             && selected_uuids.contains(rec.uuid.slice(&bytes))
@@ -11601,7 +11627,7 @@ fn write_artifact_result_line(
                 if idx > 0 {
                     out.write_all(b",")?;
                 }
-                out.write_all(raw.as_bytes())?;
+                out.write_all(raw)?;
             }
             out.write_all(b"]}\n")?;
         }
@@ -13837,7 +13863,7 @@ mod tests {
                     parent_uuid,
                     role,
                     retained_delta: 256,
-                    raw_artifact: raw.map(|s| s.to_string()),
+                    raw_artifact: raw.map(|s| s.as_bytes().to_vec()),
                 });
             }
             arena
@@ -13926,7 +13952,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(artifact_parent_uuid.as_deref(), Some("a2"));
-                assert_eq!(artifact_records, vec!["{\"active\":true}".to_string()]);
+                assert_eq!(artifact_records, vec![b"{\"active\":true}".to_vec()]);
             }
             _ => panic!("expected Ok with only active artifact"),
         }
@@ -13945,5 +13971,90 @@ mod tests {
             finalize_artifact_records(collision, None),
             FileArtifactOutcome::Fallback
         ));
+    }
+
+    #[test]
+    fn artifact_utf16_len_validated_utf8_and_trim_match_str() {
+        for sample in [
+            "",
+            "plain ascii",
+            " \t {\"a\":\"hello\"} \t ",
+            "éñü",
+            "中文测试",
+            "🚀🎉𐐷",
+            "mix-é-中-🚀-end",
+            " \t {\"title\":\"🚀中文é\"} \t ",
+        ] {
+            assert_eq!(
+                a_utf16_len_validated_utf8(sample.as_bytes()),
+                a_utf16_len(sample),
+                "utf16 len mismatch for {:?}",
+                sample
+            );
+            assert_eq!(
+                a_trim_json_ws(sample.as_bytes()),
+                sample
+                    .trim_matches(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n'))
+                    .as_bytes(),
+                "trim mismatch for {:?}",
+                sample
+            );
+        }
+
+        // Artifact record with invalid UTF-8 (overlong / lone surrogate / 0xFF) inside its
+        // payload must still fail closed on the single fused scan without a second from_utf8 pass.
+        let sid = "11111111-1111-1111-1111-111111111111";
+        let sid_u16 = a_utf16_len(sid);
+        let mut extra = Vec::new();
+        let mut arena = ArtifactRecordArena::new();
+        for bad_bytes in [
+            &[0xC0u8, 0x80][..],
+            &[0xE0, 0x9F, 0x80],
+            &[0xED, 0xA0, 0x80],
+            &[0xFF],
+        ] {
+            let mut line = format!(
+                "{{\"uuid\":\"art-bad\",\"parentUuid\":\"u1\",\"sessionId\":\"{sid}\",\"type\":\"system\",\"subtype\":\"session_artifact_event\",\"systemPayload\":{{\"blob\":\""
+            )
+            .into_bytes();
+            line.extend_from_slice(bad_bytes);
+            line.extend_from_slice(b"\"}}");
+            assert!(matches!(
+                parse_artifact_physical_line(
+                    &line,
+                    sid,
+                    sid_u16,
+                    false,
+                    &mut extra,
+                    &mut arena
+                ),
+                ParsedArtifactLine::Fallback
+            ));
+        }
+
+        // Valid multi-byte UTF-8 artifact line preserves exact bytes and UTF-16 retained_delta.
+        let valid_art = format!(
+            "  {{\"uuid\":\"art-ok\",\"parentUuid\":\"u1\",\"sessionId\":\"{sid}\",\"type\":\"system\",\"subtype\":\"session_artifact_event\",\"systemPayload\":{{\"title\":\"🚀中文é\"}}}}  "
+        );
+        match parse_artifact_physical_line(
+            valid_art.as_bytes(),
+            sid,
+            sid_u16,
+            false,
+            &mut extra,
+            &mut arena,
+        ) {
+            ParsedArtifactLine::Record(rec, None) => {
+                assert_eq!(
+                    rec.retained_delta,
+                    256 + a_utf16_len(&valid_art) * 2
+                );
+                assert_eq!(
+                    rec.raw_artifact.as_deref(),
+                    Some(valid_art.trim().as_bytes())
+                );
+            }
+            _ => panic!("expected valid multi-byte artifact record"),
+        }
     }
 }

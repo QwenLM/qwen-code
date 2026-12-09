@@ -1655,6 +1655,28 @@ describe.skipIf(!hasRealBinary)(
           },
         },
         {
+          name: 'overlong UTF-8 bytes buried past 32 KiB inside systemPayload',
+          build: (id) => {
+            const prefix = `{"uuid":"u2","parentUuid":"u1","sessionId":"${id}","cwd":${JSON.stringify(cwd)},"timestamp":"${STAMP}","version":"0.29.5","type":"system","subtype":"attribution_snapshot","systemPayload":{"blob":"${'a'.repeat(40 * 1024)}`;
+            return Buffer.concat([
+              Buffer.from(baseRecord(id) + '\n' + prefix),
+              Buffer.from([0xc0, 0x80]),
+              Buffer.from('"}}\n'),
+            ]);
+          },
+        },
+        {
+          name: '3-byte overlong UTF-8 bytes buried past 32 KiB inside systemPayload',
+          build: (id) => {
+            const prefix = `{"uuid":"u2","parentUuid":"u1","sessionId":"${id}","cwd":${JSON.stringify(cwd)},"timestamp":"${STAMP}","version":"0.29.5","type":"system","subtype":"attribution_snapshot","systemPayload":{"blob":"${'a'.repeat(40 * 1024)}`;
+            return Buffer.concat([
+              Buffer.from(baseRecord(id) + '\n' + prefix),
+              Buffer.from([0xe0, 0x9f, 0x80]),
+              Buffer.from('"}}\n'),
+            ]);
+          },
+        },
+        {
           name: 'form-feed control whitespace before JSON object',
           build: (id) => Buffer.from(`\x0c${baseRecord(id)}\n`),
         },
