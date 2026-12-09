@@ -43,7 +43,6 @@ function git(cwd: string, home: string, ...args: string[]): string {
 
 interface CachedRetentionRepoTemplate {
   repoDir: string;
-  head: string;
 }
 
 interface RetentionTemplateStore {
@@ -115,8 +114,8 @@ function getOrCreateRetentionTemplate(
   const safeKey = `${store.byName.size}-${name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
   const repoDir = path.join(store.rootDir, `repo-${safeKey}`);
   const homeDir = path.join(store.rootDir, `home-${safeKey}`);
-  const head = initRetentionRepo(repoDir, homeDir, name);
-  const entry = { repoDir, head };
+  initRetentionRepo(repoDir, homeDir, name);
+  const entry = { repoDir };
   store.byName.set(name, entry);
   return entry;
 }
@@ -136,7 +135,7 @@ export function makeRetentionRepo(
       recursive: true,
       preserveTimestamps: true,
     });
-    head = template.head;
+    head = git(repo, home, 'rev-parse', 'HEAD');
   } else {
     head = initRetentionRepo(repo, home, name);
   }
