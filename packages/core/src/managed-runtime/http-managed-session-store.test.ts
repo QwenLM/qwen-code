@@ -9544,8 +9544,12 @@ describe('HTTP Managed Session store', () => {
     const journal = await stores.journalStore.open({ sessionKey: SESSION_KEY });
     const scan = await journal.read();
     expect(scan.committed).toBe(session.authority.committedSequence);
-    // 107 transactions over a 100-per-page limit takes two page fetches.
-    expect(server.transactionReads).toBe(2);
+    // One page asks for more than these 107 transactions.
+    expect(server.transactionReads).toBe(1);
+    // The store may cut a page short, as it does at its byte limit.
+    server.transactionPageSize = 100;
+    await journal.read();
+    expect(server.transactionReads).toBe(3);
     await session.close();
   });
 
@@ -10587,6 +10591,7 @@ class FakeManagedSessionStore {
   readonly pageOverrides: Record<string, unknown> = {};
   readonly receiptOverrides: Record<string, unknown> = {};
   transactionReads = 0;
+  transactionPageSize = 1_000;
   sealCount = 0;
   renewCount = 0;
   sealFailuresRemaining = 0;
@@ -10778,7 +10783,10 @@ class FakeManagedSessionStore {
     if (suffix === '/transactions') {
       this.transactionReads++;
       const after = Number(url.searchParams.get('afterRevision') ?? 0);
-      const limit = Number(url.searchParams.get('limit') ?? 100);
+      const limit = Math.min(
+        Number(url.searchParams.get('limit') ?? 100),
+        this.transactionPageSize,
+      );
       const transactions = this.transactions.slice(after, after + limit);
       return jsonResponse({
         transactions,
