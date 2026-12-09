@@ -27,13 +27,14 @@ import {
   buildSkillSettingsListsProvider,
   isValidSessionId,
   loadCliConfig,
-  parseArguments,
   SessionIdConflictError,
   type CliArgs,
   resetOutputStyleWarningsForTesting,
 } from './config.js';
+import { parseArguments } from './parse-arguments.js';
 import type { Settings } from './settings.js';
 import * as ServerConfig from '@qwen-code/qwen-code-core';
+import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
   getTrustFileDecisionBelowIdeRoot,
   isWorkspaceTrusted,
@@ -1579,6 +1580,28 @@ describe('loadCliConfig', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['imageModel', 'voiceModel'] as const)(
+    'does not fetch subscription catalogs at startup for a saved %s without cache',
+    async (key) => {
+      vi.spyOn(QwenSubscriptionSession.prototype, 'isSignedIn').mockReturnValue(
+        true,
+      );
+      const scenes = vi
+        .spyOn(ServerConfig.Config.prototype, 'refreshSubscriptionScenes')
+        .mockResolvedValue({ scenes: {}, cached: false });
+      const models = vi
+        .spyOn(ServerConfig.Config.prototype, 'refreshSubscriptionModels')
+        .mockResolvedValue({ models: ['chat'], cached: false });
+      process.argv = ['node', 'script.js'];
+      const argv = await parseArguments();
+
+      await loadCliConfig({ [key]: 'qwen-subscription:saved-model' }, argv);
+
+      expect(scenes).not.toHaveBeenCalled();
+      expect(models).not.toHaveBeenCalled();
+    },
+  );
+
   it('H03 forwards only an explicitly supplied workflow ancestor provider', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
@@ -1911,7 +1934,7 @@ describe('loadCliConfig', () => {
     await loadCliConfig(
       {
         tools: {
-          codeModeOnly: true,
+          mode: 'repl',
           truncateToolOutputThreshold: 2500,
           shell: { defaultTimeoutMs: 45000 },
         },
@@ -1921,7 +1944,7 @@ describe('loadCliConfig', () => {
     );
     expect(mockConfigConstructorParams).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        codeModeOnly: false,
+        toolMode: 'direct',
         disableAllHooks: true,
         mcpServers: {},
         overrideExtensions: [],
@@ -3334,20 +3357,47 @@ describe('loadCliConfig', () => {
     },
   );
 
-  it('does not prepare a Generated UI server for Safe mode', async () => {
-    process.argv = ['node', 'script.js', '--safe-mode'];
-    const argv = await parseArguments();
-    await loadCliConfig({ experimental: { generatedUi: true } }, argv);
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        bundledGeneratedUi: {
+  it.each([false, true])(
+    'only reads the latest Generated UI startup setting for supported runtimes (Safe mode: %s)',
+    async (safeMode) => {
+      process.argv = [
+        'node',
+        'script.js',
+        ...(safeMode ? ['--safe-mode'] : []),
+      ];
+      const argv = await parseArguments();
+      const readGeneratedUiStartupSetting = vi.fn().mockReturnValue(false);
+      await loadCliConfig(
+        { experimental: { generatedUi: true } },
+        argv,
+        process.cwd(),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        { readGeneratedUiStartupSetting },
+      );
+      const candidate =
+        mockConfigConstructorParams.mock.lastCall?.[0].bundledGeneratedUi;
+      expect(readGeneratedUiStartupSetting).not.toHaveBeenCalled();
+      if (safeMode) {
+        expect(candidate).toEqual({
           enabled: true,
           unavailableReason: 'unsupported-runtime',
           explicit: true,
-        },
-      }),
-    );
-  });
+        });
+      } else {
+        expect(typeof candidate === 'function' && candidate(false)).toEqual({
+          enabled: false,
+        });
+        expect(readGeneratedUiStartupSetting).toHaveBeenCalledExactlyOnceWith(
+          false,
+        );
+      }
+    },
+  );
 
   it('should keep the session writer lease disabled by default', async () => {
     process.argv = ['node', 'script.js'];
@@ -5237,6 +5287,22 @@ describe('mergeExcludeTools', () => {
     expect(codeMode.getToolMode()).toBe('code_mode_only');
   });
 
+  it.each(['direct', 'code_mode', 'repl'] as const)(
+    'selects %s ahead of the legacy flag',
+    async (mode) => {
+      process.argv = ['node', 'script.js'];
+      const config = await loadCliConfig(
+        { tools: { mode, codeModeOnly: mode === 'direct', freeform: true } },
+        await parseArguments(),
+        undefined,
+        [],
+      );
+      expect(config.getCodeModeOnly()).toBe(mode !== 'direct');
+      expect(config.getFreeform()).toBe(mode !== 'direct');
+      expect(!!config.getCodeModeSession()).toBe(mode === 'repl');
+    },
+  );
+
   it('should only enable tools.freeform inside CodeModeOnly', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
@@ -5265,13 +5331,14 @@ describe('mergeExcludeTools', () => {
       process.argv = ['node', 'script.js', flag];
       const argv = await parseArguments();
       const config = await loadCliConfig(
-        { tools: { codeModeOnly: true, freeform: true } },
+        { tools: { mode: 'repl', freeform: true } },
         argv,
         undefined,
         [],
       );
 
       expect(config.getCodeModeOnly()).toBe(false);
+      expect(config.getCodeModeSession()).toBeUndefined();
       expect(config.getFreeform()).toBe(false);
     },
   );
@@ -5511,39 +5578,107 @@ describe('Approval mode tool exclusion logic', () => {
     expect(excludedTools).not.toContain(ToolNames.WRITE_FILE);
   });
 
-  it('should exclude no interactive tools in non-interactive mode with yolo approval mode', async () => {
+  it.each([
+    {
+      yoloArgs: ['--approval-mode', 'yolo'],
+      outputArgs: ['--output-format', 'stream-json'],
+    },
+    { yoloArgs: ['--yolo'], outputArgs: [] },
+  ])(
+    'should unregister only Monitor for one-shot YOLO ($yoloArgs)',
+    async ({ yoloArgs, outputArgs }) => {
+      process.argv = [
+        'node',
+        'script.js',
+        ...yoloArgs,
+        ...outputArgs,
+        '-p',
+        'test',
+      ];
+      const argv = await parseArguments();
+      const config = await loadCliConfig({}, argv, undefined, []);
+
+      // Monitor is removed from registration (disabledTools), not from the
+      // permission deny list: a gated cron_create task evaluates its gate as
+      // a Monitor command, so a bare deny would refuse it at every fire.
+      expect(config.getDisabledTools()).toEqual(new Set([ToolNames.MONITOR]));
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.SHELL);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.EDIT);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.WRITE_FILE);
+    },
+  );
+
+  it('should keep Monitor if explicitly allowed in one-shot YOLO', async () => {
+    process.argv = ['node', 'script.js', '--yolo', '-p', 'test'];
+    const argv = await parseArguments();
+    const config = await loadCliConfig(
+      { permissions: { allow: [ToolNames.MONITOR] } },
+      argv,
+      undefined,
+      [],
+    );
+
+    expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(false);
+    expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+  });
+
+  it('should keep Monitor for ACP one-shot YOLO runs', async () => {
+    process.argv = ['node', 'script.js', '--acp', '--yolo', '-p', 'test'];
+    const argv = await parseArguments();
+    const config = await loadCliConfig({}, argv, undefined, []);
+
+    expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(false);
+    expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+  });
+
+  it('should keep Monitor with --allowed-tools monitor in one-shot YOLO', async () => {
     process.argv = [
       'node',
       'script.js',
-      '--approval-mode',
-      'yolo',
+      '--yolo',
       '-p',
       'test',
+      '--allowed-tools',
+      'monitor',
     ];
     const argv = await parseArguments();
-    const settings: Settings = {};
+    const config = await loadCliConfig({}, argv, undefined, []);
 
-    const config = await loadCliConfig(settings, argv, undefined, []);
-
-    const excludedTools = config.getPermissionsDeny();
-    expect(excludedTools).not.toContain(ToolNames.SHELL);
-    expect(excludedTools).not.toContain(ToolNames.MONITOR);
-    expect(excludedTools).not.toContain(ToolNames.EDIT);
-    expect(excludedTools).not.toContain(ToolNames.WRITE_FILE);
+    expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(false);
+    expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
   });
 
-  it('should exclude no interactive tools in non-interactive mode with legacy yolo flag', async () => {
-    process.argv = ['node', 'script.js', '--yolo', '-p', 'test'];
+  it.each([
+    { mode: '--bare', disabled: false },
+    { mode: '--safe-mode', disabled: true },
+  ])(
+    'should handle Monitor for $mode --yolo one-shot runs',
+    async ({ mode, disabled }) => {
+      process.argv = ['node', 'script.js', mode, '--yolo', '-p', 'test'];
+      const argv = await parseArguments();
+      const config = await loadCliConfig({}, argv, undefined, []);
+
+      expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(disabled);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+    },
+  );
+
+  it('should not exclude Monitor for a persistent stream-JSON input session', async () => {
+    process.argv = [
+      'node',
+      'script.js',
+      '--yolo',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+    ];
     const argv = await parseArguments();
-    const settings: Settings = {};
+    const config = await loadCliConfig({}, argv, undefined, []);
 
-    const config = await loadCliConfig(settings, argv, undefined, []);
-
-    const excludedTools = config.getPermissionsDeny();
-    expect(excludedTools).not.toContain(ToolNames.SHELL);
-    expect(excludedTools).not.toContain(ToolNames.MONITOR);
-    expect(excludedTools).not.toContain(ToolNames.EDIT);
-    expect(excludedTools).not.toContain(ToolNames.WRITE_FILE);
+    expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(false);
+    expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
   });
 
   it('should not exclude interactive tools in interactive mode regardless of approval mode', async () => {
@@ -7996,13 +8131,6 @@ describe('loadCliConfig approval mode', () => {
     expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.DEFAULT);
   });
 
-  it('should fall back to --yolo behavior when --approval-mode is not set', async () => {
-    process.argv = ['node', 'script.js', '--yolo'];
-    const argv = await parseArguments();
-    const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.YOLO);
-  });
-
   // --- Untrusted Folder Scenarios ---
   describe('when folder is NOT trusted', () => {
     beforeEach(() => {
@@ -8696,6 +8824,118 @@ describe('loadCliConfig plansDirectory', () => {
       'plansDirectory must resolve within the project root',
     );
   });
+});
+
+describe('loadCliConfig hostPolicy.initialWorkingDir', () => {
+  const originalArgv = process.argv;
+
+  beforeEach(() => {
+    process.argv = ['node', 'script.js'];
+    sshWorkspaceProbe.mockReturnValue(undefined);
+    vi.mocked(ServerConfig.loadOutputStyleCatalog).mockClear();
+  });
+
+  afterEach(() => {
+    process.argv = originalArgv;
+    sshWorkspaceProbe.mockReturnValue(undefined);
+    vi.restoreAllMocks();
+  });
+
+  it('points targetDir/cwd at initialWorkingDir while keeping storage, plansDir, extensions, and output styles anchored on cwd', async () => {
+    const argv = await parseArguments();
+    const workspaceDir = path.resolve('workspace', 'repo-main');
+    const worktreeDir = path.join(workspaceDir, '.qwen', 'worktrees', 'task-1');
+    const absPlansDir = path.join(workspaceDir, 'plans');
+
+    const config = await loadCliConfig(
+      { plansDirectory: absPlansDir },
+      argv,
+      workspaceDir,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      { initialWorkingDir: worktreeDir },
+    );
+
+    expect(config.getTargetDir()).toBe(worktreeDir);
+    expect(config.getCwd()).toBe(worktreeDir);
+    expect(
+      (config.getFileService() as unknown as { projectRoot: string })
+        .projectRoot,
+    ).toBe(worktreeDir);
+    expect(config.storage.getProjectRoot()).toBe(workspaceDir);
+    expect(config.getSessionService().getProjectRoot()).toBe(workspaceDir);
+    expect(config.getPlansDir()).toBe(absPlansDir);
+    expect(
+      (config.getExtensionManager() as unknown as { workspaceDir: string })
+        .workspaceDir,
+    ).toBe(workspaceDir);
+    expect(ServerConfig.loadOutputStyleCatalog).toHaveBeenCalledWith({
+      projectRoot: workspaceDir,
+    });
+    expect(mockConfigConstructorParams).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        targetDir: worktreeDir,
+        cwd: worktreeDir,
+        storageTargetDir: workspaceDir,
+      }),
+    );
+  });
+
+  it.each([
+    {
+      label: 'provisionalWorkspace',
+      hostPolicy: {
+        provisionalWorkspace: true as const,
+        initialWorkingDir: path.resolve('workspace', 'wt'),
+      },
+      ssh: undefined,
+    },
+    {
+      label: 'agentHostReadOnly',
+      hostPolicy: {
+        agentHostReadOnly: true as const,
+        initialWorkingDir: path.resolve('workspace', 'wt'),
+      },
+      ssh: undefined,
+    },
+    {
+      label: 'sshWorkspace',
+      hostPolicy: {
+        initialWorkingDir: path.resolve('workspace', 'wt'),
+      },
+      ssh: { host: 'dev.example.com', directory: '/remote/repo' },
+    },
+  ])(
+    'falls back workingDir to admission cwd when $label is active',
+    async ({ hostPolicy, ssh }) => {
+      sshWorkspaceProbe.mockReturnValue(ssh);
+      const argv = await parseArguments();
+      const workspaceDir = path.resolve('workspace', 'repo-main');
+
+      const config = await loadCliConfig(
+        {},
+        argv,
+        workspaceDir,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        hostPolicy,
+      );
+
+      expect(config.getTargetDir()).toBe(workspaceDir);
+      expect(config.getCwd()).toBe(workspaceDir);
+      expect(mockConfigConstructorParams).toHaveBeenLastCalledWith(
+        expect.not.objectContaining({ storageTargetDir: expect.anything() }),
+      );
+    },
+  );
 });
 
 describe('loadCliConfig skills.directories', () => {

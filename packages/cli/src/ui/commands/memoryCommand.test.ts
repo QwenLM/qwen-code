@@ -61,6 +61,10 @@ describe('memoryCommand', () => {
       const apply = vi.fn(async () => {});
       prepareMigration.mockResolvedValue({
         source: '/runtime/projects/-old/memory',
+        sources: [
+          '/runtime/projects/-old/memory',
+          '/runtime/projects/-legacy/memory',
+        ],
         target: '/runtime/projects/-current/memory',
         topics: [
           {
@@ -103,7 +107,7 @@ describe('memoryCommand', () => {
       expect(confirmAction).toHaveBeenCalledExactlyOnceWith(
         'Apply these project memory changes?',
         expect.stringMatching(
-          /\/runtime\/projects\/-old\/memory[\s\S]*\/runtime\/projects\/-current\/memory[\s\S]*tests\.md[\s\S]*Kept the existing build command/,
+          /\/runtime\/projects\/-old\/memory[\s\S]*\/runtime\/projects\/-legacy\/memory[\s\S]*\/runtime\/projects\/-current\/memory[\s\S]*tests\.md[\s\S]*Kept the existing build command/,
         ),
       );
       expect(apply).toHaveBeenCalledTimes(confirmed ? 1 : 0);
@@ -136,6 +140,8 @@ describe('memoryCommand', () => {
   it('shows conflicts for a no-change result without requesting approval', async () => {
     const apply = vi.fn();
     prepareMigration.mockResolvedValue({
+      source: '/old/memory',
+      sources: ['/old/memory'],
       topics: [],
       conflicts: ['The source conflicts with the current test command.'],
       apply,
@@ -172,6 +178,7 @@ describe('memoryCommand', () => {
     async (executionMode, messageType) => {
       prepareMigration.mockResolvedValue({
         source: '/old/memory',
+        sources: ['/old/memory'],
         target: '/project/memory',
         topics: [
           {

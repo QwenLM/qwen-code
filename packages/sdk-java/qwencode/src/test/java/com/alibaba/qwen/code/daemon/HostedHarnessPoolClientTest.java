@@ -124,7 +124,10 @@ class HostedHarnessPoolClientTest {
         server.start();
         URI valid = URI.create("https://127.0.0.1:" + server.getAddress().getPort());
         try {
-            try (var client = builder(valid).sslContext(identity).build()) {
+            try (var client = builder(valid).sslContext(identity)
+                    .connectTimeout(Duration.ofSeconds(10))
+                    .requestTimeout(Duration.ofSeconds(15))
+                    .build()) {
                 assertEquals(BOOT, client.capabilities().getBootId());
             }
             assertThrows(DaemonTransportException.class, () -> builder(valid).sslContext(trustOnly).build());

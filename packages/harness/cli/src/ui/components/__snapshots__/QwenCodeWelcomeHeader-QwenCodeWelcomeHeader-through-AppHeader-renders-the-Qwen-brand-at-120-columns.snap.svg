@@ -26,7 +26,7 @@
     <text x="270" y="36" fill="#ab6e9e" textLength="9" lengthAdjust="spacingAndGlyphs">▄</text>
     <text x="315" y="36" fill="#bc6988" textLength="9" lengthAdjust="spacingAndGlyphs">▄</text>
     <text x="324" y="36" fill="#c06883" textLength="9" lengthAdjust="spacingAndGlyphs">▄</text>
-    <text x="360" y="36" fill="#333333" textLength="540" lengthAdjust="spacingAndGlyphs">╭──────────────────────────────────────────────────────────╮</text>
+    <text x="360" y="36" fill="#3c3c39" textLength="540" lengthAdjust="spacingAndGlyphs">╭──────────────────────────────────────────────────────────╮</text>
     <text x="9" y="53" fill="#4796e4" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
     <text x="18" y="53" fill="#4a94e3" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
     <text x="27" y="53" fill="#4e93e2" textLength="9" lengthAdjust="spacingAndGlyphs">╔</text>
@@ -58,12 +58,12 @@
     <text x="315" y="53" fill="#bc6988" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
     <text x="324" y="53" fill="#c06883" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
     <text x="333" y="53" fill="#c3677f" textLength="9" lengthAdjust="spacingAndGlyphs">║</text>
-    <text x="360" y="53" fill="#333333" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
+    <text x="360" y="53" fill="#3c3c39" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
     <text x="378" y="53" fill="#957cad" textLength="18" lengthAdjust="spacingAndGlyphs" font-weight="bold">&gt;_</text>
     <text x="405" y="53" fill="#957cad" textLength="36" lengthAdjust="spacingAndGlyphs" font-weight="bold">Qwen</text>
     <text x="450" y="53" fill="#957cad" textLength="36" lengthAdjust="spacingAndGlyphs" font-weight="bold">Code</text>
     <text x="486" y="53" fill="#95958f" textLength="81" lengthAdjust="spacingAndGlyphs"> (v2.0.0)</text>
-    <text x="891" y="53" fill="#333333" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
+    <text x="891" y="53" fill="#3c3c39" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
     <text x="9" y="70" fill="#4796e4" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
     <text x="18" y="70" fill="#4a94e3" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
     <text x="27" y="70" fill="#4e93e2" textLength="9" lengthAdjust="spacingAndGlyphs">║</text>
@@ -93,8 +93,8 @@
     <text x="315" y="70" fill="#bc6988" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
     <text x="324" y="70" fill="#c06883" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
     <text x="333" y="70" fill="#c3677f" textLength="9" lengthAdjust="spacingAndGlyphs">║</text>
-    <text x="360" y="70" fill="#333333" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
-    <text x="891" y="70" fill="#333333" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
+    <text x="360" y="70" fill="#3c3c39" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
+    <text x="891" y="70" fill="#3c3c39" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
     <text x="9" y="87" fill="#4796e4" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
     <text x="18" y="87" fill="#4a94e3" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
     <text x="27" y="87" fill="#4e93e2" textLength="9" lengthAdjust="spacingAndGlyphs">║</text>
@@ -129,12 +129,12 @@
     <text x="315" y="87" fill="#bc6988" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
     <text x="324" y="87" fill="#c06883" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
     <text x="333" y="87" fill="#c3677f" textLength="9" lengthAdjust="spacingAndGlyphs">║</text>
-    <text x="360" y="87" fill="#333333" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
+    <text x="360" y="87" fill="#3c3c39" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
     <text x="378" y="87" fill="#95958f" textLength="135" lengthAdjust="spacingAndGlyphs">Qwen-code-model</text>
     <text x="522" y="87" fill="#95958f" textLength="63" lengthAdjust="spacingAndGlyphs">(/model</text>
     <text x="594" y="87" fill="#95958f" textLength="18" lengthAdjust="spacingAndGlyphs">to</text>
     <text x="621" y="87" fill="#95958f" textLength="63" lengthAdjust="spacingAndGlyphs">change)</text>
-    <text x="891" y="87" fill="#333333" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
+    <text x="891" y="87" fill="#3c3c39" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
     <text x="9" y="104" fill="#4796e4" textLength="9" lengthAdjust="spacingAndGlyphs">╚</text>
     <text x="18" y="104" fill="#4a94e3" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
     <text x="27" y="104" fill="#4e93e2" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
@@ -171,10 +171,10 @@
     <text x="315" y="104" fill="#bc6988" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
     <text x="324" y="104" fill="#c06883" textLength="9" lengthAdjust="spacingAndGlyphs">█</text>
     <text x="333" y="104" fill="#c3677f" textLength="9" lengthAdjust="spacingAndGlyphs">║</text>
-    <text x="360" y="104" fill="#333333" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
+    <text x="360" y="104" fill="#3c3c39" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
     <text x="378" y="104" fill="#95958f" textLength="90" lengthAdjust="spacingAndGlyphs">/项目/包含</text>
     <text x="477" y="104" fill="#95958f" textLength="126" lengthAdjust="spacingAndGlyphs">空格的工作目录</text>
-    <text x="891" y="104" fill="#333333" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
+    <text x="891" y="104" fill="#3c3c39" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
     <text x="18" y="121" fill="#4a94e3" textLength="9" lengthAdjust="spacingAndGlyphs">╚</text>
     <text x="27" y="121" fill="#4e93e2" textLength="9" lengthAdjust="spacingAndGlyphs">═</text>
     <text x="36" y="121" fill="#5191e0" textLength="9" lengthAdjust="spacingAndGlyphs">═</text>
@@ -206,6 +206,6 @@
     <text x="315" y="121" fill="#bc6988" textLength="9" lengthAdjust="spacingAndGlyphs">═</text>
     <text x="324" y="121" fill="#c06883" textLength="9" lengthAdjust="spacingAndGlyphs">═</text>
     <text x="333" y="121" fill="#c3677f" textLength="9" lengthAdjust="spacingAndGlyphs">╝</text>
-    <text x="360" y="121" fill="#333333" textLength="540" lengthAdjust="spacingAndGlyphs">╰──────────────────────────────────────────────────────────╯</text>
+    <text x="360" y="121" fill="#3c3c39" textLength="540" lengthAdjust="spacingAndGlyphs">╰──────────────────────────────────────────────────────────╯</text>
   </g>
 </svg>

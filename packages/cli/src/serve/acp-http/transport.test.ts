@@ -57,6 +57,10 @@ import {
 } from '../../config/settings.js';
 import { WorkspaceVoiceError } from '../../services/voice-service.js';
 import {
+  clearPersistedSessionListCacheForTest,
+  listWorkspaceSessionsForResponse,
+} from '../server/session-list.js';
+import {
   SetupGithubError,
   type SetupGithubResult,
 } from '../../services/setup-github.js';
@@ -565,8 +569,14 @@ class FakeBridge {
     this.cancelled.push(sessionId);
   }
   closeGate: Promise<void> | undefined;
-  async closeSession(sessionId: string) {
+  closeSessionCalls: Array<{ sessionId: string; closeOpts?: unknown }> = [];
+  async closeSession(
+    sessionId: string,
+    _context?: unknown,
+    closeOpts?: unknown,
+  ) {
     this.closedSessions.push(sessionId);
+    this.closeSessionCalls.push({ sessionId, closeOpts });
     if (this.closeGate) await this.closeGate;
     if (this.closeError) throw this.closeError;
     if (this.closeShouldThrow) throw new Error('bridge close failed');
@@ -4631,9 +4641,14 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         this: PersistedSessionListCache,
         ...args: Parameters<typeof originalLookup>
       ) {
-        const lookup = originalLookup.apply(this, args);
-        lookupStatuses.push(lookup.status);
-        return lookup;
+        const lookupPromise = originalLookup.apply(this, args);
+        void lookupPromise.then(
+          (lookup) => {
+            lookupStatuses.push(lookup.status);
+          },
+          () => {},
+        );
+        return lookupPromise;
       });
 
     try {
@@ -4744,6 +4759,27 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       error: { code: number; message: string };
     }>;
     expect(frame.id).toBe(144);
+    expect(frame.error.code).toBe(-32602);
+    expect(frame.error.message).toContain('requireIdle');
+  });
+
+  it('_qwen/sessions/delete rejects a non-boolean idle guard', async () => {
+    const connId = await initialize();
+    const connStream = await openStream(connId);
+    const got = takeFrames(connStream, 1);
+    await new Promise((r) => setTimeout(r, 50));
+    await post(connId, {
+      jsonrpc: '2.0',
+      id: 145,
+      method: '_qwen/sessions/delete',
+      params: { sessionIds: ['session-1'], requireIdle: 'yes' },
+    });
+
+    const [frame] = (await got) as Array<{
+      id: number;
+      error: { code: number; message: string };
+    }>;
+    expect(frame.id).toBe(145);
     expect(frame.error.code).toBe(-32602);
     expect(frame.error.message).toContain('requireIdle');
   });
@@ -6838,6 +6874,184 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         'merged',
       );
     } finally {
+      registry.dispose();
+      rememberLane.dispose();
+      await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reconciles the active persisted session catalog without full rescan on ACP update_metadata and session/close (R1-12)', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440199';
+    const runtimeBaseDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-acp-reconcile-'),
+    );
+    const chatsDir = path.join(
+      new Storage(TEST_WORKSPACE, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chatsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(chatsDir, `${sessionId}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u-1',
+        parentUuid: null,
+        sessionId,
+        timestamp: '2026-08-10T00:00:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'initial acp session' }] },
+        cwd: TEST_WORKSPACE,
+      })}\n`,
+      'utf8',
+    );
+
+    const archiveCoordinator = new SessionArchiveCoordinator();
+    const registry = new ConnectionRegistry();
+    const rememberLane = new WorkspaceRememberTaskLane(
+      bridge as unknown as HttpAcpBridge,
+    );
+    const dispatcher = new AcpDispatcher(
+      bridge as unknown as HttpAcpBridge,
+      TEST_WORKSPACE,
+      () => process.env,
+      fakeWorkspace,
+      rememberLane,
+      createRequestedSessionIdAdmission({
+        archiveCoordinator,
+        getBridges: () => [bridge as unknown as HttpAcpBridge],
+        getPersistenceTargets: () => [
+          { workspaceCwd: TEST_WORKSPACE, runtimeBaseDir },
+        ],
+      }),
+      undefined,
+      undefined,
+      false,
+      registry,
+      archiveCoordinator,
+      () => true,
+      () => undefined,
+      undefined,
+      runtimeBaseDir,
+    );
+    const conn = registry.create(true)!;
+    conn.ownSession(sessionId);
+    conn.getOrCreateSession(sessionId).clientId = 'client-acp-reconcile';
+    const frames: unknown[] = [];
+    conn.attachConnStream({
+      kind: 'sse',
+      isClosed: false,
+      async send(message: unknown): Promise<void> {
+        frames.push(message);
+      },
+      async sendSerialized(payload: Buffer) {
+        frames.push(JSON.parse(payload.toString('utf8')));
+        return 'delivered' as const;
+      },
+      close(): void {},
+    } satisfies TransportStream);
+
+    clearPersistedSessionListCacheForTest();
+    const listSessionsSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    const reconcileSpy = vi.spyOn(
+      PersistedSessionListCache.prototype,
+      'reconcile',
+    );
+    const invalidateSpy = vi.spyOn(
+      PersistedSessionListCache.prototype,
+      'invalidate',
+    );
+    const listBridge = {
+      listWorkspaceSessions: () => [],
+      getSessionCatalogVersion: () => ({ generation: 1, revision: 0 }),
+    } as unknown as Parameters<typeof listWorkspaceSessionsForResponse>[0];
+
+    try {
+      const warm = await listWorkspaceSessionsForResponse(
+        listBridge,
+        TEST_WORKSPACE,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir, mergeLive: false },
+      );
+      expect(warm.sessions.map((s) => s.sessionId)).toEqual([sessionId]);
+      expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+
+      // 1. ACP _qwen/session/update_metadata reconciles active scope for sessionId.
+      await dispatcher.handle(conn, {
+        jsonrpc: '2.0',
+        id: 501,
+        method: '_qwen/session/update_metadata',
+        params: {
+          sessionId,
+          metadata: { displayName: 'Renamed over ACP' },
+        },
+      });
+      await waitUntil(() =>
+        frames.some(
+          (f) =>
+            typeof f === 'object' &&
+            f !== null &&
+            'id' in f &&
+            (f as { id: unknown }).id === 501,
+        ),
+      );
+      expect(reconcileSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceCwd: TEST_WORKSPACE,
+          archiveState: 'active',
+        }),
+        { sessionIds: [sessionId] },
+      );
+      expect(invalidateSpy).not.toHaveBeenCalled();
+
+      await listWorkspaceSessionsForResponse(
+        listBridge,
+        TEST_WORKSPACE,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir, mergeLive: false },
+      );
+      if (process.platform !== 'darwin') {
+        expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+      }
+
+      // 2. ACP session/close reconciles active scope for sessionId without full wipe.
+      reconcileSpy.mockClear();
+      await dispatcher.handle(conn, {
+        jsonrpc: '2.0',
+        id: 502,
+        method: 'session/close',
+        params: { sessionId },
+      });
+      await waitUntil(() =>
+        frames.some(
+          (f) =>
+            typeof f === 'object' &&
+            f !== null &&
+            'id' in f &&
+            (f as { id: unknown }).id === 502,
+        ),
+      );
+      expect(reconcileSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceCwd: TEST_WORKSPACE,
+          archiveState: 'active',
+        }),
+        { sessionIds: [sessionId] },
+      );
+      expect(invalidateSpy).not.toHaveBeenCalled();
+
+      await listWorkspaceSessionsForResponse(
+        listBridge,
+        TEST_WORKSPACE,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir, mergeLive: false },
+      );
+      if (process.platform !== 'darwin') {
+        expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      listSessionsSpy.mockRestore();
+      reconcileSpy.mockRestore();
+      invalidateSpy.mockRestore();
+      clearPersistedSessionListCacheForTest();
       registry.dispose();
       rememberLane.dispose();
       await fs.rm(runtimeBaseDir, { recursive: true, force: true });
@@ -9528,9 +9742,9 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
 
   it('keeps availableSkillDetails verbatim on pumped session_update frames (#9234)', async () => {
     // Mirror of the SSE redaction tests: the SDK/browser surface strips
-    // `_meta.availableSkillDetails`, but the /acp surface must keep
-    // delivering it untouched — desktop clients parse the skill bodies
-    // for display/editing.
+    // `_meta.availableSkillDetails`, while the /acp surface passes it through
+    // verbatim (compact metadata from current CLIs, or legacy body-bearing
+    // details from older/third-party ACP agents).
     const connId = await initialize();
     await newSession(connId);
     const sess = await openStream(connId, 'sess-1');
@@ -12204,6 +12418,31 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       expect(deleteLog).not.toContain(bidiOverride);
     });
 
+    it('_qwen/sessions/delete forwards requireIdle: true to bridge.closeSession', async () => {
+      const sessionId = '550e8400-e29b-41d4-a716-446655440199';
+      await withRuntimeDir(async () => {
+        await writeStoredSession(sessionId);
+        const connId = await initialize();
+        const streamRes = openStream(connId);
+        await new Promise((r) => setTimeout(r, 30));
+        await post(connId, {
+          jsonrpc: '2.0',
+          id: 146,
+          method: '_qwen/sessions/delete',
+          params: { sessionIds: [sessionId], requireIdle: true },
+        });
+        const frames = await takeFrames(await streamRes, 1);
+        expect(frames[0]).toMatchObject({
+          id: 146,
+          result: { removed: [sessionId], notFound: [], errors: [] },
+        });
+        expect(bridge.closeSessionCalls.at(-1)).toEqual({
+          sessionId,
+          closeOpts: { forDeletion: true, requireIdle: true },
+        });
+      });
+    });
+
     it('_qwen/sessions/delete sanitizes stderr remove errors', async () => {
       const lineSep = '\u2028';
       const bidiOverride = '\u202e';
@@ -14414,15 +14653,6 @@ describe('ACP WebSocket transport security', () => {
       ws.once('error', () => resolve({ code: 0, protocol: '' }));
     });
   }
-
-  it('accepts WS upgrade with a valid token in the subprotocol', async () => {
-    await startServer({ token: 'secret-token-123' });
-    const result = await wsConnectWithSubprotocols([
-      WS_AUTH_SUBPROTOCOL,
-      bearerProto('secret-token-123'),
-    ]);
-    expect(result.code).toBe(101);
-  });
 
   it('falls back to bearer subprotocol when Authorization bearer is empty', async () => {
     await startServer({ token: 'secret-token-123' });

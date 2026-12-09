@@ -146,7 +146,7 @@ export async function buildSubagentRegistries<
 
   // ── MCP server discovery ──
   if (definition.mcpServers && definition.mcpServers.length > 0) {
-    const globalMcpManager = context.config.getMcpClientManager();
+    const globalMcpManager = context.config.getSessionMcpManager();
     if (globalMcpManager) {
       const agentRegistries = { toolRegistry: agentToolRegistry };
       const publishCatalog = (name: string) => {
@@ -388,7 +388,7 @@ export async function buildSubagentRegistries<
         options.toolConstraints,
         definition.disallowedTools,
         context.config
-          .getMcpClientManager?.()
+          .getSessionMcpManager?.()
           ?.getLazyDiscoveredMcpTools?.()
           .map((entry) => entry.qualifiedName) ?? [],
         constraintValidationNames,

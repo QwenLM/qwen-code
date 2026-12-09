@@ -43,7 +43,7 @@
 一个仅测试使用的 UDS server 先返回合法 manifest，再返回一个恶意 bundle 响应。驱动真实的 `python3 scripts/verify-pr-vm-guest-vsock.py fetch-inputs --unix ... --out ...` 客户端覆盖以下情形：
 
 1. 在达到声明长度前被截断的载荷。
-2. 超过 `MAX_BUNDLE_BYTES`（128 MiB）的声明长度。
+2. 超过有效 bundle 预算的声明长度：`MAX_BUNDLE_BYTES`（默认 512 MiB，或用更低的 `--max-bundle-bytes`）。
 3. 非法 `OK` 响应头。
 4. 声明载荷之后的额外字节。
 5. SHA-256 或长度与合法 manifest 不符的载荷字节。
@@ -122,11 +122,11 @@ Node 还要求实际字符串的完整值符合语法，而不是把数组强制
 
 ### 8.3 在保持兼容路径的前提下约束字节流和 bridge 资源
 
-bundle 生成使用 `git bundle create -`，已验证 stdout 能形成有效 Git bundle。prebuilt 与 repoDir 输入均使用 `min(caller maxBundleBytes, DEFAULT_MAX_BUNDLE_BYTES)` 作为有效载荷预算，较大的 caller 预算不透传给 Git 生成器。Git 的总 `maxBuffer` 是该载荷预算加上有界的 64 KiB stderr 诊断余量。此余量不扩大 guest 载荷上限：原生 `ENOBUFS` 和后续精确字节数/哈希校验均 fail closed，后续发现超预算仍清理本轮临时输出。错误文案标记真正的载荷上限，而不是包含 stderr 余量的总缓冲区。错误保留 `allowed range` 文案和原始 `ENOBUFS` cause。stdout 仍以 256 KiB 分块计算 SHA，随后按既有 mode 检查和 rename 完成。这是此创建器所缓冲、写出的载荷字节预算，不是 Node 总 RSS、内核 page cache 或全部仓库/object-store 资源的绝对上限。实际尝试导出 qwen-code 的两个 OID 及完整 base 历史时，输出超过 128 MiB，保留原始 `ENOBUFS` cause 后终止，没有生成输出 bundle。传输夹具必须单独构造真实的小型双 OID Git 仓库；它不证明本仓库完整输入的交接。本切片不扩大预算、不发送截断 bundle、不静默切到宿主/共享内核路径，也不声称完整仓库 VM 轮次成功。
+bundle 生成使用 `git bundle create -`，已验证 stdout 能形成有效 Git bundle。prebuilt 与 repoDir 输入均使用 `min(caller maxBundleBytes, DEFAULT_MAX_BUNDLE_BYTES)` 作为有效载荷预算，较大的 caller 预算不透传给 Git 生成器。预算不超过 128 MiB 时，Git 的总 `maxBuffer` 是该载荷预算加上有界的 64 KiB stderr 诊断余量；更大的预算会把 stdout 直接写入输出文件，只把 stderr 限制在 64 KiB，因此进程内存不再随载荷增长。此余量不扩大 guest 载荷上限：原生 `ENOBUFS` 和后续精确字节数/哈希校验均 fail closed，后续发现超预算仍清理本轮临时输出。错误文案标记真正的载荷上限，而不是包含 stderr 余量的总缓冲区。错误保留 `allowed range` 文案和原始 `ENOBUFS` cause。stdout 仍以 256 KiB 分块计算 SHA，随后按既有 mode 检查和 rename 完成。预算不超过 128 MiB 时，这是此创建器所缓冲、写出的载荷字节硬上界；更大的预算通过带上限的子进程写入器，写满有效预算加 1 字节即杀掉生成器，因此临时输出不会超过该上界。这不是 Node 总 RSS、内核 page cache 或全部仓库/object-store 资源的绝对上限。较早一次实际尝试导出 qwen-code 的两个 OID 及完整 base 历史时，输出超过 128 MiB，保留原始 `ENOBUFS` cause 后终止，没有生成输出 bundle；流式路径现在可在更大预算下接受这类 bundle，而内存路径保持同一公开错误。传输夹具必须单独构造真实的小型双 OID Git 仓库；它不证明本仓库完整输入的交接。本切片把默认预算提高到 512 MiB；有效预算为 min(caller 上限, 512 MiB)，guest 开关不能超过该上限。它不发送截断 bundle、不静默切到宿主/共享内核路径，也不声称完整仓库 VM 轮次成功。
 
-Node fetch 客户端在创建输出目录或连接 socket 之前，先要求 `maxBundleBytes` 与 `maxManifestBytes` 是正的安全整数。非有限上限不能在缓冲输入时使比较失效；非法上限不产生请求或输出目录。
+Node fetch 客户端在创建输出目录或连接 socket 之前，先要求 `maxBundleBytes` 与 `maxManifestBytes` 是正的安全整数。非有限上限不能在缓冲输入时使比较失效；非法上限不产生请求或输出目录。输入服务接受半关闭连接，在写方向 flush 后主动全关闭，并挂起空闲传输期限（默认 60 秒），使停止读取的对端会被回收，而缓慢但持续推进的传输不会被切断。guest 在每次分帧读取后关闭自己的写方向，使 Apple VZ/vfkit vsock 桥接转发 EOF，而不是让两侧互相等待。
 
-prebuilt bundle 会分别按路径元数据和已打开 fd 执行 `maxBundleBytes` 检查。哈希循环还会在实际累计读取量超过有效预算时拒绝，并返回该读取量及 fd 的 dev/ino/nlink。拒绝发生在分片累计越过预算之后，并不承诺底层 read 调用绝不会返回超过 `maxBytes` 的数据。随后再次检查的路径元数据必须与 fd 的 dev/ino 和已哈希字节数一致，避免把某一文件状态的摘要和另一状态的大小或身份拼接起来。实际 `bundleBytes` 仍受 guest 既有 128 MiB 传输上限约束，即使调用者为余量配置更大的宿主预算。较大的预算本身不改变 guest 限制：实际小 bundle 仍可使用，超过 128 MiB 的 bundle 会在写 token 文件、创建 listener 或分配 backend 之前被拒绝。空文件或超预算文件在 token 创建、模型 listener 和 launcher 之前失败。读取使用 `O_NOFOLLOW|O_NONBLOCK`、`fstat` 和分块哈希；不把多链普通文件误改判为非普通文件，既有单链和共享 inode 拒绝仍然有效。
+prebuilt bundle 会分别按路径元数据和已打开 fd 执行 `maxBundleBytes` 检查。哈希循环还会在实际累计读取量超过有效预算时拒绝，并返回该读取量及 fd 的 dev/ino/nlink。拒绝发生在分片累计越过预算之后，并不承诺底层 read 调用绝不会返回超过 `maxBytes` 的数据。随后再次检查的路径元数据必须与 fd 的 dev/ino 和已哈希字节数一致，避免把某一文件状态的摘要和另一状态的大小或身份拼接起来。实际 `bundleBytes` 受有效 guest 预算约束：默认 `MAX_BUNDLE_BYTES`（512 MiB），或用更低的 `--max-bundle-bytes`。更大的宿主预算不会提高该 guest 上限，高于上限的开关会在入口处以预算形状的错误拒绝；超过有效预算的 bundle 会在写 token 文件、创建 listener 或分配 backend 之前被拒绝。空文件或超预算文件在 token 创建、模型 listener 和 launcher 之前失败。读取使用 `O_NOFOLLOW|O_NONBLOCK`、`fstat` 和分块哈希；不把多链普通文件误改判为非普通文件，既有单链和共享 inode 拒绝仍然有效。
 
 随后以 no-follow 方式重新打开 prebuilt 源 fd，并把其身份及大小与首次核验比对。私有暂存文件通过独占方式创建，并经 fd 设为 mode 0600。复制按 256 KiB 分片推进：累计读取量必须保持在调用方预算和固定 guest 上限内，才允许写入该分片；读完 EOF 后必须同时满足原始字节数与 SHA-256 一致。与哈希读取器相同，单次 read 可能先越过预算才被拒绝；检测到越界后不会写入该分片。经检查的单链接普通私有 bundle 可通过私有 staging 文件的 `rename` 替换，支持复用 launcher 及其自己的私有输入。既有目录、symlink 或多链接目标会被拒绝且不被 unlink。staging 仍为排他创建，清理只针对本轮实际创建的 inode。取得所有权前发生 `EEXIST` 时保留调用方输入，随后身份不符时阻止 unlink 而不是删除替代对象。清理错误在清理块之后报告，不会遮蔽原始预算或复制错误。注入 backend 与 input server 都收到已验证的私有副本，而非调用方可能继续修改的来源路径。整个 bundle 不会被缓冲进内存；这些保证不宣称受信宿主操作者无法改写自己拥有的私有文件。
 
@@ -154,7 +154,7 @@ Linux 调查使用 aarch64 宿主、真实 Node 22、Git/Python/UDS 夹具和去
 | 故障 peer 提供非法 UTF-8           | 3 项 guest 检查：生产 Python 客户端以状态 1 拒绝原始非法字节，没有剩余暂存或提升输入文件。                                                                                                                                                        |
 | Unicode header、受控 bridge 与恢复 | 先前的生产 guest SHA256（已由本增量取代） 为 `878f85657e02bbfdd7c2c0a91a501c65a4d17f62dd59f97a5b4ebcb352f53c36`。73 项检查全部通过，释放前实际有 64 条活动上游，overflow 不建立新上游，随后一次恢复尝试即完成健康 echo，teardown 后活动上游为 0。 |
 
-先前重放固定的是先前的生产 guest SHA256 `878f85657e02bbfdd7c2c0a91a501c65a4d17f62dd59f97a5b4ebcb352f53c36` 与派生镜像 SHA256 `a5ca43f3f92a091a29af9170358d9d8ed2c042f7363987b81ac69c64ad5cfbc9`，并断言恰好一条有界饱和诊断。这些场景使用依据固定 kernel/rootfs 资产创建的独立可写派生镜像，并未修改 golden rootfs。报告均完整；实际 backend 为 Linux aarch64 Firecracker/KVM，无 NIC、无目录共享；核对了 token 吊销、工作盘删除及 ownership 清理。所选源码部署逐份核对 SHA，但它是 HEAD 加 dirty patch 的验证夹具，不等同于远端 PR 提交，也不声称完整 qwen-code bundle 能满足 guest 固定的 128 MiB 上限。
+先前重放固定的是先前的生产 guest SHA256 `878f85657e02bbfdd7c2c0a91a501c65a4d17f62dd59f97a5b4ebcb352f53c36` 与派生镜像 SHA256 `a5ca43f3f92a091a29af9170358d9d8ed2c042f7363987b81ac69c64ad5cfbc9`，并断言恰好一条有界饱和诊断。这些场景使用依据固定 kernel/rootfs 资产创建的独立可写派生镜像，并未修改 golden rootfs。报告均完整；实际 backend 为 Linux aarch64 Firecracker/KVM，无 NIC、无目录共享；核对了 token 吊销、工作盘删除及 ownership 清理。所选源码部署逐份核对 SHA，但它是 HEAD 加 dirty patch 的验证夹具，不等同于远端 PR 提交，也不声称完整 qwen-code bundle 能满足 guest 默认的 512 MiB 上限。
 
 两个非法输入场景绑定独立 fault peer，并使用无 `roundInput` 的路径。它们在真实 VM 中执行真实 guest 帧解析器，不声称生产 input server 会发出这些恶意载荷，也不声称因隔离降级而改变其它 guest 路线，或使 legacy 代理配置可用于无网卡 guest。受控 bridge 压测的 upstream 在完成 echo 后结束响应方向，不是只等 guest 关闭而始终保留未完成响应。先前客户端先关闭却未产生 upstream EOF 的尝试，不记为成功 teardown，也不据此声称发现了通用 Firecracker 缺陷。这里验证的是明确的请求/响应完成后再释放名额，而不是针对任意 idle-stream 的 N 秒后终止规则。
 
@@ -178,14 +178,14 @@ Linux 调查使用 aarch64 宿主、真实 Node 22、Git/Python/UDS 夹具和去
 
 三个 KVM 报告均为完整输出、已销毁 teardown、token 已吊销、worker 已不存在，ownership 清理错误为零，且无 NIC、无目录共享。healthy 使用默认生产 spawn；非法输入场景使用明确的故障 peer/launcher helper，不冒充默认生产 input source。所有镜像均由固定 golden rootfs SHA256 `1ba7902e9c4d5daa6ec1cc4ee03c1e32350b73b3ea0c370e641dc77561c446ac` 与 kernel SHA256 `aee80c3ab9bc2d32f4c00de8ddf919c200359a400aae7c4710e8bc8ad438e1c4` 重新派生，其哈希保持不变。保存报告与元数据后，仅删除本轮新建的私有派生运行目录；一次构建配置失败的半成品也单独识别并删除，没有计成 VM 结果。
 
-输入夹具使用小型真实 Git 仓库，而非完整 qwen-code 历史，因此 guest 固定的 128 MiB 上限仍然成立。本节证据保存在私有 `.qwen/tmp/pr18400-final-v2-kvm-*.json` 与 `.qwen/tmp/pr18400-final-v2-cap-witness.json`，记录的是本机/授权宿主测量，不是已推送 PR 提交、完整云数据面、Apple vfkit、外部模型调用或完整仓库 bundle 的成功证明。私有副本及 Unicode 修复均包含在当前 dirty patch 中。后续无方向与对抗复核在最终的复制与数值改动上未发现进一步可确认的缺陷；但没有证明特殊文件系统的全部行为，包括零进展写入与异常 close，也不替代远端评审。与最新 main 集成、实际推送及 head 身份、CI 和评审回复仍是独立的完成条件。
+输入夹具使用小型真实 Git 仓库，而非完整 qwen-code 历史；guest 默认的 512 MiB 上限仍约束传输，同时保持夹具与轮次快速。本节证据保存在私有 `.qwen/tmp/pr18400-final-v2-kvm-*.json` 与 `.qwen/tmp/pr18400-final-v2-cap-witness.json`，记录的是本机/授权宿主测量，不是已推送 PR 提交、完整云数据面、Apple vfkit、外部模型调用或完整仓库 bundle 的成功证明。私有副本及 Unicode 修复均包含在当前 dirty patch 中。后续无方向与对抗复核在最终的复制与数值改动上未发现进一步可确认的缺陷；但没有证明特殊文件系统的全部行为，包括零进展写入与异常 close，也不替代远端评审。与最新 main 集成、实际推送及 head 身份、CI 和评审回复仍是独立的完成条件。
 
 ### 8.7 评审跟进：重试、有界诊断与线程启动失败（2026-11-27）
 
 其后评审核出了 launcher 重试回归、repoDir 生成预算未收紧、Node `spawnSync` 的 stdout/stderr 总缓冲区共享、entropy 校验过晚，以及 bridge 线程启动缺乏保护。有界修复保留既有传输协议与 backend 选择：
 
 - 经完整验证的私有 staging 文件以 `rename` 替换经检查的单链接普通私有 bundle，允许合法复用同一 launcher，包括该 launcher 自身私有 bundle 作为 prebuilt 输入；不再每次都在第二次 `link` 上以 `EEXIST` 失败。既有目录、symlink 或多链接目标仍被拒绝且不会被 unlink。`EEXIST` 仍保留为与本轮排他 staging 文件碰撞的独立语义，不授权删除 caller 输入。复制前的 fd 身份、字节上限、最终完整 SHA 比较及 staging inode 清理仍是承重守卫，不以事后 stat 或相同错误文案代替。
-- prebuilt 与 repoDir 都在生成/复制前用 `min(caller 上限, 128 MiB)` 收紧有效载荷预算。故意放大的 caller 值不透传给仓库生成器。64 KiB stderr 诊断余量仅附加于 `spawnSync` 总 cap，不增加 manifest 大小、文件哈希、复制长度或 guest 传输上限。原生与流后预算拒绝保持 `ENOBUFS` 语义；诊断文案中的预算标签是独立的真实载荷上限，而非合并后的缓冲区。
+- prebuilt 与 repoDir 都在生成/复制前用 `min(caller 上限, DEFAULT_MAX_BUNDLE_BYTES)`（512 MiB）收紧有效载荷预算。故意放大的 caller 值不透传给仓库生成器。64 KiB stderr 诊断余量仅附加于 `spawnSync` 总 cap，不增加 manifest 大小、文件哈希、复制长度或 guest 传输上限。原生与流后预算拒绝保持 `ENOBUFS` 语义；诊断文案中的预算标签是独立的真实载荷上限，而非合并后的缓冲区。
 - caller entropy 在 prebuilt 读取/复制或 repoDir 生成之前校验。`run --config` 白名单和 canonical-manifest 校验均保留。Python `Thread.start()` 的 `RuntimeError` 路径归还对应 accepted connection 的名额，在既有 socket 错误处理下关闭该客户端并继续 accept。普通 socket/relay 错误、上游失败恢复、64 客户端上限及完成后释放名额的语义仍由原策略承担；未通过屏蔽未处理异常来掩盖问题。
 - manifest 用例新增声明过大 bundle、错误/缺失 schema。成功用例用独立 Python 与 Node 输出目录，逐客户端比较 manifest 原始字节、bundle 字节及 entropy 文件。`Thread.start` 故障注入使用真实 Python/TCP/UDS 执行；原 96 客户端、64 上限、5 秒 burst、半关闭及健康 echo 断言仍由其独立套件承担。
 

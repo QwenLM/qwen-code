@@ -221,7 +221,7 @@ export class CommandService {
   }
 
   /**
-   * Reports command conflicts to the UI feedback handler.
+   * Formats and emits telemetry for command conflicts.
    */
   private static emitConflictEvents(conflicts: readonly CommandConflict[]): void {
     coreEvents.emitSlashCommandConflicts(

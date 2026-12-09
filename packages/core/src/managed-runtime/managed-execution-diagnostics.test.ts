@@ -474,6 +474,64 @@ describe('Managed execution diagnostics', () => {
     expect(after.startEventId).toBe(before.startEventId);
   });
 
+  async function reopenWith(uuids: string[]) {
+    const { session, options, record } = await setup();
+    for (const uuid of uuids) await session.sink.write(record(uuid));
+    await session.close();
+    sessions.splice(sessions.indexOf(session), 1);
+    const restored = await openManagedSession(options);
+    sessions.push(restored);
+    return restored;
+  }
+
+  it('reads the diagnostics of a restore ahead of their replay', async () => {
+    const restored = await reopenWith(['first', 'second', 'third', 'fourth']);
+    const read = restored.resources.read.bind(restored.resources);
+    let open = 0;
+    let most = 0;
+    restored.resources.read = async (ref) => {
+      most = Math.max(most, ++open);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      try {
+        return await read(ref);
+      } finally {
+        open--;
+      }
+    };
+    await enableManagedExecutionDiagnostics(restored);
+    expect(most).toBeGreaterThan(2);
+    expect(
+      getManagedExecutionDiagnostics(restored.authority)?.observation('reused')
+        ?.assistantMessageId,
+    ).toBe('fourth');
+  });
+
+  it('fails a restore on the first unreadable diagnostics in journal order', async () => {
+    const restored = await reopenWith(['first', 'second', 'third']);
+    const digests = restored.authority
+      .eventsInSequenceRange(1, restored.authority.committedSequence)
+      .filter((event) => event.payload['diagnosticsRef'])
+      .map(
+        (event) =>
+          assertManagedSessionDurableRef(
+            event.payload['diagnosticsRef'],
+            'diagnosticsRef',
+          ).digest,
+      );
+    const read = restored.resources.read.bind(restored.resources);
+    restored.resources.read = async (ref) => {
+      if (ref.digest === digests[0]) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        throw new Error('first unreadable');
+      }
+      if (ref.digest === digests[2]) throw new Error('third unreadable');
+      return read(ref);
+    };
+    await expect(enableManagedExecutionDiagnostics(restored)).rejects.toThrow(
+      'first unreadable',
+    );
+  });
+
   it('attaches the same source contract to atomic final model output', async () => {
     const { session, record } = await setup();
     await new ManagedHookActivationController(session).runTurn(

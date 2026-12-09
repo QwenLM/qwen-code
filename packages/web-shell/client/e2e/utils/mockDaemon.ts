@@ -15,6 +15,7 @@ import {
   type DaemonSessionGroup,
   type DaemonSessionGroupCatalog,
   type DaemonSessionCatalogVersion,
+  type DaemonSessionPrInfo,
   type DaemonSessionState,
   type DaemonSessionSummary,
   type DaemonRestoredStandaloneSession,
@@ -52,6 +53,14 @@ export interface MockTranscriptPage {
   hasMore?: boolean;
   nextCursor?: string;
 }
+
+/** PR binding roles supported by the session metadata route. */
+export type SessionPrRole = 'review' | 'verify' | 'fix';
+
+/** Session PR entry widened with the route's closed-vocabulary `role` field. */
+export type SessionPrWithRole = DaemonSessionPrInfo & {
+  role?: SessionPrRole;
+};
 
 /** Cursors whose one-off failure has already been served, per scenario. */
 const failedTranscriptReads = new WeakMap<object, Set<string>>();
@@ -110,6 +119,7 @@ export interface WebShellDaemonScenario {
   sessionCatalogVersion: DaemonSessionCatalogVersion;
   events: DaemonEvent[];
   state: DaemonSessionState;
+  savedReasoningDefault?: string;
   contextDelayMs?: number;
   providersDelayMs?: number;
   /** Artifact list returned by `GET /session/:id/artifacts`. */
@@ -2491,18 +2501,20 @@ async function handleDaemonRoute(
       // The route matches on the canonical URL; the fixture uses exact equality
       // because the bind URLs here are already canonical. A different URL is a
       // different PR and carries nothing across (no known entry matches).
-      const known = prs.find((p) => p.number === number && p.url === url);
+      const known = prs.find((p) => p.number === number && p.url === url) as
+        | SessionPrWithRole
+        | undefined;
       const mergedState =
         state === 'open' || state === 'merged' || state === 'closed'
           ? state
           : known?.state;
-      const mergedRole =
+      const mergedRole: SessionPrRole | undefined =
         role === undefined
           ? known?.role
           : role === 'review' || role === 'verify' || role === 'fix'
             ? role
             : undefined;
-      const entry = {
+      const entry: SessionPrWithRole = {
         number,
         url,
         ...(mergedState ? { state: mergedState } : {}),
@@ -2975,6 +2987,7 @@ async function handleDaemonRoute(
       const configId = readStringField(body, 'configId');
       const value = readStringField(body, 'value');
       const persist = getRecordValue(body, 'persist');
+      const persistIfUnset = getRecordValue(body, 'persistIfUnset');
       if (configId === 'workflow_mode') {
         const currentConfigOptions = Array.isArray(scenario.state.configOptions)
           ? scenario.state.configOptions
@@ -2988,7 +3001,8 @@ async function handleDaemonRoute(
         );
         if (
           (value !== 'on' && value !== 'off') ||
-          (isRecord(body) && 'persist' in body) ||
+          persist !== undefined ||
+          persistIfUnset !== undefined ||
           !isRecord(metadata) ||
           typeof metadata['available'] !== 'boolean' ||
           (value === 'on' && !metadata['available'])
@@ -3018,7 +3032,9 @@ async function handleDaemonRoute(
       if (
         configId !== 'reasoning_effort' ||
         !value ||
-        (persist !== undefined && typeof persist !== 'boolean')
+        (persist !== undefined && typeof persist !== 'boolean') ||
+        (persistIfUnset !== undefined && typeof persistIfUnset !== 'boolean') ||
+        (persistIfUnset === true && persist !== undefined)
       ) {
         await badRequest(route, 'Invalid config-option request.');
         return;
@@ -3062,7 +3078,17 @@ async function handleDaemonRoute(
           : option,
       );
       scenario.state.configOptions = configOptions;
-      await json(route, { configOptions, persisted: persist === true });
+      const persisted =
+        persist === true ||
+        (persistIfUnset === true &&
+          scenario.savedReasoningDefault === undefined &&
+          value !== 'none' &&
+          value !== 'default');
+      if (persisted) {
+        scenario.savedReasoningDefault =
+          value === 'default' ? undefined : value;
+      }
+      await json(route, { configOptions, persisted });
       return;
     }
     if (action === 'approval-mode') {

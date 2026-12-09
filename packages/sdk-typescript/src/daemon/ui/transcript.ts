@@ -239,6 +239,31 @@ export function reduceDaemonTranscriptEvents(
   return result;
 }
 
+export function applyOfflineDaemonTranscriptEvents(
+  state: DaemonTranscriptState,
+  events: readonly DaemonUiEvent[],
+  opts: DaemonTranscriptReducerOptions = {},
+): DaemonTranscriptState {
+  if (events.length === 0) return state;
+  // Offline projection owns `state` exclusively and never shares intermediate
+  // snapshots, so mutating in place avoids O(N²) cloning of side indexes.
+  if (opts.now !== undefined) state.now = opts.now;
+  if (opts.maxBlocks !== undefined) state.maxBlocks = opts.maxBlocks;
+  if (opts.maxRetainedBytes !== undefined) {
+    state.maxRetainedBytes = opts.maxRetainedBytes;
+  }
+  if (opts.retainSubagentBlocks !== undefined) {
+    state.retainSubagentBlocks = opts.retainSubagentBlocks;
+  }
+  if (opts.onTruncation !== undefined) {
+    truncationCallbacks.set(state, opts.onTruncation);
+  }
+  ownedBlocks.set(state, state.blocks);
+  ownedBlockIndexes.set(state, state.blockIndexById);
+  for (const event of events) applyDaemonTranscriptEvent(state, event);
+  return trimTranscriptState(state, false);
+}
+
 export function finalizeOfflineDaemonTranscriptState(
   state: DaemonTranscriptState,
 ): DaemonTranscriptState {
@@ -556,7 +581,13 @@ function applyDaemonTranscriptEvent(
       // (no wire round-trip).
       next.lastFollowupSuggestion = {
         suggestion: event.suggestion,
+        ...(event.suggestions && event.suggestions.length > 0
+          ? { suggestions: event.suggestions }
+          : {}),
         promptId: event.promptId,
+        ...(event.daemonPromptId
+          ? { daemonPromptId: event.daemonPromptId }
+          : {}),
       };
       break;
     case 'session.replay_complete':
@@ -1139,7 +1170,11 @@ function upsertToolBlock(
       existing.subagentSessionReady =
         existing.subagentSessionReady === true || event.subagentSessionReady;
     }
-    if (event.title !== undefined) existing.title = event.title;
+    if (event.title !== undefined) {
+      existing.title = event.title;
+      if (event.titleIsMachine === undefined) delete existing.titleIsMachine;
+      else existing.titleIsMachine = event.titleIsMachine;
+    }
     if (event.status !== undefined) existing.status = event.status;
     if (event.rawInput !== undefined) {
       existing.preview = createDaemonToolPreview(event.rawInput, {
@@ -1289,6 +1324,9 @@ function upsertToolBlock(
     ...(event.startedAt !== undefined ? { startedAt: event.startedAt } : {}),
     ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
     title: event.title ?? toolName ?? event.toolKind ?? 'Tool',
+    ...(event.title !== undefined && event.titleIsMachine !== undefined
+      ? { titleIsMachine: event.titleIsMachine }
+      : {}),
     status: event.status ?? 'pending',
     preview: createDaemonToolPreview(event.rawInput, {
       title: event.title,
@@ -2822,7 +2860,7 @@ export function selectApprovalMode(
  */
 export function selectLastFollowupSuggestion(
   state: DaemonTranscriptState,
-): { suggestion: string; promptId: string } | undefined {
+): DaemonTranscriptState['lastFollowupSuggestion'] {
   return state.lastFollowupSuggestion;
 }
 

@@ -181,10 +181,10 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
 });
 
 /**
- * Baseline on main, 2026-11. The one `fail` entry is the gap a later stage
- * closes: extension needs card revisions (stage 8). The checklist keeps its
- * items through saved view state (stage 6), and the bill splitter's copy and
- * the comparator's export go through the host (stage 8).
+ * Baseline on main, 2026-11. Every check passes: the checklist keeps its items
+ * through saved view state (stage 6), the bill splitter's copy and the
+ * comparator's export go through the host, and the comparator's follow-ups
+ * revise the earlier card (stage 8).
  */
 const EXPECTED: Record<string, Record<string, string>> = {
   bill: {
@@ -226,7 +226,7 @@ const EXPECTED: Record<string, Record<string, string>> = {
     'comparator.monthly-vs-payment': 'pass',
     'comparator.support-totals': 'pass',
     'comparator.keeps-choices': 'pass',
-    'comparator.extends-existing-card': 'fail',
+    'comparator.extends-existing-card': 'pass',
     'comparator.exports-current-csv': 'pass',
     'comparator.reset-via-follow-up': 'pass',
   },

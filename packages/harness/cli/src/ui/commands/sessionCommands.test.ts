@@ -21,6 +21,11 @@ function fixture() {
     getModel: () => 'local-model',
     getActiveModel: () => 'local-model',
     getSessionId: () => 'conversation',
+    getModelRequestIdentity: () => 'local-identity',
+    getModelProviderManager: () => ({
+      getModel: async () => undefined,
+      getModelConfig: () => undefined,
+    }),
     getReasoningEffort: () => 'low',
     getContextWindow: () => 32_000,
     getFunctionSwitchSelections: () => undefined,

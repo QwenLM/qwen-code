@@ -5,6 +5,26 @@
  */
 
 import {
+  createBorrowedHandleReadStream,
+  openRegularTranscriptFileWithStat,
+} from './session-transcript-prefix-hash.js';
+import {
+  CATALOG_HEAD_WINDOW_BUF_SIZE,
+  getRustSessionScanMinFiles,
+  readCatalogHeadWindow,
+  scanCatalogWithRust,
+  scanProjectIdsWithRust,
+} from './session-scanner.js';
+import { searchSessionContentInDir } from './session-search-scanner.js';
+import {
+  ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
+  getArtifactLibraryRetainedRecordsHookForTest,
+  scanArtifactLibraryRecordsDualTrack,
+  setArtifactLibraryMaxRetainedEstimateBytesForTest,
+  setArtifactLibraryRetainedRecordsHookForTest,
+  type PrefetchedArtifactScanIdentity,
+} from './session-artifact-scanner.js';
+import {
   restoreSessionSources,
   type SessionSourcesRestoreState,
 } from './session-sources.js';
@@ -12,6 +32,23 @@ import {
   restoreGeneratedUiStates,
   type GeneratedUiStateRestore,
 } from './generated-ui-state.js';
+import {
+  SessionArtifactLibraryError,
+  SessionIdCaseConflictError,
+  SessionMoveError,
+  SessionStorageEntryError,
+  SessionTranscriptDurabilityError,
+  type SessionMoveRefusal,
+} from './session-errors.js';
+
+export {
+  SessionArtifactLibraryError,
+  SessionIdCaseConflictError,
+  SessionMoveError,
+  SessionStorageEntryError,
+  SessionTranscriptDurabilityError,
+  type SessionMoveRefusal,
+};
 
 import { Storage } from '../config/storage.js';
 import {
@@ -30,7 +67,7 @@ import fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import readline from 'node:readline';
-import type { Content, Part } from '@google/genai';
+import { pathToFileURL } from 'node:url';
 import * as jsonl from '../utils/jsonl-utils.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
 import {
@@ -40,14 +77,13 @@ import {
   prepareTranscriptRecords,
   selectActiveGeneratedUiStateRecordUuids,
 } from '../utils/transcript-records.js';
-import { projectUserTranscriptForDisplay } from '../utils/transcript-records.js';
 import type {
   ChatRecord,
   CustomTitleRecordPayload,
   FileHistorySnapshotRecordPayload,
+  MicrocompactionRecordPayload,
   TitleSource,
   UiTelemetryRecordPayload,
-  UserPromptRecordPayload,
 } from './chatRecordingService.js';
 import type { FileHistorySnapshot } from './fileHistoryService.js';
 import {
@@ -63,15 +99,14 @@ import { uiTelemetryService, type UiEvent } from '../telemetry/uiTelemetry.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { hasVerifiableInode } from '../utils/file-identity.js';
 import {
-  isUnverifiableIdentityError,
-  openNoFollow,
-} from '../utils/no-follow-open.js';
-import { readRuntimeStatus } from '../utils/runtimeStatus.js';
+  clearRuntimeStatus,
+  readRuntimeStatus,
+} from '../utils/runtimeStatus.js';
 import {
   LITE_READ_BUF_SIZE,
   extractLastJsonStringFields,
   isManagedExecutionTranscriptSync,
-  isManagedOwnerRecord,
+  isManagedFirstRecord,
   isManagedSessionTranscriptSync,
   managedSessionResourceRoot,
   readManagedSessionTitleInfoSync,
@@ -95,9 +130,21 @@ import {
 } from './session-artifact-persistence.js';
 import { SessionOrganizationService } from './session-organization-service.js';
 import {
+  readDeletedTelemetryIds,
+  TELEMETRY_DELETION_FIELDS,
+  type TelemetryDeletionIds,
+} from '../utils/message-group-deletion.js';
+import {
   acquireSessionArchiveWriteLock,
   advanceSessionArchiveGeneration,
+  assertSessionArchiveReadIdentity,
+  readSessionArchiveReadIdentity,
+  type SessionArchiveReadIdentity,
 } from './session-archive-write-fence.js';
+import {
+  readSessionRestoreTranscript,
+  type SessionLoadOptions,
+} from './session-restore-transcript.js';
 import {
   moveSessionPrSidecar,
   readSessionPrsDetailed,
@@ -107,8 +154,26 @@ import {
   moveSessionGoalSidecar,
 } from './session-goal-sidecar.js';
 import {
+  SESSION_FILE_PATTERN,
+  compareSessionStorageOrder,
+  extractSessionCatalogIdFromFilename,
+  formatSessionCursor,
+  isAfterSessionCursor,
+  parseSessionCursor,
+  prepareRustCatalogEntries,
+} from './session-cursor-utils.js';
+export {
+  compareSessionStorageOrder,
+  extractSessionCatalogIdFromFilename,
+  formatSessionCursor,
+  isAfterSessionCursor,
+  parseSessionCursor,
+};
+import {
+  firstPromptLabelText,
   moveSessionTitleSidecar,
   readSessionTitleSidecar,
+  readSessionTitleSidecarAsync,
   removeSessionTitleSidecar,
   sessionTitleSidecarPath,
   truncateTitleForList,
@@ -137,7 +202,6 @@ import {
   retainArtifactSnapshot,
 } from '../tools/artifact/artifact-snapshots.js';
 import {
-  getSessionTranscriptMaxLineBytes,
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
   SessionTranscriptReader,
   SessionTranscriptTooLargeError,
@@ -147,6 +211,7 @@ import {
 } from './session-transcript-reader.js';
 import { SessionExecutionEngineError } from './session-execution-engine.js';
 import {
+  getSessionWriterLockPath,
   SessionWriterError,
   SessionWriterLease,
   SessionTranscriptChangedError,
@@ -180,14 +245,6 @@ export {
 } from './session-resume-token-counts.js';
 
 const debugLogger = createDebugLogger('SESSION');
-
-function isManagedFirstRecord(record: ChatRecord): boolean {
-  // New Managed logs write the execution-engine marker before the header.
-  return (
-    record.subtype === 'managed_session_header_v1' ||
-    isManagedOwnerRecord(record)
-  );
-}
 
 export class BranchPointInvalidError extends Error {
   constructor(readonly recordId: string) {
@@ -292,109 +349,12 @@ interface MaintainableSessionSnapshot {
   identities: MaintainableSessionFileIdentity[];
 }
 
-const MAX_MAINTAINABLE_FIRST_RECORD_BYTES = 1024 * 1024;
-
-export class SessionStorageEntryError extends Error {
-  override readonly name = 'SessionStorageEntryError';
-
-  constructor(
-    readonly sessionId: string,
-    readonly reason:
-      | 'non_regular'
-      | 'foreign_project'
-      | 'unknown_project'
-      | 'ambiguous_project',
-  ) {
-    super(
-      reason === 'non_regular'
-        ? `Session storage entry for "${sessionId}" is not a regular file.`
-        : reason === 'foreign_project'
-          ? `Session "${sessionId}" belongs to a different workspace.`
-          : `Session "${sessionId}" does not have unambiguous workspace ownership.`,
-    );
-  }
-}
-
-export class SessionTranscriptDurabilityError extends Error {
-  override readonly name = 'SessionTranscriptDurabilityError';
-
-  constructor(options: { cause: unknown }) {
-    super('Session transcript deletion durability could not be confirmed.', {
-      cause: options.cause,
-    });
-  }
-}
-
-export class SessionArtifactLibraryError extends Error {
-  override readonly name = 'SessionArtifactLibraryError';
-
-  constructor(
-    readonly sessionId: string,
-    readonly code:
-      | 'session_transcript_corrupt'
-      | 'artifact_mutation_requires_managed_authority',
-    message: string,
-  ) {
-    super(message);
-  }
-}
+const MAX_MAINTAINABLE_FIRST_RECORD_CODE_UNITS = 1024 * 1024;
 
 export interface SessionTranscriptParentIdentity {
   device: number;
   inode: number;
   inodeVerifiable: boolean;
-}
-
-export class SessionIdCaseConflictError extends Error {
-  override readonly name = 'SessionIdCaseConflictError';
-
-  // `candidateSessionId` is set only when one exact spelling was found
-  // persisted in both active and archived states, so callers can re-check
-  // the persisted spelling instead of the request-case id. `reason`
-  // separates a genuinely conflicted pair from a single transcript whose
-  // head is unreadable yet still occupies the id.
-  constructor(
-    readonly sessionId: string,
-    readonly candidateSessionId?: string,
-    readonly reason:
-      | 'case_conflict'
-      | 'unreadable_transcript' = 'case_conflict',
-  ) {
-    super(
-      reason === 'unreadable_transcript'
-        ? `Session "${candidateSessionId ?? sessionId}" is persisted but its transcript head is unreadable.`
-        : candidateSessionId === undefined
-          ? `Multiple persisted sessions match "${sessionId}" by case.`
-          : `Session "${candidateSessionId}" is persisted in both active and archived states.`,
-    );
-  }
-}
-
-const SESSION_CURSOR_SEPARATOR = '|';
-
-/** Encodes the total-order position of the last item on a page. */
-function formatSessionCursor(mtime: number, name: string): string {
-  return `${mtime}${SESSION_CURSOR_SEPARATOR}${name}`;
-}
-
-/**
- * Decodes a pagination cursor into a position in the listSessions order.
- *
- * A bare number is the legacy mtime-only cursor; `"<mtime>|<name>"` also pins
- * the position inside a group of files that share an mtime, which a timestamp
- * alone cannot do.
- */
-function parseSessionCursor(cursor: number | string): {
-  mtime: number;
-  name?: string;
-} {
-  if (typeof cursor === 'number') return { mtime: cursor };
-  const separator = cursor.indexOf(SESSION_CURSOR_SEPARATOR);
-  if (separator === -1) return { mtime: Number(cursor) };
-  return {
-    mtime: Number(cursor.slice(0, separator)),
-    name: cursor.slice(separator + 1),
-  };
 }
 
 /**
@@ -448,6 +408,12 @@ export interface ListSessionsResult {
   hasMore: boolean;
   /** Count of transcripts handled by the legacy reader during a catalog scan. */
   catalogReadFallbacks?: number;
+  /**
+   * Transcript filenames skipped during a `forCatalog` scan because a
+   * transient I/O error prevented reading a required sidecar (e.g. `.title.json`).
+   * Callers can hand these to incremental refresh instead of pinning degraded rows.
+   */
+  retryFilenames?: string[];
 }
 
 /**
@@ -523,6 +489,13 @@ export interface SessionServiceOptions {
   onWarning?: (message: string) => void;
   runtimeBaseDir?: string;
   worktreeRoot?: string;
+  /**
+   * Controls whether the internal `SessionTranscriptReader` may read or write
+   * the cross-process persisted transcript index cache. Defaults to `true`;
+   * `createWorkspaceRuntimeSessionService` derives it from `runtime.trusted`
+   * so untrusted daemon workspaces fail closed.
+   */
+  allowPersistedIndexCache?: boolean;
 }
 
 /**
@@ -541,9 +514,13 @@ export interface ConversationRecord {
 /**
  * Data structure for resuming an existing session.
  */
-export interface ResumedSessionData extends SessionSourcesRestoreState {
+export interface ResumedSessionData
+  extends SessionSourcesRestoreState,
+    TelemetryDeletionIds {
   conversation: ConversationRecord;
   filePath: string;
+  /** The archive fence observed by the active transcript read. */
+  archiveReadIdentity?: SessionArchiveReadIdentity;
   /** UUID of the last completed message - new messages should use this as parentUuid */
   lastCompletedUuid: string | null;
   /** Deserialized file history snapshots for resume (enables /rewind across sessions) */
@@ -564,7 +541,7 @@ export interface ResumedSessionData extends SessionSourcesRestoreState {
  * This is a safety limit to prevent performance issues with very large chat directories.
  */
 const MAX_FILES_TO_PROCESS = 10000;
-const SESSION_LIST_CANCEL_YIELD_INTERVAL = 128;
+const SESSION_LIST_STAT_CONCURRENCY = 16;
 
 /**
  * Maximum character length for a session custom title.
@@ -577,8 +554,9 @@ export const SESSION_TITLE_MAX_LENGTH = 200;
  * Session files are named as `${sessionId}.jsonl` where sessionId is a UUID-like identifier
  * (32-36 hex characters, optionally with hyphens).
  */
-const SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
 const PR_SIDECAR_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.pr\.json$/;
+const PROMPT_LEDGER_SUFFIX = '.ledger.jsonl';
+const PROMPT_LEDGER_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.ledger\.jsonl$/;
 /** Maximum number of lines to scan when looking for the first prompt text. */
 const MAX_PROMPT_SCAN_LINES = 10;
 
@@ -596,102 +574,15 @@ export interface SessionContentSearchHit {
   snippet: string;
 }
 
-/** Characters of context kept before/after the match in a search snippet. */
-const SEARCH_SNIPPET_CONTEXT = 40;
-
-const HAS_LONE_SURROGATE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-
-/**
- * Unicode case folding maps Σ/σ/ς to σ, but only whole-string lowercasing
- * applies the context-sensitive word-final Σ → ς mapping — a per-code-point
- * fold produces σ instead, so the two forms disagree on Greek text ending
- * in sigma. Unify ς → σ on both sides before matching; it is
- * length-preserving, so the UTF-16 index mapping below stays valid.
- */
-function normalizeSigma(text: string): string {
-  return text.replace(/ς/g, 'σ');
-}
-
-/**
- * Case-insensitive indexOf returning the match position in the ORIGINAL
- * string's UTF-16 index space. Lowercasing can change string length (e.g.
- * U+0130 folds to two code units), so an index found in the lowercased
- * string cannot be used to slice the original directly. The per-code-point
- * fold keeps supplementary-plane case pairs (Deseret, Adlam, ...) matching.
- * A native whole-string pre-filter keeps the common no-match path off the
- * JS-level fold; the lone-surrogate skip is required because a per-unit /
- * whole-string fold disagree on those inputs.
- */
-function indexOfCaseInsensitive(text: string, lowerQuery: string): number {
-  if (
-    !HAS_LONE_SURROGATE.test(lowerQuery) &&
-    !normalizeSigma(text.toLowerCase()).includes(lowerQuery)
-  ) {
-    return -1;
-  }
-  let folded = '';
-  const indexMap: number[] = [];
-  for (let i = 0; i < text.length; ) {
-    const char = String.fromCodePoint(text.codePointAt(i)!);
-    const foldedChar = normalizeSigma(char.toLowerCase());
-    folded += foldedChar;
-    for (let j = 0; j < foldedChar.length; j++) indexMap.push(i);
-    i += char.length;
-  }
-  const index = folded.indexOf(lowerQuery);
-  return index === -1 ? -1 : (indexMap[index] ?? -1);
-}
-
-/**
- * Builds a single-line excerpt around the first occurrence of `lowerQuery`.
- * `collapsed` must already be whitespace-collapsed; `matchIndex` must come
- * from {@link indexOfCaseInsensitive}. Window boundaries are clamped off
- * surrogate-pair splits so no lone surrogate lands at a snippet edge.
- */
-function buildSearchSnippet(
-  collapsed: string,
-  lowerQuery: string,
-  matchIndex: number,
-): string {
-  let start = Math.max(0, matchIndex - SEARCH_SNIPPET_CONTEXT);
-  let end = Math.min(
-    collapsed.length,
-    matchIndex + lowerQuery.length + SEARCH_SNIPPET_CONTEXT * 2,
-  );
-  if (start > 0) {
-    const code = collapsed.charCodeAt(start);
-    if (code >= 0xdc00 && code <= 0xdfff) start -= 1;
-  }
-  if (end > start && end < collapsed.length) {
-    const code = collapsed.charCodeAt(end - 1);
-    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
-  }
-  let snippet = collapsed.slice(start, end);
-  if (start > 0) snippet = `...${snippet}`;
-  if (end < collapsed.length) snippet = `${snippet}...`;
-  return snippet;
-}
-function joinTextParts(parts: readonly unknown[]): string {
-  const texts: string[] = [];
-  for (const part of parts) {
-    if (
-      typeof part === 'object' &&
-      part !== null &&
-      'text' in part &&
-      typeof (part as { text: unknown }).text === 'string'
-    ) {
-      texts.push((part as { text: string }).text);
-    }
-  }
-  return texts.join('\n');
-}
-
 /**
  * Maximum bytes to read from head/tail of a session file.
  * Used by readLastRecordUuid which still does its own tail read.
  */
 const TAIL_READ_SIZE = 64 * 1024;
+// Reused by synchronous tail metadata/title reads in `readCreationMetadataInternal`
+// and `getSessionListItem`; each reader consumes the slice synchronously before
+// returning, so no cross-call interleaving occurs on the JS event loop.
+const CREATION_METADATA_TAIL_BUFFER = Buffer.alloc(TAIL_READ_SIZE);
 
 const readGoalStateObjective: MatchingRecordFieldReader = (record) => {
   if (typeof record !== 'object' || record === null) {
@@ -733,6 +624,67 @@ async function fsyncDirectoryBestEffort(directory: string): Promise<void> {
   } catch (error) {
     if (process.platform !== 'win32') throw error;
   }
+}
+
+function getStorageLocation(directory: string): {
+  device: number;
+  mountId?: string;
+} {
+  for (let current = directory; ; current = path.dirname(current)) {
+    const stats = fs.statSync(current, { throwIfNoEntry: false });
+    if (stats) {
+      if (process.platform !== 'linux') return { device: stats.dev };
+      let fd: number | undefined;
+      try {
+        fd = fs.openSync(current, 'r');
+        const info = fs.readFileSync(`/proc/self/fdinfo/${fd}`, 'utf8');
+        return {
+          device: stats.dev,
+          mountId: /^mnt_id:[ \t]+(\d+)$/m.exec(info)?.[1],
+        };
+      } catch {
+        // Some Linux sandboxes do not expose fdinfo. Fall back to st_dev.
+        return { device: stats.dev };
+      } finally {
+        if (fd !== undefined) fs.closeSync(fd);
+      }
+    }
+    if (current === path.dirname(current)) {
+      throw new Error(`Cannot determine the filesystem for ${directory}`);
+    }
+  }
+}
+
+function isSameStorageMount(source: string, target: string): boolean {
+  const from = getStorageLocation(source);
+  const to = getStorageLocation(target);
+  return (
+    from.device === to.device &&
+    (from.mountId === undefined ||
+      to.mountId === undefined ||
+      from.mountId === to.mountId)
+  );
+}
+
+function shareSessionWriterDirectory(
+  sourceBase: string,
+  targetBase: string,
+  sessionId: string,
+): boolean {
+  const source = path.dirname(getSessionWriterLockPath(sourceBase, sessionId));
+  const target = path.dirname(getSessionWriterLockPath(targetBase, sessionId));
+  if (source === target) return true;
+  const from = fs.statSync(source, { throwIfNoEntry: false });
+  const to = fs.statSync(target, { throwIfNoEntry: false });
+  return (
+    from !== undefined &&
+    to !== undefined &&
+    from.isDirectory() &&
+    to.isDirectory() &&
+    from.dev === to.dev &&
+    hasVerifiableInode(from.ino) &&
+    from.ino === to.ino
+  );
 }
 
 interface DurableDirectoryHandle {
@@ -998,6 +950,9 @@ export class SessionService {
       cwd,
       undefined,
       options.runtimeBaseDir,
+      options.allowPersistedIndexCache !== undefined
+        ? { allowPersistedIndexCache: options.allowPersistedIndexCache }
+        : undefined,
     );
   }
 
@@ -1084,6 +1039,10 @@ export class SessionService {
     return state === 'archived'
       ? this.getArchiveChatsDir()
       : this.getChatsDir();
+  }
+
+  getChatsDirForArchiveState(state: SessionArchiveState): string {
+    return this.getChatsDirForState(state);
   }
 
   private getSessionFilePath(
@@ -1279,7 +1238,7 @@ export class SessionService {
   ): string {
     return path.join(
       this.getChatsDirForState(state),
-      `${sessionId}.ledger.jsonl`,
+      `${sessionId}${PROMPT_LEDGER_SUFFIX}`,
     );
   }
 
@@ -1432,6 +1391,37 @@ export class SessionService {
   }
 
   /**
+   * Lists session ids that have a prompt ledger sidecar in the given archive
+   * state's chats dir, in deterministic filename order, without reading any
+   * transcript files. Callers must still verify project ownership on any
+   * surviving candidates because unrelated workspaces whose sanitized cwds
+   * collide share the same chats dir.
+   */
+  async listPromptLedgerSessionIds(
+    archiveState: SessionArchiveState,
+    signal?: AbortSignal,
+  ): Promise<string[]> {
+    signal?.throwIfAborted();
+    const chatsDir = this.getChatsDirForState(archiveState);
+    let fileNames: string[];
+    try {
+      fileNames = await fs.promises.readdir(chatsDir);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
+    signal?.throwIfAborted();
+    const sessionIds: string[] = [];
+    for (const name of fileNames) {
+      if (!PROMPT_LEDGER_FILE_PATTERN.test(name)) continue;
+      sessionIds.push(name.slice(0, -PROMPT_LEDGER_SUFFIX.length));
+    }
+    sessionIds.sort();
+    return sessionIds;
+  }
+
+  /**
    * Project-membership check for sidecar-driven callers (the PR refresh
    * sweep) that enumerate chats-dir files directly. That enumeration —
    * unlike {@link listSessions} — also sees sessions of other projects
@@ -1546,12 +1536,20 @@ export class SessionService {
   > {
     for (const state of states) {
       const filePath = this.getSessionFilePath(sessionId, state);
+      let handle: FileHandle | undefined;
       try {
+        const opened = await openRegularTranscriptFileWithStat(filePath, {
+          allowUnverifiableIdentityFallback: true,
+        });
+        if (!opened) continue;
+        handle = opened.handle;
+        const stream = createBorrowedHandleReadStream(handle);
         let records: ChatRecord[];
         if (requireCompleteLines) {
           const result = await jsonl.readLinesWithIntegrity<ChatRecord>(
             filePath,
             MAX_PROMPT_SCAN_LINES,
+            { stream },
           );
           if (!result.complete) continue;
           records = result.records;
@@ -1559,23 +1557,38 @@ export class SessionService {
           records = await jsonl.readLines<ChatRecord>(
             filePath,
             MAX_PROMPT_SCAN_LINES,
+            { stream },
           );
         }
         if (records.length === 0) continue;
+        const firstRecord = records[0];
         if (
+          typeof firstRecord.sessionId !== 'string' ||
+          typeof firstRecord.cwd !== 'string' ||
+          (requireCompleteLines &&
+            firstRecord.sessionId.toLowerCase() !== sessionId.toLowerCase()) ||
           !(await this.sessionBelongsToCurrentProject(
-            records[0].sessionId,
-            records[0].cwd,
+            firstRecord.sessionId,
+            firstRecord.cwd,
           ))
         ) {
           continue;
         }
-        return this.extractCreationMetadataFromFile(filePath, records);
+        return this.extractCreationMetadataFromFile(
+          filePath,
+          records,
+          CREATION_METADATA_TAIL_BUFFER,
+          isManagedFirstRecord(firstRecord),
+          undefined,
+          { fd: handle.fd, size: opened.stats.size },
+        );
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
         this.warn(
           `readCreationMetadata: failed to read ${sessionId}: ${error}`,
         );
+      } finally {
+        await handle?.close().catch(() => undefined);
       }
     }
     return undefined;
@@ -1636,6 +1649,7 @@ export class SessionService {
   private async resolveMaintainableSessionSnapshot(
     sessionId: string,
     captureIdentity = true,
+    requireVerifiedProjectOwnership = false,
   ): Promise<MaintainableSessionSnapshot> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return { location: undefined, identities: [] };
@@ -1649,6 +1663,7 @@ export class SessionService {
           sessionId,
           state,
           captureIdentity,
+          requireVerifiedProjectOwnership,
         );
         if (identity) identities.push(identity);
       } catch (error) {
@@ -1689,6 +1704,7 @@ export class SessionService {
     sessionId: string,
     state: SessionArchiveState,
     captureIdentity: boolean,
+    requireVerifiedProjectOwnership = false,
   ): Promise<MaintainableSessionFileIdentity | undefined> {
     const filePath = this.getSessionFilePath(sessionId, state);
     let fileHandle: fs.promises.FileHandle;
@@ -1716,11 +1732,14 @@ export class SessionService {
         filePath,
         await fileHandle.stat(),
       );
-      const firstRecord = await this.readFirstMaintainableRecord(
-        fileHandle,
-        filePath,
-      );
-      if (firstRecord) {
+      const firstRecord = (
+        await findFirstMaintainableRecord(fileHandle, filePath)
+      )?.record;
+      if (!firstRecord) {
+        if (requireVerifiedProjectOwnership) {
+          throw new SessionStorageEntryError(sessionId, 'unknown_project');
+        }
+      } else {
         if (
           typeof firstRecord.sessionId !== 'string' ||
           typeof firstRecord.cwd !== 'string'
@@ -1761,52 +1780,6 @@ export class SessionService {
       return captureIdentity ? current : opened;
     } finally {
       await fileHandle.close();
-    }
-  }
-
-  private async readFirstMaintainableRecord(
-    fileHandle: fs.promises.FileHandle,
-    filePath: string,
-  ): Promise<Partial<ChatRecord> | undefined> {
-    const buffer = Buffer.allocUnsafe(64 * 1024);
-    const decoder = new TextDecoder();
-    let pending = '';
-    while (true) {
-      const { bytesRead } = await fileHandle.read(buffer);
-      pending += decoder.decode(buffer.subarray(0, bytesRead), {
-        stream: bytesRead > 0,
-      });
-      let newline = pending.indexOf('\n');
-      const firstLineLength = newline >= 0 ? newline : pending.length;
-      if (
-        firstLineLength > MAX_MAINTAINABLE_FIRST_RECORD_BYTES &&
-        newline < 0
-      ) {
-        const prefix = pending.trimStart();
-        if (!prefix || prefix.startsWith('{')) {
-          throw new SessionTranscriptIdentityUnavailableError();
-        }
-        return undefined;
-      }
-      while (newline >= 0) {
-        const line = pending.slice(0, newline).trim();
-        pending = pending.slice(newline + 1);
-        if (line) {
-          const record = jsonl.parseLineTolerant<Partial<ChatRecord>>(
-            line,
-            filePath,
-          )[0];
-          if (record) return record;
-        }
-        newline = pending.indexOf('\n');
-      }
-      if (bytesRead === 0) {
-        if (!pending.trim()) return undefined;
-        return jsonl.parseLineTolerant<Partial<ChatRecord>>(
-          pending.trim(),
-          filePath,
-        )[0];
-      }
     }
   }
 
@@ -2291,13 +2264,31 @@ export class SessionService {
     action: 'archive' | 'unarchive',
     assertCleanupOwned?: () => void,
   ): Promise<void> {
-    const sourceState = action === 'archive' ? 'active' : 'archived';
-    const destinationState = action === 'archive' ? 'archived' : 'active';
-    const sourceWorktree = this.getWorktreeSessionPathForState(
+    await this.moveSessionSidecars(
+      sessionId,
+      action,
+      { service: this, state: action === 'archive' ? 'active' : 'archived' },
+      { service: this, state: action === 'archive' ? 'archived' : 'active' },
+      assertCleanupOwned,
+    );
+  }
+
+  private async moveSessionSidecars(
+    sessionId: string,
+    action: 'archive' | 'unarchive' | 'move',
+    source: { service: SessionService; state: SessionArchiveState },
+    destination: { service: SessionService; state: SessionArchiveState },
+    assertCleanupOwned?: () => void,
+  ): Promise<void> {
+    const from = source.service;
+    const to = destination.service;
+    const sourceState = source.state;
+    const destinationState = destination.state;
+    const sourceWorktree = from.getWorktreeSessionPathForState(
       sessionId,
       sourceState,
     );
-    const destinationWorktree = this.getWorktreeSessionPathForState(
+    const destinationWorktree = to.getWorktreeSessionPathForState(
       sessionId,
       destinationState,
     );
@@ -2316,8 +2307,8 @@ export class SessionService {
       // ownership fence runs inside the lock at each mutation, and a
       // split pair is merged there (see moveSessionPrSidecar).
       await moveSessionPrSidecar(
-        this.getPrSessionPathForState(sessionId, sourceState),
-        this.getPrSessionPathForState(sessionId, destinationState),
+        from.getPrSessionPathForState(sessionId, sourceState),
+        to.getPrSessionPathForState(sessionId, destinationState),
         assertCleanupOwned,
       );
     } catch (error) {
@@ -2330,8 +2321,8 @@ export class SessionService {
     try {
       assertCleanupOwned?.();
       await moveSessionGoalSidecar(
-        this.getGoalSessionPathForState(sessionId, sourceState),
-        this.getGoalSessionPathForState(sessionId, destinationState),
+        from.getGoalSessionPathForState(sessionId, sourceState),
+        to.getGoalSessionPathForState(sessionId, destinationState),
       );
     } catch (error) {
       assertCleanupOwned?.();
@@ -2339,11 +2330,11 @@ export class SessionService {
         `${action}Sessions: failed to move goal sidecar for ${sessionId}: ${error}`,
       );
     }
-    const sourceLedger = this.getPromptLedgerPathForState(
+    const sourceLedger = from.getPromptLedgerPathForState(
       sessionId,
       sourceState,
     );
-    const destinationLedger = this.getPromptLedgerPathForState(
+    const destinationLedger = to.getPromptLedgerPathForState(
       sessionId,
       destinationState,
     );
@@ -2352,7 +2343,7 @@ export class SessionService {
       this.moveLedgerSidecar(
         sourceLedger,
         destinationLedger,
-        action,
+        action === 'unarchive' ? 'unarchive' : 'archive',
         assertCleanupOwned,
       );
     } catch (error) {
@@ -2365,8 +2356,8 @@ export class SessionService {
     try {
       assertCleanupOwned?.();
       moveSessionTitleSidecar(
-        this.getSessionTitleSidecarPathForState(sessionId, sourceState),
-        this.getSessionTitleSidecarPathForState(sessionId, destinationState),
+        from.getSessionTitleSidecarPathForState(sessionId, sourceState),
+        to.getSessionTitleSidecarPathForState(sessionId, destinationState),
       );
     } catch (error) {
       assertCleanupOwned?.();
@@ -2377,8 +2368,8 @@ export class SessionService {
     try {
       assertCleanupOwned?.();
       moveSessionBranchSidecar(
-        this.getSessionBranchSidecarPathForState(sessionId, sourceState),
-        this.getSessionBranchSidecarPathForState(sessionId, destinationState),
+        from.getSessionBranchSidecarPathForState(sessionId, sourceState),
+        to.getSessionBranchSidecarPathForState(sessionId, destinationState),
       );
     } catch (error) {
       assertCleanupOwned?.();
@@ -2389,8 +2380,8 @@ export class SessionService {
     try {
       assertCleanupOwned?.();
       moveSessionArtifactSummarySidecar(
-        this.getArtifactSummaryPathForState(sessionId, sourceState),
-        this.getArtifactSummaryPathForState(sessionId, destinationState),
+        from.getArtifactSummaryPathForState(sessionId, sourceState),
+        to.getArtifactSummaryPathForState(sessionId, destinationState),
       );
     } catch (error) {
       assertCleanupOwned?.();
@@ -2401,8 +2392,8 @@ export class SessionService {
     try {
       assertCleanupOwned?.();
       moveSessionPromptTimeSidecar(
-        this.getPromptTimeSidecarPathForState(sessionId, sourceState),
-        this.getPromptTimeSidecarPathForState(sessionId, destinationState),
+        from.getPromptTimeSidecarPathForState(sessionId, sourceState),
+        to.getPromptTimeSidecarPathForState(sessionId, destinationState),
       );
     } catch (error) {
       assertCleanupOwned?.();
@@ -2413,7 +2404,7 @@ export class SessionService {
   }
 
   private sessionFileMoveError(
-    action: 'archive' | 'unarchive',
+    action: 'archive' | 'unarchive' | 'move',
     error: unknown,
   ): Error {
     const code = (error as NodeJS.ErrnoException).code ?? 'unknown error';
@@ -2587,6 +2578,7 @@ export class SessionService {
     tailBuffer?: Buffer,
     knownManaged?: boolean,
     catalogTailSource?: CatalogTranscriptMetadata['source'],
+    verifiedFile?: { fd: number; size: number },
   ): {
     parentSessionId?: string;
     sourceType?: string;
@@ -2596,7 +2588,8 @@ export class SessionService {
     if (metadata.sourceType !== undefined) return metadata;
 
     const tailSource =
-      catalogTailSource ?? this.readSessionSourceFromTail(filePath, tailBuffer);
+      catalogTailSource ??
+      this.readSessionSourceFromTail(filePath, tailBuffer, verifiedFile);
     if (tailSource.sourceType === undefined) {
       const managedSource =
         knownManaged === false
@@ -2790,42 +2783,14 @@ export class SessionService {
   }
 
   /**
-   * Extracts the first user prompt text from a Content object.
-   */
-  private extractPromptText(message: Content | undefined): string {
-    if (!message?.parts) return '';
-
-    for (const part of message.parts as Part[]) {
-      if ('text' in part) {
-        const textPart = part as { text: string };
-        const text = textPart.text;
-        return this.truncatePromptForDisplay(text);
-      }
-    }
-    return '';
-  }
-
-  /**
    * Finds the first available prompt text by scanning the first N records,
    * preferring user messages. Returns an empty string if none found.
    */
   private extractFirstPromptFromRecords(records: ChatRecord[]): string {
     for (const record of records) {
       if (record.type !== 'user' || record.subtype !== undefined) continue;
-      const payload = record.systemPayload as
-        | UserPromptRecordPayload
-        | undefined;
-      if (payload?.displayText !== undefined) {
-        const displayText = payload.displayText;
-        if (displayText) {
-          return this.truncatePromptForDisplay(displayText);
-        }
-        continue;
-      }
-      const prompt = this.extractPromptText(record.message);
-      if (prompt) {
-        return prompt;
-      }
+      const prompt = firstPromptLabelText(record);
+      if (prompt) return this.truncatePromptForDisplay(prompt);
     }
     return '';
   }
@@ -2910,142 +2875,13 @@ export class SessionService {
     query: string,
     options: SessionContentSearchOptions = {},
   ): Promise<SessionContentSearchHit[]> {
-    const { maxFiles = 200, maxResults = 20, signal } = options;
-    // Normalize whitespace the same way snippets collapse it, so matching
-    // and excerpting see the same text (`a  b` matches "a b" and the query
-    // `a  b` matches both). normalizeSigma keeps the query's fold aligned
-    // with the per-code-point text fold (Greek final sigma).
-    const lowerQuery = normalizeSigma(
-      query.trim().replace(/\s+/g, ' ').toLowerCase(),
-    );
-    if (!lowerQuery) return [];
-    signal?.throwIfAborted();
-
-    const chatsDir = this.getChatsDirForState('active');
-    let files: Array<{ name: string; mtime: number }> = [];
-    try {
-      const fileNames = fs.readdirSync(chatsDir);
-      for (const [index, name] of fileNames.entries()) {
-        if (SESSION_FILE_PATTERN.test(name)) {
-          try {
-            files.push({
-              name,
-              mtime: fs.statSync(path.join(chatsDir, name)).mtimeMs,
-            });
-          } catch {
-            // Skip files we can't stat
-          }
-        }
-        // Mirror listSessions: the chats dir can hold thousands of sessions
-        // shared across projects, so yield and honor aborts mid-loop.
-        if (signal && (index + 1) % SESSION_LIST_CANCEL_YIELD_INTERVAL === 0) {
-          signal.throwIfAborted();
-          await new Promise<void>((resolve) => setImmediate(resolve));
-          signal.throwIfAborted();
-        }
-      }
-    } catch (error) {
-      signal?.throwIfAborted();
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw error;
-    }
-    files.sort((a, b) => b.mtime - a.mtime);
-    files = files.slice(0, Math.max(1, maxFiles));
-    signal?.throwIfAborted();
-
-    const hits: SessionContentSearchHit[] = [];
-    for (const [index, file] of files.entries()) {
-      signal?.throwIfAborted();
-      if (hits.length >= maxResults) break;
-      if ((index + 1) % SESSION_LIST_CANCEL_YIELD_INTERVAL === 0) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        signal?.throwIfAborted();
-      }
-      const hit = await this.searchSessionFileForQuery(
-        path.join(chatsDir, file.name),
-        lowerQuery,
-        signal,
-      );
-      if (hit) hits.push(hit);
-    }
-    return hits;
-  }
-
-  private async searchSessionFileForQuery(
-    filePath: string,
-    lowerQuery: string,
-    signal?: AbortSignal,
-  ): Promise<SessionContentSearchHit | undefined> {
-    let fileStream: fs.ReadStream | undefined;
-    let rl: readline.Interface | undefined;
-    try {
-      fileStream = fs.createReadStream(filePath);
-      rl = readline.createInterface({
-        input: fileStream,
-        crlfDelay: Infinity,
-      });
-      let checkedProject = false;
-      let lineCount = 0;
-      for await (const line of rl) {
-        if ((++lineCount & 1023) === 0) signal?.throwIfAborted();
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        for (const record of jsonl.parseLineTolerant<ChatRecord>(
-          trimmed,
-          filePath,
-        )) {
-          if (!checkedProject) {
-            checkedProject = true;
-            if (
-              !(await this.sessionBelongsToCurrentProject(
-                record.sessionId,
-                record.cwd,
-                signal,
-              ))
-            ) {
-              return undefined;
-            }
-          }
-          const collapsed = this.extractRecordSearchText(record)
-            .replace(/\s+/g, ' ')
-            .trim();
-          const matchIndex = collapsed
-            ? indexOfCaseInsensitive(collapsed, lowerQuery)
-            : -1;
-          if (matchIndex === -1) continue;
-          return {
-            sessionId: record.sessionId,
-            snippet: buildSearchSnippet(collapsed, lowerQuery, matchIndex),
-          };
-        }
-      }
-      return undefined;
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      return undefined;
-    } finally {
-      rl?.close();
-      fileStream?.destroy();
-    }
-  }
-
-  /**
-   * Text a session-content search matches against for one record, mirroring
-   * the user-visible display projection: the authoritative prompt display
-   * text when present (an empty string is meaningful), otherwise the text
-   * parts with any trailing hook-submit-context part stripped. Subtype
-   * records (slash commands, telemetry, ...) are skipped like they are for
-   * first-prompt extraction.
-   */
-  private extractRecordSearchText(record: ChatRecord): string {
-    if (record.type !== 'user' && record.type !== 'assistant') return '';
-    if (record.subtype !== undefined) return '';
-    if (record.type === 'user') {
-      const projection = projectUserTranscriptForDisplay(record);
-      if (projection.displayText !== undefined) return projection.displayText;
-      return joinTextParts(projection.parts);
-    }
-    return joinTextParts(record.message?.parts ?? []);
+    return searchSessionContentInDir({
+      chatsDir: this.getChatsDirForState('active'),
+      query,
+      searchOptions: options,
+      belongsToProject: (sessionId, cwd, signal) =>
+        this.sessionBelongsToCurrentProject(sessionId, cwd, signal),
+    });
   }
 
   private async countSessionMessagesFromPath(
@@ -3078,6 +2914,14 @@ export class SessionService {
     }
   }
 
+  private hasSufficientCatalogHead(records: ChatRecord[]): boolean {
+    if (records.length === 0) return false;
+    if (!this.extractFirstPromptFromRecords(records)) return false;
+    return (
+      this.extractCreationMetadataFromRecords(records).sourceType !== undefined
+    );
+  }
+
   private async readCatalogTranscript(
     filePath: string,
     buffer: Buffer,
@@ -3085,50 +2929,27 @@ export class SessionService {
   ): Promise<CatalogTranscriptMetadata | null | undefined> {
     let handle: FileHandle | undefined;
     try {
-      signal?.throwIfAborted();
-      handle = await openNoFollow(filePath, { nonBlocking: true });
-      signal?.throwIfAborted();
-      const initial = await handle.stat();
-      if (!initial.isFile()) return null;
-      if (initial.size === 0) return undefined;
+      const opened = await openRegularTranscriptFileWithStat(filePath, {
+        signal,
+        allowUnverifiableIdentityFallback: true,
+      });
+      if (!opened) return null;
+      handle = opened.handle;
+      const initial = opened.stats;
+      if (initial.size === 0) return null;
 
-      const fits = initial.size <= LITE_READ_BUF_SIZE * 2;
-      const headLength = fits ? initial.size : LITE_READ_BUF_SIZE;
-      const headRead = await handle.read(buffer, 0, headLength, 0);
-      signal?.throwIfAborted();
-      if (headRead.bytesRead !== headLength) return undefined;
-
-      const head = buffer.toString(
-        'utf8',
-        0,
-        Math.min(headLength, LITE_READ_BUF_SIZE),
+      const head = await readCatalogHeadWindow(
+        handle,
+        filePath,
+        buffer,
+        initial.size,
+        MAX_PROMPT_SCAN_LINES,
+        (recs) => this.hasSufficientCatalogHead(recs),
+        signal,
       );
-      const headComplete = initial.size <= LITE_READ_BUF_SIZE;
-      const headRecords = headComplete
-        ? head
-        : head.slice(
-            0,
-            Math.max(head.lastIndexOf('\n'), head.lastIndexOf('\r')) + 1,
-          );
-      const records: ChatRecord[] = [];
-      for (const line of headRecords.split(/\r\n|[\r\n]/)) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const parsed = jsonl.parseLineTolerantWithIntegrity<ChatRecord>(
-          trimmed,
-          filePath,
-        );
-        if (!parsed.complete || parsed.records.length !== 1) return undefined;
-        if (records.length === 0 && isManagedFirstRecord(parsed.records[0])) {
-          return undefined;
-        }
-        records.push(parsed.records[0]);
-        if (records.length === MAX_PROMPT_SCAN_LINES) break;
-      }
-      if (!headComplete && records.length < MAX_PROMPT_SCAN_LINES) {
-        return undefined;
-      }
-      if (records.length === 0) return null;
+      if (head.status === 'empty') return null;
+      if (head.status === 'fallback') return undefined;
+      const { records, fits, headLength, headComplete, headTitleWindow } = head;
       const { sessionId, cwd } = records[0];
       if (
         !(await this.sessionBelongsToCurrentProject(sessionId, cwd, signal))
@@ -3191,7 +3012,7 @@ export class SessionService {
       );
       if (title['customTitle'] === undefined && !headComplete) {
         title = extractLastJsonStringFields(
-          head.slice(0, head.lastIndexOf('\n') + 1),
+          headTitleWindow,
           'customTitle',
           titleFields,
           titleLine,
@@ -3213,12 +3034,7 @@ export class SessionService {
       };
     } catch (error) {
       signal?.throwIfAborted();
-      const code = (error as NodeJS.ErrnoException).code;
-      if (
-        code === 'ENOENT' ||
-        code === 'ELOOP' ||
-        isUnverifiableIdentityError(error)
-      ) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         return null;
       }
       return undefined;
@@ -3241,14 +3057,15 @@ export class SessionService {
   > {
     let handle: FileHandle | undefined;
     try {
-      signal?.throwIfAborted();
-      handle = await openNoFollow(filePath, { nonBlocking: true });
-      const stat = await handle.stat();
-      signal?.throwIfAborted();
-      if (!stat.isFile()) return undefined;
+      const opened = await openRegularTranscriptFileWithStat(filePath, {
+        signal,
+        allowUnverifiableIdentityFallback: true,
+      });
+      if (!opened) return undefined;
+      handle = opened.handle;
       const tailSource = this.readSessionSourceFromTail(filePath, tailBuffer, {
         fd: handle.fd,
-        size: stat.size,
+        size: opened.stats.size,
       });
       const stream = handle.createReadStream();
       // The line reader closes the stream and its handle.
@@ -3296,26 +3113,9 @@ export class SessionService {
     signal?.throwIfAborted();
 
     // Get all valid session files (matching UUID pattern) with their stats
-    let files: Array<{ name: string; mtime: number }> = [];
+    let fileNames: string[];
     try {
-      const fileNames = fs.readdirSync(chatsDir);
-      signal?.throwIfAborted();
-      for (const [index, name] of fileNames.entries()) {
-        if (SESSION_FILE_PATTERN.test(name)) {
-          const filePath = path.join(chatsDir, name);
-          try {
-            const stats = fs.statSync(filePath);
-            files.push({ name, mtime: stats.mtimeMs });
-          } catch {
-            // Skip files we can't stat
-          }
-        }
-        if (signal && (index + 1) % SESSION_LIST_CANCEL_YIELD_INTERVAL === 0) {
-          signal.throwIfAborted();
-          await new Promise<void>((resolve) => setImmediate(resolve));
-          signal.throwIfAborted();
-        }
-      }
+      fileNames = await fs.promises.readdir(chatsDir);
     } catch (error) {
       signal?.throwIfAborted();
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -3329,24 +3129,52 @@ export class SessionService {
     }
     signal?.throwIfAborted();
 
-    // Sort by mtime descending (most recent first), with the filename as a
-    // deterministic tie-breaker. An mtime alone is not unique (bulk copies,
-    // restores, coarse-timestamp filesystems), and this total order is what
-    // lets the cursor below resume inside a group of equal mtimes.
-    files.sort((a, b) => b.mtime - a.mtime || a.name.localeCompare(b.name));
+    const matchingNames = fileNames.filter((name) =>
+      SESSION_FILE_PATTERN.test(name),
+    );
+    if (forCatalog && matchingNames.length >= getRustSessionScanMinFiles()) {
+      const rustResult = await this.listSessionsWithRustCatalog({
+        chatsDir,
+        isArchived,
+        cursor,
+        size,
+        excludeSourceTypes,
+        signal,
+      });
+      if (rustResult !== undefined) {
+        return rustResult;
+      }
+    }
+
+    let files: Array<{ name: string; mtime: number }> = [];
+    let cursorIdx = 0;
+    const workers = Math.min(
+      SESSION_LIST_STAT_CONCURRENCY,
+      matchingNames.length,
+    );
+    await Promise.all(
+      Array.from({ length: workers }, async () => {
+        while (cursorIdx < matchingNames.length) {
+          signal?.throwIfAborted();
+          const name = matchingNames[cursorIdx++]!;
+          try {
+            const stats = await fs.promises.stat(path.join(chatsDir, name));
+            signal?.throwIfAborted();
+            files.push({ name, mtime: stats.mtimeMs });
+          } catch {
+            signal?.throwIfAborted();
+          }
+        }
+      }),
+    );
     signal?.throwIfAborted();
 
-    // Apply cursor filter. A legacy numeric cursor keeps the strict `<`
-    // boundary; the composite cursor also skips the names already returned at
-    // exactly that mtime, so a tie group spanning a page boundary is not lost.
+    files.sort(compareSessionStorageOrder);
+    signal?.throwIfAborted();
+
     if (cursor !== undefined) {
       const bound = parseSessionCursor(cursor);
-      files = files.filter((f) => {
-        if (bound.name === undefined) return f.mtime < bound.mtime;
-        return f.mtime !== bound.mtime
-          ? f.mtime < bound.mtime
-          : f.name.localeCompare(bound.name) > 0;
-      });
+      files = files.filter((f) => isAfterSessionCursor(f, bound));
     }
 
     // Iterate through files until we have enough matching ones.
@@ -3358,6 +3186,7 @@ export class SessionService {
     let lastProcessedName: string | undefined;
     let hasMoreFiles = false;
     let catalogReadFallbacks = 0;
+    const retryFilenames: string[] = [];
 
     // Pre-allocate the tail-read buffer once and pass it to every
     // per-file metadata read. Without pooling, each session in the
@@ -3365,7 +3194,7 @@ export class SessionService {
     // that's ~1.3MB churn per /resume open. The helper reuses this
     // same scratch buffer for its bounded tail and head-window reads.
     const catalogBuffer = forCatalog
-      ? Buffer.alloc(LITE_READ_BUF_SIZE * 2)
+      ? Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE)
       : undefined;
     const tailBuffer =
       catalogBuffer?.subarray(0, LITE_READ_BUF_SIZE) ??
@@ -3423,101 +3252,34 @@ export class SessionService {
       }
       const records = readResult.records.slice(0, MAX_PROMPT_SCAN_LINES);
       signal?.throwIfAborted();
-
-      if (records.length === 0) continue;
-      const firstRecord = records[0];
-
-      if (
-        !catalog &&
-        !(await this.sessionBelongsToCurrentProject(
-          firstRecord.sessionId,
-          firstRecord.cwd,
-          signal,
-        ))
-      ) {
-        continue;
-      }
-
-      const knownManaged = isManagedFirstRecord(firstRecord);
-      const source =
-        catalog?.source ??
-        this.extractCreationMetadataFromFile(
+      let item: SessionListItem | null;
+      try {
+        item = await this.buildSessionListItemFromRecords(
           filePath,
+          file.mtime,
           records,
+          readResult.complete,
+          archiveState,
+          forCatalog === true,
           tailBuffer,
-          knownManaged,
+          excludeSourceTypes,
+          signal,
+          catalog ?? undefined,
           tailSource,
+          forCatalog === true,
         );
-      if (
-        excludeSourceTypes !== undefined &&
-        source.sourceType !== undefined &&
-        excludeSourceTypes.includes(source.sourceType)
-      ) {
-        continue;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        if (forCatalog) {
+          retryFilenames.push(file.name);
+          continue;
+        }
+        throw error;
       }
-      const prompt = this.extractFirstPromptFromRecords(records);
-      signal?.throwIfAborted();
-      const titleInfo =
-        catalog?.title ??
-        this.readSessionTitleInfoFromFile(filePath, tailBuffer, knownManaged);
-      signal?.throwIfAborted();
-      // A transcript can lose its head (rebuilt after a crash, restored into
-      // a fresh file, or truncated externally). The sidecar keeps the label
-      // the session had before that, so the sidebar never falls back to a
-      // bare session id.
-      const sidecar =
-        prompt && titleInfo.title
-          ? undefined
-          : this.readSessionTitleSidecarForSession(
-              firstRecord.sessionId,
-              isArchived ? 'archived' : 'active',
-            );
-      const fallbackPrompt =
-        prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
-      const fallbackTitle =
-        titleInfo.title ||
-        (sidecar && sidecar.source !== 'prompt'
-          ? sidecar.displayName
-          : undefined);
-      const fallbackTitleSource =
-        titleInfo.source ??
-        (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined);
-      // The catalog response uses the Goal sidecar, not the TUI label fallback.
-      const goalObjective = forCatalog
-        ? undefined
-        : this.resolveGoalObjective(
-            fallbackPrompt,
-            fallbackTitle,
-            filePath,
-            records,
-            readResult.complete,
-            tailBuffer,
-          );
-      items.push({
-        sessionId: firstRecord.sessionId,
-        cwd: firstRecord.cwd,
-        startTime: firstRecord.timestamp,
-        mtime: file.mtime,
-        prompt: fallbackPrompt,
-        gitBranch: firstRecord.gitBranch,
-        filePath,
-        // messageCount intentionally omitted — see SessionListItem
-        // and `countSessionMessages` for the rationale.
-        customTitle: fallbackTitle,
-        goalObjective,
-        titleSource: fallbackTitleSource,
-        ...(source.parentSessionId
-          ? { parentSessionId: source.parentSessionId }
-          : {}),
-        ...(source.sourceType ? { sourceType: source.sourceType } : {}),
-        ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
-        isArchived,
-      });
+      if (item) items.push(item);
     }
     signal?.throwIfAborted();
 
-    // Determine next cursor (position of the last processed file)
-    // Only set if there are more files to process
     const nextCursor =
       hasMoreFiles &&
       lastProcessedMtime !== undefined &&
@@ -3530,6 +3292,364 @@ export class SessionService {
       nextCursor,
       hasMore: hasMoreFiles,
       ...(forCatalog ? { catalogReadFallbacks } : {}),
+      ...(forCatalog && retryFilenames.length > 0 ? { retryFilenames } : {}),
+    };
+  }
+
+  private async buildSessionListItemFromRecords(
+    filePath: string,
+    mtime: number,
+    records: ChatRecord[],
+    complete: boolean,
+    archiveState: SessionArchiveState,
+    forCatalog: boolean,
+    tailBuffer: Buffer,
+    excludeSourceTypes: readonly string[] | undefined,
+    signal: AbortSignal | undefined,
+    catalog?: CatalogTranscriptMetadata,
+    tailSource?: CatalogTranscriptMetadata['source'],
+    strictTitleSidecar = false,
+  ): Promise<SessionListItem | null> {
+    if (records.length === 0) return null;
+    const firstRecord = records[0];
+    if (
+      !catalog &&
+      !(await this.sessionBelongsToCurrentProject(
+        firstRecord.sessionId,
+        firstRecord.cwd,
+        signal,
+      ))
+    ) {
+      return null;
+    }
+    const knownManaged = isManagedFirstRecord(firstRecord);
+    const source =
+      catalog?.source ??
+      this.extractCreationMetadataFromFile(
+        filePath,
+        records,
+        tailBuffer,
+        knownManaged,
+        tailSource,
+      );
+    if (
+      source.sourceType !== undefined &&
+      excludeSourceTypes?.includes(source.sourceType)
+    ) {
+      return null;
+    }
+    const prompt = this.extractFirstPromptFromRecords(records);
+    signal?.throwIfAborted();
+    const titleInfo =
+      catalog?.title ??
+      this.readSessionTitleInfoFromFile(filePath, tailBuffer, knownManaged);
+    signal?.throwIfAborted();
+    const sidecarPath = this.getSessionTitleSidecarPathForState(
+      firstRecord.sessionId,
+      archiveState,
+    );
+    const sidecar =
+      prompt && titleInfo.title
+        ? undefined
+        : forCatalog
+          ? await readSessionTitleSidecarAsync(sidecarPath, {
+              ...(signal ? { signal } : {}),
+              ...(strictTitleSidecar ? { rethrowTransientError: true } : {}),
+            })
+          : readSessionTitleSidecar(sidecarPath);
+    const fallbackPrompt =
+      prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
+    const titleFromSidecar =
+      sidecar && sidecar.source !== 'prompt'
+        ? { displayName: sidecar.displayName, source: sidecar.source }
+        : undefined;
+    const fallbackTitle = titleInfo.title || titleFromSidecar?.displayName;
+    const fallbackTitleSource = titleInfo.source ?? titleFromSidecar?.source;
+    const goalObjective = forCatalog
+      ? undefined
+      : this.resolveGoalObjective(
+          fallbackPrompt,
+          fallbackTitle,
+          filePath,
+          records,
+          complete,
+          tailBuffer,
+        );
+    return {
+      sessionId: firstRecord.sessionId,
+      cwd: firstRecord.cwd,
+      startTime: firstRecord.timestamp,
+      mtime,
+      prompt: fallbackPrompt,
+      gitBranch: firstRecord.gitBranch,
+      filePath,
+      customTitle: fallbackTitle,
+      goalObjective,
+      titleSource: fallbackTitleSource,
+      ...(source.parentSessionId && {
+        parentSessionId: source.parentSessionId,
+      }),
+      ...(source.sourceType && { sourceType: source.sourceType }),
+      ...(source.sourceId !== undefined && { sourceId: source.sourceId }),
+      isArchived: archiveState === 'archived',
+    };
+  }
+
+  /** Reads one persisted catalog item; null = absent/excluded, undefined = transiently unreadable. */
+  async readCatalogSessionItem(
+    sessionId: string,
+    archiveState: SessionArchiveState = 'active',
+    options: {
+      excludeSourceTypes?: readonly string[];
+      signal?: AbortSignal;
+      scratchBuffer?: Buffer;
+    } = {},
+  ): Promise<SessionListItem | null | undefined> {
+    const { excludeSourceTypes, signal, scratchBuffer } = options;
+    signal?.throwIfAborted();
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return null;
+    const filePath = this.getSessionFilePath(sessionId, archiveState);
+    const isMissingErr = (err: unknown) => {
+      const code = (err as NodeJS.ErrnoException).code;
+      return code === 'ENOENT' || code === 'ENOTDIR';
+    };
+    let mtime: number;
+    try {
+      const stats = await fs.promises.lstat(filePath);
+      signal?.throwIfAborted();
+      if (!stats.isFile() || stats.isSymbolicLink()) return null;
+      mtime = stats.mtimeMs;
+    } catch (error) {
+      signal?.throwIfAborted();
+      return isMissingErr(error) ? null : undefined;
+    }
+    const catalogBuffer =
+      scratchBuffer && scratchBuffer.length >= CATALOG_HEAD_WINDOW_BUF_SIZE
+        ? scratchBuffer
+        : Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE);
+    const tailBuffer = catalogBuffer.subarray(0, LITE_READ_BUF_SIZE);
+    const catalog = await this.readCatalogTranscript(
+      filePath,
+      catalogBuffer,
+      signal,
+    );
+    signal?.throwIfAborted();
+    if (catalog === null) return null;
+    const fallback = catalog
+      ? undefined
+      : await this.readCatalogTranscriptFallback(filePath, tailBuffer, signal);
+    signal?.throwIfAborted();
+    if (!catalog && fallback === undefined) {
+      try {
+        await fs.promises.lstat(filePath);
+        signal?.throwIfAborted();
+        return undefined;
+      } catch (error) {
+        signal?.throwIfAborted();
+        return isMissingErr(error) ? null : undefined;
+      }
+    }
+    const records = (catalog?.records ?? fallback!.records).slice(
+      0,
+      MAX_PROMPT_SCAN_LINES,
+    );
+    try {
+      return await this.buildSessionListItemFromRecords(
+        filePath,
+        mtime,
+        records,
+        true,
+        archiveState,
+        true,
+        tailBuffer,
+        excludeSourceTypes,
+        signal,
+        catalog ?? undefined,
+        fallback?.tailSource,
+        true,
+      );
+    } catch {
+      signal?.throwIfAborted();
+      return undefined;
+    }
+  }
+
+  private async listSessionsWithRustCatalog(options: {
+    chatsDir: string;
+    isArchived: boolean;
+    cursor: number | string | undefined;
+    size: number;
+    excludeSourceTypes: readonly string[] | undefined;
+    signal: AbortSignal | undefined;
+  }): Promise<ListSessionsResult | undefined> {
+    const { chatsDir, isArchived, cursor, size, excludeSourceTypes, signal } =
+      options;
+    const bound = cursor !== undefined ? parseSessionCursor(cursor) : undefined;
+    // Request one extra entry beyond MAX_FILES_TO_PROCESS so we can inspect
+    // whether Rust's byte-order truncation split an equal-mtime tie group.
+    const rustResult = await scanCatalogWithRust(chatsDir, {
+      maxFiles: MAX_FILES_TO_PROCESS + 1,
+      ...(bound !== undefined
+        ? {
+            cursorMtime: bound.mtime,
+            cursorInclusive: bound.name !== undefined,
+          }
+        : {}),
+      signal,
+    });
+    if (rustResult === undefined) return undefined;
+    signal?.throwIfAborted();
+
+    const prepared = prepareRustCatalogEntries(rustResult.entries, {
+      maxFiles: MAX_FILES_TO_PROCESS,
+      bound,
+      truncated: rustResult.truncated,
+    });
+    if (prepared === undefined) return undefined;
+    const { entries, truncatedBeyondCap } = prepared;
+
+    const items: SessionListItem[] = [];
+    let filesProcessed = 0;
+    let lastProcessedMtime: number | undefined;
+    let lastProcessedName: string | undefined;
+    let hasMoreFiles = false;
+    let catalogReadFallbacks = 0;
+    const retryFilenames: string[] = [];
+    let tailBuffer: Buffer | undefined;
+
+    for (const entry of entries) {
+      signal?.throwIfAborted();
+      if (filesProcessed >= MAX_FILES_TO_PROCESS) {
+        hasMoreFiles = true;
+        break;
+      }
+      if (items.length >= size) {
+        hasMoreFiles = true;
+        break;
+      }
+
+      filesProcessed++;
+      lastProcessedMtime = entry.mtimeMs;
+      lastProcessedName = entry.name;
+
+      if (entry.status === 'skip') continue;
+
+      const filePath = path.join(chatsDir, entry.name);
+      if (entry.status === 'ok') {
+        if (
+          !(await this.sessionBelongsToCurrentProject(
+            entry.sessionId,
+            entry.cwd,
+            signal,
+          ))
+        ) {
+          continue;
+        }
+        if (
+          excludeSourceTypes !== undefined &&
+          entry.sourceType !== undefined &&
+          excludeSourceTypes.includes(entry.sourceType)
+        ) {
+          continue;
+        }
+        const prompt = entry.promptText
+          ? this.truncatePromptForDisplay(entry.promptText)
+          : '';
+        const sidecar =
+          prompt && entry.customTitle ? undefined : entry.titleSidecar;
+        const fallbackPrompt =
+          prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
+        const fallbackTitle =
+          entry.customTitle ||
+          (sidecar && sidecar.source !== 'prompt'
+            ? sidecar.displayName
+            : undefined);
+        const fallbackTitleSource =
+          entry.titleSource ??
+          (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined);
+        items.push({
+          sessionId: entry.sessionId,
+          cwd: entry.cwd,
+          startTime: entry.startTime,
+          mtime: entry.mtimeMs,
+          prompt: fallbackPrompt,
+          gitBranch: entry.gitBranch,
+          filePath,
+          customTitle: fallbackTitle,
+          goalObjective: undefined,
+          titleSource: fallbackTitleSource,
+          ...(entry.parentSessionId
+            ? { parentSessionId: entry.parentSessionId }
+            : {}),
+          ...(entry.sourceType ? { sourceType: entry.sourceType } : {}),
+          ...(entry.sourceId !== undefined ? { sourceId: entry.sourceId } : {}),
+          isArchived,
+        });
+        continue;
+      }
+
+      catalogReadFallbacks++;
+      tailBuffer ??= Buffer.alloc(LITE_READ_BUF_SIZE);
+      const fallback = await this.readCatalogTranscriptFallback(
+        filePath,
+        tailBuffer,
+        signal,
+      );
+      if (fallback === undefined) continue;
+      const records = fallback.records.slice(0, MAX_PROMPT_SCAN_LINES);
+      signal?.throwIfAborted();
+      let item: SessionListItem | null;
+      try {
+        item = await this.buildSessionListItemFromRecords(
+          filePath,
+          entry.mtimeMs,
+          records,
+          true,
+          isArchived ? 'archived' : 'active',
+          true,
+          tailBuffer,
+          excludeSourceTypes,
+          signal,
+          undefined,
+          fallback.tailSource,
+          true,
+        );
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        retryFilenames.push(entry.name);
+        continue;
+      }
+      if (item) items.push(item);
+    }
+    signal?.throwIfAborted();
+    if (
+      truncatedBeyondCap &&
+      items.length < size &&
+      filesProcessed < MAX_FILES_TO_PROCESS
+    ) {
+      // Pre-cursor entries or a trimmed split tail tie group consumed part of
+      // Rust's cap budget, leaving fewer post-cursor entries than needed to
+      // fill the page. Delegate to the authoritative JS path so callers never
+      // receive a short page or skip entries in a split tail group.
+      return undefined;
+    }
+    if (truncatedBeyondCap) {
+      hasMoreFiles = true;
+    }
+
+    const nextCursor =
+      hasMoreFiles &&
+      lastProcessedMtime !== undefined &&
+      lastProcessedName !== undefined
+        ? formatSessionCursor(lastProcessedMtime, lastProcessedName)
+        : undefined;
+
+    return {
+      items,
+      nextCursor,
+      hasMore: hasMoreFiles,
+      catalogReadFallbacks,
+      ...(retryFilenames.length > 0 ? { retryFilenames } : {}),
     };
   }
 
@@ -3571,84 +3691,108 @@ export class SessionService {
     await this.transcriptReader.setLastUserPromptAt(sessionId, timestamp);
   }
 
+  invalidateLastUserPromptAt(sessionId: string): void {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return;
+    this.transcriptReader.invalidateLastUserPromptAt(sessionId);
+  }
+
   async getSessionListItem(
     sessionId: string,
     archiveState: SessionArchiveState = 'active',
   ): Promise<SessionListItem | undefined> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
     const filePath = this.getSessionFilePath(sessionId, archiveState);
-    let stats: fs.Stats;
+    let handle: FileHandle | undefined;
     try {
-      stats = fs.statSync(filePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-      throw error;
-    }
-    const readResult = await jsonl.readLinesWithIntegrity<ChatRecord>(
-      filePath,
-      MAX_PROMPT_SCAN_LINES,
-    );
-    const records = readResult.records.slice(0, MAX_PROMPT_SCAN_LINES);
-    if (records.length === 0) return undefined;
-    const firstRecord = records[0];
-    if (
-      !(await this.sessionBelongsToCurrentProject(
-        firstRecord.sessionId,
-        firstRecord.cwd,
-      ))
-    ) {
-      return undefined;
-    }
-    const knownManaged = isManagedFirstRecord(firstRecord);
-    const titleInfo = this.readSessionTitleInfoFromFile(
-      filePath,
-      undefined,
-      knownManaged,
-    );
-    const source = this.extractCreationMetadataFromFile(
-      filePath,
-      records,
-      undefined,
-      knownManaged,
-    );
-    const prompt = this.extractFirstPromptFromRecords(records);
-    const sidecar =
-      prompt && titleInfo.title
-        ? undefined
-        : this.readSessionTitleSidecarForSession(sessionId, archiveState);
-    const fallbackPrompt =
-      prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
-    const fallbackTitle =
-      titleInfo.title ||
-      (sidecar && sidecar.source !== 'prompt'
-        ? sidecar.displayName
-        : undefined);
-    return {
-      sessionId: firstRecord.sessionId,
-      cwd: firstRecord.cwd,
-      startTime: firstRecord.timestamp,
-      mtime: stats.mtimeMs,
-      prompt: fallbackPrompt,
-      gitBranch: firstRecord.gitBranch,
-      filePath,
-      customTitle: fallbackTitle,
-      goalObjective: this.resolveGoalObjective(
-        fallbackPrompt,
-        fallbackTitle,
+      let opened: { handle: FileHandle; stats: fs.Stats } | undefined;
+      try {
+        opened = await openRegularTranscriptFileWithStat(filePath, {
+          allowUnverifiableIdentityFallback: true,
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          return undefined;
+        }
+        this.warn(`getSessionListItem: failed to read ${sessionId}: ${error}`);
+        return undefined;
+      }
+      if (!opened) return undefined;
+      handle = opened.handle;
+      const stats = opened.stats;
+      const readResult = await jsonl.readLinesWithIntegrity<ChatRecord>(
+        filePath,
+        MAX_PROMPT_SCAN_LINES,
+        { stream: createBorrowedHandleReadStream(handle) },
+      );
+      const records = readResult.records.slice(0, MAX_PROMPT_SCAN_LINES);
+      if (records.length === 0) return undefined;
+      const firstRecord = records[0];
+      if (
+        typeof firstRecord.sessionId !== 'string' ||
+        typeof firstRecord.cwd !== 'string' ||
+        !(await this.sessionBelongsToCurrentProject(
+          firstRecord.sessionId,
+          firstRecord.cwd,
+        ))
+      ) {
+        return undefined;
+      }
+      const knownManaged = isManagedFirstRecord(firstRecord);
+      const titleInfo = this.readSessionTitleInfoFromFile(
+        filePath,
+        CREATION_METADATA_TAIL_BUFFER,
+        knownManaged,
+      );
+      const source = this.extractCreationMetadataFromFile(
         filePath,
         records,
-        readResult.complete,
-      ),
-      titleSource:
-        titleInfo.source ??
-        (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined),
-      ...(source.parentSessionId
-        ? { parentSessionId: source.parentSessionId }
-        : {}),
-      ...(source.sourceType ? { sourceType: source.sourceType } : {}),
-      ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
-      isArchived: archiveState === 'archived',
-    };
+        CREATION_METADATA_TAIL_BUFFER,
+        knownManaged,
+        undefined,
+        { fd: handle.fd, size: stats.size },
+      );
+      const prompt = this.extractFirstPromptFromRecords(records);
+      const sidecar =
+        prompt && titleInfo.title
+          ? undefined
+          : this.readSessionTitleSidecarForSession(sessionId, archiveState);
+      const fallbackPrompt =
+        prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
+      const fallbackTitle =
+        titleInfo.title ||
+        (sidecar && sidecar.source !== 'prompt'
+          ? sidecar.displayName
+          : undefined);
+      return {
+        sessionId: firstRecord.sessionId,
+        cwd: firstRecord.cwd,
+        startTime: firstRecord.timestamp,
+        mtime: stats.mtimeMs,
+        prompt: fallbackPrompt,
+        gitBranch: firstRecord.gitBranch,
+        filePath,
+        customTitle: fallbackTitle,
+        goalObjective: this.resolveGoalObjective(
+          fallbackPrompt,
+          fallbackTitle,
+          filePath,
+          records,
+          readResult.complete,
+          CREATION_METADATA_TAIL_BUFFER,
+        ),
+        titleSource:
+          titleInfo.source ??
+          (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined),
+        ...(source.parentSessionId
+          ? { parentSessionId: source.parentSessionId }
+          : {}),
+        ...(source.sourceType ? { sourceType: source.sourceType } : {}),
+        ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
+        isArchived: archiveState === 'archived',
+      };
+    } finally {
+      await handle?.close().catch(() => undefined);
+    }
   }
 
   /**
@@ -3761,11 +3905,57 @@ export class SessionService {
     const chatsDir = this.getChatsDirForState(archiveState);
     let fileNames: string[];
     try {
-      fileNames = fs.readdirSync(chatsDir);
+      fileNames = await fs.promises.readdir(chatsDir);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw error;
     }
+
+    let sessionFileCount = 0;
+    for (const name of fileNames) {
+      if (SESSION_FILE_PATTERN.test(name)) sessionFileCount++;
+    }
+    if (sessionFileCount >= getRustSessionScanMinFiles()) {
+      const rustEntries = await scanProjectIdsWithRust(chatsDir, {
+        maxFiles: MAX_FILES_TO_PROCESS,
+      });
+      if (rustEntries !== undefined) {
+        const sessionIds: string[] = [];
+        for (const entry of rustEntries) {
+          if (entry.status === 'skip') continue;
+          if (entry.status === 'ok') {
+            if (
+              await this.sessionBelongsToCurrentProject(
+                entry.sessionId,
+                entry.cwd,
+              )
+            ) {
+              sessionIds.push(entry.sessionId);
+            }
+            continue;
+          }
+          const filePath = path.join(chatsDir, entry.name);
+          try {
+            const records = await jsonl.readLines<ChatRecord>(filePath, 1);
+            if (records.length === 0) continue;
+            const firstRecord = records[0]!;
+            if (
+              !(await this.sessionBelongsToCurrentProject(
+                firstRecord.sessionId,
+                firstRecord.cwd,
+              ))
+            ) {
+              continue;
+            }
+            sessionIds.push(firstRecord.sessionId);
+          } catch {
+            continue;
+          }
+        }
+        return sessionIds;
+      }
+    }
+
     fileNames.sort();
     const sessionIds: string[] = [];
     let filesProcessed = 0;
@@ -3792,23 +3982,6 @@ export class SessionService {
       }
     }
     return sessionIds;
-  }
-
-  /**
-   * Reads all records from a session file.
-   */
-  private async readAllRecords(
-    filePath: string,
-    onIncompleteRead?: () => void,
-  ): Promise<ChatRecord[]> {
-    try {
-      return await jsonl.read<ChatRecord>(filePath, { onIncompleteRead });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        debugLogger.error('Error reading session file:', error);
-      }
-      return [];
-    }
   }
 
   /**
@@ -3847,13 +4020,16 @@ export class SessionService {
    */
   async loadSession(
     sessionId: string,
+    options: SessionLoadOptions = {},
   ): Promise<ResumedSessionData | undefined> {
-    return this.loadSessionFromState(sessionId, 'active');
+    return this.loadSessionFromState(sessionId, 'active', options);
   }
 
-  private async readArtifactLibraryState(sessionId: string) {
+  private async readArtifactLibraryState(sessionId: string, forMove = false) {
     const physical = await this.resolveMaintainableSessionSnapshot(sessionId);
-    if (!physical.location) return undefined;
+    if (!physical.location || (forMove && physical.location !== 'active')) {
+      return undefined;
+    }
     if (physical.location === 'conflict' || physical.identities.length !== 1) {
       throw new SessionTranscriptChangedError();
     }
@@ -3867,163 +4043,59 @@ export class SessionService {
       );
     }
     if (identity.size === 0) return undefined;
-    const handle = await fs.promises.open(
-      identity.filePath,
-      fs.constants.O_RDONLY |
-        (process.platform === 'win32' ? 0 : (fs.constants.O_NOFOLLOW ?? 0)),
-    );
-    const records: ChatRecord[] = [];
-    let firstRecordMeta: { cwd: string; version: string } | undefined;
-    let complete = true;
-    const maxRetainedEstimateBytes =
-      artifactLibraryMaxRetainedEstimateBytesForTest ??
-      ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES;
-    const maxLineBytes = getSessionTranscriptMaxLineBytes();
-    let estimatedRetainedBytes = 0;
-    const processLine = (rawLine: Buffer): void => {
-      const trimmedBuf =
-        rawLine.length > 0 && rawLine[rawLine.length - 1] === 0x0d
-          ? rawLine.subarray(0, rawLine.length - 1)
-          : rawLine;
-      const line = trimmedBuf.toString('utf8');
-      if (!line.trim()) return;
-      const parsed = jsonl.parseLineTolerantWithIntegrity<ChatRecord>(
-        line,
-        identity.filePath,
-      );
-      complete &&= parsed.complete;
-      for (const record of parsed.records) {
-        firstRecordMeta ??= {
-          cwd: record.cwd,
-          version: record.version,
-        };
-        if (isSessionArtifactRecord(record)) {
-          estimatedRetainedBytes += 256 + line.length * 2;
-          if (estimatedRetainedBytes > maxRetainedEstimateBytes) {
-            throw new SessionTranscriptTooLargeError(
-              sessionId,
-              identity.size,
-              maxRetainedEstimateBytes,
-              {
-                dimension: 'artifact_library',
-                measuredBytes: estimatedRetainedBytes,
-              },
-            );
-          }
-          records.push(record);
-        } else {
-          // Keep only chain-identity fields for non-artifact records so
-          // large transcripts do not retain message/tool-result bodies
-          // in memory while verifying history continuity.
-          estimatedRetainedBytes +=
-            256 +
-            ((record.uuid?.length ?? 0) +
-              (record.parentUuid?.length ?? 0) +
-              (record.sessionId?.length ?? 0) +
-              (record.timestamp?.length ?? 0) +
-              (record.type?.length ?? 0) +
-              (record.subtype?.length ?? 0)) *
-              2;
-          if (estimatedRetainedBytes > maxRetainedEstimateBytes) {
-            throw new SessionTranscriptTooLargeError(
-              sessionId,
-              identity.size,
-              maxRetainedEstimateBytes,
-              {
-                dimension: 'artifact_library',
-                measuredBytes: estimatedRetainedBytes,
-              },
-            );
-          }
-          records.push({
-            uuid: record.uuid,
-            parentUuid: record.parentUuid,
-            sessionId: record.sessionId,
-            timestamp: record.timestamp,
-            type: record.type,
-            ...(record.subtype !== undefined
-              ? { subtype: record.subtype }
-              : {}),
-            cwd: firstRecordMeta.cwd,
-            version: firstRecordMeta.version,
-          });
-        }
-      }
-    };
-    try {
-      const stats = await handle.stat();
-      if (
-        stats.dev !== identity.dev ||
-        stats.ino !== identity.ino ||
-        stats.size !== identity.size
-      ) {
-        throw new SessionTranscriptChangedError();
-      }
-      const input = handle.createReadStream({
-        start: 0,
-        end: identity.size - 1,
-        autoClose: false,
-      });
-      try {
-        let pending: Buffer[] = [];
-        let pendingLength = 0;
-        for await (const chunk of input) {
-          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          let lineStart = 0;
-          while (lineStart < buffer.length) {
-            const lineEnd = buffer.indexOf(0x0a, lineStart);
-            if (lineEnd === -1) break;
-            const currentLine = buffer.subarray(lineStart, lineEnd);
-            const totalLineLength = pendingLength + currentLine.length;
-            if (totalLineLength > maxLineBytes) {
-              throw new SessionTranscriptTooLargeError(
-                sessionId,
-                identity.size,
-                maxLineBytes,
-                { dimension: 'line', measuredBytes: totalLineLength },
-              );
-            }
-            const rawLine =
-              pendingLength > 0
-                ? Buffer.concat([...pending, currentLine], totalLineLength)
-                : currentLine;
-            processLine(rawLine);
-            pending = [];
-            pendingLength = 0;
-            lineStart = lineEnd + 1;
-          }
-          if (lineStart < buffer.length) {
-            const tail = buffer.subarray(lineStart);
-            const nextPendingLength = pendingLength + tail.length;
-            if (nextPendingLength > maxLineBytes) {
-              throw new SessionTranscriptTooLargeError(
-                sessionId,
-                identity.size,
-                maxLineBytes,
-                { dimension: 'line', measuredBytes: nextPendingLength },
-              );
-            }
-            pending.push(tail);
-            pendingLength = nextPendingLength;
-          }
-        }
-        if (pendingLength > 0) {
-          const rawLine =
-            pending.length === 1
-              ? pending[0]!
-              : Buffer.concat(pending, pendingLength);
-          processLine(rawLine);
-        }
-      } finally {
-        input.destroy();
-      }
-    } finally {
-      await handle.close();
+
+    const scanned = await scanArtifactLibraryRecordsDualTrack({
+      sessionId,
+      identity: {
+        filePath: identity.filePath,
+        expectedSessionId: sessionId,
+        size: identity.size,
+        dev: identity.dev,
+        ino: identity.ino,
+        mtimeMs: identity.mtimeMs,
+        ctimeMs: identity.ctimeMs,
+      },
+      forMove,
+      verifyUnchanged: () =>
+        this.assertMaintainableSessionUnchanged(sessionId, physical),
+    });
+
+    if (scanned.kind === 'changed') {
+      throw new SessionTranscriptChangedError();
     }
+    if (scanned.kind === 'empty') {
+      this.assertMaintainableSessionUnchanged(sessionId, physical);
+      return undefined;
+    }
+    if (scanned.kind === 'rust_ok') {
+      this.assertMaintainableSessionUnchanged(sessionId, physical);
+      const journalWarnings: string[] = [];
+      const snapshot = rebuildSessionArtifactSnapshot(
+        scanned.artifactRecords,
+        sessionId,
+        journalWarnings,
+      );
+      return {
+        physical,
+        identity,
+        firstRecordMeta: scanned.firstRecordMeta,
+        snapshot,
+        journalWarnings,
+        artifactParentUuid: scanned.artifactParentUuid,
+      };
+    }
+
+    const { records, complete } = scanned;
+    const stableSessionId = forMove ? sessionId.toLowerCase() : sessionId;
     if (
-      !complete ||
+      (!complete && !forMove) ||
       !records.length ||
-      records.some((record) => record.sessionId !== sessionId)
+      records.some(
+        (record) =>
+          (forMove && typeof record.sessionId === 'string'
+            ? record.sessionId.toLowerCase()
+            : record.sessionId) !== stableSessionId,
+      )
     ) {
       throw new SessionArtifactLibraryError(
         sessionId,
@@ -4032,12 +4104,12 @@ export class SessionService {
       );
     }
     this.assertMaintainableSessionUnchanged(sessionId, physical);
-    artifactLibraryRetainedRecordsHookForTest?.(records);
+    getArtifactLibraryRetainedRecordsHookForTest()?.(records);
     const { messages, gaps } = this.reconstructHistory(records, {
       detectGaps: true,
     });
     const sideRecordsOnly = isSideRecordsOnlyTranscript(records);
-    if (gaps.length || (!messages.length && !sideRecordsOnly)) {
+    if ((!forMove && gaps.length) || (!messages.length && !sideRecordsOnly)) {
       throw new SessionArtifactLibraryError(
         sessionId,
         'session_transcript_corrupt',
@@ -4053,11 +4125,52 @@ export class SessionService {
     return {
       physical,
       identity,
-      records,
+      firstRecordMeta: scanned.firstRecordMeta ?? {
+        cwd: records[0]!.cwd,
+        version: records[0]!.version,
+      },
       snapshot,
       journalWarnings,
       // Parenting to side records would hide this removal on conversation replay.
       artifactParentUuid: messages.at(-1)?.uuid ?? null,
+    };
+  }
+
+  async resolveArtifactScanCandidate(
+    sessionId: string,
+  ): Promise<PrefetchedArtifactScanIdentity | undefined> {
+    let physical: MaintainableSessionSnapshot;
+    try {
+      physical = await this.resolveMaintainableSessionSnapshot(
+        sessionId,
+        true,
+        true,
+      );
+    } catch {
+      return undefined;
+    }
+    if (
+      !physical.location ||
+      physical.location === 'conflict' ||
+      physical.identities.length !== 1
+    ) {
+      return undefined;
+    }
+    const identity = physical.identities[0]!;
+    if (
+      identity.size <= 0 ||
+      identity.size > SESSION_TRANSCRIPT_MAX_INDEX_BYTES
+    ) {
+      return undefined;
+    }
+    return {
+      filePath: identity.filePath,
+      expectedSessionId: sessionId,
+      size: identity.size,
+      dev: identity.dev,
+      ino: identity.ino,
+      mtimeMs: identity.mtimeMs,
+      ctimeMs: identity.ctimeMs,
     };
   }
 
@@ -4129,7 +4242,6 @@ export class SessionService {
     );
     if (artifacts.length === 0) return [];
     const recordedAt = new Date().toISOString();
-    const first = state.records[0];
     const record: ChatRecord = {
       uuid: randomUUID(),
       parentUuid: state.artifactParentUuid,
@@ -4137,8 +4249,8 @@ export class SessionService {
       timestamp: recordedAt,
       type: 'system',
       subtype: 'session_artifact_event',
-      cwd: first.cwd,
-      version: first.version,
+      cwd: state.firstRecordMeta.cwd,
+      version: state.firstRecordMeta.version,
       systemPayload: {
         v: SESSION_ARTIFACT_PERSISTENCE_VERSION,
         sessionId,
@@ -4490,7 +4602,7 @@ export class SessionService {
    */
   async loadArchivedSession(
     sessionId: string,
-    options: { maxBytes: number },
+    options: SessionLoadOptions & { maxBytes: number },
   ): Promise<ResumedSessionData | undefined> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return undefined;
@@ -4515,20 +4627,26 @@ export class SessionService {
       }
       return undefined;
     }
-    return this.loadSessionFromState(sessionId, 'archived', stats);
+    return this.loadSessionFromState(sessionId, 'archived', options, stats);
   }
 
   private async loadSessionFromState(
     sessionId: string,
     state: SessionArchiveState,
+    { throwOnNonEnoentError }: SessionLoadOptions,
     stats?: fs.Stats,
   ): Promise<ResumedSessionData | undefined> {
     const filePath = this.getSessionFilePath(sessionId, state);
+    const archiveReadIdentity =
+      state === 'active'
+        ? readSessionArchiveReadIdentity(filePath, throwOnNonEnoentError)
+        : undefined;
+    if (state === 'active' && !archiveReadIdentity) return undefined;
 
-    let sourceReadComplete = true;
-    const records = await this.readAllRecords(filePath, () => {
-      sourceReadComplete = false;
-    });
+    const { records, sourceReadComplete } = await readSessionRestoreTranscript(
+      filePath,
+      { throwOnNonEnoentError },
+    );
     if (records.length === 0) {
       return;
     }
@@ -4541,6 +4659,13 @@ export class SessionService {
       ))
     ) {
       return;
+    }
+    if (archiveReadIdentity) {
+      assertSessionArchiveReadIdentity(
+        filePath,
+        archiveReadIdentity,
+        throwOnNonEnoentError,
+      );
     }
 
     // Reconstruct linear history
@@ -4637,11 +4762,24 @@ export class SessionService {
       }
     }
     const fileHistorySnapshots = fileHistoryAccumulator.finish();
+    const deletedTelemetry: TelemetryDeletionIds = {};
+    for (const field of TELEMETRY_DELETION_FIELDS) {
+      const deletedIds = new Set<string>();
+      for (const record of records) {
+        if (record.sessionId !== sessionId) continue;
+        for (const id of readDeletedTelemetryIds(record, field) ?? []) {
+          deletedIds.add(id);
+        }
+      }
+      if (deletedIds.size > 0) deletedTelemetry[field] = [...deletedIds];
+    }
 
     return {
       conversation,
       filePath,
+      ...(archiveReadIdentity ? { archiveReadIdentity } : {}),
       lastCompletedUuid: lastMessage.uuid,
+      ...deletedTelemetry,
       fileHistorySnapshots,
       ...(sourceReadComplete
         ? restoreSessionSources(records, firstRecord.sessionId)
@@ -5257,6 +5395,278 @@ export class SessionService {
       notFound,
       errors,
     };
+  }
+
+  /** Checks that sidecars can be renamed and the target id is unoccupied. */
+  assertSessionMoveStorageCompatible(
+    sessionId: string,
+    target: SessionService,
+  ): void {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+      throw new SessionMoveError(sessionId, 'not_found');
+    }
+    const sourceSubagents = path.join(
+      this.storage.getProjectDir(),
+      'subagents',
+    );
+    const targetSubagents = path.join(
+      target.storage.getProjectDir(),
+      'subagents',
+    );
+    const hasSourceSubagents =
+      fs.lstatSync(path.join(sourceSubagents, sessionId), {
+        throwIfNoEntry: false,
+      }) !== undefined;
+    if (
+      !isSameStorageMount(this.getChatsDir(), target.getChatsDir()) ||
+      (hasSourceSubagents &&
+        !isSameStorageMount(sourceSubagents, targetSubagents))
+    ) {
+      throw new SessionMoveError(sessionId, 'cross_device');
+    }
+
+    const filename = `${sessionId}.jsonl`.toLowerCase();
+    for (const state of ['active', 'archived'] as const) {
+      let entries: string[];
+      try {
+        entries = fs.readdirSync(target.getChatsDirForState(state));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+      if (entries.some((entry) => entry.toLowerCase() === filename)) {
+        throw new SessionMoveError(sessionId, 'target_exists');
+      }
+    }
+    if (
+      fs.lstatSync(path.join(targetSubagents, sessionId), {
+        throwIfNoEntry: false,
+      })
+    ) {
+      throw new SessionMoveError(sessionId, 'subagent_conflict');
+    }
+  }
+
+  async assertSessionMoveSupported(
+    sessionId: string,
+    target: SessionService,
+  ): Promise<void> {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+      throw new SessionMoveError(sessionId, 'not_found');
+    }
+    let location: SessionLocation;
+    try {
+      location = await this.getMaintainableSessionLocation(sessionId);
+    } catch (error) {
+      // An in-flight write can invalidate the preflight read. The bridge's
+      // idle check and the locked storage check still govern the move.
+      if (error instanceof SessionTranscriptChangedError) return;
+      throw error;
+    }
+    if (location === undefined) return;
+    await this.assertStoredSessionMoveSupported(sessionId, target, location);
+  }
+
+  private async assertStoredSessionMoveSupported(
+    sessionId: string,
+    target: SessionService,
+    location: NonNullable<SessionLocation>,
+  ): Promise<void> {
+    if (location !== 'active') {
+      throw new SessionMoveError(sessionId, 'archived');
+    }
+    if (fs.existsSync(this.getWorktreeSessionPath(sessionId))) {
+      throw new SessionMoveError(sessionId, 'worktree');
+    }
+    if (
+      isManagedExecutionTranscriptSync(
+        this.getSessionFilePath(sessionId, 'active'),
+      )
+    ) {
+      throw new SessionMoveError(sessionId, 'managed');
+    }
+    if (
+      (await this.readCreationMetadataInternal(sessionId, ['active'], false))
+        ?.sourceType === 'channel'
+    ) {
+      throw new SessionMoveError(sessionId, 'channel');
+    }
+    const targetSnapshotRoot = path.join(
+      target.storage.getRuntimeBaseDir(),
+      'artifacts',
+      'snapshots',
+    );
+    if (
+      path.join(this.storage.getRuntimeBaseDir(), 'artifacts', 'snapshots') ===
+      targetSnapshotRoot
+    ) {
+      return;
+    }
+    const state = await this.readArtifactLibraryState(sessionId, true);
+    if (
+      state?.snapshot?.artifacts.some((artifact) => {
+        const id = getWebPreviewSnapshotId(artifact);
+        return (
+          id !== undefined &&
+          artifact.url !==
+            pathToFileURL(path.join(targetSnapshotRoot, id, 'index.html')).href
+        );
+      })
+    ) {
+      throw new SessionMoveError(sessionId, 'artifact_snapshot');
+    }
+  }
+
+  /**
+   * Moves an active session into `target`'s project storage. Project
+   * membership is decided by the transcript's first record `cwd`, so the
+   * moved copy gets the target root there; the rest of the transcript is
+   * copied byte for byte. The target copy is in place before the source is
+   * removed, so a crash can leave a duplicate but never lose the session.
+   */
+  async moveSessionToProject(
+    sessionId: string,
+    target: SessionService,
+    options: Omit<
+      ArchiveSessionsOptions,
+      'knownLocation' | 'resolveConflicts'
+    > = {},
+  ): Promise<void> {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+      throw new SessionMoveError(sessionId, 'not_found');
+    }
+    const sourcePath = this.getSessionFilePath(sessionId, 'active');
+    const targetPath = target.getSessionFilePath(sessionId, 'active');
+    const targetDirectory = path.dirname(targetPath);
+    const lock = await this.acquireArchiveWriteLock(sourcePath);
+    if (!lock) throw new SessionMoveError(sessionId, 'not_found');
+    let targetLock:
+      | Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
+      | undefined;
+    let targetWriter: SessionWriterLease | undefined;
+    const assertCleanupOwned = () => {
+      options.assertCleanupOwned?.();
+      targetWriter?.assertCleanupOwned();
+    };
+    try {
+      const snapshot = await this.resolveMaintainableSessionSnapshot(sessionId);
+      if (snapshot.location === undefined) {
+        throw new SessionMoveError(sessionId, 'not_found');
+      }
+      await this.assertStoredSessionMoveSupported(
+        sessionId,
+        target,
+        snapshot.location,
+      );
+      const createdDirectory = fs.mkdirSync(targetDirectory, {
+        recursive: true,
+      });
+      targetLock = await acquireSessionArchiveWriteLock(targetPath);
+      this.assertSessionMoveStorageCompatible(sessionId, target);
+      if (
+        !shareSessionWriterDirectory(
+          this.storage.getRuntimeBaseDir(),
+          target.storage.getRuntimeBaseDir(),
+          sessionId,
+        )
+      ) {
+        // Reserve the target writer lock without binding its transcript: this
+        // operation creates or rolls back that path while holding the lock.
+        targetWriter = await target.acquireSessionMaintenanceLease(sessionId, {
+          processKind: 'daemon',
+          reclaimPolicy: 'never',
+        });
+      }
+
+      const tempPath = `${targetPath}.move-${randomUUID()}.tmp`;
+      let targetPublished = false;
+      try {
+        await copyTranscriptWithCwd(sourcePath, tempPath, target.projectRoot);
+        await options.assertStorageUnchanged?.();
+        options.assertCanMutate?.();
+        this.assertMaintainableSessionUnchanged(sessionId, snapshot);
+        lock.assertHeld();
+        targetLock.assertHeld();
+        targetWriter?.assertCleanupOwned();
+        this.assertSessionMoveStorageCompatible(sessionId, target);
+        try {
+          fs.linkSync(tempPath, targetPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            throw new SessionMoveError(sessionId, 'target_exists');
+          }
+          throw error;
+        }
+        targetPublished = true;
+        this.removeFileIfExists(tempPath);
+        // Sync both the transcript's new directory entry and any directories
+        // created to reach it before deleting the only durable copy.
+        const existingParent = createdDirectory
+          ? path.dirname(createdDirectory)
+          : targetDirectory;
+        for (
+          let directory = targetDirectory;
+          ;
+          directory = path.dirname(directory)
+        ) {
+          await fsyncDirectoryBestEffort(directory);
+          if (directory === existingParent) break;
+        }
+        await options.assertStorageUnchanged?.();
+        options.assertCanMutate?.();
+        this.assertMaintainableSessionUnchanged(sessionId, snapshot);
+        lock.assertHeld();
+        targetLock.assertHeld();
+        targetWriter?.assertCleanupOwned();
+        advanceSessionArchiveGeneration(sourcePath);
+        try {
+          fs.unlinkSync(sourcePath);
+        } catch (error) {
+          throw this.sessionFileMoveError('move', error);
+        }
+      } catch (error) {
+        if (targetPublished) {
+          assertCleanupOwned();
+          targetLock.assertHeld();
+          // A legacy recorder can have observed the temporary published copy
+          // while waiting for the archive lock. Fence it before removing it.
+          advanceSessionArchiveGeneration(targetPath);
+          this.removeFileIfExists(targetPath);
+        }
+        this.removeFileIfExists(tempPath);
+        throw error;
+      }
+      this.transcriptReader.invalidateLastUserPromptAt(sessionId);
+
+      await this.moveSessionSidecars(
+        sessionId,
+        'move',
+        { service: this, state: 'active' },
+        { service: target, state: 'active' },
+        assertCleanupOwned,
+      );
+      // Subagent transcripts live in `<projectDir>/subagents/<sessionId>/`
+      // (see getSubagentSessionDir); session ids are hex, so no sanitizing.
+      try {
+        assertCleanupOwned();
+        this.moveOptionalFile(
+          path.join(this.storage.getProjectDir(), 'subagents', sessionId),
+          path.join(target.storage.getProjectDir(), 'subagents', sessionId),
+        );
+      } catch (error) {
+        assertCleanupOwned();
+        this.warn(
+          `moveSessions: failed to move subagent transcripts for ${sessionId}: ${error}`,
+        );
+      }
+      assertCleanupOwned();
+      await clearRuntimeStatus(this.storage.getRuntimeStatusPath(sessionId));
+      await this.removeSessionOrganization(sessionId, assertCleanupOwned);
+    } finally {
+      await targetLock?.release();
+      await lock.release();
+      await targetWriter?.release();
+    }
   }
 
   /**
@@ -5886,6 +6296,8 @@ export class SessionService {
             messageUuid: record.uuid,
           },
         };
+        // Forks do not carry the source session's deleted background work.
+        for (const field of TELEMETRY_DELETION_FIELDS) delete next[field];
         if (!isSideRecord) {
           prevUuid = record.uuid;
         }
@@ -6520,6 +6932,8 @@ function remapSystemPayloadForFork(
   remappedArtifactIds: Map<string, string>,
 ): ChatRecord['systemPayload'] {
   if (record.type !== 'system') return record.systemPayload;
+  const remapPromptId = (promptId: string) =>
+    remapForkPromptId(promptId, sourceSessionId, newSessionId);
   if (record.subtype === 'chat_compression') {
     const payload = record.systemPayload as
       | { promptIds?: Array<string | null> }
@@ -6528,11 +6942,22 @@ function remapSystemPayloadForFork(
     return {
       ...(payload ?? {}),
       promptIds: payload.promptIds.map((promptId) =>
-        typeof promptId === 'string'
-          ? remapForkPromptId(promptId, sourceSessionId, newSessionId)
-          : promptId,
+        typeof promptId === 'string' ? remapPromptId(promptId) : promptId,
       ),
     } as ChatRecord['systemPayload'];
+  }
+  if (record.subtype === 'microcompaction') {
+    const payload = record.systemPayload as
+      | MicrocompactionRecordPayload
+      | undefined;
+    if (!Array.isArray(payload?.edits)) return record.systemPayload;
+    return {
+      edits: payload.edits.map((edit) =>
+        typeof edit?.promptId === 'string'
+          ? { ...edit, promptId: remapPromptId(edit.promptId) }
+          : edit,
+      ),
+    };
   }
   if (record.subtype === 'file_history_snapshot') {
     return remapFileHistorySnapshotPayload(
@@ -6542,9 +6967,15 @@ function remapSystemPayloadForFork(
     );
   }
   if (record.subtype === 'ui_telemetry') {
-    const payload = record.systemPayload as
-      | { uiEvent?: Record<string, unknown> }
+    let payload = record.systemPayload as
+      | { uiEvent?: Record<string, unknown>; rootAgentPromptId?: string }
       | undefined;
+    if (typeof payload?.rootAgentPromptId === 'string') {
+      payload = {
+        ...payload,
+        rootAgentPromptId: remapPromptId(payload.rootAgentPromptId),
+      };
+    }
     if (isLifecycleUiTelemetryEvent(payload?.uiEvent)) {
       const event = payload!.uiEvent!;
       return {
@@ -6567,15 +6998,33 @@ function remapSystemPayloadForFork(
     }
     const promptId = payload?.uiEvent?.['prompt_id'];
     const sourcePrefix = `${sourceSessionId}#`;
-    if (typeof promptId === 'string' && promptId.startsWith(sourcePrefix)) {
+    const remapEventPrompt =
+      typeof promptId === 'string' && promptId.startsWith(sourcePrefix);
+    const adjustment = payload?.uiEvent?.['tool_api_overlap_adjustment'] as
+      | { promptId?: unknown }
+      | undefined;
+    if (remapEventPrompt || typeof adjustment?.promptId === 'string') {
       return {
         ...(payload ?? {}),
         uiEvent: {
           ...payload?.uiEvent,
-          prompt_id: `${newSessionId}${promptId.slice(sourceSessionId.length)}`,
+          ...(remapEventPrompt
+            ? {
+                prompt_id: `${newSessionId}${promptId.slice(sourceSessionId.length)}`,
+              }
+            : {}),
+          ...(typeof adjustment?.promptId === 'string'
+            ? {
+                tool_api_overlap_adjustment: {
+                  ...adjustment,
+                  promptId: remapPromptId(adjustment.promptId),
+                },
+              }
+            : {}),
         },
       } as unknown as ChatRecord['systemPayload'];
     }
+    return payload as ChatRecord['systemPayload'];
   }
   if (
     record.subtype === 'session_artifact_event' ||
@@ -6788,21 +7237,149 @@ export function normalizeDerivedBranchTitle(
   return normalized || undefined;
 }
 
-export const ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES = 128 * 1024 * 1024;
+export {
+  ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
+  setArtifactLibraryMaxRetainedEstimateBytesForTest,
+  setArtifactLibraryRetainedRecordsHookForTest,
+};
 
-let artifactLibraryRetainedRecordsHookForTest:
-  | ((records: readonly ChatRecord[]) => void)
-  | undefined;
-let artifactLibraryMaxRetainedEstimateBytesForTest: number | undefined;
-
-export function setArtifactLibraryRetainedRecordsHookForTest(
-  hook: ((records: readonly ChatRecord[]) => void) | undefined,
-): void {
-  artifactLibraryRetainedRecordsHookForTest = hook;
+async function copyTranscriptWithCwd(
+  sourcePath: string,
+  destinationPath: string,
+  cwd: string,
+): Promise<void> {
+  const source = await fs.promises.open(
+    sourcePath,
+    fs.constants.O_RDONLY |
+      (process.platform === 'win32'
+        ? 0
+        : (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)),
+  );
+  try {
+    const sourceStats = await source.stat();
+    if (!sourceStats.isFile()) throw new SessionTranscriptChangedError();
+    const first = await findFirstMaintainableRecord(source, sourcePath);
+    if (!first) throw new SessionTranscriptIdentityUnavailableError();
+    const written = await fs.promises.open(destinationPath, 'wx+', 0o600);
+    try {
+      const buffer = Buffer.allocUnsafe(64 * 1024);
+      const copyRange = async (from: number, to: number) => {
+        for (let position = from; position < to; ) {
+          const length = Math.min(to - position, buffer.length);
+          const { bytesRead } = await source.read(buffer, 0, length, position);
+          if (bytesRead === 0) throw new SessionTranscriptChangedError();
+          await written.writeFile(buffer.subarray(0, bytesRead));
+          position += bytesRead;
+        }
+      };
+      await copyRange(0, first.start);
+      await written.writeFile(JSON.stringify({ ...first.record, cwd }));
+      await copyRange(first.end, sourceStats.size);
+      const rewritten = await findFirstMaintainableRecord(
+        written,
+        destinationPath,
+      );
+      if (
+        rewritten?.record.sessionId !== first.record.sessionId ||
+        rewritten?.record.cwd !== cwd
+      ) {
+        throw new SessionTranscriptIdentityUnavailableError();
+      }
+      // Session lists order by modification time; a move is not activity.
+      await written.utimes(sourceStats.atime, sourceStats.mtime);
+      await written.sync();
+    } finally {
+      await written.close();
+    }
+  } finally {
+    await source.close();
+  }
 }
 
-export function setArtifactLibraryMaxRetainedEstimateBytesForTest(
-  maxBytes: number | undefined,
-): void {
-  artifactLibraryMaxRetainedEstimateBytesForTest = maxBytes;
+async function findFirstMaintainableRecord(
+  handle: FileHandle,
+  filePath: string,
+): Promise<
+  { record: Partial<ChatRecord>; start: number; end: number } | undefined
+> {
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  const decoder = new TextDecoder();
+  let lineOffset = 0;
+  let lineLength = 0;
+  let lineCodeUnits = 0;
+  let chunks: Buffer[] = [];
+  const parseLine = (bytes: Buffer) => {
+    const decoded = bytes.toString('utf8');
+    const trimmed = decoded.trim();
+    if (!trimmed) return undefined;
+    const trimOffset = decoded.length - decoded.trimStart().length;
+    let first: { start: number; end: number } | undefined;
+    const { records } = jsonl.parseLineTolerantWithIntegrity<
+      Partial<ChatRecord>
+    >(trimmed, filePath, (start, end) => {
+      first ??= { start: start + trimOffset, end: end + trimOffset };
+    });
+    const record = records[0];
+    if (!first || !record) return undefined;
+    // An invalid UTF-8 sequence may decode to a replacement character with
+    // a different byte length. Count ASCII braces in both views instead.
+    const braceOffset = (character: '{' | '}', offset: number) => {
+      let position = -1;
+      for (
+        let index = decoded.indexOf(character);
+        index !== -1 && index <= offset;
+        index = decoded.indexOf(character, index + 1)
+      ) {
+        position = bytes.indexOf(character, position + 1);
+      }
+      return position;
+    };
+    return {
+      record,
+      start: lineOffset + braceOffset('{', first.start),
+      end: lineOffset + braceOffset('}', first.end - 1) + 1,
+    };
+  };
+
+  for (let position = 0; ; ) {
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+    if (bytesRead === 0) return parseLine(Buffer.concat(chunks, lineLength));
+    const chunk = buffer.subarray(0, bytesRead);
+    let segmentStart = 0;
+    while (segmentStart < chunk.length) {
+      const newline = chunk.indexOf(0x0a, segmentStart);
+      const segment = chunk.subarray(
+        segmentStart,
+        newline < 0 ? undefined : newline,
+      );
+      lineLength += segment.length;
+      if (newline < 0) {
+        chunks.push(Buffer.from(segment));
+        lineCodeUnits += decoder.decode(segment, { stream: true }).length;
+        if (lineCodeUnits > MAX_MAINTAINABLE_FIRST_RECORD_CODE_UNITS) {
+          const prefix = Buffer.concat(chunks, lineLength)
+            .toString('utf8')
+            .trimStart();
+          if (!prefix || prefix.startsWith('{')) {
+            throw new SessionTranscriptIdentityUnavailableError();
+          }
+          return undefined;
+        }
+        break;
+      }
+      const first = parseLine(
+        chunks.length === 0
+          ? segment
+          : Buffer.concat([...chunks, segment], lineLength),
+      );
+      if (first) return first;
+      if (chunks.length > 0) decoder.decode();
+      lineOffset += lineLength + 1;
+      lineLength = 0;
+      lineCodeUnits = 0;
+      chunks = [];
+      segmentStart = newline + 1;
+    }
+    position += bytesRead;
+  }
 }

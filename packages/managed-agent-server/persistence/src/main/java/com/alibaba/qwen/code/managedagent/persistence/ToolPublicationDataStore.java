@@ -39,7 +39,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract.require;
 import static com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract.text;
@@ -50,6 +54,9 @@ public final class ToolPublicationDataStore {
     // Nested read helpers also fence quarantine writes against the executing verifier.
     private final ThreadLocal<VerificationTask> verificationTask = new ThreadLocal<>();
     private volatile Runnable verificationWakeup = () -> {};
+    private volatile boolean verifierAttached;
+    private final ConcurrentHashMap<String, CompletableFuture<Void>> verificationWaiters =
+            new ConcurrentHashMap<>();
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int MAX_SEGMENT = 16 * 1024 * 1024;
     private static final int MAX_PAGE = 256 * 1024;
@@ -123,6 +130,68 @@ public final class ToolPublicationDataStore {
 
     void setVerificationWakeup(Runnable wakeup) {
         verificationWakeup = Objects.requireNonNull(wakeup);
+        verifierAttached = false;
+    }
+
+    void attachVerifier(Runnable wakeup) {
+        verificationWakeup = Objects.requireNonNull(wakeup);
+        verifierAttached = true;
+    }
+
+    void detachVerifier() {
+        verifierAttached = false;
+        verificationWakeup = () -> {};
+        verificationWaiters.values().forEach(waiter -> waiter.complete(null));
+    }
+
+    public boolean hasActiveVerifier() {
+        return verifierAttached;
+    }
+
+    private static String waiterKey(String scope, String publicationId, String operationId) {
+        return scope + "\0" + publicationId + "\0" + operationId;
+    }
+
+    private void signalVerification(String scope, String publicationId, String operationId) {
+        CompletableFuture<Void> waiter = verificationWaiters.remove(
+                waiterKey(scope, publicationId, operationId));
+        if (waiter != null) {
+            waiter.complete(null);
+        }
+    }
+
+    /**
+     * Waits up to {@code timeoutMillis} for an attached verifier to advance a
+     * pending operation, then returns the persisted operation status. Uses
+     * register-then-check so completions racing with registration cannot lose a
+     * wakeup.
+     */
+    public JsonNode awaitVerification(JsonNode key, String publicationId, String token,
+            String operationId, long timeoutMillis) {
+        if (timeoutMillis <= 0) {
+            return operationStatus(key, publicationId, token, operationId);
+        }
+        String scope = scope(key);
+        String waiterKey = waiterKey(scope, publicationId, operationId);
+        CompletableFuture<Void> waiter = verificationWaiters.computeIfAbsent(
+                waiterKey, ignored -> new CompletableFuture<>());
+        try {
+            JsonNode status = operationStatus(key, publicationId, token, operationId);
+            if (!"PENDING".equals(status.path("state").asText())) {
+                return status;
+            }
+            try {
+                waiter.get(timeoutMillis, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return status;
+            } catch (TimeoutException | ExecutionException ignored) {
+                // Return the latest persisted state below (or PENDING if still running).
+            }
+            return operationStatus(key, publicationId, token, operationId);
+        } finally {
+            verificationWaiters.remove(waiterKey, waiter);
+        }
     }
 
     private JsonNode submitVerification(JsonNode key, String publicationId, String token,
@@ -227,6 +296,7 @@ public final class ToolPublicationDataStore {
                     Operation row = rows.getFirst();
                     if (!row.deadline().after(current)) {
                         expireVerification(scope, publicationId, operationId);
+                        signalVerification(scope, publicationId, operationId);
                         return null;
                     }
                     Timestamp due = jdbc.queryForObject("SELECT verification_next_at FROM ma_operation"
@@ -259,6 +329,8 @@ public final class ToolPublicationDataStore {
                             scope, operationId, handling);
                     skipPoisonCandidate(scope, publicationId, operationId);
                     processed = true;
+                } finally {
+                    signalVerification(scope, publicationId, operationId);
                 }
                 continue;
             }
@@ -282,6 +354,7 @@ public final class ToolPublicationDataStore {
                 }
             } finally {
                 verificationTask.remove();
+                signalVerification(task.scope(), task.publicationId(), task.operationId());
             }
             return true;
         }
@@ -1650,8 +1723,9 @@ public final class ToolPublicationDataStore {
         return grants.lockPublicationPlacement(key, publicationId, requirePlacement);
     }
 
-    boolean lockOriginalSettledResult(JsonNode key, String publicationId, JsonNode finished) {
-        return grants.lockOriginalSettledResult(key, publicationId, finished);
+    boolean lockPublicationPlacementMatchingBinding(JsonNode key, String publicationId, JsonNode expectedBinding,
+            boolean requirePlacement) {
+        return grants.lockPublicationPlacementMatchingBinding(key, publicationId, expectedBinding, requirePlacement);
     }
 
     private JsonNode exactSucceededReplay(String scope, String publicationId, String operationId, String slot, String requestDigest) {
@@ -1727,8 +1801,8 @@ public final class ToolPublicationDataStore {
         return jdbc.query("SELECT request_digest, slot_key, state, claim_generation, claim_until,"
                         + " is_verification_ready,"
                         + " COALESCE(recovery_deadline, deadline) AS deadline"
-                        + " FROM ma_operation WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ?"
-                        + " AND operation_id = ?" + (locked ? " FOR UPDATE" : ""),
+                        + " FROM ma_operation WHERE scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ?"
+                        + " AND publication_command_id = ?" + (locked ? " FOR UPDATE" : ""),
                 (r, n) -> new Operation(r.getString("request_digest"), r.getString("slot_key"),
                         r.getString("state"), r.getLong("claim_generation"), ManagedSchemaTime.timestamp(r, "claim_until"),
                         ManagedSchemaTime.timestamp(r, "deadline"), r.getBoolean("is_verification_ready")),

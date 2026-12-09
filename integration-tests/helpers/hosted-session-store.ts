@@ -232,6 +232,25 @@ export async function startHostedSessionStore(
           nextRevision: after + page.length,
           hasMore: after + page.length < transactions.length,
         });
+      } else if (route === '/resources:read-batch') {
+        assert.equal(req.method, 'POST');
+        const resourceIds = body.resourceIds as string[];
+        assert(Array.isArray(resourceIds) && resourceIds.length > 0);
+        const rows = [];
+        for (const id of resourceIds) {
+          const ref = refs.get(id);
+          assert(ref);
+          const bytes = await resources.read(ref);
+          rows.push({
+            resourceId: id,
+            kind: ref.kind,
+            schemaVersion: ref.schemaVersion,
+            byteLength: ref.byteLength,
+            digest: ref.digest,
+            bytes: bytes.toString('base64'),
+          });
+        }
+        json(rows);
       } else if (route.startsWith('/resources/')) {
         const ref = refs.get(route.slice('/resources/'.length));
         assert(ref);

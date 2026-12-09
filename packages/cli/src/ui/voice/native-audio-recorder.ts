@@ -5,7 +5,7 @@
  */
 
 import type { NativeAudioCaptureBackend } from '@qwen-code/audio-capture';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type {
   RecordedVoiceAudio,
   VoiceRecorder,

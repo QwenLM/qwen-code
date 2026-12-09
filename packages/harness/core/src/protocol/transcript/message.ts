@@ -72,6 +72,8 @@ export interface RedactedThinkingBlock {
 export interface ToolUseBlock {
   type: 'tool_use';
   id: string;
+  /** 上游调用关联键可与消息项 id 不同，历史回放需原样保留。 */
+  callId?: string;
   name: string;
   input: Record<string, unknown>;
   inputJson?: string;
@@ -342,7 +344,7 @@ export type SystemSubtype =
 /**
  * Structured metadata attached to `system/compact_boundary` messages so the
  * boundary entry in the JSONL transcript carries enough context to (a) drive
- * compression-v2's boundary detection on resume and (b) feed UI/reporting
+ * compression-v2's boundary detection on resume and (b) feed UI/telemetry
  * without needing a separate sidecar file.
  *
  * Mirrors the wire shape defined in

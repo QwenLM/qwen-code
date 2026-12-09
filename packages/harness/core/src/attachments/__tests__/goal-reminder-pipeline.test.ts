@@ -42,13 +42,16 @@ const { normalizeAttachmentForAPI } = await import('../normalize.js');
 
 function makeCtx(): AttachmentToolUseContext {
   return {
-    config: { getGoalManager: () => ({ getGoal: () => mockGoal.goal }) },
+    config: {
+      getGoalManager: () => ({ getGoal: () => mockGoal.goal }),
+      isAsyncUserInteractionEnabled: () => false,
+    },
     readFileState: {} as never,
     agentId: 'main-agent',
     isMainAgent: true,
     cwd: process.cwd(),
     loadedNestedMemoryPaths: new Set<string>(),
-    sentSkillNames: new Map<string, Set<string>>(),
+    sentSkillFingerprints: new Map<string, Map<string, string | undefined>>(),
     pendingHookOutputs: [],
     postCompactCandidates: [],
   } as unknown as AttachmentToolUseContext;

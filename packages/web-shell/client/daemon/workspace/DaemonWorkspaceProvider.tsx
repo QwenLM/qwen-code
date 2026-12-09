@@ -132,9 +132,14 @@ export function DaemonWorkspaceProvider({
   const capabilitiesGenerationRef = useRef(0);
   const resolvedCwdRef = useRef<string | undefined>(workspaceCwd);
 
-  const [capabilities, setCapabilities] = useState<
-    DaemonCapabilities | undefined
-  >(undefined);
+  const [capabilitiesSnapshot, setCapabilitiesSnapshot] = useState<{
+    client: DaemonClient;
+    capabilities: DaemonCapabilities;
+  }>();
+  const capabilities =
+    capabilitiesSnapshot?.client === client
+      ? capabilitiesSnapshot?.capabilities
+      : undefined;
   const [brand, setBrand] = useState<DaemonBrand | undefined>(undefined);
   const [brandSettled, setBrandSettled] = useState(false);
   const [status, setStatus] = useState<DaemonWorkspaceStatus>(
@@ -179,8 +184,8 @@ export function DaemonWorkspaceProvider({
   }, [client]);
 
   // Force a fresh capabilities fetch and update state. `getCapabilities`
-  // memoizes its first in-flight promise and only feeds `setCapabilities`
-  // from the mount effect, so callers that mutate capabilities at runtime
+  // memoizes its first in-flight promise and only updates state from the
+  // mount effect, so callers that mutate capabilities at runtime
   // (e.g. registering a workspace) would otherwise see no change until a
   // full reload. This bypasses the cache, replaces the cached promise so
   // later `getCapabilities` callers see the new value too, and pushes the
@@ -217,7 +222,7 @@ export function DaemonWorkspaceProvider({
         ) {
           return followAcceptedSuccessor();
         }
-        setCapabilities(caps);
+        setCapabilitiesSnapshot({ client, capabilities: caps });
         setStatus('connected');
         setError(undefined);
         return caps;
@@ -242,7 +247,7 @@ export function DaemonWorkspaceProvider({
     if (!client) return undefined;
     setStatus('connecting');
     setError(undefined);
-    setCapabilities(undefined);
+    setCapabilitiesSnapshot(undefined);
 
     // Cancel any pending deferred disposal from a previous cleanup (handles
     // React StrictMode double-invocation: the first cleanup schedules a
@@ -262,7 +267,7 @@ export function DaemonWorkspaceProvider({
           capabilitiesClientRef.current === client &&
           capabilitiesPromiseRef.current === initialPromise
         ) {
-          setCapabilities(caps);
+          setCapabilitiesSnapshot({ client, capabilities: caps });
           setStatus('connected');
         }
       })
@@ -429,7 +434,7 @@ export function DaemonWorkspaceProvider({
         capabilitiesClientRef.current = client;
         capabilitiesGenerationRef.current++;
         capabilitiesPromiseRef.current = Promise.resolve(caps);
-        setCapabilities(caps);
+        setCapabilitiesSnapshot({ client, capabilities: caps });
         setStatus('connected');
         setError(undefined);
         if (recovered) refreshBrandRef.current();
@@ -474,6 +479,7 @@ export function DaemonWorkspaceProvider({
       client,
       token,
       baseUrl,
+      restFetch: transport?.restFetch,
       workspaceCwd: capabilities?.workspaceCwd ?? workspaceCwd,
       status,
       error,
@@ -489,6 +495,7 @@ export function DaemonWorkspaceProvider({
     client,
     token,
     baseUrl,
+    transport,
     workspaceCwd,
     status,
     error,

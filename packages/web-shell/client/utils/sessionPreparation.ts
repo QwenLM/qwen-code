@@ -6,6 +6,7 @@ import {
 import type {
   DaemonSessionClient,
   ReasoningSelection,
+  ReasoningSelectionOptions,
   SessionStartupConfig,
 } from '@qwen-code/sdk/daemon';
 import { WEB_SHELL_SESSION_SOURCE_TYPE } from '../constants/sessions';
@@ -46,7 +47,7 @@ type PromptSessionActions = {
   setModel: (modelId: string) => Promise<unknown>;
   setReasoningEffort: (
     value: ReasoningSelection,
-    opts?: { persist?: boolean },
+    opts?: ReasoningSelectionOptions,
   ) => Promise<void>;
 };
 
@@ -255,7 +256,7 @@ export async function createAndAttachSessionForPrompt({
         await detachedSession.setConfigOption(
           'reasoning_effort',
           reasoningEffort,
-          { persist: sessionContext?.kind !== 'standalone' },
+          { persistIfUnset: sessionContext?.kind !== 'standalone' },
         );
       }
       return {
@@ -344,7 +345,7 @@ export async function createAndAttachSessionForPrompt({
     if (reasoningEffort && !standaloneStartupConfig) {
       preparationStep = 'set reasoning effort';
       await sessionActions.setReasoningEffort(reasoningEffort, {
-        persist: sessionContext?.kind !== 'standalone',
+        persistIfUnset: sessionContext?.kind !== 'standalone',
       });
     }
   } catch (error) {

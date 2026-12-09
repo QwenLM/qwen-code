@@ -4,6 +4,9 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import { EVENT_NAMES } from '../telemetry/eventNames.js';
+
+import { publishQueryFact } from '../core/query-facts.js';
 
 import type { Message } from './message-types.js';
 import { estimateBlocksTokenCount, getContentBlocks } from './message-types.js';
@@ -182,9 +185,12 @@ export function hasStructuredMediaTooLargeDetails(error: unknown): boolean {
   return false;
 }
 
-/** Consume the Provider's normalized classification; wire parsing belongs there. */
+/** Accept the Provider's PTL kind or its normalized HTTP 413 status. */
 export function isPromptTooLongError(error: unknown): boolean {
-  return isRecord(error) && error['kind'] === 'prompt_too_long';
+  return (
+    isRecord(error) &&
+    (error['kind'] === 'prompt_too_long' || error['status'] === 413)
+  );
 }
 
 function estimateGroupTokens(group: readonly Message[]): number {
@@ -294,7 +300,7 @@ function observePtlRecovery(
     const result = observer?.(observation()) as unknown;
     if (result instanceof Promise) void result.catch(() => {});
   } catch {
-    // Passive observers must not alter the request or its error.
+    // Passive telemetry must not alter the request or its error.
   }
 }
 
@@ -353,6 +359,10 @@ export async function withPtlRetry(
         observe('stopped', 'cannot_truncate');
         runLogger.debug('[CompressionV2] PTL retry: cannot truncate further');
         throw error;
+      }
+
+      if (options?.config) {
+        publishQueryFact(EVENT_NAMES.COMPACTION_RETRY, {}, options.config);
       }
 
       runLogger.debug(

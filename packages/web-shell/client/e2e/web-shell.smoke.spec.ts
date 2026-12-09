@@ -289,7 +289,7 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(medium).toHaveAttribute('aria-pressed', 'true');
   await expect(modelButton).toContainText('Medium');
@@ -299,7 +299,7 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).not.toBeChecked();
   await expect(medium).toBeDisabled();
@@ -314,7 +314,7 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   expect(requestBodyRecord(daemon.configOptionRequests()[2]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'xhigh',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).toBeChecked();
   await expect(modelButton).toContainText('Extra High');
@@ -362,7 +362,7 @@ test('keeps mandatory qwen3.8-max effort switchable after messages and while run
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
 
   await page.keyboard.press('Escape');
@@ -377,7 +377,7 @@ test('keeps mandatory qwen3.8-max effort switchable after messages and while run
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'low',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(modelButton).toContainText('Low');
 });
@@ -554,7 +554,7 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   await daemon.sendEvent(
@@ -676,7 +676,7 @@ test('keeps mandatory qwen3.8-max effort switchable before lazy session creation
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
 });
@@ -800,7 +800,7 @@ test('cancels the first prompt when live reasoning capability is missing @smoke'
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
 });
@@ -951,7 +951,7 @@ test('toggles reasoning without effort tiers for qwen3.7-plus @smoke', async ({
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).not.toBeChecked();
   await expect(modelButton).toContainText('Thinking Off');
@@ -961,7 +961,7 @@ test('toggles reasoning without effort tiers for qwen3.7-plus @smoke', async ({
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'default',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).toBeChecked();
   await expect(modelButton).toContainText('Thinking');
@@ -1029,7 +1029,7 @@ test('configures toggle-only reasoning on Welcome without creating an empty sess
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'default',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
 });
@@ -1207,7 +1207,7 @@ test('uploads an Extension archive from the manager @smoke', async ({
     );
   expect(uploadHeaders['content-type']).toBe('application/octet-stream');
   expect(uploadHeaders['x-qwen-client-id']).toBe(scenario.clientId);
-  expect(uploadBody?.toString()).toBe('archive-content');
+  expect((uploadBody as Buffer | null)?.toString()).toBe('archive-content');
   await expect(
     page.getByRole('heading', { name: 'Add Extension' }),
   ).toHaveCount(0);
@@ -1650,6 +1650,7 @@ test('selects and scrolls scheduled-task prompt references @smoke', async ({
   page,
 }, testInfo) => {
   const extensions = Array.from({ length: 20 }, (_, index) => ({
+    kind: 'extension' as const,
     id: `extension-${index + 1}`,
     name: `extension-${index + 1}`,
     displayName: `Extension ${index + 1}`,
@@ -1657,7 +1658,16 @@ test('selects and scrolls scheduled-task prompt references @smoke', async ({
     version: '1.0.0',
     isActive: true,
     path: `/extensions/${index + 1}`,
-    capabilities: {},
+    capabilities: {
+      mcpServerCount: 0,
+      skillCount: 0,
+      agentCount: 0,
+      hookCount: 0,
+      commandCount: 0,
+      contextFileCount: 0,
+      channelCount: 0,
+      hasSettings: false,
+    },
   }));
   const scenario = createWebShellDaemonScenario({
     extensions: { extensions },
@@ -2269,6 +2279,64 @@ test('lets a pasted image grow the composer without collapsing the text viewport
   await image.locator('..').getByRole('button').click();
   await expect(image).toHaveCount(0);
   await expect.poll(() => composerHeight(page)).toBe(initialHeight);
+});
+
+test('pasted image upload blocks sending until both references are ready @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  scenario.capabilities.features.push('session_attachments');
+  const daemon = await installScenario(page, scenario, testInfo);
+  const completions = [
+    Promise.withResolvers<void>(),
+    Promise.withResolvers<void>(),
+  ];
+  let uploads = 0;
+  await page.route(
+    (url) =>
+      url.pathname.endsWith(`/session/${scenario.sessionId}/attachments`),
+    async (route) => {
+      const request = route.request();
+      if (request.method() !== 'POST') return route.fallback();
+      const index = uploads++;
+      await completions[index]?.promise;
+      return route.fulfill({
+        status: 201,
+        json: {
+          type: 'image',
+          attachmentId: `pasted-${index + 1}.png`,
+          mimeType: 'image/png',
+          size: request.postDataBuffer()?.length,
+        },
+      });
+    },
+  );
+  await gotoSession(page, scenario, daemon);
+  await pasteComposerImages(page, 2);
+  await expect.poll(() => uploads).toBe(2);
+
+  const submit = page.locator('[data-web-shell-composer-submit]');
+  const progress = page.getByRole('progressbar', { name: 'Uploading' });
+  await expect(progress).toHaveCount(2);
+  await expect(submit).toBeDisabled();
+  await page.locator('.cm-content').press('Enter');
+  expect(daemon.promptRequests()).toHaveLength(0);
+
+  completions[0]!.resolve();
+  await expect(progress).toHaveCount(1);
+  await expect(submit).toBeDisabled();
+  completions[1]!.resolve();
+  await expect(submit).toBeEnabled();
+  await submit.click();
+
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expect(uploads).toBe(2);
+  const { prompt } = requestBodyRecord(firstRequest(daemon.promptRequests()));
+  expect(prompt).toEqual([
+    { type: 'text', text: '' },
+    expect.objectContaining({ attachmentId: 'pasted-1.png' }),
+    expect.objectContaining({ attachmentId: 'pasted-2.png' }),
+  ]);
 });
 
 test('drops ordered PNG and BMP images and submits them without text @smoke', async ({

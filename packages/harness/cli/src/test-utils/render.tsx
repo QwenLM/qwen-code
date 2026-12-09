@@ -107,17 +107,17 @@ type TerminalState = {
   rows: number;
 };
 
-type RenderSnapshot = Parameters<NonNullable<RenderOptions['onRender']>>[0];
+type RenderMetrics = Parameters<NonNullable<RenderOptions['onRender']>>[0];
 
-interface InkRenderSnapshot extends RenderSnapshot {
+interface InkRenderMetrics extends RenderMetrics {
   output: string;
   staticOutput?: string;
 }
 
-function isInkRenderSnapshot(
-  stats: RenderSnapshot,
-): stats is InkRenderSnapshot {
-  const m = stats as Record<string, unknown>;
+function isInkRenderMetrics(
+  metrics: RenderMetrics,
+): metrics is InkRenderMetrics {
+  const m = metrics as Record<string, unknown>;
   return (
     typeof m === 'object' &&
     m !== null &&
@@ -193,7 +193,7 @@ class XtermStdout extends EventEmitter {
 
   lastFrameRaw = (options: { allowEmpty?: boolean } = {}) => {
     // If we have real render output from ink (original ink provides output/staticOutput
-    // strings via onRender stats), use it for raw ANSI output.
+    // strings via onRender metrics), use it for raw ANSI output.
     // The engine doesn't provide output strings in onFrame, so lastRenderOutput
     // will be '...' (the fallback). In that case, fall back to the xterm buffer.
     if (
@@ -293,7 +293,7 @@ class XtermStdout extends EventEmitter {
 
       const isMatch = () => {
         if (expectedFrame === '...') {
-          // '...' is our fallback when output isn't in stats, meaning Ink rendered *something*
+          // '...' is our fallback when output isn't in metrics, meaning Ink rendered *something*
           // but we don't know what it is. If terminal has content, we consider it a match.
           // However, if the component rendered null, both would be empty, but our fallback
           // made expectedFrame '...'. In that case, we can't easily know if it's ready,
@@ -318,7 +318,7 @@ class XtermStdout extends EventEmitter {
 
         // Check if the current frame contains the expected content.
         // We use includes because xterm might have some formatting or
-        // extra whitespace that Ink doesn't account for in its raw output measurements.
+        // extra whitespace that Ink doesn't account for in its raw output metrics.
         return currentFrame.includes(expectedFrame);
       };
 
@@ -481,10 +481,10 @@ export const render = async (
       debug: false,
       exitOnCtrlC: false,
       patchConsole: false,
-      onRender: (stats: RenderSnapshot) => {
-        const output = isInkRenderSnapshot(stats) ? stats.output : '...';
-        const staticOutput = isInkRenderSnapshot(stats)
-          ? (stats.staticOutput ?? '')
+      onRender: (metrics: RenderMetrics) => {
+        const output = isInkRenderMetrics(metrics) ? metrics.output : '...';
+        const staticOutput = isInkRenderMetrics(metrics)
+          ? (metrics.staticOutput ?? '')
           : '';
         stdout.onRender(staticOutput, output);
       },

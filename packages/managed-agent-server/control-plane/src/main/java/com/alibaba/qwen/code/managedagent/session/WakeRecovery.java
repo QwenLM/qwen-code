@@ -2,12 +2,14 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -21,6 +23,12 @@ public class WakeRecovery {
     private final HarnessConnector harness;
     private final ChildResultRelayStore records;
     private final String defaultWorkspace;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
 
     public WakeRecovery(WakeRecoveryStore store, HarnessConnector harness,
             ChildResultRelayStore records, ManagedAgentSettings properties) {
@@ -65,7 +73,20 @@ public class WakeRecovery {
                         continue;
                     }
                 }
-                harness.recoverForWake(candidate.tenantId(), candidate.sessionId());
+                try (var span = tracer.spanBuilder("managed_agent.turn.wake")
+                        .root()
+                        .link(tracer.isEnabled() ? store.latestTurnTraceContext(candidate) : null)
+                        .attribute("managed_agent.tenant_id", candidate.tenantId())
+                        .attribute("session.id", candidate.sessionId())
+                        .attribute("managed_agent.recovery_kind", "wake_recovery")
+                        .start()) {
+                    try {
+                        harness.recoverForWake(candidate.tenantId(), candidate.sessionId());
+                    } catch (RuntimeException failure) {
+                        span.recordError(failure);
+                        throw failure;
+                    }
+                }
                 LOG.info("wake recovery attached tenant={} session={}", candidate.tenantId(), candidate.sessionId());
             } catch (RuntimeException failure) {
                 LOG.warn("wake recovery deferred tenant={} session={} failure={}", candidate.tenantId(),

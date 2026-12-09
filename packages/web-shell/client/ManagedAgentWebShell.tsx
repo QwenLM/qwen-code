@@ -14,6 +14,7 @@ import { createPortal } from 'react-dom';
 import { BrandProvider, type WebShellBrand } from './brandContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import type { ManagedArchivedSessionsStatus } from './components/managed/ManagedArchivedSessions';
+import { ManagedAcpConversation } from './components/managed/ManagedAcpConversation';
 import { ManagedSessionsPage } from './components/managed/ManagedSessionsPage';
 import {
   createJavaManagedAgentProvider,
@@ -23,7 +24,12 @@ import type { ManagedAgentProvider } from './components/managed/managed-agent-pr
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { WindowToastHost } from './components/ToastHost';
 import { WebShellCustomizationProvider } from './customization';
-import { I18nProvider, normalizeLanguage, type WebShellLanguage } from './i18n';
+import {
+  I18nProvider,
+  languageDirection,
+  normalizeLanguage,
+  type WebShellLanguage,
+} from './i18n';
 import { WebShellPortalRootContext } from './portalRoot';
 import {
   ThemeProvider,
@@ -90,13 +96,15 @@ export interface ManagedAgentWebShellProps
    * of resolving requests against `<origin>/undefined`.
    */
   baseUrl?: string;
+  /** Opt into the text and permission conversation pilot on the MA Java origin. */
+  acpConversationCwd?: string;
   /** Only open the existing Session explicitly selected by the host. */
   hostSessionOnly?: boolean;
   /** Turn off Up/Down prompt recall for this shell, regardless of the browser preference. */
   disableArrowKeyHistory?: boolean;
   sessionId?: string;
   onSessionChange?: (sessionId: string | undefined) => void;
-  language?: WebShellLanguage;
+  language?: WebShellLanguage | 'zh' | 'zh-cn' | 'ru-ru' | 'ar-sa';
   theme?: WebShellTheme;
   brand?: WebShellBrand;
   className?: string;
@@ -123,7 +131,11 @@ export function ManagedAgentWebShell(props: ManagedAgentWebShellProps) {
   return (
     <ErrorBoundary
       label="managed-agent-web-shell-config"
-      resetKeys={[props.baseUrl, props.managedAgentProvider]}
+      resetKeys={[
+        props.baseUrl,
+        props.managedAgentProvider,
+        props.acpConversationCwd !== undefined,
+      ]}
       fallback={shellErrorFallback(normalizeLanguage(props.language))}
     >
       <ArrowKeyHistoryProvider disabledByHost={props.disableArrowKeyHistory}>
@@ -145,6 +157,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     className,
     style,
     baseUrl,
+    acpConversationCwd,
     credentials,
     fetch: fetchImpl,
     getHeaders,
@@ -308,6 +321,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       const computed = getComputedStyle(root);
       slot.classList.toggle('dark', theme === WebShellThemeId.Dark);
       slot.lang = resolvedLanguage;
+      slot.dir = languageDirection(resolvedLanguage);
       const applied = slotTokenNames.get(slot) ?? new Set<string>();
       const current = new Set<string>();
       for (let index = 0; index < computed.length; index += 1) {
@@ -345,6 +359,20 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
   }, [syncSlot, navigationTarget, archivedNavigationTarget]);
   useLayoutEffect(syncHostSlots, [syncHostSlots, style, portalRoot]);
   const emptyMap = useMemo(() => new Map(), []);
+  if (acpConversationCwd !== undefined && baseUrl == null) {
+    throw new Error(
+      'Managed ACP conversation requires a Java Managed Agent baseUrl.',
+    );
+  }
+
+  const selectSession = (next: string | undefined) => {
+    // A host without an echo channel still owns new selections, but a clear
+    // (delete/archive of the current session) must not evaporate with it.
+    if (!controlled || (next === undefined && onSessionChange === undefined)) {
+      setSelection((current) => ({ ...current, selectedSessionId: next }));
+    }
+    onSessionChange?.(next);
+  };
 
   return (
     <ErrorBoundary
@@ -366,8 +394,22 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                       data-web-shell-root
                       data-web-shell-shadcn
                       lang={resolvedLanguage}
+                      dir={languageDirection(resolvedLanguage)}
                     >
-                      {provider && (
+                      {acpConversationCwd !== undefined &&
+                      baseUrl !== undefined ? (
+                        <ManagedAcpConversation
+                          key={provider.storageKey}
+                          baseUrl={baseUrl}
+                          cwd={acpConversationCwd}
+                          credentials={credentials}
+                          fetch={fetchImpl}
+                          getHeaders={getHeaders}
+                          sessionId={selectedSessionId}
+                          hostSessionOnly={hostSessionOnly}
+                          onSessionChange={selectSession}
+                        />
+                      ) : (
                         <ManagedSessionsPage
                           key={provider.storageKey}
                           renderNavigation={
@@ -393,21 +435,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                             ) : null
                           }
                           sessionId={selectedSessionId}
-                          onSelectSession={(next) => {
-                            // A host without an echo channel still owns new
-                            // selections, but a clear (delete/archive of the
-                            // current session) must not evaporate with it.
-                            if (
-                              !controlled ||
-                              (next === undefined &&
-                                onSessionChange === undefined)
-                            )
-                              setSelection((current) => ({
-                                ...current,
-                                selectedSessionId: next,
-                              }));
-                            onSessionChange?.(next);
-                          }}
+                          onSelectSession={selectSession}
                           hostSessionOnly={hostSessionOnly}
                           managedAgentProvider={provider}
                           navigationTarget={navigationTarget}

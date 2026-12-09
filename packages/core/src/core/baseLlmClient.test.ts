@@ -344,6 +344,98 @@ describe('BaseLlmClient', () => {
 
       expect(await client.generateJson(defaultOptions)).toEqual(expected);
     });
+
+    it('accepts a sole schema-valid tool call when the model misspells respond_in_schema', async () => {
+      const schema = {
+        type: 'object',
+        properties: { title: { type: 'string' } },
+        required: ['title'],
+      };
+      mockGenerateContent.mockResolvedValue(
+        createMockResponse(
+          fnCall('response_in_schema', { title: 'Fix session naming' }),
+        ),
+      );
+      vi.mocked(getFunctionCalls).mockReturnValue([
+        { name: 'response_in_schema', args: { title: 'Fix session naming' } },
+      ]);
+
+      expect(await client.generateJson({ ...defaultOptions, schema })).toEqual({
+        title: 'Fix session naming',
+      });
+    });
+
+    it.each([
+      [
+        'rejects a misspelled sole tool call whose args fail schema validation',
+        {
+          type: 'object',
+          properties: { title: { type: 'string' } },
+          required: ['title'],
+        },
+        [{ name: 'response_in_schema', args: { title: 42 } }],
+      ],
+      [
+        'rejects a misspelled sole tool call with only undeclared keys',
+        {
+          type: 'object',
+          properties: { color: { type: 'string' } },
+        },
+        [{ name: 'read_file', args: { path: '/etc/hosts' } }],
+      ],
+      [
+        // A permissive schema is the case where the non-object guard is the
+        // only rejection: validateStrict passes a string/array when no type is
+        // declared, and with no properties there is no key check either, so
+        // without the guard a non-record would be returned to the caller.
+        'rejects a misspelled sole tool call whose args are a bare string',
+        {},
+        [{ name: 'response_in_schema', args: 'Fix title' }],
+      ],
+      [
+        'rejects a misspelled sole tool call whose args are an array',
+        {},
+        [{ name: 'response_in_schema', args: ['a'] }],
+      ],
+      [
+        'rejects multiple tool calls when none is named respond_in_schema',
+        {
+          type: 'object',
+          properties: { title: { type: 'string' } },
+          required: ['title'],
+        },
+        [
+          { name: 'response_in_schema', args: { title: 'First' } },
+          { name: 'response_in_schema', args: { title: 'Second' } },
+        ],
+      ],
+    ])('%s', async (_label, schema, calls) => {
+      mockGenerateContent.mockResolvedValue(createMockTextResponse(''));
+      // Some rows deliberately carry non-record args, which the declared
+      // FunctionCall type cannot express; the runtime guard is what rejects them.
+      vi.mocked(getFunctionCalls).mockReturnValue(
+        calls as unknown as ReturnType<typeof getFunctionCalls>,
+      );
+
+      expect(await client.generateJson({ ...defaultOptions, schema })).toEqual(
+        {},
+      );
+    });
+
+    it('accepts a sole misspelled call when the schema declares no properties', async () => {
+      // No declared key to match on, so strict validation is the whole guard.
+      const schema = { type: 'object' };
+      mockGenerateContent.mockResolvedValue(
+        createMockResponse(fnCall('response_in_schema', { anything: 'goes' })),
+      );
+      vi.mocked(getFunctionCalls).mockReturnValue([
+        { name: 'response_in_schema', args: { anything: 'goes' } },
+      ]);
+
+      expect(await client.generateJson({ ...defaultOptions, schema })).toEqual({
+        anything: 'goes',
+      });
+    });
   });
 
   describe('generateJson - Error Handling', () => {
@@ -1434,6 +1526,17 @@ describe('BaseLlmClient', () => {
       expect(mockCreateContentGenerator).not.toHaveBeenCalled();
     });
 
+    it('leaves the window unset for a routed custom model without a configured limit', async () => {
+      getResolvedModel.mockReturnValue(
+        anthropicKey({ id: fastModel, generationConfig: {} }),
+      );
+
+      const resolved = await resolve(fastModel);
+
+      expect(resolved.contentGenerator).toBe(fastContentGenerator);
+      expect(resolved.contextWindowSize).toBeUndefined();
+    });
+
     it('does not cache the unregistered-model fallback across runtime-view changes', async () => {
       // An unregistered selector falls back to getCurrentContentGenerator(),
       // and the runtime view changes between calls: caching would pin the
@@ -2020,32 +2123,22 @@ describe('BaseLlmClient', () => {
       expect(sentThinking()).toEqual({ includeThoughts: false });
     });
 
-    it('budgets against the target window, not the session window', async () => {
-      // Side queries default to the fast model, and a same-provider target
-      // whose registry entry declares no window inherits the *session* model's
-      // number through `{ ...parentConfig }` — a number, so the
-      // `?? tokenLimit(targetModel, 'input')` arm is the only thing standing
-      // between that route and the session window. Session `test-model` on
-      // 8_192, target `deepseek-r1` declaring nothing and tabled at 131_072:
-      // budgeting against the inherited number leaves no room at all, so the
-      // assertion below only holds when the window comes from the target, and
-      // only when the target's own window still binds (a roomy one would emit
-      // nothing either way). Deleting `contextWindowSize` from
-      // `ResolvedGeneratorForModel`, or the `?? tokenLimit(...)` arm that
-      // supplies it here, must redden it.
-      useWindow('test-model', 8_192);
+    it('uses the configured window when the same model ID is routed to another endpoint', async () => {
+      const model = 'deepseek-r1';
+      const baseUrl = 'https://target.example.com';
+      useWindow(model, 8_192);
       mockConfig.getModelsConfig.mockReturnValue({
         getResolvedModel: vi.fn().mockReturnValue({
-          id: 'deepseek-r1',
+          id: model,
           authType: AuthType.USE_GEMINI,
+          baseUrl,
           generationConfig: {},
         }),
       } as unknown as ReturnType<Config['getModelsConfig']>);
       mockBuildAgentContentGeneratorConfig.mockReturnValue({
-        model: 'deepseek-r1',
+        model,
         authType: AuthType.USE_GEMINI,
-        // what the real builder hands back for a same-provider target that
-        // declares no window of its own: the session's, inherited
+        baseUrl,
         contextWindowSize: 8_192,
       });
       const targetGenerateContent = vi
@@ -2057,11 +2150,10 @@ describe('BaseLlmClient', () => {
         embedContent: vi.fn(),
       });
 
-      await askText('deepseek-r1', 100_000);
+      await askText(`${model}\0${baseUrl}`, 7_000);
 
       expect(targetGenerateContent).toHaveBeenCalledTimes(1);
-      expect(sentBudget(targetGenerateContent)).toBe(31_072);
-      expect(100_000 + 31_072).toBeLessThanOrEqual(131_072);
+      expect(sentBudget(targetGenerateContent)).toBe(1_192);
     });
 
     it('budgets against the session window when the target model is not registered', async () => {

@@ -12,6 +12,7 @@ import { runLogger } from '../../../utils/runLogger.js';
 import {
   convertMessages,
   ensureToolResultPairing,
+  MISSING_TOOL_NAME,
   normalizeMessagesForAPI,
   NON_VISION_IMAGE_PLACEHOLDER,
 } from '../request-converter.js';
@@ -403,6 +404,55 @@ describe('ensureToolResultPairing', () => {
       toolResult('tu-b', 'b'),
     ];
     expect(ensureToolResultPairing(messages)).toEqual(messages);
+  });
+
+  it.each([
+    ['空串', ''],
+    ['纯空白', ' \t'],
+    ['缺字段', undefined],
+    ['非字符串', 42],
+  ])('无名调用（%s）改用占位名，调用、结果与顺序保持不变', (_label, name) => {
+    const messages = [
+      assistantCalls(
+        [
+          { ...call('bad'), name: name as string },
+          call('ok-1'),
+          call('ok-2', 'mcp__gone'),
+        ],
+        [{ type: 'text', text: 'working' }],
+      ),
+      toolResult('ok-1', 'a'),
+      toolResult('bad', 'Tool "" not found.'),
+      toolResult('ok-2', 'b'),
+    ];
+    const saved = structuredClone(messages);
+    const result = ensureToolResultPairing(messages);
+    expect(result).toEqual([
+      assistantCalls(
+        [
+          call('bad', MISSING_TOOL_NAME),
+          call('ok-1'),
+          call('ok-2', 'mcp__gone'),
+        ],
+        [{ type: 'text', text: 'working' }],
+      ),
+      ...messages.slice(1),
+    ]);
+    expect(messages).toEqual(saved);
+    expect(ensureToolResultPairing(result)).toEqual(result);
+  });
+
+  it('无名调用与跨轮复用 ID 的重写同时生效', () => {
+    const result = ensureToolResultPairing([
+      assistantCalls([call('dup')]),
+      toolResult('dup', 'first'),
+      assistantCalls([call('dup', '')]),
+      toolResult('dup', 'Tool "" not found.'),
+    ]);
+    expect(result.slice(2)).toEqual([
+      assistantCalls([call('dup_dup2', MISSING_TOOL_NAME)]),
+      toolResult('dup_dup2', 'Tool "" not found.'),
+    ]);
   });
 });
 
@@ -3186,6 +3236,43 @@ describe('normalizeMessagesForAPI — sanitizeErrorToolResults', () => {
         content: [{ type: 'text', text: 'Error occurred' }],
       },
     ]);
+  });
+});
+
+describe('nameless tool_use in the raw transcript', () => {
+  it.each([
+    ['空串', ''],
+    ['纯空白', '  '],
+    ['缺字段', undefined],
+  ])('（%s）投影为占位名并保留错误结果，转换后可发送', (_label, name) => {
+    const history = [
+      makeUserMsg('run'),
+      makeAssistantMsg([
+        { type: 'text', text: 'working' },
+        { type: 'tool_use', id: 'bad', name: name as string, input: {} },
+        { type: 'tool_use', id: 'ok', name: 'Bash', input: { command: 'ls' } },
+      ]),
+      makeUserMsg([
+        {
+          type: 'tool_result',
+          tool_use_id: 'bad',
+          content: 'Tool "" not found.',
+          is_error: true,
+        },
+        { type: 'tool_result', tool_use_id: 'ok', content: 'done' },
+      ]),
+    ];
+    const saved = JSON.stringify(history);
+    const sent = convertMessages(normalizeMessagesForAPI(history));
+    expect(byRole(sent, 'assistant')[0].toolCalls).toEqual([
+      call('bad', MISSING_TOOL_NAME),
+      call('ok', 'Bash', '{"command":"ls"}'),
+    ]);
+    expect(byRole(sent, 'tool').map((m) => m.toolCallId)).toEqual([
+      'bad',
+      'ok',
+    ]);
+    expect(JSON.stringify(history)).toBe(saved);
   });
 });
 

@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -68,17 +69,35 @@ public final class RuntimeAdmissionFences {
     }
 
     static void requirePhysicalStorageAdmission(Connection connection, RuntimeProvisionRequest request) throws SQLException {
-        String key = localStorageOwnerKey(connection, request.getScope().getTenantId(), request.getStorageId());
-        if (key == null) {
+        String storage = request.getStorageId();
+        if (storage == null) {
             return;
         }
+        String tenant = request.getScope().getTenantId();
+        String shareLock = JdbcLockClauses.share(connection);
+        String key;
         try (PreparedStatement statement =
                 connection.prepareStatement(
-                        "SELECT registration_state FROM ma_storage WHERE tenant_id = ? AND storage_id = ?")) {
-            JdbcRepositorySupport.setIdentity(statement, 1, request.getScope().getTenantId());
-            JdbcRepositorySupport.setIdentity(statement, 2, request.getStorageId());
+                        "SELECT tenant_id, storage_id, storage_kind, physical_id, registration_state"
+                                + " FROM ma_storage WHERE tenant_id = ? AND storage_id = ?" + shareLock)) {
+            JdbcRepositorySupport.setIdentity(statement, 1, tenant);
+            JdbcRepositorySupport.setIdentity(statement, 2, storage);
             try (ResultSet row = statement.executeQuery()) {
-                if (!row.next() || !"REGISTERED".equals(row.getString("registration_state"))) {
+                if (!row.next()) {
+                    return;
+                }
+                if (!tenant.equals(row.getString("tenant_id"))
+                        || !storage.equals(row.getString("storage_id"))) {
+                    throw unverifiedWorkspaceHolder();
+                }
+                if (!"LOCAL".equals(row.getString("storage_kind"))) {
+                    return;
+                }
+                key = ManagedSchemaRows.identity(row, "physical_id");
+                if (key == null) {
+                    throw unverifiedWorkspaceHolder();
+                }
+                if (!"REGISTERED".equals(row.getString("registration_state"))) {
                     throw new RuntimeBrokerException(
                             409, "workspace_migrating", "Storage is under maintenance.", false);
                 }
@@ -87,7 +106,7 @@ public final class RuntimeAdmissionFences {
         try (PreparedStatement statement =
                 connection.prepareStatement(
                         "SELECT physical_id, mount_state, storage_kind"
-                                + " FROM ma_storage_owner WHERE physical_id = ? FOR UPDATE")) {
+                                + " FROM ma_storage_owner WHERE physical_id = ?" + shareLock)) {
             JdbcRepositorySupport.setIdentity(statement, 1, key);
             try (ResultSet row = statement.executeQuery()) {
                 if (!row.next()
@@ -227,8 +246,7 @@ public final class RuntimeAdmissionFences {
         String claimLock = "";
         if (authority != null) {
             // Claim updates queue on the Session, independently of tenant placement.
-            claimLock = "H2".equals(connection.getMetaData().getDatabaseProductName())
-                    ? " FOR UPDATE" : " FOR SHARE";
+            claimLock = JdbcLockClauses.share(connection);
         }
         try (PreparedStatement statement = connection.prepareStatement(
                         "SELECT tenant_id, harness_session_id, phase, operation_id,"

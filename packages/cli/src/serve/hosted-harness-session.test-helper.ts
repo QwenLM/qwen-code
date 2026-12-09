@@ -192,6 +192,11 @@ const state = vi.hoisted(() => ({
     { mode: 'default' | 'auto-edit' | 'yolo'; revision: number }
   >(),
   approvalQueries: [] as string[],
+  skillGrantAuthorizations: new Map<
+    string,
+    import('@qwen-code/qwen-code-core/managed-runtime/managed-skill-activation.js').ManagedSessionSkillGrantAuthorization
+  >(),
+  skillGrantQueries: [] as string[],
   appendFault: undefined as
     | ((
         journal: LocalJsonlManagedSessionJournalHandle,
@@ -216,6 +221,8 @@ const state = vi.hoisted(() => ({
       promptId?: string;
       modelScope?: import('@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js').ManagedHookModelScope;
       resumeFromToolResults?: readonly unknown[];
+      initialRound?: number;
+      maxRounds?: number;
       textDeltas?: import('./hosted-text-deltas.js').HostedTextDeltaStream;
       workspaceContext?: { read(): string | undefined };
       modelSelection?: { modelId: string; revision: number };
@@ -391,6 +398,12 @@ vi.mock(
         approvalSelection: async () => {
           state.approvalQueries.push(options.sessionKey.sessionId);
           return state.approvalSelections.get(options.sessionKey.sessionId);
+        },
+        skillGrants: async () => {
+          state.skillGrantQueries.push(options.sessionKey.sessionId);
+          return state.skillGrantAuthorizations.get(
+            options.sessionKey.sessionId,
+          );
         },
         publication: {
           owner: async () => ({ writerId: BOOT_ID, writerGeneration: 1 }),
@@ -590,6 +603,8 @@ beforeEach(({ task }) => {
   ).mockResolvedValue();
   state.approvalSelections.clear();
   state.approvalQueries.length = 0;
+  state.skillGrantAuthorizations.clear();
+  state.skillGrantQueries.length = 0;
   state.appendFault = undefined;
   state.writerRenewalStops = 0;
   state.automationCreates.length = 0;
@@ -626,8 +641,12 @@ async function app(
     suspendRetryCap?: number;
     suspendReconcileMs?: number;
     coldOpenLimit?: number;
+    maxSessions?: number;
+    maxTurns?: number;
+    insecureSessionStoreOrigin?: string;
   },
   caps?: SseAdmissionCaps,
+  lifecycleV2Profiles = ['hosted-workspace-shell/1', 'hosted-workspace-mcp/1'],
 ) {
   const result = express();
   result.use(express.json());
@@ -635,7 +654,7 @@ async function app(
     `sha256:${'a'.repeat(64)}`,
     BOOT_ID,
 
-    ['hosted-workspace-shell/1', 'hosted-workspace-mcp/1'],
+    lifecycleV2Profiles,
     instanceId,
   );
   const contract = extensionPackages

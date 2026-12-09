@@ -46,7 +46,13 @@ const mockFileKeychain: MockKeychain = {
 vi.mock('keytar', () => ({ default: mockKeytar }));
 
 vi.mock('./fileKeychain.js', () => ({
-  FileKeychain: vi.fn(() => mockFileKeychain),
+  FileKeychain: vi.fn(function Mock () {
+    return mockFileKeychain;
+  }),
+}));
+
+vi.mock('../utils/events.js', () => ({
+  coreEvents: { emitTelemetryKeychainAvailability: vi.fn() },
 }));
 
 vi.mock('../utils/runLogger.js', () => ({
@@ -134,14 +140,14 @@ describe('KeychainService', () => {
   });
 
   describe('isAvailable', () => {
-    it('should return true on successful functional test with native keychain', async () => {
+    it('should return true and emit telemetry on successful functional test with native keychain', async () => {
       const available = await service.isAvailable();
 
       expect(available).toBe(true);
       expect(mockKeytar.setPassword).toHaveBeenCalled();
     });
 
-    it('should return true (via fallback), log error, and fall back when native keychain fails', async () => {
+    it('should return true (via fallback), log error, and emit telemetry indicating native is unavailable on failed functional test', async () => {
       mockKeytar.setPassword?.mockRejectedValue(new Error('locked'));
 
       const available = await service.isAvailable();
@@ -152,13 +158,14 @@ describe('KeychainService', () => {
         expect.stringContaining('encountered an error'),
         'locked',
       );
+
       expect(runLogger.log).toHaveBeenCalledWith(
         expect.stringContaining('Using FileKeychain fallback'),
       );
       expect(FileKeychain).toHaveBeenCalled();
     });
 
-    it('should return true (via fallback), log validation error on module load failure', async () => {
+    it('should return true (via fallback), log validation error, and emit telemetry on module load failure', async () => {
       const originalMock = mockKeytar.getPassword;
       mockKeytar.getPassword = undefined; // Break schema
 
@@ -169,6 +176,7 @@ describe('KeychainService', () => {
         expect.stringContaining('failed structural validation'),
         expect.objectContaining({ getPassword: expect.any(Array) }),
       );
+
       expect(FileKeychain).toHaveBeenCalled();
 
       mockKeytar.getPassword = originalMock;

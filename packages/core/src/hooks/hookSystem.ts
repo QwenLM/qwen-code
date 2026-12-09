@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { statSync } from 'node:fs';
+import type { RegisterHookTimeoutOutput } from '../confirmation-bus/types.js';
 import { splitListEntries } from './hook-matcher.js';
 import type { Config } from '../config/config.js';
 import { HookRegistry } from './hookRegistry.js';
@@ -555,6 +556,7 @@ export class HookSystem {
     permissionMode: PermissionMode,
     signal?: AbortSignal,
     tool_call_id?: string,
+    registerTimeoutOutput?: RegisterHookTimeoutOutput,
   ): Promise<DefaultHookOutput | undefined> {
     const result = await this.hookEventHandler.firePreToolUseEvent(
       toolName,
@@ -563,6 +565,7 @@ export class HookSystem {
       permissionMode,
       signal,
       tool_call_id,
+      registerTimeoutOutput,
     );
     return result.finalOutput
       ? createHookOutput('PreToolUse', result.finalOutput)
@@ -774,6 +777,7 @@ export class HookSystem {
     permissionMode: PermissionMode,
     permissionSuggestions?: PermissionSuggestion[],
     signal?: AbortSignal,
+    registerTimeoutOutput?: RegisterHookTimeoutOutput,
   ): Promise<DefaultHookOutput | undefined> {
     const result = await this.hookEventHandler.firePermissionRequestEvent(
       toolName,
@@ -781,6 +785,7 @@ export class HookSystem {
       permissionMode,
       permissionSuggestions,
       signal,
+      registerTimeoutOutput,
     );
     return result.finalOutput
       ? createHookOutput('PermissionRequest', result.finalOutput)

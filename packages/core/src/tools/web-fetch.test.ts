@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { convertToFunctionResponse } from '../core/coreToolScheduler.js';
 import { finalizeToolResponses } from './tool-response-finalizer.js';
 import { isPersistedOutputStub } from './truncation.js';
@@ -256,7 +257,12 @@ describe('WebFetchTool', () => {
         redirectUrl: 'https://other.example/docs',
         status: 302,
       });
-      const result = await managedRun(url);
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        managedRun(url),
+      );
+      expect(result.codeModeData).toEqual({
+        fields: { redirectUrl: 'https://other.example/docs', httpStatus: 302 },
+      });
       expect(result.llmContent).toContain('https://other.example/docs');
       expect(
         Buffer.byteLength(JSON.stringify(result.llmContent)),
@@ -1021,11 +1027,15 @@ describe('WebFetchTool', () => {
         success: true,
         text: 'CY 2025 tribal FQHC PPS rate: $718.00',
       });
-      const { result, sent } = await runCapturing(
-        PDF,
-        { text: 'The rate is $718.00.' },
-        'https://example.com/doc.pdf',
-        'what is the rate?',
+      const { result, sent } = await runWithToolCallSource(
+        { kind: 'code_mode' },
+        () =>
+          runCapturing(
+            { ...PDF, finalUrl: 'https://example.com/doc.pdf' },
+            { text: 'The rate is $718.00.' },
+            'https://example.com/doc.pdf',
+            'what is the rate?',
+          ),
       );
 
       // Extracted PDF text — not mojibake — reaches the side-query.
@@ -1039,6 +1049,13 @@ describe('WebFetchTool', () => {
         /saved to (\S+\.pdf)\./,
       )?.[1];
       expect(savedPath).toBeDefined();
+      expect(result.codeModeData).toEqual({
+        fields: {
+          url: 'https://example.com/doc.pdf',
+          httpStatus: 200,
+          outputFile: savedPath,
+        },
+      });
       expect(fs.readFileSync(savedPath!)).toEqual(pdfBytes);
       expect(result.resultFilePaths).toEqual([savedPath]);
 

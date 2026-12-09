@@ -7,6 +7,7 @@
 import type { MCPServerConfig } from './mcp-server-config.js';
 
 export const BUNDLED_GENERATED_UI_SERVER = 'generated-ui';
+export const BUNDLED_GENERATED_UI_SKILL = 'generated-ui';
 export const BUNDLED_GENERATED_UI_TOOL = 'generated_ui_show';
 export const BUNDLED_GENERATED_UI_URI =
   'ui://qwen-code-generated-ui/view-v1.html';

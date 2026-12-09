@@ -391,6 +391,32 @@ class ExternalWorkspaceOwnershipTest {
     }
 
     @Test
+    void idleSameBindingAllowsFollowUpTurnClaimAndDrainsEarlierTurnAcknowledgement() {
+        ownership.claim(context, session, binding, bindings);
+        ownership.release(context, session, binding, bindings);
+        var nextTurn = sessions.findOrCreate(new RuntimeSessionRecord(
+                new RuntimeSession("harness", "turn-2", "bootstrap", binding.getRequest().getScope()),
+                binding.getBindingId(), binding.getGeneration(), RuntimeSessionRecord.State.ACQUIRING, 0, Instant.now()));
+        ownership.claim(context, nextTurn, binding, bindings);
+        assertThat(ownership.isHeld(context, nextTurn, binding, bindings)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT runtime_session_id FROM ma_storage_owner", String.class))
+                .isEqualTo("turn-2");
+        ownership.assertOriginalExternal(context, session, binding, bindings);
+        assertThatThrownBy(() -> ownership.release(context, session, binding, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error ->
+                        assertThat(error.getCode()).isEqualTo("workspace_busy"));
+        assertThat(ownership.isHeld(context, nextTurn, binding, bindings)).isTrue();
+        assertThatThrownBy(() -> ownership.claim(context, session, binding, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo("workspace_busy");
+                    assertThat(error.isRetryable()).isTrue();
+                });
+        ownership.release(context, nextTurn, binding, bindings);
+        ownership.assertOriginalExternal(context, session, binding, bindings);
+        ownership.assertOriginalExternal(context, nextTurn, binding, bindings);
+    }
+
+    @Test
     void unknownAndUnpersistedReceiptRetainOwnerThenExactLiveReceiptClearsOnlyRuntimeColumns() {
         ownership.claim(context, session, binding, bindings);
         ownership.release(context, session, binding, bindings);

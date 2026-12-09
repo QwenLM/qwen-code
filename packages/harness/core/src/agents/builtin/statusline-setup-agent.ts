@@ -150,12 +150,14 @@ export const StatusLineSetupAgent = (
     model: 'inherit',
   },
   toolConfig: {
-    tools: [
-      READ_FILE_TOOL_NAME,
-      EDIT_TOOL_NAME,
-      WRITE_FILE_TOOL_NAME,
-      context.config.getDefaultShellToolName(),
-    ],
+    get tools() {
+      return [
+        READ_FILE_TOOL_NAME,
+        EDIT_TOOL_NAME,
+        WRITE_FILE_TOOL_NAME,
+        context.config.getDefaultShellToolName(),
+      ];
+    },
   },
   promptConfig: {
     systemPrompt: buildStatusLineSystemPrompt(),

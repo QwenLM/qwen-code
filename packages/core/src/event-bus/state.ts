@@ -51,8 +51,8 @@ export interface LoopRunState extends RunState {
     calls: ToolCallRequestInfo[];
     stop?: AgentLoopStopReason;
   };
-  /** Tool-owned: the settled tool batch. */
-  batch?: ToolBatchResult;
+  /** Tool-owned: the active or settled tool batch. */
+  batch?: 'running' | ToolBatchResult;
 }
 
 export interface RunStateStore<T extends RunState = RunState> {

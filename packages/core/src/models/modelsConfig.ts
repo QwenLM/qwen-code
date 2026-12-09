@@ -10,8 +10,17 @@ import { AuthType } from '../core/contentGenerator.js';
 import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
 import type { ContentGeneratorConfigSources } from '../core/contentGenerator.js';
 import { DEFAULT_QWEN_MODEL } from '../config/models.js';
-import { QWEN_SUBSCRIPTION_TOKEN_PLACEHOLDER } from '../qwen/oauth-config.js';
+import {
+  QWEN_SUBSCRIPTION_TOKEN_PLACEHOLDER,
+  QWEN_SUBSCRIPTION_BASE_URL,
+} from '../qwen/oauth-config.js';
 import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
+import {
+  readCachedSubscriptionCatalog,
+  type SubscriptionScene,
+  type SubscriptionModelMetadata,
+} from '../qwen/subscription-models.js';
+import { SubscriptionOAuthError } from '../qwen/subscription-oauth-client.js';
 import { normalizeOpenAiWireBaseUrl } from '../core/openaiContentGenerator/constants.js';
 import { tokenLimit } from '../core/tokenLimits.js';
 import { defaultModalities } from '../core/modalityDefaults.js';
@@ -96,6 +105,9 @@ export interface ModelsConfigOptions {
  */
 export class ModelsConfig {
   private readonly modelRegistry: ModelRegistry;
+  private subscriptionCatalogIdentity?: string;
+  private subscriptionModelsRevision = 0;
+  private subscriptionScenesRevision = 0;
 
   // Current selection state
   private currentAuthType: AuthType | undefined;
@@ -169,6 +181,8 @@ export class ModelsConfig {
   }
 
   constructor(options: ModelsConfigOptions = {}) {
+    this.subscriptionCatalogIdentity =
+      readCachedSubscriptionCatalog()?.revision;
     this.modelRegistry = new ModelRegistry(
       options.modelProvidersConfig,
       options.providerProtocolConfig,
@@ -284,7 +298,7 @@ export class ModelsConfig {
     this.hasManualCredentials = false;
     this.strictModelProviderSelection = false;
     this.requireCachedQwenCredentialsOnce = false;
-    this.modelRegistry.setSubscriptionModels([]);
+    this.resetSubscriptionCatalogs();
   }
 
   getCurrentRegistryBaseUrl(): string | null | undefined {
@@ -299,19 +313,146 @@ export class ModelsConfig {
     return this.authTypeWasExplicitlyProvided;
   }
 
+  setSubscriptionModels(
+    models: string[],
+    metadata?: SubscriptionModelMetadata[],
+  ): void {
+    const identity = new QwenSubscriptionSession().getIdentity();
+    if (identity !== this.subscriptionCatalogIdentity)
+      this.resetSubscriptionCatalogs(identity);
+    this.subscriptionModelsRevision++;
+    this.modelRegistry.setSubscriptionModels(models, metadata);
+    this.clearRegisteredSubscriptionRuntimeModel(models);
+  }
+
+  invalidateSubscriptionModels(): void {
+    this.subscriptionModelsRevision++;
+    this.modelRegistry.invalidateSubscriptionCatalog(false);
+  }
+
+  getSubscriptionModelIds(scene?: SubscriptionScene): string[] {
+    return this.modelRegistry.getSubscriptionModelIds(scene);
+  }
+
+  hasSubscriptionCatalog(scene?: SubscriptionScene): boolean {
+    return (
+      this.subscriptionCatalogIdentity ===
+        new QwenSubscriptionSession().getIdentity() &&
+      this.modelRegistry.hasSubscriptionCatalog(scene)
+    );
+  }
+
   async refreshSubscriptionModels(
     signal?: AbortSignal,
     cliVersion?: string,
   ): Promise<{ models: string[]; cached: boolean }> {
-    const result = await new QwenSubscriptionSession().getModels(
-      signal,
-      cliVersion,
-    );
+    const session = new QwenSubscriptionSession();
+    const identity = session.getIdentity();
+    const revision = this.beginSubscriptionCatalogRefresh(identity, false);
+    const result = await session
+      .getModels(signal, cliVersion)
+      .catch((error: unknown) => {
+        this.assertSubscriptionCatalogRefresh(
+          session,
+          identity,
+          false,
+          revision,
+        );
+        signal?.throwIfAborted();
+        this.modelRegistry.invalidateSubscriptionCatalog(false);
+        throw error;
+      });
+    this.assertSubscriptionCatalogRefresh(session, identity, false, revision);
     this.modelRegistry.setSubscriptionModels(
       result.models,
       result.modelMetadata,
     );
+    this.clearRegisteredSubscriptionRuntimeModel(result.models);
     return result;
+  }
+
+  async refreshSubscriptionScenes(signal?: AbortSignal, cliVersion?: string) {
+    const session = new QwenSubscriptionSession();
+    const identity = session.getIdentity();
+    const revision = this.beginSubscriptionCatalogRefresh(identity, true);
+    const result = await session
+      .getScenes(signal, cliVersion)
+      .catch((error: unknown) => {
+        this.assertSubscriptionCatalogRefresh(
+          session,
+          identity,
+          true,
+          revision,
+        );
+        signal?.throwIfAborted();
+        this.modelRegistry.invalidateSubscriptionCatalog(true);
+        throw error;
+      });
+    this.assertSubscriptionCatalogRefresh(session, identity, true, revision);
+    this.modelRegistry.setSubscriptionScenes(result.scenes);
+    this.clearRegisteredSubscriptionRuntimeModel(
+      Object.values(result.scenes).flatMap(
+        (models) => models?.map(({ id }) => id) ?? [],
+      ),
+    );
+    return result;
+  }
+
+  private clearRegisteredSubscriptionRuntimeModel(models: string[]): void {
+    const snapshot = this.getActiveRuntimeModelSnapshot();
+    if (
+      snapshot?.authType !== AuthType.QWEN_SUBSCRIPTION ||
+      !models.includes(snapshot.modelId)
+    )
+      return;
+    const model = this.modelRegistry.getModel(
+      snapshot.authType,
+      snapshot.modelId,
+      snapshot.baseUrl,
+    );
+    if (model?.subscriptionChatModel === true)
+      this.clearRuntimeModelSnapshotForAuthType(snapshot.authType);
+  }
+
+  private resetSubscriptionCatalogs(identity?: string): void {
+    this.subscriptionCatalogIdentity = identity;
+    this.subscriptionModelsRevision++;
+    this.subscriptionScenesRevision++;
+    this.modelRegistry.setSubscriptionModels(undefined);
+    this.modelRegistry.setSubscriptionScenes(undefined);
+  }
+
+  private beginSubscriptionCatalogRefresh(
+    identity: string | undefined,
+    scene: boolean,
+  ): number {
+    if (identity !== this.subscriptionCatalogIdentity)
+      this.resetSubscriptionCatalogs(identity);
+    return scene
+      ? ++this.subscriptionScenesRevision
+      : ++this.subscriptionModelsRevision;
+  }
+
+  private assertSubscriptionCatalogRefresh(
+    session: QwenSubscriptionSession,
+    identity: string | undefined,
+    scene: boolean,
+    revision: number,
+  ): void {
+    if (
+      revision !==
+      (scene
+        ? this.subscriptionScenesRevision
+        : this.subscriptionModelsRevision)
+    )
+      throw new DOMException(
+        'Model catalog request was superseded.',
+        'AbortError',
+      );
+    if (session.getIdentity() !== identity) {
+      this.resetSubscriptionCatalogs();
+      throw new SubscriptionOAuthError('session_changed');
+    }
   }
 
   /**
@@ -319,7 +460,9 @@ export class ModelsConfig {
    */
   getAvailableModels(): AvailableModel[] {
     return this.currentAuthType
-      ? this.modelRegistry.getModelsForAuthType(this.currentAuthType)
+      ? this.modelRegistry
+          .getModelsForAuthType(this.currentAuthType)
+          .filter((model) => model.subscriptionChatModel !== false)
       : [];
   }
 
@@ -573,7 +716,7 @@ export class ModelsConfig {
         modelId,
         options?.baseUrl,
       );
-      if (!model) {
+      if (!model || model.subscriptionChatModel === false) {
         throw new Error(
           `Model '${modelId}' not found for authType '${authType}'`,
         );
@@ -1145,6 +1288,11 @@ export class ModelsConfig {
       ? (this.modelRegistry.getModel(authType, modelId, providerBaseUrl) ??
         this.modelRegistry.getModel(authType, modelId))
       : undefined;
+    if (resolved?.subscriptionChatModel === false) {
+      throw new Error(
+        `Model '${modelId}' not found for authType '${authType}'`,
+      );
+    }
     if (wasRegistered && !resolved) {
       throw new Error(
         `Model '${modelId}' is no longer configured for authType '${authType}'. Select an available model.`,
@@ -1226,6 +1374,18 @@ export class ModelsConfig {
       this.strictModelProviderSelection = true;
       // Clear active runtime model snapshot since we're now using a registry model
       this.activeRuntimeModelSnapshotId = undefined;
+      return;
+    }
+
+    if (authType === AuthType.QWEN_SUBSCRIPTION && modelId) {
+      this.applyResolvedModelDefaults({
+        id: modelId,
+        name: modelId,
+        authType,
+        baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+        capabilities: {},
+        generationConfig: {},
+      });
       return;
     }
 

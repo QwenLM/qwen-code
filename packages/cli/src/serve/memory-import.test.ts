@@ -10,7 +10,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
-import { MemoryImportService } from '../memory-import/service.js';
+import { MemoryImportService } from '@qwen-code/serve/support/memory-import/service.js';
 import {
   createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
@@ -19,7 +19,7 @@ import {
 import { mountMemoryImportRoutes } from './memory-import.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getAutoMemoryRoot } from '@qwen-code/qwen-code-core/memory/paths.js';
-import { previewSource } from '../memory-import/source.js';
+import { previewSource } from '@qwen-code/serve/support/memory-import/source.js';
 const source = {
   version: 1,
   source: 'codex',

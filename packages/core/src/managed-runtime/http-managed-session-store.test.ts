@@ -24,12 +24,14 @@ import {
   ManagedSessionStoreTransportError,
   collectNestedResourceRefs,
   createHttpManagedSessionStores,
+  describeTransaction,
   readOnlyManagedSessionSnapshot,
   type HttpManagedSessionStores,
 } from './http-managed-session-store.js';
 import type { McpConfiguration } from './managed-mcp-record.js';
 import type { HookExecution, HookRegistration } from './managed-hook-record.js';
 import {
+  MANAGED_SESSION_COMMIT_SUBTYPE,
   MANAGED_SESSION_EVENT_SUBTYPE,
   MANAGED_SESSION_HEADER_SUBTYPE,
   MANAGED_SESSION_LIMITS,
@@ -53,6 +55,10 @@ import {
   encodeHarnessCheckpointV1,
 } from './managed-harness-checkpoint.js';
 import { MANAGED_TOOL_RESULT_KINDS } from './managed-tool-result.js';
+import {
+  MANAGED_MESSAGE_INLINE_BYTES,
+  MANAGED_MESSAGE_READ_BATCH_SIZE,
+} from './managed-message-chunks.js';
 
 // monitor_run is enabled by H3; the Stage H case below runs ahead of it.
 vi.mock('./managed-session-records.js', async (importOriginal) => {
@@ -559,11 +565,45 @@ describe('HTTP Managed Session store', () => {
         expect(
           new Headers(init?.headers).get('X-Qwen-Managed-Writer-Token'),
         ).toBe(TOKEN_A);
+        expect(server.renewCount).toBe(0);
       } finally {
         await stores.stopLocal();
       }
     },
   );
+
+  it('renews a writer lease that is about to lapse before claiming user messages', async () => {
+    const server = new FakeManagedSessionStore();
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) =>
+      requestUrl(input).endsWith('/user-messages:claim')
+        ? jsonResponse([])
+        : server.fetch(input, init),
+    );
+    const stores = createHttpManagedSessionStores({
+      baseUrl: 'http://127.0.0.1:8080',
+      sessionKey: SESSION_KEY,
+      writerId: 'harness-a',
+      writerToken: TOKEN_A,
+      fetchFn,
+    });
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const openedAt = Date.now();
+      now.mockReturnValue(openedAt);
+      await stores.journalStore.open({ sessionKey: SESSION_KEY });
+      // The fake store grants 300 s.
+      now.mockReturnValue(openedAt + 290_000);
+      await expect(stores.claimUserMessages('prompt-a')).resolves.toEqual([]);
+      expect(
+        fetchFn.mock.calls
+          .slice(-2)
+          .map(([input]) => requestUrl(input).replace(/^.*\//u, '')),
+      ).toEqual(['writers:renew', 'user-messages:claim']);
+    } finally {
+      now.mockRestore();
+      await stores.stopLocal();
+    }
+  });
 
   it('keeps old stores compatible without hiding a fenced queue refusal', async () => {
     const server = new FakeManagedSessionStore();
@@ -712,6 +752,92 @@ describe('HTTP Managed Session store', () => {
         status: 409,
         remoteCode: 'managed_session_writer_conflict',
       });
+    } finally {
+      await stores.stopLocal();
+    }
+  });
+
+  it('queries session skill grant authorization and falls back cleanly on null or unmapped 404', async () => {
+    const server = new FakeManagedSessionStore();
+    const authorization = {
+      policyVersion: 'v1:abc',
+      skills: [
+        {
+          skillName: 'ops:diag',
+          extensionId: 'ops',
+          packageRevision: 2,
+          packageDigest: 'a'.repeat(64),
+          permittedRules: ['Read', 'Bash(git status)'],
+          refusedGrants: [
+            { rule: 'Edit(src/**)', reason: 'rule_unsupported' as const },
+          ],
+        },
+      ],
+    };
+    const pins = [
+      {
+        extensionId: 'ops',
+        packageRevision: 2,
+        packageDigest: 'a'.repeat(64),
+      },
+    ];
+    let responseFactory: () => Response = () => jsonResponse(authorization);
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) =>
+      requestUrl(input).endsWith('/skill-grants:query')
+        ? responseFactory()
+        : server.fetch(input, init),
+    );
+    const stores = createHttpManagedSessionStores({
+      baseUrl: 'http://127.0.0.1:8080',
+      sessionKey: SESSION_KEY,
+      writerId: 'harness-a',
+      writerToken: TOKEN_A,
+      fetchFn,
+    });
+    try {
+      await stores.journalStore.open({ sessionKey: SESSION_KEY });
+      await expect(stores.skillGrants(pins)).resolves.toEqual(authorization);
+      const [, init] = fetchFn.mock.calls.find(([input]) =>
+        requestUrl(input).endsWith('/skill-grants:query'),
+      )!;
+      expect(JSON.parse(String(init?.body))).toEqual({
+        workspaceId: SESSION_KEY.workspaceId,
+        writerId: 'harness-a',
+        writerGeneration: 1,
+        pins,
+        includeMcpTrust: true,
+        includeSubagents: true,
+      });
+
+      responseFactory = () => jsonResponse(null);
+      await expect(stores.skillGrants(pins)).resolves.toBeUndefined();
+
+      responseFactory = () =>
+        jsonResponse(
+          { error: { code: 'not_found', message: 'unmapped' } },
+          404,
+        );
+      await expect(stores.skillGrants(pins)).resolves.toBeUndefined();
+
+      responseFactory = () =>
+        jsonResponse(
+          {
+            error: {
+              code: 'managed_session_not_found',
+              message: 'missing session',
+            },
+          },
+          404,
+        );
+      await expect(stores.skillGrants(pins)).rejects.toMatchObject({
+        status: 404,
+        remoteCode: 'managed_session_not_found',
+      });
+
+      responseFactory = () => jsonResponse({ policyVersion: 123, skills: [] });
+      await expect(stores.skillGrants(pins)).rejects.toThrow(
+        /skill grant authorization is invalid/,
+      );
     } finally {
       await stores.stopLocal();
     }
@@ -902,6 +1028,184 @@ describe('HTTP Managed Session store', () => {
         );
     },
   );
+
+  it('commits the declared nested refs of a resource without parsing or reading it back', async () => {
+    const server = new FakeManagedSessionStore();
+    const open = await createSessionOpener(server);
+    const session = await open('harness-a', TOKEN_A);
+    const { definitionRef, rootSnapshotRef } = session.authority.sessionHeader;
+    const unparsable = Buffer.from('not json');
+    await expect(
+      session.resources.publish('hosted-model-request', unparsable, undefined, [
+        { ...definitionRef, extra: true } as ManagedSessionDurableRef,
+      ]),
+    ).rejects.toThrow(/nested resource/);
+    const recoveryRef = await session.resources.publish(
+      'hosted-model-request',
+      unparsable,
+      undefined,
+      [definitionRef, rootSnapshotRef],
+    );
+    expect(() => collectNestedResourceRefs(recoveryRef, unparsable)).toThrow(
+      /not valid JSON/,
+    );
+    const routeRef = await session.resources.publish(
+      'managed-hosted-model-route',
+      Buffer.from('{}'),
+    );
+    const commitAttempt = (state: 'started' | 'output_committed') =>
+      session.authority.appendExecutionEvent(
+        {
+          operation: 'model.attempt',
+          commandId: `model-1:${state}`,
+          sessionKey: SESSION_KEY,
+          contentDigest: 'e'.repeat(64),
+        },
+        (sequence) => ({
+          v: 1,
+          sequence,
+          eventId: `model-1:${state}`,
+          sessionKey: SESSION_KEY,
+          kind: 'model.attempt',
+          occurredAt: Date.now(),
+          subject: {
+            type: 'activation',
+            scopeId: session.activation.activationId,
+            ...session.activation,
+          },
+          payload: {
+            attemptId: 'prompt:main:0',
+            routeRef,
+            inputCheckpointRef: null,
+            state,
+            usageRef: null,
+            recoveryRef,
+          },
+        }),
+        { class: 'harness', activation: session.activation },
+      );
+    await commitAttempt('started');
+    const resources = server.commits.at(-1)?.['resources'];
+    expect(resources).toHaveLength(4);
+    expect(resources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          ...recoveryRef,
+          bytesBase64: unparsable.toString('base64'),
+        }),
+        expect.objectContaining(routeRef),
+        expect.objectContaining(definitionRef),
+        expect.objectContaining(rootSnapshotRef),
+      ]),
+    );
+
+    await commitAttempt('output_committed');
+    const terminal = server.commits.at(-1)?.['resources'] as Array<
+      Record<string, unknown>
+    >;
+    expect(terminal).toHaveLength(4);
+    expect(terminal).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining(routeRef),
+        expect.objectContaining(definitionRef),
+        expect.objectContaining(rootSnapshotRef),
+      ]),
+    );
+    expect(
+      terminal.find(
+        (resource) => resource['resourceId'] === recoveryRef.resourceId,
+      ),
+    ).toEqual(recoveryRef);
+    expect(
+      server.fetch.mock.calls.filter(([url]) =>
+        requestUrl(url).includes(`/resources/${recoveryRef.resourceId}`),
+      ),
+    ).toHaveLength(0);
+    await session.close();
+  });
+
+  it('reads a persisted definition only once across the model rounds that close over it', async () => {
+    const server = new FakeManagedSessionStore();
+    const open = await createSessionOpener(server);
+    const session = await open('harness-a', TOKEN_A);
+    const { rootSnapshotRef } = session.authority.sessionHeader;
+    const definitionRef = await session.resources.publish(
+      'managed-definition',
+      Buffer.from(
+        JSON.stringify({
+          agentDefinition: { instructionsRef: rootSnapshotRef },
+        }),
+      ),
+    );
+    const routeRef = await session.resources.publish(
+      'managed-hosted-model-route',
+      Buffer.from('{}'),
+    );
+    const commitAttempt = (
+      round: number,
+      state: 'started' | 'output_committed',
+      recoveryRef: ManagedSessionDurableRef,
+    ) =>
+      session.authority.appendExecutionEvent(
+        {
+          operation: 'model.attempt',
+          commandId: `model-${round}:${state}`,
+          sessionKey: SESSION_KEY,
+          contentDigest: 'e'.repeat(64),
+        },
+        (sequence) => ({
+          v: 1,
+          sequence,
+          eventId: `model-${round}:${state}`,
+          sessionKey: SESSION_KEY,
+          kind: 'model.attempt',
+          occurredAt: Date.now(),
+          subject: {
+            type: 'activation',
+            scopeId: session.activation.activationId,
+            ...session.activation,
+          },
+          payload: {
+            attemptId: `prompt:main:${round}`,
+            routeRef,
+            inputCheckpointRef: null,
+            state,
+            usageRef: null,
+            recoveryRef,
+          },
+        }),
+        { class: 'harness', activation: session.activation },
+      );
+
+    for (const round of [0, 1, 2]) {
+      const recoveryRef = await session.resources.publish(
+        'hosted-model-request',
+        Buffer.from('{}'),
+        undefined,
+        [definitionRef],
+      );
+      for (const state of ['started', 'output_committed'] as const) {
+        await commitAttempt(round, state, recoveryRef);
+        // The definition and what it names stay in every commit's census.
+        expect(server.commits.at(-1)?.['resources']).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining(definitionRef),
+            expect.objectContaining(rootSnapshotRef),
+          ]),
+        );
+      }
+    }
+    // The first commit uploaded it; the next read it back once to list its
+    // references, and the four after that needed neither.
+    expect(
+      server.fetch.mock.calls.filter(
+        ([url, init]) =>
+          (init?.method ?? 'GET') === 'GET' &&
+          requestUrl(url).includes(`/resources/${definitionRef.resourceId}`),
+      ),
+    ).toHaveLength(1);
+    await session.close();
+  });
 
   afterEach(async () => {
     vi.restoreAllMocks();
@@ -6885,6 +7189,248 @@ describe('HTTP Managed Session store', () => {
     }
   });
 
+  it.each([
+    { name: 'ordered response', status: 200, code: '', singles: 0 },
+    { name: 'reordered response', status: 200, code: '', singles: 0 },
+    { name: 'corrupt response', status: 200, code: '', singles: 0 },
+    { name: 'missing route', status: 404, code: 'not_found', singles: 2 },
+    { name: 'empty missing route', status: 404, code: '', singles: 2 },
+    {
+      name: 'method unsupported',
+      status: 405,
+      code: 'method_not_allowed',
+      singles: 2,
+    },
+    {
+      name: 'unsupported storage',
+      status: 409,
+      code: 'managed_session_message_read_batch_unsupported',
+      singles: 2,
+    },
+    {
+      name: 'missing body',
+      status: 404,
+      code: 'managed_session_resource_not_found',
+      singles: 0,
+    },
+    {
+      name: 'invalid writer',
+      status: 403,
+      code: 'writer_credential_invalid',
+      singles: 0,
+    },
+  ])(
+    'reads message bodies with $name',
+    async ({ name, status, code, singles }) => {
+      const bodies = [Buffer.from('{}'), Buffer.from('[]')];
+      const refs = bodies.map((body, index) => ({
+        resourceId: `message-${index}`,
+        kind: 'managed-message',
+        schemaVersion: 1,
+        byteLength: body.byteLength,
+        digest: createHash('sha256').update(body).digest('hex'),
+      }));
+      const server = new FakeManagedSessionStore();
+      const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+        const path = new URL(requestUrl(input)).pathname;
+        if (path.endsWith('/resources:read-batch')) {
+          expect(init?.method).toBe('POST');
+          expect(JSON.parse(String(init?.body))).toEqual({
+            workspaceId: SESSION_KEY.workspaceId,
+            resourceIds: refs.map((ref) => ref.resourceId),
+          });
+          if (status !== 200)
+            return code
+              ? jsonResponse({ error: { code, message: name } }, status)
+              : new Response(null, { status });
+          const rows = refs.map((ref, index) => ({
+            ...ref,
+            bytes: bodies[index]!.toString('base64'),
+          }));
+          if (name === 'reordered response') rows.reverse();
+          if (name === 'corrupt response') rows[0]!.bytes = rows[1]!.bytes;
+          return jsonResponse(rows);
+        }
+        const index = refs.findIndex((ref) =>
+          path.endsWith(`/resources/${ref.resourceId}`),
+        );
+        if (index === -1) return server.fetch(input, init);
+        const ref = refs[index]!;
+        return new Response(bodies[index], {
+          headers: {
+            'Cache-Control': 'no-store',
+            'X-Qwen-Resource-Kind': ref.kind,
+            'X-Qwen-Resource-Schema-Version': String(ref.schemaVersion),
+            'X-Qwen-Resource-Digest': ref.digest,
+          },
+        });
+      });
+      const stores = createHttpManagedSessionStores({
+        baseUrl: 'http://session-store.test',
+        allowInsecureHttp: true,
+        sessionKey: SESSION_KEY,
+        writerId: 'harness-a',
+        writerToken: TOKEN_A,
+        fetchFn,
+      });
+      try {
+        await stores.journalStore.open({ sessionKey: SESSION_KEY });
+        const read = stores.resourceStore.readMessageBodies!(refs);
+        if (name === 'ordered response' || singles > 0) {
+          await expect(read).resolves.toEqual(bodies);
+        } else if (status === 200) {
+          await expect(read).rejects.toThrow('integrity verification');
+        } else {
+          await expect(read).rejects.toMatchObject({
+            status,
+            remoteCode: code,
+          });
+        }
+        expect(
+          fetchFn.mock.calls.filter(([url]) =>
+            requestUrl(url).includes('/resources/'),
+          ),
+        ).toHaveLength(singles);
+        if (singles > 0 && status !== 409) {
+          await expect(
+            stores.resourceStore.readMessageBodies!(refs),
+          ).resolves.toEqual(bodies);
+          expect(
+            fetchFn.mock.calls.filter(([url]) =>
+              requestUrl(url).endsWith('/resources:read-batch'),
+            ),
+          ).toHaveLength(1);
+        } else if (status === 409) {
+          await expect(
+            stores.resourceStore.readMessageBodies!(refs),
+          ).resolves.toEqual(bodies);
+          expect(
+            fetchFn.mock.calls.filter(([url]) =>
+              requestUrl(url).endsWith('/resources:read-batch'),
+            ),
+          ).toHaveLength(2);
+        }
+      } finally {
+        await stores.close();
+      }
+    },
+  );
+
+  it('falls back to single reads when batch preconditions are not met', async () => {
+    const server = new FakeManagedSessionStore();
+    const persisted = new Map<
+      string,
+      { ref: ManagedSessionDurableRef; bytes: Buffer }
+    >();
+    const addPersisted = (
+      resourceId: string,
+      bytes: Buffer,
+      kind: string = 'managed-message',
+    ): ManagedSessionDurableRef => {
+      const ref: ManagedSessionDurableRef = {
+        resourceId,
+        kind,
+        schemaVersion: 1,
+        byteLength: bytes.byteLength,
+        digest: createHash('sha256').update(bytes).digest('hex'),
+      };
+      persisted.set(resourceId, { ref, bytes });
+      return ref;
+    };
+    const inlineRef = addPersisted('message-inline', Buffer.from('{"a":1}'));
+    const oversizeBytes = Buffer.alloc(MANAGED_MESSAGE_INLINE_BYTES + 1, 0x61);
+    const oversizeRef = addPersisted('message-oversize', oversizeBytes);
+    const nonMessageRef = addPersisted(
+      'other-kind',
+      Buffer.from('{"other":true}'),
+      'managed-checkpoint',
+    );
+    const batchOverLimitRefs = Array.from(
+      { length: MANAGED_MESSAGE_READ_BATCH_SIZE + 1 },
+      (_, index) =>
+        addPersisted(`message-limit-${index}`, Buffer.from(`{"i":${index}}`)),
+    );
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const pathname = new URL(requestUrl(input)).pathname;
+      if (pathname.endsWith('/resources:read-batch')) {
+        throw new Error('resources:read-batch must not be called');
+      }
+      const marker = '/resources/';
+      const idx = pathname.indexOf(marker);
+      if (idx !== -1) {
+        const id = decodeURIComponent(pathname.slice(idx + marker.length));
+        const entry = persisted.get(id);
+        if (entry) {
+          return new Response(new Uint8Array(entry.bytes), {
+            headers: {
+              'Cache-Control': 'no-store',
+              'X-Qwen-Resource-Kind': entry.ref.kind,
+              'X-Qwen-Resource-Schema-Version': String(entry.ref.schemaVersion),
+              'X-Qwen-Resource-Digest': entry.ref.digest,
+            },
+          });
+        }
+      }
+      return server.fetch(input, init);
+    });
+    const stores = createHttpManagedSessionStores({
+      baseUrl: 'http://session-store.test',
+      allowInsecureHttp: true,
+      sessionKey: SESSION_KEY,
+      writerId: 'harness-a',
+      writerToken: TOKEN_A,
+      fetchFn,
+    });
+    try {
+      await stores.journalStore.open({ sessionKey: SESSION_KEY });
+      const stagedBytes = Buffer.from('{"staged":true}');
+      const stagedRef = await stores.resourceStore.publish(
+        'managed-message',
+        stagedBytes,
+      );
+
+      await expect(
+        stores.resourceStore.readMessageBodies!([inlineRef]),
+      ).resolves.toEqual([persisted.get(inlineRef.resourceId)!.bytes]);
+      await expect(
+        stores.resourceStore.readMessageBodies!([stagedRef, inlineRef]),
+      ).resolves.toEqual([
+        stagedBytes,
+        persisted.get(inlineRef.resourceId)!.bytes,
+      ]);
+      await expect(
+        stores.resourceStore.readMessageBodies!([inlineRef, oversizeRef]),
+      ).resolves.toEqual([
+        persisted.get(inlineRef.resourceId)!.bytes,
+        oversizeBytes,
+      ]);
+      await expect(
+        stores.resourceStore.readMessageBodies!([inlineRef, nonMessageRef]),
+      ).resolves.toEqual([
+        persisted.get(inlineRef.resourceId)!.bytes,
+        persisted.get(nonMessageRef.resourceId)!.bytes,
+      ]);
+      await expect(
+        stores.resourceStore.readMessageBodies!([inlineRef, inlineRef]),
+      ).resolves.toEqual([
+        persisted.get(inlineRef.resourceId)!.bytes,
+        persisted.get(inlineRef.resourceId)!.bytes,
+      ]);
+      await expect(
+        stores.resourceStore.readMessageBodies!(batchOverLimitRefs),
+      ).resolves.toEqual(
+        batchOverLimitRefs.map((ref) => persisted.get(ref.resourceId)!.bytes),
+      );
+      expect(
+        fetchFn.mock.calls.filter(([url]) =>
+          requestUrl(url).endsWith('/resources:read-batch'),
+        ),
+      ).toHaveLength(0);
+    } finally {
+      await stores.close();
+    }
+  });
+
   it('retries a resource read whose response body drops mid-stream', async () => {
     const bytes = Buffer.from('{"captured":true}');
     const ref = {
@@ -7364,6 +7910,71 @@ describe('HTTP Managed Session store', () => {
         }),
       ).toThrow('snapshot resource enumeration conflicts.');
     }
+    const inputCases = [
+      { tool_name: 'skill', tool_response: { output: 'small input' } },
+      { tool_name: 'skill', tool_response: { output: '😀'.repeat(20_000) } },
+    ];
+    for (const [index, hookInput] of inputCases.entries()) {
+      const bytes = Buffer.from(JSON.stringify(hookInput));
+      const parts: ManagedSessionDurableRef[] = [];
+      if (bytes.length > 60 * 1024) {
+        for (let offset = 0; offset < bytes.length; offset += 60 * 1024)
+          parts.push(
+            await first.resources.publish(
+              'managed-hook-input-part',
+              bytes.subarray(offset, offset + 60 * 1024),
+            ),
+          );
+      }
+      const inputRef = await first.resources.publish(
+        parts.length ? 'managed-hook-input-chunks' : 'managed-hook-input',
+        parts.length ? Buffer.from(JSON.stringify({ parts })) : bytes,
+      );
+      const planRef = await first.resources.publish(
+        'managed-hook-plan',
+        Buffer.from(JSON.stringify({ inputRef })),
+      );
+      const executionId = `inputs-${index}`;
+      const opening: HookExecution = {
+        ...hookTemplates.hook_execution,
+        hookExecutionId: executionId,
+        occurrenceId: executionId,
+        planRef,
+        inputRef,
+        onceKey: null,
+        run: { ...hookTemplates.hook_execution.run, effectId: executionId },
+      };
+      await commitHook(executionId, 'hook_execution', opening);
+      const uploaded = server.commits.at(-1)!['resources'] as Array<{
+        resourceId: string;
+      }>;
+      expect(uploaded.map((ref) => ref.resourceId)).toEqual(
+        expect.arrayContaining([
+          planRef.resourceId,
+          inputRef.resourceId,
+          ...parts.map((ref) => ref.resourceId),
+        ]),
+      );
+      // A subsequent revision after staging release still closes over committed parts.
+      await commitHook(`${executionId}:running`, 'hook_execution', {
+        ...opening,
+        run: {
+          ...opening.run,
+          state: 'running',
+          execution: 'dispatch_started',
+        },
+      });
+      const secondUploaded = server.commits.at(-1)!['resources'] as Array<{
+        resourceId: string;
+      }>;
+      expect(secondUploaded.map((ref) => ref.resourceId)).toEqual(
+        expect.arrayContaining([
+          planRef.resourceId,
+          inputRef.resourceId,
+          ...parts.map((ref) => ref.resourceId),
+        ]),
+      );
+    }
     const views = first.authority.taskViews();
     expect(views).toHaveLength(1);
     await first.close();
@@ -7402,6 +8013,27 @@ describe('HTTP Managed Session store', () => {
         );
       }
       expect(JSON.parse(bytes.toString('utf8'))).toEqual(messages);
+    }
+    for (const [index, hookInput] of inputCases.entries()) {
+      const execution = restored.authority.extensionRecord(
+        'hook_execution',
+        `inputs-${index}`,
+      )!.record as HookExecution;
+      const plan = JSON.parse(
+        (await restored.resources.read(execution.planRef)).toString(),
+      ) as { inputRef: ManagedSessionDurableRef };
+      let bytes = await restored.resources.read(plan.inputRef);
+      if (plan.inputRef.kind === 'managed-hook-input-chunks') {
+        const manifest = JSON.parse(bytes.toString()) as {
+          parts: ManagedSessionDurableRef[];
+        };
+        bytes = Buffer.concat(
+          await Promise.all(
+            manifest.parts.map((ref) => restored.resources.read(ref)),
+          ),
+        );
+      }
+      expect(JSON.parse(bytes.toString('utf8'))).toEqual(hookInput);
     }
     await expect(restored.resources.read(orphanRef)).rejects.toMatchObject({
       status: 404,
@@ -8946,8 +9578,12 @@ describe('HTTP Managed Session store', () => {
     const journal = await stores.journalStore.open({ sessionKey: SESSION_KEY });
     const scan = await journal.read();
     expect(scan.committed).toBe(session.authority.committedSequence);
-    // 107 transactions over a 100-per-page limit takes two page fetches.
-    expect(server.transactionReads).toBe(2);
+    // One page asks for more than these 107 transactions.
+    expect(server.transactionReads).toBe(1);
+    // The store may cut a page short, as it does at its byte limit.
+    server.transactionPageSize = 100;
+    await journal.read();
+    expect(server.transactionReads).toBe(3);
     await session.close();
   });
 
@@ -9989,6 +10625,7 @@ class FakeManagedSessionStore {
   readonly pageOverrides: Record<string, unknown> = {};
   readonly receiptOverrides: Record<string, unknown> = {};
   transactionReads = 0;
+  transactionPageSize = 1_000;
   sealCount = 0;
   renewCount = 0;
   sealFailuresRemaining = 0;
@@ -10180,7 +10817,10 @@ class FakeManagedSessionStore {
     if (suffix === '/transactions') {
       this.transactionReads++;
       const after = Number(url.searchParams.get('afterRevision') ?? 0);
-      const limit = Number(url.searchParams.get('limit') ?? 100);
+      const limit = Math.min(
+        Number(url.searchParams.get('limit') ?? 100),
+        this.transactionPageSize,
+      );
       const transactions = this.transactions.slice(after, after + limit);
       return jsonResponse({
         transactions,
@@ -10519,6 +11159,70 @@ function jsonResponse(body: unknown, status = 200): Response {
     },
   });
 }
+
+describe('describeTransaction', () => {
+  function describeCancel(targetDepth: number, extra = {}) {
+    let target: unknown = 'leaf';
+    for (let depth = 0; depth < targetDepth; depth++) target = { a: target };
+    const event = parseManagedSessionEvent({
+      v: 1,
+      sequence: 1,
+      eventId: 'cancel-1',
+      sessionKey: SESSION_KEY,
+      kind: 'cancel.requested',
+      occurredAt: 1,
+      payload: {
+        requestId: 'request-1',
+        target,
+        reason: 'user',
+        requestedBy: 'user',
+      },
+    });
+    const marker = {
+      transactionId: 'transaction-1',
+      commandId: 'cancel-1',
+      operation: 'cancel',
+      contentDigest: 'c'.repeat(64),
+      firstSequence: 1,
+      lastSequence: 1,
+      eventCount: 1,
+      eventsDigest: managedSessionEventsDigest([event]),
+      previousCommitDigest: null,
+    };
+    const sessionId = SESSION_KEY.sessionId;
+    return describeTransaction(
+      [
+        {
+          subtype: MANAGED_SESSION_EVENT_SUBTYPE,
+          sessionId,
+          managedSession: event,
+          ...extra,
+        },
+        {
+          subtype: MANAGED_SESSION_COMMIT_SUBTYPE,
+          sessionId,
+          managedSession: marker,
+        },
+      ],
+      Buffer.alloc(0),
+      1,
+      SESSION_KEY,
+    );
+  }
+
+  // The target sits three levels into its record, so the deeper event is
+  // valid on its own but its record line could not be read back.
+  it('refuses a record deeper than a reader accepts', () => {
+    const deepest = MANAGED_SESSION_LIMITS.maxJsonDepth - 3;
+    expect(describeCancel(deepest).commandId).toBe('cancel-1');
+    expect(() => describeCancel(deepest + 1)).toThrow(/maximum JSON depth/);
+  });
+
+  it('refuses a record larger than a reader accepts', () => {
+    const cwd = 'x'.repeat(MANAGED_SESSION_LIMITS.maxEventBytes);
+    expect(() => describeCancel(1, { cwd })).toThrow(/UTF-8 bytes/);
+  });
+});
 
 describe('collectNestedResourceRefs', () => {
   function closureRef(kind: string, seed: string): ManagedSessionDurableRef {
