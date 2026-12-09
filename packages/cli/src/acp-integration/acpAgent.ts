@@ -3193,26 +3193,6 @@ function readRuntimeMcpAddRequest(
   };
 }
 
-function hasNonFirstPartyDefinitionOnConfig(
-  candidate: Config,
-  name: string,
-): boolean {
-  if (typeof candidate.hasNonFirstPartyMcpServerConfig === 'function') {
-    return candidate.hasNonFirstPartyMcpServerConfig(name);
-  }
-  return (
-    !candidate.isFirstPartyRuntimeMcpServer?.(name) &&
-    Boolean(
-      candidate.getRuntimeMcpServers?.()?.[name] ||
-        candidate.getMcpServers?.()?.[name] ||
-        candidate.getTopTierMcpServers?.()?.[name] ||
-        candidate
-          .getActiveExtensions?.()
-          ?.some((ext) => Boolean(ext.config.mcpServers?.[name])),
-    )
-  );
-}
-
 function getRuntimeMcpManager(config: Config): McpClientManager {
   const manager = config.getToolRegistry()?.getMcpClientManager();
   if (!manager) {
@@ -3241,6 +3221,10 @@ async function restoreShadowedSettingsMcpServers(
     targets.map(async ({ manager, config, label }) => {
       try {
         await manager.discoverMcpToolsForServer?.(name, config);
+        const llmClient = config.getLlmClient?.();
+        if (llmClient?.isInitialized?.()) {
+          await llmClient.setTools?.();
+        }
       } catch (error) {
         debugLogger.warn(
           `Failed to restore settings MCP server '${name}' in ${label}: ${error instanceof Error ? error.message : String(error)}`,
@@ -8628,9 +8612,6 @@ class QwenAgent implements Agent {
               ...(hasOAuthTokens !== undefined ? { hasOAuthTokens } : {}),
               ...(requiresAuth ? { requiresAuth: true } : {}),
             };
-            if (config.isFirstPartyRuntimeMcpServer?.(name)) {
-              out.firstPartyRuntime = true;
-            }
             if (isGatedMcpScope(server.scope)) {
               const approvalState = approvals.getState(
                 scope === 'session'
@@ -12803,7 +12784,7 @@ class QwenAgent implements Agent {
                   remainingPatterns,
                   {
                     hasNonFirstPartyDefinition:
-                      hasNonFirstPartyDefinitionOnConfig(candidate, serverName),
+                      candidate.hasNonFirstPartyMcpServerConfig(serverName),
                   },
                 );
               }),

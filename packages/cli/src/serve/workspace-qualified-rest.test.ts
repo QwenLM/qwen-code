@@ -433,6 +433,7 @@ async function makeHarness(opts?: {
     conversationsId: conversations?.workspaceId,
     primaryBridge: primary.bridge,
     secondaryBridge: secondary.bridge,
+    primaryWorkspaceService,
     secondaryWorkspaceService,
     persistSetting,
     workspaceRegistry,
@@ -2052,8 +2053,9 @@ describe('workspace-qualified core REST', () => {
   it.each([
     { source: 'workspace settings', status: 409 },
     { source: '.mcp.json', status: 409 },
-    { source: 'first-party runtime', status: 200 },
-    { source: 'non-first-party runtime', status: 409 },
+    { source: 'session runtime', status: 200 },
+    { source: 'live workspace runtime', status: 409 },
+    { source: 'legacy workspace settings', status: 200 },
     { source: 'no definition', status: 200 },
   ])(
     'evaluates secondary workspaces on a user-scope channel_loop enable ($source)',
@@ -2069,10 +2071,19 @@ describe('workspace-qualified core REST', () => {
           JSON.stringify({ mcp: { excluded: ['*', 'channel_loop'] } }),
         );
         const mcpServers = { channel_loop: { command: 'user-cmd' } };
-        if (
-          source === 'workspace settings' ||
-          source === 'first-party runtime'
-        ) {
+        const legacySettingsPath = path.join(
+          h.secondaryCwd,
+          '.qwen',
+          'settings.json',
+        );
+        const legacyBytes = Buffer.from('{ "allowedTools": ["Read"] }\n');
+        if (source === 'legacy workspace settings') {
+          await fsp.mkdir(path.dirname(legacySettingsPath), {
+            recursive: true,
+          });
+          await fsp.writeFile(legacySettingsPath, legacyBytes);
+        }
+        if (source === 'workspace settings') {
           const settingsDir = path.join(h.secondaryCwd, '.qwen');
           await fsp.mkdir(settingsDir, { recursive: true });
           await fsp.writeFile(
@@ -2087,8 +2098,8 @@ describe('workspace-qualified core REST', () => {
           );
         }
         if (
-          source === 'first-party runtime' ||
-          source === 'non-first-party runtime'
+          source === 'session runtime' ||
+          source === 'live workspace runtime'
         ) {
           vi.mocked(
             h.secondaryWorkspaceService.getWorkspaceMcpStatus,
@@ -2098,12 +2109,7 @@ describe('workspace-qualified core REST', () => {
             ).getWorkspaceMcpStatus(...args);
             return {
               ...baseline,
-              servers: baseline.servers.map((server) => ({
-                ...server,
-                ...(source === 'first-party runtime'
-                  ? { firstPartyRuntime: true }
-                  : {}),
-              })),
+              servers: source === 'session runtime' ? [] : baseline.servers,
             };
           });
         }
@@ -2114,6 +2120,9 @@ describe('workspace-qualified core REST', () => {
           .set('Host', host())
           .send({ scope: 'user' });
 
+        if (source === 'legacy workspace settings') {
+          expect(await fsp.readFile(legacySettingsPath)).toEqual(legacyBytes);
+        }
         expect(response.status).toBe(status);
         if (status === 409) {
           expect(response.body).toMatchObject({
@@ -2138,6 +2147,43 @@ describe('workspace-qualified core REST', () => {
       }
     },
   );
+
+  it('samples both trusted workspace MCP statuses before either resolves', async () => {
+    const h = await makeHarness({ token: 'secret' });
+    const status = h.primaryWorkspaceService.getWorkspaceMcpStatus;
+    const secondaryStatus = h.secondaryWorkspaceService.getWorkspaceMcpStatus;
+    let releaseStatuses!: () => void;
+    const statusesPending = new Promise<void>((resolve) => {
+      releaseStatuses = resolve;
+    });
+    for (const readStatus of [status, secondaryStatus]) {
+      const read = vi.mocked(readStatus).getMockImplementation()!;
+      vi.mocked(readStatus).mockImplementation(async (...args) => {
+        await statusesPending;
+        return read(...args);
+      });
+    }
+    try {
+      const response = request(h.app)
+        .post('/workspace/config/mcp/channel_loop/enable')
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({ scope: 'user' })
+        .then((res) => res);
+      try {
+        await vi.waitFor(() => {
+          expect(status).toHaveBeenCalledOnce();
+          expect(secondaryStatus).toHaveBeenCalledOnce();
+        });
+      } finally {
+        releaseStatuses();
+        await response;
+      }
+      expect((await response).status).toBe(200);
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
 
   it('enables channel_loop by removing its exact workspace exclusion only', async () => {
     const h = await makeHarness({ token: 'secret' });

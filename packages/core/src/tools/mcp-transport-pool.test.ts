@@ -1328,15 +1328,8 @@ describe('McpTransportPool', () => {
     });
 
     it("does NOT phantom-release when 'already_held' spawn fails (R24 T17)", async () => {
-      // R24 T17: pre-fix the spawn-failure catch called
-      // `budget.release(serverName)` whenever `!hasNameSibling(serverName)`,
-      // whether or not THIS acquire reserved a new slot. When `tryReserve`
-      // returned 'already_held' (sibling A held the slot) and the sibling was
-      // evicted between this acquire's `tryReserve` and its catch, the catch
-      // released a slot this acquire never reserved. Set.delete idempotency
-      // masked the drift, but the contract was wrong: the catch must roll
-      // back THIS acquire's reservation only. Post-fix it checks
-      // `reservationResult === 'reserved'` before releasing.
+      // R24 T17: the failed spawn must leave the slot reserved while
+      // the original same-name entry is still holding it.
       const budget = enforceBudget(2);
       // Connect: first call (A's spawn) resolves; second call (B's
       // spawn) throws so B hits the catch path.
@@ -1360,14 +1353,59 @@ describe('McpTransportPool', () => {
         /B spawn boom/,
       );
 
-      // Post-R24: B's catch must NOT call release because
-      // `reservationResult === 'already_held'`. Pre-R24 release was
-      // called (no-op via Set.delete idempotency, but the call
-      // happened, indicating the wrong contract).
       expect(releaseSpy).not.toHaveBeenCalled();
       // A still holds the slot.
       expect(budget.getReservedSlots()).toEqual(['srvA']);
     });
+
+    it('releases the slot when an already_held spawn fails after its SDK holder leaves', async () => {
+      const budget = enforceBudget(1);
+      const holder = {};
+      expect(budget.tryReserve('srvA')).toBe('reserved');
+      recordSdkBudgetHold(budget, 'srvA', holder);
+      const reserve = vi.spyOn(budget, 'tryReserve');
+      const client = mockMcpSuccess();
+      let rejectSpawn!: (error: Error) => void;
+      const connecting = new Promise<void>((started) => {
+        client.connect.mockImplementationOnce(() => {
+          const pending = new Promise<never>((_resolve, reject) => {
+            rejectSpawn = reject;
+          });
+          started();
+          return pending;
+        });
+      });
+      const pool = mkPool({ budget });
+      const pending = acquire(pool, 'srvA', argCfg('-a'), 's1');
+      await connecting;
+      expect(reserve).toHaveReturnedWith('already_held');
+      expect(pool.hasNameHolder('srvA')).toBe(true);
+      expect(releaseSdkBudgetHold(budget, 'srvA', holder)).toBe(true);
+      rejectSpawn(new Error('spawn failed'));
+      await expect(pending).rejects.toThrow('spawn failed');
+      expect(budget.getReservedSlots()).toEqual([]);
+      expect(budget.tryReserve('srvB')).toBe('reserved');
+    });
+
+    it.each([false, true])(
+      'retains an SDK slot when a transport closes (pooled: %s)',
+      async (isPooled) => {
+        const budget = enforceBudget(1);
+        const { conn, pool } = await acquireOne({
+          name: 'srvA',
+          pool: {
+            budget,
+            drainDelayMs: 1,
+            ...(isPooled ? {} : { pooledTransports: pooled() }),
+          },
+        });
+        recordSdkBudgetHold(budget, 'srvA', {});
+        conn.release();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(pool.hasNameHolder('srvA')).toBe(false);
+        expect(budget.getReservedSlots()).toEqual(['srvA']);
+      },
+    );
 
     it.each([false, true])(
       'rolls back the slot reservation on spawn failure (SDK holder: %s)',

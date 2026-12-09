@@ -75,6 +75,8 @@ import {
 } from './storage-paths-lite.js';
 import { readConfigFile } from './read-config-file.js';
 
+export { hasProjectMcpServerDefinition } from './mcpJson.js';
+
 export {
   DEFAULT_EXCLUDED_ENV_VARS,
   ENV_CORRUPTED_PATH,

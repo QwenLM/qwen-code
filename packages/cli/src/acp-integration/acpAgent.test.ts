@@ -2961,6 +2961,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       const excluded = wildcard ? ['*'] : [];
       const settingsMcpServers = { [name]: { type: 'sdk' as const } };
       const innerConfig = await setupSessionMocks(sessionId);
+      const { setTools } = innerConfig.getLlmClient();
       const config = innerConfig as unknown as Config;
       const { manager, registry } = attachRealMcpManager(
         innerConfig as unknown as Record<string, unknown>,
@@ -3015,6 +3016,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           registry.getToolsByServer(name).map((tool) => tool.name),
         ).toEqual(['mcp__channel_loop__channel_loop_list']);
 
+        setTools.mockClear();
         await expect(
           agent.extMethod(
             workspace
@@ -3026,6 +3028,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           removed: true,
           wasShadowingSettings: true,
         });
+        expect(setTools).toHaveBeenCalledOnce();
         expect(manager.getMcpClientAccounting().total).toBe(wildcard ? 0 : 1);
         expect(
           registry.getToolsByServer(name).map((tool) => tool.name),
@@ -38697,6 +38700,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       getMcpServers: vi.fn().mockReturnValue({}),
       getTopTierMcpServers: vi.fn().mockReturnValue(undefined),
       getRuntimeMcpServers: vi.fn().mockReturnValue({}),
+      hasNonFirstPartyMcpServerConfig: vi.fn().mockReturnValue(false),
       getCliAllowedMcpServerNames: vi.fn().mockReturnValue(undefined),
       getApprovalMode: vi.fn().mockReturnValue('default'),
       getBareMode: vi.fn().mockReturnValue(false),
@@ -39591,6 +39595,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         getMcpServers: () => ({ channel_loop: { type: 'sdk' } }),
         getRuntimeMcpServers: () => ({ channel_loop: { type: 'sdk' } }),
         isFirstPartyRuntimeMcpServer: () => firstParty,
+        hasNonFirstPartyMcpServerConfig: () => !firstParty,
         getExcludedMcpServers: () => excluded,
         setExcludedMcpServers,
         getToolRegistry: () => ({ discoverToolsForServer: vi.fn() }),

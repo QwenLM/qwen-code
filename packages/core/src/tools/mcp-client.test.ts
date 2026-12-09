@@ -3453,6 +3453,20 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       expect(getMCPServerLastError('racy-server')).toBeUndefined();
     });
 
+    it('disconnect({ publishStatus: false }) leaves the global status connected', async () => {
+      closableClient({ close: vi.fn().mockResolvedValue(undefined) });
+      const name = 'silent-disconnect';
+      const client = clientInWorkspace(name);
+      try {
+        await client.connect();
+        await client.disconnect({ publishStatus: false });
+        expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+        expect(getMCPServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
+      } finally {
+        removeMCPServerStatus(name);
+      }
+    });
+
     it('disconnect() propagates DISCONNECTED to the global registry', async () => {
       // Regression: a previous version set `isDisconnecting = true` BEFORE
       // calling `updateStatus(DISCONNECTED)`, and `updateStatus`'s guard

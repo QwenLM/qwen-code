@@ -391,7 +391,8 @@ export class McpClientManager {
   private healthConfig: MCPHealthMonitorConfig;
   private healthCheckTimers: Map<string, NodeJS.Timeout> = new Map();
   private consecutiveFailures: Map<string, number> = new Map();
-  private isReconnecting: Map<string, boolean> = new Map();
+  private readonly isReconnecting = new Map<string, symbol>();
+  private stopGeneration = 0;
   private serverDiscoveryPromises: Map<string, Promise<void>> = new Map();
   private readonly serverMutationEpochs = new Map<string, number>();
 
@@ -1067,6 +1068,28 @@ export class McpClientManager {
     );
   }
 
+  private getDiscoverableServerConfig(
+    name: string,
+    cliConfig: Config,
+    servers = this.getEffectiveMcpServers(),
+  ): MCPServerConfig | undefined {
+    const config = servers[name];
+    if (config || !cliConfig.isSafeMode?.()) return config;
+
+    // Safe mode omits runtime entries from the configured server map.
+    // Resolve SDK bindings here so an individual discovery can reconnect them.
+    const runtimeConfig = cliConfig.getRuntimeMcpServers?.()?.[name];
+    const allowed = cliConfig.getAllowedMcpServers?.();
+    if (
+      runtimeConfig &&
+      isSdkMcpServerConfig(runtimeConfig) &&
+      (!allowed || matchesAnyServerPattern(name, allowed))
+    ) {
+      return runtimeConfig;
+    }
+    return undefined;
+  }
+
   private getServerMutationEpoch(name: string): number {
     return this.serverMutationEpochs.get(name) ?? 0;
   }
@@ -1271,8 +1294,10 @@ export class McpClientManager {
     cliConfig: Config,
     reconnect = false,
   ): Promise<void> {
-    const servers = this.getEffectiveMcpServers();
-    const serverConfig = servers[serverName];
+    const serverConfig = this.getDiscoverableServerConfig(
+      serverName,
+      cliConfig,
+    );
     if (!serverConfig) {
       return;
     }
@@ -1319,8 +1344,10 @@ export class McpClientManager {
     serverName: string,
     cliConfig: Config,
   ): Promise<void> {
-    const servers = this.getEffectiveMcpServers();
-    const serverConfig = servers[serverName];
+    const serverConfig = this.getDiscoverableServerConfig(
+      serverName,
+      cliConfig,
+    );
     if (!serverConfig) {
       return;
     }
@@ -1703,7 +1730,11 @@ export class McpClientManager {
         ...this.clients.keys(),
         ...this.heldPoolSdkBudgetNames,
       ])) {
-        const config = servers[name];
+        const config = this.getDiscoverableServerConfig(
+          name,
+          cliConfig,
+          servers,
+        );
         if (
           !config ||
           !isSdkMcpServerConfig(config) ||
@@ -1874,6 +1905,9 @@ export class McpClientManager {
         },
       );
       await Promise.all(acquirePromises);
+      if (this.healthConfig.autoReconnect) {
+        this.startAllHealthChecks();
+      }
     } finally {
       poolBudget?.endBulkPass();
       this.discoveryState = MCPDiscoveryState.COMPLETED;
@@ -1905,6 +1939,7 @@ export class McpClientManager {
    * This is the cleanup method to be called on application exit.
    */
   async stop(): Promise<void> {
+    this.stopGeneration++;
     // Stop all health checks first
     this.stopAllHealthChecks();
 
@@ -2208,7 +2243,7 @@ export class McpClientManager {
 
         if (failures >= this.healthConfig.maxConsecutiveFailures) {
           // Trigger reconnection
-          await this.reconnectServer(serverName);
+          await this.reconnectServer(serverName, client);
         }
       } else {
         // Connection is healthy, reset failure count
@@ -2224,23 +2259,50 @@ export class McpClientManager {
   /**
    * Reconnects a specific server
    */
-  private async reconnectServer(serverName: string): Promise<void> {
-    if (this.isReconnecting.get(serverName)) {
+  private async reconnectServer(
+    serverName: string,
+    expectedClient: McpClient,
+  ): Promise<void> {
+    if (this.isReconnecting.has(serverName)) {
       return;
     }
 
-    this.isReconnecting.set(serverName, true);
+    const expectedStopGen = this.stopGeneration;
+    const expectedEpoch = this.getServerMutationEpoch(serverName);
+    const attempt = Symbol();
+    this.isReconnecting.set(serverName, attempt);
+    const isCurrentAttempt = () =>
+      this.stopGeneration === expectedStopGen &&
+      this.isReconnecting.get(serverName) === attempt;
     debugLogger.info(`Attempting to reconnect to server '${serverName}'...`);
 
     try {
-      // Wait before reconnecting
-      await new Promise((resolve) =>
-        setTimeout(resolve, this.healthConfig.reconnectDelayMs),
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, this.healthConfig.reconnectDelayMs);
+        timer.unref?.();
+      });
+      if (
+        !isCurrentAttempt() ||
+        this.getServerMutationEpoch(serverName) !== expectedEpoch ||
+        this.clients.get(serverName) !== expectedClient
+      ) {
+        return;
+      }
+
+      const discovery = this.discoverMcpToolsForServer(
+        serverName,
+        this.cliConfig,
       );
+      // Single-server discovery advances the epoch before its first await.
+      const discoveryEpoch = this.getServerMutationEpoch(serverName);
+      await discovery;
+      if (
+        !isCurrentAttempt() ||
+        this.getServerMutationEpoch(serverName) !== discoveryEpoch
+      ) {
+        return;
+      }
 
-      await this.discoverMcpToolsForServer(serverName, this.cliConfig);
-
-      // Reset failure count on successful reconnection
       this.consecutiveFailures.set(serverName, 0);
       debugLogger.info(`Successfully reconnected to server '${serverName}'`);
     } catch (error) {
@@ -2248,7 +2310,9 @@ export class McpClientManager {
         `Failed to reconnect to server '${serverName}': ${getErrorMessage(error)}`,
       );
     } finally {
-      this.isReconnecting.set(serverName, false);
+      if (isCurrentAttempt()) {
+        this.isReconnecting.delete(serverName);
+      }
     }
   }
 
@@ -3346,6 +3410,9 @@ export class McpClientManager {
           name,
           this.singleSessionConnectedKeyOf(name, config),
         );
+        if (this.healthConfig.autoReconnect) {
+          this.startHealthCheck(name);
+        }
         this.eventEmitter?.emit('mcp-client-update', this.clients);
         toolCount = this.toolRegistry.getToolsByServer(name).length;
       }

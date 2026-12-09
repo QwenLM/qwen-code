@@ -105,3 +105,10 @@ export function loadProjectMcpServers(
 
   return { servers, path: filePath, errors };
 }
+
+export function hasProjectMcpServerDefinition(
+  projectRoot: string,
+  serverName: string,
+): boolean {
+  return Object.hasOwn(loadProjectMcpServers(projectRoot).servers, serverName);
+}

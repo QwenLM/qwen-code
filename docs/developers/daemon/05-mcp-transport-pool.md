@@ -14,7 +14,7 @@ It is the main mechanism that prevents a multi-session daemon from forking one c
 - Reference-count sessions in a reverse index (`sessionToEntries`) so `releaseSession(sessionId)` is O(refs) rather than O(entries).
 - Restart entries on demand (`restartByName`) — single-entry returns `{restarted, durationMs}`, multi-entry returns `{entries: RestartResult[]}` (F2 multi-entry contract).
 - Drain the entire pool on daemon shutdown with a configurable timeout; refuse new acquires while draining.
-- Consult `WorkspaceMcpBudget` (see [`06-mcp-budget-guardrails.md`](./06-mcp-budget-guardrails.md)) on `acquire` to enforce per-name reservation caps; release the slot on entry close when no sibling entry holds the same name.
+- Consult `WorkspaceMcpBudget` (see [`06-mcp-budget-guardrails.md`](./06-mcp-budget-guardrails.md)) on `acquire` to enforce per-name reservation caps; release the slot on entry close when no sibling entry, in-flight spawn, or SDK holder needs the same name.
 - Produce per-session filtered tool/prompt snapshots via `SessionMcpView` so a discovery in one session does not register tools into other sessions.
 
 ## Architecture
@@ -227,7 +227,7 @@ sequenceDiagram
 - `drainDelayMs` (default 30s) is reset to cancellation on attach.
 - `maxIdleMs` (default 5 min) is **never** reset by attach/detach — it starts ticking at the FIRST idle and only stops when the entry actually closes or attaches before the deadline. Defense against thrashing clients.
 - `nextIndexByName` is monotonic. Old entries keep their assigned index even after newer ones appear, so dashboards reading `entryIndex` do not reshuffle.
-- Spawn failure releases the reserved budget slot (V21-4 — without this, a cold spawn that crashed mid-connect would leak the reservation forever).
+- Spawn failure releases the budget slot when no sibling entry, in-flight spawn, or SDK holder remains. This includes an `already_held` spawn if its original holder exited during the spawn.
 
 ## Dependencies
 

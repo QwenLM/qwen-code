@@ -9672,6 +9672,9 @@ export class Config {
   }
 
   private isMcpServerExcludedByConfig(serverName: string): boolean {
+    if (!isWildcardExemptFirstPartyMcpServer(serverName)) {
+      return matchesAnyServerPattern(serverName, this.excludedMcpServers);
+    }
     return isMcpServerExcludedForConfig(serverName, this.excludedMcpServers, {
       hasNonFirstPartyDefinition:
         this.hasNonFirstPartyMcpServerConfig(serverName),

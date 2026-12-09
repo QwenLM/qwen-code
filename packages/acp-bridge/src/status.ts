@@ -398,7 +398,6 @@ export type ServeMcpTransport =
 export interface ServeWorkspaceMcpServerStatus extends ServeStatusCell {
   kind: 'mcp_server';
   name: string;
-  firstPartyRuntime?: boolean;
   mcpStatus?: ServeMcpServerRuntimeStatus;
   transport: ServeMcpTransport;
   disabled: boolean;

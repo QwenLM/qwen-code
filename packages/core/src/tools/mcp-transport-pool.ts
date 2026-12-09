@@ -103,7 +103,7 @@ export interface McpTransportPoolOptions {
  * Lifecycle invariants:
  *   - Entries are eager: first `acquire` for a key spawns; subsequent acquires reuse
  *   - `spawnInFlight` dedupes concurrent acquires for the same key
- *   - Spawn failure releases the reserved budget slot
+ *   - Spawn failure releases the budget slot when no same-name holder remains
  *   - Drain timer cancelled on attach; restarted on last detach
  *   - `MAX_IDLE_MS` (5min default) hard cap survives drain/attach flap
  *   - Global `serverStatuses` Map written via aggregated status function
@@ -334,18 +334,6 @@ export class McpTransportPool {
     // both branches; refusal under enforce mode throws
     // BudgetExhaustedError so the caller's catch translates to
     // `refused_batch` in the snapshot.
-    //
-    // hoist `reservationResult` into outer scope so the catch blocks
-    // below can distinguish `'reserved'` (THIS acquire actually
-    // consumed a slot, must roll back on failure) from
-    // `'already_held'` (a same-name sibling held the slot, this
-    // acquire reserved nothing, must NOT release on failure). Pre-
-    // R24 the catches called `budget.release(serverName)` whenever
-    // `!hasNameSibling()` was true — a sibling concurrently evicted
-    // between this acquire's `tryReserve` and the catch would cause
-    // a phantom release of a slot this acquire never reserved,
-    // drifting the budget counter (false-positive
-    // `BudgetExhaustedError` refusals or under-counted over-spawn).
     let reservationResult: 'reserved' | 'already_held' | undefined;
     if (this.opts.budget !== undefined) {
       const reservation = this.opts.budget.tryReserve(serverName);
@@ -377,9 +365,6 @@ export class McpTransportPool {
           options?.shouldCommit,
         );
       } catch (err) {
-        // Only release if THIS acquire actually reserved a new slot.
-        // `'already_held'` means the sibling holds it; not ours to
-        // release.
         this.rollbackReservationOnSpawnFailure(reservationResult, serverName);
         throw err;
       }
@@ -409,17 +394,6 @@ export class McpTransportPool {
           this.spawnInFlight.delete(id);
         })
         .catch((err) => {
-          // roll back the slot reservation on
-          // spawn failure so a transient connect failure
-          // doesn't leak the slot until daemon restart.
-          //
-          // Contract (codified as `rollbackReservationOnSpawnFailure`
-          // helper): only release if THIS acquire actually
-          // reserved a new slot (`reservationResult === 'reserved'`).
-          // `'already_held'` means a sibling holds the slot — phantom-
-          // releasing here would decrement the counter if the sibling
-          // were concurrently evicted between `tryReserve` and this
-          // catch.
           this.rollbackReservationOnSpawnFailure(reservationResult, serverName);
           throw err;
         });
@@ -897,18 +871,8 @@ export class McpTransportPool {
   }
 
   /**
-   * Roll back THIS acquire's slot reservation on
-   * spawn failure. Used by both the unpooled-spawn catch and the
-   * pooled-spawn-in-flight catch — both decisions are identical:
-   *   - `'reserved'` → THIS acquire newly held the slot; release
-   *                        if no sibling holds it
-   *   - `'already_held'` → sibling holds it; never release here (the
-   *                        sibling's own onClosed / evictEntry will
-   *                        handle it). Pre-R24 the bare
-   *                        `!hasNameSibling()` check would phantom-
-   *                        release a slot this acquire never reserved
-   *                        when the sibling was concurrently evicted.
-   *   - `undefined` → no budget configured; nothing to do.
+   * The last holder releases the slot. An `already_held` spawn can inherit
+   * it if the original holder leaves while the spawn is in flight.
    */
   private rollbackReservationOnSpawnFailure(
     reservationResult: 'reserved' | 'already_held' | undefined,
@@ -916,7 +880,7 @@ export class McpTransportPool {
   ): void {
     if (
       this.opts.budget !== undefined &&
-      reservationResult === 'reserved' &&
+      reservationResult !== undefined &&
       !this.hasNameSibling(serverName) &&
       !hasSdkBudgetHolders(this.opts.budget, serverName)
     ) {
