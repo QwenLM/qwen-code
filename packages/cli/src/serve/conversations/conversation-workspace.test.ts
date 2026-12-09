@@ -26,7 +26,7 @@ import {
   revalidateConversationRoot,
 } from './conversation-workspace.js';
 import { ConversationDirectoryIdentityError } from '@qwen-code/serve/support/utils/conversation-directory-identity.js';
-import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 const plantOnExpectedInspect = vi.hoisted(() => ({ armed: false }));
 const enoentOnInspect = vi.hoisted(() => ({ armed: false }));

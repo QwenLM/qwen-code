@@ -531,7 +531,7 @@ describe('Desktop OSS mirror workflow', () => {
       'find . -maxdepth 1 -name "*-${suffix}.rpm" -print -quit',
     );
     expect(prepare).toContain(
-      'manifest_args=(--allow-missing-platform linux-aarch64)',
+      'manifest_args=(--allow-missing-platform linux-aarch64 --allow-missing-platform linux-aarch64-deb)',
     );
     // Pin the containment, not only the pieces: hoisting the tolerant
     // assignment into the unconditional declaration above the guard leaves
@@ -542,7 +542,7 @@ describe('Desktop OSS mirror workflow', () => {
     expect(prepare).toContain(
       'manifest_args=()\n' +
         `          if [ "$SOURCE" = 'release' ]; then\n` +
-        '            manifest_args=(--allow-missing-platform linux-aarch64)\n' +
+        '            manifest_args=(--allow-missing-platform linux-aarch64 --allow-missing-platform linux-aarch64-deb)\n' +
         '          fi',
     );
     // Pin the effect, not only the pieces: the declaration and the `if` guard
