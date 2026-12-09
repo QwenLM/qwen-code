@@ -717,6 +717,21 @@ function sharedActionsRepoPrefix(
   return prefix;
 }
 
+// The final tie-break shared by every selection path: a same-repo Actions job
+// ID when the pool shares one repo prefix, otherwise the later rollup position.
+// `sharedRepoPrefix` is only defined when every entry carries a job reference,
+// so the non-null assertions below are guarded by that contract.
+function compareByJobIdThenIndex(
+  a: IndexedRollupEntry,
+  b: IndexedRollupEntry,
+  sharedRepoPrefix: string | undefined,
+): number {
+  if (sharedRepoPrefix !== undefined && a.jobRef!.jobId !== b.jobRef!.jobId) {
+    return a.jobRef!.jobId > b.jobRef!.jobId ? 1 : -1;
+  }
+  return a.index - b.index;
+}
+
 function compareDatedRollupEntries(
   a: IndexedRollupEntry,
   b: IndexedRollupEntry,
@@ -734,10 +749,7 @@ function compareDatedRollupEntries(
   const aDone = a.done ?? -Infinity;
   const bDone = b.done ?? -Infinity;
   if (aDone !== bDone) return aDone > bDone ? 1 : -1;
-  if (sharedRepoPrefix !== undefined && a.jobRef!.jobId !== b.jobRef!.jobId) {
-    return a.jobRef!.jobId > b.jobRef!.jobId ? 1 : -1;
-  }
-  return a.index - b.index;
+  return compareByJobIdThenIndex(a, b, sharedRepoPrefix);
 }
 
 function selectLatestRollupEntry(
@@ -768,11 +780,7 @@ function selectLatestRollupEntry(
     let best = undated[0]!;
     for (let i = 1; i < undated.length; i += 1) {
       const cand = undated[i]!;
-      const wins =
-        repoPrefix !== undefined && cand.jobRef!.jobId !== best.jobRef!.jobId
-          ? cand.jobRef!.jobId > best.jobRef!.jobId
-          : cand.index > best.index;
-      if (wins) best = cand;
+      if (compareByJobIdThenIndex(cand, best, repoPrefix) > 0) best = cand;
     }
     return best.entry;
   }
@@ -814,9 +822,7 @@ function selectLatestRollupEntry(
         item.jobRef.repoPrefix === datedRepoPrefix &&
         item.jobRef.jobId > maxDatedJobId &&
         (bestNewerJob === undefined ||
-          item.jobRef.jobId > bestNewerJob.jobRef!.jobId ||
-          (item.jobRef.jobId === bestNewerJob.jobRef!.jobId &&
-            item.index > bestNewerJob.index))
+          compareByJobIdThenIndex(item, bestNewerJob, datedRepoPrefix) > 0)
       ) {
         bestNewerJob = item;
       }
