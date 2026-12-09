@@ -42,9 +42,10 @@ kebab-case：它们正是为其他 CLI agent 编写的样式文件已经在用�
   `any configured root`。`homeDirOrEmpty()` 把根本读不出来的 home 目录
   （`os.homedir()` 抛错）视为缺失，因此**绝对路径** `QWEN_HOME` 下的 catalog 会
   降级到它仍能读到的样式，而不是抛错，并经与跳过文件相同的 debug 日志报告被丢弃
-  的根。该守卫只覆盖第二个 confine 根：样式目录
-  更早经 `Storage` 解析，而那里对 `os.homedir()` 的读取没有守卫，因此未设置或
-  写作 `~/...` 的 `QWEN_HOME` 仍会在那里抛错——波浪号写法要展开的正是那个读不出来
+  的根。该守卫只覆盖第二个 confine 根：更早的 `os.homedir()` 读取都没有守卫——
+  `QWEN_HOME` 未设置时是 `Storage.getGlobalQwenDir()` 与
+  `getUserOutputStylesRoot()`，写作 `~/...` 时是 `Storage.resolvePath()`——因此这些
+  配置仍会在到达该守卫之前抛错。波浪号写法要展开的正是那个读不出来
   的 home，所以在本根上加任何守卫都救不回这一路。project 级保持单根。迁移后的
   `QWEN_HOME` 应当仅由该用户可写：在共享或系统目录上，任何能写该目录的人都能指名
   调用用户 home 内的文件，而其正文会送达模型。

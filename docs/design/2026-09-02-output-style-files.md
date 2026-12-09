@@ -53,13 +53,15 @@ works in both.
   absent, so a catalog under an **absolute** `QWEN_HOME` degrades to the styles
   it can still read instead of throwing, and reports the dropped root through
   the same debug log a skipped file uses. That guard covers the second confine
-  root only: the styles directory is resolved earlier through `Storage`, which
-  reads `os.homedir()` unguarded, so an unset or `~/...` `QWEN_HOME` still
-  throws there — a tilde spelling expands through the very home that cannot be
-  read, so no guard on this root can recover it. The project level keeps its
-  single root. A relocated `QWEN_HOME` should stay exclusively user-writable:
-  on a shared or system directory, whoever can write there can name a file in
-  the invoking user's home, and its body reaches the model.
+  root only: earlier `os.homedir()` reads are unguarded —
+  `Storage.getGlobalQwenDir()` and `getUserOutputStylesRoot()` when `QWEN_HOME`
+  is unset, `Storage.resolvePath()` for a `~/...` spelling — so those
+  configurations still throw before the guard is reached. A tilde spelling
+  expands through the very home that cannot be read, so no guard on this root
+  can recover it. The project level keeps its single root. A relocated
+  `QWEN_HOME` should stay exclusively user-writable: on a shared or system
+  directory, whoever can write there can name a file in the invoking user's
+  home, and its body reaches the model.
 - **`--bare` and `--safe-mode` keep the built-ins.** Both modes already ignore
   the setting and refuse `/output-style`; the catalog is never read there, so a
   broken file cannot affect a diagnostic run.

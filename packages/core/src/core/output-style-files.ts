@@ -456,10 +456,11 @@ export function getUserOutputStylesRoot(): string {
  * expresses as an empty root.
  *
  * This guards the catalog's second confine root only, so it degrades the
- * catalog for an absolute `QWEN_HOME`. The styles directory is resolved before
- * it, through `Storage`, which reads `os.homedir()` unguarded: with `QWEN_HOME`
- * unset, or spelled `~/...` (which expands through that same unreadable home),
- * that earlier read still throws.
+ * catalog for an absolute `QWEN_HOME`. Earlier `os.homedir()` reads are
+ * unguarded -- `Storage.getGlobalQwenDir()` and `getUserOutputStylesRoot()`
+ * when `QWEN_HOME` is unset, `Storage.resolvePath()` for a `~/...` spelling,
+ * which expands through that same unreadable home -- so those configurations
+ * still throw before this guard is reached.
  */
 function homeDirOrEmpty(): string {
   try {
