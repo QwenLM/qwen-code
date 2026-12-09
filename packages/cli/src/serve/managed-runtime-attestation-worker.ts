@@ -36,7 +36,9 @@ import {
 } from './managed-runtime-ledger.js';
 import type { ManagedSshRuntime } from './managed-runtime-ssh-worker.js';
 import {
+  EXTERNAL_SHELL_CAPABILITY_DIGEST,
   isWorkspaceToolCapability,
+  MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
 } from './managed-workspace-activation.js';
 import { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
@@ -429,16 +431,23 @@ export async function startManagedRuntimeAttestationWorker(
   server.headersTimeout = 5_000;
   server.requestTimeout = 5_000;
   server.keepAliveTimeout = 1_000;
-  const terminals =
-    boot.capabilityDigest === MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST
-      ? new ManagedRuntimeTerminals(
-          boot,
-          boot.version === 2 ? boot.mountRoot : boot.workspaceCwd,
-          process.env,
-        )
-      : undefined;
+  const interactiveTerminal =
+    boot.capabilityDigest === MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST;
+  const admitsUserShell =
+    interactiveTerminal ||
+    boot.capabilityDigest === EXTERNAL_SHELL_CAPABILITY_DIGEST ||
+    boot.capabilityDigest === MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+  const terminals = admitsUserShell
+    ? new ManagedRuntimeTerminals(
+        boot,
+        boot.version === 2 ? boot.mountRoot : boot.workspaceCwd,
+        process.env,
+      )
+    : undefined;
   if (terminals) {
-    terminals.register(server);
+    if (interactiveTerminal) {
+      terminals.register(server);
+    }
     registerManagedTerminalRoutes(app, boot, terminals);
     registerManagedUserShellRoutes(app, boot, terminals);
   }
