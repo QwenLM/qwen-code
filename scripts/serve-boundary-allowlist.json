@@ -72,6 +72,7 @@
     "packages/cli/src/utils/jsonc-editor.ts",
     "packages/cli/src/utils/managed-npm-update.ts",
     "packages/cli/src/utils/modelConfigUtils.ts",
+    "packages/cli/src/utils/path-containment.ts",
     "packages/cli/src/utils/processUtils.ts",
     "packages/cli/src/utils/stdioHelpers.ts",
     "packages/cli/src/utils/version.ts"
