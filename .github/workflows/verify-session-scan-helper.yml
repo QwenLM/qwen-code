@@ -585,7 +585,8 @@ jobs:
               // project-export parity: active-chain projection, internal-system exclusion
               // (including microcompaction and the has-message conjunct), parent stitching,
               // index-0 retention, payload/message retention, the full header shape, and every
-              // fail-closed / bound status frame including the at-limit and matching-expectation edges.
+              // fail-closed and bound status frames enumerated below, plus the at-limit and
+              // matching-expectation edges.
               const peFile = path.join(tmp, "export-transcript.jsonl");
               // Default timestamp is deliberately later than the one on e0 so firstTimestamp is
               // distinguishable from the leaf timestamp; e2/e-notif carry the stripped keys so those
@@ -637,12 +638,42 @@ jobs:
               assert.equal(peRecs[3].parentUuid, "e2", "a kept internal record stays in the parent chain");
               assert.equal(peRecs[4].parentUuid, "e-cmp");
               assert.deepEqual(peRecs[2].backgroundTurn, { turnId: "bg-1" });
+              // Retain side: the consumer needs type/sessionId/timestamp to keep a record at all.
+              for (const [i, r] of peRecs.entries()) {
+                assert.equal(typeof r.type, "string", `type must survive on record ${i}`);
+                assert.equal(r.sessionId, id1, `sessionId must survive on record ${i}`);
+                assert.equal(typeof r.timestamp, "string", `timestamp must survive on record ${i}`);
+              }
+              assert.equal(peRecs[1].type, "user");
+              assert.equal(peRecs[2].type, "assistant");
+              assert.equal(peRecs[4].type, "system");
+              assert.equal(peRecs[0].timestamp, "2026-12-03T00:00:00.000Z");
+              assert.equal(peRecs[4].timestamp, "2026-12-03T00:00:08.000Z");
               assert.deepEqual(peRecs[4].systemPayload, { displayText: "done" }, "kept system records must retain their payload");
               // message is the primary payload and survives only via the catch-all arm.
               assert.deepEqual(peRecs[1].message, { role: "user", parts: [{ text: "hello 🚀" }] }, "user message payload must survive projection");
               assert.deepEqual(peRecs[2].message, { role: "model", parts: [{ text: "world" }] }, "assistant message payload must survive projection");
               assert.deepEqual(peRecs[3].message, { role: "user", parts: [{ text: "kept" }] }, "the message that kept an internal record must survive");
 
+              // A droppable-internal subtype whose timestamp is present but malformed must be kept
+              // verbatim: the timestamp_valid_or_absent conjunct is what keeps it.
+              const peBadTsFile = path.join(tmp, "export-bad-timestamp.jsonl");
+              fs.writeFileSync(peBadTsFile, [
+                peRec({ uuid: "t0", parentUuid: null, timestamp: "2026-12-03T00:00:00.000Z", type: "user", message: { role: "user", parts: [{ text: "before" }] } }),
+                peRec({ uuid: "t1", parentUuid: "t0", timestamp: "2026-12-03 00:00:04", type: "system", subtype: "ui_telemetry", systemPayload: { uiEvent: { "event.name": "badts" } } }),
+                peRec({ uuid: "t2", parentUuid: "t1", timestamp: "2026-12-03T00:00:05.000Z", type: "user", message: { role: "user", parts: [{ text: "after" }] } }),
+              ].join("\n") + "\n");
+              const peBadTsArgs = ["project-export", peBadTsFile, "--expected-session-id", id1];
+              const peBadTsC = runHelper(committed, peBadTsArgs, { encoding: "utf8", timeout: helperTimeout });
+              const peBadTsR = runHelper(rebuilt, peBadTsArgs, { encoding: "utf8", timeout: helperTimeout });
+              assert.equal(peBadTsC, peBadTsR, "committed and rebuilt malformed-timestamp project-export outputs differ");
+              const peBadTsFrames = peBadTsC.trimEnd().split("\n");
+              assert.equal(JSON.parse(peBadTsFrames[0].slice(2)).excludedInternalSystemCount, 0, "a malformed-timestamp internal record must not be excluded");
+              const peBadTsRecs = peBadTsFrames.slice(1, -1).map((f) => JSON.parse(f.slice(2)));
+              assert.deepEqual(peBadTsRecs.map((r) => r.uuid), ["t0", "t1", "t2"], "the malformed-timestamp record must be kept verbatim");
+              assert.deepEqual(peBadTsRecs[1].systemPayload, { uiEvent: { "event.name": "badts" } }, "kept malformed-timestamp record must retain its payload");
+              assert.equal(peBadTsRecs[2].parentUuid, "t1", "the chain must not be re-stitched around a kept record");
+              
               // Index 0 whose subtype is KEPT (not droppable): its payload must survive, so the
               // is_droppable_internal_system conjunct of the strip arm is actually exercised.
               const peKeepFile = path.join(tmp, "export-kept-root.jsonl");
@@ -683,6 +714,21 @@ jobs:
               peShape("toolarge", peOne + "\n", ["--max-bytes", "10"], { status: "too_large", measuredBytes: Buffer.byteLength(peOne + "\n") });
               peShape("linetoolarge", peOne + "\n", ["--max-line-bytes", "16"], { status: "line_too_large", measuredBytes: Buffer.byteLength(peOne) });
               peShape("changed", peOne + "\n", ["--expected-size", "999999"], { status: "changed" });
+              peShape("empty", "", [], { status: "empty" });
+              peShape("unknowntype", peRec({ uuid: "u1", parentUuid: null, type: "bogus_type" }) + "\n", [], { status: "fallback", reason: "unknown_type" });
+              peShape("mixedsid", peOne + "\n" + peRec({ uuid: "u2", parentUuid: "u1", type: "user", sessionId: "11111111-1111-4111-8111-111111111999" }) + "\n", [], { status: "fallback", reason: "mixed_session_ids" });
+              peShape("cycle", peRec({ uuid: "c1", parentUuid: "c2", type: "user" }) + "\n" + peRec({ uuid: "c2", parentUuid: "c1", type: "user" }) + "\n", [], { status: "fallback", reason: "parent_cycle" });
+              peShape("badcwd", peRec({ uuid: "u1", parentUuid: null, type: "user", cwd: 123 }) + "\n", [], { status: "fallback", reason: "invalid_first_cwd" });
+              peShape("nots", peRec({ uuid: "u1", parentUuid: null, type: "user", timestamp: undefined }) + "\n", [], { status: "fallback", reason: "missing_first_timestamp" });
+              const peBadIdent = "{\"uuid\":\"\\ud800\",\"parentUuid\":null,\"sessionId\":\"" + id1 + "\",\"timestamp\":\"2026-12-03T00:00:09.000Z\",\"type\":\"user\"}";
+              peShape("badident", peBadIdent + "\n", [], { status: "fallback", reason: "invalid_identity" });
+              const peUtf8File = path.join(tmp, "pe-invalid-utf8.jsonl");
+              fs.writeFileSync(peUtf8File, Buffer.from([0x7b, 0x22, 0x75, 0x75, 0x69, 0x64, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d, 0x0a]));
+              const peUtf8Args = ["project-export", peUtf8File, "--expected-session-id", id1];
+              const peUtf8C = runHelper(committed, peUtf8Args, { encoding: "utf8", timeout: helperTimeout });
+              const peUtf8R = runHelper(rebuilt, peUtf8Args, { encoding: "utf8", timeout: helperTimeout });
+              assert.equal(peUtf8C, peUtf8R, "committed and rebuilt invalid-utf8 project-export outputs differ");
+              assert.deepEqual(JSON.parse(peUtf8C.slice(2)), { status: "fallback", reason: "invalid_utf8" }, "invalid UTF-8 must fail closed");
 
               // Both byte bounds are strict >, so a transcript exactly at each limit must still export.
               const peEdgeFile = path.join(tmp, "pe-edge.jsonl");
@@ -692,6 +738,8 @@ jobs:
               const peEdgeR = runHelper(rebuilt, peEdgeArgs, { encoding: "utf8", timeout: helperTimeout });
               assert.equal(peEdgeC, peEdgeR, "committed and rebuilt at-limit project-export outputs differ");
               assert.ok(peEdgeC.startsWith("h\t"), "transcript exactly at both byte limits must still export");
+              // peOne carries no cwd, so this pins the null arm of firstCwd (not "" and not omitted).
+              assert.equal(JSON.parse(peEdgeC.split("\n")[0].slice(2)).firstCwd, null, "header firstCwd must be null when the first record has no cwd");
               assert.equal(peEdgeC.trimEnd().split("\n").pop(), "t\t{\"status\":\"ok\"}", "at-limit export must finish ok");
 
               // dev/ino/size are compared independently: each mismatch case isolates one field, and a
@@ -723,7 +771,7 @@ jobs:
               const peLinkR = runHelper(rebuilt, peLinkArgs, { encoding: "utf8", timeout: helperTimeout });
               assert.equal(peLinkC, peLinkR, "committed and rebuilt project-export symlink outputs differ");
               assert.ok(peLinkC.startsWith("s\t"), "symlinked transcript must emit a status frame");
-              assert.equal(JSON.parse(peLinkC.slice(2)).status, "fallback", "symlinked transcript must fall back, not be read");
+              assert.deepEqual(JSON.parse(peLinkC.slice(2)), { status: "fallback", reason: "not_regular" }, "symlinked transcript must fall back as not_regular, not be read");
 
               // scan-prompt-time parity: active-chain/rewind/reanchor, offset normalization, SHA-256, Bloom, managed/empty/mismatch/fallback/symlink/FIFO, budgets, and >=4 MiB MT parity
               const ptDir = path.join(tmp, "pt-chats");
