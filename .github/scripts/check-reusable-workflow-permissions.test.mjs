@@ -410,6 +410,25 @@ function checkReusableWorkflowPermissions(dir) {
   return { checked, skipped, errors };
 }
 
+// Independent enumeration of local reusable callers, computed separately from
+// the sweep loop: a caller the sweep silently skips leaves `checked` shorter
+// than this count and fails the assertion below. Reusing the parser keeps the
+// count consistent for quoted `uses` keys and `uses`-shaped block-scalar lines.
+function countLocalReusableWorkflowCalls(dir) {
+  let count = 0;
+  for (const file of readdirSync(dir).sort()) {
+    if (!/\.ya?ml$/.test(file)) continue;
+    const parsed = parseWorkflowPermissions(
+      readFileSync(join(dir, file), 'utf8'),
+      file,
+    );
+    for (const job of parsed.jobs.values()) {
+      if (job.uses && job.uses.startsWith('./.github/workflows/')) count++;
+    }
+  }
+  return count;
+}
+
 describe('reusable workflow permissions contract', () => {
   it('ensures every local reusable workflow caller grants a superset of callee permissions', () => {
     const { checked, skipped, errors } =
@@ -424,13 +443,11 @@ describe('reusable workflow permissions contract', () => {
       ),
       'expected release.yml -> audio-capture-prebuilds.yml call to be checked',
     );
-    // The parser fails closed on every workflow shape it cannot model (each
-    // fail-closed branch is pinned by a fixture below), so a local reusable
-    // caller can only be parsed or throw — never silently dropped. `skipped`
-    // is therefore the complete population guard: an empty `skipped` means the
-    // parser-recognized caller set is exactly the `checked` set. A separate
-    // population count would have to reuse the same parser and could not
-    // detect an omission the parser itself makes.
+    assert.equal(
+      checked.length,
+      countLocalReusableWorkflowCalls(workflowsDir),
+      'the sweep must visit every local reusable workflow caller; a shorter checked list means a caller was silently dropped',
+    );
     assert.deepEqual(
       skipped,
       [],
@@ -439,7 +456,7 @@ describe('reusable workflow permissions contract', () => {
     assert.deepEqual(errors, []);
   });
 
-  it('checks a quoted uses mapping key like an unquoted one', (t) => {
+  it('counts and checks a quoted uses mapping key identically to an unquoted one', (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-quoted-uses-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     writeFileSync(
@@ -465,6 +482,11 @@ describe('reusable workflow permissions contract', () => {
         '    "uses": ./.github/workflows/callee.yml',
       ].join('\n') + '\n',
     );
+    assert.equal(
+      countLocalReusableWorkflowCalls(dir),
+      1,
+      'the coverage counter must recognize a quoted uses mapping key',
+    );
     const { checked, skipped, errors } = checkReusableWorkflowPermissions(dir);
     assert.deepEqual(errors, []);
     assert.ok(
@@ -472,6 +494,65 @@ describe('reusable workflow permissions contract', () => {
       'expected the quoted-uses caller to be checked',
     );
     assert.deepEqual(skipped, []);
+  });
+
+  it('does not count uses references inside block scalar step content', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-block-scalar-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - run: |',
+        '          echo "uses: ./.github/workflows/callee.yml"',
+        '          uses: ./.github/workflows/callee.yml',
+      ].join('\n') + '\n',
+    );
+    assert.equal(
+      countLocalReusableWorkflowCalls(dir),
+      0,
+      'the coverage counter must ignore uses-shaped lines inside block scalars',
+    );
+  });
+
+  it('skips uses-shaped content inside a job-level block scalar without dropping the real caller', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-job-block-scalar-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'leaf.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'jobs:',
+        '  gate:',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-latest',
+        '    name: |',
+        '      uses: ./.github/workflows/leaf.yml',
+        '      permissions: write-all',
+        '    permissions:',
+        '      contents: read',
+        '    uses: ./.github/workflows/leaf.yml',
+      ].join('\n') + '\n',
+    );
+    const { checked, skipped, errors } = checkReusableWorkflowPermissions(dir);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(skipped, []);
+    assert.deepEqual(checked, ['caller.yml:build->leaf.yml']);
   });
 
   it('catches the #19687/#19721 startup_failure when a caller omits a permission added to the callee', (t) => {
@@ -1134,6 +1215,44 @@ describe('reusable workflow permissions contract', () => {
           'jobs:',
           '  caller:',
           "    &a 'permissions':",
+          '      contents: none',
+          '    uses: ./.github/workflows/leaf.yml',
+        ],
+      },
+      {
+        label: 'tagged_double_quoted_jobs_key',
+        caller: [
+          'on:',
+          '  push:',
+          '!!str "jobs":',
+          '  caller:',
+          '    permissions:',
+          '      contents: read',
+          '    uses: ./.github/workflows/leaf.yml',
+        ],
+      },
+      {
+        label: 'tagged_double_quoted_uses_key',
+        caller: [
+          'on:',
+          '  push:',
+          'jobs:',
+          '  caller:',
+          '    permissions:',
+          '      contents: read',
+          '    !!str "uses": ./.github/workflows/leaf.yml',
+        ],
+      },
+      {
+        label: 'tagged_double_quoted_permissions_key',
+        caller: [
+          'on:',
+          '  push:',
+          'permissions:',
+          '  contents: write',
+          'jobs:',
+          '  caller:',
+          '    !!str "permissions":',
           '      contents: none',
           '    uses: ./.github/workflows/leaf.yml',
         ],
