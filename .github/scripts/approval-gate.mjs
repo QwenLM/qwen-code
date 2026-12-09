@@ -242,7 +242,7 @@ export function changesSignal(files) {
   );
 }
 
-function defaultGh(args, token = process.env.GH_TOKEN) {
+export function defaultGh(args, token = process.env.GH_TOKEN) {
   const env = { ...process.env };
   if (token !== undefined) env.GH_TOKEN = token;
   const output = execFileSync('gh', args, {
@@ -250,10 +250,12 @@ function defaultGh(args, token = process.env.GH_TOKEN) {
     maxBuffer: 1 << 26,
     env,
   });
-  // Preserve leading/trailing whitespace on raw unified diffs so last-line
-  // whitespace edits cannot collapse under `.trim()`.
+  // Strip only the transport newline on raw unified diffs. The final `\r` of
+  // a CRLF content line belongs to the diff, not to the transport, so it must
+  // survive verbatim into `canonicalDiffHash`, where a final-line LF and CRLF
+  // stay distinguishable. Trailing spaces/tabs are likewise preserved.
   if (args.includes('Accept: application/vnd.github.v3.diff')) {
-    return output.replace(/\r?\n$/, '');
+    return output.replace(/\n$/, '');
   }
   return output.trim();
 }

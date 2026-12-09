@@ -19,6 +19,7 @@ import {
   approvers,
   canonicalDiffHash,
   changesSignal,
+  defaultGh,
   evaluate,
   isExcludedBot,
   parseSignalTitle,
@@ -1294,6 +1295,50 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
     assert.ok(lf);
     assert.ok(crlf);
     assert.notEqual(lf, crlf);
+  });
+
+  it('strips only the transport newline from raw compare output, preserving a final-line CRLF content byte', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'approval-gate-gh-'));
+    const rawDiff =
+      'diff --git a/src/greet.ts b/src/greet.ts\n' +
+      'index 1111111..2222222 100644\n' +
+      '--- a/src/greet.ts\n' +
+      '+++ b/src/greet.ts\n' +
+      '@@ -1,2 +1,2 @@\n' +
+      '-old\n' +
+      '+new\r\n';
+    const stubScript = join(dir, 'gh-stub.mjs');
+    writeFileSync(
+      stubScript,
+      `process.stdout.write(${JSON.stringify(rawDiff)});\n`,
+    );
+    const shQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+    const ghBin = join(dir, 'gh');
+    writeFileSync(
+      ghBin,
+      `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(stubScript)} "$@"\n`,
+    );
+    chmodSync(ghBin, 0o755);
+
+    const prevPath = process.env.PATH;
+    try {
+      process.env.PATH = `${dir}${delimiter}${prevPath ?? ''}`;
+      const output = defaultGh(
+        [
+          'api',
+          '-H',
+          'Accept: application/vnd.github.v3.diff',
+          'repos/QwenLM/qwen-code/compare/aaaa...bbbb',
+        ],
+        'wf-token',
+      );
+      // Only the transport `\n` is stripped; the CRLF content byte survives
+      // verbatim into the hash, keeping a final-line LF and CRLF distinct.
+      assert.ok(output.endsWith('+new\r'), JSON.stringify(output));
+      assert.ok(!output.endsWith('\n'));
+    } finally {
+      process.env.PATH = prevPath;
+    }
   });
 
   it('selects only non-author, non-bot latest APPROVED reviews with valid commit SHA and submitted_at', () => {
