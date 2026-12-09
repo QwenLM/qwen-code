@@ -776,5 +776,33 @@ describe(
       expect(result.exitCode).toBe(TERMINAL_RELEASE_EXIT_CODE);
       expect(result.output).toContain('terminate-marker');
     });
+
+    it('preserves produced output when the worker disposes a live command', async () => {
+      await start();
+      const id = commandId();
+      const registry = (
+        terminals as unknown as { registry: WebTerminalRegistry }
+      ).registry;
+      const run = terminals!.runCommand(
+        'session-a',
+        id,
+        '.',
+        'echo dispose-marker; sleep 30',
+        new AbortController().signal,
+      );
+      await vi.waitFor(
+        () => {
+          expect(registry.readSnapshot(id)?.output).toContain('dispose-marker');
+        },
+        { timeout: WAIT_TIMEOUT_MS },
+      );
+      // The worker close path releases every live session without the
+      // terminate/abort capture; it must replay the buffered output instead
+      // of an empty body.
+      terminals!.dispose();
+      const result = await run;
+      expect(result.exitCode).toBe(TERMINAL_RELEASE_EXIT_CODE);
+      expect(result.output).toContain('dispose-marker');
+    });
   },
 );

@@ -564,6 +564,13 @@ export class ManagedRuntimeTerminals {
   /** Kills every terminal; used by the worker close path. */
   dispose(): void {
     this.disposed = true;
+    // registry.dispose() releases every live session before the awaiting
+    // runCommand continuation reads its snapshot, so capture the buffered
+    // output first (mirrors the terminate and abort handlers).
+    for (const [id, state] of this.commands) {
+      if (state.exitCode === undefined)
+        state.output ??= this.registry.readSnapshot(id)?.output;
+    }
     this.registry.dispose();
     this.owners.clear();
     this.commands.clear();
