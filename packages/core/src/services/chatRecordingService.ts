@@ -8,7 +8,6 @@ import { userPromptTimestamp } from './last-user-prompt-time.js';
 import { shellResultText } from '../utils/shell-result.js';
 import type { SessionSourcesSnapshot } from './session-sources.js';
 import type { GeneratedUiStateRecordPayload } from './generated-ui-state.js';
-import type { ContentBlock } from '@agentclientprotocol/sdk';
 
 import { type Config } from '../config/config.js';
 import type { ToolLifecycleRecord } from '../telemetry/tool-lifecycle.js';
@@ -34,7 +33,10 @@ import {
   isManagedExecutionTranscriptSync,
   readManagedExecutionEvidenceSync,
 } from '../utils/sessionStorageUtils.js';
-import { withoutCompactionTranscriptHint } from './compaction-transcript-hint.js';
+import {
+  collectMicrocompactionEdits,
+  type MicrocompactionEdit,
+} from './microcompaction/microcompact.js';
 import {
   SessionExecutionEngineError,
   type SessionExecutionEngine,
@@ -66,6 +68,7 @@ import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import { modPromptTitleKey, tryGenerateSessionTitle } from './sessionTitle.js';
 import {
+  firstPromptLabelText,
   readSessionTitleSidecar,
   sessionTitleSidecarPath,
   truncateTitleForList,
@@ -123,11 +126,9 @@ import {
   prepareTranscriptRecords,
 } from '../utils/transcript-records.js';
 import {
-  getApiHistoryPromptId,
-  isApiHistoryDirectoryContext,
-} from '../utils/api-history-metadata.js';
-import { getStartupContextLength } from '../core/environmentContext.js';
-import { getRecordRewindId } from './session-api-history.js';
+  buildChatCompressionRecordPayload,
+  getRecordRewindId,
+} from './session-api-history.js';
 import {
   collectSessionTurnState,
   computeInitialTurnFromHistory,
@@ -170,6 +171,22 @@ import {
   type BranchPoint,
   type BranchToolCallIdentity,
 } from './branch-points.js';
+import type {
+  AtCommandRecordPayload,
+  MidTurnUserMessageRecordPayload,
+  SlashCommandRecordPayload,
+  UserPromptAttachmentReference,
+  UserPromptRecordPayload,
+} from './user-input-record-payloads.js';
+
+export type {
+  AtCommandRecordPayload,
+  MidTurnUserMessageRecordPayload,
+  SlashCommandRecordPayload,
+  UserPromptAttachmentReference,
+  UserPromptRecordPayload,
+} from './user-input-record-payloads.js';
+
 const debugLogger = createDebugLogger('CHAT_RECORDING');
 
 /**
@@ -389,27 +406,6 @@ function titleText(record: ChatRecord): string | null | undefined {
     ?.displayText;
 }
 
-/**
- * The label a transcript's first user turn supports, under the same policy
- * the list reader uses to derive that label from an intact transcript: an
- * explicitly empty `displayText` projection offers nothing and lets a later
- * prompt label the session, a record without a projection falls back to its
- * own text parts, and a Mod-submitted prompt is not filtered out (the reader
- * does not filter it either). Both sidecar writers go through this one
- * function so a live write and a resume seed cannot disagree.
- */
-function firstPromptLabelText(record: ChatRecord): string | undefined {
-  const payload = record.systemPayload as UserPromptRecordPayload | undefined;
-  if (payload?.displayText !== undefined) {
-    return payload.displayText.trim() || undefined;
-  }
-  return (
-    record.message?.parts
-      ?.find((part): part is { text: string } => 'text' in part)
-      ?.text?.trim() || undefined
-  );
-}
-
 function copyGoalContext(goalContext: GoalTurnPermit): GoalTurnPermit {
   return {
     goalId: goalContext.goalId,
@@ -485,14 +481,17 @@ export interface ChatRecord extends TelemetryDeletionIds {
   /** Optional subtype for distinguishing non-standard records */
   subtype?:
     | 'chat_compression'
+    | 'microcompaction'
     | 'memory_catalog_snapshot'
     | 'permission_context_snapshot'
     | 'slash_command'
+    | 'session_clear'
     | 'ui_telemetry'
     | 'at_command'
     | 'attribution_snapshot'
     | 'notification'
     | 'background_task_completed'
+    | 'background_notification_delivery'
     | 'cron'
     | 'mid_turn_user_message'
     | 'custom_title'
@@ -565,6 +564,8 @@ export interface ChatRecord extends TelemetryDeletionIds {
    * Pinned by the cap-refusal case in `client.test.ts`.
    */
   deliveredTurn?: boolean;
+  /** A daemon ACP notification saved before it joins a model turn. */
+  notificationAwaitingDelivery?: true;
   /**
    * Marks a `subtype: 'notification'` record that is really a Teammate turn
    * (the leader receiving a teammate message). Teammate envelopes record like
@@ -623,6 +624,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
    */
   systemPayload?:
     | ChatCompressionRecordPayload
+    | MicrocompactionRecordPayload
     | SlashCommandRecordPayload
     | UiTelemetryRecordPayload
     | AtCommandRecordPayload
@@ -635,7 +637,9 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | SessionApprovalModeRecordPayload
     | SessionWorkflowModeRecordPayload
     | NotificationRecordPayload
+    | BackgroundNotificationDeliveryRecordPayload
     | UserPromptRecordPayload
+    | MidTurnUserMessageRecordPayload
     | RewindRecordPayload
     | AgentBootstrapRecordPayload
     | AgentRetryRecordPayload
@@ -712,32 +716,8 @@ export interface NotificationRecordPayload {
   };
 }
 
-export interface UserPromptRecordPayload {
-  /**
-   * Core/headless: submitted projection, otherwise expanded pre-hook text.
-   * ACP: display projection or raw request text before expansion. ACP omits
-   * this payload when no projection, references, or input annotations exist.
-   */
-  displayText: string;
-  /** Sanitized hook context duplicated from the tagged model-bound part. */
-  hookContext: string;
-  /** The Mod that submitted the prompt; the record's provenance says so too. */
-  mod?: string;
-  /** The Mod sent the prompt as the person's own words, so it is unframed. */
-  asUser?: true;
-  /** UI-only annotations; interpreted by transcript consumers, not the model. */
-  inputAnnotations?: unknown[];
-  /** Daemon-owned attachment references used to restore prompt previews. */
-  attachmentReferences?: UserPromptAttachmentReference[];
-  /** Original ACP resource references, independent of model-input expansion. */
-  resourceLinks?: Array<Extract<ContentBlock, { type: 'resource_link' }>>;
-}
-
-export interface UserPromptAttachmentReference {
-  type: 'image' | 'resource';
-  attachmentId: string;
-  mimeType: string;
-  size: number;
+export interface BackgroundNotificationDeliveryRecordPayload {
+  taskId: string;
 }
 
 export interface AgentBootstrapRecordPayload {
@@ -806,41 +786,12 @@ export interface ChatCompressionRecordPayload {
   completedToolCallIds?: string[];
 }
 
+export interface MicrocompactionRecordPayload {
+  edits: MicrocompactionEdit[];
+}
+
 export interface GoalTurnEndRecordPayload {
   toolCallId: string;
-}
-
-export interface SlashCommandRecordPayload {
-  /** Whether this record represents the invocation or the resulting output. */
-  phase: 'invocation' | 'result';
-  /** Raw user-entered slash command (e.g., "/about"). */
-  rawCommand: string;
-  /** Whether the visible slash-command invocation reached model history. */
-  sentToModel?: boolean;
-  /**
-   * Whether the UI intentionally hid this invocation from visible history,
-   * so resume/preview reconstruction skips the user row as well.
-   */
-  hiddenInvocation?: boolean;
-  /**
-   * History items the UI displayed for this command, in the same shape used by
-   * the CLI (without IDs). Stored as plain objects for replay on resume.
-   */
-  outputHistoryItems?: Array<Record<string, unknown>>;
-}
-
-/**
- * Stored payload for @-command replay.
- */
-export interface AtCommandRecordPayload {
-  /** Files that were read for this @-command. */
-  filesRead: string[];
-  /** Status for UI reconstruction. */
-  status: 'success' | 'error';
-  /** Optional result message for UI reconstruction. */
-  message?: string;
-  /** Raw user-entered @-command query (optional for legacy records). */
-  userText?: string;
 }
 
 /**
@@ -1584,12 +1535,12 @@ export class ChatRecordingService {
 
   private ensureChatsDir(): string {
     const chatsDir = path.join(this.config.storage.getProjectDir(), 'chats');
-    if (this.chatsDirEnsured) return chatsDir;
+    if (this.chatsDirEnsured && fs.existsSync(chatsDir)) return chatsDir;
     try {
       fs.mkdirSync(chatsDir, { recursive: true });
       this.chatsDirEnsured = true;
     } catch {
-      // The file creation below reports the actionable error.
+      this.chatsDirEnsured = false;
     }
     return chatsDir;
   }
@@ -1695,16 +1646,21 @@ export class ChatRecordingService {
     return filePath;
   }
 
-  private createConversationFile(filePath: string): void {
+  private createConversationFile(filePath: string, retried = false): void {
     try {
       fs.writeFileSync(filePath, '', { flag: 'wx', encoding: 'utf8' });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new Error(
-          `Failed to create conversation file at ${filePath}: ${message}`,
-        );
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') return;
+      if (code === 'ENOENT' && !retried && this.chatsDirEnsured) {
+        this.chatsDirEnsured = false;
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        return this.createConversationFile(filePath, true);
       }
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Failed to create conversation file at ${filePath}: ${message}`,
+      );
     }
   }
 
@@ -2404,7 +2360,7 @@ export class ChatRecordingService {
     // The projected restore carries no record stream, so a later prompt
     // cannot stand in for the original prompt when the transcript loses its head.
     if (this.managedSink || this.firstPromptUnknown) return undefined;
-    const text = firstPromptLabelText(record);
+    const text = firstPromptLabelText(record).trim();
     if (!text) return undefined;
     const project = (filePath?: string) => {
       const sidecarPath = this.titleSidecarPath(filePath);
@@ -2585,7 +2541,7 @@ export class ChatRecordingService {
       if (record.type === 'user' && record.subtype === undefined) {
         this.trackTitleText(record);
         if (firstPromptText === undefined) {
-          firstPromptText = firstPromptLabelText(record);
+          firstPromptText = firstPromptLabelText(record).trim() || undefined;
         }
       }
       if (record.type !== 'system') continue;
@@ -3935,6 +3891,10 @@ export class ChatRecordingService {
     displayText: string,
     goalContext?: GoalTurnPermit,
     attachmentReferences?: UserPromptAttachmentReference[],
+    attachmentExpansion?: Pick<
+      MidTurnUserMessageRecordPayload,
+      'hasInlineTextAttachment' | 'hasReferencedFileExpansion'
+    >,
   ): void {
     try {
       const record: ChatRecord = {
@@ -3946,6 +3906,7 @@ export class ChatRecordingService {
         systemPayload: {
           displayText,
           ...(attachmentReferences ? { attachmentReferences } : {}),
+          ...attachmentExpansion,
         },
       };
       this.appendRecord(record);
@@ -4027,14 +3988,23 @@ export class ChatRecordingService {
     displayText?: string,
     backgroundTask?: NotificationRecordPayload['backgroundTask'],
   ): Promise<void> {
-    await this.appendRecordStrict(
-      this.createNotificationRecord(
-        message,
-        'notification',
-        displayText,
-        backgroundTask,
-      ),
+    const record = this.createNotificationRecord(
+      message,
+      'notification',
+      displayText,
+      backgroundTask,
     );
+    if (displayText && backgroundTask)
+      record.notificationAwaitingDelivery = true;
+    await this.appendRecordStrict(record);
+  }
+
+  recordBackgroundNotificationDelivery(taskId: string): void {
+    this.appendRecord({
+      ...this.createBaseRecord('system'),
+      subtype: 'background_notification_delivery',
+      systemPayload: { taskId },
+    });
   }
 
   /**
@@ -4398,8 +4368,7 @@ export class ChatRecordingService {
     ) {
       return;
     }
-    const fastModel = this.config.getFastModel();
-    if (!fastModel) return;
+    if (!this.config.getFastModel()) return;
 
     this.autoTitleAttempts++;
     const controller = new AbortController();
@@ -4412,6 +4381,7 @@ export class ChatRecordingService {
           controller.signal,
           this.userDisplayTextsForTitle,
           this.modPromptKeysForTitle,
+          { preferOpening: true },
         );
         if (!outcome.ok) return;
         if (controller.signal.aborted) return;
@@ -4714,7 +4684,8 @@ export class ChatRecordingService {
             record.type === 'assistant' ||
             record.type === 'tool_result' ||
             record.subtype === 'rewind' ||
-            record.subtype === 'chat_compression',
+            record.subtype === 'chat_compression' ||
+            record.subtype === 'microcompaction',
         )
       )
         throw new Error(
@@ -4808,18 +4779,35 @@ export class ChatRecordingService {
    * history clean while allowing resume to replay UI output for commands like
    * /about.
    */
-  recordSlashCommand(payload: SlashCommandRecordPayload): void {
+  recordSlashCommand(
+    payload: SlashCommandRecordPayload,
+    promptId?: string,
+  ): void {
     try {
       const record: ChatRecord = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'slash_command',
         systemPayload: payload,
+        ...(promptId !== undefined && { promptId }),
       };
 
       this.appendRecord(record);
     } catch (error) {
       debugLogger.error('Error saving slash command record:', error);
+    }
+  }
+
+  /** Links a completed clear to its input in the outgoing session. */
+  recordSessionClear(promptId: string): void {
+    try {
+      this.appendRecord({
+        ...this.createBaseRecord('system'),
+        subtype: 'session_clear',
+        promptId,
+      });
+    } catch (error) {
+      debugLogger.error('Error saving session clear record:', error);
     }
   }
 
@@ -4871,6 +4859,23 @@ export class ChatRecordingService {
     }
   }
 
+  recordMicrocompaction(
+    before: readonly Content[],
+    after: readonly Content[],
+  ): void {
+    try {
+      const edits = collectMicrocompactionEdits(before, after);
+      if (!edits.length) return;
+      this.appendRecord({
+        ...this.createBaseRecord('system'),
+        subtype: 'microcompaction',
+        systemPayload: { edits },
+      });
+    } catch (error) {
+      debugLogger.error('Error saving microcompaction record:', error);
+    }
+  }
+
   /**
    * Records a chat compression checkpoint as a system record. This keeps the UI
    * history immutable while allowing resume/continue flows to reconstruct the
@@ -4878,53 +4883,18 @@ export class ChatRecordingService {
    */
   recordChatCompression(payload: ChatCompressionRecordPayload): void {
     try {
-      // Own the containers before hook rescue replaces parts on live entries;
-      // spread preserves the symbol metadata used to derive prompt identities.
-      const compressedHistory = withoutCompactionTranscriptHint(
-        payload.compressedHistory,
-      ).map((content) => ({
-        ...content,
-        ...(content.parts ? { parts: [...content.parts] } : {}),
-      }));
       const previous = this.activeBranchRecords.findLast(
         (record) => record.subtype === 'chat_compression',
       )?.systemPayload as ChatCompressionRecordPayload | undefined;
-      const previousPrefix = previous?.summaryPrefixLength ?? 0;
-      const summaryPrefixLength =
-        payload.summaryPrefixLength ??
-        (previous &&
-        isDeepStrictEqual(
-          compressedHistory.slice(0, previousPrefix),
-          previous.compressedHistory.slice(0, previousPrefix),
-        )
-          ? previousPrefix
-          : 0);
-      const promptIds = compressedHistory.map(
-        (content) => getApiHistoryPromptId(content) ?? null,
+      const systemPayload = buildChatCompressionRecordPayload(
+        payload,
+        previous,
       );
-      const directoryContextIndices = compressedHistory.flatMap(
-        (content, index) =>
-          isApiHistoryDirectoryContext(content) ? [index] : [],
-      );
-      const record: ChatRecord = {
+      this.appendRecord({
         ...this.createBaseRecord('system'),
-        type: 'system',
         subtype: 'chat_compression',
-        systemPayload: {
-          ...payload,
-          compressedHistory,
-          contextPrefixLength: getStartupContextLength(compressedHistory, {
-            includeCompressed: true,
-          }),
-          summaryPrefixLength,
-          ...(promptIds.some(Boolean) ? { promptIds } : {}),
-          ...(directoryContextIndices.length
-            ? { directoryContextIndices }
-            : {}),
-        },
-      };
-
-      this.appendRecord(record);
+        systemPayload,
+      });
     } catch (error) {
       debugLogger.error('Error saving chat compression record:', error);
     }

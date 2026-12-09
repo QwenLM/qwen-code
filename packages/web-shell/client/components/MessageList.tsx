@@ -76,6 +76,7 @@ import {
   shouldOfferAssistantFeedback,
 } from '../utils/assistantFeedback';
 import { MessageItem } from './MessageItem';
+import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
 import { Checkbox } from './ui/checkbox';
 import { streamingTailUpdatePosition } from './streaming-tail';
 import type { MessageDeletionControls } from '../hooks/useMessageDeletion';
@@ -120,6 +121,12 @@ import {
   WEB_SHELL_TRANSCRIPT_RELOAD_BLOCKS,
 } from '../constants/sessions';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
+import type {
+  ConversationSearchHit,
+  ConversationSearchMatch,
+} from '../daemon/session/turn-navigation-store';
+
+export { shouldAdjustVirtualScrollPosition } from './useMessageLocate';
 
 const noopTurnOutputAction = () => undefined;
 const RELOAD_TRANSCRIPT_DELAY_MS = 15_000;
@@ -319,11 +326,6 @@ export type DisplayItem =
       artifacts: readonly DaemonSessionArtifact[];
       scheduledTasks: readonly TurnOutputScheduledTask[];
     };
-
-interface LocateFlashTarget {
-  messageId: string;
-  callId?: string;
-}
 
 export type TurnTimelineNodeKind =
   | 'thought'
@@ -3165,10 +3167,14 @@ export interface MessageListHandle {
    * Scroll the transcript so the given message is visible and briefly
    * highlight it. Returns false when the message is not in the list.
    */
-  scrollToMessage: (messageId: string, callId?: string) => boolean;
+  scrollToMessage: (
+    messageId: string,
+    callId?: string,
+    searchMatch?: ConversationSearchMatch,
+  ) => boolean;
   /** 定位持久化历史搜索结果；调用方可取消仍在加载的选择。 */
   scrollToSearchHit?: (
-    hit: import('../daemon/session/turn-navigation-store').ConversationSearchHit,
+    hit: ConversationSearchHit,
     isCurrent?: () => boolean,
   ) => Promise<boolean | 'cancelled'>;
   /** Resume bottom-follow mode and scroll to the latest output. */
@@ -3190,13 +3196,6 @@ export function shouldUseVirtualScroll(
   threshold = VIRTUAL_SCROLL_THRESHOLD,
 ): boolean {
   return totalCount > threshold;
-}
-
-export function shouldAdjustVirtualScrollPosition(
-  itemEnd: number,
-  scrollOffset: number,
-): boolean {
-  return itemEnd <= scrollOffset;
 }
 
 type Translate = (
@@ -4798,6 +4797,7 @@ export const MessageList = memo(
     if (frozenViewport) shouldFollow.current = false;
     const followPausedByUserRef = useRef(false);
     const userScrollIntentUntil = useRef(0);
+    const userScrollGeneration = useRef(0);
     const lastScrollTop = useRef(0);
     const olderHistoryLoadInFlight = useRef(false);
     const olderHistoryLoadGeneration = useRef(0);
@@ -5255,6 +5255,7 @@ export const MessageList = memo(
 
     const markUserScrollIntent = useCallback(() => {
       userScrollIntentUntil.current = Date.now() + 1000;
+      userScrollGeneration.current += 1;
     }, []);
 
     const cancelTranscriptReloadTimer = useCallback(() => {
@@ -5713,15 +5714,6 @@ export const MessageList = memo(
       useAnimationFrameWithResizeObserver: true,
       directDomUpdates: true,
     });
-    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (
-      item,
-      _delta,
-      instance,
-    ) =>
-      shouldAdjustVirtualScrollPosition(
-        item.end,
-        containerRef.current?.scrollTop ?? instance.scrollOffset ?? 0,
-      );
     const measureVirtualRow = useCallback(
       (node: HTMLDivElement | null) => {
         virtualizer.measureElement(node);
@@ -6015,16 +6007,15 @@ export const MessageList = memo(
       isSessionTimelineVisible,
     ]);
 
-    // Imperative scroll-to-message (e.g. the floating TodoPanel's "show in
-    // transcript" button) with a brief highlight on the target message.
-    const [flashTarget, setFlashTarget] = useState<LocateFlashTarget | null>(
-      null,
-    );
-    useEffect(() => {
-      if (!flashTarget) return;
-      const timer = setTimeout(() => setFlashTarget(null), 1600);
-      return () => clearTimeout(timer);
-    }, [flashTarget]);
+    const { flashTarget, flashMessage } = useMessageLocate({
+      containerRef,
+      frozenViewportRef,
+      scrollGeneration: scrollCooldownCount,
+      userScrollGeneration,
+      useVirtualScroll,
+      virtualItems,
+      virtualizer,
+    });
 
     // Scroll a visible row to center and flash the target message inside it.
     const performScrollToRow = useCallback(
@@ -6041,6 +6032,7 @@ export const MessageList = memo(
         setShouldFollow(false);
         scrollCooldownCount.current += 1;
         const gen = scrollCooldownCount.current;
+        const userGen = userScrollGeneration.current;
         scrollCooldown.current = true;
         if (useVirtualScroll) {
           if (frozenViewportRef.current) {
@@ -6070,12 +6062,13 @@ export const MessageList = memo(
             scheduleScrollOverflowReport();
           }
         }, 150);
-        setFlashTarget(null);
-        requestAnimationFrame(() => setFlashTarget(target));
+        flashMessage(target, getItemKey(rowIndex), gen, userGen);
       },
       [
         useVirtualScroll,
         virtualizer,
+        getItemKey,
+        flashMessage,
         setShouldFollow,
         releaseScrollCooldown,
         scheduleSessionTimelineRangeUpdate,
@@ -6106,9 +6099,14 @@ export const MessageList = memo(
     const pendingScrollRef = useRef<LocateFlashTarget | null>(null);
 
     const scrollToMessage = useCallback(
-      (messageId: string, callId?: string): boolean => {
+      (
+        messageId: string,
+        callId?: string,
+        searchMatch?: ConversationSearchMatch,
+      ): boolean => {
         const { visibleItems, displayItems, headerOffset, performScrollToRow } =
           scrollToMessageState.current;
+        const target = { messageId, callId, searchMatch };
         const visibleIndex = findDisplayItemIndex(
           visibleItems,
           messageId,
@@ -6116,10 +6114,7 @@ export const MessageList = memo(
         );
         if (visibleIndex >= 0) {
           pendingScrollRef.current = null;
-          performScrollToRow(visibleIndex + headerOffset, {
-            messageId,
-            callId,
-          });
+          performScrollToRow(visibleIndex + headerOffset, target);
           return true;
         }
         // Not on screen — it may sit inside a collapsed background-round group
@@ -6131,7 +6126,7 @@ export const MessageList = memo(
           callId,
         );
         if (collapsedBgGroupId) {
-          pendingScrollRef.current = { messageId, callId };
+          pendingScrollRef.current = target;
           setBackgroundRoundOverrides((prev) => {
             if (prev.get(collapsedBgGroupId) === true) return prev;
             const next = new Map(prev);
@@ -6144,7 +6139,7 @@ export const MessageList = memo(
         if (fullIndex < 0) return false;
         const turnId = findTurnIdForIndex(displayItems, fullIndex);
         if (!turnId) return false;
-        pendingScrollRef.current = { messageId, callId };
+        pendingScrollRef.current = target;
         setCollapseOverrides((prev) => {
           if (prev.get(turnId) === true) return prev;
           const next = new Map(prev);
@@ -7149,6 +7144,10 @@ export const MessageList = memo(
               isLocateFlashing={displayItemMatchesLocateTarget(
                 displayItem,
                 flashTarget,
+              )}
+              expandOnSearch={Boolean(
+                flashTarget?.searchMatch &&
+                  displayItem.message.id === flashTarget.messageId,
               )}
               assistantTurnFooterInfo={assistantTurnFooterInfo}
               turnSources={

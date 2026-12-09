@@ -3040,6 +3040,58 @@ describe('Session', () => {
       ).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])(
+      'records a daemon completion kept in history after cancellation (shared=%s)',
+      async (shared) => {
+        mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(shared);
+        let markDisplayStarted!: () => void;
+        const displayStarted = new Promise<void>((resolve) => {
+          markDisplayStarted = resolve;
+        });
+        let finishDisplay!: () => void;
+        const displayDone = new Promise<void>((resolve) => {
+          finishDisplay = resolve;
+        });
+        const modelText = 'The background picnic plan is ready.';
+        vi.mocked(mockClient.sessionUpdate).mockImplementation(
+          async (params) => {
+            if (params.update._meta?.['source'] === 'background_notification') {
+              markDisplayStarted();
+              await displayDone;
+            }
+          },
+        );
+
+        await expect(
+          session.enqueueBackgroundNotification({
+            displayText: 'Worker completed.',
+            modelText,
+            taskId: 'worker-kept',
+            status: 'completed',
+            kind: 'agent',
+          }),
+        ).resolves.toEqual({ accepted: true });
+        try {
+          await displayStarted;
+          await session.cancelPendingPrompt();
+        } finally {
+          finishDisplay();
+        }
+        await session.waitForActiveTurnsToSettle();
+
+        expect(mockChat.addHistory).toHaveBeenCalledWith(
+          expect.objectContaining({
+            role: 'user',
+            parts: expect.arrayContaining([{ text: modelText }]),
+          }),
+        );
+        expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+        expect(
+          mockChatRecordingService.recordBackgroundNotificationDelivery,
+        ).toHaveBeenCalledExactlyOnceWith('worker-kept');
+      },
+    );
+
     it('preserves Todo Stop Guard lineage for a sent sub-session completion', async () => {
       (
         session as unknown as {
@@ -3464,7 +3516,10 @@ describe('Session', () => {
         expect(permissionHook).toHaveBeenCalledTimes(asks ? 1 : 0);
         expect(request).toHaveBeenCalledTimes(asks ? 1 : 0);
         if (deny && deny !== workspace) {
-          expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith(workspace);
+          expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith(
+            workspace,
+            undefined,
+          );
         }
         if (asks) {
           const { options, toolCall } = request.mock.calls[0]![0];
@@ -3484,7 +3539,10 @@ describe('Session', () => {
               },
             });
           }
-          expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith(workspace);
+          expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith(
+            workspace,
+            undefined,
+          );
           expect(resolveWorkspace.mock.invocationCallOrder[0]).toBeLessThan(
             request.mock.invocationCallOrder[0],
           );
@@ -3820,6 +3878,7 @@ describe('Session', () => {
           () =>
             expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith(
               'repo-b-id',
+              undefined,
             ),
           { timeout: 1_000 },
         );
@@ -4362,6 +4421,9 @@ describe('Session', () => {
       expect(
         mockChatRecordingService.recordNotificationStrict,
       ).toHaveBeenCalledTimes(1);
+      expect(
+        mockChatRecordingService.recordBackgroundNotificationDelivery,
+      ).not.toHaveBeenCalled();
       const queued = (
         session as unknown as {
           notificationQueue: Array<{ taskId: string }>;
@@ -4424,6 +4486,9 @@ describe('Session', () => {
           expect.objectContaining({ isSessionTurn: false }),
         );
       });
+      expect(
+        mockChatRecordingService.recordBackgroundNotificationDelivery,
+      ).toHaveBeenCalledExactlyOnceWith('worker-reply');
       expect(
         mockChatRecordingService.recordNotification,
       ).not.toHaveBeenCalled();
@@ -5053,6 +5118,65 @@ describe('Session', () => {
       expect(send.mock.calls[0]![1]).toMatchObject({
         message: expect.arrayContaining([{ text: 'current' }]),
       });
+    });
+
+    it('records a queued daemon completion in the conversation that receives it after /clear', async () => {
+      mockChat.sendMessageStream = vi
+        .fn()
+        .mockResolvedValue(createEmptyStream());
+      const nextRecorder = {
+        ...mockChatRecordingService,
+        recordBackgroundNotificationDelivery: vi.fn(),
+        recordNotification: vi.fn(),
+      };
+      const modelText = 'The background picnic plan is ready.';
+      vi.mocked(
+        nonInteractiveCliCommands.handleSlashCommand,
+      ).mockImplementationOnce(
+        async (_query, _abort, _config, _settings, hooks) => {
+          await expect(
+            session.enqueueBackgroundNotification({
+              displayText: 'Worker completed.',
+              modelText,
+              taskId: 'worker-before-clear',
+              status: 'completed',
+              kind: 'agent',
+            }),
+          ).resolves.toEqual({ accepted: true });
+          vi.mocked(mockConfig.getSessionId).mockReturnValue('new-session-id');
+          vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(
+            nextRecorder as unknown as NonNullable<
+              ReturnType<typeof mockConfig.getChatRecordingService>
+            >,
+          );
+          hooks?.startNewSession?.('new-session-id');
+          return { type: 'message', messageType: 'info', content: 'Cleared.' };
+        },
+      );
+
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: '/clear' }],
+      });
+      await vi.waitFor(() =>
+        expect(mockChat.sendMessageStream).toHaveBeenCalledOnce(),
+      );
+      expect(
+        vi.mocked(mockChat.sendMessageStream).mock.calls[0]?.[1],
+      ).toMatchObject({
+        message: expect.arrayContaining([{ text: modelText }]),
+      });
+      expect(
+        mockChatRecordingService.recordNotificationStrict,
+      ).toHaveBeenCalledOnce();
+      expect(nextRecorder.recordNotification).toHaveBeenCalledExactlyOnceWith(
+        [{ text: modelText }],
+        'Worker completed.',
+        expect.objectContaining({ taskId: 'worker-before-clear' }),
+      );
+      expect(
+        nextRecorder.recordBackgroundNotificationDelivery,
+      ).not.toHaveBeenCalled();
     });
 
     it('tells the model what queue overflow discarded on the next notification turn', async () => {

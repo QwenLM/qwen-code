@@ -165,6 +165,7 @@ export {
 export {
   MAX_WORKSPACE_PATH_LENGTH,
   canonicalizeWorkspace,
+  canonicalizeWorkspaceAsync,
 } from '@qwen-code/acp-bridge/workspacePaths';
 
 export {
