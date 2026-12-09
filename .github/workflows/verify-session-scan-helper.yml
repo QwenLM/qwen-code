@@ -583,43 +583,47 @@ jobs:
               assert.deepEqual(parsePrFrames(prRebuilt4), prByIdx, "rebuilt scan-pr-commands --threads 4 diverges from --threads 1");
 
               // project-export parity: active-chain projection, internal-system exclusion
-              // (including microcompaction), parent stitching, index-0 cwd/gitBranch retention,
-              // payload retention on kept records, and every fail-closed / bound status frame.
+              // (including microcompaction and the has-message conjunct), parent stitching,
+              // index-0 retention, payload/message retention, the full header shape, and every
+              // fail-closed / bound status frame including the at-limit and matching-expectation edges.
               const peFile = path.join(tmp, "export-transcript.jsonl");
-              const peRec = (o) => JSON.stringify({ sessionId: id1, timestamp: "2026-12-03T00:00:00.000Z", ...o });
-              // e2 carries provenance/version and e-notif carries cwd/gitBranch so the
-              // stripping assertions below have a live subject at index > 0; without those
-              // keys they would compare undefined with undefined and never fail.
-              fs.writeFileSync(peFile, [
-                peRec({ uuid: "e0", parentUuid: null, type: "system", subtype: "session_source", cwd: tmp, gitBranch: "main", version: "0.29.7", provenance: "internal", systemPayload: { sourceType: "default" } }),
-                peRec({ uuid: "e1", parentUuid: "e0", type: "user", cwd: tmp, message: { role: "user", parts: [{ text: "hello 🚀" }] } }),
-                peRec({ uuid: "dead", parentUuid: "e1", type: "assistant", message: { role: "model", parts: [{ text: "abandoned branch" }] } }),
-                peRec({ uuid: "e-attr", parentUuid: "e1", type: "system", subtype: "attribution_snapshot", systemPayload: { blob: "x".repeat(4096) } }),
-                peRec({ uuid: "e-mc", parentUuid: "e-attr", type: "system", subtype: "microcompaction", systemPayload: { edits: [{ promptId: "p1", replacement: "compacted" }] } }),
-                peRec({ uuid: "e-tel", parentUuid: "e-mc", type: "system", subtype: "ui_telemetry", systemPayload: { uiEvent: { "event.name": "tick" } } }),
-                peRec({ uuid: "e2", parentUuid: "e-tel", type: "assistant", cwd: tmp, gitBranch: "main", provenance: "real_user", version: "0.29.7", backgroundTurn: { turnId: "bg-1" }, message: { role: "model", parts: [{ text: "world" }] } }),
-                peRec({ uuid: "e-notif", parentUuid: "e2", type: "system", subtype: "notification", cwd: tmp, gitBranch: "main", systemPayload: { displayText: "done" } }),
+              // Default timestamp is deliberately later than the one on e0 so firstTimestamp is
+              // distinguishable from the leaf timestamp; e2/e-notif carry the stripped keys so those
+              // assertions have live subjects.
+              const peRec = (o) => JSON.stringify({ sessionId: id1, timestamp: "2026-12-03T00:00:09.000Z", ...o });
+              const peBody = [
+                peRec({ uuid: "e0", parentUuid: null, timestamp: "2026-12-03T00:00:00.000Z", type: "system", subtype: "session_source", cwd: tmp, gitBranch: "main", version: "0.29.7", provenance: "internal", systemPayload: { sourceType: "default" } }),
+                peRec({ uuid: "e1", parentUuid: "e0", timestamp: "2026-12-03T00:00:01.000Z", type: "user", cwd: tmp, message: { role: "user", parts: [{ text: "hello 🚀" }] } }),
+                peRec({ uuid: "dead", parentUuid: "e1", timestamp: "2026-12-03T00:00:02.000Z", type: "assistant", message: { role: "model", parts: [{ text: "abandoned branch" }] } }),
+                peRec({ uuid: "e-attr", parentUuid: "e1", timestamp: "2026-12-03T00:00:03.000Z", type: "system", subtype: "attribution_snapshot", systemPayload: { blob: "x".repeat(4096) } }),
+                peRec({ uuid: "e-mc", parentUuid: "e-attr", timestamp: "2026-12-03T00:00:04.000Z", type: "system", subtype: "microcompaction", systemPayload: { edits: [{ promptId: "p1", replacement: "compacted" }] } }),
+                peRec({ uuid: "e-tel", parentUuid: "e-mc", timestamp: "2026-12-03T00:00:05.000Z", type: "system", subtype: "ui_telemetry", systemPayload: { uiEvent: { "event.name": "tick" } } }),
+                peRec({ uuid: "e2", parentUuid: "e-tel", timestamp: "2026-12-03T00:00:06.000Z", type: "assistant", cwd: tmp, gitBranch: "main", provenance: "real_user", version: "0.29.7", backgroundTurn: { turnId: "bg-1" }, message: { role: "model", parts: [{ text: "world" }] } }),
+                // Internal subtype WITH a message: the has-message conjunct must keep it, not drop it.
+                peRec({ uuid: "e-cmp", parentUuid: "e2", timestamp: "2026-12-03T00:00:07.000Z", type: "system", subtype: "chat_compression", message: { role: "user", parts: [{ text: "kept" }] } }),
+                peRec({ uuid: "e-notif", parentUuid: "e-cmp", timestamp: "2026-12-03T00:00:08.000Z", type: "system", subtype: "notification", cwd: tmp, gitBranch: "main", systemPayload: { displayText: "done" } }),
                 peRec({ uuid: "e-art", parentUuid: "e-notif", type: "system", subtype: "session_artifact_event", systemPayload: { op: "add" } }),
-              ].join("\n") + "\n");
+              ].join("\n") + "\n";
+              fs.writeFileSync(peFile, peBody);
               const peArgs = ["project-export", peFile, "--expected-session-id", id1];
               const peCommitted = runHelper(committed, peArgs, { encoding: "utf8", timeout: helperTimeout });
               const peRebuilt = runHelper(rebuilt, peArgs, { encoding: "utf8", timeout: helperTimeout });
               assert.equal(peCommitted, peRebuilt, "committed and rebuilt project-export outputs differ");
               const peFrames = peCommitted.trimEnd().split("\n");
-              assert.equal(peFrames.length, 6, "header + 4 emitted records + trailer");
+              assert.equal(peFrames.length, 7, "header + 5 emitted records + trailer");
               assert.ok(peFrames[0].startsWith("h\t"), "missing project-export header frame");
-              const peHeader = JSON.parse(peFrames[0].slice(2));
-              assert.equal(peHeader.activeRecordCount, 7);
-              assert.equal(peHeader.excludedInternalSystemCount, 3, "attribution_snapshot + microcompaction + ui_telemetry");
-              assert.equal(peHeader.emittedRecordCount, 4);
-              assert.equal(peHeader.firstCwd, tmp);
-              assert.equal(peFrames[5], "t\t{\"status\":\"ok\"}");
-              const peRecs = peFrames.slice(1, 5).map((f) => { assert.ok(f.startsWith("r\t"), "missing record frame"); return JSON.parse(f.slice(2)); });
-              assert.deepEqual(peRecs.map((r) => r.uuid), ["e0", "e1", "e2", "e-notif"], "off-chain branch and artifact tail must not be emitted");
+              // Pin the WHOLE header: the consumer rejects it if any field is missing or mistyped.
+              assert.deepEqual(JSON.parse(peFrames[0].slice(2)), {
+                version: 1, sessionId: id1, firstCwd: tmp, firstTimestamp: "2026-12-03T00:00:00.000Z",
+                excludedInternalSystemCount: 3, activeRecordCount: 8, emittedRecordCount: 5,
+                fileSize: Buffer.byteLength(peBody),
+              }, "project-export header shape mismatch");
+              assert.equal(peFrames[6], "t\t{\"status\":\"ok\"}");
+              const peRecs = peFrames.slice(1, 6).map((f) => { assert.ok(f.startsWith("r\t"), "missing record frame"); return JSON.parse(f.slice(2)); });
+              assert.deepEqual(peRecs.map((r) => r.uuid), ["e0", "e1", "e2", "e-cmp", "e-notif"], "off-chain branch and artifact tail must not be emitted; an internal record carrying a message must be kept");
               assert.equal(peRecs[0].cwd, tmp, "index 0 must retain cwd");
               assert.equal(peRecs[0].gitBranch, "main", "index 0 must retain gitBranch");
               assert.equal(peRecs[0].systemPayload, undefined, "index 0 internal payload must be stripped");
-              // provenance/version stripping is position-independent, so pin it on every emitted record.
               for (const [i, r] of peRecs.entries()) {
                 assert.equal(r.provenance, undefined, `provenance must be stripped on record ${i}`);
                 assert.equal(r.version, undefined, `version must be stripped on record ${i}`);
@@ -627,13 +631,39 @@ jobs:
               assert.equal(peRecs[1].cwd, undefined, "cwd must be stripped after index 0");
               assert.equal(peRecs[2].cwd, undefined, "cwd must be stripped on every record after index 0");
               assert.equal(peRecs[2].gitBranch, undefined, "gitBranch must be stripped after index 0");
-              assert.equal(peRecs[3].gitBranch, undefined, "gitBranch must be stripped on kept system records too");
+              assert.equal(peRecs[4].cwd, undefined, "cwd must be stripped on kept system records too");
+              assert.equal(peRecs[4].gitBranch, undefined, "gitBranch must be stripped on kept system records too");
               assert.equal(peRecs[2].parentUuid, "e1", "dropped internal records must be stitched over");
+              assert.equal(peRecs[3].parentUuid, "e2", "a kept internal record stays in the parent chain");
+              assert.equal(peRecs[4].parentUuid, "e-cmp");
               assert.deepEqual(peRecs[2].backgroundTurn, { turnId: "bg-1" });
-              assert.deepEqual(peRecs[3].systemPayload, { displayText: "done" }, "kept system records must retain their payload");
+              assert.deepEqual(peRecs[4].systemPayload, { displayText: "done" }, "kept system records must retain their payload");
+              // message is the primary payload and survives only via the catch-all arm.
+              assert.deepEqual(peRecs[1].message, { role: "user", parts: [{ text: "hello 🚀" }] }, "user message payload must survive projection");
+              assert.deepEqual(peRecs[2].message, { role: "model", parts: [{ text: "world" }] }, "assistant message payload must survive projection");
+              assert.deepEqual(peRecs[3].message, { role: "user", parts: [{ text: "kept" }] }, "the message that kept an internal record must survive");
 
-              // Each shape pins the WHOLE status frame (status + reason + measured size), not a
-              // substring: the consumer switches on status, so a status-only regression must fail.
+              // Index 0 whose subtype is KEPT (not droppable): its payload must survive, so the
+              // is_droppable_internal_system conjunct of the strip arm is actually exercised.
+              const peKeepFile = path.join(tmp, "export-kept-root.jsonl");
+              fs.writeFileSync(peKeepFile, [
+                peRec({ uuid: "k0", parentUuid: null, timestamp: "2026-12-03T00:00:00.000Z", type: "system", subtype: "notification", cwd: tmp, gitBranch: "main", version: "0.29.7", provenance: "internal", systemPayload: { displayText: "x" } }),
+                peRec({ uuid: "k1", parentUuid: "k0", timestamp: "2026-12-03T00:00:01.000Z", type: "user", message: { role: "user", parts: [{ text: "after kept root" }] } }),
+              ].join("\n") + "\n");
+              const peKeepArgs = ["project-export", peKeepFile, "--expected-session-id", id1];
+              const peKeepC = runHelper(committed, peKeepArgs, { encoding: "utf8", timeout: helperTimeout });
+              const peKeepR = runHelper(rebuilt, peKeepArgs, { encoding: "utf8", timeout: helperTimeout });
+              assert.equal(peKeepC, peKeepR, "committed and rebuilt kept-root project-export outputs differ");
+              const peKeepFrames = peKeepC.trimEnd().split("\n");
+              assert.equal(peKeepFrames.length, 4, "header + 2 records + trailer for the kept-root fixture");
+              const peKeepRecs = peKeepFrames.slice(1, 3).map((f) => JSON.parse(f.slice(2)));
+              assert.deepEqual(peKeepRecs[0].systemPayload, { displayText: "x" }, "kept index-0 payload must survive");
+              assert.equal(peKeepRecs[0].cwd, tmp, "kept index-0 must still retain cwd");
+              assert.equal(peKeepRecs[0].gitBranch, "main", "kept index-0 must still retain gitBranch");
+              assert.equal(peKeepRecs[0].provenance, undefined, "kept index-0 must still strip provenance");
+              assert.equal(peKeepRecs[0].version, undefined, "kept index-0 must still strip version");
+
+              // Each shape pins the WHOLE status frame, not a substring: the consumer switches on status.
               const peShape = (name, content, extraArgs, expectFrame, expectSid = id1) => {
                 const f = path.join(tmp, `pe-${name}.jsonl`);
                 fs.writeFileSync(f, content);
@@ -653,21 +683,38 @@ jobs:
               peShape("toolarge", peOne + "\n", ["--max-bytes", "10"], { status: "too_large", measuredBytes: Buffer.byteLength(peOne + "\n") });
               peShape("linetoolarge", peOne + "\n", ["--max-line-bytes", "16"], { status: "line_too_large", measuredBytes: Buffer.byteLength(peOne) });
               peShape("changed", peOne + "\n", ["--expected-size", "999999"], { status: "changed" });
-              // dev and ino are compared independently, so each gets a case that mismatches
-              // ONLY that field — a combined mismatch would still pass if either arm regressed.
+
+              // Both byte bounds are strict >, so a transcript exactly at each limit must still export.
+              const peEdgeFile = path.join(tmp, "pe-edge.jsonl");
+              fs.writeFileSync(peEdgeFile, peOne + "\n");
+              const peEdgeArgs = ["project-export", peEdgeFile, "--expected-session-id", id1, "--max-bytes", String(Buffer.byteLength(peOne + "\n")), "--max-line-bytes", String(Buffer.byteLength(peOne))];
+              const peEdgeC = runHelper(committed, peEdgeArgs, { encoding: "utf8", timeout: helperTimeout });
+              const peEdgeR = runHelper(rebuilt, peEdgeArgs, { encoding: "utf8", timeout: helperTimeout });
+              assert.equal(peEdgeC, peEdgeR, "committed and rebuilt at-limit project-export outputs differ");
+              assert.ok(peEdgeC.startsWith("h\t"), "transcript exactly at both byte limits must still export");
+              assert.equal(peEdgeC.trimEnd().split("\n").pop(), "t\t{\"status\":\"ok\"}", "at-limit export must finish ok");
+
+              // dev/ino/size are compared independently: each mismatch case isolates one field, and a
+              // matching case must project — otherwise "any expectation supplied => changed" passes too.
               const peIdFile = path.join(tmp, "pe-identity.jsonl");
               fs.writeFileSync(peIdFile, peOne + "\n");
               const peSt = fs.statSync(peIdFile);
-              for (const [name, extra] of [
-                ["devonly", ["--expected-dev", String(peSt.dev + 1), "--expected-ino", String(peSt.ino)]],
-                ["inoonly", ["--expected-dev", String(peSt.dev), "--expected-ino", String(peSt.ino + 1)]],
+              for (const [name, extra, expectStatus] of [
+                ["devonly", ["--expected-dev", String(peSt.dev + 1), "--expected-ino", String(peSt.ino)], "changed"],
+                ["inoonly", ["--expected-dev", String(peSt.dev), "--expected-ino", String(peSt.ino + 1)], "changed"],
+                ["match", ["--expected-dev", String(peSt.dev), "--expected-ino", String(peSt.ino), "--expected-size", String(peSt.size)], "ok"],
               ]) {
                 const a = ["project-export", peIdFile, "--expected-session-id", id1, ...extra];
                 const c = runHelper(committed, a, { encoding: "utf8", timeout: helperTimeout });
                 const r = runHelper(rebuilt, a, { encoding: "utf8", timeout: helperTimeout });
                 assert.equal(c, r, `committed and rebuilt project-export ${name} outputs differ`);
-                assert.ok(c.startsWith("s\t"), `project-export ${name} must emit a status frame`);
-                assert.deepEqual(JSON.parse(c.slice(2)), { status: "changed" }, `project-export ${name} must report changed`);
+                if (expectStatus === "changed") {
+                  assert.ok(c.startsWith("s\t"), `project-export ${name} must emit a status frame`);
+                  assert.deepEqual(JSON.parse(c.slice(2)), { status: "changed" }, `project-export ${name} must report changed`);
+                } else {
+                  assert.ok(c.startsWith("h\t"), `project-export ${name} with matching expectations must project`);
+                  assert.equal(c.trimEnd().split("\n").pop(), "t\t{\"status\":\"ok\"}", `project-export ${name} must finish ok`);
+                }
               }
               const peLink = path.join(tmp, "pe-symlink.jsonl");
               fs.symlinkSync(peFile, peLink);
