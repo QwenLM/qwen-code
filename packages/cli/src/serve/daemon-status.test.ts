@@ -2936,6 +2936,32 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
     });
   });
 
+  it('raises native_scanner_unavailable for a runtime-retired shipped helper', async () => {
+    const response = await buildDaemonStatusResponse('summary', {
+      ...makeOptions(),
+      getNativeScannerHealth: () => ({
+        available: false,
+        disabled: false,
+        sessionScanShipped: true,
+        expectedPackage: '@qwen-code/native-linux-x64',
+        retired: true,
+        retiredReason:
+          '2 consecutive empty-stdout SIGKILL exits (scan-catalog)',
+      }),
+    });
+    expect(response.status).toBe('warning');
+    expect(response.issues).toContainEqual({
+      code: 'native_scanner_unavailable',
+      severity: 'warning',
+      message:
+        'Native session-scan helper (@qwen-code/native-linux-x64) is unavailable; falling back to JavaScript scanners.',
+    });
+    expect(response.runtime.nativeScanner).toMatchObject({
+      retired: true,
+      available: false,
+    });
+  });
+
   it('wires runtime.nativeScanner through /daemon/status without leaking host paths', async () => {
     vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
     vi.stubEnv('QWEN_SESSION_SCAN_BIN', '/nonexistent/home/qwen-session-scan');
@@ -2990,6 +3016,8 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
       available: false,
       disabled: false,
     });
+    expect(nativeScanner).not.toHaveProperty('retired');
+    expect(nativeScanner).not.toHaveProperty('retiredReason');
     expect(nativeScanner).not.toHaveProperty('expectedPath');
     expect(nativeScanner).not.toHaveProperty('resolvedPath');
     const issues = (payload?.['issues'] ?? []) as Array<{
@@ -3013,6 +3041,33 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
     } else {
       expect(scannerIssues).toEqual([]);
     }
+
+    // When the helper was retired at runtime, /daemon/status projects retired
+    // and the path-free retiredReason while still withholding host paths.
+    scannerHealthOverride.value = {
+      available: false,
+      disabled: false,
+      sessionScanShipped: true,
+      expectedPackage: '@qwen-code/native-darwin-arm64',
+      expectedPath: '/secret/home/qwen-session-scan',
+      retired: true,
+      retiredReason: '2 consecutive empty-stdout SIGKILL exits (scan-catalog)',
+    };
+    await routeHandler!({ query: {} } as unknown as Request, res);
+    expect(statusCode).toBe(200);
+    const retiredNativeScanner = (
+      payload?.['runtime'] as Record<string, unknown>
+    )?.['nativeScanner'] as Record<string, unknown>;
+    expect(retiredNativeScanner).toEqual({
+      available: false,
+      disabled: false,
+      sessionScanShipped: true,
+      expectedPackage: '@qwen-code/native-darwin-arm64',
+      retired: true,
+      retiredReason: '2 consecutive empty-stdout SIGKILL exits (scan-catalog)',
+    });
+    expect(retiredNativeScanner).not.toHaveProperty('expectedPath');
+    expect(retiredNativeScanner).not.toHaveProperty('resolvedPath');
   });
 
   it('raises and clears native_scanner_unavailable across real route polls as the helper appears', async () => {

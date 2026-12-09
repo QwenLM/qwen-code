@@ -178,6 +178,8 @@ export interface DaemonStatusNativeScanner {
    */
   sessionScanShipped: boolean;
   expectedPackage?: string;
+  retired?: true;
+  retiredReason?: string;
 }
 
 interface DaemonStatusSection<T> {
