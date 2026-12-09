@@ -48,6 +48,7 @@ import {
   type PromptResult,
 } from '@qwen-code/sdk/daemon';
 import { isDefinitelyRejectedPromptAdmission } from '../../utils/promptAdmission.js';
+import { getLatestHookPromptBlockId } from '../../utils/userBlocks.js';
 import {
   extractHttpStatus,
   isInvalidClientIdError,
@@ -1588,7 +1589,12 @@ export function createDaemonSessionActions({
         );
       }
       clearPassiveAssistantDoneTimer(passiveAssistantDoneTimerRef);
-      const localPrompt = { sessionId, startedAt: Date.now() };
+      const { blocks } = store.getSnapshot();
+      const localPrompt = {
+        sessionId,
+        startedAt: Date.now(),
+        previousPromptBlockId: getLatestHookPromptBlockId(blocks),
+      };
       setConnection((current) => ({ ...current, localPrompt }));
       setPromptStatus('waiting');
       const ctrl = new AbortController();
