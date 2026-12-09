@@ -108,6 +108,10 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   删除该目录——cleanup 不再 await 之后，该分支是迟到完成时不泄漏 `0700`
   目录的唯一保护。落定状态按**每次创建**跟踪并在启动新创建时重置：先快速
   失败、后重试卡死的情形不能继承上一次的落定状态而再次挂住 shutdown。
+- 创建本身受 `SAME_HOST_STAGING_CREATION_TIMEOUT_MS`（10 秒）约束。超时后该
+  manager 在余下生命周期内放弃 staging，避免卡死的 `TMPDIR` 被 memoize 在
+  `pending` 里、让之后每次 channel 启动都重新卡住；此后才出现的目录仍会删除。
+  未达上限的瞬时失败仍允许重新尝试。
 
 ### 2. 同机热附着本地直读 Transcript 与零负载 `flushOnly` 屏障
 
@@ -158,8 +162,12 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
 - 本地直读受 `LOCAL_WORKFLOW_HISTORY_TIMEOUT_MS`（60 秒）约束，与它所替代的
   通道 RPC 的预算一致；超时以 `workflow_history_timeout` 拒绝，而不是让约 4 秒
   一次的 tasks 轮询及其背后的 HTTP 请求在卡死挂载上无限挂起。
+- 若某次列表读取跳过了不可读的 `wf_*.json`，该结果一律不写缓存：单文件读取
+  失败在下游被吞掉，而权限变化未必改动 `ino`/`mtimeNs`/`size`，缓存不完整列表
+  会让该 run 一直被隐藏直到文件被重写。改为下次轮询重试。
 - 子进程每次轮询最多上报 `MAX_REPORTED_WORKFLOW_TOMBSTONES`（64）条删除墓碑，
-  且取最近的一批——只有它们可能与目录读取竞争。会话会保留历史上所有删除 id，
+  且按删除序号（而非 Map 插入顺序——重跑后再删会保持原位置）取最近的一批，
+  只有它们可能与目录读取竞争。会话会保留历史上所有删除 id，
   全量上报会让该轮询载荷单调增长；更早的删除在磁盘上已不存在，而 Daemon 会
   重新读取磁盘。
 

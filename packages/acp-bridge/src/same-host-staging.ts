@@ -37,6 +37,9 @@ export const SAME_HOST_STAGING_VERSION = 1 as const;
  */
 export const SAME_HOST_STAGING_THRESHOLD_BYTES = 128 * 1024;
 
+/** Upper bound on creating the staging directory before staging is given up. */
+const SAME_HOST_STAGING_CREATION_TIMEOUT_MS = 10_000;
+
 /**
  * Upper bound on staged `fs/write_text_file` payload reads (16 MiB). Kept
  * above `WorkspaceFileSystem`'s 5 MiB `MAX_WRITE_BYTES` ceiling so oversized
@@ -251,21 +254,41 @@ export function createSameHostStagingManager(
   let dir: string | undefined;
   let pending: Promise<string> | undefined;
   let creationSettled = false;
+  let abandoned = false;
   let disposed = false;
 
   return {
     async getCapability(): Promise<SameHostStagingCapability | undefined> {
-      if (!enabled || disposed) return undefined;
+      if (!enabled || disposed || abandoned) return undefined;
       if (!dir) {
         if (!pending) {
           // Settled-ness belongs to this creation, not to the manager: a
           // fail-fast attempt followed by a hung retry must not inherit the
           // previous attempt's `true` and re-pin `cleanup()`.
           creationSettled = false;
-          pending = createSameHostStagingDir().then(
+          // A wedged TMPDIR would otherwise stay memoized in `pending` and
+          // re-stall every later channel startup. Bound the attempt, and on
+          // expiry give up staging for the rest of this manager's life while
+          // still removing a directory that materialises afterwards.
+          const creation = createSameHostStagingDir();
+          let timedOut = false;
+          void creation.then(
+            (created) => {
+              if (abandoned) void cleanupSameHostStagingDir(created);
+            },
+            () => {},
+          );
+          const expiry = new Promise<string>((_resolve, reject) => {
+            const timer = setTimeout(() => {
+              timedOut = true;
+              reject(new Error('Same-host staging creation timed out'));
+            }, SAME_HOST_STAGING_CREATION_TIMEOUT_MS);
+            timer.unref?.();
+          });
+          pending = Promise.race([creation, expiry]).then(
             async (created) => {
               creationSettled = true;
-              if (disposed) {
+              if (disposed || abandoned) {
                 await cleanupSameHostStagingDir(created);
                 throw new Error('Same-host staging disposed during creation');
               }
@@ -275,6 +298,7 @@ export function createSameHostStagingManager(
             (err) => {
               creationSettled = true;
               pending = undefined;
+              if (timedOut) abandoned = true;
               throw err;
             },
           );
@@ -304,7 +328,7 @@ export function createSameHostStagingManager(
       // A creation that never settles (hung TMPDIR) must not pin shutdown:
       // `bridge.shutdown()` awaits this in Promise.allSettled. The disposed
       // branch above removes the directory if the creation ever completes.
-      if (inFlight && creationSettled) {
+      if (inFlight && creationSettled && !abandoned) {
         const resolved = await inFlight.catch(() => undefined);
         if (resolved) await cleanupSameHostStagingDir(resolved);
       }

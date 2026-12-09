@@ -667,3 +667,71 @@ describe('local workflow history read bound', () => {
     }
   });
 });
+
+describe('local workflow history cache vs readability', () => {
+  it('re-reads a snapshot that was skipped while unreadable once it becomes readable', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const workspaceCwd = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-mode-ws-')),
+    );
+    const runtimeBaseDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-mode-rt-')),
+    );
+    const wfDir = new Storage(
+      workspaceCwd,
+      runtimeBaseDir,
+    ).getWorkflowRunsDir();
+    await fs.mkdir(wfDir, { recursive: true });
+    const file = path.join(wfDir, 'wf_aa000001.json');
+    await fs.writeFile(
+      file,
+      JSON.stringify({
+        runId: 'wf_aa000001',
+        workflowName: 'mode-flip',
+        description: 'mode-flip',
+        meta: null,
+        status: 'completed',
+        script: '',
+        startTime: 1,
+        endTime: 2,
+        phases: [],
+        phaseVisits: [],
+        dispatches: [],
+        agentsDispatched: 0,
+        agentsCompleted: 0,
+        agentsRespawned: 0,
+        tokensSpent: 0,
+        tokenBudgetTotal: null,
+        perPhaseTokens: [],
+        recentLogs: [],
+        events: [],
+      }),
+      'utf8',
+    );
+    const opts = createSameHostBridgeOptions({
+      workspaceCwd,
+      fsFactory: (() => {}) as never,
+      allowSameHostToolWritesOutsideWorkspace: true,
+      isWorkspaceTrusted: () => true,
+      sessionRuntimeBaseDir: runtimeBaseDir,
+    });
+    const read = () =>
+      opts.readLocalWorkflowHistory!({
+        workspaceCwd,
+        effectiveCwd: workspaceCwd,
+        anchor: 'workspace',
+      });
+    try {
+      await fs.chmod(file, 0o000);
+      expect(await read()).toEqual([]);
+      // ino/mtimeNs/size are unchanged by chmod; only ctime moves.
+      await fs.chmod(file, 0o644);
+      const after = await read();
+      expect(after.map((t) => t.id)).toContain('wf_aa000001');
+    } finally {
+      await fs.chmod(file, 0o644).catch(() => {});
+      await fs.rm(workspaceCwd, { recursive: true, force: true });
+      await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+    }
+  });
+});

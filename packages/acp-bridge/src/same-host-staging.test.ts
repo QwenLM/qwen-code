@@ -481,6 +481,23 @@ describe('same-host staging shutdown with a hung creation', () => {
     expect(manager.getDir()).toBeUndefined();
   });
 
+  it('gives up staging after a bounded creation instead of re-awaiting the hung attempt', async () => {
+    mkdtempGate.mode = 'hang';
+    const manager = createSameHostStagingManager(true);
+    vi.useFakeTimers();
+    try {
+      const first = manager.getCapability();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await first).toBeUndefined();
+      // A later channel startup must return immediately rather than
+      // re-awaiting the same wedged creation for the process lifetime.
+      expect(await manager.getCapability()).toBeUndefined();
+      await expect(manager.cleanup()).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('still removes the directory when an abandoned creation completes after cleanup', async () => {
     mkdtempGate.mode = 'hang';
     const manager = createSameHostStagingManager(true);

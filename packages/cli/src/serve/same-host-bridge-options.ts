@@ -119,7 +119,7 @@ function loadLocalWorkflowDeps(): Promise<LocalWorkflowDeps> {
 type WorkflowDirSignatureResult =
   | { status: 'missing' }
   | { status: 'error' }
-  | { status: 'ok'; signature: string };
+  | { status: 'ok'; signature: string; entryCount: number };
 
 async function computeWorkflowDirSignature(
   dir: string,
@@ -136,7 +136,9 @@ async function computeWorkflowDirSignature(
     }
     return { status: 'error' };
   }
-  if (entries.length === 0) return { status: 'ok', signature: '' };
+  if (entries.length === 0) {
+    return { status: 'ok', signature: '', entryCount: 0 };
+  }
   const parts = await Promise.all(
     entries.map(async (name) => {
       try {
@@ -147,7 +149,11 @@ async function computeWorkflowDirSignature(
       }
     }),
   );
-  return { status: 'ok', signature: parts.join('|') };
+  return {
+    status: 'ok',
+    signature: parts.join('|'),
+    entryCount: entries.length,
+  };
 }
 
 export function mapLocalTranscriptReadError(
@@ -428,6 +434,10 @@ export function createSameHostBridgeOptions(
       const tasks = snapshots.map((snapshot) =>
         deps.serializeWorkflowSnapshot(snapshot),
       );
+      // A per-file read failure is swallowed by the listing, and a permission
+      // flip need not move any stat field on coarse-timestamp filesystems.
+      // Never cache a partial listing, so the next poll retries it.
+      if (snapshots.length < sig.entryCount) return tasks;
       if (
         !workflowHistoryCache.has(dir) &&
         workflowHistoryCache.size >= MAX_WORKFLOW_HISTORY_CACHE_DIRS

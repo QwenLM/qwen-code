@@ -34,6 +34,19 @@ import { buildSessionTasksStatus } from './tasksSnapshot.js';
  */
 const MAX_REPORTED_WORKFLOW_TOMBSTONES = 64;
 
+/**
+ * Orders deletion tombstones newest-last. `Map.set` on an existing key keeps
+ * its position, so a re-deleted re-run id would otherwise sit at the front
+ * and fall out of the consumer's most-recent window.
+ */
+export function orderWorkflowTombstonesByRecency(
+  seqByRunId: ReadonlyMap<string, number>,
+): string[] {
+  return [...seqByRunId.entries()]
+    .sort((a, b) => a[1] - b[1])
+    .map(([runId]) => runId);
+}
+
 export interface ParsedSessionTranscriptParams {
   sessionId: string;
   cursor?: string;

@@ -132,6 +132,11 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   Settled-ness is tracked **per creation**, reset when a new one starts: a
   fail-fast attempt followed by a hung retry must not inherit the previous
   attempt's settled state and re-pin shutdown.
+- Creation itself is bounded by `SAME_HOST_STAGING_CREATION_TIMEOUT_MS`
+  (10 s). On expiry the manager gives up staging for the rest of its life, so
+  a wedged `TMPDIR` is not memoized in `pending` and re-stalled on every later
+  channel startup; a directory that materialises afterwards is still removed.
+  A transient failure short of the bound still allows a fresh attempt.
 
 ### 2. Same-Host Daemon-Local Transcript Refresh & `flushOnly` Barrier
 
@@ -188,9 +193,14 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   matching the bound the channel RPC it replaces had; expiry rejects with
   `workflow_history_timeout` instead of pinning the ~4 s tasks poll and the
   HTTP request behind it on a hung mount.
+- A listing that skipped an unreadable `wf_*.json` is never cached: the
+  per-file read failure is swallowed downstream, and a permission flip need
+  not move `ino`/`mtimeNs`/`size`, so caching the partial list would hide that
+  run until the file is rewritten. The next poll retries instead.
 - The child ships at most `MAX_REPORTED_WORKFLOW_TOMBSTONES` (64) deletion
-  tombstones per poll — the most recent ones, which are the only ones that
-  can race a directory read. The session keeps every id it ever deleted, so
+  tombstones per poll — the most recent ones, ordered by deletion sequence
+  rather than Map insertion order (re-deleting a re-run id keeps its Map
+  position), which are the only ones that can race a directory read. The session keeps every id it ever deleted, so
   emitting all of them would grow this poll without bound; older deletions
   are already absent from the disk the daemon re-reads.
 

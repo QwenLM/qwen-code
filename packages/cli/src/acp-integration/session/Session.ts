@@ -11,6 +11,7 @@ import {
   formatCompressionDiagnostic,
   maskApiKeyForDisplay,
 } from './session-display-formatting.js';
+import { orderWorkflowTombstonesByRecency } from './same-host-replay-staging.js';
 import {
   createTranscriptHookLifecycleUpdate,
   createAgentRecordTranscriptUpdate,
@@ -4507,7 +4508,7 @@ export class Session implements SessionContext {
   }
 
   getDeletedWorkflowRunIds(): readonly string[] {
-    return [...this.workflowDeletionSeqByRunId.keys()];
+    return orderWorkflowTombstonesByRecency(this.workflowDeletionSeqByRunId);
   }
 
   async refreshWorkflowHistory(): Promise<readonly WorkflowSnapshot[]> {

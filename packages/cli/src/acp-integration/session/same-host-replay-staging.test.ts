@@ -23,6 +23,7 @@ import type { WorkflowSnapshot } from '@qwen-code/qwen-code-core/agents/workflow
 import {
   buildLoadReplayMetaWithStaging,
   buildSessionTasksStatusForAgent,
+  orderWorkflowTombstonesByRecency,
   cleanupStagedReplayFile,
   parseSessionTranscriptParams,
   resolveTrustedSameHostStaging,
@@ -232,6 +233,47 @@ describe('same-host replay staging and agent helpers', () => {
     expect(second.deletedWorkflowRunIds).toEqual(first.deletedWorkflowRunIds);
     // The most recent deletions are the ones that can race a directory read.
     expect(first.deletedWorkflowRunIds).toEqual(ids.slice(-64));
+  });
+
+  it('keeps a re-deleted run inside the most-recent tombstone window', async () => {
+    // Map.set on an existing key keeps its position, so insertion order is
+    // not recency: delete A, delete 64 others, re-run A and delete it again.
+    const seqByRunId = new Map<string, number>();
+    let seq = 0;
+    seqByRunId.set('wf_a', ++seq);
+    for (let i = 0; i < 64; i += 1) seqByRunId.set(`wf_b${i}`, ++seq);
+    seqByRunId.set('wf_a', ++seq);
+    expect([...seqByRunId.keys()][0]).toBe('wf_a');
+
+    const ordered = orderWorkflowTombstonesByRecency(seqByRunId);
+    expect(ordered).toHaveLength(65);
+    expect(ordered.slice(-64)).toContain('wf_a');
+
+    const workspaceCwd = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-tomb-reorder-')),
+    );
+    dirsToCleanup.push(workspaceCwd);
+    const config = {
+      storage: new Storage(workspaceCwd),
+      getTargetDir: () => workspaceCwd,
+      getSessionRuntimeBaseDir: () => undefined,
+      getBackgroundTaskRegistry: () => ({ getAll: () => [] }),
+      getBackgroundShellRegistry: () => ({ getAll: () => [] }),
+      getMonitorRegistry: () => ({ getAll: () => [] }),
+      getWorkflowRunRegistry: () => ({ list: () => [] }),
+      getCronScheduler: () => undefined,
+    } as unknown as Config;
+    const status = await buildSessionTasksStatusForAgent({
+      sessionId: 'sess-reorder',
+      config,
+      includeWorkflows: true,
+      includeWorkflowHistory: false,
+      recoverInterruptedWorkflows: async () => {},
+      refreshWorkflowHistory: async () => [],
+      getUnpersistedWorkflowHistory: () => [],
+      getDeletedWorkflowRunIds: () => ordered,
+    });
+    expect(status.deletedWorkflowRunIds).toContain('wf_a');
   });
 
   it('validates flushOnly flag in parseSessionTranscriptParams', () => {
