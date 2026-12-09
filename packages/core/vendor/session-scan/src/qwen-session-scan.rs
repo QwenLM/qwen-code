@@ -11915,6 +11915,20 @@ mod tests {
     }
 
     #[test]
+    fn depth1_rejects_stray_close_bracket_without_reopen() {
+        // The fixtures above re-open a bracket, so `clean_close` rejects them
+        // even when the stray-`]` bail is skipped instead of underflowing.
+        // With no bracket left open the walk reaches a clean close, so only
+        // the bail itself rejects these lines.
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"p","a"]:1}"#),
+            ForkCheck::Fallback
+        ));
+        assert!(scan_non_telemetry_usage_line(br#"{"a"]:1}"#).is_err());
+        assert!(!verify_disqualified_tail(br#""a"]:1}"#, 3));
+    }
+
+    #[test]
     fn shared_string_scan_skips_the_escaped_byte() {
         // An escaped quote inside a value must not close the token: skipping
         // only the backslash would read it as the closing quote and desync
