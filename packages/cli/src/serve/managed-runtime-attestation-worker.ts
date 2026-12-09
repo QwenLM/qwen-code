@@ -36,15 +36,16 @@ import {
 } from './managed-runtime-ledger.js';
 import type { ManagedSshRuntime } from './managed-runtime-ssh-worker.js';
 import {
-  EXTERNAL_SHELL_CAPABILITY_DIGEST,
   isWorkspaceToolCapability,
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
 } from './managed-workspace-activation.js';
-import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
 import { runPrivateRootShell } from './managed-private-root.js';
 import { registerManagedTerminalRoutes } from './managed-terminal-routes.js';
-import { registerManagedUserShellRoutes } from './managed-user-shell-routes.js';
+import {
+  MANAGED_USER_SHELL_WORKER_ROUTE,
+  registerManagedUserShellRoutes,
+} from './managed-user-shell-routes.js';
 import { ManagedShellPublisherRegistry } from './managed-shell-publisher.js';
 import { registerManagedRuntimeToolRoutes } from './managed-runtime-tool-routes.js';
 import { resolveManagedRuntimeWorkerRoutePlan } from './managed-runtime-worker-routes.js';
@@ -433,11 +434,7 @@ export async function startManagedRuntimeAttestationWorker(
   server.keepAliveTimeout = 1_000;
   const interactiveTerminal =
     boot.capabilityDigest === MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST;
-  const admitsUserShell =
-    interactiveTerminal ||
-    boot.capabilityDigest === EXTERNAL_SHELL_CAPABILITY_DIGEST ||
-    boot.capabilityDigest === MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
-  const terminals = admitsUserShell
+  const terminals = routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)
     ? new ManagedRuntimeTerminals(
         boot,
         boot.version === 2 ? boot.mountRoot : boot.workspaceCwd,
