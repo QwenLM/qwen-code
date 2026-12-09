@@ -67,10 +67,13 @@ Then select the transcription model by any of these paths:
 
 For DashScope, the voice route's `baseUrl` is the OpenAI-compatible root
 `https://dashscope.aliyuncs.com/compatible-mode/v1`: the batch model calls
-Chat Completions there, and the streaming models derive their WebSocket from
-the same host. The image generation API root (`.../api/v1`, taught by the
-[Image Generation](./image-generation.md) guide) is **not** a voice base URL
-and breaks both transports.
+Chat Completions there, the streaming models derive their WebSocket from the
+same host, and `qwen-audio-*` uses only that host's origin, ignoring the path.
+The image generation API root (`.../api/v1`, taught by the
+[Image Generation](./image-generation.md) guide) is **not** a voice base URL:
+it breaks the Chat Completions and WebSocket transports; only
+`qwen-audio-*` still resolves its endpoint from it, because it uses just the
+origin.
 
 The route's `baseUrl` must be HTTPS. Loopback endpoints (`http://localhost`,
 `http://127.0.0.1`, `http://[::1]`) are allowed, and a trusted managed HTTP or

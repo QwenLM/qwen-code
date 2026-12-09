@@ -2036,6 +2036,11 @@ describe('voice-transcriber', () => {
     brokenMagic.write('XAVE', 8);
     expect(await rateOf(brokenMagic)).toBe('16000');
 
+    // WAVE container without the RIFF magic at offset 0.
+    const noRiff = Buffer.from(notWave);
+    noRiff.write('RIFX', 0);
+    expect(await rateOf(noRiff)).toBe('16000');
+
     // fmt declared at the tail with its body cut off.
     const truncatedFmt = Buffer.alloc(20);
     truncatedFmt.write('RIFF', 0);
@@ -2126,7 +2131,7 @@ describe('voice-transcriber', () => {
     }
   });
 
-  it('reports multimodal ASR failures without leaking the key', async () => {
+  it('reports an upstream multimodal ASR failure verbatim when the body contains no secret', async () => {
     const fetchFn = vi.fn().mockResolvedValue({
       ok: false,
       status: 400,
