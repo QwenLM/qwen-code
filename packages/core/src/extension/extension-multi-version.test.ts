@@ -686,4 +686,50 @@ describe('single-store multi-version extensions', () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it("refuses workspace-scoped writes through another workspace's version slot", async () => {
+    const { sourcesDir, wsA, wsB, makeManager } = await setupHarness();
+    const srcV2 = await createLocalExtensionSource(sourcesDir, 'foo', '2.0.0');
+    await fs.mkdir(path.join(srcV2, 'skills', 'demo'), { recursive: true });
+    await fs.writeFile(
+      path.join(srcV2, 'skills', 'demo', 'SKILL.md'),
+      '---\nname: demo\ndescription: Test skill\n---\nBody',
+    );
+
+    const mgrB = await makeManager(wsB);
+    const v2 = await installWorkspaceVersion(mgrB, wsB, {
+      type: 'local',
+      source: srcV2,
+    });
+    await mgrB.refreshCache();
+
+    // Workspace A never selected this slot. Writing through it would record
+    // A's skill/activation state inside B's slot, after which the slot can
+    // never be pruned.
+    const missing = `Extension with id ${v2.id} does not exist.`;
+    await expect(
+      mgrB.setExtensionSkillStates(v2.id, wsA, [
+        { name: 'demo', state: 'disabled' },
+      ]),
+    ).rejects.toThrow(missing);
+    await expect(
+      mgrB.setExtensionWorkspaceActivation(v2.id, wsA, 'disabled'),
+    ).rejects.toThrow(missing);
+    await expect(
+      mgrB.clearExtensionWorkspaceActivation(v2.id, wsA),
+    ).rejects.toThrow(missing);
+
+    const afterRejects = await mgrB.getExtensionStoreSnapshot();
+    const slot = afterRejects.extensions[v2.id]!;
+    expect(slot.skillWorkspaceOverrides ?? {}).toEqual({});
+    expect(Object.values(slot.workspaceOverrides)).not.toContain('disabled');
+
+    // The owning workspace keeps its mutation path.
+    const committed = await mgrB.setExtensionSkillStates(v2.id, wsB, [
+      { name: 'demo', state: 'disabled' },
+    ]);
+    expect(
+      Object.values(committed.extensions[v2.id]?.skillWorkspaceOverrides ?? {}),
+    ).toEqual([{ demo: false }]);
+  });
 });

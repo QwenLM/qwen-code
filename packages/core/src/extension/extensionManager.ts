@@ -1029,7 +1029,11 @@ export class ExtensionManager {
     workspacePath: string = this.workspaceDir,
     snapshot: ExtensionStoreSnapshot | undefined = this.storeSnapshot,
   ): { defaultEnabled: boolean; workspaceEnabled: boolean | null } {
-    const extension = this.findExtensionById(extensionId);
+    const extension = this.findWorkspaceExtensionById(
+      extensionId,
+      workspacePath,
+      snapshot,
+    );
     const name = skillName.trim().toLowerCase();
     if (
       !extension.skills?.some(
@@ -1085,7 +1089,11 @@ export class ExtensionManager {
     const endMutation = this.beginMutation('setExtensionSkillStates');
     try {
       const previous = await this.refreshCacheWithSnapshot();
-      const extension = this.findExtensionById(extensionId);
+      const extension = this.findWorkspaceExtensionById(
+        extensionId,
+        workspacePath,
+        previous,
+      );
       for (const name of states.keys()) {
         this.getExtensionSkillState(extensionId, name, workspacePath, previous);
       }
@@ -1279,7 +1287,11 @@ export class ExtensionManager {
     activation: ExtensionActivation,
     onCommitted?: ExtensionCommitCallback,
   ): Promise<ExtensionStoreMutationResult> {
-    const extension = this.findExtensionById(extensionId);
+    const extension = this.findWorkspaceExtensionById(
+      extensionId,
+      workspacePath,
+      this.storeSnapshot,
+    );
     const endMutation = this.beginMutation('setExtensionWorkspaceActivation');
     try {
       const snapshot = await this.extensionStore.setWorkspaceActivation(
@@ -1358,7 +1370,11 @@ export class ExtensionManager {
     workspacePath: string,
     onCommitted?: ExtensionCommitCallback,
   ): Promise<ExtensionStoreMutationResult> {
-    const extension = this.findExtensionById(extensionId);
+    const extension = this.findWorkspaceExtensionById(
+      extensionId,
+      workspacePath,
+      this.storeSnapshot,
+    );
     const endMutation = this.beginMutation('clearExtensionWorkspaceActivation');
     try {
       const snapshot = await this.extensionStore.clearWorkspaceActivation(
@@ -1372,6 +1388,32 @@ export class ExtensionManager {
     } finally {
       endMutation();
     }
+  }
+
+  /**
+   * Resolve an id inside one workspace's effective view. A version slot bound
+   * to another workspace carries the same name, and writing this workspace's
+   * overrides into it would mis-scope the mutation and leave the other slot
+   * unprunable, so anything but this workspace's selected artifact is
+   * "does not exist".
+   */
+  private findWorkspaceExtensionById(
+    extensionId: string,
+    workspacePath: string,
+    snapshot: ExtensionStoreSnapshot | undefined,
+  ): Extension {
+    const extension = this.findExtensionById(extensionId);
+    if (snapshot) {
+      const selectedId = this.extensionStore.getWorkspaceExtensionId(
+        snapshot,
+        extension.name,
+        workspacePath,
+      );
+      if (selectedId !== extensionId) {
+        throw new Error(`Extension with id ${extensionId} does not exist.`);
+      }
+    }
+    return extension;
   }
 
   private findExtensionById(extensionId: string): Extension {
