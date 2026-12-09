@@ -60,9 +60,9 @@ user record 是真正的 prompt，**没有存 startup prelude**，所以 resume 
 - 存下来的 MCP / skills / deferred-tool 清单可能过时。后续可在 request 尾端
   补 delta；本提案刻意不动前缀。skill reminder 去重已改为从存档的
   `<available_skills>` block 播种，resume 的第一回合不会重播整份清单。
-  deferred tool 与 MCP instructions 的去重仍从当前 registry 播种，因此两次
-  session 之间新增或移除的条目不会以 tail delta 宣告；改从存档 prelude 播种
-  留待后续处理。
+  deferred tool 与 MCP instructions 的去重也已从存档 prelude 播种，因此
+  resume 不会重播存档清单已含的条目；只有该清单之后新增或变更的条目会以
+  tail delta 宣告。
 - 这与 request-tail memory catalog（#14203）及 image payload eviction
   （#15495）是不同问题；已受那些改写影响的 session 仍需各自的修正。
 

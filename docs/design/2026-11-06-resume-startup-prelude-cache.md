@@ -71,10 +71,10 @@ request actually used.
   change can append deltas at the request tail; this proposal deliberately
   does not touch the prefix. The skill-reminder dedup is seeded from the saved
   `<available_skills>` block, so a resume does not re-announce the whole
-  listing. Deferred-tool and MCP-instruction bookkeeping is still seeded from
-  the live registry, so entries added or removed between sessions are not
-  announced as a tail delta; seeding those from the saved prelude is a
-  follow-up.
+  listing. Deferred-tool and MCP-instruction bookkeeping is also seeded from
+  the saved prelude, so a resume does not re-announce entries that listing
+  already carried; only entries that changed after it are announced as tail
+  deltas.
 - This is separate from the request-tail memory catalog (#14203) and image
   payload eviction (#15495). A session that already hit those rewrites still
   needs its own fix.

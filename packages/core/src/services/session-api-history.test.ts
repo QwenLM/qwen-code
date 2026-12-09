@@ -1618,4 +1618,31 @@ describe('startup context replay', () => {
     expect(withoutPrelude.hasStartupContext).toBe(false);
     expect(withoutPrelude.apiHistory[0]).toEqual(prelude('late MCP tools'));
   });
+
+  it('does not prepend the prelude twice when compressed history already starts with it', () => {
+    const hello: Content = { role: 'user', parts: [{ text: 'hello' }] };
+    const messages = [
+      systemRecord('start', prelude('start')),
+      userRecord('u1', 'hello'),
+      {
+        ...base,
+        uuid: 'compression',
+        type: 'system',
+        subtype: 'chat_compression',
+        systemPayload: {
+          compressedHistory: [prelude('start'), hello],
+          info: {
+            originalTokenCount: 100,
+            newTokenCount: 20,
+            compressionStatus: CompressionStatus.COMPRESSED,
+          },
+        },
+      } as ChatRecord,
+    ];
+
+    const result = buildSessionHistoryFromConversation({ messages });
+
+    expect(result.apiHistory).toEqual([prelude('start'), hello]);
+    expect(result.hasStartupContext).toBe(true);
+  });
 });

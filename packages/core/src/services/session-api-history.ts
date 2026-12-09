@@ -24,7 +24,10 @@ import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
   findLatestAutoMemorySnapshot,
 } from '../memory/request-context.js';
-import { markCompressedHistory } from '../core/environmentContext.js';
+import {
+  getStartupContextLength,
+  markCompressedHistory,
+} from '../core/environmentContext.js';
 import {
   appendPermissionContext,
   findLatestPermissionContext,
@@ -448,6 +451,12 @@ export class SessionApiHistoryAccumulator {
    * compaction). Replayed as the first API entry, never as a user turn.
    */
   private startupContext?: Content;
+  /**
+   * True when the latest compression payload already starts with a startup
+   * prelude. `/compress-fast` stores the whole microcompacted history, so the
+   * accumulator must not prepend the recorded prelude a second time.
+   */
+  private compressedHistoryStartsWithReminder = false;
 
   constructor(
     private readonly options: { recoverPendingNotifications?: boolean } = {},
@@ -551,6 +560,9 @@ export class SessionApiHistoryAccumulator {
       if (!isApiHistoryCompressionCandidate(record)) return;
       const payload = record.systemPayload as ChatCompressionRecordPayload;
       this.compressionCandidate = payload.compressedHistory;
+      this.compressedHistoryStartsWithReminder =
+        Array.isArray(payload.compressedHistory) &&
+        getStartupContextLength(payload.compressedHistory) > 0;
       const directoryContextIndices = new Set(
         Array.isArray(payload.directoryContextIndices)
           ? payload.directoryContextIndices
@@ -679,9 +691,12 @@ export class SessionApiHistoryAccumulator {
     trailingSystemNotifications: number;
     hasStartupContext: boolean;
   } {
-    const hasStartupContext = this.startupContext !== undefined;
+    const compressedHistoryHasPrelude =
+      this.compressedHistoryStartsWithReminder;
+    const hasStartupContext =
+      this.startupContext !== undefined || compressedHistoryHasPrelude;
     const withStartupContext = (history: Content[]): Content[] =>
-      this.startupContext
+      this.startupContext && !compressedHistoryHasPrelude
         ? [copyContentForApiHistory(this.startupContext), ...history]
         : history;
     if (
@@ -712,7 +727,7 @@ export class SessionApiHistoryAccumulator {
       apiHistory = keptHistory;
       flags = keptFlags;
     }
-    if (this.startupContext) {
+    if (this.startupContext && !compressedHistoryHasPrelude) {
       apiHistory = withStartupContext(apiHistory);
       flags = [false, ...flags];
     }
