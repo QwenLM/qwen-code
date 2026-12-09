@@ -621,6 +621,9 @@ function runSessionScanner(
     // never waits out a scan attempt just to discover the helper is still slow.
     // A failure-count-only state (cooldownUntil === 0, no probe) still runs the
     // helper so a healthy scan can reset the streak.
+    debugLogger.debug(
+      `session-scan cooldown short-circuit (${subcommand} ${targetDir}, ${existingState.probeOwner !== undefined ? 'probe in flight' : `${Math.max(0, existingState.cooldownUntil - Date.now())}ms remaining`})`,
+    );
     maybeStartBackgroundProbe(binary, stateKey, subcommand, targetDir);
     return Promise.resolve(undefined);
   }
@@ -723,9 +726,15 @@ function runSessionScanner(
 // Lazily launches a single short-budget health probe off the request path once
 // a cooldown has expired. Requests during cooldown fall back to JS immediately;
 // the first request after expiry triggers this detached probe (no persistent
-// timer). A healthy probe clears every transient cooldown for the binary; a
-// failed probe re-arms with exponential backoff capped at
-// SCAN_TRANSIENT_COOLDOWN_MAX_MS (issue #19691).
+// timer). The probe runs `--source-sha256`, which proves spawn/startup only, so
+// a healthy probe clears just the probed key's cooldown while retaining its
+// failure/backoff credit (one further real failure re-arms at the grown
+// interval); sibling keys keep their own cooldowns. A transient probe failure
+// re-arms with exponential backoff capped at SCAN_TRANSIENT_COOLDOWN_MAX_MS; an
+// empty-SIGKILL probe failure caps the re-arm at the SIGKILL streak window so a
+// second kill can still retire the helper; an unclassified non-zero exit is not
+// a valid health signal and restores one real scan on the request path
+// (issue #19691).
 function maybeStartBackgroundProbe(
   binary: string,
   stateKey: string,
@@ -741,15 +750,30 @@ function maybeStartBackgroundProbe(
     const cur = transientFailureStates.get(stateKey);
     if (cur?.probeOwner === token) cur.probeOwner = undefined;
   };
+  const rearm = (capMs: number, reason: string) => {
+    const latest = transientFailureStates.get(stateKey);
+    const nextBackoff = Math.min(
+      (latest?.backoffMs ?? SCAN_TRANSIENT_COOLDOWN_MS) * 2,
+      capMs,
+    );
+    setTransientFailureState(stateKey, {
+      consecutiveFailures: Math.max(
+        latest?.consecutiveFailures ?? 0,
+        SCAN_TRANSIENT_FAILURE_THRESHOLD,
+      ),
+      cooldownUntil: Date.now() + nextBackoff,
+      epoch: (latest?.epoch ?? 0) + 1,
+      backoffMs: nextBackoff,
+    });
+    debugLogger.debug(
+      `session-scan health probe failed (${subcommand} ${targetDir}); cooldown re-armed for ${nextBackoff}ms (${reason})`,
+    );
+  };
   try {
     const child = execFileImpl(
       binary,
       ['--source-sha256'],
-      {
-        encoding: 'utf8',
-        maxBuffer: MAX_PRUNE_STDERR_BYTES,
-        timeout: SCAN_HEALTH_PROBE_TIMEOUT_MS,
-      },
+      { encoding: 'utf8', maxBuffer: MAX_PRUNE_STDERR_BYTES },
       (error, stdout) => {
         const cur = transientFailureStates.get(stateKey);
         // Ignore a stale probe whose state was replaced or cleared meanwhile.
@@ -759,10 +783,16 @@ function maybeStartBackgroundProbe(
           return;
         }
         if (!error) {
+          // Spawn/startup is healthy, but that does not certify a real scan.
+          // Clear only this key's cooldown and keep its failure/backoff credit
+          // so a still-slow helper re-arms after one real failure at the grown
+          // interval instead of resetting to the base cooldown; leave sibling
+          // keys to their own probe cycles.
           consecutiveSigkillCounts.delete(binary);
-          deleteTransientStatesForBinary(binary);
+          cur.cooldownUntil = 0;
+          cur.probeOwner = undefined;
           debugLogger.debug(
-            `session-scan health probe healthy (${subcommand} ${targetDir}); cleared transient cooldowns for binary`,
+            `session-scan health probe healthy (${subcommand} ${targetDir}); cooldown cleared for key, backoff credit retained`,
           );
           return;
         }
@@ -779,37 +809,55 @@ function maybeStartBackgroundProbe(
           return;
         }
         if (isEmptyOutputSigkillFailure(error, stdout)) {
-          // A non-retired empty SIGKILL is still a transient failure: keep the
-          // retirement streak and fall through to re-arm the cooldown so the
-          // next request does not launch another probe immediately.
           if (recordEmptyOutputSigkill(binary, subcommand)) {
             release();
             return;
           }
-        } else {
-          consecutiveSigkillCounts.delete(binary);
+          // Cap the re-arm at the streak window so a second empty-stdout
+          // SIGKILL probe still lands inside the window and can retire.
+          rearm(
+            SCAN_SIGKILL_STREAK_WINDOW_MS,
+            `empty SIGKILL, ${String(error.signal ?? 'killed')}`,
+          );
+          return;
         }
-        const latest = transientFailureStates.get(stateKey);
-        const nextBackoff = Math.min(
-          (latest?.backoffMs ?? SCAN_TRANSIENT_COOLDOWN_MS) * 2,
-          SCAN_TRANSIENT_COOLDOWN_MAX_MS,
-        );
-        setTransientFailureState(stateKey, {
-          consecutiveFailures: Math.max(
-            latest?.consecutiveFailures ?? 0,
-            SCAN_TRANSIENT_FAILURE_THRESHOLD,
-          ),
-          cooldownUntil: Date.now() + nextBackoff,
-          epoch: (latest?.epoch ?? 0) + 1,
-          backoffMs: nextBackoff,
-        });
+        consecutiveSigkillCounts.delete(binary);
+        if (isTransientScanFailure(error)) {
+          rearm(
+            SCAN_TRANSIENT_COOLDOWN_MAX_MS,
+            String(code ?? error.signal ?? 'killed'),
+          );
+          return;
+        }
+        // An unclassified non-zero exit (e.g. a helper build predating
+        // --source-sha256 exiting from its usage path) is not a valid health
+        // signal: restore one real scan on the request path rather than parking
+        // the helper on the JS fallback forever, keeping the backoff credit.
+        cur.cooldownUntil = 0;
+        cur.probeOwner = undefined;
         debugLogger.debug(
-          `session-scan health probe failed (${subcommand} ${targetDir}); cooldown re-armed for ${nextBackoff}ms (${String(code ?? error.signal ?? 'error')})`,
+          `session-scan health probe inconclusive (${subcommand} ${targetDir}); restored request-path scan (${String(code ?? 'error')})`,
         );
       },
     );
-    // Detached: never keep the event loop alive for a background probe.
+    // Detached: release the process handle and its stdio pipes, and bound the
+    // budget with an unref'ed timer. The built-in `timeout` option keeps a
+    // referenced timer that would hold the event loop for the whole budget, so
+    // it is deliberately not used here.
     child?.unref?.();
+    // execFile's stdout/stderr are referenced sockets at runtime even though the
+    // static type is Readable; unref them so the pipes do not hold the loop.
+    (child?.stdout as unknown as { unref?: () => void } | null)?.unref?.();
+    (child?.stderr as unknown as { unref?: () => void } | null)?.unref?.();
+    const budgetTimer = setTimeout(() => {
+      try {
+        child?.kill?.('SIGTERM');
+      } catch {
+        // Child already exited; nothing to kill.
+      }
+    }, SCAN_HEALTH_PROBE_TIMEOUT_MS);
+    budgetTimer.unref?.();
+    child?.on?.('exit', () => clearTimeout(budgetTimer));
   } catch {
     release();
   }
