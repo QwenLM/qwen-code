@@ -94,8 +94,20 @@ them, and keeps only those whose host passes the trust gate.
 allows `github.com`, the `GH_HOST` override, a host gh's own configuration
 lists (`readGhConfiguredHosts(..., { keepPort: true })`), and — unless
 `allowWorkspaceRemote: false` — the workspace's own remote host; everything
-else is refused, fail-closed. It is the resolve route's gate, moved to a
-shared server-side module so the route and the sweep cannot drift.
+else is refused, fail-closed. It is shared by the resolve route, the PR-files
+route, and the refresh sweep so they cannot drift.
+
+Both the trust gate and every `gh` selector builder compare **endpoint** host
+spellings (`canonicalGhRepoHost`): lowercased, default `:443` elided,
+non-default port kept, and `www.` folded **only** for `www.github.com`.
+Keeping `www.` distinct on enterprise hosts prevents an apex trust entry
+(`ghe.corp.example` in `GH_HOST`, `hosts.yml`, or the workspace remote) from
+authorising a `www.ghe.corp.example` binding or slug — and symmetrically
+prevents a `www.` trust entry from authorising the apex. Because `gh api
+--hostname` does not fold `www.`, allowing the apex to authorise the `www.`
+host would present `GH_ENTERPRISE_TOKEN` to an endpoint no trust source names.
+Identity comparisons (`pullRequestKey` / `selectorRepoKey`) still fold `www.`
+and drop the port.
 
 The sweep passes `allowWorkspaceRemote: false`. The route serves a live
 request and keeps the remote as a trust source; the sweep acts on stored text
@@ -133,9 +145,10 @@ prefix would starve every repository but the first.
 ### The two legs
 
 - **Listing**: on a structural failure, retry once with
-  `gh pr list --repo <selector>`. With an explicit repository the wrapper runs
-  in `cwd` even when no git root exists, so a workspace outside any repository
-  is served too.
+  `gh pr list --repo <selector>` (forwarding the sweep's `AbortSignal` and
+  bailing on abort before recording outcomes). With an explicit repository the
+  wrapper runs in `cwd` even when no git root exists, so a workspace outside
+  any repository is served too.
 - **Closing issues**: `gh api` takes no `--repo`, and its `{owner}`/`{repo}`
   placeholders only resolve from a checkout's remotes, so an explicit
   repository travels as literal `-f owner=… -f name=…` variables plus
@@ -166,8 +179,14 @@ undefined, so a later sweep still reaches them. The comparison uses the
 and the numbers sent to the issue leg are scoped the same way. The same holds
 when the window was consulted but yielded nothing addressable at all — every host refused, or
 every entry port-bearing: no lookup answered for any repository, so nothing is
-converged. A workspace that resolves its own GitHub repository never consults
-the window and keeps the pre-existing convergence rule unchanged.
+converged. A merged binding that failed its named lookup is also kept pending
+(`lookupAnswered` is required). On the fallback path, a merged binding carrying
+the `issuesDropped` marker attests against `selectorRepoKey(issuesSelector)`
+and the scoped numbers actually sent to that lookup rather than calling
+`fetchAttributionRepoKeys(workspaceCwd)` (which returns `{}` outside a git
+checkout and would veto retirement forever). A workspace that resolves its own
+GitHub repository never consults the window and keeps the pre-existing
+convergence and workspace-remote attestation rules unchanged.
 
 ### The PR-files route
 
@@ -181,17 +200,19 @@ request) before the helper is called, and is refused with the same
 no gate, since gh resolves it against github.com or `GH_HOST`; a malformed
 slug is left to the argv gate so it keeps its own `invalid_repo` answer.
 
-The host is compared in `URL.host` spelling (`ghRepoArgHost`), so an explicit
-default port names the same endpoint as the bare host instead of being refused.
-A slug the argv gate accepts but `new URL` rejects (an invalid punycode label, a
-port above 65535) still names a host: the helper returns the raw lowercased
-token so the gate compares it and refuses. Answering `undefined` there would
-read as "hostless" and skip the gate, forwarding the raw host to gh.
-The slug handed to the helper is canonicalised the same way
-(`canonicalGhRepoArg`): gh builds its API base from the selector's host
-verbatim, so `host:443` would reach `https://host:443/api/graphql` and GitHub
-answers 422. A non-default port survives both steps, since it is a different
-endpoint.
+The host is compared in endpoint spelling (`ghRepoArgHost` →
+`canonicalGhRepoHost`), so an explicit default port names the same endpoint as
+the bare host instead of being refused, while an enterprise `www.` prefix stays
+distinct from its apex. A slug the argv gate accepts but `new URL` rejects (an
+invalid punycode label, a port above 65535) still names a host: the helper
+returns the raw lowercased token so the gate compares it and refuses. Answering
+`undefined` there would read as "hostless" and skip the gate, forwarding the
+raw host to gh. The slug handed to the helper is canonicalised with the exact
+same endpoint spelling (`canonicalGhRepoArg`), so gate and spawn cannot
+diverge: gh builds its API base from the selector's host verbatim, so
+`host:443` would reach `https://host:443/api/graphql` and GitHub answers 422.
+A non-default port and an enterprise `www.` prefix survive both steps, since
+each names a distinct endpoint.
 
 ### Diagnostics
 
