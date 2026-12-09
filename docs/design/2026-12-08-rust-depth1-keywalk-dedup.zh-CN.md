@@ -11,7 +11,7 @@
 
 - `verify_disqualified_tail` —— 拒绝尾部粘连、或带有转义/重复顶层 `"type"` 的已失格搜索行。
 - `line_fork_check` —— 检测原始的顶层 `forkedFrom` 键。
-- `scan_non_telemetry_usage_line` —— 读取结构性的顶层 `timestamp`，并判定 JS 首次原始匹配的行时间是否可能不同。
+- `scan_usage_line_fast`（本 PR 开时名为 `scan_non_telemetry_usage_line`）—— 读取结构性的顶层 `timestamp`，判定 JS 首次原始匹配的行时间是否可能不同，并自 #19618 起还路由顶层 `forkedFrom` 与 `subtype: "ui_telemetry"`。
 
 三者各自携带同样两套机制的副本：字符串 token 扫描（开引号、转义跟踪、闭引号、下标推进）与深度记账（`{`/`}`/`[`/`]`/`,` 转移、深度 1 键位谓词、干净闭合判定）。这些副本在机制上逐字等价，却只能靠人工保持同步。日后对转义规则或粘连行规则的改动若只落在其中一份，另外两份会被静默落下；而三个函数供不同子系统使用（搜索、用量回退、用量行时间），漂移不会集中表现为某一个失败区域。
 
@@ -22,7 +22,18 @@
 - `StringToken` + `scan_string_token(b, i)` 零分配地定位一个字符串 token，给出 `token_start`、`str_end`、`next` 与 `has_escape`。返回 `None` 表示缺闭引号——各调用方本来就把这种情况当作畸形行。
 - `Depth1` 持有 `brace`、`bracket` 与 `expect_key`。`step(c)` 返回 `Continue`、`Closed` 或 `Malformed`；`at_key()`、`at_depth1()` 与 `clean_close(next, len)` 暴露调用方分支所需的谓词。
 
-每个函数保留自己的循环、自己的键策略，以及自己对畸形或粘连行的返回值。`verify_disqualified_tail` 在闭合处仍返回布尔值而非直接 bail；`line_fork_check` 仍返回 `ForkCheck`；`scan_non_telemetry_usage_line` 仍返回 `Result`，且仍在其键分支内经 `JsonParser` 推进 `i`。
+### 合并 #19618 之后共享的是什么
+
+本 PR 开放期间 `origin/main` 合入了 #19618。它把 `scan_non_telemetry_usage_line` 重命名为 `scan_usage_line_fast(trimmed, check_top_forked)`，把顶层 `forkedFrom` 检测与 `subtype` 去重并入其中，并且——对本次重构最关键——把它的字符串扫描改为 `find_quote_backslash_or_e2`，从而也拒绝字符串值内的裸 U+2028/U+2029。因此该遍历的字符串扫描**已不再与另两处是同一机制**，另两处仍用 `find_quote_or_backslash`。
+
+合并后的共享面是：
+
+- `Depth1` —— 三个遍历都用。usage 遍历在 `step` 之前保留自己的 `if c >= 0x80 { return Err(()) }` 策略，以及自己的闭合策略（fork 路由、`FORK_PARSE_UTF8_BOUND`、`FastUsageLine` 返回）。
+- `scan_string_token` —— 仅 `verify_disqualified_tail` 与 `line_fork_check`。`scan_usage_line_fast` 保留其内联扫描。
+
+让三者共享字符串扫描，意味着要么教另两个遍历也拒绝 U+2028/U+2029（这是它们不该有的行为改动，因为对它们而言 JS 恢复仍是权威），要么给 helper 参数化一个扫描器与拒绝开关——为一个调用方在最热路径上引入间接派发。两者都不成立，因此把这处分叉显式留下。
+
+每个函数保留自己的循环、自己的键策略，以及自己对畸形或粘连行的返回值。`verify_disqualified_tail` 在闭合处仍返回布尔值而非直接 bail；`line_fork_check` 仍返回 `ForkCheck`；`scan_usage_line_fast` 仍返回 `Result<FastUsageLine, ()>`，且仍在其键分支内经 `JsonParser` 推进 `i`。
 
 ### 为什么不做成一份共享骨架
 
@@ -36,16 +47,16 @@
 
 行为必须保持不变，因此证据是差分的而非断言式的。
 
-- Rust 单测：17 passed、0 failed（`rustc --edition=2021 -O -D warnings --test`）。覆盖由**按合项**枚举的变异扫描判定，覆盖两个面，并且**按判定结果**枚举：每一处 bail 都同时变异它返回的值与跳过它的遍历。helper 面（24 格）：字符串起始偏移、转义跳进长度、转义标记、key 切片边界、游标推进；`at_key` 的三个合项各自及两个深度合项同时去除；`at_depth1` 的两个合项各自；`clean_close` 的两个合项各自；逗号臂的两个深度合项各自、整个守卫、以及其赋值极性；孤立 `]` 守卫的下溢与跳过两形；闭合守卫的跳过；花括号/方括号的自增与自减。接线面（24 格）：各调用方 `clean_close` 返回值的三种变体、初始 `expect_key`、`Malformed` 映射的改返回值与跳过 bail 两形、以及 `Continue` 与 `Closed` 两臂上的游标推进。**48 格全部击杀，无一存活。**
-- 该枚举被更正过三次，每一次都来自评审而非扫描自身。第一次它只覆盖共享谓词，漏掉每个调用点的接线——评审者指出 `verify_disqualified_tail` 只有负向夹具，使 `clean_close(i, len)` → `bracket == 0` 与 → `false` 都能存活，前者接受粘连尾并丢掉第二条记录，后者杀掉 ~95% 快路径。第二次它仍只变异了 `at_key` 的 `expect_key` 合项：另一位评审者指出其两个**深度**合项从未变异，去掉任一个都会让嵌套开括号内的键形 token 被当成顶层键——`{{"timestamp":"t"}}` 会报出它并不具有的结构性 timestamp。补扫其余合项时又暴露出逗号臂的 bracket 合项。第三次，一位沙箱验证者把孤立 `]` 的 bail 改成**跳过**（而非改其返回值）重跑扫描，四格存活：所有孤立 `]` 夹具都在其后重新打开一个方括号，于是即使 bail 从不触发，`clean_close` 也会拒绝该行。此前的扫描只让深度下溢或改了返回值，从未让遍历在孤立 `]` 之后保持良构。一条不再开括号的姊妹测试击杀这四格；随后又把同一维度扫到其余判定点（闭合守卫、逗号极性）与各调用方的游标推进。三条新测试覆盖这些缺口暴露的格。
+- Rust 单测：19 passed、0 failed（`rustc --edition=2021 -O -D warnings --test`）。覆盖由**按合项**枚举的变异扫描判定，覆盖两个面，并且**按判定结果**枚举：每一处 bail 都同时变异它返回的值与跳过它的遍历。helper 面（24 格）：字符串起始偏移、转义跳进长度、转义标记、key 切片边界、游标推进；`at_key` 的三个合项各自及两个深度合项同时去除；`at_depth1` 的两个合项各自；`clean_close` 的两个合项各自；逗号臂的两个深度合项各自、整个守卫、以及其赋值极性；孤立 `]` 守卫的下溢与跳过两形；闭合守卫的跳过；花括号/方括号的自增与自减。接线面（24 格）：各调用方 `clean_close` 返回值的三种变体、初始 `expect_key`、`Malformed` 映射的改返回值与跳过 bail 两形、以及 `Continue` 与 `Closed` 两臂上的游标推进。**48 格全部击杀，无一存活。**
+- 该枚举被更正过四次，前三次都来自评审而非扫描自身。第一次它只覆盖共享谓词，漏掉每个调用点的接线——评审者指出 `verify_disqualified_tail` 只有负向夹具，使 `clean_close(i, len)` → `bracket == 0` 与 → `false` 都能存活，前者接受粘连尾并丢掉第二条记录，后者杀掉 ~95% 快路径。第二次它仍只变异了 `at_key` 的 `expect_key` 合项：另一位评审者指出其两个**深度**合项从未变异，去掉任一个都会让嵌套开括号内的键形 token 被当成顶层键——`{{"timestamp":"t"}}` 会报出它并不具有的结构性 timestamp。补扫其余合项时又暴露出逗号臂的 bracket 合项。第三次，一位沙箱验证者把孤立 `]` 的 bail 改成**跳过**（而非改其返回值）重跑扫描，四格存活：所有孤立 `]` 夹具都在其后重新打开一个方括号，于是即使 bail 从不触发，`clean_close` 也会拒绝该行。此前的扫描只让深度下溢或改了返回值，从未让遍历在孤立 `]` 之后保持良构。一条不再开括号的姊妹测试击杀这四格；随后又把同一维度扫到其余判定点（闭合守卫、逗号极性）与各调用方的游标推进。三条新测试覆盖这些缺口暴露的格。第四次更正来自合并本身而非评审：usage 遍历保留自己的字符串扫描后，把 `shared_string_scan_skips_the_escaped_byte` 路由到它，就让该夹具离开了共享 helper，转义跳进长度与转义标记两格重新存活。现将夹具钉在仍使用 `scan_string_token` 的两个调用方 `line_fork_check` 与 `verify_disqualified_tail` 上。抓到这一点靠的是合并后重跑扫描——当时断言仍全绿。
 - 若干变异体在任何测试跑起来之前就被 `-D warnings` 在编译期拒绝（dead code、未用赋值、无意义自赋值、未用变量、未用参数）。编译错误不等于测试覆盖：逐一在屏蔽该 lint、把参数下划线化、或把变异改写成删除而非自赋值之后重测，它们也都被测试击杀。不推进游标的跳过是非终止变异体而非行为候选，因此跳过格都前进一字节。每条新断言还各自单独对其守卫的变异体做过隔离核验，均承重。两条孤立 `]` 测试刻意互补：重开方括号的夹具击杀回绕减法变异体（否则它会落回零并通过 `clean_close`），不再开括号的夹具击杀跳过变异体（重开的方括号会让 `clean_close` 替它拒绝该行）。
-- 消费该扫描器的 core 套件，在与 `origin/main` 合并后的树上重跑：`session-scanner`、`usage-scanner`、`usageHistoryService`、`tokenUsageService`、`usage-dashboard-service`、`session-search-scanner` 合计 `444 / 444`。`session-scanner.test.ts` 含源码摘要漂移守卫，因此它同时证明重编后的 helper 与改后的源码一致。
+- 消费该扫描器的 core 套件，在与 `origin/main` 合并后的树上重跑：`session-scanner`、`usage-scanner`、`usageHistoryService`、`tokenUsageService`、`usage-dashboard-service`、`session-search-scanner` 合计 `451 / 451`。`session-scanner.test.ts` 含源码摘要漂移守卫，因此它同时证明重编后的 helper 与改后的源码一致。
 - 全仓 typecheck 干净。
-- **冻结真实语料上的逐字节 A/B。** 把 269 个项目目录下的 9,997 份转录（16 GiB）复制成快照，使活跃会话写入无法在两臂之间移动输入。改前与改后的 x64-linux helper 对同一快照运行：
-  - `summarize-usage --files-stdin --threads 1`：一致，52,481,552 字节，sha256 相同。
+- **冻结真实语料上的逐字节 A/B。** 把 269 个项目目录下的 9,997 份转录（16 GiB）复制成快照，使活跃会话写入无法在两臂之间移动输入。基线臂在每次合并 main 后都从**当前 merge-base**（`origin/main` tip，含 #19618）重建——用更早的基线会把上游的行为改动算到本次重构头上。两个 x64-linux helper 对同一快照运行：
+  - `summarize-usage --files-stdin --threads 1`：一致，35,770,735 字节，两臂 sha256 同为 `88bfbde8c0482f49…`。字节数低于 #19618 之前的测量（52,481,552），因为 #19618 裁剪了 execution-ID 载荷；两臂都带该改动。
   - 对每个项目的 chats 目录以三个查询（`timestamp`、`forkedFrom`、`assistant`）跑 `search-sessions`：三者全部一致。
   - 默认线程数下的 `summarize-usage --files-stdin`：字节数相同、行多重集相同，字节顺序不同。**对照：** 改前的 helper 对自己连跑两次同样逐字节不同而行多重集相同，故该顺序是多线程完成顺序的固有属性，非本次引入。
-- 性能：同一快照、`--threads 1`、三轮交错计时，在合并后的树上重测，中位数改前 101.3 s、改后 91.3 s。逐轮区间重叠（改前 90.3–106.2 s，改后 82.1–93.6 s），因此读作无回归，而非实测提速。绝对耗时高于此前在空闲主机上测的一轮；同一轮的两臂共享同一负载，比较依赖的正是这一点。
+- 性能：同一快照、`--threads 1`、三轮交错计时，对当前 merge-base 测量，中位数改前 52.9 s、改后 53.2 s；逐轮区间 52.9–54.5 s 与 53.2–53.3 s。区间重叠且中位数相差 0.3 s，因此读作无回归、也无实测提速。绝对耗时远低于 #19618 之前的测量（空闲主机 82.6/79.5 s，繁忙主机 101.3/91.3 s），因为 #19618 既优化了扫描又裁剪了载荷；两臂都带该改动，且同一轮两臂共享同一主机负载。
 
 ## 平台二进制
 
