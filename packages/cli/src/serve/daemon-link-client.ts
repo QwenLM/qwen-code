@@ -80,6 +80,14 @@ function endpoint(link: DaemonLink, route: string): URL {
 }
 
 /** Never names the URL: the model knows the daemon only by its link. */
+/** Failures before a connection opened: the request never left this host. */
+const NOT_CONNECTED_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
 function unreachable(link: DaemonLink, error: unknown): DaemonLinkError {
   const cause = (error as { cause?: { code?: unknown } } | undefined)?.cause
     ?.code;
@@ -356,8 +364,13 @@ export async function streamLinkedLaunch(
         { protocolVersion: PROTOCOL_VERSION, ...request },
         AbortSignal.any([signal, idle.signal]),
       );
-    } catch {
+    } catch (error) {
       if (signal.aborted) throw signal.reason;
+      const cause = (error as { cause?: { code?: unknown } } | undefined)?.cause
+        ?.code;
+      if (typeof cause === 'string' && NOT_CONNECTED_CODES.has(cause)) {
+        throw unreachable(link, error);
+      }
       // The request may have reached the target before the connection failed.
       throw lost(true);
     }

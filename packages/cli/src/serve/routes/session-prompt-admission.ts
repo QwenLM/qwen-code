@@ -19,7 +19,7 @@ import {
   parseChannelWorkflowOrigin,
   type ChannelWorkflowOrigin,
 } from '@qwen-code/channel-base';
-import type { parseChannelDelivery } from '../../runtime/channel-delivery.js';
+import type { parseChannelDelivery } from '@qwen-code/serve/support/runtime/channel-delivery.js';
 import {
   InvalidClientIdError,
   PromptQueueFullError,
