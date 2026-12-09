@@ -19,11 +19,46 @@ import { withTimeout } from './with-timeout.js';
  * as an unavailable snapshot so the client re-anchors instead of seeing a
  * missing session.
  */
-export async function readLocalTranscriptPageBounded(
-  read: (
+export type LocalTranscriptReader = (
+  req: BridgeSessionTranscriptPageRequest,
+  options: { shouldFinalizeDangling: () => boolean },
+) => Promise<BridgeSessionTranscriptPage>;
+
+/**
+ * Serves a transcript page from the daemon-local reader when one is wired,
+ * flushing the live child recorder first with the ~70-byte `flushOnly`
+ * barrier so the page cannot miss records still buffered in the child.
+ */
+export async function requestSessionTranscriptPageWithLocalRead(params: {
+  req: BridgeSessionTranscriptPageRequest;
+  readLocal: LocalTranscriptReader | undefined;
+  isLive: (sessionId: string) => boolean;
+  isTurnActive: (sessionId: string) => boolean;
+  viaChannel: (
     req: BridgeSessionTranscriptPageRequest,
-    options: { shouldFinalizeDangling: () => boolean },
-  ) => Promise<BridgeSessionTranscriptPage>,
+  ) => Promise<BridgeSessionTranscriptPage>;
+  timeoutMs: number;
+}): Promise<BridgeSessionTranscriptPage> {
+  const { req, readLocal } = params;
+  if (!readLocal || req.flushOnly) return params.viaChannel(req);
+  if (req.cursor === undefined && params.isLive(req.sessionId)) {
+    await params.viaChannel({
+      sessionId: req.sessionId,
+      direction: 'backward',
+      limit: 1,
+      flushOnly: true,
+    });
+  }
+  return readLocalTranscriptPageBounded(
+    readLocal,
+    req,
+    () => !params.isTurnActive(req.sessionId),
+    params.timeoutMs,
+  );
+}
+
+export async function readLocalTranscriptPageBounded(
+  read: LocalTranscriptReader,
   req: BridgeSessionTranscriptPageRequest,
   shouldFinalizeDangling: () => boolean,
   timeoutMs: number,

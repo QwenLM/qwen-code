@@ -51,6 +51,39 @@ export function stripWorkflowHistoryAnchor(
   return { clean, anchor, deletedRunIds };
 }
 
+/**
+ * Turns the child's `sessionTasks` response into the caller-facing status,
+ * reading persisted history daemon-locally when the child omitted it.
+ */
+export async function resolveSessionTasksStatus(params: {
+  raw: SessionTasksResponseWithAnchor;
+  omitWorkflowHistory: boolean;
+  readLocalWorkflowHistory?: (p: {
+    workspaceCwd: string;
+    effectiveCwd: string;
+    anchor: WorkflowHistoryStorageAnchor;
+  }) => Promise<ServeSessionWorkflowTaskStatus[]>;
+  workspaceCwd: string;
+  effectiveCwd: string;
+}): Promise<ServeSessionTasksStatus> {
+  const { clean, anchor, deletedRunIds } = stripWorkflowHistoryAnchor(
+    params.raw,
+  );
+  if (
+    !params.omitWorkflowHistory ||
+    !anchor ||
+    !params.readLocalWorkflowHistory
+  ) {
+    return clean;
+  }
+  const persisted = await params.readLocalWorkflowHistory({
+    workspaceCwd: params.workspaceCwd,
+    effectiveCwd: params.effectiveCwd,
+    anchor,
+  });
+  return mergeLocalWorkflowHistoryTasks(clean, persisted, deletedRunIds);
+}
+
 export function mergeLocalWorkflowHistoryTasks(
   status: ServeSessionTasksStatus,
   persistedHistory: readonly ServeSessionWorkflowTaskStatus[],

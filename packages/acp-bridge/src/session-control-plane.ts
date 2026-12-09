@@ -11,15 +11,14 @@ import {
   parseSessionStartupConfig,
   type SessionStartupConfig,
 } from './session-startup-config.js';
-import { readLocalTranscriptPageBounded } from './local-transcript-read.js';
+import { requestSessionTranscriptPageWithLocalRead } from './local-transcript-read.js';
 import {
   createSameHostStagingManager,
   discardStagedLoadReplayState,
   resolveStagedLoadReplayState,
 } from './same-host-staging.js';
 import {
-  mergeLocalWorkflowHistoryTasks,
-  stripWorkflowHistoryAnchor,
+  resolveSessionTasksStatus,
   type SessionTasksResponseWithAnchor,
 } from './workflow-history.js';
 import {
@@ -8399,32 +8398,17 @@ export function createSessionControlPlane(
   async function requestSessionTranscriptPage(
     req: BridgeSessionTranscriptPageRequest,
   ): Promise<BridgeSessionTranscriptPage> {
-    if (opts.readLocalTranscriptPage && !req.flushOnly) {
-      const liveEntry = byId.get(req.sessionId);
-      if (req.cursor === undefined && liveEntry) {
-        await requestSessionTranscriptPageViaChannel({
-          sessionId: req.sessionId,
-          direction: 'backward',
-          limit: 1,
-          flushOnly: true,
-        });
-      }
-      const shouldFinalizeDangling = () => {
-        const current = byId.get(req.sessionId);
-        return !(
-          current?.promptActive ||
-          current?.goalTurnActive ||
-          !!current?.backgroundTurn
-        );
-      };
-      return readLocalTranscriptPageBounded(
-        opts.readLocalTranscriptPage,
-        req,
-        shouldFinalizeDangling,
-        Math.max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS),
-      );
-    }
-    return requestSessionTranscriptPageViaChannel(req);
+    return requestSessionTranscriptPageWithLocalRead({
+      req,
+      readLocal: opts.readLocalTranscriptPage,
+      isLive: (id) => byId.has(id),
+      isTurnActive: (id) => {
+        const c = byId.get(id);
+        return !!(c?.promptActive || c?.goalTurnActive || c?.backgroundTurn);
+      },
+      viaChannel: requestSessionTranscriptPageViaChannel,
+      timeoutMs: Math.max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS),
+    });
   }
 
   async function requestSessionTurnIndexPage(
@@ -15072,21 +15056,16 @@ export function createSessionControlPlane(
           ? { includeWorkflows: true, includeWorkflowHistory: false }
           : { includeWorkflows },
       );
-      const { clean, anchor, deletedRunIds } = stripWorkflowHistoryAnchor(raw);
-      if (!omitWorkflowHistory || !anchor || !opts.readLocalWorkflowHistory) {
-        return clean;
-      }
       const entry = byId.get(sessionId);
-      const persistedHistory = await opts.readLocalWorkflowHistory({
+      return resolveSessionTasksStatus({
+        raw,
+        omitWorkflowHistory,
+        ...(opts.readLocalWorkflowHistory
+          ? { readLocalWorkflowHistory: opts.readLocalWorkflowHistory }
+          : {}),
         workspaceCwd: entry?.workspaceCwd ?? boundWorkspace,
         effectiveCwd: entry?.effectiveCwd ?? boundWorkspace,
-        anchor,
       });
-      return mergeLocalWorkflowHistoryTasks(
-        clean,
-        persistedHistory,
-        deletedRunIds,
-      );
     },
 
     async getSessionTaskRuntime(sessionId, taskId) {
