@@ -847,9 +847,11 @@ clients with an ACP session transport. The `daemon_update` capability advertises
 the protocol; availability is determined by the returned state.
 
 GET checks for releases without downloading or activating them. Successful
-checks are cached for 15 minutes and errors for one minute. Once a cached status
-expires, routine polls serve the previous cached status immediately while
-triggering one deduplicated background refresh (stale-while-revalidate); the
+checks are cached for 15 minutes and errors for one minute. Once a cached
+`available`, `up-to-date`, `unavailable` or `error` status expires, routine polls
+serve the previous cached status immediately while triggering one deduplicated
+background refresh (stale-while-revalidate); a `ready`, `installing` or
+`restarting` status is returned as-is and never starts a background refresh. The
 cold initial check and `?refresh=true` wait for the check to complete.
 Concurrent checks share one lookup. While `state` is `ready`, routine polls also
 reuse the cached `general.enableAutoUpdate` setting for 15 minutes. Settings

@@ -66,6 +66,13 @@ const release = (latest: string) => ({
     update: { ...available.info.update, latest },
   },
 });
+// Loopback delivery and body parsing are I/O work, so a wall-clock sleep cannot
+// tell "the handler is waiting" from "the request has not arrived yet". Drain the
+// event loop instead, after the middleware has observed the request.
+const flushEventLoop = async () => {
+  for (let turn = 0; turn < 3; turn += 1)
+    await new Promise((resolve) => setImmediate(resolve));
+};
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: Error) => void;
@@ -82,6 +89,7 @@ async function makeApp(
     restart?: boolean;
     secondary?: boolean;
     events?: string[];
+    onRequest?: (req: express.Request) => void;
   } = {},
 ) {
   const { registerDaemonUpdateRoutes } = await import('./daemon-update.js');
@@ -97,6 +105,7 @@ async function makeApp(
       );
     if (req.path.endsWith('/restart'))
       res.once('finish', () => options.events?.push('finish'));
+    options.onRequest?.(req);
     next();
   });
   app.use(bearerAuth(credentials));
@@ -288,7 +297,12 @@ describe('daemon update routes', () => {
 
   it('blocks on refresh=true and shares an in-flight background revalidation', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
-    const app = await makeApp();
+    const refreshArrived = deferred<void>();
+    const app = await makeApp({
+      onRequest: (req) => {
+        if (req.query['refresh'] === 'true') refreshArrived.resolve();
+      },
+    });
     await request(app).get('/daemon/update').expect(200);
 
     const pending = deferred<typeof available>();
@@ -311,8 +325,8 @@ describe('daemon update routes', () => {
         settled = true;
         return res;
       });
-    await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await refreshArrived.promise;
+    await flushEventLoop();
     expect(settled).toBe(false);
     expect(mocks.check).toHaveBeenCalledTimes(2);
 
@@ -324,7 +338,13 @@ describe('daemon update routes', () => {
 
   it('coordinates prepare and shutdown with an in-flight background refresh', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
-    const app = await makeApp();
+    const prepareArrived = deferred<void>();
+    const app = await makeApp({
+      onRequest: (req) => {
+        if (req.path.endsWith('/daemon/update/prepare'))
+          prepareArrived.resolve();
+      },
+    });
     await request(app).get('/daemon/update').expect(200);
 
     // Case 1: prepare waits for an in-flight refresh before staging, keeping
@@ -342,9 +362,10 @@ describe('daemon update routes', () => {
       .send({})
       .expect(202)
       .then((res) => res);
-    // Let the request reach the route so it joins the pending refresh instead
-    // of racing past it on the settled cache.
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Wait until the route actually holds the request, then drain the loop, so
+    // the assertion below cannot pass just because the request is still in flight.
+    await prepareArrived.promise;
+    await flushEventLoop();
     expect(mocks.standalone).not.toHaveBeenCalled();
     refreshCheck.resolve(release('3.0.0'));
     expect((await prepareReq).body).toMatchObject({
@@ -383,12 +404,58 @@ describe('daemon update routes', () => {
       } else {
         lateCheck.reject(new Error('late network error'));
       }
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(mocks.installation.mock.calls.length).toBe(installsBefore);
+      // The round trip below is the observed hand-off: it completes only after
+      // the late refresh had its turn to run.
       expect(
         (await request(shutdownApp).get('/daemon/update')).body.state,
       ).toBe('unavailable');
+      await flushEventLoop();
+      expect(mocks.installation.mock.calls.length).toBe(installsBefore);
     }
+  });
+
+  it('makes prepare wait for an in-flight refresh even while the cache is fresh', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const prepareArrived = deferred<void>();
+    const app = await makeApp({
+      onRequest: (req) => {
+        if (req.path.endsWith('/daemon/update/prepare'))
+          prepareArrived.resolve();
+      },
+    });
+    expect((await request(app).get('/daemon/update')).body).toMatchObject({
+      state: 'available',
+      latestVersion: '2.0.0',
+    });
+
+    // The clock never advances, so the cached status stays fresh: only the
+    // in-flight check can make prepare wait here.
+    const refreshCheck = deferred<typeof available>();
+    mocks.check.mockReturnValueOnce(refreshCheck.promise);
+    const explicit = request(app)
+      .get('/daemon/update?refresh=true')
+      .expect(200)
+      .then((res) => res);
+    await vi.waitFor(() => expect(mocks.check).toHaveBeenCalledTimes(2));
+
+    const prepareReq = request(app)
+      .post('/daemon/update/prepare')
+      .send({})
+      .expect(202)
+      .then((res) => res);
+    await prepareArrived.promise;
+    await flushEventLoop();
+    expect(mocks.standalone).not.toHaveBeenCalled();
+
+    refreshCheck.resolve(release('3.0.0'));
+    expect((await prepareReq).body).toMatchObject({
+      state: 'installing',
+      latestVersion: '3.0.0',
+    });
+    expect((await explicit).body.latestVersion).toBe('3.0.0');
+    expect(mocks.standalone).toHaveBeenCalledTimes(1);
+    expect(mocks.standalone).toHaveBeenCalledWith(standaloneDir, '3.0.0');
+    expect(mocks.check).toHaveBeenCalledTimes(2);
   });
 
   it('records thrown background refresh errors without rejecting and caches them for 1 minute', async () => {
@@ -1067,6 +1134,25 @@ describe('daemon update routes', () => {
     expect(mocks.cleanup).toHaveBeenCalledTimes(1);
     expect(mocks.activate).not.toHaveBeenCalled();
     expect(mocks.restart).not.toHaveBeenCalled();
+  });
+
+  it('never starts a background refresh for a ready status, however old the check', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const app = await makeApp();
+    await ready(app);
+    const checksAfterReady = mocks.check.mock.calls.length;
+
+    // Well past the 15-minute check lifetime: a prepared update stays pinned
+    // instead of revalidating, unlike an expired available status.
+    now.mockReturnValue(3_100_000);
+    for (let poll = 0; poll < 4; poll += 1)
+      expect((await request(app).get('/daemon/update')).body).toMatchObject({
+        state: 'ready',
+        latestVersion: '2.0.0',
+      });
+    await flushEventLoop();
+    expect(mocks.check).toHaveBeenCalledTimes(checksAfterReady);
+    expect(mocks.standalone).toHaveBeenCalledTimes(1);
   });
 
   it('re-reads the operator setting when the clock steps backwards', async () => {

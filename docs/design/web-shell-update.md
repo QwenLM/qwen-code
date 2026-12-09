@@ -17,16 +17,18 @@ existing graceful shutdown path; it does not resume an interrupted model turn.
 
 - Authenticated, process-global `GET /daemon/update` checks for a release without
   downloading or installing. Cache checks for 15 minutes and errors for one
-  minute; after expiry, routine polls serve the last cached status immediately
-  and trigger one deduplicated background refresh (stale-while-revalidate),
-  while cold checks and `?refresh=true` wait for the fresh check. Concurrent
-  checks share one request. While `ready`, routine polls also reuse the cached
-  `general.enableAutoUpdate` lookup for 15 minutes. Settings written through the
-  daemon invalidate that cache at once. A write made outside the daemon — the
-  TUI settings command, an ACP client, or a direct file edit — does not reach
-  that cache, so the daemon adopts such a change only when the cache expires.
-  `?refresh=true`, `prepare`, and `restart` always bypass the cache and read the
-  current setting.
+  minute; once a cached `available`, `up-to-date`, `unavailable` or `error`
+  status expires, routine polls serve that status immediately and trigger one
+  deduplicated background refresh (stale-while-revalidate), while cold checks
+  and `?refresh=true` wait for the fresh check. A `ready`, `installing` or
+  `restarting` status is returned as-is and never starts a background refresh.
+  Concurrent checks share one request. While `ready`, routine polls also reuse
+  the cached `general.enableAutoUpdate` lookup for 15 minutes. Settings written
+  through the daemon invalidate that cache at once. A write made outside the
+  daemon — the TUI settings command, an ACP client, or a direct file edit — does
+  not reach that cache, so the daemon adopts such a change only when the cache
+  expires. `?refresh=true`, `prepare`, and `restart` always bypass the cache and
+  read the current setting.
 - `POST /daemon/update/prepare` downloads a server-selected release and returns
   immediately. Reuse standalone archive download/checksum verification or stage
   a managed npm installation without changing the active installation. Never
