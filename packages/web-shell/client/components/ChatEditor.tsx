@@ -3191,10 +3191,7 @@ export const ChatEditor = memo(
     // control beside where the chip was.
     const planChipHadFocusRef = useRef(false);
     const handOffChipFocus = useCallback(() => {
-      const toolbar =
-        mobileControlsRowRef.current ??
-        toolbarLeadingRef.current ??
-        toolbarRef.current;
+      const toolbar = mobileControlsRowRef.current ?? toolbarLeadingRef.current;
       // Focus that is anywhere but lost is somewhere the user put it.
       const doc = toolbar?.ownerDocument;
       const active = getShadowAwareActiveElement(toolbar);

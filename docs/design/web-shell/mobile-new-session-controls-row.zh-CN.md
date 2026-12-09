@@ -2,7 +2,7 @@
 
 [English](mobile-new-session-controls-row.md) | [简体中文](mobile-new-session-controls-row.zh-CN.md)
 
-状态：已实现并验证。基线：`origin/main` `3be51dfa4c3`（2026-12-09）。
+状态：已实现并验证。基线：`origin/main` `f918e632fb4`（2026-12-09）。
 
 ## 问题
 
@@ -49,8 +49,8 @@
 ### DOM 位置、焦点移交与 CSS 布局
 
 - 启用时，`sessionControls`（审批模式、Plan/Workflow 芯片、模型）渲染在 `.content` 内 `.toolbar` 正上方的 `[data-web-shell-mobile-controls-row]` 中，保证 DOM/Tab/VoiceOver 顺序与视觉顺序一致（`配置行 → 动作行`），同时让发送按钮稳居右下角。
-- `ChatEditor.tsx` 中的两处焦点移交逻辑（`modeControlHadFocusRef` 与 `handOffChipFocus`）均改为解析 `mobileControlsRowRef.current ?? toolbarLeadingRef.current ?? toolbarRef.current`，确保模式控件被禁用或关闭 Plan/Workflow 芯片时，优先交接至配置行/前置工具栏内的相邻控件；即使两者都已卸载（例如同时切入简易模式），仍通过始终挂载的 `toolbarRef.current` 读取文档焦点并把焦点交还输入框，避免掉到 `document.body` 或误抢外部元素焦点。审批模式 `ToolbarPopover` 同时以 `open={modeDropdownOpen && !modeControlGone}` 门控，避免退出独立配置行与锁定审批模式在同一渲染发生时短暂挂载已打开弹层并由关闭清理抢走焦点。
-- `packages/web-shell/client/hooks/useMobileComposerTier.ts` 中的 `useMobileComposerTier` 与 `useRestoreMovedSessionControlFocus` 在跨 `420px` 边界切换档位前通过 `getShadowAwareActiveElement` 实时记录当前聚焦的会话控件（审批模式、模型、Plan 芯片/开关、Workflow 芯片/开关），在 `showMobileControlsRow` 翻转重挂后把焦点恢复到新父节点下的同一控件；若用户已失焦到输入框或 `document.body`，则不会误抢焦点。
+- `ChatEditor.tsx` 中 `modeControlHadFocusRef` 解析 `mobileControlsRowRef.current ?? toolbarLeadingRef.current ?? toolbarRef.current`（即使配置行与前置工具栏同时卸载，例如切入简易模式，仍可通过始终挂载的 `toolbarRef.current` 读取文档焦点、避免掉到 `document.body` 或误抢外部元素焦点），`handOffChipFocus` 解析 `mobileControlsRowRef.current ?? toolbarLeadingRef.current`。审批模式 `ToolbarPopover` 同时以 `open={modeDropdownOpen && !modeControlGone}` 门控，避免退出独立配置行与锁定审批模式在同一渲染发生时短暂挂载已打开弹层并由关闭清理抢走焦点。
+- `packages/web-shell/client/hooks/useMobileComposerTier.ts` 中的 `useMobileComposerTier` 与 `useRestoreMovedSessionControlFocus` 在跨 `420px` 边界切换档位前通过 `getShadowAwareActiveElement` 实时记录当前聚焦的会话控件（审批模式、模型、Plan 芯片/开关、Workflow 芯片/开关；若同一渲染帧内抖动回已提交档位则立即清空待恢复选择器），在 `showMobileControlsRow` 翻转重挂后把焦点恢复到新父节点下的同一控件；若用户已失焦到输入框或 `document.body`，则不会误抢焦点。
 - `ChatEditor.module.css` 样式规则：
   - `.mobileControlsRow` 采用 `flex-wrap: nowrap` 单行弹性布局，并以 `overflow-x: auto; scrollbar-width: none` 作为极端窄宽（如 240 px 同时存在 4 个控件）时的兜底，防止页面横向溢出。
   - 当审批模式右侧存在兄弟控件时（`:has(.modeToolBtn):not(:last-child)`），其容器设 `flex-shrink: 0; max-width: 48%`，既保住 `完全访问权限` 等短文案不被截断，又限制超长本地化文案挤占模型空间；若右侧无其他控件则可使用整行宽度。

@@ -33,6 +33,8 @@ export function useMobileComposerTier({
         ? resolveMobileLayoutTier(window.innerWidth)
         : 'narrow',
     );
+  const committedTierRef = useRef(mobileLayoutTier);
+  committedTierRef.current = mobileLayoutTier;
   const currentTierRef = useRef(mobileLayoutTier);
   const pendingFocusSelectorRef = useRef<string | null>(null);
 
@@ -50,7 +52,12 @@ export function useMobileComposerTier({
             : 0;
       const next = resolveMobileLayoutTier(effectiveWidth);
       if (currentTierRef.current === next) return;
-      if ((currentTierRef.current === 'narrow') !== (next === 'narrow')) {
+      if (next === committedTierRef.current) {
+        pendingFocusSelectorRef.current = null;
+      } else if (
+        (committedTierRef.current === 'narrow') !==
+        (next === 'narrow')
+      ) {
         pendingFocusSelectorRef.current = resolveSessionControlFocusSelector(
           getShadowAwareActiveElement(container),
         );
