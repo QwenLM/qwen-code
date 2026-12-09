@@ -6763,7 +6763,6 @@ export function useComposerCore(
         shellHistoryActionsRef.current.push(text);
         shellHistoryActionsRef.current.reset();
         historyDraftComposerTagsRef.current.shell = null;
-        if (oneShotShellModeRef.current) setShellMode(false);
         const currentView = viewRef.current;
         const editorText = currentView
           ? currentView.state.doc.toString()
@@ -6777,6 +6776,7 @@ export function useComposerCore(
         ) {
           return;
         }
+        if (oneShotShellModeRef.current) setShellMode(false);
         pastedImagesRef.current = [];
         pastedFilesRef.current = [];
         restoredInputAnnotationsRef.current = [];

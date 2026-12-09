@@ -3969,8 +3969,10 @@ describe('useComposerCore tags', () => {
     act(() => latest!.setText('newer draft'));
     act(() => commitCommand?.());
     // The command was admitted, but the draft typed while admission was
-    // pending must survive instead of being cleared.
+    // pending must survive instead of being cleared, and it must keep shell
+    // mode so the preserved text is still routed as a shell command.
     expect(latest!.getText()).toBe('newer draft');
+    expect(latest!.shellMode).toBe(true);
   });
 
   it('clears an admitted history-search command exactly once', async () => {
