@@ -1146,7 +1146,6 @@ function upsertToolBlock(
     if (shouldRecreateTrimmedToolBlock(event)) {
       delete state.toolBlockByCallId[event.toolCallId];
       delete state.trimmedToolNotificationByCallId[event.toolCallId];
-      trimmedToolCallIdSets.get(state)?.delete(event.toolCallId);
       return upsertToolBlock(state, event);
     }
     if (!state.trimmedToolNotificationByCallId[event.toolCallId]) {
