@@ -87,6 +87,12 @@ import {
 } from '../hosted-tool-approval.js';
 import { oweHostedTurnCleanup } from '../hosted-turn-cleanup.js';
 import {
+  finishHostedTurnTiming,
+  HOSTED_TURN_RECEIVED_HEADER,
+  markHostedTurn,
+  runHostedTurnTiming,
+} from '../hosted-turn-timing.js';
+import {
   consumedHostedModelRounds,
   isExcludedHostedRecord,
   normalizeHostedTurnRecords,
@@ -187,9 +193,17 @@ function settledTurnOutcome(abort: AbortController): {
     : { state: 'cancelled', stopReason: 'cancelled' };
 }
 
+/** What the prompt route just committed, so its Turn need not read it back. */
+interface AdmittedHostedPrompt {
+  readonly input?: ReturnType<typeof parseHostedInput>;
+  readonly modelSelection?: HostedModelSelection;
+  readonly approvalSelection?: HostedApprovalSelection;
+}
+
 export async function hostedApprovalForTurn(
   session: HostedSession,
   promptId: string,
+  admitted?: AdmittedHostedPrompt,
 ): Promise<HostedApprovalTurnOptions | undefined> {
   if (!session.approval) return undefined;
   const live =
@@ -205,17 +219,21 @@ export async function hostedApprovalForTurn(
       HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
       'hosted-workspace-files/4',
     ].includes(session.toolProfile ?? '');
-  const admission = await readHostedTurnApprovalSelection(
-    session.managed,
-    promptId,
-    live ? () => session.stores!.approvalSelection() : undefined,
-  );
-  const settings = (await hostedTurnApproval(
-    session.managed,
-    promptId,
-    session.approval,
-    admission,
-  ))!;
+  const admission = admitted
+    ? admitted.approvalSelection
+    : await readHostedTurnApprovalSelection(
+        session.managed,
+        promptId,
+        live ? () => session.stores!.approvalSelection() : undefined,
+      );
+  const settings = admission
+    ? (await hostedTurnApproval(
+        session.managed,
+        promptId,
+        session.approval,
+        admission,
+      ))!
+    : session.approval;
   return {
     settings,
     waiters: session.waiters,
@@ -438,11 +456,13 @@ export async function executeHostedTurn(
   resumeApproval?: RestoredHostedApprovalContinuation,
   resumeModel?: HostedModelRequest,
   workflowLaunch?: HostedWorkflowLaunch,
+  admitted?: AdmittedHostedPrompt,
 ): Promise<ChatRecord> {
   const authority = session.managed.authority;
   const promptInput = workflowLaunch
     ? { text, parts: [{ text }], attachments: [] }
-    : await readHostedInput(session.managed, promptId, text);
+    : (admitted?.input ??
+      (await readHostedInput(session.managed, promptId, text)));
   const harness = createManagedHarnessHandle(session.managed);
   let questionRecoveryBroker: HostedWorkspaceBroker | undefined;
   if (resumeModel) {
@@ -767,6 +787,7 @@ export async function executeHostedTurn(
           if (initialQueued?.length)
             inputRecord.uuid = `${initialQueued[0].id}:${initialQueued[0].revision}`;
           await session.managed.sink.write(inputRecord);
+          markHostedTurn('inputCommitted');
           parentUuid = inputRecord.uuid;
         }
         const messageRecord = (
@@ -832,7 +853,7 @@ export async function executeHostedTurn(
                   HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes,
                 session.publication,
                 session.shell,
-                await hostedApprovalForTurn(session, promptId),
+                await hostedApprovalForTurn(session, promptId, admitted),
                 {
                   recoveryBroker: questionRecoveryBroker,
                   memory: session.memory,
@@ -866,11 +887,12 @@ export async function executeHostedTurn(
                   commands: session.commands,
                   memberPlanMode: await ensureMemberPlanMode(session),
                   publicPlanMode:
-                    (
-                      await readHostedTurnApprovalSelection(
-                        session.managed,
-                        promptId,
-                      )
+                    (admitted
+                      ? admitted.approvalSelection
+                      : await readHostedTurnApprovalSelection(
+                          session.managed,
+                          promptId,
+                        )
                     )?.planMode === true,
                 },
               )
@@ -996,10 +1018,12 @@ export async function executeHostedTurn(
                         event.payload['source'] === 'hosted-harness',
                     ),
                   publicChildModelRoute: session.publicChildModelRoute,
-                  modelSelection: await readHostedTurnModelSelection(
-                    session.managed,
-                    promptId,
-                  ),
+                  modelSelection: admitted
+                    ? admitted.modelSelection
+                    : await readHostedTurnModelSelection(
+                        session.managed,
+                        promptId,
+                      ),
                   extensionInstructions: session.extensionContext,
                   agentInstructions: await readHostedAgentInstructions(
                     session.agentDefinition,
@@ -1767,6 +1791,7 @@ export function registerHostedPromptRoute({
           suspensionStats.mcpReadyMs += Date.now() - mcpReadyStart;
         }
         await session.hooks?.ensureReady(abort.signal);
+        markHostedTurn('ready');
         abort.signal.throwIfAborted();
         const authority = session.managed.authority;
         const contentRef = await session.managed.resources.publish(
@@ -1803,6 +1828,7 @@ export function registerHostedPromptRoute({
           },
         );
         admitted = true;
+        markHostedTurn('admitted');
         const lastEventId = authority.committedSequence;
         rememberHostedAdmission(session, promptId, { digest, lastEventId });
         res.status(202).json({ promptId, lastEventId, eventEpoch: epoch });
@@ -1825,6 +1851,7 @@ export function registerHostedPromptRoute({
           undefined,
           undefined,
           workflowLaunch,
+          { input: promptInput, modelSelection, approvalSelection },
         );
         settled = true;
       } catch (cause) {
@@ -1886,6 +1913,7 @@ export function registerHostedPromptRoute({
               : 'hosted_prompt_admission_failed',
           );
       } finally {
+        finishHostedTurnTiming('ended');
         if (timer) clearTimeout(timer);
         if (session.deadlineTimer === timer) session.deadlineTimer = undefined;
         // Backstop for the admission-time retirement: it must finish inside
@@ -1924,5 +1952,12 @@ export function registerHostedPromptRoute({
       }
     })();
   };
-  app.post('/session/:id/prompt', (req, res) => admitPrompt(req, res));
+  app.post('/session/:id/prompt', (req, res) =>
+    runHostedTurnTiming(
+      req.params['id'],
+      object(req.body)?.['promptId'],
+      req.get(HOSTED_TURN_RECEIVED_HEADER),
+      () => admitPrompt(req, res),
+    ),
+  );
 }

@@ -78,7 +78,7 @@ import { parseSessionSource } from '@qwen-code/acp-bridge';
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
-} from '../../runtime/agent-session-source.js';
+} from '@qwen-code/serve/support/runtime/agent-session-source.js';
 
 import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
 import { restoreRetryAfterSeconds } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
@@ -126,7 +126,7 @@ import {
   isValidSessionId,
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
-} from '../../config/session-id.js';
+} from '@qwen-code/serve/support/config/session-id.js';
 import { WorkspaceVoiceError } from '../../services/voice-service.js';
 import { SetupGithubError, setupGithub } from '../../services/setup-github.js';
 import {
@@ -149,12 +149,12 @@ import {
   publicErrorStatus,
   type WorkspaceRememberTaskLane,
 } from '../workspace-remember.js';
-import { extractRememberErrorCode } from '../../runtime/workspace-remember-errors.js';
+import { extractRememberErrorCode } from '@qwen-code/serve/support/runtime/workspace-remember-errors.js';
 import {
   RequestedSessionIdAdmissionError,
   type RequestedSessionIdAdmission,
 } from '../session-id-admission.js';
-import { MAX_REMEMBER_CONTENT_BYTES } from '../../runtime/workspace-memory-remember-constants.js';
+import { MAX_REMEMBER_CONTENT_BYTES } from '@qwen-code/serve/support/runtime/workspace-memory-remember-constants.js';
 import type { DeviceFlowRegistry } from '../auth/device-flow.js';
 import {
   StandaloneSessionServiceError,

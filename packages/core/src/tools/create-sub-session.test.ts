@@ -93,8 +93,14 @@ describe('CreateSubSessionTool on a linked daemon', () => {
         daemon: 'devbox',
       }),
     );
-    expect(res.llmContent).toContain('Sub-session child-1 on daemon "devbox"');
+    const link =
+      '[child-1](qwen-remote-session://devbox/child-1?workspace=repo-b&generation=generation-b) on daemon "devbox"';
+    // Web Shell shows this text as the tool result, so it carries the link.
+    expect(res.llmContent).toContain(`Sub-session ${link}`);
     expect(String(res.llmContent)).not.toContain('qwen-session://');
+    expect(res.returnDisplay).toBe(
+      '[child-1](qwen-remote-session://devbox/child-1?workspace=repo-b&generation=generation-b) on daemon "devbox" completed',
+    );
   });
 
   it('applies daemon rules to launches there only', async () => {
@@ -1032,6 +1038,26 @@ describe('CreateSubSessionTool', () => {
       expect(res.returnDisplay).toBe('[sub-3](qwen-session://sub-3) timed out');
       expect(res.llmContent).toBe(
         'Timed out waiting for [sub-3](qwen-session://sub-3). The original prompt may still be queued or running.' +
+          (result ? `\n\nPartial output:\n\n${result}` : ''),
+      );
+    },
+  );
+
+  it.each(['', 'partial answer'])(
+    'reports a timed-out first turn with partial output %j',
+    async (result) => {
+      const spawner = vi.fn(async () => ({
+        sessionId: 'sub-3',
+        result,
+        stopReason: 'timeout',
+      }));
+      const res = await new CreateSubSessionTool(makeConfig(spawner))
+        .build({ prompt: 'summarize' })
+        .execute(new AbortController().signal);
+
+      expect(res.returnDisplay).toBe('[sub-3](qwen-session://sub-3) timed out');
+      expect(res.llmContent).toBe(
+        'Timed out waiting for the first turn of [sub-3](qwen-session://sub-3). It may still be running.' +
           (result ? `\n\nPartial output:\n\n${result}` : ''),
       );
     },
