@@ -6,8 +6,10 @@
 
 import {
   SessionService,
+  type ChatRecord,
   type SessionArchiveState,
 } from '@qwen-code/qwen-code-core';
+import { validateTranscriptRecord } from '@qwen-code/qwen-code-core/transcriptRecords';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import {
   collectSessionData,
@@ -226,9 +228,13 @@ async function tryStreamProjectedExport(
         htmlExporter = createStreamingHtmlExporter();
         sliceStart = Date.now();
       },
-      onRecord: async (record) => {
-        metadataAcc!.add(record);
-        htmlExporter!.addRecord(record);
+      onRecord: async (record, index) => {
+        const sanitized = validateTranscriptRecord(record, index).record as
+          | ChatRecord
+          | undefined;
+        if (!sanitized) return;
+        metadataAcc!.add(sanitized);
+        htmlExporter!.addRecord(sanitized);
         if (Date.now() - sliceStart >= STREAM_YIELD_BUDGET_MS) {
           await yieldEventLoop();
           sliceStart = Date.now();
@@ -290,8 +296,12 @@ async function tryStreamProjectedExport(
       );
       sliceStart = Date.now();
     },
-    onRecord: async (record) => {
-      await collector!.addRecord(record);
+    onRecord: async (record, index) => {
+      const sanitized = validateTranscriptRecord(record, index).record as
+        | ChatRecord
+        | undefined;
+      if (!sanitized) return;
+      await collector!.addRecord(sanitized);
       if (Date.now() - sliceStart >= STREAM_YIELD_BUDGET_MS) {
         await yieldEventLoop();
         sliceStart = Date.now();

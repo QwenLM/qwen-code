@@ -311,30 +311,36 @@ describe('chunked export formatters parity', () => {
   };
 
   it('matches toMarkdown, toJson, and toJsonl byte-for-byte with and without messages/metadata', () => {
-    const variants: ExportSessionData[] = [
-      sampleData,
-      { ...sampleData, messages: [] },
-      {
-        sessionId: sampleData.sessionId,
-        startTime: sampleData.startTime,
-        messages: sampleData.messages,
-      },
-      {
-        sessionId: sampleData.sessionId,
-        startTime: sampleData.startTime,
-        messages: [],
-      },
-    ];
-    for (const variant of variants) {
-      expect(Array.from(iterateMarkdownChunks(variant)).join('')).toBe(
-        toMarkdown(variant),
-      );
-      expect(Array.from(iterateJsonChunks(variant)).join('')).toBe(
-        toJson(variant),
-      );
-      expect(Array.from(iterateJsonlChunks(variant)).join('')).toBe(
-        toJsonl(variant),
-      );
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T00:01:00.000Z'));
+    try {
+      const variants: ExportSessionData[] = [
+        sampleData,
+        { ...sampleData, messages: [] },
+        {
+          sessionId: sampleData.sessionId,
+          startTime: sampleData.startTime,
+          messages: sampleData.messages,
+        },
+        {
+          sessionId: sampleData.sessionId,
+          startTime: sampleData.startTime,
+          messages: [],
+        },
+      ];
+      for (const variant of variants) {
+        expect(Array.from(iterateMarkdownChunks(variant)).join('')).toBe(
+          toMarkdown(variant),
+        );
+        expect(Array.from(iterateJsonChunks(variant)).join('')).toBe(
+          toJson(variant),
+        );
+        expect(Array.from(iterateJsonlChunks(variant)).join('')).toBe(
+          toJsonl(variant),
+        );
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
@@ -578,5 +584,191 @@ describeWithBinary('exportSessionTranscript native streaming parity', () => {
         runtimeBaseDir,
       }),
     ).rejects.toBeInstanceOf(SessionTranscriptTooLargeError);
+  });
+
+  it('matches JS oracle on invalid timestamps, out-of-order parent offsets, orphan/name-matched tool results, and managed headers', async () => {
+    const shapes: Array<{ name: string; records: unknown[] }> = [
+      {
+        name: 'invalid-timestamp-on-droppable-system',
+        records: [
+          {
+            uuid: 'r0',
+            parentUuid: null,
+            sessionId: sid,
+            timestamp: '2026-12-09T00:00:00.000Z',
+            type: 'user',
+            cwd: workspaceCwd,
+            message: { role: 'user', parts: [{ text: 'hi' }] },
+          },
+          {
+            uuid: 'badts',
+            parentUuid: 'r0',
+            sessionId: sid,
+            timestamp: 'not-a-date',
+            type: 'system',
+            subtype: 'ui_telemetry',
+            systemPayload: { x: 1 },
+          },
+          {
+            uuid: 'r1',
+            parentUuid: 'badts',
+            sessionId: sid,
+            timestamp: '2026-12-09T00:00:02.000Z',
+            type: 'assistant',
+            message: { role: 'model', parts: [{ text: 'yo' }] },
+          },
+        ],
+      },
+      {
+        name: 'out-of-order-and-orphan-tool-result',
+        records: [
+          {
+            uuid: 'mh0',
+            parentUuid: null,
+            sessionId: sid,
+            timestamp: '2026-12-09T00:00:00.000Z',
+            type: 'system',
+            subtype: 'managed_session_header_v1',
+            cwd: workspaceCwd,
+            systemPayload: { v: 1 },
+          },
+          {
+            uuid: 'r0',
+            parentUuid: null,
+            sessionId: sid,
+            timestamp: '2026-12-09T00:00:01.000Z',
+            type: 'user',
+            cwd: workspaceCwd,
+            gitBranch: 'main',
+            message: { role: 'user', parts: [{ text: 'start' }] },
+          },
+          // r2 physically precedes r1 in file
+          {
+            uuid: 'r2',
+            parentUuid: 'r1',
+            sessionId: sid,
+            timestamp: '2026-12-09T00:00:03.000Z',
+            type: 'assistant',
+            model: 'qwen3',
+            contextWindowSize: 64000,
+            usageMetadata: {
+              promptTokenCount: 200,
+              candidatesTokenCount: 50,
+              totalTokenCount: 250,
+            },
+            message: {
+              role: 'model',
+              parts: [
+                { thought: true, text: 'thinking' },
+                { text: 'writing' },
+                {
+                  functionCall: {
+                    name: 'write_file',
+                    args: { file_path: path.join(workspaceCwd, 'out.ts') },
+                  },
+                },
+              ],
+            },
+          },
+          {
+            uuid: 'r1',
+            parentUuid: 'r0',
+            sessionId: sid,
+            timestamp: '2026-12-09T00:00:02.000Z',
+            type: 'tool_result',
+            toolCallResult: {
+              callId: 'orphan-1',
+              resultDisplay: 'orphan output',
+            },
+            message: {
+              role: 'user',
+              parts: [
+                {
+                  functionResponse: {
+                    id: 'orphan-1',
+                    name: 'shell',
+                    response: { output: 'orphan output' },
+                  },
+                },
+              ],
+            },
+          },
+          {
+            uuid: 'r3',
+            parentUuid: 'r2',
+            sessionId: sid,
+            timestamp: '2026-12-09T00:00:04.000Z',
+            type: 'tool_result',
+            toolCallResult: {
+              resultDisplay: {
+                fileName: 'out.ts',
+                originalContent: '',
+                newContent: 'ok\n',
+              },
+            },
+            message: {
+              role: 'user',
+              parts: [
+                {
+                  functionResponse: {
+                    name: 'write_file',
+                    response: { output: 'written' },
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ];
+
+    for (const shape of shapes) {
+      const rt = path.join(tmpDir, shape.name);
+      const storage = new Storage(workspaceCwd, rt);
+      const chats = path.join(storage.getProjectDir(), 'chats');
+      fs.mkdirSync(chats, { recursive: true });
+      fs.writeFileSync(
+        path.join(chats, `${sid}.jsonl`),
+        shape.records.map((r) => JSON.stringify(r)).join('\n') + '\n',
+        'utf8',
+      );
+      for (const fmt of ['html', 'md', 'json', 'jsonl'] as const) {
+        process.env['QWEN_DISABLE_RUST_EXPORT_PROJECTION'] = '1';
+        const jsRes = await exportSessionTranscript({
+          workspaceCwd,
+          sessionId: sid,
+          format: fmt,
+          runtimeBaseDir: rt,
+          config: { getChannel: () => 'daemon' },
+        });
+        delete process.env['QWEN_DISABLE_RUST_EXPORT_PROJECTION'];
+        const rustRes = await exportSessionTranscript({
+          workspaceCwd,
+          sessionId: sid,
+          format: fmt,
+          runtimeBaseDir: rt,
+          config: { getChannel: () => 'daemon' },
+          preferStream: true,
+        });
+        const rustText = Array.from(rustRes.streamChunks!()).join('');
+        if (fmt === 'html') {
+          expect(extractHtmlDocument(rustText)).toEqual(
+            extractHtmlDocument(jsRes.content),
+          );
+        } else if (fmt === 'md') {
+          const norm = (s: string) =>
+            s.replace(/- \*\*Exported\*\*: [^\n]+/, '- **Exported**: <N>');
+          expect(norm(rustText)).toBe(norm(jsRes.content));
+        } else if (fmt === 'json') {
+          expect(normalizeJsonValue(JSON.parse(rustText))).toEqual(
+            normalizeJsonValue(JSON.parse(jsRes.content)),
+          );
+        } else {
+          const parseLines = (s: string) =>
+            s.split('\n').map((l) => normalizeJsonValue(JSON.parse(l)));
+          expect(parseLines(rustText)).toEqual(parseLines(jsRes.content));
+        }
+      }
+    }
   });
 });
