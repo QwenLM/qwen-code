@@ -2397,11 +2397,13 @@ export async function invokeMcpPrompt(
     return response;
   } catch (error) {
     if (!isMethodNotFound(error)) {
+      const surfacedError = improveMcpNonJsonRpcError(mcpServerName, error);
       debugLogger.error(
         `Error invoking prompt '${promptName}' from ${mcpServerName} ${promptParams}: ${getErrorMessage(
-          error,
+          surfacedError,
         )}`,
       );
+      throw surfacedError;
     }
     throw error;
   }
