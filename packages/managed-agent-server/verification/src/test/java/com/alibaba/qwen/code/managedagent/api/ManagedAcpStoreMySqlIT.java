@@ -125,6 +125,20 @@ class ManagedAcpStoreMySqlIT {
         assertThat(seed.assignSessionRequestEventId(hash, "s1", activeStream.generation(), req1.id(), 67L)).isTrue();
         assertThat(seed.assignSessionRequestEventId(hash, "s1", activeStream.generation(), req2.id(), 67L)).isFalse();
         assertThat(seed.assignSessionRequestEventId(hash, "s1", activeStream.generation(), req2.id(), 68L)).isTrue();
+
+        // All advertised P2-a _qwen/* control methods satisfy the InnoDB CHECK constraint and persist cleanly.
+        var pendingLoad = controlReserves.stream()
+                .filter(ManagedAcpStore.ControlReservation.class::isInstance)
+                .map(ManagedAcpStore.ControlReservation.class::cast)
+                .findFirst().orElseThrow();
+        assertThat(seed.completeControlRequest(pendingLoad.id(), "s1", "{}")).isTrue();
+        int vendorRpcId = 400;
+        for (String method : ManagedAcpFrames.QWEN_VENDOR_METHODS) {
+            var res = seed.reserveControlPending(hash, Integer.toString(vendorRpcId++), method,
+                    method.startsWith("_qwen/session/") ? "s1" : null, null, null);
+            assertThat(seed.completeControlRequest(res.id(),
+                    method.startsWith("_qwen/session/") ? "s1" : null, "{\"ok\":true}")).isTrue();
+        }
     }
 
     @Test

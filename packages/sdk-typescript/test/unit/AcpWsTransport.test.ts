@@ -315,6 +315,50 @@ describe('AcpWsTransport', () => {
       ]);
     });
 
+    it('synthesizes HTTP 204 for _qwen/session/detach so DaemonClient.detachSession resolves', async () => {
+      const client = new DaemonClient({ baseUrl: 'http://daemon', transport });
+      const rawPromise = transport.fetch(
+        'http://daemon/session/s-detach/detach',
+        { method: 'POST', headers: { 'x-qwen-client-id': 'client-1' } },
+      );
+      await vi.waitFor(() =>
+        expect(
+          frames.some((frame) => frame['method'] === '_qwen/session/detach'),
+        ).toBe(true),
+      );
+      const firstFrame = frames.find(
+        (frame) => frame['method'] === '_qwen/session/detach',
+      )!;
+      emitMessage!(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: firstFrame['id'],
+          result: { ok: true },
+        }),
+      );
+      const raw = await rawPromise;
+      expect(raw.status).toBe(204);
+      expect(await raw.text()).toBe('');
+
+      const detachPromise = client.detachSession('s-detach', 'client-1');
+      await vi.waitFor(() =>
+        expect(
+          frames.filter((frame) => frame['method'] === '_qwen/session/detach'),
+        ).toHaveLength(2),
+      );
+      const secondFrame = frames
+        .filter((frame) => frame['method'] === '_qwen/session/detach')
+        .at(-1)!;
+      emitMessage!(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: secondFrame['id'],
+          result: { ok: true },
+        }),
+      );
+      await expect(detachPromise).resolves.toBeUndefined();
+    });
+
     it.each([
       [undefined, 'interrupted'],
       ['caller stopped', 'interrupted'],
