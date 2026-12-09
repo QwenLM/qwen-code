@@ -65,6 +65,7 @@ import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import { modPromptTitleKey, tryGenerateSessionTitle } from './sessionTitle.js';
 import {
+  firstPromptLabelText,
   readSessionTitleSidecar,
   sessionTitleSidecarPath,
   truncateTitleForList,
@@ -402,27 +403,6 @@ function titleText(record: ChatRecord): string | null | undefined {
   if (record.provenance === 'mod_prompt') return null;
   return (record.systemPayload as UserPromptRecordPayload | undefined)
     ?.displayText;
-}
-
-/**
- * The label a transcript's first user turn supports, under the same policy
- * the list reader uses to derive that label from an intact transcript: an
- * explicitly empty `displayText` projection offers nothing and lets a later
- * prompt label the session, a record without a projection falls back to its
- * own text parts, and a Mod-submitted prompt is not filtered out (the reader
- * does not filter it either). Both sidecar writers go through this one
- * function so a live write and a resume seed cannot disagree.
- */
-function firstPromptLabelText(record: ChatRecord): string | undefined {
-  const payload = record.systemPayload as UserPromptRecordPayload | undefined;
-  if (payload?.displayText !== undefined) {
-    return payload.displayText.trim() || undefined;
-  }
-  return (
-    record.message?.parts
-      ?.find((part): part is { text: string } => 'text' in part)
-      ?.text?.trim() || undefined
-  );
 }
 
 function copyGoalContext(goalContext: GoalTurnPermit): GoalTurnPermit {
@@ -1548,12 +1528,12 @@ export class ChatRecordingService {
 
   private ensureChatsDir(): string {
     const chatsDir = path.join(this.config.storage.getProjectDir(), 'chats');
-    if (this.chatsDirEnsured) return chatsDir;
+    if (this.chatsDirEnsured && fs.existsSync(chatsDir)) return chatsDir;
     try {
       fs.mkdirSync(chatsDir, { recursive: true });
       this.chatsDirEnsured = true;
     } catch {
-      // The file creation below reports the actionable error.
+      this.chatsDirEnsured = false;
     }
     return chatsDir;
   }
@@ -1659,16 +1639,21 @@ export class ChatRecordingService {
     return filePath;
   }
 
-  private createConversationFile(filePath: string): void {
+  private createConversationFile(filePath: string, retried = false): void {
     try {
       fs.writeFileSync(filePath, '', { flag: 'wx', encoding: 'utf8' });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new Error(
-          `Failed to create conversation file at ${filePath}: ${message}`,
-        );
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') return;
+      if (code === 'ENOENT' && !retried && this.chatsDirEnsured) {
+        this.chatsDirEnsured = false;
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        return this.createConversationFile(filePath, true);
       }
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Failed to create conversation file at ${filePath}: ${message}`,
+      );
     }
   }
 
@@ -2368,7 +2353,7 @@ export class ChatRecordingService {
     // The projected restore carries no record stream, so a later prompt
     // cannot stand in for the original prompt when the transcript loses its head.
     if (this.managedSink || this.firstPromptUnknown) return undefined;
-    const text = firstPromptLabelText(record);
+    const text = firstPromptLabelText(record).trim();
     if (!text) return undefined;
     const project = (filePath?: string) => {
       const sidecarPath = this.titleSidecarPath(filePath);
@@ -2549,7 +2534,7 @@ export class ChatRecordingService {
       if (record.type === 'user' && record.subtype === undefined) {
         this.trackTitleText(record);
         if (firstPromptText === undefined) {
-          firstPromptText = firstPromptLabelText(record);
+          firstPromptText = firstPromptLabelText(record).trim() || undefined;
         }
       }
       if (record.type !== 'system') continue;
