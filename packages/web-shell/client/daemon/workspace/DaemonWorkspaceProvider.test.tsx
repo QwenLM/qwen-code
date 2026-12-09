@@ -2276,7 +2276,7 @@ describe('DaemonWorkspaceProvider', () => {
       expect(context?.status).toBe('connected');
     });
 
-    it('fetches live capabilities when token rotates on the same baseUrl', async () => {
+    it('fetches live capabilities when token rotates on the same baseUrl even with a shallow-copied seed', async () => {
       let context: DaemonWorkspaceContextValue | undefined;
 
       function Harness() {
@@ -2284,15 +2284,14 @@ describe('DaemonWorkspaceProvider', () => {
         return null;
       }
 
-      const seedProp = {
-        baseUrl: 'http://127.0.0.1:4170',
-        data: validSeed,
-      };
       mountProvider(
         <DaemonWorkspaceProvider
           baseUrl="http://127.0.0.1:4170"
           token="token-1"
-          initialCapabilities={seedProp}
+          initialCapabilities={{
+            baseUrl: 'http://127.0.0.1:4170',
+            data: { ...validSeed, workspaces: [...validSeed.workspaces] },
+          }}
         >
           <Harness />
         </DaemonWorkspaceProvider>,
@@ -2304,7 +2303,10 @@ describe('DaemonWorkspaceProvider', () => {
           <DaemonWorkspaceProvider
             baseUrl="http://127.0.0.1:4170"
             token="token-2"
-            initialCapabilities={seedProp}
+            initialCapabilities={{
+              baseUrl: 'http://127.0.0.1:4170',
+              data: { ...validSeed, workspaces: [...validSeed.workspaces] },
+            }}
           >
             <Harness />
           </DaemonWorkspaceProvider>,
@@ -2315,6 +2317,64 @@ describe('DaemonWorkspaceProvider', () => {
       expect(sdkMocks.instances[1]?.initialCapabilities).toBeUndefined();
       expect(sdkMocks.capabilities).toHaveBeenCalledTimes(1);
       expect(context?.status).toBe('connected');
+    });
+
+    it('resolves path-relative baseUrl against window.location.href instead of origin', async () => {
+      const originalPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      window.history.pushState({}, '', '/tools/page');
+      try {
+        let context: DaemonWorkspaceContextValue | undefined;
+
+        function Harness() {
+          context = useOptionalDaemonWorkspace();
+          return null;
+        }
+
+        mountProvider(
+          <DaemonWorkspaceProvider
+            baseUrl="daemon"
+            initialCapabilities={{
+              baseUrl: '/daemon',
+              data: validSeed,
+            }}
+          >
+            <Harness />
+          </DaemonWorkspaceProvider>,
+        );
+
+        expect(context?.status).toBe('connecting');
+        expect(sdkMocks.instances[0]?.initialCapabilities).toBeUndefined();
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 0));
+        });
+        expect(sdkMocks.capabilities).toHaveBeenCalledTimes(1);
+
+        act(() => {
+          root?.unmount();
+        });
+        root = null;
+        container?.remove();
+        container = null;
+        sdkMocks.reset();
+
+        mountProvider(
+          <DaemonWorkspaceProvider
+            baseUrl="daemon"
+            initialCapabilities={{
+              baseUrl: '/tools/daemon',
+              data: validSeed,
+            }}
+          >
+            <Harness />
+          </DaemonWorkspaceProvider>,
+        );
+
+        expect(context?.status).toBe('connected');
+        expect(sdkMocks.instances[0]?.initialCapabilities).toEqual(validSeed);
+        expect(sdkMocks.capabilities).not.toHaveBeenCalled();
+      } finally {
+        window.history.pushState({}, '', originalPath || '/');
+      }
     });
 
     it.each([

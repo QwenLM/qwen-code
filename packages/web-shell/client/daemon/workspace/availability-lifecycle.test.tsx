@@ -2,7 +2,10 @@
 import { StrictMode, act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { DaemonClient } from '@qwen-code/sdk/daemon';
+import {
+  DaemonCapabilityMissingError,
+  type DaemonClient,
+} from '@qwen-code/sdk/daemon';
 import { useDaemonAvailabilityController } from '../availability-context.js';
 import { SessionCatalogStore } from '../../session-catalog/session-catalog-store.js';
 import {
@@ -15,7 +18,10 @@ import {
   DaemonWorkspaceProvider,
   useOptionalDaemonWorkspace,
 } from './DaemonWorkspaceProvider';
-import type { DaemonWorkspaceContextValue } from './types.js';
+import type {
+  DaemonInitialCapabilities,
+  DaemonWorkspaceContextValue,
+} from './types.js';
 
 let root: Root;
 let container: HTMLDivElement;
@@ -42,7 +48,11 @@ function Probe({ id }: { id: string }) {
 
 function provider(
   id: string,
-  props: { autoConnect?: boolean; token?: string } = {},
+  props: {
+    autoConnect?: boolean;
+    token?: string;
+    initialCapabilities?: DaemonInitialCapabilities;
+  } = {},
 ) {
   return (
     <DaemonWorkspaceProvider baseUrl="https://daemon.example" {...props}>
@@ -397,4 +407,62 @@ it('probes on foreground after auth-required can be fixed externally', async () 
     await Promise.resolve();
   });
   expect(fetchMock.mock.calls.length).toBeGreaterThan(before);
+});
+
+it('updates the SDK capability cache when availability recovers with new capabilities', async () => {
+  const initialSeed: DaemonInitialCapabilities = {
+    baseUrl: 'https://daemon.example',
+    data: {
+      v: 1,
+      mode: 'native',
+      features: ['health', 'capabilities'],
+      modelServices: ['qwen'],
+      workspaces: [{ id: 'ws-1', cwd: '/work', primary: true }],
+    },
+  };
+  await act(async () =>
+    root.render(provider('recovery', { initialCapabilities: initialSeed })),
+  );
+  const { availability, client, workspace } = connections.get('recovery')!;
+  expect(workspace.status).toBe('connected');
+  await expect(
+    client.requireCapability('session_last_user_prompt_sort'),
+  ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
+
+  offline = true;
+  await act(async () => availability.check());
+  expect(availability.getSnapshot()).toBe('unavailable');
+
+  offline = false;
+  fetchMock.mockImplementation(async (input) => {
+    const path = new URL(String(input)).pathname;
+    if (path === '/health') return Response.json({ status: 'ok' });
+    if (path === '/capabilities') {
+      return Response.json({
+        v: 1,
+        mode: 'native',
+        features: ['health', 'capabilities', 'session_last_user_prompt_sort'],
+        modelServices: ['qwen'],
+        workspaces: [{ id: 'ws-1', cwd: '/work', primary: true }],
+      });
+    }
+    if (path === '/brand') return Response.json({});
+    return Response.json({});
+  });
+
+  await act(async () => availability.check(true));
+  expect(availability.getSnapshot()).toBe('available');
+  expect(
+    connections.get('recovery')!.workspace.capabilities?.features,
+  ).toContain('session_last_user_prompt_sort');
+  const capCallsBefore = fetchMock.mock.calls.filter(([input]) =>
+    String(input).endsWith('/capabilities'),
+  ).length;
+  await expect(
+    client.requireCapability('session_last_user_prompt_sort'),
+  ).resolves.toBeUndefined();
+  const capCallsAfter = fetchMock.mock.calls.filter(([input]) =>
+    String(input).endsWith('/capabilities'),
+  ).length;
+  expect(capCallsAfter).toBe(capCallsBefore);
 });

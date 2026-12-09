@@ -1293,6 +1293,47 @@ describe('DaemonClient', () => {
         calls.filter(({ url }) => url.endsWith('/capabilities')),
       ).toHaveLength(1);
     });
+
+    it('updates seeded caches via seedCapabilities and ignores malformed updates', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(500, { error: 'should not fetch' }),
+      );
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch,
+        initialCapabilities: {
+          v: 1,
+          mode: 'http-bridge',
+          features: ['health', 'capabilities'],
+          modelServices: [],
+        },
+      });
+
+      await expect(
+        client.requireCapability('session_last_user_prompt_sort'),
+      ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
+
+      client.seedCapabilities({
+        v: 1,
+        mode: 'http-bridge',
+        features: ['health', 'capabilities', 'session_last_user_prompt_sort'],
+        modelServices: [],
+      });
+
+      await expect(
+        client.requireCapability('session_last_user_prompt_sort'),
+      ).resolves.toBeUndefined();
+
+      client.seedCapabilities({
+        v: 2,
+        features: null,
+      } as unknown as DaemonCapabilities);
+
+      await expect(
+        client.requireCapability('session_last_user_prompt_sort'),
+      ).resolves.toBeUndefined();
+      expect(calls).toHaveLength(0);
+    });
   });
 
   describe('question-time sorting', () => {

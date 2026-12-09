@@ -95,12 +95,15 @@ function stripTrailingSlashes(url: string): string {
 function normalizeCapabilitiesBaseUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim();
   if (!trimmed) return '';
+  if (typeof window !== 'undefined') {
+    try {
+      return stripTrailingSlashes(new URL(trimmed, window.location.href).href);
+    } catch {
+      // Fall through to standalone URL / raw string handling (e.g. about:blank).
+    }
+  }
   try {
-    const resolved =
-      typeof window !== 'undefined'
-        ? new URL(trimmed, window.location.origin).href
-        : new URL(trimmed).href;
-    return stripTrailingSlashes(resolved);
+    return stripTrailingSlashes(new URL(trimmed).href);
   } catch {
     return stripTrailingSlashes(trimmed);
   }
@@ -184,9 +187,7 @@ export function DaemonWorkspaceProvider({
   sessionAdapterRef.current = sessionAdapter;
   const initialCapabilitiesRef = useRef(initialCapabilities);
   initialCapabilitiesRef.current = initialCapabilities;
-  const consumedInitialCapabilitiesRef = useRef<DaemonCapabilities | undefined>(
-    undefined,
-  );
+  const consumedBaseUrlsRef = useRef(new Set<string>());
   const availability = useMemo(
     () =>
       autoConnect && !hasSessionAdapter
@@ -194,19 +195,24 @@ export function DaemonWorkspaceProvider({
         : undefined,
     [baseUrl, token, transport, autoConnect, hasSessionAdapter],
   );
-  const { client, seededCapabilities } = useMemo(() => {
+  const { client, seededCapabilities, normalizedBaseUrl } = useMemo(() => {
     if (!autoConnect) {
-      return { client: undefined, seededCapabilities: undefined };
+      return {
+        client: undefined,
+        seededCapabilities: undefined,
+        normalizedBaseUrl: '',
+      };
     }
+    const nextNormalizedBaseUrl = normalizeCapabilitiesBaseUrl(baseUrl);
     const seed = initialCapabilitiesRef.current;
     const normalizedSeedBaseUrl = seed
       ? normalizeCapabilitiesBaseUrl(seed.baseUrl)
       : '';
     const matchedSeed =
       seed &&
-      seed.data !== consumedInitialCapabilitiesRef.current &&
-      normalizedSeedBaseUrl.length > 0 &&
-      normalizedSeedBaseUrl === normalizeCapabilitiesBaseUrl(baseUrl) &&
+      nextNormalizedBaseUrl.length > 0 &&
+      normalizedSeedBaseUrl === nextNormalizedBaseUrl &&
+      !consumedBaseUrlsRef.current.has(nextNormalizedBaseUrl) &&
       isUsableInitialCapabilities(seed.data)
         ? seed.data
         : undefined;
@@ -225,6 +231,7 @@ export function DaemonWorkspaceProvider({
     return {
       client: nextClient,
       seededCapabilities: nextClient ? matchedSeed : undefined,
+      normalizedBaseUrl: nextNormalizedBaseUrl,
     };
   }, [autoConnect, baseUrl, token, transport, availability, hasSessionAdapter]);
   const pendingDisposeRef = useRef(new Set<DaemonClient>());
@@ -401,8 +408,11 @@ export function DaemonWorkspaceProvider({
       });
     };
 
+    if (normalizedBaseUrl.length > 0) {
+      consumedBaseUrlsRef.current.add(normalizedBaseUrl);
+    }
+
     if (seededCapabilities) {
-      consumedInitialCapabilitiesRef.current = seededCapabilities;
       if (capabilitiesClientRef.current !== client) {
         capabilitiesClientRef.current = client;
         capabilitiesPromiseRef.current = Promise.resolve(seededCapabilities);
@@ -443,7 +453,13 @@ export function DaemonWorkspaceProvider({
       });
 
     return disposeClient;
-  }, [client, seededCapabilities, getCapabilities, availability]);
+  }, [
+    client,
+    normalizedBaseUrl,
+    seededCapabilities,
+    getCapabilities,
+    availability,
+  ]);
 
   // Brand is fetched beside capabilities but deliberately stays out of the
   // connection status machine. An older daemon without `GET /brand`, a logo the
@@ -577,6 +593,7 @@ export function DaemonWorkspaceProvider({
       // snapshot overwrite a newer refreshCapabilities result. Only a probe
       // that repairs the connection may replace the cached capabilities.
       if (caps && (recovered || statusRef.current !== 'connected')) {
+        client.seedCapabilities?.(caps);
         capabilitiesClientRef.current = client;
         capabilitiesGenerationRef.current++;
         capabilitiesPromiseRef.current = Promise.resolve(caps);
