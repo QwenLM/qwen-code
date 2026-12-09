@@ -21,11 +21,11 @@ import {
   revalidateConversationRootIdentity,
   type ConversationDirectoryIdentity,
   type ConversationRootIdentity,
-} from '../../utils/conversation-directory-identity.js';
-import { normalizeSessionIdForLookup } from '../../config/session-id.js';
+} from '@qwen-code/serve/support/utils/conversation-directory-identity.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { isFullyQualifiedPath } from '../../config/storage-paths-lite.js';
 
-export type { ConversationRootIdentity } from '../../utils/conversation-directory-identity.js';
+export type { ConversationRootIdentity } from '@qwen-code/serve/support/utils/conversation-directory-identity.js';
 
 export interface ConversationWorkspaceOptions {
   homeDir?: string;

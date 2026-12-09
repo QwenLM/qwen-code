@@ -10875,6 +10875,7 @@ describe('Server Config (config.ts)', () => {
     [
       {
         cwd: NEW_DIR,
+        projectRoot: NEW_DIR,
         name: sessionRegistry.deriveSessionName(NEW_DIR, sessionId),
       },
       sessionRegistry.SHARED_RECORD_SLOT,

@@ -34,7 +34,7 @@ import express, {
   type RequestHandler,
   type Response,
 } from 'express';
-import { resolveChannelLocale } from '../utils/channel-locale.js';
+import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
 import { isContainedRelative } from '../utils/path-containment.js';
 import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
 import {

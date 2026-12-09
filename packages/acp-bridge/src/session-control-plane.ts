@@ -115,6 +115,7 @@ import {
   type ServeWorkspaceMcpToolsStatus,
   type ServeWorkspaceSkillsRefreshResult,
 } from './status.js';
+import { SessionStatsCache } from './session-stats-cache.js';
 import {
   BranchWhilePromptActiveError,
   CdWhilePromptActiveError,
@@ -3017,6 +3018,7 @@ export function createSessionControlPlane(
   const boundWorkspace = opts.boundWorkspace;
   const persistApprovalMode = opts.persistApprovalMode;
   const telemetry = opts.telemetry ?? NOOP_BRIDGE_TELEMETRY;
+  const sessionStatsCache = new SessionStatsCache();
 
   // Per-workspace bridge model: the bridge hosts AT MOST one
   // ATTACH-AVAILABLE channel per engine and one default attach-target entry.
@@ -3705,6 +3707,7 @@ export function createSessionControlPlane(
           entry.activeWorkCloseFailures = 0;
           entry.activeWorkCloseRetryAt = null;
         }
+        sessionStatsCache.invalidate(entry);
         void maybeCloseIdleSession(
           entry,
           reported.has(sessionId) ? 'child_idle' : 'child_dropped',
@@ -4112,6 +4115,7 @@ export function createSessionControlPlane(
       if (ended) return;
       ended = true;
       entry.sideRequestCount = Math.max(0, entry.sideRequestCount - 1);
+      sessionStatsCache.invalidate(entry);
       drainQuarantinedChannelFor(entry);
       void maybeCloseIdleSession(entry, 'side_request_settled');
     };
@@ -5180,6 +5184,7 @@ export function createSessionControlPlane(
       (sessionId) => {
         const entry = byId.get(sessionId);
         if (entry?.channel !== channel) return;
+        sessionStatsCache.invalidate(entry);
         settleMidTurnQueueAfterAutomaticTurn(sessionId);
         drainQuarantinedChannelFor(entry);
       },
@@ -11872,6 +11877,7 @@ export function createSessionControlPlane(
         if (promptSlotReleased) return;
         promptSlotReleased = true;
         entry.pendingPromptCount = Math.max(0, entry.pendingPromptCount - 1);
+        sessionStatsCache.invalidate(entry);
       };
       // Track this prompt in the pending queue for observability. Only
       // publish an SSE `pending_prompt_added` event when the prompt is
@@ -15373,9 +15379,17 @@ export function createSessionControlPlane(
     },
 
     async getSessionStatsStatus(sessionId) {
-      return requestSessionStatus<ServeSessionStatsStatus>(
-        sessionId,
-        SERVE_STATUS_EXT_METHODS.sessionStats,
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      const info = channelInfoForEntry(entry);
+      if (!info || info.harness.isDying) {
+        throw new SessionNotFoundError(sessionId);
+      }
+      return sessionStatsCache.get(entry, () =>
+        requestSessionStatus<ServeSessionStatsStatus>(
+          sessionId,
+          SERVE_STATUS_EXT_METHODS.sessionStats,
+        ),
       );
     },
 
@@ -17092,8 +17106,12 @@ export function createSessionControlPlane(
         return response;
       });
       const settled = result.then(
-        () => undefined,
-        () => undefined,
+        () => {
+          sessionStatsCache.invalidate(entry);
+        },
+        () => {
+          sessionStatsCache.invalidate(entry);
+        },
       );
       entry.promptQueue = settled;
       entry.rewindTail = settled;
@@ -17448,8 +17466,12 @@ export function createSessionControlPlane(
         };
       });
       const rewindSettled = rewindResult.then(
-        () => undefined,
-        () => undefined,
+        () => {
+          sessionStatsCache.invalidate(entry);
+        },
+        () => {
+          sessionStatsCache.invalidate(entry);
+        },
       );
       entry.promptQueue = rewindSettled;
       entry.rewindTail = rewindSettled;
