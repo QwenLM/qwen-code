@@ -4066,13 +4066,10 @@ export class ExtensionManager {
           initialActivation,
           workspaceDeclaration,
         );
-        // Write the declaration before committing the artifact so a failed
-        // write cannot leave an unprunable `declarationOwned` orphan.
-        await this.commitWorkspaceManifestDeclaration(
-          initialActivation,
-          newExtensionName,
-          workspaceDeclaration,
-        );
+        // Commit the artifact before writing the declaration: a failed commit
+        // must not replace a working declaration with a missing version. A
+        // failed declaration write afterwards leaves only an orphaned artifact,
+        // which prune conservatively retains by design.
         const snapshot = await this.extensionStore.commitArtifact({
           operation: isUpdate ? 'update' : 'install',
           identity: { id: extensionId, name: newExtensionName },
@@ -4085,6 +4082,11 @@ export class ExtensionManager {
             ? {}
             : { expectedArtifactGeneration }),
         });
+        await this.commitWorkspaceManifestDeclaration(
+          initialActivation,
+          newExtensionName,
+          workspaceDeclaration,
+        );
         preparedGitCredential?.commit();
         preparedGitCredential = undefined;
         await (commitWorkspaceSettings ?? preparedSettings?.commit)?.().catch(
@@ -4386,11 +4388,8 @@ export class ExtensionManager {
           prepared.initialActivation,
           workspaceDeclaration,
         );
-        await this.commitWorkspaceManifestDeclaration(
-          prepared.initialActivation,
-          prepared.identity.name,
-          workspaceDeclaration,
-        );
+        // Commit the artifact before writing the declaration: a failed commit
+        // must not replace a working declaration with a missing version.
         snapshot = await this.extensionStore.commitArtifact({
           operation: prepared.operation,
           identity: prepared.identity,
@@ -4411,6 +4410,11 @@ export class ExtensionManager {
                   prepared.expectedArtifactGeneration ?? 0,
               }),
         });
+        await this.commitWorkspaceManifestDeclaration(
+          prepared.initialActivation,
+          prepared.identity.name,
+          workspaceDeclaration,
+        );
         prepared.commitGitCredential?.();
         prepared.gitCredentialActivated = true;
         prepared.settingsActivated = true;

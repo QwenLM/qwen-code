@@ -711,22 +711,33 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
   });
 
   it.skipIf(!arePermissionBitsEnforced())(
-    'does not commit an unprunable owned slot when the declaration write fails',
+    'preserves an existing declaration when a replacement declaration write fails',
     async () => {
       const { sourcesDir, wsMain, makeManager } = await setupHarness();
-      const src = await createLocalSource(sourcesDir, 'foo', '2.0.0');
-      await writeWorkspaceExtensionsManifest(wsMain, {
-        version: 1,
-        extensions: {},
-      });
+      const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+      const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
       const mgr = await makeManager(wsMain, true);
+      const v1 = await mgr.installExtension(
+        { type: 'local', source: srcV1 },
+        undefined,
+        undefined,
+        wsMain,
+        undefined,
+        {
+          scope: 'workspace',
+          workspacePath: wsMain,
+          versioned: true,
+          declarationOwned: true,
+        },
+      );
+      const v1Key = v1.installMetadata!.versionKey!;
 
       const qwenDir = path.join(wsMain, '.qwen');
       await fs.chmod(qwenDir, 0o555);
       try {
         await expect(
           mgr.installExtension(
-            { type: 'local', source: src },
+            { type: 'local', source: srcV2 },
             undefined,
             undefined,
             wsMain,
@@ -740,17 +751,119 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
           ),
         ).rejects.toThrow(/EACCES|permission denied/i);
 
-        const snapshot = await mgr.getExtensionStoreSnapshot();
+        // The previous working selection survives the failed write instead of
+        // being replaced by the uncommitted v2 declaration.
         expect(
-          Object.values(snapshot.extensions).filter(
-            (policy) => policy.declarationOwned,
-          ),
-        ).toHaveLength(0);
+          readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['foo']
+            ?.versionKey,
+        ).toBe(v1Key);
+        expect(mgr.getLoadedExtensions().map((ext) => ext.id)).toEqual([v1.id]);
       } finally {
         await fs.chmod(qwenDir, 0o755);
       }
     },
   );
+
+  it('preserves an existing declaration when a replacement artifact commit fails', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+    const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
+    const mgr = await makeManager(wsMain, true);
+    const v1 = await mgr.installExtension(
+      { type: 'local', source: srcV1 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+    const v1Key = v1.installMetadata!.versionKey!;
+
+    const commitSpy = vi
+      .spyOn(ExtensionStore.prototype, 'commitArtifact')
+      .mockRejectedValueOnce(new Error('simulated artifact commit failure'));
+    try {
+      await expect(
+        mgr.installExtension(
+          { type: 'local', source: srcV2 },
+          undefined,
+          undefined,
+          wsMain,
+          undefined,
+          {
+            scope: 'workspace',
+            workspacePath: wsMain,
+            versioned: true,
+            declarationOwned: true,
+          },
+        ),
+      ).rejects.toThrow(/simulated artifact commit failure/);
+
+      // The failed commit must not have replaced the working v1 selection.
+      expect(
+        readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['foo']
+          ?.versionKey,
+      ).toBe(v1Key);
+      expect(mgr.getLoadedExtensions().map((ext) => ext.id)).toEqual([v1.id]);
+    } finally {
+      commitSpy.mockRestore();
+    }
+  });
+
+  it('preserves an existing declaration when a prepared replacement commit fails', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+    const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
+    const mgr = await makeManager(wsMain, true);
+    const v1 = await mgr.installExtension(
+      { type: 'local', source: srcV1 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+    const v1Key = v1.installMetadata!.versionKey!;
+
+    const prepared = await mgr.prepareExtensionInstall({
+      installMetadata: { type: 'local', source: srcV2 },
+      cwd: wsMain,
+      initialActivation: {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    });
+
+    const commitSpy = vi
+      .spyOn(ExtensionStore.prototype, 'commitArtifact')
+      .mockRejectedValueOnce(new Error('simulated artifact commit failure'));
+    try {
+      await expect(mgr.commitPreparedExtension(prepared)).rejects.toThrow(
+        /simulated artifact commit failure/,
+      );
+
+      // The failed commit must not have replaced the working v1 selection.
+      expect(
+        readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['foo']
+          ?.versionKey,
+      ).toBe(v1Key);
+      expect(mgr.getLoadedExtensions().map((ext) => ext.id)).toEqual([v1.id]);
+    } finally {
+      commitSpy.mockRestore();
+    }
+  });
 
   it('toggles a declared extension whose artifact is not installed', async () => {
     const { wsMain, makeManager } = await setupHarness();
