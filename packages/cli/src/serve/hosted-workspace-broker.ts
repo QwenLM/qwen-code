@@ -18,6 +18,7 @@ import type {
   HostedFileHistoryState,
 } from './hosted-file-history-protocol.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { getInternalTracePropagationHeaders } from '@qwen-code/qwen-code-core/telemetry/trace-context.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ManagedSessionKey } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type {
@@ -1580,6 +1581,7 @@ export class HostedWorkspaceBroker {
       headers: {
         Authorization: `Bearer ${this.options.token}`,
         'Content-Type': 'application/json',
+        ...getInternalTracePropagationHeaders(),
         ...(authority
           ? {
               'X-Qwen-Lifecycle-Operation-Id': authority.operationId,

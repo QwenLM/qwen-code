@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObje
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.harness.HarnessPoolConnector;
 import com.alibaba.qwen.code.managedagent.harness.QwenHostedHarnessConnector;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessBoundary;
@@ -55,7 +56,8 @@ public class HarnessConfiguration {
             HarnessRequestStore requests,
             JdbcManagedSessionSkills skills, @Qualifier("managedAgentObjectMapper") ObjectMapper json,
             JdbcManagedExtensionRecordStore extensionRecords, ObjectProvider<ToolPublicationObjectStore> objects,
-            ObjectProvider<HostTurnActionStore> hostActions) {
+            ObjectProvider<HostTurnActionStore> hostActions,
+            ObjectProvider<ManagedTracer> tracerProvider) {
         BrokerSecurity.checkHarnessTransport(properties);
         var hostActionStore = hostActions == null ? null : hostActions.getIfAvailable();
         var pooled = new HarnessPoolConnector(properties, placements, requests,
@@ -66,6 +68,7 @@ public class HarnessConfiguration {
                     connector.configureHostActions(hostActionStore);
                     return connector;
                 }, skills);
+        pooled.configureTracer(tracerProvider.getIfAvailable(() -> ManagedTracer.NOOP));
         ToolPublicationObjectStore store = objects.getIfAvailable();
         if (store != null) {
             Duration claimDeadline = properties.getHarness().getClaimDeadline();

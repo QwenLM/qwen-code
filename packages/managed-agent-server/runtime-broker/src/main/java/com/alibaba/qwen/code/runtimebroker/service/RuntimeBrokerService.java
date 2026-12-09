@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
@@ -128,6 +129,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     private final RuntimeHarnessLifecycle harnessLifecycle;
     private final RuntimeHoldInventory holdInventory;
     private final RuntimeObservationCoordinator observationCoordinator;
+
+    public void configureTracer(ManagedTracer tracer) {
+        bindingProvisioning.configureTracer(tracer);
+    }
 
     public RuntimeBindingRecord findLatestBindingByHarnessSession(
             String tenantId, String harnessSessionId) {

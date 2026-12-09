@@ -22,10 +22,16 @@ server:
 
 logging:
   pattern:
-    # Brackets only when a request id is set, not on every other log line.
-    correlation: '%replace([%X{requestId}] ){''^\[\] $'', ''''}'
+    # Brackets only when correlation ids are set, not on every other log line.
+    correlation: '%replace([%X{requestId}] ){''^\[\] $'', ''''}%replace([trace=%X{traceId}] ){''^\[trace=\] $'', ''''}%replace([span=%X{spanId}] ){''^\[span=\] $'', ''''}'
 
 management:
+  tracing:
+    enabled: '${qwen.managed-agent.telemetry.enabled:false}'
+  otlp:
+    tracing:
+      export:
+        enabled: false
   endpoints:
     web:
       exposure:
@@ -36,6 +42,14 @@ qwen:
     enabled: '${QWEN_MANAGED_AGENT_ENABLED:false}'
     schema:
       initialize-enabled: '${QWEN_MANAGED_AGENT_SCHEMA_INITIALIZE_ENABLED:true}'
+    telemetry:
+      enabled: '${QWEN_MANAGED_AGENT_TELEMETRY_ENABLED:false}'
+      service-name: '${QWEN_MANAGED_AGENT_TELEMETRY_SERVICE_NAME:${OTEL_SERVICE_NAME:qwen-managed-agent-server}}'
+      otlp-endpoint: '${QWEN_MANAGED_AGENT_TELEMETRY_OTLP_ENDPOINT:${OTEL_EXPORTER_OTLP_ENDPOINT:http://127.0.0.1:4318}}'
+      otlp-protocol: '${QWEN_MANAGED_AGENT_TELEMETRY_OTLP_PROTOCOL:${OTEL_EXPORTER_OTLP_PROTOCOL:http/protobuf}}'
+      otlp-traces-endpoint: '${QWEN_MANAGED_AGENT_TELEMETRY_OTLP_TRACES_ENDPOINT:${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:}}'
+      sampling-ratio: '${QWEN_MANAGED_AGENT_TELEMETRY_SAMPLING_RATIO:1.0}'
+      inbound-force-sampled: '${QWEN_MANAGED_AGENT_TELEMETRY_INBOUND_FORCE_SAMPLED:true}'
     extensions:
       enabled: '${QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED:false}'
       artifact-directory: '${QWEN_MANAGED_AGENT_EXTENSION_ARTIFACT_DIRECTORY:}'

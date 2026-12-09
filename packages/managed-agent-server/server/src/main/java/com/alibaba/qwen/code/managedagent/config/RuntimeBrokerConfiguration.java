@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.config;
 import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.extensions.ManagedExtensionPackageService;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcJournalPacks;
@@ -107,7 +108,8 @@ public class RuntimeBrokerConfiguration {
             ObjectProvider<ExternalRuntimeClient> externalRuntime,
             ObjectProvider<WorkspacePhysicalTransport> externalRuntimeTransport,
             ManagedExtensionPackageService extensions,
-            ManagedExtensionCommandVerifier extensionCommands) {
+            ManagedExtensionCommandVerifier extensionCommands,
+            ObjectProvider<ManagedTracer> tracer) {
         var broker = new EmbeddedRuntimeBroker(store, properties,
                 bindingRepository, sessionRepository, executionRepository,
                 workspaceExecutionStore, publications.getIfAvailable(),
@@ -115,6 +117,7 @@ public class RuntimeBrokerConfiguration {
                 externalRuntimeTransport.getIfAvailable());
         broker.configureExtensions(extensions);
         broker.service().configureExtensionCommandVerifier(extensionCommands);
+        broker.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
         return broker;
     }
 

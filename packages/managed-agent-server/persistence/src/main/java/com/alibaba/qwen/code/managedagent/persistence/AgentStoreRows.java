@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
@@ -35,10 +37,33 @@ final class AgentStoreRows {
     private final HarnessRules harnessRules;
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
+    private final ManagedTracer tracer;
+
+    String traceparent() {
+        return tracer.currentContext().map(TraceContext::traceparent).orElse(null);
+    }
+
+    String tracestate() {
+        return tracer.currentContext().map(TraceContext::tracestate).orElse(null);
+    }
+
+    static TraceContext readTraceContext(ResultSet result) throws SQLException {
+        return TraceContext.parse(
+                additiveString(result, "traceparent"),
+                additiveString(result, "tracestate"));
+    }
 
     AgentStoreRows(HarnessRules harnessRules,
             JdbcTemplate jdbc,
             ObjectMapper objectMapper) {
+        this(harnessRules, jdbc, objectMapper, null);
+    }
+
+    AgentStoreRows(HarnessRules harnessRules,
+            JdbcTemplate jdbc,
+            ObjectMapper objectMapper,
+            ManagedTracer tracer) {
+        this.tracer = tracer == null ? ManagedTracer.NOOP : tracer;
         this.harnessRules = harnessRules;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
@@ -86,7 +111,8 @@ final class AgentStoreRows {
                         result.getLong("gmt_create"),
                         result.getLong("gmt_modified"),
                         nullableLong(result, "completed_at"),
-                        result.getLong("version"));
+                        result.getLong("version"),
+                        readTraceContext(result));
     }
 
     static final Logger LOG = LoggerFactory.getLogger(

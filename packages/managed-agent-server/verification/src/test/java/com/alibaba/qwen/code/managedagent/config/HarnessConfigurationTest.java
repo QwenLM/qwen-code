@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionSto
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcHarnessPlacementStore;
@@ -124,7 +125,7 @@ class HarnessConfigurationTest {
         try (var connector = new HarnessConfiguration().hostedHarnessConnector(properties,
                 sessions, mock(JdbcWorkspaceExecutionStore.class), actions, mock(JdbcManagedAgentDefinitionStore.class),
                 resources, mock(JdbcSshWorkspaceStore.class), placements, requests, skills, json, extensions,
-                noObjects(), noHostActions())) {
+                noObjects(), noHostActions(), noTracer())) {
             assertThat(connector.awaitsContract()).isTrue();
             connector.recordHolderPoller("h1", bootId, capabilities);
             assertThat(connector.awaitsContract()).isFalse();
@@ -155,7 +156,7 @@ class HarnessConfigurationTest {
                 mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
                 mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class),
                 mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class),
-                noObjects(), noHostActions())) {
+                noObjects(), noHostActions(), noTracer())) {
             assertThat(connector.awaitsContract()).isTrue();
             assertThat(connector.supportsPackagePreparation()).isFalse();
         }
@@ -181,7 +182,7 @@ class HarnessConfigurationTest {
                 mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
                 placementStore(), mock(HarnessRequestStore.class),
                 mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class),
-                withObjects, noHostActions())) {
+                withObjects, noHostActions(), noTracer())) {
             connector.recordHolderPoller("h1", bootId, capabilities);
             assertThat(connector.supportsPackagePreparation()).isTrue();
         }
@@ -193,7 +194,7 @@ class HarnessConfigurationTest {
                 mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
                 mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class),
                 mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class),
-                noObjects(), noHostActions()))
+                noObjects(), noHostActions(), noTracer()))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Hosted Harness requires an enabled Session Store and binding key");
     }
@@ -235,5 +236,12 @@ class HarnessConfigurationTest {
     @SuppressWarnings("unchecked")
     private static ObjectProvider<HostTurnActionStore> noHostActions() {
         return mock(ObjectProvider.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ObjectProvider<ManagedTracer> noTracer() {
+        ObjectProvider<ManagedTracer> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable(any())).thenReturn(ManagedTracer.NOOP);
+        return provider;
     }
 }

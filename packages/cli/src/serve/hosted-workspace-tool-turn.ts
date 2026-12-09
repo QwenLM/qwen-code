@@ -53,6 +53,7 @@ import {
 } from './hosted-file-history.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { HostedToolSpanTracker } from './hosted-workspace-tool-tracing.js';
 import {
   HOSTED_PAGED_READ_FILE_TOOL,
   HOSTED_WORKSPACE_FILE_TOOLS,
@@ -301,7 +302,6 @@ import { HostedMonitorLoop } from './hosted-monitor-loop.js';
 import { HostedMonitorRemoteExecutor } from './hosted-monitor-remote-executor.js';
 import {
   HookEventName,
-  PermissionRequestHookOutput,
   PreToolUseHookOutput,
   createHookOutput,
   type HookOutput,
@@ -313,15 +313,21 @@ import {
   readHostedHookInput,
   readHostedHookPlanInput,
   recordedToolHookFields,
-  semanticInputDigest,
 } from './hosted-hook-session.js';
+import {
+  permissionRequestDecision,
+  physicalToolStatus,
+  preToolUseRefusal,
+  preToolUseReplacement,
+  recordedFor,
+  type RecordedToolHook,
+} from './hosted-tool-hook-decisions.js';
 import { parseHookExecution } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-record.js';
 import { MANAGED_MCP_TOOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
 import { waitForTurn } from './hosted-turn-wait.js';
 import { rewriteGitHubBlobUrl } from '@qwen-code/qwen-code-core/tools/web-fetch.js';
 import { boundedShellPreview } from './managed-shell-publisher.js';
 import {
-  HOSTED_SKILL_APPROVAL_REFUSAL,
   HOSTED_SKILL_BATCH_REFUSAL,
   type HostedSkillCatalog,
 } from './hosted-skill-catalog.js';
@@ -1661,107 +1667,6 @@ export const HOSTED_TEAM_AGENT_SNAPSHOT_TOOL = withIsolation(
   true,
 );
 
-function physicalToolStatus(
-  response: Record<string, unknown> | undefined,
-): 'success' | 'error' | 'cancelled' {
-  if (response?.['executionStatus'] !== undefined)
-    return response['executionStatus'] === 'success'
-      ? 'success'
-      : response['executionStatus'] === 'cancelled'
-        ? 'cancelled'
-        : 'error';
-  return response?.['error'] ? 'error' : 'success';
-}
-
-/**
- * Why a PreToolUse output refuses its call, if it does: a stop, block or
- * deny, or an ask about a Skill, which has no approval to answer it.
- */
-function preToolUseRefusal(
-  output: HookOutput | undefined,
-  skill: boolean,
-): string | undefined {
-  const parsed = output && new PreToolUseHookOutput(output);
-  const permission = parsed?.getPermissionDecision();
-  if (
-    parsed?.shouldStopExecution() ||
-    parsed?.isBlockingDecision() ||
-    permission === 'deny'
-  )
-    return (
-      (permission === 'deny' && parsed?.getPermissionDecisionReason()) ||
-      parsed?.getEffectiveReason() ||
-      'PreToolUse Hook denied the call.'
-    );
-  return skill && permission === 'ask'
-    ? HOSTED_SKILL_APPROVAL_REFUSAL
-    : undefined;
-}
-
-/**
- * The replacement a saved PreToolUse output made to its call's input, by the
- * rules execution applied: an output that refuses the call replaces nothing,
- * and only an object can replace the input.
- */
-function preToolUseReplacement(
-  output: HookOutput | undefined,
-  skill: boolean,
-): Record<string, unknown> | undefined {
-  const input = output?.hookSpecificOutput?.['updatedInput'];
-  return preToolUseRefusal(output, skill) !== undefined ||
-    !input ||
-    typeof input !== 'object' ||
-    Array.isArray(input)
-    ? undefined
-    : (input as Record<string, unknown>);
-}
-
-/**
- * What a PermissionRequest output decides about the input PreToolUse left:
- * a stop, block or deny refuses the call, and only an allow may replace the
- * whole input — with a JSON object, or the call is refused.
- */
-function permissionRequestDecision(output: HookOutput | undefined): {
-  refusal?: string;
-  allowed?: boolean;
-  input?: Record<string, unknown>;
-} {
-  const parsed = output && new PermissionRequestHookOutput(output);
-  const decision = parsed?.getPermissionDecision();
-  if (
-    parsed?.shouldStopExecution() ||
-    parsed?.isBlockingDecision() ||
-    decision?.behavior === 'deny'
-  )
-    return { refusal: 'PermissionRequest Hook denied the call.' };
-  if (decision?.behavior !== 'allow') return {};
-  const input = parsed!.getUpdatedToolInput();
-  return input === null
-    ? {
-        refusal:
-          'PermissionRequest Hook allowed the call with an updatedInput that is not a JSON object, so the call did not run.',
-      }
-    : { allowed: true, input };
-}
-
-interface RecordedToolHook {
-  input: Record<string, unknown>;
-  refusedInputDigest?: string;
-  toolInputOrder?: unknown;
-  output?: HookOutput;
-}
-
-/** Whether a saved Hook plan was made for these event fields. */
-function recordedFor(
-  recorded: RecordedToolHook,
-  fields: Record<string, unknown>,
-): boolean {
-  return (
-    (recorded.refusedInputDigest ?? semanticInputDigest(recorded.input)) ===
-    semanticInputDigest(fields)
-  );
-}
-
 export { hostedRuntimeSessionId } from './hosted-workspace-broker.js';
 
 // A3 packaged fault arm: the replacement holds the first sibling approval it
@@ -2106,6 +2011,7 @@ export class HostedWorkspaceToolTurn {
   private cleanedUp = false;
   private retiredOwnerResults = false;
   private uncertain = false;
+  private readonly toolSpans = new HostedToolSpanTracker(() => this.promptId);
   // Agent calls never write a `tool.intent` (the Broker pipeline they
   // bypass owns that marker), so completeHookResults needs the admitted
   // launches this turn recorded directly — it is how PostToolUse learns
@@ -4862,6 +4768,30 @@ export class HostedWorkspaceToolTurn {
       nextApprovalOrdinal: number;
     },
   ): Promise<Part[]> {
+    try {
+      return await this.executeNativeBody(
+        calls,
+        parts,
+        model,
+        signal,
+        restored,
+      );
+    } finally {
+      this.toolSpans.closeActive(signal.aborted);
+    }
+  }
+
+  private async executeNativeBody(
+    calls: ToolCallRequestInfo[],
+    parts: Part[],
+    model: string,
+    signal: AbortSignal,
+    restored?: {
+      saved: RestoredHostedApprovalContinuation;
+      requests: HostedPreparedRequest[];
+      nextApprovalOrdinal: number;
+    },
+  ): Promise<Part[]> {
     signal.throwIfAborted();
     if (
       this.mcp ||
@@ -6233,6 +6163,12 @@ export class HostedWorkspaceToolTurn {
       } catch (cause) {
         throw new HostedToolRecoveryRequiredError(cause);
       }
+      for (const [index, request] of requests.entries())
+        this.toolSpans.finishToolSpan(request.call.callId, {
+          success: false,
+          cancelled: signal.aborted,
+          error: refusals[index],
+        });
       this.uncertain = false;
       signal.throwIfAborted();
       return responses;
@@ -6722,7 +6658,7 @@ export class HostedWorkspaceToolTurn {
       const skillBatch = skillResponses.length
         ? enforceFunctionResponseBudget(skillResponses, this.toolOutputBudget)
         : undefined;
-      let memoryRecords =
+      const memoryRecords =
         restored && requests.some((request) => request.memory)
           ? await this.session.sink.project()
           : undefined;
@@ -6737,7 +6673,6 @@ export class HostedWorkspaceToolTurn {
               entry.type === 'tool_result',
           )
           .flatMap((entry) => entry.message?.parts ?? []) ?? [];
-      let acceptedMemoryInputId: string | undefined;
       if (skillBatch)
         for (const [index, request] of requests.entries()) {
           if (refusals[index] !== undefined) continue;
@@ -6758,6 +6693,16 @@ export class HostedWorkspaceToolTurn {
               },
             });
         }
+      const loopState = {
+        memoryRecords,
+        acceptedMemoryInputId: undefined as string | undefined,
+        getLastGrantRenewedAt: () => lastGrantRenewedAt,
+        setFirstPublicationRefusal: (
+          failure: HostedWorkspaceBrokerRejection,
+        ) => {
+          firstPublicationRefusal = failure;
+        },
+      };
       executing = true;
       for (const [index, request] of requests.entries()) {
         if (request.memory) {
@@ -6776,668 +6721,34 @@ export class HostedWorkspaceToolTurn {
           const response = skillBatch?.[index].responseParts ?? refused;
           await this.commit('tool_result', response, model);
           responses.push(...response);
+          this.toolSpans.finishToolSpan(request.call.callId, {
+            success: false,
+            cancelled: signal.aborted,
+            error: refusals[index],
+          });
           continue;
         }
-        if (request.agent) {
-          responses.push(
-            ...(await this.acceptChildAgent(request, model, signal, messageId)),
-          );
-          continue;
-        }
-        if (request.message) {
-          responses.push(
-            ...(await this.acceptSessionMessage(request, model, signal)),
-          );
-          continue;
-        }
-        if (request.command) {
-          responses.push(
-            ...(await this.acceptSessionCommand(
-              request,
-              model,
-              signal,
-              commandRuns,
-            )),
-          );
-          continue;
-        }
-        if (request.question) {
-          const actionId = this.nativeBatch?.actionIds.get(index);
-          const action = actionId && this.session.authority.action(actionId);
-          if (!action)
-            throw new HostedToolRecoveryRequiredError(
-              'Question Action is missing.',
-            );
-          const options = await readHostedActionOptions(this.session, action);
-          if (options.v !== 4)
-            throw new HostedToolRecoveryRequiredError(
-              'Question Action has incompatible options.',
-            );
-          const answers = await readHostedQuestionDecision(
-            this.session,
-            action,
-            options,
-          );
-          const answerText = answers
-            .map((answer, ordinal) => {
-              const question = options.questions[ordinal];
-              const selected = question.options.filter((option) =>
-                answer.optionIds?.includes(option.id),
-              );
-              return [
-                question.prompt,
-                ...selected.map(
-                  (option) => `Selected ${option.id}: ${option.label}`,
-                ),
-                ...(answer.text !== undefined
-                  ? [`Custom answer: ${answer.text}`]
-                  : []),
-              ].join('\n');
-            })
-            .join('\n\n');
-          const converted = convertToFunctionResponse(
-            request.call.name,
-            request.call.callId,
-            [{ text: `User provided the following answers:\n\n${answerText}` }],
-          );
-          if (!this.messageFitsInline('tool_result', converted, model))
-            throw new HostedToolRecoveryRequiredError(
-              'Question result exceeds the Session Store limit.',
-            );
-          await this.commit('tool_result', converted, model);
-          responses.push(...converted);
-          continue;
-        }
-        if (request.planExit) {
-          if (await hostedPublicPlanActive(this.session, this.promptId))
-            throw new HostedToolRecoveryRequiredError(
-              'The public plan has no durable approval.',
-            );
-          const converted = convertToFunctionResponse(
-            request.call.name,
-            request.call.callId,
-            [
-              {
-                text: 'The user approved the plan. Plan mode is now off for this Turn. Continue under the original execution permission; ordinary tool approvals still apply.',
-              },
-            ],
-          );
-          if (!this.messageFitsInline('tool_result', converted, model))
-            throw new Error(
-              'Hosted Plan result exceeds the inline Session Store limit.',
-            );
-          await this.commit('tool_result', converted, model);
-          this.planning = false;
-          responses.push(...converted);
-          continue;
-        }
-        if (request.memory) {
-          if (
-            this.publicPlanMode &&
-            !HOSTED_MEMORY_READS.has(request.call.name) &&
-            (await hostedPublicPlanActive(this.session, this.promptId))
-          )
-            throw new HostedToolRecoveryRequiredError(
-              HOSTED_PUBLIC_PLAN_REFUSAL,
-            );
-          acceptedMemoryInputId ??= this.memoryInputId(
-            messageId,
-            (memoryRecords ??= await this.session.sink.project()),
-          );
-          const result = await this.memory!.execute(
-            request.call.name,
-            acceptedMemoryInputId,
-            request.call.callId,
-            request.input,
-            signal,
-          );
-          const confirmed = ['ok', 'stored', 'found', 'deleted'].includes(
-            String(result['status']),
-          );
-          const converted = convertToFunctionResponse(
-            request.call.name,
-            request.call.callId,
-            [{ text: JSON.stringify(result) }],
-          );
-          const response = converted[0]?.functionResponse;
-          if (!response) throw new Error('Hosted memory result is missing.');
-          response.response = {
-            ...response.response,
-            ...result,
-            executionStatus: confirmed ? 'success' : 'error',
-          };
-          if (!this.messageFitsInline('tool_result', converted, model))
-            throw new Error(
-              'Hosted memory result exceeds the inline Session Store limit.',
-            );
-          await this.commit('tool_result', converted, model);
-          responses.push(...converted);
-          continue;
-        }
-        if (request.todo) {
-          let converted: Part[];
-          try {
-            const todos = await writeHostedTodos(
-              this.session,
-              this.promptId,
-              request.call.callId,
-              request.input,
-            );
-            converted = convertToFunctionResponse(
-              request.call.name,
-              request.call.callId,
-              [{ text: 'Todo list updated.' }],
-            );
-            const response = converted[0]?.functionResponse;
-            if (!response) throw new Error('Hosted Todo result is missing.');
-            response.response = {
-              ...response.response,
-              todos,
-              executionStatus: 'success',
-            };
-          } catch (cause) {
-            if (!(cause instanceof HostedTodoInputError)) throw cause;
-            converted = convertToFunctionErrorResponse(
-              request.call.name,
-              request.call.callId,
-              [],
-              cause.message,
-            );
-          }
-          if (!this.messageFitsInline('tool_result', converted, model))
-            throw new Error(
-              'Hosted Todo result exceeds the inline Session Store limit.',
-            );
-          await this.commit('tool_result', converted, model);
-          responses.push(...converted);
-          continue;
-        }
-        if (request.loop) {
-          let converted: Part[];
-          try {
-            const arm = await this.loops!.arm({
-              delaySeconds: request.input['delaySeconds'] as number,
-              prompt: request.input['prompt'] as string,
-              reason: request.input['reason'] as string | undefined,
-            });
-            this.wakeKick?.();
-            converted = convertToFunctionResponse(
-              request.call.name,
-              request.call.callId,
-              [
-                {
-                  text: `Loop wakeup ${arm.id} scheduled for ${new Date(arm.fireAt).toISOString()} (in ${arm.clampedDelaySeconds}s).`,
-                },
-              ],
-            );
-            const response = converted[0]?.functionResponse;
-            if (!response)
-              throw new Error('Hosted loop wakeup result is missing.');
-            response.response = {
-              ...response.response,
-              ...arm,
-              executionStatus: 'success',
-            };
-          } catch (cause) {
-            if (!(cause instanceof LoopWakeupError)) throw cause;
-            converted = convertToFunctionErrorResponse(
-              request.call.name,
-              request.call.callId,
-              [],
-              cause.message,
-            );
-          }
-          if (!this.messageFitsInline('tool_result', converted, model))
-            throw new Error(
-              'Hosted loop wakeup result exceeds the inline Session Store limit.',
-            );
-          await this.commit('tool_result', converted, model);
-          responses.push(...converted);
-          continue;
-        }
-        if (request.cronCreate) {
-          let converted: Part[];
-          try {
-            if (!this.crons)
-              throw new HostedCronError(
-                'Cron schedules are unavailable in this Session.',
-              );
-            const result = await this.crons.create(
-              {
-                cron: request.input['cron'] as string,
-                prompt: request.input['prompt'] as string,
-                recurring: request.input['recurring'] as boolean | undefined,
-                durable: request.input['durable'] as boolean | undefined,
-                timezone: request.input['timezone'] as string | undefined,
-                gate: request.input['gate'] as string | undefined,
-              },
-              cronExecutionId(
-                this.session.authority.sessionHeader.sessionKey.sessionId,
-                this.promptId,
-                request.call.callId,
-              ),
-            );
-            converted = convertToFunctionResponse(
-              request.call.name,
-              request.call.callId,
-              [
-                {
-                  text: `Cron schedule ${result.automation.id} created (${result.automation.cron}, ${result.automation.timezone}). It runs until cancelled with cron_delete.`,
-                },
-              ],
-            );
-            const response = converted[0]?.functionResponse;
-            if (!response)
-              throw new Error('Hosted cron_create result is missing.');
-            response.response = {
-              ...response.response,
-              automation: result.automation,
-              replayed: result.replayed,
-              executionStatus: 'success',
-            };
-          } catch (cause) {
-            if (!isTerminalCronError(cause)) throw cause;
-            converted = convertToFunctionErrorResponse(
-              request.call.name,
-              request.call.callId,
-              [],
-              (cause as Error).message,
-            );
-          }
-          if (!this.messageFitsInline('tool_result', converted, model))
-            throw new Error(
-              'Hosted cron_create result exceeds the inline Session Store limit.',
-            );
-          await this.commit('tool_result', converted, model);
-          responses.push(...converted);
-          continue;
-        }
-        if (request.cronList) {
-          let converted: Part[];
-          try {
-            const union = this.crons
-              ? await this.crons.list()
-              : { definitions: [], wakeups: await this.loops!.list() };
-            // Labels travel as byte-bounded slices in both the text and the
-            // payload: a goal is up to 4 KiB per definition (32 live) and a
-            // wakeup prompt up to 10,000 characters, so carrying either whole
-            // would push the committed tool_result past the inline bound and
-            // leave the Session unable to list (and thus delete) its own
-            // schedules. The slice keeps same-cron schedules distinguishable.
-            const lines = [
-              ...union.definitions.map(
-                (definition) =>
-                  `${definition.id} — cron "${definition.cron}" (${definition.timezone}) [${definition.state}]${
-                    definition.goal
-                      ? `: ${byteTruncate(definition.goal, CRON_LIST_LABEL_MAX_BYTES)}`
-                      : ''
-                  }`,
-              ),
-              ...union.wakeups.map(
-                (wakeup) =>
-                  `${wakeup.id} — wakeup at ${
-                    wakeup.fireAt === null
-                      ? 'now'
-                      : new Date(wakeup.fireAt).toISOString()
-                  } (one-shot) [durable]: ${byteTruncate(wakeup.prompt, CRON_LIST_LABEL_MAX_BYTES)}`,
-              ),
-            ];
-            const text =
-              lines.length === 0
-                ? 'No active cron jobs or loop wakeups.'
-                : lines.join('\n');
-            converted = convertToFunctionResponse(
-              request.call.name,
-              request.call.callId,
-              [{ text }],
-            );
-            const response = converted[0]?.functionResponse;
-            if (!response)
-              throw new Error('Hosted cron_list result is missing.');
-            response.response = {
-              ...response.response,
-              definitions: union.definitions.map((definition) => ({
-                id: definition.id,
-                sessionId: definition.sessionId,
-                cron: definition.cron,
-                timezone: definition.timezone,
-                state: definition.state,
-                enabled: definition.enabled,
-                goal: definition.goal
-                  ? byteTruncate(definition.goal, CRON_LIST_LABEL_MAX_BYTES)
-                  : definition.goal,
-              })),
-              wakeups: union.wakeups.map((wakeup) => ({
-                id: wakeup.id,
-                fireAt: wakeup.fireAt,
-                prompt: byteTruncate(wakeup.prompt, CRON_LIST_LABEL_MAX_BYTES),
-              })),
-              executionStatus: 'success',
-            };
-          } catch (cause) {
-            if (!isTerminalCronError(cause)) throw cause;
-            converted = convertToFunctionErrorResponse(
-              request.call.name,
-              request.call.callId,
-              [],
-              (cause as Error).message,
-            );
-          }
-          if (!this.messageFitsInline('tool_result', converted, model))
-            throw new Error(
-              'Hosted cron_list result exceeds the inline Session Store limit.',
-            );
-          await this.commit('tool_result', converted, model);
-          responses.push(...converted);
-          continue;
-        }
-        if (request.cronDelete) {
-          const id = request.input['id'] as string;
-          let converted: Part[];
-          try {
-            const outcome = this.crons
-              ? await this.crons.delete(
-                  id,
-                  cronExecutionId(
-                    this.session.authority.sessionHeader.sessionKey.sessionId,
-                    this.promptId,
-                    request.call.callId,
-                  ),
-                )
-              : {
-                  kind: 'wakeup' as const,
-                  cancelled: await this.loops!.cancel(id),
-                };
-            this.wakeKick?.();
-            const text =
-              outcome.kind === 'definition'
-                ? `Retired cron schedule ${id}.`
-                : outcome.cancelled
-                  ? `Cancelled ${id}.`
-                  : `No pending wakeup ${id} to cancel.`;
-            converted = convertToFunctionResponse(
-              request.call.name,
-              request.call.callId,
-              [{ text }],
-            );
-            const response = converted[0]?.functionResponse;
-            if (!response)
-              throw new Error('Hosted cron_delete result is missing.');
-            response.response = {
-              ...response.response,
-              ...(outcome.kind === 'definition'
-                ? { retired: true, replayed: outcome.result.replayed }
-                : { cancelled: outcome.cancelled }),
-              executionStatus: 'success',
-            };
-          } catch (cause) {
-            if (!isTerminalCronError(cause)) throw cause;
-            converted = convertToFunctionErrorResponse(
-              request.call.name,
-              request.call.callId,
-              [],
-              (cause as Error).message,
-            );
-          }
-          if (!this.messageFitsInline('tool_result', converted, model))
-            throw new Error(
-              'Hosted cron_delete result exceeds the inline Session Store limit.',
-            );
-          await this.commit('tool_result', converted, model);
-          responses.push(...converted);
-          continue;
-        }
-        if (request.skill) {
-          const converted = skillBatch![index].responseParts;
-          await this.commit('tool_result', converted, model);
-          responses.push(...converted);
-          continue;
-        }
-        if (request.team) {
-          responses.push(
-            ...(await this.acceptTeamTool(request, model, signal)),
-          );
-          continue;
-        }
-        if (request.workflow) {
-          responses.push(
-            ...(await this.acceptChildWorkflow(
+        const startResponses = responses.length;
+        await this.toolSpans.runExecution(
+          request.call,
+          signal,
+          () =>
+            this.executeNativeToolCall(
+              index,
               request,
               model,
               signal,
               messageId,
-            )),
-          );
-          continue;
-        }
-        if (request.clientFiles) {
-          responses.push(
-            ...(await this.acceptClientFiles(request, model, signal)),
-          );
-          continue;
-        }
-        if (request.hostAction) {
-          responses.push(
-            ...(await this.acceptHostAction(request, model, signal)),
-          );
-          continue;
-        }
-        const executionCallId = reserved.get(index)!;
-        if ((request.isShell || request.monitoring) && this.publication) {
-          const saved = shellBindings.get(executionCallId);
-          if (!saved) throw new Error('Original Shell publication is missing.');
-          if (Date.now() - lastGrantRenewedAt >= 5_000) await renewGrants!();
-          let result: ToolResultEnvelope;
-          try {
-            result = await this.broker.executeV3(
-              executionCallId,
-              request.payloadJson,
-              saved.publicationId,
-              saved.publicationToken,
-              signal,
-            );
-          } catch (failure) {
-            // Only the first call's publication-open refusal is in scope.
-            // Native tools may commit effects without a Broker record.
-            if (
-              index === 0 &&
-              failure instanceof HostedWorkspaceBrokerRejection &&
-              failure.status === 409 &&
-              failure.code === 'managed_runtime_publication_closed'
-            ) {
-              firstPublicationRefusal = failure;
-              throw failure;
-            }
-            if (
-              !(failure instanceof HostedWorkspaceBrokerRejection) ||
-              failure.status !== 409 ||
-              failure.code !== 'runtime_broker_execution_unknown' ||
-              !saved.originalBinding
-            )
-              throw failure;
-            const finished = (await this.publication!.owner.request(
-              `/publications/${saved.publicationId}/finished`,
-              {},
-            )) as Record<string, unknown>;
-            if (
-              !isDeepStrictEqual(
-                parseToolPublicationBinding(finished['binding']),
-                saved.originalBinding,
-              )
-            )
-              throw new Error('Finished publication binding changed.');
-            result = parseToolResultEnvelope(finished['result']);
-          }
-          if (request.monitoring) {
-            responses.push(
-              ...(await this.acceptMonitor(
-                request,
-                executionCallId,
-                saved,
-                result,
-                model,
-              )),
-            );
-          } else if (request.background) {
-            responses.push(
-              ...(await this.acceptBackgroundShell(
-                request,
-                executionCallId,
-                saved,
-                result,
-                model,
-              )),
-            );
-          } else {
-            responses.push(
-              ...(await this.acceptShell(
-                request.call,
-                executionCallId,
-                saved.publicationId,
-                saved.publicationToken,
-                result,
-                model,
-              )),
-            );
-          }
-          shellBindings.delete(executionCallId);
-          continue;
-        }
-        const result = await this.broker.execute(
-          executionCallId,
-          request.payloadJson,
-          signal,
-          request.isShell
-            ? Number(request.input['timeout'] ?? 120000) + 60000
-            : this.mcp
-              ? 630_000
-              : undefined,
-          this.mcp !== undefined,
+              responses,
+              commandRuns,
+              skillBatch,
+              reserved,
+              shellBindings,
+              renewGrants,
+              loopState,
+            ),
+          () => responses.slice(startResponses),
         );
-        const shellResult =
-          request.isShell && !this.confined
-            ? parseToolResultEnvelope(result)
-            : undefined;
-        const receipt = shellResult?.capture
-          ? await this.publisher!.receipt(executionCallId, shellResult)
-          : undefined;
-        if (receipt?.deliveryStatus === 'blocked') {
-          await this.recordToolMeasurements(
-            executionCallId,
-            receipt.outcomeRef,
-          );
-          await this.broker.acknowledge(executionCallId, receipt);
-          throw new Error('Complete Shell output was not admitted.');
-        }
-        const responseParts = result.responseParts as Part[];
-        if (
-          responseParts.some(
-            (part) =>
-              !part ||
-              typeof part !== 'object' ||
-              (typeof part.text !== 'string' &&
-                !part.inlineData &&
-                !part.fileData),
-          )
-        )
-          throw new Error('Runtime returned an unsupported tool result.');
-        const modelParts = shellResult?.capture?.previewTruncated
-          ? [
-              {
-                text: `Shell execution: ${shellResult.executionStatus}. Output preview is truncated. Complete stdout and stderr are retained in the Session result.`,
-              },
-              ...responseParts,
-            ]
-          : responseParts;
-        let converted =
-          result.executionStatus === 'success'
-            ? convertToFunctionResponse(
-                request.call.name,
-                request.call.callId,
-                modelParts,
-              )
-            : convertToFunctionErrorResponse(
-                request.call.name,
-                request.call.callId,
-                modelParts,
-                result.error?.message ??
-                  `Runtime tool ${result.executionStatus}.`,
-              );
-        const response = converted[0]?.functionResponse;
-        if (!response || converted.length !== 1)
-          throw new Error('Runtime result cannot be represented durably.');
-        response.response = {
-          ...response.response,
-          executionStatus: result.executionStatus,
-          ...(result.error ? { runtimeError: result.error } : {}),
-          ...(shellResult ? { capture: shellResult.capture } : {}),
-        };
-        let outcome = Buffer.from(
-          JSON.stringify({ executionCallId, ...converted[0] }),
-        );
-        if (
-          outcome.byteLength >
-            HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes ||
-          !this.messageFitsInline('tool_result', converted, model)
-        ) {
-          // A glob result is a path list: keep the prefix that fits rather
-          // than omitting the whole result, so the model can narrow and retry.
-          if (request.call.name === 'glob') {
-            const fits = (candidate: Part[]) =>
-              Buffer.byteLength(
-                JSON.stringify({ executionCallId, ...candidate[0] }),
-              ) <= HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes &&
-              this.messageFitsInline('tool_result', candidate, model);
-            const truncated = truncateHostedGlobResponse(converted, fits);
-            if (truncated) {
-              converted = truncated;
-              outcome = Buffer.from(
-                JSON.stringify({ executionCallId, ...converted[0] }),
-              );
-            }
-          }
-        }
-        if (
-          outcome.byteLength >
-            HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes ||
-          !this.messageFitsInline('tool_result', converted, model)
-        ) {
-          if (receipt)
-            throw new Error(
-              'Admitted Shell result exceeds the inline Session Store limit.',
-            );
-          converted = [
-            {
-              functionResponse: {
-                id: request.call.callId,
-                name: request.call.name,
-                response: {
-                  error:
-                    `Tool execution settled as ${result.executionStatus}, but its output exceeds the ${HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes}-byte durable Session limit and was omitted.` +
-                    (request.call.name === 'read_file'
-                      ? hostedReadRangeGuidance(this.residentWorkspace)
-                      : ''),
-                  executionStatus: result.executionStatus,
-                  outputOmitted: true,
-                },
-              },
-            },
-          ];
-          outcome = Buffer.from(
-            JSON.stringify({ executionCallId, ...converted[0] }),
-          );
-        }
-        const outcomeRef =
-          receipt?.outcomeRef ??
-          (await this.session.resources.publish(
-            'managed-tool-outcome',
-            outcome,
-          ));
-        await this.recordToolMeasurements(executionCallId, outcomeRef);
-        await this.commit('tool_result', converted, model);
-        await this.harness.resolveAwaitRuntime(executionCallId, outcomeRef);
-        if (receipt) await this.broker.acknowledge(executionCallId, receipt);
-        responses.push(...converted);
       }
       if (paths.length) {
         const state = await this.broker.fileHistory({
@@ -7726,6 +7037,680 @@ export class HostedWorkspaceToolTurn {
       const activeRenewal = renewInFlight as Promise<void> | null;
       await activeRenewal?.catch(() => undefined);
     }
+  }
+
+  private async executeNativeToolCall(
+    index: number,
+    request: HostedPreparedRequest,
+    model: string,
+    signal: AbortSignal,
+    messageId: string,
+    responses: Part[],
+    commandRuns: HarnessCommandWaitRun[],
+    skillBatch: ReadonlyArray<{ responseParts: Part[] }> | undefined,
+    reserved: ReadonlyMap<number, string>,
+    shellBindings: Map<
+      string,
+      {
+        publicationId: string;
+        publicationToken: string;
+        runtimeBindingId: string;
+        bindingGeneration: string;
+        runtimeCallId: string;
+        argsDigest: string;
+        requestDigest: string;
+        argsRef: ManagedSessionDurableRef;
+        intentSequence: number;
+        modelCallId: string;
+        captureId: string;
+        originalBinding?: ToolPublicationBinding;
+      }
+    >,
+    renewGrants: (() => Promise<void>) | undefined,
+    state: {
+      memoryRecords: ChatRecord[] | undefined;
+      acceptedMemoryInputId: string | undefined;
+      getLastGrantRenewedAt: () => number;
+      setFirstPublicationRefusal: (
+        failure: HostedWorkspaceBrokerRejection,
+      ) => void;
+    },
+  ): Promise<void> {
+    if (request.agent) {
+      responses.push(
+        ...(await this.acceptChildAgent(request, model, signal, messageId)),
+      );
+      return;
+    }
+    if (request.message) {
+      responses.push(
+        ...(await this.acceptSessionMessage(request, model, signal)),
+      );
+      return;
+    }
+    if (request.command) {
+      responses.push(
+        ...(await this.acceptSessionCommand(
+          request,
+          model,
+          signal,
+          commandRuns,
+        )),
+      );
+      return;
+    }
+    if (request.question) {
+      const actionId = this.nativeBatch?.actionIds.get(index);
+      const action = actionId && this.session.authority.action(actionId);
+      if (!action)
+        throw new HostedToolRecoveryRequiredError(
+          'Question Action is missing.',
+        );
+      const options = await readHostedActionOptions(this.session, action);
+      if (options.v !== 4)
+        throw new HostedToolRecoveryRequiredError(
+          'Question Action has incompatible options.',
+        );
+      const answers = await readHostedQuestionDecision(
+        this.session,
+        action,
+        options,
+      );
+      const answerText = answers
+        .map((answer, ordinal) => {
+          const question = options.questions[ordinal];
+          const selected = question.options.filter((option) =>
+            answer.optionIds?.includes(option.id),
+          );
+          return [
+            question.prompt,
+            ...selected.map(
+              (option) => `Selected ${option.id}: ${option.label}`,
+            ),
+            ...(answer.text !== undefined
+              ? [`Custom answer: ${answer.text}`]
+              : []),
+          ].join('\n');
+        })
+        .join('\n\n');
+      const converted = convertToFunctionResponse(
+        request.call.name,
+        request.call.callId,
+        [{ text: `User provided the following answers:\n\n${answerText}` }],
+      );
+      if (!this.messageFitsInline('tool_result', converted, model))
+        throw new HostedToolRecoveryRequiredError(
+          'Question result exceeds the Session Store limit.',
+        );
+      await this.commit('tool_result', converted, model);
+      responses.push(...converted);
+      return;
+    }
+    if (request.planExit) {
+      if (await hostedPublicPlanActive(this.session, this.promptId))
+        throw new HostedToolRecoveryRequiredError(
+          'The public plan has no durable approval.',
+        );
+      const converted = convertToFunctionResponse(
+        request.call.name,
+        request.call.callId,
+        [
+          {
+            text: 'The user approved the plan. Plan mode is now off for this Turn. Continue under the original execution permission; ordinary tool approvals still apply.',
+          },
+        ],
+      );
+      if (!this.messageFitsInline('tool_result', converted, model))
+        throw new Error(
+          'Hosted Plan result exceeds the inline Session Store limit.',
+        );
+      await this.commit('tool_result', converted, model);
+      this.planning = false;
+      responses.push(...converted);
+      return;
+    }
+    if (request.memory) {
+      if (
+        this.publicPlanMode &&
+        !HOSTED_MEMORY_READS.has(request.call.name) &&
+        (await hostedPublicPlanActive(this.session, this.promptId))
+      )
+        throw new HostedToolRecoveryRequiredError(HOSTED_PUBLIC_PLAN_REFUSAL);
+      state.acceptedMemoryInputId ??= this.memoryInputId(
+        messageId,
+        (state.memoryRecords ??= await this.session.sink.project()),
+      );
+      const result = await this.memory!.execute(
+        request.call.name,
+        state.acceptedMemoryInputId,
+        request.call.callId,
+        request.input,
+        signal,
+      );
+      const confirmed = ['ok', 'stored', 'found', 'deleted'].includes(
+        String(result['status']),
+      );
+      const converted = convertToFunctionResponse(
+        request.call.name,
+        request.call.callId,
+        [{ text: JSON.stringify(result) }],
+      );
+      const response = converted[0]?.functionResponse;
+      if (!response) throw new Error('Hosted memory result is missing.');
+      response.response = {
+        ...response.response,
+        ...result,
+        executionStatus: confirmed ? 'success' : 'error',
+      };
+      if (!this.messageFitsInline('tool_result', converted, model))
+        throw new Error(
+          'Hosted memory result exceeds the inline Session Store limit.',
+        );
+      await this.commit('tool_result', converted, model);
+      responses.push(...converted);
+      return;
+    }
+    if (request.todo) {
+      let converted: Part[];
+      try {
+        const todos = await writeHostedTodos(
+          this.session,
+          this.promptId,
+          request.call.callId,
+          request.input,
+        );
+        converted = convertToFunctionResponse(
+          request.call.name,
+          request.call.callId,
+          [{ text: 'Todo list updated.' }],
+        );
+        const response = converted[0]?.functionResponse;
+        if (!response) throw new Error('Hosted Todo result is missing.');
+        response.response = {
+          ...response.response,
+          todos,
+          executionStatus: 'success',
+        };
+      } catch (cause) {
+        if (!(cause instanceof HostedTodoInputError)) throw cause;
+        converted = convertToFunctionErrorResponse(
+          request.call.name,
+          request.call.callId,
+          [],
+          cause.message,
+        );
+      }
+      if (!this.messageFitsInline('tool_result', converted, model))
+        throw new Error(
+          'Hosted Todo result exceeds the inline Session Store limit.',
+        );
+      await this.commit('tool_result', converted, model);
+      responses.push(...converted);
+      return;
+    }
+    if (request.loop) {
+      let converted: Part[];
+      try {
+        const arm = await this.loops!.arm({
+          delaySeconds: request.input['delaySeconds'] as number,
+          prompt: request.input['prompt'] as string,
+          reason: request.input['reason'] as string | undefined,
+        });
+        this.wakeKick?.();
+        converted = convertToFunctionResponse(
+          request.call.name,
+          request.call.callId,
+          [
+            {
+              text: `Loop wakeup ${arm.id} scheduled for ${new Date(arm.fireAt).toISOString()} (in ${arm.clampedDelaySeconds}s).`,
+            },
+          ],
+        );
+        const response = converted[0]?.functionResponse;
+        if (!response) throw new Error('Hosted loop wakeup result is missing.');
+        response.response = {
+          ...response.response,
+          ...arm,
+          executionStatus: 'success',
+        };
+      } catch (cause) {
+        if (!(cause instanceof LoopWakeupError)) throw cause;
+        converted = convertToFunctionErrorResponse(
+          request.call.name,
+          request.call.callId,
+          [],
+          cause.message,
+        );
+      }
+      if (!this.messageFitsInline('tool_result', converted, model))
+        throw new Error(
+          'Hosted loop wakeup result exceeds the inline Session Store limit.',
+        );
+      await this.commit('tool_result', converted, model);
+      responses.push(...converted);
+      return;
+    }
+    if (request.cronCreate) {
+      let converted: Part[];
+      try {
+        if (!this.crons)
+          throw new HostedCronError(
+            'Cron schedules are unavailable in this Session.',
+          );
+        const result = await this.crons.create(
+          {
+            cron: request.input['cron'] as string,
+            prompt: request.input['prompt'] as string,
+            recurring: request.input['recurring'] as boolean | undefined,
+            durable: request.input['durable'] as boolean | undefined,
+            timezone: request.input['timezone'] as string | undefined,
+            gate: request.input['gate'] as string | undefined,
+          },
+          cronExecutionId(
+            this.session.authority.sessionHeader.sessionKey.sessionId,
+            this.promptId,
+            request.call.callId,
+          ),
+        );
+        converted = convertToFunctionResponse(
+          request.call.name,
+          request.call.callId,
+          [
+            {
+              text: `Cron schedule ${result.automation.id} created (${result.automation.cron}, ${result.automation.timezone}). It runs until cancelled with cron_delete.`,
+            },
+          ],
+        );
+        const response = converted[0]?.functionResponse;
+        if (!response) throw new Error('Hosted cron_create result is missing.');
+        response.response = {
+          ...response.response,
+          automation: result.automation,
+          replayed: result.replayed,
+          executionStatus: 'success',
+        };
+      } catch (cause) {
+        if (!isTerminalCronError(cause)) throw cause;
+        converted = convertToFunctionErrorResponse(
+          request.call.name,
+          request.call.callId,
+          [],
+          (cause as Error).message,
+        );
+      }
+      if (!this.messageFitsInline('tool_result', converted, model))
+        throw new Error(
+          'Hosted cron_create result exceeds the inline Session Store limit.',
+        );
+      await this.commit('tool_result', converted, model);
+      responses.push(...converted);
+      return;
+    }
+    if (request.cronList) {
+      let converted: Part[];
+      try {
+        const union = this.crons
+          ? await this.crons.list()
+          : { definitions: [], wakeups: await this.loops!.list() };
+        // Labels travel as byte-bounded slices in both the text and the
+        // payload: a goal is up to 4 KiB per definition (32 live) and a
+        // wakeup prompt up to 10,000 characters, so carrying either whole
+        // would push the committed tool_result past the inline bound and
+        // leave the Session unable to list (and thus delete) its own
+        // schedules. The slice keeps same-cron schedules distinguishable.
+        const lines = [
+          ...union.definitions.map(
+            (definition) =>
+              `${definition.id} — cron "${definition.cron}" (${definition.timezone}) [${definition.state}]${
+                definition.goal
+                  ? `: ${byteTruncate(definition.goal, CRON_LIST_LABEL_MAX_BYTES)}`
+                  : ''
+              }`,
+          ),
+          ...union.wakeups.map(
+            (wakeup) =>
+              `${wakeup.id} — wakeup at ${
+                wakeup.fireAt === null
+                  ? 'now'
+                  : new Date(wakeup.fireAt).toISOString()
+              } (one-shot) [durable]: ${byteTruncate(wakeup.prompt, CRON_LIST_LABEL_MAX_BYTES)}`,
+          ),
+        ];
+        const text =
+          lines.length === 0
+            ? 'No active cron jobs or loop wakeups.'
+            : lines.join('\n');
+        converted = convertToFunctionResponse(
+          request.call.name,
+          request.call.callId,
+          [{ text }],
+        );
+        const response = converted[0]?.functionResponse;
+        if (!response) throw new Error('Hosted cron_list result is missing.');
+        response.response = {
+          ...response.response,
+          definitions: union.definitions.map((definition) => ({
+            id: definition.id,
+            sessionId: definition.sessionId,
+            cron: definition.cron,
+            timezone: definition.timezone,
+            state: definition.state,
+            enabled: definition.enabled,
+            goal: definition.goal
+              ? byteTruncate(definition.goal, CRON_LIST_LABEL_MAX_BYTES)
+              : definition.goal,
+          })),
+          wakeups: union.wakeups.map((wakeup) => ({
+            id: wakeup.id,
+            fireAt: wakeup.fireAt,
+            prompt: byteTruncate(wakeup.prompt, CRON_LIST_LABEL_MAX_BYTES),
+          })),
+          executionStatus: 'success',
+        };
+      } catch (cause) {
+        if (!isTerminalCronError(cause)) throw cause;
+        converted = convertToFunctionErrorResponse(
+          request.call.name,
+          request.call.callId,
+          [],
+          (cause as Error).message,
+        );
+      }
+      if (!this.messageFitsInline('tool_result', converted, model))
+        throw new Error(
+          'Hosted cron_list result exceeds the inline Session Store limit.',
+        );
+      await this.commit('tool_result', converted, model);
+      responses.push(...converted);
+      return;
+    }
+    if (request.cronDelete) {
+      const id = request.input['id'] as string;
+      let converted: Part[];
+      try {
+        const outcome = this.crons
+          ? await this.crons.delete(
+              id,
+              cronExecutionId(
+                this.session.authority.sessionHeader.sessionKey.sessionId,
+                this.promptId,
+                request.call.callId,
+              ),
+            )
+          : {
+              kind: 'wakeup' as const,
+              cancelled: await this.loops!.cancel(id),
+            };
+        this.wakeKick?.();
+        const text =
+          outcome.kind === 'definition'
+            ? `Retired cron schedule ${id}.`
+            : outcome.cancelled
+              ? `Cancelled ${id}.`
+              : `No pending wakeup ${id} to cancel.`;
+        converted = convertToFunctionResponse(
+          request.call.name,
+          request.call.callId,
+          [{ text }],
+        );
+        const response = converted[0]?.functionResponse;
+        if (!response) throw new Error('Hosted cron_delete result is missing.');
+        response.response = {
+          ...response.response,
+          ...(outcome.kind === 'definition'
+            ? { retired: true, replayed: outcome.result.replayed }
+            : { cancelled: outcome.cancelled }),
+          executionStatus: 'success',
+        };
+      } catch (cause) {
+        if (!isTerminalCronError(cause)) throw cause;
+        converted = convertToFunctionErrorResponse(
+          request.call.name,
+          request.call.callId,
+          [],
+          (cause as Error).message,
+        );
+      }
+      if (!this.messageFitsInline('tool_result', converted, model))
+        throw new Error(
+          'Hosted cron_delete result exceeds the inline Session Store limit.',
+        );
+      await this.commit('tool_result', converted, model);
+      responses.push(...converted);
+      return;
+    }
+    if (request.skill) {
+      const converted = skillBatch![index].responseParts;
+      await this.commit('tool_result', converted, model);
+      responses.push(...converted);
+      return;
+    }
+    if (request.team) {
+      responses.push(...(await this.acceptTeamTool(request, model, signal)));
+      return;
+    }
+    if (request.workflow) {
+      responses.push(
+        ...(await this.acceptChildWorkflow(request, model, signal, messageId)),
+      );
+      return;
+    }
+    if (request.clientFiles) {
+      responses.push(...(await this.acceptClientFiles(request, model, signal)));
+      return;
+    }
+    if (request.hostAction) {
+      responses.push(...(await this.acceptHostAction(request, model, signal)));
+      return;
+    }
+    const executionCallId = reserved.get(index)!;
+    if ((request.isShell || request.monitoring) && this.publication) {
+      const saved = shellBindings.get(executionCallId);
+      if (!saved) throw new Error('Original Shell publication is missing.');
+      if (Date.now() - state.getLastGrantRenewedAt() >= 5_000)
+        await renewGrants!();
+      let result: ToolResultEnvelope;
+      try {
+        result = await this.broker.executeV3(
+          executionCallId,
+          request.payloadJson,
+          saved.publicationId,
+          saved.publicationToken,
+          signal,
+        );
+      } catch (failure) {
+        // Only the first call's publication-open refusal is in scope.
+        // Native tools may commit effects without a Broker record.
+        if (
+          index === 0 &&
+          failure instanceof HostedWorkspaceBrokerRejection &&
+          failure.status === 409 &&
+          failure.code === 'managed_runtime_publication_closed'
+        ) {
+          state.setFirstPublicationRefusal(failure);
+          throw failure;
+        }
+        if (
+          !(failure instanceof HostedWorkspaceBrokerRejection) ||
+          failure.status !== 409 ||
+          failure.code !== 'runtime_broker_execution_unknown' ||
+          !saved.originalBinding
+        )
+          throw failure;
+        const finished = (await this.publication!.owner.request(
+          `/publications/${saved.publicationId}/finished`,
+          {},
+        )) as Record<string, unknown>;
+        if (
+          !isDeepStrictEqual(
+            parseToolPublicationBinding(finished['binding']),
+            saved.originalBinding,
+          )
+        )
+          throw new Error('Finished publication binding changed.');
+        result = parseToolResultEnvelope(finished['result']);
+      }
+      if (request.monitoring) {
+        responses.push(
+          ...(await this.acceptMonitor(
+            request,
+            executionCallId,
+            saved,
+            result,
+            model,
+          )),
+        );
+      } else if (request.background) {
+        responses.push(
+          ...(await this.acceptBackgroundShell(
+            request,
+            executionCallId,
+            saved,
+            result,
+            model,
+          )),
+        );
+      } else {
+        responses.push(
+          ...(await this.acceptShell(
+            request.call,
+            executionCallId,
+            saved.publicationId,
+            saved.publicationToken,
+            result,
+            model,
+          )),
+        );
+      }
+      shellBindings.delete(executionCallId);
+      return;
+    }
+    const result = await this.broker.execute(
+      executionCallId,
+      request.payloadJson,
+      signal,
+      request.isShell
+        ? Number(request.input['timeout'] ?? 120000) + 60000
+        : this.mcp
+          ? 630_000
+          : undefined,
+      this.mcp !== undefined,
+    );
+    const shellResult =
+      request.isShell && !this.confined
+        ? parseToolResultEnvelope(result)
+        : undefined;
+    const receipt = shellResult?.capture
+      ? await this.publisher!.receipt(executionCallId, shellResult)
+      : undefined;
+    if (receipt?.deliveryStatus === 'blocked') {
+      await this.recordToolMeasurements(executionCallId, receipt.outcomeRef);
+      await this.broker.acknowledge(executionCallId, receipt);
+      throw new Error('Complete Shell output was not admitted.');
+    }
+    const responseParts = result.responseParts as Part[];
+    if (
+      responseParts.some(
+        (part) =>
+          !part ||
+          typeof part !== 'object' ||
+          (typeof part.text !== 'string' && !part.inlineData && !part.fileData),
+      )
+    )
+      throw new Error('Runtime returned an unsupported tool result.');
+    const modelParts = shellResult?.capture?.previewTruncated
+      ? [
+          {
+            text: `Shell execution: ${shellResult.executionStatus}. Output preview is truncated. Complete stdout and stderr are retained in the Session result.`,
+          },
+          ...responseParts,
+        ]
+      : responseParts;
+    let converted =
+      result.executionStatus === 'success'
+        ? convertToFunctionResponse(
+            request.call.name,
+            request.call.callId,
+            modelParts,
+          )
+        : convertToFunctionErrorResponse(
+            request.call.name,
+            request.call.callId,
+            modelParts,
+            result.error?.message ?? `Runtime tool ${result.executionStatus}.`,
+          );
+    const response = converted[0]?.functionResponse;
+    if (!response || converted.length !== 1)
+      throw new Error('Runtime result cannot be represented durably.');
+    response.response = {
+      ...response.response,
+      executionStatus: result.executionStatus,
+      ...(result.error ? { runtimeError: result.error } : {}),
+      ...(shellResult ? { capture: shellResult.capture } : {}),
+    };
+    let outcome = Buffer.from(
+      JSON.stringify({ executionCallId, ...converted[0] }),
+    );
+    if (
+      outcome.byteLength >
+        HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes ||
+      !this.messageFitsInline('tool_result', converted, model)
+    ) {
+      // A glob result is a path list: keep the prefix that fits rather
+      // than omitting the whole result, so the model can narrow and retry.
+      if (request.call.name === 'glob') {
+        const fits = (candidate: Part[]) =>
+          Buffer.byteLength(
+            JSON.stringify({ executionCallId, ...candidate[0] }),
+          ) <= HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes &&
+          this.messageFitsInline('tool_result', candidate, model);
+        const truncated = truncateHostedGlobResponse(converted, fits);
+        if (truncated) {
+          converted = truncated;
+          outcome = Buffer.from(
+            JSON.stringify({ executionCallId, ...converted[0] }),
+          );
+        }
+      }
+    }
+    if (
+      outcome.byteLength >
+        HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes ||
+      !this.messageFitsInline('tool_result', converted, model)
+    ) {
+      if (receipt)
+        throw new Error(
+          'Admitted Shell result exceeds the inline Session Store limit.',
+        );
+      converted = [
+        {
+          functionResponse: {
+            id: request.call.callId,
+            name: request.call.name,
+            response: {
+              error:
+                `Tool execution settled as ${result.executionStatus}, but its output exceeds the ${HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes}-byte durable Session limit and was omitted.` +
+                (request.call.name === 'read_file'
+                  ? hostedReadRangeGuidance(this.residentWorkspace)
+                  : ''),
+              executionStatus: result.executionStatus,
+              outputOmitted: true,
+            },
+          },
+        },
+      ];
+      outcome = Buffer.from(
+        JSON.stringify({ executionCallId, ...converted[0] }),
+      );
+    }
+    const outcomeRef =
+      receipt?.outcomeRef ??
+      (await this.session.resources.publish('managed-tool-outcome', outcome));
+    await this.recordToolMeasurements(executionCallId, outcomeRef);
+    await this.commit('tool_result', converted, model);
+    await this.harness.resolveAwaitRuntime(executionCallId, outcomeRef);
+    if (receipt) await this.broker.acknowledge(executionCallId, receipt);
+    responses.push(...converted);
   }
 
   /**
@@ -8725,34 +8710,48 @@ export class HostedWorkspaceToolTurn {
       ...(publicLaunch ? { publicLaunch } : {}),
     });
     this.agentDispatched.add(request.call.callId);
+    const traceOpts = {
+      childRunId,
+      subagentName:
+        typeof request.call.args['subagent_type'] === 'string'
+          ? request.call.args['subagent_type']
+          : 'hosted-child',
+      description,
+      isBuiltIn: extensionAgent === undefined,
+      depth: this.childDepth,
+      sessionId: key.sessionId,
+      ...(childModel?.modelId ? { modelOverride: childModel.modelId } : {}),
+    };
     if (!request.agentBackground) {
-      // The durable wait (#13708): a restarted Harness re-enters it from
-      // the checkpoint instead of declining the parked Turn. The intent
-      // ledger above is the evidence; this checkpoint is what recovery
-      // classifies, committed immediately after the admission so the
-      // uncovered window is two statements (the same shape the Runtime
-      // batch accepts between its intents and commitAwaitRuntimeBatch).
-      await this.harness.commitAwaitAgent(
-        [
-          {
-            childRunId,
-            functionCallId: request.call.callId,
-            toolName: request.call.name,
-            modelMessageId,
-            consumed: false,
-          },
-        ],
-        { turnId: this.promptId, promptId: this.promptId },
-        { attemptId: modelMessageId, routeRef: launched.inputRef },
-      );
-      return await this.awaitChildToolResult(
-        children,
-        request,
-        childRunId,
-        model,
+      return await this.toolSpans.traceForegroundSubagent(
+        traceOpts,
         signal,
+        () =>
+          this.harness.commitAwaitAgent(
+            [
+              {
+                childRunId,
+                functionCallId: request.call.callId,
+                toolName: request.call.name,
+                modelMessageId,
+                consumed: false,
+              },
+            ],
+            { turnId: this.promptId, promptId: this.promptId },
+            { attemptId: modelMessageId, routeRef: launched.inputRef },
+          ),
+        () =>
+          this.awaitChildToolResult(
+            children,
+            request,
+            childRunId,
+            model,
+            signal,
+          ),
+        () => children.record(childRunId)?.run.state,
       );
     }
+    this.toolSpans.recordBackgroundSubagent(traceOpts);
     const taskId = managedChildTaskId(key.sessionId, childRunId);
     this.noteDiagnostic(request.call.callId, {
       taskId,
@@ -10788,7 +10787,7 @@ export class HostedWorkspaceToolTurn {
           settings,
           livePoll: this.approval.readSettings !== undefined,
           globProfile: this.globProfile,
-          freeze: () => waiters.park(requestId),
+          freeze: () => this.toolSpans.parked(waiters.park(requestId)),
         });
         try {
           await this.approval.waiters.wait(
@@ -10967,87 +10966,99 @@ export class HostedWorkspaceToolTurn {
       livePoll: liveApproval && approval.readSettings !== undefined,
       globProfile: this.globProfile,
       ...(refusal ? { refusal } : {}),
-      freeze: refusal ? () => false : () => approval.waiters.park(requestId),
+      freeze: refusal
+        ? () => false
+        : () => this.toolSpans.parked(approval.waiters.park(requestId)),
     };
     registerHostedActionPark(this.session, parkRegistration);
-    try {
-      if (originalRuntime) {
-        try {
-          await waitForHostedQuestion({
-            session: this.session,
-            broker: this.broker,
-            brokerOptions: this.options,
-            waiters: approval.waiters,
+    return await this.toolSpans.runBlockedOnUser(call, async (setDecision) => {
+      try {
+        if (originalRuntime) {
+          try {
+            await waitForHostedQuestion({
+              session: this.session,
+              broker: this.broker,
+              brokerOptions: this.options,
+              waiters: approval.waiters,
+              requestId,
+              expiresAt: options.expiresAt,
+              signal,
+              released: () => {
+                this.acquired = false;
+              },
+              registerFreeze: (freeze) => {
+                if (!parkRegistration.refusal)
+                  parkRegistration.freeze = () =>
+                    this.toolSpans.parked(freeze());
+              },
+            });
+          } catch (cause) {
+            throw new HostedToolRecoveryRequiredError(cause);
+          }
+        } else
+          await approval.waiters.wait(
             requestId,
-            expiresAt: options.expiresAt,
+            options.expiresAt,
             signal,
-            released: () => {
-              this.acquired = false;
-            },
-            registerFreeze: (freeze) => {
-              if (!parkRegistration.refusal) parkRegistration.freeze = freeze;
-            },
-          });
-        } catch (cause) {
-          throw new HostedToolRecoveryRequiredError(cause);
-        }
-      } else
-        await approval.waiters.wait(
-          requestId,
-          options.expiresAt,
-          signal,
-          () =>
-            authority.action(requestId)?.state !== 'requested' ||
-            authority.writesStopped,
-          liveApproval && approval.readSettings
-            ? hostedLiveApprovalPoll(
-                this.session,
-                approval.waiters,
-                options,
-                () => this.readApprovalSettings(),
-                signal,
-                this.globProfile,
-                approval.isBlocked,
-              )
-            : undefined,
-        );
-    } finally {
-      registerHostedActionPark(this.session, undefined);
-    }
-    if (authority.action(requestId)?.state === 'requested')
-      await endHostedAction(
-        this.session,
-        requestId,
-        signal.aborted ? 'cancelled' : 'expired',
-      );
-    await this.harness.resolveDurableWait();
-    const action = authority.action(requestId)!;
-    if (action.state === 'decided' && options.v === 4) {
-      await readHostedQuestionDecision(this.session, action, options);
-      if (originalRuntime && !signal.aborted) {
-        try {
-          const acquired = await acquireHostedQuestionRuntime(
-            this.broker,
-            originalRuntime,
-            signal,
+            () =>
+              authority.action(requestId)?.state !== 'requested' ||
+              authority.writesStopped,
+            liveApproval && approval.readSettings
+              ? hostedLiveApprovalPoll(
+                  this.session,
+                  approval.waiters,
+                  options,
+                  () => this.readApprovalSettings(),
+                  signal,
+                  this.globProfile,
+                  approval.isBlocked,
+                )
+              : undefined,
           );
-          if (!acquired) return APPROVAL_REFUSALS.cancelled;
-          this.acquired = true;
-          this.context?.invalidate();
-          await this.fetchWorkspaceContext(signal);
-        } catch (cause) {
-          throw new HostedToolRecoveryRequiredError(cause);
-        }
+      } finally {
+        registerHostedActionPark(this.session, undefined);
       }
-      return undefined;
-    }
-    if (action.state === 'decided')
-      return hostedActionAllowed(action, options.policyRevision)
-        ? undefined
-        : APPROVAL_REFUSALS.denied;
-    if (action.state !== 'expired') return APPROVAL_REFUSALS.cancelled;
-    this.unanswered = true;
-    return APPROVAL_REFUSALS.expired;
+      if (authority.action(requestId)?.state === 'requested')
+        await endHostedAction(
+          this.session,
+          requestId,
+          signal.aborted ? 'cancelled' : 'expired',
+        );
+      await this.harness.resolveDurableWait();
+      const action = authority.action(requestId)!;
+      if (action.state === 'decided' && options.v === 4) {
+        await readHostedQuestionDecision(this.session, action, options);
+        if (originalRuntime && !signal.aborted) {
+          try {
+            const acquired = await acquireHostedQuestionRuntime(
+              this.broker,
+              originalRuntime,
+              signal,
+            );
+            if (!acquired) {
+              setDecision('aborted');
+              return APPROVAL_REFUSALS.cancelled;
+            }
+            this.acquired = true;
+            this.context?.invalidate();
+            await this.fetchWorkspaceContext(signal);
+          } catch (cause) {
+            throw new HostedToolRecoveryRequiredError(cause);
+          }
+        }
+        setDecision('proceed_once');
+        return undefined;
+      }
+      if (action.state === 'decided') {
+        const allowed = hostedActionAllowed(action, options.policyRevision);
+        setDecision(allowed ? 'proceed_once' : 'cancel');
+        return allowed ? undefined : APPROVAL_REFUSALS.denied;
+      }
+      setDecision('aborted');
+      if (action.state !== 'expired') return APPROVAL_REFUSALS.cancelled;
+      this.unanswered = true;
+      return APPROVAL_REFUSALS.expired;
+    });
   }
 
   /**

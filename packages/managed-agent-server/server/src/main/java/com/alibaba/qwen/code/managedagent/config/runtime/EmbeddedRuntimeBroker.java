@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.config.runtime;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.ChildWorktreeGit;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceProvider;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -58,6 +59,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -78,6 +81,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
     private final RuntimeProvisioner primaryProvisioner;
     private final RuntimeBindingRepository extensionBindings;
     private final WorkspacePhysicalTransport extensionTransport;
+    private final List<HttpRuntimeTransport> httpTransports;
     private final ManagedAgentProperties.RuntimeBroker brokerSettings;
     private final ExternalStorageRegistrationStore externalRegistrations;
     private final ExternalShellPublicationProducer externalShellProducer;
@@ -183,6 +187,8 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
             throw new IllegalStateException("SSH Runtime requires configured Workspace services");
         }
         HttpRuntimeTransport http = remote ? new HttpRuntimeTransport(ssh.connections()::resolveEndpoint) : new HttpRuntimeTransport();
+        List<HttpRuntimeTransport> transports = new ArrayList<>();
+        transports.add(http);
         this.extensionBindings = bindingRepository;
         this.jdbc = jdbc;
         this.brokerSettings = broker;
@@ -234,9 +240,14 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         registry.validateSelected(properties, dependencies);
         this.childWorkspaces = broker.isChildWorkspacesEnabled()
                 ? childWorkspaces(workspaces, broker) : null;
-        RuntimeProvisioner baseProvisioner = provisioner(properties,
+        HttpRuntimeTransport provisionerTransport =
                 remote && !RuntimeProviderKinds.SSH_PROCESS.equals(broker.getProvisioner())
-                        ? new HttpRuntimeTransport() : http, dependencies);
+                        ? new HttpRuntimeTransport() : http;
+        if (provisionerTransport != http) {
+            transports.add(provisionerTransport);
+        }
+        RuntimeProvisioner baseProvisioner = provisioner(properties,
+                provisionerTransport, dependencies);
         this.primaryProvisioner = baseProvisioner;
         if (remote && !RuntimeProviderKinds.SSH_PROCESS.equals(broker.getProvisioner())) {
             RuntimeProvisioner local = baseProvisioner;
@@ -267,6 +278,9 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                 ExternalRuntimeKinds.isExternal(broker.getProvisioner())
                         ? dependencies.externalRuntimeTransport().orElse(http)
                         : http;
+        if (workerTransport instanceof HttpRuntimeTransport httpWorker && !transports.contains(httpWorker)) {
+            transports.add(httpWorker);
+        }
         this.extensionTransport = workerTransport;
         RuntimeTransport transport = workspaces == null ? workerTransport
                 : new WorkspaceRuntimeTransport(workerTransport, workspaces, workspaceExecutionStore,
@@ -288,6 +302,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                 || !RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(broker.getProvisioner())
                         ? null
                         : new ExternalShellPublicationProducer(workerTransport, publicationData, externalRegistrations);
+        this.httpTransports = List.copyOf(transports);
         com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication externalShell =
                 externalShellProducer;
         RuntimePublicationVerifier verifier = publications == null || publicationData == null
@@ -365,6 +380,14 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
 
     public void configureExtensions(ManagedExtensionPackageService packages) {
         coordinator.configureExtensions(packages);
+    }
+
+    public void configureTracer(ManagedTracer tracer) {
+        ManagedTracer resolved = tracer == null ? ManagedTracer.NOOP : tracer;
+        for (HttpRuntimeTransport transport : httpTransports) {
+            transport.withTracer(resolved);
+        }
+        service.configureTracer(resolved);
     }
 
     @Override

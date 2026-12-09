@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.ReplayCursorExpired;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore.CreationDeadlockException;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.session.UserMessagePolicy;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -106,6 +107,12 @@ import java.util.stream.Stream;
 public class ManagedAgentService implements UserMessagePolicy {
     private final ManagedUserMessagePolicy inputPolicy;
     private final HarnessRules harnessRules;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
 
     private static final Logger LOG = LoggerFactory.getLogger(ManagedAgentService.class);
     private static final String CREATE = "CREATE_SESSION";
@@ -1290,6 +1297,27 @@ public class ManagedAgentService implements UserMessagePolicy {
     // whose Workspace grants compare the raw actor (R7-1). The trusted
     // principal overload passes its supplied principal through unchanged.
     private CommandAdmission submitTurn(SessionPrincipal principal,
+            String rawActorId, String tenantId, String idempotencyKey,
+            String sessionId, List<InputBlock> blocks,
+            List<HostTurnActionSpec> turnHostActions) {
+        try (var span = tracer.spanBuilder("managed_agent.turn.admit")
+                .attribute("managed_agent.tenant_id", tenantId)
+                .attribute("session.id", sessionId)
+                .start()) {
+            try {
+                CommandAdmission admitted = submitTurnInner(
+                        principal, rawActorId, tenantId, idempotencyKey, sessionId, blocks, turnHostActions);
+                span.setAttribute("managed_agent.turn_id", admitted.turnId());
+                span.setAttribute("managed_agent.replayed", admitted.replayed());
+                return admitted;
+            } catch (RuntimeException error) {
+                span.recordError(error);
+                throw error;
+            }
+        }
+    }
+
+    private CommandAdmission submitTurnInner(SessionPrincipal principal,
             String rawActorId, String tenantId, String idempotencyKey,
             String sessionId, List<InputBlock> blocks,
             List<HostTurnActionSpec> turnHostActions) {
