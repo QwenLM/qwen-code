@@ -1,0 +1,411 @@
+// Copyright 2026 Qwen Team
+// SPDX-License-Identifier: Apache-2.0
+
+// Zero-dependency Rust CLI helper for parallel session directory scanning,
+// transcript pruning/hashing, search, usage/ledger aggregation, artifact
+// scanning, and PR command scanning.
+
+mod artifacts;
+mod catalog;
+mod json;
+mod ledger;
+mod platform;
+mod pr_commands;
+mod prune;
+mod search;
+mod sha256;
+mod usage;
+mod verify_prefix;
+
+use std::env;
+
+use crate::artifacts::{cmd_scan_artifacts, ArtifactScanError, DEFAULT_MAX_RETAINED_BYTES};
+use crate::catalog::{cmd_scan_catalog, cmd_scan_project_ids, DEFAULT_MAX_FILES};
+use crate::ledger::cmd_aggregate_token_ledger;
+use crate::platform::default_threads;
+use crate::pr_commands::cmd_scan_pr_commands;
+use crate::prune::{
+    cmd_prune_transcript, PruneError, PruneTranscriptOptions, DEFAULT_MAX_LINE_BYTES,
+    EXIT_CODE_LINE_TOO_LARGE,
+};
+use crate::search::cmd_search_sessions;
+use crate::sha256::{hex_decode, is_valid_prefix_chunk_size, DEFAULT_PREFIX_CHUNK_SIZE};
+use crate::usage::cmd_summarize_usage;
+use crate::verify_prefix::cmd_verify_prefix;
+
+const SOURCE_SHA256: &str = match option_env!("QWEN_SESSION_SCAN_SOURCE_SHA256") {
+    Some(v) => v,
+    None => "unknown",
+};
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("--source-sha256") {
+        println!("{}", SOURCE_SHA256);
+        return;
+    }
+    if args.len() < 2 {
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|summarize-usage|aggregate-token-ledger|scan-pr-commands|--source-sha256> [path] [options]");
+        std::process::exit(2);
+    }
+
+    let subcmd = args[1].as_str();
+    let mut threads = default_threads();
+    let mut max_files = DEFAULT_MAX_FILES;
+    let mut cursor_mtime: Option<f64> = None;
+    let mut has_cursor_name = false;
+    let mut start_offset: u64 = 0;
+    let mut end_offset: u64 = u64::MAX;
+    let mut max_line_bytes: usize = DEFAULT_MAX_LINE_BYTES;
+    let mut max_retained_bytes: usize = DEFAULT_MAX_RETAINED_BYTES;
+    let mut query_stdin = false;
+    let mut files_stdin = false;
+    let mut since_date = String::new();
+    let mut emit_hash = false;
+    let mut chunk_size: u64 = DEFAULT_PREFIX_CHUNK_SIZE;
+    let mut has_chunk_size = false;
+    let mut initial_linear_midstate: Option<String> = None;
+    let mut initial_tail_midstate: Option<String> = None;
+    let mut prefix_size: Option<u64> = None;
+    let mut expected_chunk_root: Option<String> = None;
+    let mut expected_sha256: Option<String> = None;
+    let mut require_trailing_newline = false;
+
+    if subcmd == "summarize-usage" || subcmd == "scan-pr-commands" {
+        let mut i = 2usize;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--files-stdin" => {
+                    files_stdin = true;
+                }
+                "--threads" => {
+                    i += 1;
+                    if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                        threads = v.clamp(1, 32);
+                    }
+                }
+                _ => {
+                    eprintln!("unknown option: {}", args[i]);
+                    std::process::exit(2);
+                }
+            }
+            i += 1;
+        }
+        let res = if subcmd == "summarize-usage" {
+            cmd_summarize_usage(threads, files_stdin)
+        } else {
+            cmd_scan_pr_commands(threads, files_stdin)
+        };
+        if let Err(e) = res {
+            eprintln!("qwen-session-scan: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if args.len() < 3 {
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|scan-artifacts|summarize-usage|aggregate-token-ledger|scan-pr-commands|--source-sha256> [path] [options]");
+        std::process::exit(2);
+    }
+
+    let target = args[2].as_str();
+    let mut i = 3usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--threads" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    threads = v.clamp(1, 32);
+                }
+            }
+            "--max-files" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    max_files = v;
+                }
+            }
+            "--cursor-mtime" => {
+                i += 1;
+                cursor_mtime = args.get(i).and_then(|s| s.parse::<f64>().ok());
+            }
+            "--cursor-inclusive" => {
+                has_cursor_name = true;
+            }
+            "--start-offset" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    start_offset = v;
+                }
+            }
+            "--end-offset" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    end_offset = v;
+                }
+            }
+            "--max-line-bytes" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    max_line_bytes = v;
+                }
+            }
+            "--max-retained-bytes" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    max_retained_bytes = v;
+                }
+            }
+            "--query-stdin" => {
+                query_stdin = true;
+            }
+            "--since" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    since_date = v.clone();
+                } else {
+                    eprintln!("missing value for --since");
+                    std::process::exit(2);
+                }
+            }
+            "--emit-hash" => {
+                emit_hash = true;
+            }
+            "--chunk-size" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    Some(v) => {
+                        chunk_size = v;
+                        has_chunk_size = true;
+                    }
+                    None => {
+                        eprintln!("invalid --chunk-size");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--initial-linear-midstate" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => initial_linear_midstate = Some(v.clone()),
+                    None => {
+                        eprintln!("missing value for --initial-linear-midstate");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--initial-tail-midstate" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => initial_tail_midstate = Some(v.clone()),
+                    None => {
+                        eprintln!("missing value for --initial-tail-midstate");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--prefix-size" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    Some(v) => prefix_size = Some(v),
+                    None => {
+                        eprintln!("invalid --prefix-size");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--expected-chunk-root" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => expected_chunk_root = Some(v.clone()),
+                    None => {
+                        eprintln!("missing value for --expected-chunk-root");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--expected-sha256" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => expected_sha256 = Some(v.clone()),
+                    None => {
+                        eprintln!("missing value for --expected-sha256");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--require-trailing-newline" => {
+                require_trailing_newline = true;
+            }
+            _ => {
+                eprintln!("unknown option: {}", args[i]);
+                std::process::exit(2);
+            }
+        }
+        i += 1;
+    }
+
+    // Reject subcommand-specific hashing/verification flags passed to the wrong subcommand.
+    if subcmd != "prune-transcript"
+        && (emit_hash || initial_linear_midstate.is_some() || initial_tail_midstate.is_some())
+    {
+        eprintln!(
+            "--emit-hash/--initial-*-midstate are only valid for prune-transcript"
+        );
+        std::process::exit(2);
+    }
+    if subcmd != "verify-prefix"
+        && (prefix_size.is_some()
+            || expected_chunk_root.is_some()
+            || expected_sha256.is_some()
+            || require_trailing_newline)
+    {
+        eprintln!(
+            "--prefix-size/--expected-*/--require-trailing-newline are only valid for verify-prefix"
+        );
+        std::process::exit(2);
+    }
+    if subcmd != "prune-transcript" && subcmd != "verify-prefix" && has_chunk_size {
+        eprintln!("--chunk-size is only valid for prune-transcript or verify-prefix");
+        std::process::exit(2);
+    }
+    if (has_chunk_size
+        || emit_hash
+        || initial_tail_midstate.is_some()
+        || subcmd == "verify-prefix")
+        && !is_valid_prefix_chunk_size(chunk_size)
+    {
+        eprintln!("invalid --chunk-size");
+        std::process::exit(2);
+    }
+
+    if subcmd == "prune-transcript" {
+        match cmd_prune_transcript(
+            target,
+            PruneTranscriptOptions {
+                start_offset,
+                end_offset,
+                max_line_bytes,
+                threads,
+                emit_hash,
+                chunk_size,
+                initial_linear_midstate: initial_linear_midstate.as_deref(),
+                initial_tail_midstate: initial_tail_midstate.as_deref(),
+            },
+        ) {
+            Ok(()) => return,
+            Err(PruneError::LineTooLarge(measured)) => {
+                eprintln!(
+                    "{{\"code\":\"line_too_large\",\"measuredBytes\":{}}}",
+                    measured
+                );
+                std::process::exit(EXIT_CODE_LINE_TOO_LARGE);
+            }
+            Err(PruneError::Io(e)) => {
+                eprintln!("qwen-session-scan: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if subcmd == "scan-artifacts" {
+        match cmd_scan_artifacts(target, threads, max_line_bytes, max_retained_bytes) {
+            Ok(()) => return,
+            Err(ArtifactScanError::Usage(msg)) => {
+                eprintln!("qwen-session-scan: {}", msg);
+                std::process::exit(2);
+            }
+            Err(ArtifactScanError::Io(e)) => {
+                eprintln!("qwen-session-scan: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let res = match subcmd {
+        "scan-catalog" => {
+            cmd_scan_catalog(target, threads, max_files, cursor_mtime, has_cursor_name)
+        }
+        "scan-project-ids" => cmd_scan_project_ids(target, threads, max_files),
+        "search-sessions" => cmd_search_sessions(target, threads, max_files, query_stdin),
+        "aggregate-token-ledger" => cmd_aggregate_token_ledger(target, &since_date, threads),
+        "verify-prefix" => {
+            let psize = match prefix_size {
+                Some(v) => v,
+                None => {
+                    eprintln!("verify-prefix requires --prefix-size");
+                    std::process::exit(2);
+                }
+            };
+            if expected_chunk_root.is_none() == expected_sha256.is_none() {
+                eprintln!(
+                    "verify-prefix requires exactly one of --expected-chunk-root or --expected-sha256"
+                );
+                std::process::exit(2);
+            }
+            if let Some(hex) = expected_chunk_root.as_deref() {
+                if hex.len() != 64 || hex_decode(hex).is_none() {
+                    eprintln!("invalid --expected-chunk-root");
+                    std::process::exit(2);
+                }
+            }
+            if let Some(hex) = expected_sha256.as_deref() {
+                if hex.len() != 64 || hex_decode(hex).is_none() {
+                    eprintln!("invalid --expected-sha256");
+                    std::process::exit(2);
+                }
+            }
+            cmd_verify_prefix(
+                target,
+                psize,
+                chunk_size,
+                expected_chunk_root.as_deref(),
+                expected_sha256.as_deref(),
+                require_trailing_newline,
+                threads,
+            )
+        }
+        _ => {
+            eprintln!("unknown subcommand: {}", subcmd);
+            std::process::exit(2);
+        }
+    };
+
+    if let Err(e) = res {
+        eprintln!("qwen-session-scan: {}", e);
+        std::process::exit(1);
+    }
+}
+
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::io::{self, Write};
+
+    pub(crate) struct RecordingWriter {
+        buf: Vec<u8>,
+        pub(crate) flushed_frames: Vec<String>,
+    }
+
+    impl RecordingWriter {
+        pub(crate) fn new() -> Self {
+            Self {
+                buf: Vec::new(),
+                flushed_frames: Vec::new(),
+            }
+        }
+    }
+
+    impl Write for RecordingWriter {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.buf.extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushed_frames
+                .push(String::from_utf8(std::mem::take(&mut self.buf)).unwrap());
+            Ok(())
+        }
+    }
+
+}

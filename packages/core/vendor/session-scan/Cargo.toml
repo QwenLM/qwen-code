@@ -1,0 +1,13 @@
+[package]
+name = "qwen-session-scan"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+
+[profile.release]
+opt-level = 2
+debug = 0
+strip = "symbols"

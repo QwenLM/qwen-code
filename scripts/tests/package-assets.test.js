@@ -1013,11 +1013,31 @@ describe('package asset scripts', () => {
     ).toBe(false);
   });
 
-  it('copies helper binaries without vendor/<helper>/src sources', () => {
+  it('copies helper binaries without vendor/<helper> build inputs or sources', () => {
     const rootDir = createFixtureRoot();
     writeFile(
       rootDir,
-      'packages/core/vendor/session-scan/src/qwen-session-scan.rs',
+      'packages/core/vendor/session-scan/Cargo.toml',
+      '[package]\nname = "qwen-session-scan"\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/Cargo.lock',
+      'version = 4\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/.gitignore',
+      '/target\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/target/release/qwen-session-scan',
+      'scratch-target\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/src/main.rs',
       'fn main() {}\n',
     );
     writeFile(
@@ -1051,9 +1071,19 @@ describe('package asset scripts', () => {
         ),
       ),
     ).toBe(true);
-    expect(
-      existsSync(path.join(rootDir, 'dist', 'vendor', 'session-scan', 'src')),
-    ).toBe(false);
+    for (const skipped of [
+      'src',
+      'target',
+      'Cargo.toml',
+      'Cargo.lock',
+      '.gitignore',
+    ]) {
+      expect(
+        existsSync(
+          path.join(rootDir, 'dist', 'vendor', 'session-scan', skipped),
+        ),
+      ).toBe(false);
+    }
     expect(
       existsSync(
         path.join(

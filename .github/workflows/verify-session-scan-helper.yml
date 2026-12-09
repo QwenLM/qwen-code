@@ -107,18 +107,20 @@ jobs:
         if: "${{ matrix.target == 'x64-linux' }}"
         run: |-
           rustup target add x86_64-pc-windows-msvc
-          QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 rustc --edition=2021 -O -D warnings \
-            --target x86_64-pc-windows-msvc --emit=metadata \
-            -o "${RUNNER_TEMP}/qwen-session-scan-win-check.rmeta" \
-            packages/core/vendor/session-scan/src/qwen-session-scan.rs
+          QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 \
+            CARGO_ENCODED_RUSTFLAGS="-D$(printf '\x1f')warnings" \
+            cargo check --manifest-path packages/core/vendor/session-scan/Cargo.toml \
+            --release --frozen --target x86_64-pc-windows-msvc \
+            --target-dir "${RUNNER_TEMP}/qwen-session-scan-win-check"
 
       - name: 'Run Rust unit tests'
         if: "${{ matrix.target == 'x64-linux' }}"
         run: |-
-          QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 rustc --edition=2021 -O -D warnings --test \
-            -o "${RUNNER_TEMP}/qwen-session-scan-tests" \
-            packages/core/vendor/session-scan/src/qwen-session-scan.rs
-          "${RUNNER_TEMP}/qwen-session-scan-tests"
+          QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 \
+            CARGO_ENCODED_RUSTFLAGS="-D$(printf '\x1f')warnings" \
+            cargo test --manifest-path packages/core/vendor/session-scan/Cargo.toml \
+            --release --frozen \
+            --target-dir "${RUNNER_TEMP}/qwen-session-scan-tests"
 
       - name: 'Upload rebuilt helper artifact'
         if: 'always()'
@@ -152,8 +154,34 @@ jobs:
               execPrefix
                 ? execFileSync(execPrefix, [bin, ...args], opts)
                 : execFileSync(bin, args, opts);
-            const srcPath = "packages/core/vendor/session-scan/src/qwen-session-scan.rs";
-            const expectedSha = crypto.createHash("sha256").update(fs.readFileSync(srcPath)).digest("hex");
+            const crateDir = "packages/core/vendor/session-scan";
+            const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+            const srcFiles = ["Cargo.toml", "Cargo.lock"];
+            const walkSrc = (absDir, relDir) => {
+              for (const entry of fs.readdirSync(absDir).sort(cmp)) {
+                const absPath = path.join(absDir, entry);
+                const relPath = `${relDir}/${entry}`;
+                const st = fs.lstatSync(absPath);
+                assert.equal(st.isSymbolicLink(), false, `symlink not allowed in ${relPath}`);
+                if (st.isDirectory()) walkSrc(absPath, relPath);
+                else if (st.isFile() && entry.endsWith(".rs")) srcFiles.push(relPath);
+              }
+            };
+            walkSrc(path.join(crateDir, "src"), "src");
+            srcFiles.sort(cmp);
+            assert.ok(srcFiles.includes("src/main.rs"), "missing src/main.rs");
+            assert.ok(srcFiles.filter((f) => f.endsWith(".rs")).length > 1, "expected modular Rust sources");
+            const shaHash = crypto.createHash("sha256");
+            for (const relPath of srcFiles) {
+              const content = fs.readFileSync(path.join(crateDir, relPath));
+              shaHash.update(relPath, "utf8");
+              shaHash.update("\0");
+              shaHash.update(String(content.byteLength), "utf8");
+              shaHash.update("\0");
+              shaHash.update(content);
+              shaHash.update("\0");
+            }
+            const expectedSha = shaHash.digest("hex");
 
             const rebuiltSha = runHelper(rebuilt, ["--source-sha256"], { encoding: "utf8", timeout: helperTimeout }).trim();
             assert.equal(rebuiltSha, expectedSha, "rebuilt binary source sha256 mismatch");
@@ -480,7 +508,7 @@ jobs:
 
               // aggregate-token-ledger parity: auth normalization, non-object skip, invalid object dropped, FIFO non-blocking fallback, schema version pin, >1 MiB multi-threaded parity
               const tsSchemaSrc = fs.readFileSync("packages/core/src/services/tokenUsageService.ts", "utf8");
-              const rsSchemaSrc = fs.readFileSync("packages/core/vendor/session-scan/src/qwen-session-scan.rs", "utf8");
+              const rsSchemaSrc = fs.readFileSync("packages/core/vendor/session-scan/src/ledger.rs", "utf8");
               const tsSchemaMatch = tsSchemaSrc.match(/const SCHEMA_VERSION\s*=\s*(\d+);/);
               const rsSchemaMatch = rsSchemaSrc.match(/const LEDGER_SCHEMA_VERSION:\s*f64\s*=\s*(\d+)\.0;/);
               assert.ok(tsSchemaMatch && rsSchemaMatch, "SCHEMA_VERSION / LEDGER_SCHEMA_VERSION constants must exist");
