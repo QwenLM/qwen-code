@@ -2223,6 +2223,7 @@ describe('App session callbacks', () => {
     expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
     expect(mockSessionActions.clearSession).toHaveBeenCalledWith({
       dropSessionContext: true,
+      preserveFirstPrompt: true,
     });
     expect(mockConnection.sessionContext).toBeUndefined();
 
@@ -2310,7 +2311,10 @@ describe('App session callbacks', () => {
       modelServiceId: 'qwen',
       approvalMode: 'default',
       keepOnNavigation: true,
-      navigationOutcome: { bound: true },
+      navigationOutcome: {
+        bound: true,
+        retainAttachedSession: expect.any(Function),
+      },
       sourceVersion: expect.any(Number),
       getCurrentSourceVersion: expect.any(Function),
     });
@@ -2367,7 +2371,10 @@ describe('App session callbacks', () => {
       modelServiceId: 'qwen3-max',
       approvalMode: 'yolo',
       keepOnNavigation: true,
-      navigationOutcome: { bound: true },
+      navigationOutcome: {
+        bound: true,
+        retainAttachedSession: expect.any(Function),
+      },
       sourceVersion: expect.any(Number),
       getCurrentSourceVersion: expect.any(Function),
     });
@@ -2411,7 +2418,10 @@ describe('App session callbacks', () => {
       modelServiceId: 'qwen-default',
       approvalMode: 'default',
       keepOnNavigation: true,
-      navigationOutcome: { bound: true },
+      navigationOutcome: {
+        bound: true,
+        retainAttachedSession: expect.any(Function),
+      },
       sourceVersion: expect.any(Number),
       getCurrentSourceVersion: expect.any(Function),
     });

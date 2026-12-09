@@ -44,6 +44,7 @@ import {
   DaemonStandaloneCreationOutcomeUnknownError,
   DaemonTransportClosedError,
   isDaemonTurnError,
+  isSessionLevelNotFound,
   isStaleBranchPointError,
   type PromptResult,
 } from '@qwen-code/sdk/daemon';
@@ -119,6 +120,7 @@ import type {
   DaemonSessionActions,
   SettledPrompt,
   PendingSessionLoad,
+  SessionCreationNavigation,
   DaemonProductSessionContext,
 } from './types.js';
 import type { WebShellSessionAdapter } from './session-adapter.js';
@@ -128,6 +130,11 @@ interface RefBox<T> {
 }
 
 type PromptAdmission = { promptId: string; completion?: Promise<void> };
+
+const firstPromptPreparations = new WeakMap<
+  DaemonSessionClient,
+  SessionCreationNavigation
+>();
 
 function isDaemonSessionDisconnectedError(error: unknown): boolean {
   return (
@@ -812,6 +819,9 @@ export function createDaemonSessionActions({
     }>,
     discardAttachments: boolean,
     signal?: AbortSignal,
+    supportsAttachmentUpload = getConnection().capabilities?.features.includes(
+      'session_attachments',
+    ) === true,
   ): Promise<{
     content: PromptContentBlock[];
     references: DaemonSessionAttachmentReference[];
@@ -824,9 +834,6 @@ export function createDaemonSessionActions({
         fileReferences: [],
       };
     }
-    const supportsAttachmentUpload =
-      getConnection().capabilities?.features.includes('session_attachments') ===
-      true;
     const canUploadAttachments =
       supportsAttachmentUpload &&
       typeof session.uploadAttachment === 'function';
@@ -871,9 +878,10 @@ export function createDaemonSessionActions({
     const references = results.flatMap((result) =>
       result.status === 'fulfilled' ? [result.value] : [],
     );
-    const failure = results.find(
+    const failures = results.filter(
       (result): result is PromiseRejectedResult => result.status === 'rejected',
     );
+    const failure = failures[0];
     if (!failure) {
       const content = toDaemonPromptContent(text, inlineImages, inlineFiles);
       const fileReferences = references.slice(uploadableImages.length);
@@ -896,17 +904,18 @@ export function createDaemonSessionActions({
       };
     }
     await removeUploadedAttachments(session, references);
-    if (extractHttpStatus(failure.reason) === 404) {
-      if (uploadableFiles.length > 0) {
-        throw new AttachmentUploadError(failure.reason);
-      }
-      return {
-        content: toDaemonPromptContent(text, images, files),
-        references: [],
-        fileReferences: [],
-      };
+    const uploadError = failures.find(
+      ({ reason }) =>
+        isSessionLevelNotFound(reason) || extractHttpStatus(reason) !== 404,
+    );
+    if (uploadError || uploadableFiles.length > 0) {
+      throw new AttachmentUploadError((uploadError ?? failure).reason);
     }
-    throw new AttachmentUploadError(failure.reason);
+    return {
+      content: toDaemonPromptContent(text, images, files),
+      references: [],
+      fileReferences: [],
+    };
   }
 
   async function removeUploadedAttachments(
@@ -1015,11 +1024,11 @@ export function createDaemonSessionActions({
     return addNotice;
   };
 
-  function clearActiveSessionState() {
+  function clearActiveSessionState(retainedPrompt?: ActivePrompt) {
     clearLiveJournalRepair();
     silentHardFailureNoticeKeys.clear();
-    for (const [, active] of activePromptsRef.current) {
-      active.controller.abort();
+    for (const active of activePromptsRef.current.values()) {
+      if (active !== retainedPrompt) active.controller.abort();
     }
     activePromptsRef.current.clear();
     settledPromptsRef.current.clear();
@@ -1123,7 +1132,50 @@ export function createDaemonSessionActions({
         ...(restoredSession ? { restoredSession } : {}),
       };
     });
+    if (pendingSessionLoadRef.current?.id === loadId) {
+      pendingSessionLoadRef.current.completion = loadPromise;
+    }
     return loadPromise;
+  }
+
+  async function detachAfterFirstPrompt(
+    session: DaemonSessionClient,
+    detach: () => Promise<void>,
+  ) {
+    const { sessionId } = session;
+    const context = sessionContextKey(daemonClientSessionContext(session));
+    const returning = pendingSessionLoadRef.current;
+    if (
+      returning?.sessionId === sessionId &&
+      sessionContextKey(returning.sessionContext) === context
+    ) {
+      await returning.completion?.catch(() => undefined);
+    }
+    const current = sessionRef.current;
+    if (
+      current === session ||
+      (session.clientId &&
+        current?.sessionId === sessionId &&
+        current.clientId === session.clientId &&
+        sessionContextKey(daemonClientSessionContext(current)) === context)
+    ) {
+      return;
+    }
+    await detach();
+  }
+
+  function deferFirstPromptDetach(
+    session: DaemonSessionClient,
+    detach: () => Promise<void>,
+    activePrompt: ActivePrompt | undefined,
+  ): boolean {
+    const preparation = firstPromptPreparations.get(session);
+    if (preparation?.retainAttachedSession?.()) {
+      firstPromptPreparations.delete(session);
+      preparation.bound = false;
+      return true;
+    }
+    return activePrompt?.deferDetach?.(session, detach) ?? false;
   }
 
   function startSessionSwitch(
@@ -1248,7 +1300,13 @@ export function createDaemonSessionActions({
               skipNextCleanupDetachSessionRef.current = undefined;
             }
           });
-      } else {
+      } else if (
+        !deferFirstPromptDetach(
+          currentSession,
+          detachCurrentSession,
+          activePrompt,
+        )
+      ) {
         void detachCurrentSession();
       }
     }
@@ -1590,10 +1648,31 @@ export function createDaemonSessionActions({
       setConnection((current) => ({ ...current, localPrompt }));
       setPromptStatus('waiting');
       const ctrl = new AbortController();
-      activePromptsRef.current.set(sessionId, {
+      let detachAfterSubmission: (() => Promise<void>) | undefined;
+      const activePrompt: ActivePrompt = {
         controller: ctrl,
         replayedTurnEvents: new Map(),
-      });
+      };
+      if (options?.keepOnNavigation) {
+        activePrompt.deferDetach = (owner, detach) => {
+          if (
+            owner !== session ||
+            activePrompt.promptId !== undefined ||
+            ctrl.signal.aborted
+          ) {
+            return false;
+          }
+          detachAfterSubmission = () => detachAfterFirstPrompt(session, detach);
+          return true;
+        };
+      }
+      activePromptsRef.current.set(sessionId, activePrompt);
+      const ownsSubmission = () =>
+        sessionRef.current === session || detachAfterSubmission !== undefined;
+      const supportsAttachmentUpload =
+        getConnection().capabilities?.features.includes(
+          'session_attachments',
+        ) === true;
       let admissionError = false;
       let beforeDispatchFailed = false;
       try {
@@ -1611,18 +1690,19 @@ export function createDaemonSessionActions({
           text,
           normalizedImages.length > 0 || normalizedFiles.length > 0,
           ctrl.signal,
+          ownsSubmission,
         );
         const discardAttachments =
           typeof classification === 'boolean'
             ? classification
             : await classification;
-        if (sessionRef.current !== session)
+        if (!ownsSubmission())
           throw new Error('Session changed before prompt submission');
         ctrl.signal.throwIfAborted();
         const adapter = adapterFor(session);
         if (adapter) {
           await session.waitForEventStream(ctrl.signal);
-          if (sessionRef.current !== session) {
+          if (!ownsSubmission()) {
             throw new Error('Session changed before prompt submission');
           }
         }
@@ -1637,6 +1717,7 @@ export function createDaemonSessionActions({
         const shouldAppendOptimisticMessage =
           !adapter && shouldRecordUserMessage;
         const optimisticMessageAppended =
+          sessionRef.current === session &&
           shouldAppendOptimisticMessage &&
           displayedImages.length === 0 &&
           displayedFiles.length === 0 &&
@@ -1664,6 +1745,7 @@ export function createDaemonSessionActions({
             normalizedFiles,
             discardAttachments,
             ctrl.signal,
+            supportsAttachmentUpload,
           );
         } catch (error) {
           if (
@@ -1816,6 +1898,12 @@ export function createDaemonSessionActions({
             return { ...current, clientId };
           });
         }
+        if (detachAfterSubmission) {
+          void accepted.completion?.catch(() => {});
+          options?.onAdmitted?.({ promptId: accepted.promptId });
+          // The daemon owns the turn now; the visible session no longer waits for it.
+          return { stopReason: 'cancelled' };
+        }
         if (
           sessionRef.current === session &&
           shouldAppendOptimisticMessage &&
@@ -1927,12 +2015,13 @@ export function createDaemonSessionActions({
           throw error;
         }
         throw dispatchActionError(
-          addNotice,
+          noticeForSession(session),
           'Prompt failed',
           error,
           'send_prompt',
         );
       } finally {
+        void detachAfterSubmission?.();
         setConnection((current) => {
           if (current.localPrompt !== localPrompt) return current;
           const next = { ...current };
@@ -2418,12 +2507,14 @@ export function createDaemonSessionActions({
         });
         return { promptId: accepted.promptId };
       } finally {
-        await session.detach().catch((error: unknown) => {
-          console.warn(
-            '[DaemonSessionActions] detach after detached prompt failed:',
-            error,
-          );
-        });
+        await detachAfterFirstPrompt(session, () =>
+          session.detach().catch((error: unknown) => {
+            console.warn(
+              '[DaemonSessionActions] detach after detached prompt failed:',
+              error,
+            );
+          }),
+        );
       }
     },
 
@@ -3115,7 +3206,7 @@ export function createDaemonSessionActions({
       worktree?: { slug?: string };
       branch?: { name: string };
       keepOnNavigation?: boolean;
-      navigationOutcome?: { bound: boolean };
+      navigationOutcome?: SessionCreationNavigation;
       sourceVersion?: number;
       getCurrentSourceVersion?: () => number;
     }) {
@@ -3321,6 +3412,9 @@ export function createDaemonSessionActions({
           throw new Error('The created session did not identify its workspace');
         }
         persistStableClientId(nextSession.clientId, nextSession.sessionId);
+        if (options?.navigationOutcome?.retainAttachedSession) {
+          firstPromptPreparations.set(nextSession, options.navigationOutcome);
+        }
         sessionRef.current = nextSession;
         skipNextCleanupDetachSessionRef.current = nextSession;
         setConnection((current) => {
@@ -3420,8 +3514,17 @@ export function createDaemonSessionActions({
       return loadPromise;
     },
 
-    async clearSession(options?: { dropSessionContext?: boolean }) {
+    async clearSession(options) {
       const session = sessionRef.current;
+      const detach = async () => {
+        if (!session) return;
+        try {
+          await withActionTimeout(session.detach(), 'Clear session timed out');
+        } catch (error) {
+          console.warn('[DaemonSessionActions] detach on clear failed:', error);
+        }
+      };
+      let deferredDetach = false;
       manualSessionClearRef.current = true;
       if (session) onGeneratedUiInvalidated?.(session, 'cleared');
       if (pendingPersistedReasoningAction) {
@@ -3430,7 +3533,17 @@ export function createDaemonSessionActions({
       if (sessionRef.current === session) {
         const refreshStandaloneOptions =
           getConnection().sessionContext?.kind === 'standalone';
-        clearActiveSessionState();
+        const activePrompt = session
+          ? activePromptsRef.current.get(session.sessionId)
+          : undefined;
+        if (session && options?.preserveFirstPrompt) {
+          deferredDetach = deferFirstPromptDetach(
+            session,
+            detach,
+            activePrompt,
+          );
+        }
+        clearActiveSessionState(deferredDetach ? activePrompt : undefined);
         sessionRef.current = undefined;
         setConnection((current) =>
           getConnectionAfterSessionClear(
@@ -3444,13 +3557,7 @@ export function createDaemonSessionActions({
           setRestoreSessionNonce((nonce) => nonce + 1);
         }
       }
-      if (session) {
-        try {
-          await withActionTimeout(session.detach(), 'Clear session timed out');
-        } catch (error) {
-          console.warn('[DaemonSessionActions] detach on clear failed:', error);
-        }
-      }
+      if (!deferredDetach) await detach();
     },
 
     async newSession() {
