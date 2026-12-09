@@ -14,7 +14,8 @@ import {
   useRef,
   useState,
 } from 'react';
-import { XIcon } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ArrowUpIcon, PencilIcon, XIcon } from 'lucide-react';
 import type { DaemonVoiceMode } from '@qwen-code/sdk';
 import {
   useConnection,
@@ -35,16 +36,28 @@ import styles from './VoiceButton.module.css';
 
 /** Live waveform bar count in the recording pill. */
 const BAR_COUNT = 16;
+const COLLAPSED_BAR_COUNT = 8;
 const NOTICE_TIMEOUT_MS = 2_000;
 const HOLD_THRESHOLD_MS = 250;
 
 export interface VoiceButtonProps {
   /** Insert the final transcript into the composer (user reviews, then sends). */
-  onInsert: (text: string) => void;
+  onInsert: (text: string, options?: { focus?: boolean }) => void;
   onActiveChange?: (active: boolean) => void;
+  onAvailableChange?: (available: boolean) => void;
   disabled?: boolean;
   target: VoiceWorkspaceTarget | undefined;
   statusRevision?: VoiceStatusRevision;
+  portalContainer?: HTMLElement | null;
+  portalVariant?: 'collapsed';
+  /** Direct send while recording in collapsed mode (flushes and submits). */
+  onSend?: () => void;
+  /** Submit a reviewed transcript directly from the collapsed review card. */
+  onSendTranscript?: (text: string) => void;
+  /** Current session identifier so pending collapsed previews clear on switch. */
+  sessionKey?: string;
+  sendDisabled?: boolean;
+  sendLoading?: boolean;
 }
 
 export interface VoiceButtonHandle {
@@ -93,9 +106,17 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     {
       onInsert,
       onActiveChange,
+      onAvailableChange,
       disabled,
       target,
       statusRevision = { user: 0, workspace: 0 },
+      portalContainer,
+      portalVariant,
+      onSend,
+      onSendTranscript,
+      sessionKey,
+      sendDisabled,
+      sendLoading,
     },
     ref,
   ): React.JSX.Element | null {
@@ -103,6 +124,23 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     const connection = useConnection();
     const signals = useWorkspaceEventSignals();
     const { t } = useI18n();
+    const onInsertRef = useRef(onInsert);
+    onInsertRef.current = onInsert;
+    const onSendTranscriptRef = useRef(onSendTranscript);
+    onSendTranscriptRef.current = onSendTranscript;
+    const isCollapsed = Boolean(
+      portalContainer && portalVariant === 'collapsed',
+    );
+    const isCollapsedRef = useRef(isCollapsed);
+    isCollapsedRef.current = isCollapsed;
+    const sessionKeyRef = useRef(sessionKey);
+    sessionKeyRef.current = sessionKey;
+    const captureSessionKeyRef = useRef<string | undefined>(sessionKey);
+    const captureOwnerKeyRef = useRef<string | undefined>(target?.ownerKey);
+    const [pendingTranscript, setPendingTranscript] = useState<string | null>(
+      null,
+    );
+    const interimScrollRef = useRef<HTMLSpanElement>(null);
     const features = workspace.capabilities?.features ?? [];
     const captureSupported = supportsVoiceCapture(target, features);
     const settingsVersion =
@@ -138,10 +176,12 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       queryKey: string | undefined;
       enabled: boolean;
       mode: DaemonVoiceMode;
+      settled: boolean;
     }>(() => ({
       queryKey,
       enabled: false,
       mode: 'hold',
+      settled: false,
     }));
     const holdPointerIdRef = useRef<number | null>(null);
     const controlRef = useRef<HTMLButtonElement>(null);
@@ -165,17 +205,19 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       const generation = ++requestGenerationRef.current;
       const requestTarget = targetRef.current;
       let current = true;
+      const canProbe = Boolean(
+        requestTarget &&
+          queryKey &&
+          captureSupported &&
+          !capabilityRefreshFailed,
+      );
       setVoiceGate({
         queryKey,
         enabled: false,
         mode: 'hold',
+        settled: !canProbe,
       });
-      if (
-        !requestTarget ||
-        !queryKey ||
-        !captureSupported ||
-        capabilityRefreshFailed
-      ) {
+      if (!canProbe || !requestTarget || !queryKey) {
         return undefined;
       }
 
@@ -186,10 +228,19 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
               queryKey,
               enabled: voice.enabled === true,
               mode: voice.mode,
+              settled: true,
             });
           }
         })
         .catch((error: unknown) => {
+          if (current && requestGenerationRef.current === generation) {
+            setVoiceGate({
+              queryKey,
+              enabled: false,
+              mode: 'hold',
+              settled: true,
+            });
+          }
           console.warn('[web-shell] Voice status probe failed:', error);
         });
 
@@ -203,6 +254,12 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       !capabilityRefreshFailed &&
       voiceGate.queryKey === queryKey &&
       voiceGate.enabled;
+    const voiceDisabledSettled =
+      !captureSupported ||
+      capabilityRefreshFailed ||
+      (voiceGate.queryKey === queryKey &&
+        voiceGate.settled &&
+        !voiceGate.enabled);
     // Surfaced when a recording finalizes with no transcript (e.g. silence).
     const [hasNoSpeech, setHasNoSpeech] = useState(false);
     const noticeMessage = hasNoSpeech ? t('voice.noSpeech') : undefined;
@@ -231,10 +288,20 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         ? { ownerKey: target.ownerKey, streamPath: target.streamPath }
         : undefined,
       onFinal: (text) => {
+        if (
+          captureSessionKeyRef.current !== sessionKeyRef.current ||
+          captureOwnerKeyRef.current !== targetRef.current?.ownerKey
+        ) {
+          return;
+        }
         const trimmed = text.trim();
         if (trimmed) {
           setHasNoSpeech(false);
-          onInsert(trimmed);
+          if (isCollapsedRef.current && onSendTranscriptRef.current) {
+            setPendingTranscript(trimmed);
+          } else {
+            onInsertRef.current(trimmed);
+          }
         } else {
           setHasNoSpeech(true);
         }
@@ -279,21 +346,23 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       ref,
       () => ({
         flush: async () => {
-          const ownerKey = targetRef.current?.ownerKey;
+          const ownerKey = captureOwnerKeyRef.current;
+          const captureSessionKey = captureSessionKeyRef.current;
           const generation = capabilityRefreshGenerationRef.current;
           const text = await flush();
-          // A send that finalizes an empty transcript must still surface the
-          // no-speech notice — the suppressed onFinal would have shown it.
-          // Skip the write when the app tore the capture down mid-flush
-          // (owner switch, unmount): abort() also settles with '', but the
-          // notice would land on a session that never had the capture.
+          // Ignore transcripts if the capture was superseded mid-flush
+          // (session switch, workspace/owner switch, unmount, or capability
+          // refresh): neither return stale text nor show a no-speech notice
+          // on a session that never owned the capture.
           if (
-            isActive &&
-            !text.trim() &&
-            mountedRef.current &&
-            capabilityRefreshGenerationRef.current === generation &&
-            targetRef.current?.ownerKey === ownerKey
+            !mountedRef.current ||
+            capabilityRefreshGenerationRef.current !== generation ||
+            targetRef.current?.ownerKey !== ownerKey ||
+            sessionKeyRef.current !== captureSessionKey
           ) {
+            return '';
+          }
+          if (isActive && !text.trim()) {
             setHasNoSpeech(true);
           }
           return text;
@@ -304,6 +373,43 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     const isRecording = status === 'recording';
 
     useEffect(() => {
+      if (isActive || status === 'error' || voiceDisabledSettled) {
+        setPendingTranscript(null);
+      }
+    }, [isActive, status, voiceDisabledSettled]);
+
+    useEffect(() => {
+      if (!isActive) {
+        captureSessionKeyRef.current = sessionKey;
+        captureOwnerKeyRef.current = target?.ownerKey;
+      }
+    }, [isActive, sessionKey, target?.ownerKey]);
+
+    useEffect(() => {
+      if (!isCollapsed || status !== 'recording' || !interimText) return;
+      const el = interimScrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    }, [interimText, isCollapsed, status]);
+
+    const prevSessionKeyRef = useRef(sessionKey);
+    const prevOwnerKeyRef = useRef(target?.ownerKey);
+    useEffect(() => {
+      const sessionChanged = prevSessionKeyRef.current !== sessionKey;
+      const ownerChanged = prevOwnerKeyRef.current !== target?.ownerKey;
+      prevSessionKeyRef.current = sessionKey;
+      prevOwnerKeyRef.current = target?.ownerKey;
+      if (sessionChanged || ownerChanged) {
+        setPendingTranscript(null);
+        return;
+      }
+      if (!isCollapsed && pendingTranscript !== null) {
+        const text = pendingTranscript;
+        setPendingTranscript(null);
+        onInsertRef.current(text, { focus: false });
+      }
+    }, [isCollapsed, pendingTranscript, sessionKey, target?.ownerKey]);
+
+    useEffect(() => {
       onActiveChange?.(isActive);
     }, [isActive, onActiveChange]);
 
@@ -312,6 +418,17 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         onActiveChange?.(false);
       },
       [onActiveChange],
+    );
+
+    useEffect(() => {
+      onAvailableChange?.(voiceEnabled);
+    }, [onAvailableChange, voiceEnabled]);
+
+    useEffect(
+      () => () => {
+        onAvailableChange?.(false);
+      },
+      [onAvailableChange],
     );
 
     // Rolling waveform history, fed by the live RMS meter while recording.
@@ -389,6 +506,9 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         abort();
       } else if (!disabled) {
         setHasNoSpeech(false);
+        setPendingTranscript(null);
+        captureSessionKeyRef.current = sessionKeyRef.current;
+        captureOwnerKeyRef.current = targetRef.current?.ownerKey;
         start();
       }
     };
@@ -418,6 +538,9 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         // Pointer capture is best-effort; release on the button still works.
       }
       setHasNoSpeech(false);
+      setPendingTranscript(null);
+      captureSessionKeyRef.current = sessionKeyRef.current;
+      captureOwnerKeyRef.current = targetRef.current?.ownerKey;
       start();
     };
 
@@ -451,6 +574,16 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       abort();
     };
 
+    const handleContextMenu = (event: React.MouseEvent<HTMLButtonElement>) => {
+      if (voiceGate.mode === 'hold') {
+        event.preventDefault();
+      }
+    };
+
+    const visibleLevels = isCollapsed
+      ? levels.slice(-COLLAPSED_BAR_COUNT)
+      : levels;
+
     const label = isRecording
       ? t('voice.stopDictation')
       : isTranscribing
@@ -463,17 +596,22 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
               ? t('voice.noSpeechRetry')
               : t('voice.startDictation');
 
+    // Keep the primary interactive <button> at child index 0 across idle,
+    // connecting, and recording so React reuses the DOM node and preserves
+    // active setPointerCapture during hold-to-talk on touch browsers.
     let control: React.JSX.Element;
     if (isRecording) {
       control = (
         <button
           ref={controlRef}
           type="button"
-          className={styles.pill}
+          className={`${styles.pill}${isCollapsed ? ` ${styles.collapsedPill}` : ''}`}
           onClick={handleClick}
           onPointerDown={handlePointerDown}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
+          onContextMenu={handleContextMenu}
+          data-web-shell-collapsed-voice-pill={isCollapsed ? '' : undefined}
           aria-label={label}
           title={label}
         >
@@ -483,7 +621,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
             data-web-shell-voice-waveform
             aria-hidden="true"
           >
-            {levels.map((lvl, i) => (
+            {visibleLevels.map((lvl, i) => (
               <span
                 key={i}
                 className={styles.bar}
@@ -500,7 +638,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     } else if (isTranscribing) {
       control = (
         <span
-          className={`${styles.pill} ${styles.transcribing}`}
+          className={`${styles.pill} ${styles.transcribing}${isCollapsed ? ` ${styles.collapsedPill}` : ''}`}
           role="status"
           aria-label={label}
         >
@@ -512,6 +650,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       // idle / connecting / error / notice → icon button
       const iconClass = [
         styles.iconBtn,
+        isCollapsed ? styles.collapsedIconBtn : '',
         isError ? styles.error : '',
         isConnecting ? styles.connecting : '',
       ]
@@ -526,7 +665,9 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
           onPointerDown={handlePointerDown}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
+          onContextMenu={handleContextMenu}
           disabled={Boolean(disabled) && !canCancel}
+          data-web-shell-collapsed-voice-trigger={isCollapsed ? '' : undefined}
           aria-label={label}
           title={localizedError ?? noticeMessage ?? label}
         >
@@ -535,14 +676,118 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       );
     }
 
-    const showInterim = (isRecording && interimText) || isError || isNotice;
+    const showReviewCard =
+      isCollapsed && !isActive && !isError && pendingTranscript !== null;
+    const showInterim =
+      !showReviewCard && ((isRecording && interimText) || isError || isNotice);
+    const showCollapsedSend =
+      isCollapsed &&
+      isRecording &&
+      Boolean(onSend) &&
+      interimText.trim().length > 0;
+    const sendLabel = sendLoading ? t('common.loading') : t('editor.send');
 
-    return (
-      <span className={styles.root}>
+    const content = (
+      <span
+        className={`${styles.root}${isCollapsed ? ` ${styles.collapsedRoot}` : ''}`}
+      >
         {control}
+        {showCollapsedSend && (
+          <button
+            type="button"
+            className={styles.collapsedSendBtn}
+            disabled={Boolean(sendDisabled || sendLoading)}
+            data-web-shell-collapsed-voice-send
+            aria-label={sendLabel}
+            title={sendLabel}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (!sendDisabled && !sendLoading) onSend?.();
+            }}
+          >
+            {sendLoading ? (
+              <span className={styles.sendSpinner} aria-hidden="true" />
+            ) : (
+              <ArrowUpIcon size={18} aria-hidden="true" />
+            )}
+          </button>
+        )}
+        {showReviewCard && (
+          <div
+            className={styles.reviewCard}
+            data-web-shell-collapsed-voice-review=""
+          >
+            <div
+              className={styles.reviewText}
+              data-web-shell-collapsed-voice-review-text=""
+              role="status"
+              aria-live="polite"
+            >
+              {pendingTranscript}
+            </div>
+            <div className={styles.reviewActions}>
+              <button
+                type="button"
+                className={styles.reviewDiscardBtn}
+                data-web-shell-collapsed-voice-discard=""
+                aria-label={t('queue.delete')}
+                title={t('queue.delete')}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setPendingTranscript(null);
+                }}
+              >
+                <XIcon size={16} aria-hidden="true" />
+              </button>
+              <div className={styles.reviewPrimaryActions}>
+                <button
+                  type="button"
+                  className={styles.reviewEditBtn}
+                  data-web-shell-collapsed-voice-edit=""
+                  aria-label={t('queue.edit')}
+                  title={t('queue.edit')}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    const text = pendingTranscript;
+                    setPendingTranscript(null);
+                    onInsertRef.current(text, { focus: false });
+                  }}
+                >
+                  <PencilIcon size={14} aria-hidden="true" />
+                  <span>{t('queue.edit')}</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.reviewSendBtn}
+                  disabled={Boolean(sendDisabled || sendLoading)}
+                  data-web-shell-collapsed-voice-review-send=""
+                  aria-label={sendLabel}
+                  title={sendLabel}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (sendDisabled || sendLoading) return;
+                    const text = pendingTranscript;
+                    setPendingTranscript(null);
+                    onSendTranscriptRef.current?.(text);
+                  }}
+                >
+                  {sendLoading ? (
+                    <span className={styles.sendSpinner} aria-hidden="true" />
+                  ) : (
+                    <ArrowUpIcon size={18} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {showInterim && (
           <span
-            className={`${styles.interim}${isError ? ` ${styles.error}` : ''}${isError || isNotice ? ` ${styles.feedback}` : ''}`}
+            ref={isCollapsed && isRecording ? interimScrollRef : undefined}
+            className={`${styles.interim}${isCollapsed && isRecording ? ` ${styles.collapsedInterim}` : ''}${isError ? ` ${styles.error}` : ''}${isError || isNotice ? ` ${styles.feedback}` : ''}`}
+            data-web-shell-collapsed-voice-interim={
+              isCollapsed && isRecording ? '' : undefined
+            }
           >
             <span role="status" aria-live="polite">
               {isError
@@ -572,5 +817,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         )}
       </span>
     );
+
+    return portalContainer ? createPortal(content, portalContainer) : content;
   },
 );

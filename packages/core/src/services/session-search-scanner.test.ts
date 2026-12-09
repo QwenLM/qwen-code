@@ -162,13 +162,13 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     parityOptions: {
       expectRust?: boolean;
       useDefaultThreshold?: boolean;
-      allowHelperFallback?: boolean;
+      expectHelperFallback?: boolean;
     } = {},
   ) {
     const {
       expectRust = true,
       useDefaultThreshold = false,
-      allowHelperFallback = false,
+      expectHelperFallback = false,
     } = parityOptions;
     vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
     vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
@@ -259,10 +259,15 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         expect(exitCode).toBe(0);
       }
       expect(lstatCalls).toBe(0);
-      if (!allowHelperFallback) {
+      if (!expectHelperFallback) {
         expect(fallbackEvents).toBe(0);
         // Each confirmed Rust match must open the file exactly once (no silent JS rescue).
         expect(openCalls).toBe(rustHits.length);
+      }
+      if (expectHelperFallback) {
+        // Pin that the escalation actually happened: a prefilter change that
+        // silently stops (or starts) triggering here must not pass unnoticed.
+        expect(fallbackEvents).toBeGreaterThan(0);
       }
     } else {
       expect(spawnCount).toBe(0);
@@ -385,7 +390,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       expect(
         (
           await runParity('glued-record-needle', undefined, {
-            allowHelperFallback: true,
+            expectHelperFallback: true,
           })
         )[0]?.sessionId,
       ).toBe(SESSION_2);
@@ -496,7 +501,8 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       expect(await runParity('cross boundary')).toHaveLength(1);
       expect(await runParity('--max-files 10')).toHaveLength(1);
 
-      // Lone UTF-16 surrogate in transcript escalates to single-file fallback cleanly
+      // Lone UTF-16 surrogate in assistant text matches natively via segment
+      // splitting with zero fallbacks (the query itself is surrogate-free).
       writeRawSession(
         SESSION_2,
         [
@@ -512,11 +518,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         new Date('2026-12-04T01:00:00Z'),
       );
 
-      expect(
-        await runParity('surrogate-marker', undefined, {
-          allowHelperFallback: true,
-        }),
-      ).toHaveLength(1);
+      expect(await runParity('surrogate-marker')).toHaveLength(1);
       // Lone surrogate in query bypasses Rust safely without UTF-8 corruption
       expect(
         await runParity('\uD800', undefined, { expectRust: false }),
@@ -2043,4 +2045,501 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       vi.useRealTimers();
     }
   });
+
+  it.skipIf(!hasLocalScanner)(
+    'parallelizes >8 MiB transcripts identically across thread counts without falling back on truncated lines or lone surrogates',
+    async () => {
+      const headerLine = JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'h0',
+          type: 'system',
+          subtype: 'session_source',
+        }),
+      );
+      const attrPayload = 'p'.repeat(32 * 1024);
+      const attrLine = JSON.stringify({
+        ...makeRecord(SESSION_1, {
+          uuid: 'attr',
+          type: 'system',
+          subtype: 'attribution_snapshot',
+        }),
+        systemPayload: {
+          snapshot: { type: 'attribution-snapshot', body: attrPayload },
+        },
+      });
+      const toolResultLine = JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'tr',
+          type: 'tool_result',
+          message: {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  name: 'read',
+                  response: { output: attrPayload },
+                },
+              },
+            ],
+          },
+        }),
+      );
+
+      // Build a >9 MiB transcript spanning the 2 MiB probe + multiple 4 MiB parallel tail chunks.
+      // Place:
+      //  - a crash-truncated unterminated line in chunk 0 (must be skipped with 0 fallback),
+      //  - a lone-surrogate assistant line (must match cleanly without fallback or bridging),
+      //  - two matching lines in different tail chunks so earliest-match ordering is verified.
+      const chunks: string[] = [];
+      let bytes = 0;
+      const pushLine = (line: string): { start: number; end: number } => {
+        const start = bytes;
+        chunks.push(line);
+        bytes += Buffer.byteLength(line) + 2; // joined with \r\n
+        return { start, end: bytes - 2 };
+      };
+      pushLine(headerLine);
+      // Pad right up to the 2 MiB probe boundary with non-searchable attribution_snapshot & tool_result lines.
+      let idx = 0;
+      while (bytes < 2 * 1024 * 1024 - 40 * 1024) {
+        pushLine(idx % 2 === 0 ? attrLine : toolResultLine);
+        idx++;
+      }
+      // Line straddling the 2 MiB probe boundary ending with CRLF.
+      const padTo2M = Math.max(64, 2 * 1024 * 1024 - bytes + 1024);
+      const boundaryLine = JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'b2m',
+          type: 'assistant',
+          message: {
+            role: 'model',
+            parts: [{ text: `${'z'.repeat(padTo2M)} boundary-2m-needle` }],
+          },
+        }),
+      );
+      const boundarySpan = pushLine(boundaryLine);
+      expect(boundarySpan.start).toBeLessThan(2 * 1024 * 1024);
+      expect(boundarySpan.end).toBeGreaterThan(2 * 1024 * 1024);
+
+      // Crash-truncated unterminated line (matches 'truncated-token' in raw bytes, zero balanced objects).
+      pushLine(
+        `{"uuid":"trunc","sessionId":"${SESSION_1}","type":"assistant","text":"unterminated truncated-token`,
+      );
+      // Lone UTF-16 surrogate in assistant text (must not trigger whole-file fallback).
+      pushLine(
+        `{"uuid":"ls1","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"loneBefore\\uD800loneAfter"}]}}`,
+      );
+
+      // Pad inside tail chunk 0 ([2 MiB, 6 MiB)) and emit the EARLIER tail match.
+      while (bytes < 4.5 * 1024 * 1024) {
+        pushLine(attrLine);
+      }
+      const earlySpan = pushLine(
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'early-tail',
+            type: 'assistant',
+            message: {
+              role: 'model',
+              parts: [{ text: 'first multi-chunk-needle in chunk 0' }],
+            },
+          }),
+        ),
+      );
+      expect(earlySpan.start).toBeGreaterThanOrEqual(2 * 1024 * 1024);
+      expect(earlySpan.start).toBeLessThan(6 * 1024 * 1024);
+
+      // Pad past 6 MiB (into tail chunk 1, >= 9 MiB total) and emit a LATER match for the same query.
+      while (bytes < 9.2 * 1024 * 1024) {
+        pushLine(toolResultLine);
+      }
+      const lateSpan = pushLine(
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'late-tail',
+            type: 'assistant',
+            message: {
+              role: 'model',
+              parts: [{ text: 'second multi-chunk-needle in chunk 1' }],
+            },
+          }),
+        ),
+      );
+      expect(lateSpan.start).toBeGreaterThanOrEqual(6 * 1024 * 1024);
+      expect(bytes).toBeGreaterThan(9 * 1024 * 1024);
+
+      writeRawSession(SESSION_1, chunks.join('\r\n') + '\r\n');
+
+      // 1. Earliest match across parallel tail chunks matches JS with 0 fallbacks.
+      const multiHits = await runParity('multi-chunk-needle');
+      expect(multiHits).toHaveLength(1);
+      expect(multiHits[0].snippet).toContain('first multi-chunk-needle');
+
+      // 2. Boundary-straddling line at 2 MiB probe edge matches JS with 0 fallbacks.
+      const boundaryHits = await runParity('boundary-2m-needle');
+      expect(boundaryHits).toHaveLength(1);
+      expect(boundaryHits[0].snippet).toContain('boundary-2m-needle');
+
+      // 3. Truncated unterminated line does NOT trigger fallback even when query appears in it.
+      expect(await runParity('truncated-token')).toEqual([]);
+
+      // 4. Lone surrogate line matches segments cleanly without fallback and never bridges across \uD800.
+      const loneHits = await runParity('loneAfter');
+      expect(loneHits).toHaveLength(1);
+      expect(await runParity('loneBeforeloneAfter')).toEqual([]);
+
+      // 5. Direct CLI parity: --threads 1 and --threads 4 must be byte-for-byte identical.
+      const bin = resolveSessionScanner()!;
+      for (const q of [
+        'multi-chunk-needle',
+        'boundary-2m-needle',
+        'loneAfter',
+        'no-such-token-99999',
+      ]) {
+        const out1 = execFileSync(
+          bin,
+          [
+            'search-sessions',
+            chatsDir(),
+            '--query-stdin',
+            '--max-files',
+            '20',
+            '--threads',
+            '1',
+          ],
+          { input: q, encoding: 'utf8' },
+        );
+        const out4 = execFileSync(
+          bin,
+          [
+            'search-sessions',
+            chatsDir(),
+            '--query-stdin',
+            '--max-files',
+            '20',
+            '--threads',
+            '4',
+          ],
+          { input: q, encoding: 'utf8' },
+        );
+        expect(out4).toBe(out1);
+      }
+    },
+  );
+
+  it.skipIf(!hasLocalScanner)(
+    'prefilter never misses \\uXXXX escapes, U+0130 (İ), U+212A (K), 256 KiB read-boundary splits, or glued records',
+    async () => {
+      const filler = JSON.stringify({
+        ...makeRecord(SESSION_1, {
+          uuid: 'fill',
+          type: 'system',
+          subtype: 'attribution_snapshot',
+        }),
+        systemPayload: { snapshot: { body: 'q'.repeat(64 * 1024) } },
+      });
+      // Pad > 512 KiB so lines span multiple 256 KiB read buffers.
+      const headLines = [
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'u0',
+            type: 'user',
+            message: { role: 'user', parts: [{ text: 'head' }] },
+          }),
+        ),
+        filler,
+        filler,
+        filler,
+        filler,
+        // \uXXXX-escaped ASCII needle
+        `{"uuid":"esc","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"escaped \\u0062\\u0072\\u0069\\u0064\\u0067\\u0065 token"}]}}`,
+        // U+0130 (İ) -> lowercases to i\u0307; query 'mxi\u0307' extracts needle 'mxi'
+        // which does not appear in JSON keys, so only the has_i ([0xC4, 0xB0]) guard passes this line.
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'doti',
+            type: 'assistant',
+            message: {
+              role: 'model',
+              parts: [{ text: 'mx\u0130' }],
+            },
+          }),
+        ),
+        // U+212A (K Kelvin sign) -> lowercases to 'k' (exercises has_k prefilter)
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'kelv',
+            type: 'assistant',
+            message: { role: 'model', parts: [{ text: 'temp \u212Aelvin' }] },
+          }),
+        ),
+      ];
+      // Add a line whose needle straddles the 256 KiB read buffer boundary.
+      const prefixBytes = Buffer.byteLength(headLines.join('\n') + '\n');
+      const nextBoundary = Math.ceil(prefixBytes / (256 * 1024)) * (256 * 1024);
+      const linePrefix = `{"uuid":"split","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:02:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"`;
+      const padLen = Math.max(
+        16,
+        nextBoundary - prefixBytes - Buffer.byteLength(linePrefix) - 5,
+      );
+      const splitNeedle = 'split256k-needle';
+      const splitLine = `${linePrefix}${'m'.repeat(padLen)}${splitNeedle}"}]}}`;
+      const needleStart = prefixBytes + Buffer.byteLength(linePrefix) + padLen;
+      expect(needleStart).toBeLessThan(nextBoundary);
+      expect(needleStart + splitNeedle.length).toBeGreaterThan(nextBoundary);
+      headLines.push(splitLine);
+
+      writeRawSession(SESSION_1, headLines.join('\n') + '\n');
+
+      expect(await runParity('bridge')).toHaveLength(1);
+      expect(await runParity('mxi\u0307')).toHaveLength(1);
+      expect(await runParity('kelvin')).toHaveLength(1);
+      expect(await runParity('split256k-needle')).toHaveLength(1);
+
+      // Session 2: non-searchable system prefix glued to a searchable user object on the same line.
+      const sysHead = JSON.stringify({
+        ...makeRecord(SESSION_2, {
+          uuid: 's0',
+          type: 'system',
+          subtype: 'attribution_snapshot',
+        }),
+        systemPayload: { snapshot: { body: 'w'.repeat(4096) } },
+      });
+      const gluedUser = JSON.stringify(
+        makeRecord(SESSION_2, {
+          uuid: 'g1',
+          type: 'user',
+          message: {
+            role: 'user',
+            parts: [{ text: 'glued-after-system-hit' }],
+          },
+        }),
+      );
+      writeRawSession(
+        SESSION_2,
+        [
+          JSON.stringify(
+            makeRecord(SESSION_2, {
+              uuid: 'h2',
+              type: 'user',
+              message: { role: 'user', parts: [{ text: 'init' }] },
+            }),
+          ),
+          `${sysHead}${gluedUser}`,
+        ].join('\n') + '\n',
+      );
+
+      expect(
+        await runParity('glued-after-system-hit', undefined, {
+          expectHelperFallback: true,
+        }),
+      ).toHaveLength(1);
+    },
+  );
+
+  it.skipIf(!hasLocalScanner)(
+    'preserves exact chunk-order precedence, leading blank probes, exact 2 MiB CRLF splits, and lone-surrogate displayText/hook boundaries',
+    async () => {
+      const attr32k = JSON.stringify({
+        ...makeRecord(SESSION_1, {
+          uuid: 'a',
+          type: 'system',
+          subtype: 'attribution_snapshot',
+        }),
+        systemPayload: { b: 'p'.repeat(32 * 1024) },
+      });
+
+      // 1. >8 MiB file whose first 2.5 MiB are blank lines, ending with an unterminated EOF hit.
+      const blankParts: string[] = [];
+      for (let i = 0; i < 2560; i++) {
+        blankParts.push(`${' '.repeat(1023)}\n`);
+      }
+      blankParts.push(
+        `${JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'first',
+            type: 'user',
+            message: { role: 'user', parts: [{ text: 'first-after-blank' }] },
+          }),
+        )}\n`,
+      );
+      let blankSz = 2560 * 1024;
+      while (blankSz < 9 * 1024 * 1024) {
+        blankParts.push(`${attr32k}\n`);
+        blankSz += attr32k.length + 1;
+      }
+      blankParts.push(
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'eof-hit',
+            type: 'assistant',
+            message: {
+              role: 'model',
+              parts: [{ text: 'eof-after-blank-probe-hit' }],
+            },
+          }),
+        ),
+      );
+      writeRawSession(SESSION_1, blankParts.join(''));
+      expect(await runParity('eof-after-blank-probe-hit')).toHaveLength(1);
+
+      // 2. >8 MiB file with \r\n straddling exact byte 2 MiB (2097151=\r, 2097152=\n),
+      //    plus tail chunk 0 clean match beating tail chunk 1 glued fallback (0 fallback).
+      const head2 = `${JSON.stringify(
+        makeRecord(SESSION_2, {
+          uuid: 'h2',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'init' }] },
+        }),
+      )}\n`;
+      const p2: string[] = [head2];
+      let sz2 = Buffer.byteLength(head2);
+      const attr32k2 = attr32k.replaceAll(SESSION_1, SESSION_2);
+      while (sz2 < 2 * 1024 * 1024 - 40 * 1024) {
+        p2.push(`${attr32k2}\n`);
+        sz2 += Buffer.byteLength(attr32k2) + 1;
+      }
+      const pfx = `{"uuid":"ex2m","sessionId":"${SESSION_2}","cwd":${JSON.stringify(cwd)},"type":"system","pad":"`;
+      const sfx = '"}';
+      const need =
+        2 * 1024 * 1024 -
+        1 -
+        sz2 -
+        Buffer.byteLength(pfx) -
+        Buffer.byteLength(sfx);
+      expect(need).toBeGreaterThan(0);
+      const exactLine = `${pfx}${'k'.repeat(need)}${sfx}\r\n`;
+      p2.push(exactLine);
+      sz2 += Buffer.byteLength(exactLine);
+      expect(sz2).toBe(2 * 1024 * 1024 + 1);
+      const afterSplit = `${JSON.stringify(
+        makeRecord(SESSION_2, {
+          uuid: 'after-split',
+          type: 'assistant',
+          message: {
+            role: 'model',
+            parts: [{ text: 'exact-2m-split-crlf-hit' }],
+          },
+        }),
+      )}\n`;
+      p2.push(afterSplit);
+      sz2 += Buffer.byteLength(afterSplit);
+      while (sz2 < 3.5 * 1024 * 1024) {
+        p2.push(`${attr32k2}\n`);
+        sz2 += Buffer.byteLength(attr32k2) + 1;
+      }
+      p2.push(
+        `${JSON.stringify(
+          makeRecord(SESSION_2, {
+            uuid: 'c0-win',
+            type: 'assistant',
+            message: {
+              role: 'model',
+              parts: [{ text: 'precedence-token chunk0-clean' }],
+            },
+          }),
+        )}\n`,
+      );
+      while (sz2 < 9 * 1024 * 1024) {
+        p2.push(`${attr32k2}\n`);
+        sz2 += Buffer.byteLength(attr32k2) + 1;
+      }
+      const gluedC1 =
+        JSON.stringify(makeRecord(SESSION_2, { uuid: 'g0', type: 'system' })) +
+        JSON.stringify(
+          makeRecord(SESSION_2, {
+            uuid: 'g1',
+            type: 'assistant',
+            message: {
+              role: 'model',
+              parts: [{ text: 'precedence-token chunk1-glued' }],
+            },
+          }),
+        );
+      p2.push(`${gluedC1}\n`);
+      writeRawSession(SESSION_2, p2.join(''));
+
+      expect(await runParity('exact-2m-split-crlf-hit')).toHaveLength(1);
+      const precHits = await runParity('precedence-token');
+      expect(precHits).toHaveLength(1);
+      expect(precHits[0].snippet).toContain('chunk0-clean');
+
+      // 3. Lone surrogate followed by valid surrogate pair & lone surrogate in displayText (0 fallback),
+      //    plus lone surrogate in hook context escalating fail-closed without leaking hook text.
+      writeRawSession(
+        SESSION_3,
+        [
+          JSON.stringify(
+            makeRecord(SESSION_3, {
+              uuid: 'h3',
+              type: 'user',
+              message: { role: 'user', parts: [{ text: 'init' }] },
+            }),
+          ),
+          `{"uuid":"sp","parentUuid":null,"sessionId":"${SESSION_3}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"hi\\uD800\\uD83D\\uDE80rocket-pair"}]}}`,
+          `{"uuid":"dt","parentUuid":null,"sessionId":"${SESSION_3}","timestamp":"2026-12-04T00:02:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"user","systemPayload":{"hookContext":"hc","displayText":"dispA\\uD800dispB-hit"},"message":{"role":"user","parts":[{"text":"hidden-by-displaytext"}]}}`,
+        ].join('\n') + '\n',
+      );
+      expect(await runParity('🚀rocket-pair')).toHaveLength(1);
+      expect(await runParity('dispB-hit')).toHaveLength(1);
+      expect(await runParity('hidden-by-displaytext')).toEqual([]);
+    },
+  );
+
+  it.skipIf(!hasLocalScanner)(
+    'pins the >64 MiB single-line discard/resync contract: a non-matching giant line is dropped in O(1) without losing the next record, and a matching giant line still escalates',
+    async () => {
+      // 65 MiB of filler exceeds MAX_SEARCH_LINE_BYTES (64 MiB), exercising
+      // enter_discarding_long_line + overlap-tail resync in scan_search_range.
+      const giantFiller = 'x'.repeat(65 * 1024 * 1024);
+      const header = JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'h',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'init' }] },
+        }),
+      );
+
+      // Case A: a non-matching giant line followed by a matching record. The
+      // default parity options pin fallbackEvents == 0 and openCalls == hits,
+      // so a resync off-by-one that drops the record right after the discarded
+      // giant line (the false-negative class this PR guards) fails here.
+      writeRawSession(
+        SESSION_1,
+        [
+          header,
+          `{"uuid":"giant","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"${giantFiller}"}]}}`,
+          JSON.stringify(
+            makeRecord(SESSION_1, {
+              uuid: 'after',
+              type: 'assistant',
+              message: {
+                role: 'model',
+                parts: [{ text: 'resync-after-giant-hit' }],
+              },
+            }),
+          ),
+        ].join('\n') + '\n',
+      );
+      const afterGiant = await runParity('resync-after-giant-hit');
+      expect(afterGiant).toHaveLength(1);
+      expect(afterGiant[0].snippet).toContain('resync-after-giant-hit');
+
+      // Case B: a matching giant line still need_evals and escalates to a
+      // single-file fallback (JS rescues the hit); pin that the fallback fired.
+      writeRawSession(
+        SESSION_1,
+        [
+          header,
+          `{"uuid":"giantm","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"${giantFiller}oversized-match-hit"}]}}`,
+        ].join('\n') + '\n',
+      );
+      const oversized = await runParity('oversized-match-hit', undefined, {
+        expectHelperFallback: true,
+      });
+      expect(oversized).toHaveLength(1);
+      expect(oversized[0].snippet).toContain('oversized-match-hit');
+    },
+    120_000,
+  );
 });
