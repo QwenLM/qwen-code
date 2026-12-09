@@ -187,7 +187,7 @@ class ExternalShellWorkerProtocolTest {
             // The worker's own delivered-cursor rule is the second fence: an
             // ack for a sequence it never delivered is the closed-lane
             // refusal, driven here past the transport's local check.
-            var refused = worker.postRefused("read", Map.of("protocolVersion", 2,
+            var refused = worker.postRefused("read", Map.of("protocolVersion", 3,
                     "channelId", channel, "streamId", "stdout", "sequence", 1,
                     "acknowledgedSequence", 0), worker.lease);
             assertEquals(409, refused.getStatusCode());
@@ -220,6 +220,30 @@ class ExternalShellWorkerProtocolTest {
         dead.close();
         assertFalse(transport.externalPublicationReady(dead.lease, dead.request,
                 dead.seed, REVISION).toCompletableFuture().join());
+    }
+
+    @Test
+    @Timeout(60)
+    void aWorkerOnAnEarlierPublicationProtocolIsRefusedRatherThanReady() throws Exception {
+        try (var worker = ExternalShellWorkerFixture.start("witness\n", "",
+                "--publication-protocol=2")) {
+            var transport = worker.transport();
+            // An earlier worker answers the probe with its bare closed refusal,
+            // which used to read as readiness; the pair then failed mid-drain.
+            var probe = assertThrows(CompletionException.class, () ->
+                    transport.externalPublicationReady(worker.lease, worker.request,
+                            worker.seed, REVISION).toCompletableFuture().join());
+            assertUnsupported(probe.getCause());
+            var opened = assertThrows(CompletionException.class, () -> begin(worker, transport));
+            assertUnsupported(opened.getCause());
+        }
+    }
+
+    private static void assertUnsupported(Throwable failure) {
+        assertTrue(failure instanceof RuntimeBrokerException refused
+                && refused.getStatusCode() == 409 && !refused.isRetryable()
+                && "managed_runtime_publication_protocol_unsupported".equals(refused.getCode()),
+                String.valueOf(failure));
     }
 
     @Test
@@ -271,7 +295,7 @@ class ExternalShellWorkerProtocolTest {
             // A pending answer mutates no cursor: the shipped worker returns
             // pending above both cursor writes, so a following ack for the
             // never-delivered sequence 0 is still the closed-lane refusal.
-            var refused = worker.postRefused("read", Map.of("protocolVersion", 2,
+            var refused = worker.postRefused("read", Map.of("protocolVersion", 3,
                     "channelId", channel, "streamId", "stdout", "sequence", 0,
                     "acknowledgedSequence", 0), worker.lease);
             assertEquals(409, refused.getStatusCode());
@@ -326,7 +350,7 @@ class ExternalShellWorkerProtocolTest {
             // Let the horizon lapse, the state a Broker outage leaves behind:
             // the channel's own drain paths now refuse.
             Thread.sleep(1_100);
-            var lapsedRead = worker.postRefused("read", Map.of("protocolVersion", 2,
+            var lapsedRead = worker.postRefused("read", Map.of("protocolVersion", 3,
                     "channelId", channel, "streamId", "stdout", "sequence", 0,
                     "acknowledgedSequence", -1), worker.lease);
             assertEquals(409, lapsedRead.getStatusCode());
@@ -372,7 +396,7 @@ class ExternalShellWorkerProtocolTest {
             var transport = worker.transport();
             var channel = begin(worker, transport, System.currentTimeMillis() + 1_000);
             Thread.sleep(1_100);
-            var lapsed = worker.postRefused("read", Map.of("protocolVersion", 2,
+            var lapsed = worker.postRefused("read", Map.of("protocolVersion", 3,
                     "channelId", channel, "streamId", "stdout", "sequence", 0,
                     "acknowledgedSequence", -1), worker.lease);
             assertEquals(409, lapsed.getStatusCode());

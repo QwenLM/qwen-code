@@ -70,6 +70,9 @@ const revision = Number(value('storage-revision') ?? '1');
 // A wedged channel: read answers pending for ever, so only the Broker's own
 // bounded wait can end the drain.
 const neverReady = flag('never-ready');
+// The publication protocol this worker speaks. A case passes an earlier one to
+// stand in for a worker image the Broker has not been deployed with.
+const protocol = Number(value('publication-protocol') ?? '3');
 
 const channels = new Map();
 const requests = [];
@@ -87,7 +90,18 @@ function blocks(payload) {
 }
 
 function closed(response, message = 'Managed Runtime publication is closed.') {
-  respond(response, 409, { code: CLOSED, error: message });
+  refuse(response, 409, CLOSED, message);
+}
+
+/** Only a protocol-3 worker stamps its refusals with its protocol version. */
+function refuse(response, status, code, error) {
+  respond(
+    response,
+    status,
+    protocol >= 3
+      ? { protocolVersion: protocol, code, error }
+      : { code, error },
+  );
 }
 
 function respond(response, status, body) {
@@ -173,18 +187,26 @@ const server = createServer((request, response) => {
       });
       return;
     }
-    if (body.protocolVersion !== 2) {
-      respond(response, 400, {
-        code: 'managed_runtime_publication_invalid',
-        error: 'Managed Runtime publication request is invalid.',
-      });
+    if (body.protocolVersion !== protocol) {
+      // An earlier worker answered any request it could not parse with its
+      // bare closed refusal; a current one names the mismatch.
+      if (protocol >= 3) {
+        refuse(
+          response,
+          409,
+          'managed_runtime_publication_protocol_unsupported',
+          'Managed Runtime publication protocol is unsupported.',
+        );
+      } else {
+        closed(response);
+      }
       return;
     }
     requests.push({ route: path.slice(PREFIX.length), body });
     // The diagnostic route is not a publication operation: a case reads it
     // after the drained stop to see which exchanges actually arrived.
     if (path.slice(PREFIX.length) === 'requests') {
-      respond(response, 200, { protocolVersion: 2, requests });
+      respond(response, 200, { protocolVersion: protocol, requests });
       return;
     }
     if (stopped) {
@@ -212,10 +234,12 @@ const server = createServer((request, response) => {
           respond(response, 404, {});
       }
     } catch (refused) {
-      respond(response, refused.status ?? 409, {
-        code: refused.code ?? CLOSED,
-        error: refused.message,
-      });
+      refuse(
+        response,
+        refused.status ?? 409,
+        refused.code ?? CLOSED,
+        refused.message,
+      );
     }
   });
 });
@@ -264,7 +288,7 @@ function begin(response, body) {
     // plus the identical request digest are the authorization.
     existing.horizon = Math.max(existing.horizon, expiresAt);
     respond(response, 200, {
-      protocolVersion: 2,
+      protocolVersion: protocol,
       channelId: existing.channelId,
     });
     return;
@@ -283,7 +307,7 @@ function begin(response, body) {
       JSON.stringify({ type: 'final', channelId, captureId }),
     ),
   });
-  respond(response, 200, { protocolVersion: 2, channelId });
+  respond(response, 200, { protocolVersion: protocol, channelId });
 }
 
 function digestOf(reference, capture, captureId) {
@@ -347,7 +371,7 @@ function read(response, body) {
   if (neverReady) {
     // The shipped worker answers pending above both cursor writes, so a
     // pending read mutates no cursor state.
-    respond(response, 200, { protocolVersion: 2, state: 'pending' });
+    respond(response, 200, { protocolVersion: protocol, state: 'pending' });
     return;
   }
   channel.acknowledged[streamId] = Math.max(
@@ -359,7 +383,7 @@ function read(response, body) {
   }
   const block = parts[sequence];
   respond(response, 200, {
-    protocolVersion: 2,
+    protocolVersion: protocol,
     state: 'ready',
     bytes: block.toString('base64'),
     exitCode,
@@ -401,7 +425,7 @@ function ack(response, body) {
       acknowledged[streamId],
     );
   }
-  respond(response, 200, { protocolVersion: 2, acknowledged: true });
+  respond(response, 200, { protocolVersion: protocol, acknowledged: true });
 }
 
 function renew(response, body) {
@@ -412,7 +436,7 @@ function renew(response, body) {
   // A lapsed horizon revives on its owner's renewal, as on re-begin.
   // Only ever forward: a stale renewal must not shorten a live channel.
   channel.horizon = Math.max(channel.horizon, body.expiresAt);
-  respond(response, 200, { protocolVersion: 2, renewed: true });
+  respond(response, 200, { protocolVersion: protocol, renewed: true });
 }
 
 /**
@@ -434,7 +458,7 @@ function stopDrained(response, body) {
   );
   if (undrained.length > 0) {
     respond(response, 200, {
-      protocolVersion: 2,
+      protocolVersion: protocol,
       state: 'undrained',
       channels: undrained.map((channel) => channel.channelId),
     });
@@ -451,7 +475,7 @@ function stopDrained(response, body) {
       .sort(),
   );
   respond(response, 200, {
-    protocolVersion: 2,
+    protocolVersion: protocol,
     state: 'drained',
     proof: referenceOf(payload),
     receipts: [...channels.values()].map((channel) => ({

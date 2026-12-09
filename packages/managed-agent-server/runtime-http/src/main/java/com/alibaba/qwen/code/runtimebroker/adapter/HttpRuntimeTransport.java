@@ -90,6 +90,15 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     static final String EXTERNAL_PUBLICATION_READ_PATH = "/internal/managed-runtime/v2/publication:read";
     static final String EXTERNAL_PUBLICATION_RENEW_PATH = "/internal/managed-runtime/v2/publication:renew";
     static final String EXTERNAL_PUBLICATION_ACK_PATH = "/internal/managed-runtime/v2/publication:ack";
+    /**
+     * Bumped whenever the Broker and the worker would misread each other's
+     * blocks or receipts (3: EOF on the final data block, 256 KiB blocks,
+     * {@code publication:ack}). A mixed pair refuses rather than negotiating.
+     */
+    static final int EXTERNAL_PUBLICATION_PROTOCOL = 3;
+    private static final String EXTERNAL_PUBLICATION_CLOSED = "managed_runtime_publication_closed";
+    private static final String EXTERNAL_PUBLICATION_UNSUPPORTED =
+            "managed_runtime_publication_protocol_unsupported";
     private static final int EXTERNAL_STOP_LIMIT = 64 * 1024;
     /** The worker answers publication reads in 256 KiB blocks; the envelope adds base64 and receipts. */
     static final int EXTERNAL_READ_BYTES = 256 * 1024;
@@ -362,7 +371,8 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         requireExternalPublicationIdentity(lease, request, seed, registrationRevision);
         HttpRequest stop = externalPublicationRequest(lease, seed, registrationRevision,
                 EXTERNAL_STOP_PATH, encodeToolRequest(
-                        Map.of("protocolVersion", 2, "channel", "all"), EXTERNAL_STOP_LIMIT));
+                        Map.of("protocolVersion", EXTERNAL_PUBLICATION_PROTOCOL, "channel", "all"),
+                        EXTERNAL_STOP_LIMIT));
         return externalExchange(lease, request, seed, stop, EXTERNAL_STOP_LIMIT, true, bytes -> {
             validateExternalDrain(bytes);
             return null;
@@ -393,7 +403,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             }
         }
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("protocolVersion", 2);
+        body.put("protocolVersion", EXTERNAL_PUBLICATION_PROTOCOL);
         body.put("reference", referenceIdentity(reference));
         body.put("capture", capture);
         body.put("expiresAt", expiresAt);
@@ -437,7 +447,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             throw new IllegalArgumentException("External publication cursor is invalid.");
         }
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("protocolVersion", 2);
+        body.put("protocolVersion", EXTERNAL_PUBLICATION_PROTOCOL);
         body.put("channelId", channelId);
         body.put("streamId", streamId);
         body.put("sequence", sequence);
@@ -506,7 +516,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         acknowledged.put("stdout", stdoutSequence);
         acknowledged.put("stderr", stderrSequence);
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("protocolVersion", 2);
+        body.put("protocolVersion", EXTERNAL_PUBLICATION_PROTOCOL);
         body.put("channelId", channelId);
         body.put("acknowledged", acknowledged);
         requireClosed(body, EXTERNAL_ACK_REQUEST_FIELDS, "publication ack");
@@ -547,9 +557,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
      * Readiness evidence for the external foreground-Shell lane: a worker that
      * answers its own publication protocol for this exact lease, storage
      * revision and incarnation. The probe names a channel that cannot exist,
-     * so the worker's own closed-lane refusal is the positive answer; a
-     * transport, identity or protocol failure is absence of evidence, never
-     * evidence that the worker is gone.
+     * so the worker's own closed-lane refusal is the positive answer. A worker
+     * on another publication protocol fails the probe with
+     * {@code managed_runtime_publication_protocol_unsupported}: the pair would
+     * only misread each other mid-drain, so that is a refusal, not a retry. A
+     * transport, identity or other protocol failure is absence of evidence,
+     * never evidence that the worker is gone.
      */
     public CompletionStage<Boolean> externalPublicationReady(RuntimeLease lease,
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision) {
@@ -557,9 +570,16 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             return externalPublicationRead(lease, request, seed, registrationRevision,
                     "00000000-0000-4000-8000-000000000000", "stdout", 0, -1, true)
                     .<Boolean>thenApply(ignored -> true)
-                    .exceptionally(error -> unwrap(error) instanceof RuntimeBrokerException failure
-                            && failure.getStatusCode() == 409
-                            && "managed_runtime_publication_closed".equals(failure.getCode()));
+                    .exceptionally(error -> {
+                        if (!(unwrap(error) instanceof RuntimeBrokerException failure)) {
+                            return false;
+                        }
+                        if (EXTERNAL_PUBLICATION_UNSUPPORTED.equals(failure.getCode())) {
+                            throw failure;
+                        }
+                        return failure.getStatusCode() == 409
+                                && EXTERNAL_PUBLICATION_CLOSED.equals(failure.getCode());
+                    });
         } catch (RuntimeException failure) {
             return CompletableFuture.completedFuture(false);
         }
@@ -580,7 +600,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             throw new IllegalArgumentException("External publication renewal is invalid.");
         }
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("protocolVersion", 2);
+        body.put("protocolVersion", EXTERNAL_PUBLICATION_PROTOCOL);
         body.put("channelId", channelId);
         body.put("expiresAt", expiresAt);
         requireClosed(body, EXTERNAL_RENEW_REQUEST_FIELDS, "publication renew");
@@ -641,7 +661,8 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         } catch (RuntimeException invalid) {
             throw protocol("External publication response is invalid.", invalid);
         }
-        if (!Long.valueOf(2).equals(BrokerValues.exactLong(response.get("protocolVersion")))) {
+        if (!Long.valueOf(EXTERNAL_PUBLICATION_PROTOCOL).equals(
+                BrokerValues.exactLong(response.get("protocolVersion")))) {
             throw protocol("External publication response is invalid.");
         }
         return response;
@@ -691,13 +712,16 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                         return;
                     }
                     try {
-                        if ((EXTERNAL_PUBLICATION_BEGIN_PATH.equals(exchangeRequest.uri().getPath())
-                                || EXTERNAL_PUBLICATION_READ_PATH.equals(exchangeRequest.uri().getPath())
-                                || EXTERNAL_PUBLICATION_RENEW_PATH.equals(exchangeRequest.uri().getPath())
-                                || EXTERNAL_PUBLICATION_ACK_PATH.equals(exchangeRequest.uri().getPath()))
-                                && response.statusCode() == 409 && !response.body().overflow()
-                                && externalPublicationRefused(response)) {
-                            throw error(409, "managed_runtime_publication_closed",
+                        String refusal = response.statusCode() == 409 && !response.body().overflow()
+                                ? externalPublicationRefusal(response) : null;
+                        if (EXTERNAL_PUBLICATION_UNSUPPORTED.equals(refusal)) {
+                            throw error(409, EXTERNAL_PUBLICATION_UNSUPPORTED,
+                                    "External worker speaks another publication protocol; "
+                                            + "deploy the Broker and the worker together.", false);
+                        }
+                        if (EXTERNAL_PUBLICATION_CLOSED.equals(refusal)
+                                && !EXTERNAL_STOP_PATH.equals(exchangeRequest.uri().getPath())) {
+                            throw error(409, EXTERNAL_PUBLICATION_CLOSED,
                                     "Managed Runtime publication lane is closed.", false);
                         }
                         if (response.statusCode() != 200 || response.body().overflow()
@@ -740,20 +764,40 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         return result;
     }
 
-    private static boolean externalPublicationRefused(HttpResponse<BoundedBody> response) {
+    /**
+     * The worker's own publication refusal, or null for any other answer. A
+     * current worker stamps its refusals with its protocol version; an
+     * unstamped closed refusal is how an earlier worker answers any request it
+     * cannot parse, so it is a protocol mismatch rather than a closed lane.
+     */
+    private static String externalPublicationRefusal(HttpResponse<BoundedBody> response) {
         if (!"no-store".equals(response.headers().firstValue("Cache-Control").orElse(""))
                 || !jsonContentType(response.headers().firstValue("Content-Type").orElse(""))
                 || response.headers().firstValue("Content-Encoding").isPresent()) {
-            return false;
+            return null;
         }
         try {
             Map<String, Object> fields = ManagedContextProtocol.parseCanonical(
                     response.body().bytes(), EXTERNAL_PUBLICATION_LIMIT);
-            return fields.keySet().equals(Set.of("code", "error"))
-                    && "managed_runtime_publication_closed".equals(fields.get("code"))
-                    && fields.get("error") instanceof String message && !message.isEmpty();
+            if (!(fields.get("error") instanceof String message) || message.isEmpty()) {
+                return null;
+            }
+            if (fields.keySet().equals(Set.of("code", "error"))) {
+                return EXTERNAL_PUBLICATION_CLOSED.equals(fields.get("code"))
+                        ? EXTERNAL_PUBLICATION_UNSUPPORTED : null;
+            }
+            if (!fields.keySet().equals(Set.of("protocolVersion", "code", "error"))) {
+                return null;
+            }
+            if (EXTERNAL_PUBLICATION_UNSUPPORTED.equals(fields.get("code"))) {
+                return EXTERNAL_PUBLICATION_UNSUPPORTED;
+            }
+            return EXTERNAL_PUBLICATION_CLOSED.equals(fields.get("code"))
+                    && Long.valueOf(EXTERNAL_PUBLICATION_PROTOCOL).equals(
+                            BrokerValues.exactLong(fields.get("protocolVersion")))
+                    ? EXTERNAL_PUBLICATION_CLOSED : null;
         } catch (RuntimeException ignored) {
-            return false;
+            return null;
         }
     }
 

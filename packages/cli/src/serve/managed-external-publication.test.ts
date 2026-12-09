@@ -10,7 +10,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Server } from 'node:http';
 import { ShellExecutionService } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
-import { ManagedExternalPublication } from './managed-external-publication.js';
+import {
+  EXTERNAL_PUBLICATION_ROUTES,
+  ManagedExternalPublication,
+} from './managed-external-publication.js';
 import {
   readManagedExternalBoot,
   activateManagedExternalStorage,
@@ -331,7 +334,7 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
     const { worker, headers } = await startWorker();
     const origins = [worker.ready.url, worker.ready.publication!.url];
     const body = JSON.stringify({
-      protocolVersion: 2,
+      protocolVersion: 3,
       ...request,
       expiresAt: Date.now() + 60_000,
       captureId,
@@ -365,7 +368,7 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       expect(response.status).toBe(200);
       const result = await response.json();
       expect(result).toEqual({
-        protocolVersion: 2,
+        protocolVersion: 3,
         channelId: channelId ?? expect.any(String),
       });
       channelId = result.channelId;
@@ -375,7 +378,7 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
           method: 'POST',
           headers,
           body: JSON.stringify({
-            protocolVersion: 2,
+            protocolVersion: 3,
             channelId,
             streamId: 'stdout',
             sequence: 0,
@@ -385,7 +388,7 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       );
       expect(read.status).toBe(200);
       expect(await read.json()).toEqual({
-        protocolVersion: 2,
+        protocolVersion: 3,
         state: 'pending',
       });
       const ackNoop = await fetch(
@@ -394,7 +397,7 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
           method: 'POST',
           headers,
           body: JSON.stringify({
-            protocolVersion: 2,
+            protocolVersion: 3,
             channelId,
             acknowledged: { stdout: -1, stderr: -1 },
           }),
@@ -402,7 +405,7 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       );
       expect(ackNoop.status).toBe(200);
       expect(await ackNoop.json()).toEqual({
-        protocolVersion: 2,
+        protocolVersion: 3,
         acknowledged: true,
       });
       const ackFuture = await fetch(
@@ -411,17 +414,51 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
           method: 'POST',
           headers,
           body: JSON.stringify({
-            protocolVersion: 2,
+            protocolVersion: 3,
             channelId,
             acknowledged: { stdout: 0, stderr: -1 },
           }),
         },
       );
       expect(ackFuture.status).toBe(409);
-      expect((await ackFuture.json()).code).toBe(
-        'managed_runtime_publication_closed',
-      );
+      expect(await ackFuture.json()).toEqual({
+        protocolVersion: 3,
+        code: 'managed_runtime_publication_closed',
+        error: 'Managed Runtime publication is closed.',
+      });
     }
+  });
+
+  it('refuses a Broker on another publication protocol before any route runs', async () => {
+    const { worker, headers } = await startWorker();
+    for (const route of EXTERNAL_PUBLICATION_ROUTES) {
+      const response = await fetch(`${worker.ready.url}${route.path}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ protocolVersion: 2, channel: 'all' }),
+      });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        protocolVersion: 3,
+        code: 'managed_runtime_publication_protocol_unsupported',
+        error: 'Managed Runtime publication protocol is unsupported.',
+      });
+    }
+    // The refused stop-drained must not have sealed the worker.
+    const begin = await fetch(
+      `${worker.ready.url}/internal/managed-runtime/v2/publication:begin`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          protocolVersion: 3,
+          ...request,
+          expiresAt: Date.now() + 60_000,
+          captureId,
+        }),
+      },
+    );
+    expect(begin.status).toBe(200);
   });
 
   it('replays the same zero-channel drain proof on both listeners and closes main execution', async () => {
@@ -433,14 +470,14 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
         {
           method: 'POST',
           headers,
-          body: JSON.stringify({ protocolVersion: 2, channel: 'all' }),
+          body: JSON.stringify({ protocolVersion: 3, channel: 'all' }),
         },
       );
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('no-store');
       const result = await response.json();
       expect(result).toEqual({
-        protocolVersion: 2,
+        protocolVersion: 3,
         state: 'drained',
         proof:
           proof ??

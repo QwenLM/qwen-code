@@ -38,6 +38,9 @@ import type {
 } from './managed-runtime-tool-executor.js';
 
 const PREFIX = '/internal/managed-runtime/v2/publication:';
+// Bumped whenever the Broker and this worker would misread each other's blocks
+// or receipts (3: EOF on the final data block, 256 KiB blocks, `ack`).
+const PROTOCOL_VERSION = 3;
 const READ_BYTES = 256 * 1024;
 const MAX_ACTIVE_CHANNELS = 64;
 const CLOSED = 'Managed Runtime publication is closed.';
@@ -47,7 +50,7 @@ export const EXTERNAL_PUBLICATION_ROUTES = Object.freeze(
       key,
       method: 'POST',
       path: PREFIX + key,
-      protocolVersion: 2,
+      protocolVersion: PROTOCOL_VERSION,
       requestBodyLimitBytes: 64 * 1024,
       responseBodyLimitBytes: key === 'read' ? 512 * 1024 : 64 * 1024,
       cacheControl: 'no-store',
@@ -676,6 +679,18 @@ export class ManagedExternalPublication
             });
             return;
           }
+          if (
+            (req.body as Record<string, unknown> | undefined)?.[
+              'protocolVersion'
+            ] !== PROTOCOL_VERSION
+          ) {
+            res.status(409).json({
+              protocolVersion: PROTOCOL_VERSION,
+              code: 'managed_runtime_publication_protocol_unsupported',
+              error: 'Managed Runtime publication protocol is unsupported.',
+            });
+            return;
+          }
           try {
             if (route.key === 'begin') {
               const body = publisherFields(req.body, [
@@ -688,7 +703,6 @@ export class ManagedExternalPublication
               const reference = parseManagedToolReference(body['reference']);
               const capture = parseManagedShellCapture(body['capture']);
               if (
-                body['protocolVersion'] !== 2 ||
                 !reference ||
                 !capture ||
                 typeof body['expiresAt'] !== 'number' ||
@@ -700,7 +714,7 @@ export class ManagedExternalPublication
                 body['expiresAt'],
                 body['captureId'],
               );
-              res.json({ protocolVersion: 2, channelId });
+              res.json({ protocolVersion: PROTOCOL_VERSION, channelId });
             } else if (route.key === 'renew') {
               const body = publisherFields(req.body, [
                 'protocolVersion',
@@ -708,13 +722,12 @@ export class ManagedExternalPublication
                 'expiresAt',
               ]);
               if (
-                body['protocolVersion'] !== 2 ||
                 typeof body['channelId'] !== 'string' ||
                 typeof body['expiresAt'] !== 'number'
               )
                 throw new Error(CLOSED);
               await this.renew(body['channelId'], body['expiresAt']);
-              res.json({ protocolVersion: 2, renewed: true });
+              res.json({ protocolVersion: PROTOCOL_VERSION, renewed: true });
             } else if (route.key === 'read') {
               const body = publisherFields(req.body, [
                 'protocolVersion',
@@ -724,7 +737,6 @@ export class ManagedExternalPublication
                 'acknowledgedSequence',
               ]);
               if (
-                body['protocolVersion'] !== 2 ||
                 typeof body['channelId'] !== 'string' ||
                 (body['streamId'] !== 'stdout' &&
                   body['streamId'] !== 'stderr') ||
@@ -733,7 +745,7 @@ export class ManagedExternalPublication
               )
                 throw new Error(CLOSED);
               res.json({
-                protocolVersion: 2,
+                protocolVersion: PROTOCOL_VERSION,
                 ...(await this.read(
                   body['channelId'],
                   body['streamId'],
@@ -754,7 +766,6 @@ export class ManagedExternalPublication
                   ? publisherFields(body['acknowledged'], ['stdout', 'stderr'])
                   : undefined;
               if (
-                body['protocolVersion'] !== 2 ||
                 typeof body['channelId'] !== 'string' ||
                 !acknowledged ||
                 typeof acknowledged['stdout'] !== 'number' ||
@@ -765,21 +776,24 @@ export class ManagedExternalPublication
                 stdout: acknowledged['stdout'],
                 stderr: acknowledged['stderr'],
               });
-              res.json({ protocolVersion: 2, acknowledged: true });
+              res.json({
+                protocolVersion: PROTOCOL_VERSION,
+                acknowledged: true,
+              });
             } else {
               const body = publisherFields(req.body, [
                 'protocolVersion',
                 'channel',
               ]);
-              if (body['protocolVersion'] !== 2 || body['channel'] !== 'all')
-                throw new Error(CLOSED);
+              if (body['channel'] !== 'all') throw new Error(CLOSED);
               res.json({
-                protocolVersion: 2,
+                protocolVersion: PROTOCOL_VERSION,
                 ...(await this.stopDrained(executor)),
               });
             }
           } catch {
             res.status(409).json({
+              protocolVersion: PROTOCOL_VERSION,
               code: 'managed_runtime_publication_closed',
               error: CLOSED,
             });

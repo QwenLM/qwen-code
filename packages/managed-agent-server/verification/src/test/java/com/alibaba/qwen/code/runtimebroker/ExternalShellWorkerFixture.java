@@ -241,7 +241,7 @@ public final class ExternalShellWorkerFixture implements AutoCloseable {
     }
 
     public List<JsonNode> routes(String route) {
-        var recorded = post("requests", Map.of("protocolVersion", 2), lease);
+        var recorded = post("requests", Map.of("protocolVersion", 3), lease);
         var found = new ArrayList<JsonNode>();
         for (var entry : recorded.get("requests")) {
             if (route.equals(entry.get("route").asText())) {
@@ -286,7 +286,7 @@ public final class ExternalShellWorkerFixture implements AutoCloseable {
      */
     public java.net.http.HttpResponse<String> beginRaw(Map<String, Object> reference,
             Map<String, Object> capture, long expiresAt, String captureId) {
-        return exchange("begin", Map.of("protocolVersion", 2, "reference", reference,
+        return exchange("begin", Map.of("protocolVersion", 3, "reference", reference,
                 "capture", capture, "expiresAt", expiresAt, "captureId", captureId), lease);
     }
 

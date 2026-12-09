@@ -410,6 +410,60 @@ class ExternalWorkspaceProvisionerTest {
         assertFalse(refused.isRetryable());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aShellWorkerIsReadyOnlyOnThisBrokersPublicationProtocol(boolean current) throws Exception {
+        ExternalWorkspaceProvisioner subject = provisioner(registration(PROVIDER, 1, MOUNT));
+        RuntimeProvisionRequest request = new RuntimeProvisionRequest(
+                scope(WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST), "isolation-a",
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE, ALIAS);
+        RuntimeProvisionSeed seed = seed(current ? "current" : "earlier");
+        RuntimeResourceHandle handle = join(subject.ensureResource(request, seed, null));
+        var boot = ManagedContextProtocol.boot(request, seed, null);
+        // The probe names a channel that cannot exist. A protocol-3 worker
+        // stamps its closed refusal; an earlier one answers every request it
+        // cannot parse with the bare refusal.
+        Map<String, Object> closed = current
+                ? Map.of("protocolVersion", 3, "code", "managed_runtime_publication_closed",
+                        "error", "Managed Runtime publication is closed.")
+                : Map.of("code", "managed_runtime_publication_closed",
+                        "error", "Managed Runtime publication is closed.");
+        HttpServer worker = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        worker.createContext(ManagedContextProtocol.ATTEST_PATH, exchange -> respond(exchange, 200,
+                ManagedContextProtocol.attestationResponse(boot.toWire())));
+        worker.createContext("/internal/managed-runtime/v2/publication:read",
+                exchange -> respond(exchange, 409, closed));
+        worker.start();
+        try {
+            String origin = "http://127.0.0.1:" + worker.getAddress().getPort();
+            client.provisionResponse = Map.of("protocolVersion", 1,
+                    "handle", handle.getValue().get("provider"), "endpoint", origin);
+            client.endpoint = origin;
+            client.observeState = "RUNNING";
+            client.storage = evidence("confirms", 1);
+            if (current) {
+                assertEquals(seed.getLeaseId(), join(subject.provision(request, seed)).getLeaseId());
+            } else {
+                RuntimeBrokerException refused = failure(subject.provision(request, seed));
+                assertEquals("managed_runtime_publication_protocol_unsupported", refused.getCode());
+                assertFalse(refused.isRetryable());
+            }
+        } finally {
+            worker.stop(0);
+        }
+    }
+
+    private static void respond(com.sun.net.httpserver.HttpExchange exchange, int status,
+            Map<String, Object> body) throws java.io.IOException {
+        exchange.getRequestBody().readAllBytes();
+        byte[] bytes = JsonCodec.encode(body);
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(status, bytes.length);
+        exchange.getResponseBody().write(bytes);
+        exchange.close();
+    }
+
     @Test
     void evidenceForAnotherStorageIdentityIsNeverBelieved() throws Exception {
         ExternalWorkspaceProvisioner subject = provisioner(registration(PROVIDER, 1, MOUNT));
@@ -730,7 +784,7 @@ class ExternalWorkspaceProvisionerTest {
             stopBody.set(JsonCodec.parseObject(exchange.getRequestBody().readAllBytes(), "stop"));
             stopHeaders.set(exchange.getRequestHeaders());
             stops.incrementAndGet();
-            byte[] bytes = JsonCodec.encode(Map.of("protocolVersion", 2, "state", "drained", "receipts", List.of(),
+            byte[] bytes = JsonCodec.encode(Map.of("protocolVersion", 3, "state", "drained", "receipts", List.of(),
                     "proof", Map.of("resourceId", "f120dc54-3d91-4dbb-84e3-3ca1127a883c", "kind", "external-publication",
                             "schemaVersion", 1, "byteLength", 231, "digest", "a".repeat(64))));
             exchange.getResponseHeaders().set("Cache-Control", "no-store");
@@ -760,7 +814,7 @@ class ExternalWorkspaceProvisionerTest {
             assertEquals(1, attestations.get());
             assertEquals(1, stops.get());
             assertEquals(extensionConfiguration, attestBody.get().get("managedExtensions"));
-            assertEquals(Map.of("protocolVersion", 2, "channel", "all"), stopBody.get());
+            assertEquals(Map.of("protocolVersion", 3, "channel", "all"), stopBody.get());
             assertEquals("3", stopHeaders.get().getFirst("X-Qwen-Managed-Storage-Revision"));
             assertTrue(client.provisions.isEmpty());
             assertTrue(client.observes.isEmpty());
@@ -792,7 +846,7 @@ class ExternalWorkspaceProvisionerTest {
         });
         worker.createContext("/internal/managed-runtime/v2/publication:stop-drained", exchange -> {
             exchange.getRequestBody().readAllBytes();
-            byte[] bytes = JsonCodec.encode(Map.of("protocolVersion", 2, "state", "drained", "receipts", List.of(),
+            byte[] bytes = JsonCodec.encode(Map.of("protocolVersion", 3, "state", "drained", "receipts", List.of(),
                     "proof", Map.of("resourceId", "f120dc54-3d91-4dbb-84e3-3ca1127a883c", "kind", "external-publication",
                             "schemaVersion", 1, "byteLength", 231, "digest", "a".repeat(64))));
             exchange.getResponseHeaders().set("Cache-Control", "no-store");

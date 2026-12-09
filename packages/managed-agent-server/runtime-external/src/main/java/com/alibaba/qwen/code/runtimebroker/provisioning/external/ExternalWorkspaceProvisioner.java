@@ -29,6 +29,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 
 /**
@@ -418,7 +419,9 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
         // RUNNING plus confirmed continuity still does not prove the worker
         // can capture a foreground Shell: its own publication lane has to
         // answer for this exact lease, revision and incarnation. An unanswered
-        // probe loses readiness, never ownership. This runs only while the
+        // probe loses readiness, never ownership; a worker on another
+        // publication protocol is refused here, before any Shell could leave a
+        // capture neither side can drain. This runs only while the
         // placement is being established or reconciled — repeating it on every
         // live confirm would add an attested exchange to each dispatch, and the
         // dispatch itself already refuses honestly against a closed channel.
@@ -434,6 +437,12 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
             return Boolean.TRUE.equals(transport
                     .externalPublicationReady(probe, request, seed, registrationRevision)
                     .toCompletableFuture().join());
+        } catch (CompletionException failure) {
+            if (failure.getCause() instanceof RuntimeBrokerException refused
+                    && "managed_runtime_publication_protocol_unsupported".equals(refused.getCode())) {
+                throw refused;
+            }
+            return false;
         } catch (RuntimeException failure) {
             return false;
         }
