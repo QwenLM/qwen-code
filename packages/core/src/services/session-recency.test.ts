@@ -50,6 +50,64 @@ describe('session recency', () => {
     );
   });
 
+  it.each([
+    '+275760-09-13T00:00:00.000Z',
+    '+010000-01-01T00:00:00.000Z',
+    '-000001-01-01T00:00:00.000Z',
+    'not-a-date',
+  ])(
+    'ignores an out-of-contract sidecar and repairs it on a new turn: %s',
+    (recencyAt) => {
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ version: 1, recencyAt, turnId: 'old' }),
+      );
+      expect(readSessionRecency(file)).toBeUndefined();
+      expect(initializeSessionRecency(file, CREATED)).toBeUndefined();
+      expect(recordSessionRecency(file, 'new', Date.parse(PROMPT))).toBe(
+        PROMPT,
+      );
+      expect(readSessionRecency(file)).toBe(PROMPT);
+      expect(recordSessionRecency(file, 'next', Date.parse(PROMPT))).toBe(
+        '2026-01-02T00:00:00.001Z',
+      );
+    },
+  );
+
+  it.each([
+    Number.MAX_VALUE,
+    Number.NaN,
+    Infinity,
+    Date.parse('+010000-01-01T00:00:00.000Z'),
+  ])(
+    'rejects an invalid current time without throwing or touching the existing stamp: %s',
+    (now) => {
+      expect(initializeSessionRecency(file, CREATED)).toBe(CREATED);
+      expect(recordSessionRecency(file, 'new', now)).toBeUndefined();
+      expect(readSessionRecency(file)).toBe(CREATED);
+    },
+  );
+
+  it('recovers when the previous timestamp has no successor in the storage range', () => {
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        recencyAt: '9999-12-31T23:59:59.999Z',
+        turnId: 'old',
+      }),
+    );
+    expect(recordSessionRecency(file, 'new', Date.parse(PROMPT))).toBe(PROMPT);
+    expect(readSessionRecency(file)).toBe(PROMPT);
+  });
+
+  it('does not initialize an expanded-year timestamp', () => {
+    expect(
+      initializeSessionRecency(file, '+275760-09-13T00:00:00.000Z'),
+    ).toBeUndefined();
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
   it('never follows a sidecar symlink when reading or writing', () => {
     const outside = path.join(root, 'outside');
     fs.writeFileSync(outside, 'untouched');
@@ -133,6 +191,25 @@ describe('session recency', () => {
     );
     expect(await service.getSessionRecencyAt(SESSION_ID)).toBe(PROMPT);
     expect(service.readSessionRecencyAt(SESSION_ID)).toBe(PROMPT);
+  });
+
+  it('falls back to canonical history for a poisoned sidecar without replacing the file during a read', async () => {
+    const { service, chats } = setupTranscript();
+    const sidecar = sessionRecencyPath(chats, SESSION_ID);
+    const poisoned = JSON.stringify({
+      version: 1,
+      recencyAt: '+275760-09-13T00:00:00.000Z',
+      turnId: 'old',
+    });
+    fs.writeFileSync(sidecar, poisoned);
+    expect(await service.getSessionRecencyAt(SESSION_ID)).toBe(PROMPT);
+    expect(fs.readFileSync(sidecar, 'utf8')).toBe(poisoned);
+    expect(
+      recordSessionRecency(sidecar, 'new', Date.parse(PROMPT) + 1000),
+    ).toBe('2026-01-02T00:00:01.000Z');
+    expect(await service.getSessionRecencyAt(SESSION_ID)).toBe(
+      '2026-01-02T00:00:01.000Z',
+    );
   });
 
   it('does not write checkpoints on read-only requests or for unknown sessions', async () => {

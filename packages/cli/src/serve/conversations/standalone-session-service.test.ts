@@ -2765,9 +2765,13 @@ describe('StandaloneSessionService', () => {
     });
   });
 
-  it.each(['2026-08-24T01:00:00.000Z', 'invalid'])(
+  it.each([
+    ['2026-08-24T01:00:00.000Z', '2026-08-24T02:00:00.000Z'],
+    ['invalid', '2026-08-24T02:00:00.000Z'],
+    ['2026-08-24T03:00:00.000Z', '2026-08-24T03:00:00.000Z'],
+  ])(
     'merges live recency onto persisted identity with timestamp %s',
-    async (persistedRecency) => {
+    async (persistedRecency, expectedRecency) => {
       vi.spyOn(
         SessionService.prototype,
         'getSessionRecencyAt',
@@ -2816,7 +2820,7 @@ describe('StandaloneSessionService', () => {
         workspaceCwd: root.canonicalRoot,
         createdAt: '2026-08-24T00:00:00.000Z',
         updatedAt: '2026-08-24T02:00:00.000Z',
-        recencyAt: '2026-08-24T02:00:00.000Z',
+        recencyAt: expectedRecency,
         displayName: 'live title',
         sourceType: 'standalone',
         context: { kind: 'standalone' },

@@ -26,6 +26,12 @@ export function sessionRecencyPath(
   return path.join(chatsDir, `${sessionId}${SESSION_RECENCY_SUFFIX}`);
 }
 
+function isRecencyTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length !== 24) return false;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && new Date(time).toISOString() === value;
+}
+
 function readRecency(filePath: string): SessionRecency | undefined {
   let fd: number | undefined;
   try {
@@ -37,8 +43,7 @@ function readRecency(filePath: string): SessionRecency | undefined {
     const record = value as Record<string, unknown>;
     if (
       record['version'] !== 1 ||
-      typeof record['recencyAt'] !== 'string' ||
-      !Number.isFinite(Date.parse(record['recencyAt'])) ||
+      !isRecencyTimestamp(record['recencyAt']) ||
       (record['turnId'] !== undefined && typeof record['turnId'] !== 'string')
     )
       return undefined;
@@ -65,7 +70,7 @@ export function initializeSessionRecency(
   filePath: string,
   timestamp: string,
 ): string | undefined {
-  if (!Number.isFinite(Date.parse(timestamp))) return undefined;
+  if (!isRecencyTimestamp(timestamp)) return undefined;
   const existing = readSessionRecency(filePath);
   if (existing !== undefined) return existing;
   const temporary = `${filePath}.${randomUUID()}.tmp`;
@@ -100,13 +105,16 @@ export function recordSessionRecency(
 ): string | undefined {
   if (!turnId || turnId.length > 1024 || !Number.isFinite(now))
     return undefined;
-  const previous = readRecency(filePath);
-  if (previous?.turnId === turnId) return previous.recencyAt;
-  const previousTime = Date.parse(previous?.recencyAt ?? '');
-  const recencyAt = new Date(
-    Math.max(now, Number.isFinite(previousTime) ? previousTime + 1 : now),
-  ).toISOString();
   try {
+    const current = new Date(now).toISOString();
+    if (!isRecencyTimestamp(current)) return undefined;
+    const previous = readRecency(filePath);
+    if (previous?.turnId === turnId) return previous.recencyAt;
+    const previousTime = Date.parse(previous?.recencyAt ?? '');
+    const next = new Date(
+      Math.max(now, Number.isFinite(previousTime) ? previousTime + 1 : now),
+    ).toISOString();
+    const recencyAt = isRecencyTimestamp(next) ? next : current;
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     atomicWriteFileSync(
       filePath,

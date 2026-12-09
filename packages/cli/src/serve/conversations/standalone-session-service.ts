@@ -932,6 +932,7 @@ export class StandaloneSessionService {
   async export(
     rawSessionId: string,
     format: SessionExportFormat,
+    signal?: AbortSignal,
   ): Promise<SessionExportResult> {
     const { sessionId } = parseRequiredSessionId(rawSessionId);
     const runtime = await this.options.ensureRuntime();
@@ -953,6 +954,8 @@ export class StandaloneSessionService {
           archiveState: durable.location,
           runtimeBaseDir: runtime.sessionRuntimeBaseDir,
           config: { getChannel: () => this.options.exportChannel },
+          preferStream: true,
+          ...(signal ? { signal } : {}),
         });
       });
     });

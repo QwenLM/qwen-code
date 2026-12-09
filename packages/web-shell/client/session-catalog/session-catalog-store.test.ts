@@ -1166,13 +1166,22 @@ describe('SessionCatalogStore', () => {
     expect(
       store.getSnapshot(target).page!.sessions.map((row) => row.sessionId),
     ).toEqual(['older', 'newer']);
+    store.applyLiveState('/work', [
+      { ...live, recencyAt: '2026-08-17T00:00:03.000Z' },
+    ]);
+    expect(store.getSnapshot(target).page!.sessions[0].recencyAt).toBe(
+      '2026-08-17T00:00:05.000Z',
+    );
+    expect(
+      store.getSnapshot(target).page!.sessions.map((row) => row.sessionId),
+    ).toEqual(['older', 'newer']);
     store.applyLiveState('/work', [{ ...live, recencyAt: 'invalid' }]);
     expect(store.getSnapshot(target).page!.sessions[0].recencyAt).toBe(
       '2026-08-17T00:00:05.000Z',
     );
   });
 
-  it('keeps cursor pages and archived rows outside live recency reordering', async () => {
+  it('keeps cursor pages outside live recency reordering', async () => {
     legacy.mockResolvedValue({
       sessions: [
         {
@@ -1199,6 +1208,65 @@ describe('SessionCatalogStore', () => {
       '2026-08-17T00:00:01.000Z',
     );
   });
+
+  it.each(['active', 'archived'] as const)(
+    'does not advance recency for an archived row on an %s page',
+    async (archiveState) => {
+      legacy.mockResolvedValue({
+        sessions: [
+          {
+            sessionId: 'newer',
+            workspaceCwd: '/work',
+            recencyAt: '2026-08-17T00:00:02.000Z',
+          },
+          {
+            sessionId: 'archived',
+            workspaceCwd: '/work',
+            isArchived: true,
+            recencyAt: '2026-08-17T00:00:01.000Z',
+          },
+        ],
+      });
+      const target = query('/work');
+      target.options = { ...target.options, sortBy: 'recencyAt', archiveState };
+      await store.loadOnce(target, { fresh: true });
+      store.applyLiveState('/work', [
+        {
+          sessionId: 'archived',
+          clientCount: 1,
+          hasActivePrompt: false,
+          isWaitingForPermission: false,
+          isWaitingForUserQuestion: false,
+          recencyAt: '2026-08-17T00:00:05.000Z',
+        },
+        {
+          sessionId: 'newer',
+          clientCount: 1,
+          hasActivePrompt: false,
+          isWaitingForPermission: false,
+          isWaitingForUserQuestion: false,
+          recencyAt: '2026-08-17T00:00:04.000Z',
+        },
+      ]);
+      expect(
+        store
+          .getSnapshot(target)
+          .page!.sessions.map(({ sessionId, recencyAt }) => ({
+            sessionId,
+            recencyAt,
+          })),
+      ).toEqual([
+        {
+          sessionId: 'newer',
+          recencyAt:
+            archiveState === 'active'
+              ? '2026-08-17T00:00:04.000Z'
+              : '2026-08-17T00:00:02.000Z',
+        },
+        { sessionId: 'archived', recencyAt: '2026-08-17T00:00:01.000Z' },
+      ]);
+    },
+  );
 
   it('ignores stale, invalid, or archived-row watermarks', async () => {
     legacy.mockResolvedValue({

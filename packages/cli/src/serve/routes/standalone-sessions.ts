@@ -27,6 +27,7 @@ import { InvalidCursorError } from '../server/session-list.js';
 import {
   parseSessionExportFormat,
   sessionExportFormatValues,
+  writeSessionExportBody,
 } from '../server/session-export.js';
 import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
 
@@ -545,16 +546,33 @@ export function registerStandaloneSessionRoutes(
         );
         return;
       }
-      const exported = await deps.service.export(
-        req.params['id'] ?? '',
-        format,
-      );
-      res.set('Content-Type', exported.mimeType);
-      res.set(
-        'Content-Disposition',
-        `attachment; filename="${exported.filename}"`,
-      );
-      res.status(200).send(exported.content);
+      const exportAbort = new AbortController();
+      const onResponseClose = (): void => {
+        if (!res.writableEnded) {
+          exportAbort.abort();
+        }
+      };
+      res.once('close', onResponseClose);
+      try {
+        const exported = await deps.service.export(
+          req.params['id'] ?? '',
+          format,
+          exportAbort.signal,
+        );
+        if (exportAbort.signal.aborted) return;
+        res.set('Content-Type', exported.mimeType);
+        res.set(
+          'Content-Disposition',
+          `attachment; filename="${exported.filename}"`,
+        );
+        res.status(200);
+        await writeSessionExportBody(res, exported);
+      } catch (err) {
+        if (exportAbort.signal.aborted) return;
+        throw err;
+      } finally {
+        res.off('close', onResponseClose);
+      }
     }),
   );
 

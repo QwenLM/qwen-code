@@ -11,6 +11,8 @@ import {
   mockConfig,
   mockChatRecordingService,
   session,
+  boundGoalHost,
+  mockGoalRuntime,
 } from './__tests__/session-test-fixture.js';
 
 describe('ACP logical turn recency', () => {
@@ -25,7 +27,48 @@ describe('ACP logical turn recency', () => {
       sessionId: 'test-session-id',
       prompt: [{ type: 'text', text: 'hello' }],
     });
-    expect(mockChatRecordingService.recordTurnStarted).toHaveBeenCalledOnce();
+    const firstPromptId = vi.mocked(mockChat.sendMessageStream).mock
+      .calls[0]?.[2];
+    expect(firstPromptId).toEqual(expect.any(String));
+    expect(
+      mockChatRecordingService.recordTurnStarted,
+    ).toHaveBeenCalledExactlyOnceWith(firstPromptId);
+    mockChat.sendMessageStream = vi.fn().mockResolvedValue(createEmptyStream());
+    await session.prompt({
+      sessionId: 'test-session-id',
+      prompt: [{ type: 'text', text: 'another turn' }],
+    });
+    const secondPromptId = vi.mocked(mockChat.sendMessageStream).mock
+      .calls[0]?.[2];
+    expect(secondPromptId).toEqual(expect.any(String));
+    expect(secondPromptId).not.toBe(firstPromptId);
+    expect(mockChatRecordingService.recordTurnStarted).toHaveBeenNthCalledWith(
+      2,
+      secondPromptId,
+    );
+  });
+
+  it('records the admitted Goal permit identity', async () => {
+    const permit = {
+      goalId: 'goal-recency',
+      revision: 1,
+      turnId: 'turn-recency',
+    };
+    mockChat.sendMessageStream = vi.fn().mockResolvedValue(createEmptyStream());
+    mockGoalRuntime.permitForTurn.mockReturnValue(permit);
+    await boundGoalHost!.startGoalTurn({
+      permit,
+      continuationContext: 'continue the goal',
+    });
+    await vi.waitFor(() =>
+      expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit),
+    );
+    expect(
+      mockChatRecordingService.recordTurnStarted,
+    ).toHaveBeenCalledExactlyOnceWith('goal-runtime:turn-recency');
+    expect(vi.mocked(mockChat.sendMessageStream).mock.calls[0]?.[3]).toEqual(
+      permit,
+    );
   });
 
   it('does not count retry as a new logical turn', async () => {
