@@ -177,7 +177,7 @@ export interface DaemonStatusNativeScanner {
    */
   sessionScanShipped: boolean;
   expectedPackage?: string;
-  retired?: boolean;
+  retired?: true;
   retiredReason?: string;
 }
 

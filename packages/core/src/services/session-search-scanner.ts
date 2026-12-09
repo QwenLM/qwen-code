@@ -621,6 +621,7 @@ export async function searchSessionsWithRust(options: {
     if (helperExited || signal?.aborted) return;
     timeoutTimer = setTimeout(() => {
       timedOut = true;
+      recordSessionScannerOutcome(binary, 'healthy');
       debugLogger.warn(
         `Rust session-search helper ${binary} made no stream progress for ${SEARCH_TIMEOUT_MS}ms; killing and falling back to JS.`,
       );
@@ -793,7 +794,12 @@ export async function searchSessionsWithRust(options: {
     await exitPromise;
     clearInactivityTimer();
     if (signal?.aborted) {
-      if (exitCode === 0 && exitSignal === null) {
+      if (
+        helperExited &&
+        !spawnError &&
+        exitCode === 0 &&
+        exitSignal === null
+      ) {
         recordSessionScannerOutcome(binary, 'healthy');
       }
       signal.throwIfAborted();
@@ -834,6 +840,14 @@ export async function searchSessionsWithRust(options: {
     return hits;
   } catch (error) {
     if (signal?.aborted) {
+      if (
+        helperExited &&
+        !spawnError &&
+        exitCode === 0 &&
+        exitSignal === null
+      ) {
+        recordSessionScannerOutcome(binary, 'healthy');
+      }
       throw signal.reason ?? error;
     }
     recordSessionScannerOutcome(binary, 'healthy');

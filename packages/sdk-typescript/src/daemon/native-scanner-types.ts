@@ -23,7 +23,7 @@ export interface DaemonNativeScannerRuntime {
     disabled: boolean;
     sessionScanShipped: boolean;
     expectedPackage?: string;
-    retired?: boolean;
+    retired?: true;
     retiredReason?: string;
   };
 }

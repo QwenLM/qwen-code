@@ -536,7 +536,12 @@ export async function scanSessionArtifactsBatchWithRust(
         exitCode = code;
         exitSignal = sig;
         if (signal?.aborted) {
-          if (!spawnError && exitCode === 0 && exitSignal === null) {
+          if (
+            helperExited &&
+            !spawnError &&
+            exitCode === 0 &&
+            exitSignal === null
+          ) {
             recordSessionScannerOutcome(binary, 'healthy');
           }
           finish(undefined);
