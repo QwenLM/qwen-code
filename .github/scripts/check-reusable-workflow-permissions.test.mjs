@@ -1,0 +1,412 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const scriptsDir = dirname(fileURLToPath(import.meta.url));
+const workflowsDir = join(scriptsDir, '..', 'workflows');
+const ciWorkflowPath = join(workflowsDir, 'ci.yml');
+
+const PERMISSION_RANK = Object.freeze({
+  none: 0,
+  read: 1,
+  write: 2,
+});
+
+function stripComment(value) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle) inDouble = !inDouble;
+    else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(value[i - 1]))) {
+      return value.slice(0, i).trim();
+    }
+  }
+  return value.trim();
+}
+
+function unquote(value) {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function parsePermissionLevel(raw, context) {
+  const level = unquote(stripComment(raw));
+  if (!(level in PERMISSION_RANK)) {
+    throw new Error(`${context}: unsupported permission level '${level}'`);
+  }
+  return level;
+}
+
+function parseFlowPermissions(raw, context) {
+  const inner = raw.slice(1, -1).trim();
+  const scopes = {};
+  if (!inner) return { kind: 'map', scopes };
+  for (const part of inner.split(',')) {
+    const idx = part.indexOf(':');
+    if (idx < 0) {
+      throw new Error(`${context}: unsupported flow permissions entry '${part}'`);
+    }
+    const scope = unquote(part.slice(0, idx));
+    const level = parsePermissionLevel(part.slice(idx + 1), context);
+    scopes[scope] = level;
+  }
+  return { kind: 'map', scopes };
+}
+
+function parsePermissionsAt(lines, startIndex, indent, context) {
+  const rest = stripComment(lines[startIndex].slice(indent).replace(/^(['"]?)permissions\1\s*:/, ''));
+  if (rest) {
+    const value = unquote(rest);
+    if (value === 'read-all' || value === 'write-all') {
+      return { kind: 'all', level: value === 'write-all' ? 'write' : 'read' };
+    }
+    if (rest.startsWith('{') && rest.endsWith('}')) {
+      return parseFlowPermissions(rest, context);
+    }
+    throw new Error(`${context}: unsupported permissions value '${rest}'`);
+  }
+  const scopes = {};
+  for (let i = startIndex + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    const lineIndent = line.match(/^ */)[0].length;
+    if (lineIndent <= indent) break;
+    const entry = line.slice(lineIndent);
+    const match = /^(['"]?)([a-z0-9-]+)\1\s*:\s*(.+)$/.exec(entry);
+    if (!match) {
+      throw new Error(`${context}: unsupported permissions line '${entry.trim()}'`);
+    }
+    scopes[match[2]] = parsePermissionLevel(match[3], context);
+  }
+  return { kind: 'map', scopes };
+}
+
+// Dependency-free parser for top-level permissions and per-job permissions/uses
+// in two-space-indented GitHub Actions workflow files (runs in HELPER_TESTS_DEP_FREE
+// so github_ci_only PRs cannot bypass it).
+function parseWorkflowPermissions(source, file) {
+  const lines = source.split(/\r?\n/);
+  let topPermissions = null;
+  const jobs = new Map();
+
+  let inJobs = false;
+  let currentJob = null;
+  let blockScalarIndent = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    const indent = line.match(/^ */)[0].length;
+    if (blockScalarIndent !== null) {
+      if (indent > blockScalarIndent) continue;
+      blockScalarIndent = null;
+    }
+    if (/^\s*#/.test(line)) continue;
+
+    if (indent === 0) {
+      inJobs = /^(['"]?)jobs\1\s*:\s*(?:#.*)?$/.test(line);
+      currentJob = null;
+      if (/^(['"]?)permissions\1\s*:/.test(line)) {
+        topPermissions = parsePermissionsAt(lines, i, 0, `${file} top-level`);
+      }
+      if (/:\s*[|>][+-]?\d*\s*(?:#.*)?$/.test(line)) {
+        blockScalarIndent = indent;
+      }
+      continue;
+    }
+
+    if (!inJobs) {
+      if (/:\s*[|>][+-]?\d*\s*(?:#.*)?$/.test(line)) {
+        blockScalarIndent = indent;
+      }
+      continue;
+    }
+
+    if (indent === 2) {
+      const jobMatch = /^  (['"]?)([\w-]+)\1\s*:\s*(?:#.*)?$/.exec(line);
+      if (jobMatch) {
+        currentJob = { name: jobMatch[2], uses: null, permissions: null };
+        jobs.set(currentJob.name, currentJob);
+      } else {
+        currentJob = null;
+      }
+      continue;
+    }
+
+    if (indent === 4 && currentJob) {
+      if (/^    (['"]?)permissions\1\s*:/.test(line)) {
+        currentJob.permissions = parsePermissionsAt(
+          lines,
+          i,
+          4,
+          `${file} job '${currentJob.name}'`,
+        );
+      } else if (/^    (['"]?)uses\1\s*:/.test(line)) {
+        const rawUses = stripComment(
+          line.slice(4).replace(/^(['"]?)uses\1\s*:/, ''),
+        );
+        currentJob.uses = unquote(rawUses);
+      }
+    }
+    if (/:\s*[|>][+-]?\d*\s*(?:#.*)?$/.test(line)) {
+      blockScalarIndent = indent;
+    }
+  }
+
+  return { topPermissions, jobs };
+}
+
+function mergeRequired(target, perm) {
+  if (!perm) return;
+  if (perm.kind === 'all') {
+    if (
+      !target.allLevel ||
+      PERMISSION_RANK[perm.level] > PERMISSION_RANK[target.allLevel]
+    ) {
+      target.allLevel = perm.level;
+    }
+    return;
+  }
+  for (const [scope, level] of Object.entries(perm.scopes)) {
+    if (PERMISSION_RANK[level] > PERMISSION_RANK[target.scopes[scope] ?? 'none']) {
+      target.scopes[scope] = level;
+    }
+  }
+}
+
+function checkReusableWorkflowPermissions(dir) {
+  const parsed = new Map();
+  for (const file of readdirSync(dir).sort()) {
+    if (!/\.ya?ml$/.test(file)) continue;
+    parsed.set(
+      file,
+      parseWorkflowPermissions(readFileSync(join(dir, file), 'utf8'), file),
+    );
+  }
+
+  const requiredCache = new Map();
+  function requiredFor(file, stack = new Set()) {
+    if (requiredCache.has(file)) return requiredCache.get(file);
+    if (stack.has(file)) return { allLevel: null, scopes: {} };
+    const wf = parsed.get(file);
+    if (!wf) {
+      throw new Error(`Referenced local reusable workflow '${file}' does not exist`);
+    }
+    stack.add(file);
+    const req = { allLevel: null, scopes: {} };
+    mergeRequired(req, wf.topPermissions);
+    for (const job of wf.jobs.values()) {
+      mergeRequired(req, job.permissions);
+      if (job.uses && job.uses.startsWith('./.github/workflows/')) {
+        const nested = requiredFor(
+          job.uses.slice('./.github/workflows/'.length),
+          stack,
+        );
+        if (nested.allLevel) {
+          mergeRequired(req, { kind: 'all', level: nested.allLevel });
+        }
+        mergeRequired(req, { kind: 'map', scopes: nested.scopes });
+      }
+    }
+    stack.delete(file);
+    requiredCache.set(file, req);
+    return req;
+  }
+
+  const checked = [];
+  const errors = [];
+  for (const [callerFile, wf] of parsed.entries()) {
+    for (const job of wf.jobs.values()) {
+      if (!job.uses || !job.uses.startsWith('./.github/workflows/')) continue;
+      const calleeFile = job.uses.slice('./.github/workflows/'.length);
+      checked.push(`${callerFile}:${job.name}->${calleeFile}`);
+
+      const callerPerm = job.permissions ?? wf.topPermissions;
+      // When neither the caller job nor the caller workflow sets explicit
+      // `permissions`, GitHub applies the repository's default token scope
+      // rather than restricting unlisted scopes to `none`.
+      if (!callerPerm) continue;
+
+      const required = requiredFor(calleeFile);
+      if (callerPerm.kind === 'all') {
+        if (callerPerm.level === 'write') continue;
+        if (required.allLevel === 'write') {
+          errors.push(
+            `${callerFile} (job '${job.name}') calls ${calleeFile}, which requires write-all, but caller only grants read-all`,
+          );
+        }
+        for (const [scope, level] of Object.entries(required.scopes)) {
+          if (PERMISSION_RANK[level] > PERMISSION_RANK.read) {
+            errors.push(
+              `${callerFile} (job '${job.name}') calls ${calleeFile}, which requires ${scope}: ${level}, but caller only grants read-all`,
+            );
+          }
+        }
+        continue;
+      }
+
+      if (required.allLevel) {
+        errors.push(
+          `${callerFile} (job '${job.name}') calls ${calleeFile}, which requires ${required.allLevel}-all, but caller declares an explicit permission map`,
+        );
+      }
+      for (const [scope, level] of Object.entries(required.scopes)) {
+        if (PERMISSION_RANK[level] === 0) continue;
+        const granted = callerPerm.scopes[scope] ?? 'none';
+        if (PERMISSION_RANK[granted] < PERMISSION_RANK[level]) {
+          errors.push(
+            `${callerFile} (job '${job.name}') calls ${calleeFile}, which requires ${scope}: ${level}, but caller only grants ${scope}: ${granted}`,
+          );
+        }
+      }
+    }
+  }
+
+  return { checked, errors };
+}
+
+describe('reusable workflow permissions contract', () => {
+  it('ensures every local reusable workflow caller grants a superset of callee permissions', () => {
+    const { checked, errors } = checkReusableWorkflowPermissions(workflowsDir);
+    assert.ok(
+      checked.includes('qwen-triage.yml:approval-gate->approval-gate.yml'),
+      'expected qwen-triage.yml -> approval-gate.yml call to be checked',
+    );
+    assert.deepEqual(errors, []);
+  });
+
+  it('catches the #19687/#19721 startup_failure when a caller omits a permission added to the callee', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'approval-gate.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'permissions:',
+        "  contents: 'read'",
+        "  pull-requests: 'read'",
+        "  issues: 'read'",
+        "  statuses: 'write'",
+        'jobs:',
+        '  gate:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - run: echo ok',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'qwen-triage.yml'),
+      [
+        'on:',
+        '  pull_request_target:',
+        'permissions:',
+        "  contents: 'read'",
+        "  issues: 'write'",
+        'jobs:',
+        '  approval-gate:',
+        '    permissions:',
+        "      contents: 'read'",
+        "      pull-requests: 'read'",
+        "      statuses: 'write'",
+        "    uses: './.github/workflows/approval-gate.yml'",
+      ].join('\n') + '\n',
+    );
+    const { errors } = checkReusableWorkflowPermissions(dir);
+    assert.equal(errors.length, 1);
+    assert.match(
+      errors[0],
+      /qwen-triage\.yml \(job 'approval-gate'\) calls approval-gate\.yml, which requires issues: read, but caller only grants issues: none/,
+    );
+  });
+
+  it('enforces callee job-level, nested reusable, and read-all/empty caller permission bounds', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'reusable-perms-nested-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'leaf.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'jobs:',
+        '  post:',
+        '    permissions:',
+        '      statuses: write',
+        '    runs-on: ubuntu-latest',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'middle.yml'),
+      [
+        'on:',
+        '  workflow_call:',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  delegate:',
+        '    permissions:',
+        '      statuses: write',
+        '    uses: ./.github/workflows/leaf.yml',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      join(dir, 'caller.yml'),
+      [
+        'on:',
+        '  push:',
+        'permissions: read-all',
+        'jobs:',
+        '  inherited_read_all:',
+        '    uses: ./.github/workflows/middle.yml',
+        '  explicit_empty:',
+        '    permissions: {}',
+        '    uses: ./.github/workflows/middle.yml',
+        '  sufficient:',
+        '    permissions: { contents: read, statuses: write }',
+        '    uses: ./.github/workflows/middle.yml',
+      ].join('\n') + '\n',
+    );
+    const { errors } = checkReusableWorkflowPermissions(dir);
+    assert.equal(errors.length, 3);
+    assert.ok(
+      errors.some((e) =>
+        e.includes("job 'inherited_read_all'") && e.includes('statuses: write'),
+      ),
+    );
+    assert.ok(
+      errors.some((e) =>
+        e.includes("job 'explicit_empty'") && e.includes('contents: read'),
+      ),
+    );
+    assert.ok(
+      errors.some((e) =>
+        e.includes("job 'explicit_empty'") && e.includes('statuses: write'),
+      ),
+    );
+    assert.ok(!errors.some((e) => e.includes("job 'sufficient'")));
+  });
+
+  it('registers check-reusable-workflow-permissions.test.mjs in both HELPER_TESTS lists in ci.yml', () => {
+    const ciYml = readFileSync(ciWorkflowPath, 'utf8');
+    for (const key of ['HELPER_TESTS_DEP_FREE', 'HELPER_TESTS']) {
+      const match = new RegExp(`^  ${key}:\\s*'([^']+)'`, 'm').exec(ciYml);
+      assert.ok(match, `missing ${key} in ci.yml`);
+      assert.ok(
+        match[1]
+          .split(/\s+/)
+          .includes('.github/scripts/check-reusable-workflow-permissions.test.mjs'),
+        `${key} must include .github/scripts/check-reusable-workflow-permissions.test.mjs`,
+      );
+    }
+  });
+});

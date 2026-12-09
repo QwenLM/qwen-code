@@ -125,19 +125,41 @@ test('moves the model key behind the bearer and path boundary', async () => {
       (await request('/v1/chat/completions', 'short-run-token', true)).status,
       200,
     );
+    assert.equal(
+      (await request('/v1/responses', 'wrong', true)).status,
+      401,
+    );
+    assert.equal(
+      (await request('/v1/responses', 'short-run-token', false)).status,
+      403,
+    );
+    assert.equal(
+      (await request('/v1/responses/resp_123', 'short-run-token', true)).status,
+      403,
+    );
+    assert.equal(
+      (await request('/responses', 'short-run-token', true)).status,
+      200,
+    );
+    assert.equal(
+      (await request('/v1/responses', 'short-run-token', true)).status,
+      200,
+    );
     // The proxy's own budget must be what rejects this, not the client's
     // signal: the caller's abort is far longer than OPENAI_PROXY_TIMEOUT_MS
     // (R3-6).
-    const started = Date.now();
-    await assert.rejects(
-      fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
-        method: 'POST',
-        headers: { authorization: 'Bearer short-run-token' },
-        body: '{"stall":true}',
-        signal: AbortSignal.timeout(20_000),
-      }),
-    );
-    assert.ok(Date.now() - started < 5_000);
+    for (const stallPath of ['/v1/chat/completions', '/v1/responses']) {
+      const started = Date.now();
+      await assert.rejects(
+        fetch(`http://127.0.0.1:${port}${stallPath}`, {
+          method: 'POST',
+          headers: { authorization: 'Bearer short-run-token' },
+          body: '{"stall":true}',
+          signal: AbortSignal.timeout(20_000),
+        }),
+      );
+      assert.ok(Date.now() - started < 5_000);
+    }
     assert.deepEqual(requests, [
       {
         url: '/v1/chat/completions',
@@ -149,6 +171,16 @@ test('moves the model key behind the bearer and path boundary', async () => {
         authorization: 'Bearer file-upstream-key',
         customHeader: undefined,
       },
+      {
+        url: '/v1/responses',
+        authorization: 'Bearer file-upstream-key',
+        customHeader: undefined,
+      },
+      {
+        url: '/v1/responses',
+        authorization: 'Bearer file-upstream-key',
+        customHeader: undefined,
+      },
     ]);
   } finally {
     await proxied?.stop();
@@ -157,47 +189,49 @@ test('moves the model key behind the bearer and path boundary', async () => {
 });
 
 test('aborts the upstream when the client drops before its headers', async () => {
-  let proxied;
-  let upstream;
-  try {
-    let upstreamGone;
-    const gone = new Promise((resolve) => {
-      upstreamGone = resolve;
-    });
-    upstream = createServer(async (req, res) => {
-      for await (const chunk of req) {
-        // Drain the body so the disconnect is observable on the response.
-        void chunk;
-      }
-      req.socket.on('close', upstreamGone);
-      res.socket?.on('close', upstreamGone);
-      // Headers never arrive inside the test's window. Unref'd: an armed
-      // timer keeps the process alive to its 10 s deadline after the test
-      // ends, and this file runs in both helper lanes.
-      setTimeout(() => res.end('{}'), 10_000).unref();
-    });
-    upstream.listen(0, '127.0.0.1');
-    await once(upstream, 'listening');
-    proxied = await startProxy(upstream, 600_000);
-    const body = '{}';
-    const socket = connect(proxied.port, '127.0.0.1');
-    await once(socket, 'connect');
-    socket.write(
-      'POST /v1/chat/completions HTTP/1.1\r\n' +
-        'host: 127.0.0.1\r\n' +
-        'authorization: Bearer short-run-token\r\n' +
-        'content-type: application/json\r\n' +
-        `content-length: ${body.length}\r\n\r\n${body}`,
-    );
-    await sleep(300);
-    socket.destroy();
-    const outcome = await Promise.race([
-      gone.then(() => 'closed'),
-      sleep(3_000).then(() => 'open'),
-    ]);
-    assert.equal(outcome, 'closed');
-  } finally {
-    await proxied?.stop();
-    upstream?.close();
+  for (const requestPath of ['/v1/chat/completions', '/v1/responses']) {
+    let proxied;
+    let upstream;
+    try {
+      let upstreamGone;
+      const gone = new Promise((resolve) => {
+        upstreamGone = resolve;
+      });
+      upstream = createServer(async (req, res) => {
+        for await (const chunk of req) {
+          // Drain the body so the disconnect is observable on the response.
+          void chunk;
+        }
+        req.socket.on('close', upstreamGone);
+        res.socket?.on('close', upstreamGone);
+        // Headers never arrive inside the test's window. Unref'd: an armed
+        // timer keeps the process alive to its 10 s deadline after the test
+        // ends, and this file runs in both helper lanes.
+        setTimeout(() => res.end('{}'), 10_000).unref();
+      });
+      upstream.listen(0, '127.0.0.1');
+      await once(upstream, 'listening');
+      proxied = await startProxy(upstream, 600_000);
+      const body = '{}';
+      const socket = connect(proxied.port, '127.0.0.1');
+      await once(socket, 'connect');
+      socket.write(
+        `POST ${requestPath} HTTP/1.1\r\n` +
+          'host: 127.0.0.1\r\n' +
+          'authorization: Bearer short-run-token\r\n' +
+          'content-type: application/json\r\n' +
+          `content-length: ${body.length}\r\n\r\n${body}`,
+      );
+      await sleep(300);
+      socket.destroy();
+      const outcome = await Promise.race([
+        gone.then(() => 'closed'),
+        sleep(3_000).then(() => 'open'),
+      ]);
+      assert.equal(outcome, 'closed', `expected abort for ${requestPath}`);
+    } finally {
+      await proxied?.stop();
+      upstream?.close();
+    }
   }
 });
