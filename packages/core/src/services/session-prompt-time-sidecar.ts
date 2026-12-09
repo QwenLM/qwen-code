@@ -62,6 +62,13 @@ export interface PromptUuidBloomState {
   count: number;
 }
 
+export interface SessionPromptTimeChunkDigest {
+  chunkSize: number;
+  chunkRoot: string;
+  /** Canonical base64 concatenation of 32-byte SHA-256 digests for full chunks. */
+  fullChunkHashes: string;
+}
+
 export interface SessionPromptTimeSidecar {
   version: 1;
   fileIdentity: { dev: number; ino: number };
@@ -72,6 +79,7 @@ export interface SessionPromptTimeSidecar {
   anchorLeafUuid?: string;
   firstRecordOwner: { sessionId: string; cwd: string };
   prefixSha256?: string;
+  prefixChunkDigest?: SessionPromptTimeChunkDigest;
   prefixUuidBloom?: SessionPromptTimeUuidBloom;
   managed?: boolean;
 }
@@ -188,6 +196,37 @@ export function buildPromptUuidBloom(
     addPromptUuidToBloom(state, uuid);
   }
   return encodePromptUuidBloom(state);
+}
+
+const CANONICAL_SIDECAR_CHUNK_SIZE = 1024 * 1024;
+
+function parsePromptChunkDigest(
+  raw: unknown,
+  snapshotSize: number,
+): SessionPromptTimeChunkDigest | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  const obj = raw as Record<string, unknown>;
+  const chunkSize = obj['chunkSize'];
+  const chunkRoot = obj['chunkRoot'];
+  const fullChunkHashes = obj['fullChunkHashes'];
+  if (
+    chunkSize !== CANONICAL_SIDECAR_CHUNK_SIZE ||
+    typeof chunkRoot !== 'string' ||
+    !sha256HexSchema.test(chunkRoot) ||
+    typeof fullChunkHashes !== 'string'
+  ) {
+    return undefined;
+  }
+  const expectedFullBytes = Math.floor(snapshotSize / chunkSize) * 32;
+  const decoded =
+    fullChunkHashes.length === 0
+      ? Buffer.alloc(0)
+      : Buffer.from(fullChunkHashes, 'base64');
+  if (decoded.length !== expectedFullBytes) return undefined;
+  if (decoded.toString('base64') !== fullChunkHashes) return undefined;
+  return { chunkSize, chunkRoot, fullChunkHashes };
 }
 
 function parsePromptUuidBloom(
@@ -340,6 +379,15 @@ function parseSessionPromptTimeSidecar(
     return undefined;
   }
 
+  let prefixChunkDigest: SessionPromptTimeChunkDigest | undefined;
+  if (record['prefixChunkDigest'] !== undefined) {
+    prefixChunkDigest = parsePromptChunkDigest(
+      record['prefixChunkDigest'],
+      snapshotSize,
+    );
+    if (!prefixChunkDigest) return undefined;
+  }
+
   let prefixUuidBloom: SessionPromptTimeUuidBloom | undefined;
   if (record['prefixUuidBloom'] !== undefined) {
     prefixUuidBloom = parsePromptUuidBloom(record['prefixUuidBloom']);
@@ -364,6 +412,7 @@ function parseSessionPromptTimeSidecar(
       cwd: owner['cwd'],
     },
     ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
+    ...(prefixChunkDigest !== undefined ? { prefixChunkDigest } : {}),
     ...(prefixUuidBloom !== undefined ? { prefixUuidBloom } : {}),
     ...(managed !== undefined ? { managed } : {}),
   };
@@ -410,6 +459,8 @@ export function writeSessionPromptTimeSidecar(
     !isNonEmptyString(data.firstRecordOwner.cwd) ||
     (data.prefixSha256 !== undefined &&
       !sha256HexSchema.test(data.prefixSha256)) ||
+    (data.prefixChunkDigest !== undefined &&
+      !parsePromptChunkDigest(data.prefixChunkDigest, data.snapshotSize)) ||
     (data.prefixUuidBloom !== undefined &&
       !parsePromptUuidBloom(data.prefixUuidBloom))
   ) {
@@ -434,6 +485,9 @@ export function writeSessionPromptTimeSidecar(
     },
     ...(data.prefixSha256 !== undefined
       ? { prefixSha256: data.prefixSha256 }
+      : {}),
+    ...(data.prefixChunkDigest !== undefined
+      ? { prefixChunkDigest: data.prefixChunkDigest }
       : {}),
     ...(data.prefixUuidBloom !== undefined
       ? { prefixUuidBloom: data.prefixUuidBloom }
@@ -468,4 +522,39 @@ export function moveSessionPromptTimeSidecar(from: string, to: string): void {
     fs.copyFileSync(from, to);
     fs.unlinkSync(from);
   }
+}
+
+export function isMetadataReanchorRecord(record: {
+  type: string;
+  subtype?: string;
+}): boolean {
+  return (
+    record.type === 'system' &&
+    (record.subtype === 'custom_title' || record.subtype === 'session_source')
+  );
+}
+
+export function resolveSidecarLeaf(
+  leafUuid: string,
+  lookup: (uuid: string) =>
+    | {
+        parentUuid: string | null;
+        conversation: boolean;
+        metadataReanchor: boolean;
+      }
+    | undefined,
+): { leafUuid: string; anchorLeafUuid?: string } {
+  let baseLeafUuid = leafUuid;
+  const seen = new Set<string>();
+  while (!seen.has(baseLeafUuid)) {
+    seen.add(baseLeafUuid);
+    const node = lookup(baseLeafUuid);
+    if (!node?.metadataReanchor || node.parentUuid === null) break;
+    const parentNode = lookup(node.parentUuid);
+    if (!parentNode || !parentNode.conversation) break;
+    baseLeafUuid = node.parentUuid;
+  }
+  return baseLeafUuid !== leafUuid
+    ? { leafUuid: baseLeafUuid, anchorLeafUuid: leafUuid }
+    : { leafUuid: baseLeafUuid };
 }

@@ -73,11 +73,11 @@ public final class LocalProcessRuntimeProvisioner
             Pattern.compile("sha256:[0-9a-f]{64}");
     private static final SecureRandom RANDOM = new SecureRandom();
     // Workers run model-directed tools. The control plane's own settings,
-    // its credentials among them, stay out of their environment, and so does
-    // the Hosted Harness's Broker URL and token; Spring also binds lower-case
-    // variable names.
+    // its credentials among them, stay out of their environment, and so do
+    // the Hosted Harness's Broker URL and token and the OTLP collector
+    // credentials; Spring also binds lower-case variable names.
     private static final List<String> CONTROL_PLANE_ENV_PREFIXES = List.of("QWEN_MANAGED_AGENT_",
-            "QWEN_MANAGEDAGENT_", "QWEN_MANAGED_RUNTIME_BROKER_", "SPRING_", "OSS_");
+            "QWEN_MANAGEDAGENT_", "QWEN_MANAGED_RUNTIME_BROKER_", "SPRING_", "OSS_", "OTEL_");
 
     private final String ownerDomain = UUID.randomUUID().toString();
     private final List<String> command;
