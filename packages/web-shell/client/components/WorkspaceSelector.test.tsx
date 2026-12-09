@@ -885,6 +885,37 @@ describe('WorkspaceSelector', () => {
     expect(document.activeElement).toBe(filter);
   });
 
+  it('still opens the "New workspace" submenu on hover while the filter owns focus', async () => {
+    const element = renderSelector();
+    await openMenu(element);
+    const filter = document.querySelector<HTMLInputElement>(
+      '[data-web-shell-ws-filter] input',
+    )!;
+    act(() => {
+      filter.focus();
+    });
+    const hasSubContent = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some(
+        (entry) => entry.textContent?.includes('Start from scratch'),
+      );
+    expect(hasSubContent()).toBe(false);
+    const subTrigger = document.querySelector<HTMLElement>(
+      '[data-web-shell-ws-subtrigger]',
+    )!;
+    const move = new MouseEvent('pointermove', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 10,
+      clientY: 10,
+    });
+    Object.defineProperty(move, 'pointerType', { value: 'mouse' });
+    await act(async () => {
+      subTrigger.dispatchEvent(move);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+    expect(hasSubContent()).toBe(true);
+  });
+
   it('keeps filter focus for a portalled menu when the root is a shadow root', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);

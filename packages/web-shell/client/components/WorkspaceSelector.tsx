@@ -314,7 +314,16 @@ export function WorkspaceSelector({
               getShadowAwareActiveElement(filterInputRef.current) ===
               filterInputRef.current
             ) {
-              event.stopPropagation();
+              // The "New workspace" sub-trigger opens its submenu from this
+              // pointermove (Radix has no pointerenter path for subs);
+              // stopping it here swallows the hover that opens the submenu.
+              const overSubTrigger =
+                event.target instanceof Element
+                  ? event.target.closest('[data-web-shell-ws-subtrigger]')
+                  : null;
+              if (!overSubTrigger) {
+                event.stopPropagation();
+              }
             }
           }}
           onKeyDownCapture={(event) => {
@@ -533,7 +542,10 @@ export function WorkspaceSelector({
                   setNewWorkspaceOpen(next);
                 }}
               >
-                <DropdownMenuSubTrigger disabled={busy}>
+                <DropdownMenuSubTrigger
+                  disabled={busy}
+                  data-web-shell-ws-subtrigger
+                >
                   <FolderPlusIcon />
                   {t('sidebar.newWorkspace')}
                 </DropdownMenuSubTrigger>
