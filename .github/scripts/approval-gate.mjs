@@ -183,19 +183,16 @@ function diffHunksComplete(diffText) {
 }
 
 // Compute a verbatim semantic hash of a unified `git diff` so approvals can
-// survive no-op base-branch merges or clean rebases without weakening review
-// guarantees. Strips ONLY blob index SHAs (keeping trailing file modes) and
-// hunk start line numbers (keeping hunk counts, function/section headers, and
-// every context, added, removed, mode, and rename line verbatim with all
-// whitespace intact). Fails closed (returns null) on empty diffs, binary
-// files, incomplete or truncated sections, or file-count mismatches (such as
-// GitHub compare truncation).
-//
-// Known boundary: stripping start offsets means an approval can survive the
-// approved edit being relocated into a byte-identical duplicated block (the
-// normalized hunks collide), and an edit within ~3 lines of a file's top
-// fails closed when a base merge inserts lines above it. Both are the safe
-// fail-closed direction.
+// survive a no-op base-branch merge or clean rebase without weakening review
+// guarantees. Normalizes ONLY the blob index SHAs (keeping trailing file
+// modes); every other line — hunk start line numbers and counts, function and
+// section headers, file modes, renames, context, added/removed lines, and all
+// whitespace — is hashed verbatim. Keeping the hunk start offsets makes the
+// normalization injective over edits, so relocating an approved edit into a
+// byte-identical duplicated block changes the hash and conservatively forces
+// a fresh approval instead of silently reusing one. Fails closed (returns
+// null) on empty diffs, binary files, incomplete or truncated sections, or
+// file-count mismatches (such as GitHub compare truncation).
 export function canonicalDiffHash(diffText, expectedFileCount) {
   if (typeof diffText !== 'string' || !diffText.startsWith('diff --git ')) {
     return null;
@@ -221,15 +218,6 @@ export function canonicalDiffHash(diffText, expectedFileCount) {
   const normalizedLines = diffText.split('\n').map((line) => {
     if (line.startsWith('index ')) {
       return line.replace(/^index [0-9a-f]+\.\.[0-9a-f]+/, 'index');
-    }
-    if (line.startsWith('@@ ')) {
-      // Only the start line numbers shift under a no-op sync; the hunk counts
-      // are part of the semantic diff and must stay so two heads with
-      // different counts never normalize to the same hash.
-      return line.replace(
-        /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/,
-        (_, oldCount, newCount) => `@@ -${oldCount ?? 1} +${newCount ?? 1} @@`,
-      );
     }
     return line;
   });

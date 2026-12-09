@@ -1147,17 +1147,26 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
       .filter((line) => line !== '')
       .join('\n');
 
-  it('produces identical hashes across shifted line numbers and blob SHAs, and differs on any semantic/mode/whitespace edit', () => {
+  it('normalizes only blob index SHAs and differs on shifted line numbers or any semantic/mode/whitespace edit', () => {
     const before = canonicalDiffHash(makeDiff(), 1);
-    const shifted = canonicalDiffHash(
-      makeDiff({
-        indexRange: 'aaaaaaa..bbbbbbb',
-        hunk: '@@ -42,3 +48,3 @@ function greet()',
-      }),
+    // The blob index SHA is the only normalization: changing it while the rest
+    // of the diff (including hunk offsets) stays identical must keep the hash.
+    const reindexed = canonicalDiffHash(
+      makeDiff({ indexRange: 'aaaaaaa..bbbbbbb' }),
       1,
     );
     assert.ok(before);
-    assert.equal(shifted, before);
+    assert.equal(reindexed, before);
+
+    // Shifting hunk line numbers is a substantive edit (e.g. relocating the
+    // change into a byte-identical duplicated block), so it must hash
+    // differently and require a fresh approval rather than preserve one.
+    const shifted = canonicalDiffHash(
+      makeDiff({ hunk: '@@ -42,3 +48,3 @@ function greet()' }),
+      1,
+    );
+    assert.ok(shifted);
+    assert.notEqual(shifted, before);
 
     // Whitespace change, mode change, and function-header change must all differ.
     assert.notEqual(
@@ -1167,7 +1176,7 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
     assert.notEqual(canonicalDiffHash(makeDiff({ mode: '100755' }), 1), before);
     assert.notEqual(
       canonicalDiffHash(
-        makeDiff({ hunk: '@@ -42,3 +48,3 @@ function other()' }),
+        makeDiff({ hunk: '@@ -10,3 +10,3 @@ function other()' }),
         1,
       ),
       before,
@@ -1397,10 +1406,7 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
         { event: 'base_ref_changed', created_at: '2026-12-01T09:00:00Z' },
       ],
       diffs: {
-        [HEAD]: makeDiff({
-          indexRange: 'aaaaaaa..bbbbbbb',
-          hunk: '@@ -30,3 +30,3 @@ function greet()',
-        }),
+        [HEAD]: makeDiff({ indexRange: 'aaaaaaa..bbbbbbb' }),
         [OLD]: makeDiff(),
       },
     });
@@ -1447,7 +1453,32 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
       'pending',
     );
 
-    // 2. Base branch retargeted after approval
+    // 2. Hunk line numbers shifted (relocation into an identical block) -> fail closed
+    const relocated = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      diffs: {
+        [HEAD]: makeDiff({ hunk: '@@ -30,3 +30,3 @@ function greet()' }),
+        [OLD]: makeDiff(),
+      },
+    });
+    assert.equal(
+      runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        permissionToken: 'pat',
+        gh: relocated.gh,
+        sleep: () => {},
+        log: () => {},
+      }).state,
+      'pending',
+    );
+
+    // 3. Base branch retargeted after approval
     const retargeted = makeSyncFixture({
       reviews: [
         {
@@ -1473,7 +1504,7 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
     );
     assert.equal(retargeted.compareCalls.length, 0);
 
-    // 3. Issue events API fails -> fail closed without crashing runGate
+    // 4. Issue events API fails -> fail closed without crashing runGate
     const eventsFailed = makeSyncFixture({
       reviews: [
         {
@@ -1496,7 +1527,7 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
       'pending',
     );
 
-    // 4. Compare returns HTTP 406 (diff too large) -> fail closed without retrying
+    // 5. Compare returns HTTP 406 (diff too large) -> fail closed without retrying
     const tooLargeErr = new Error('HTTP 406 Not Acceptable');
     const compare406 = makeSyncFixture({
       reviews: [
@@ -1524,7 +1555,7 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
     assert.equal(compare406.compareCalls.length, 1);
     assert.equal(sleepCalls, 0);
 
-    // 5. changed_files exceeds MAX_COMPARE_DIFF_FILES
+    // 6. changed_files exceeds MAX_COMPARE_DIFF_FILES
     assert.deepEqual(
       preservedApprovers({
         repo: 'QwenLM/qwen-code',
