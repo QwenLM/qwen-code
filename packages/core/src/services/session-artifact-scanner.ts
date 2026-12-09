@@ -15,6 +15,7 @@ import type { ChatRecord } from './chatRecordingService.js';
 import { isSessionArtifactRecord } from './session-artifact-persistence.js';
 import {
   isRustSessionScanDisabled,
+  recordSessionScannerOutcome,
   resolveSessionScanner,
 } from './session-scanner.js';
 import {
@@ -347,6 +348,7 @@ export async function scanSessionArtifactsBatchWithRust(
     ) {
       retireArtifactScanBinary(binary, code);
     }
+    recordSessionScannerOutcome(binary, 'healthy');
     return undefined;
   }
 
@@ -358,6 +360,7 @@ export async function scanSessionArtifactsBatchWithRust(
       let exitSignal: NodeJS.Signals | null = null;
       let sawHeader = false;
       let sawDone = false;
+      let sawStdout = false;
       let protocolInvalid = false;
       let timedOut = false;
       let helperExited = false;
@@ -382,6 +385,7 @@ export async function scanSessionArtifactsBatchWithRust(
 
       const failAndKill = () => {
         protocolInvalid = true;
+        recordSessionScannerOutcome(binary, 'healthy');
         clearInactivityTimer();
         killHelperChild(child);
         child.stdout?.destroy();
@@ -393,6 +397,7 @@ export async function scanSessionArtifactsBatchWithRust(
         if (helperExited || signal?.aborted || settled) return;
         timeoutTimer = setTimeout(() => {
           timedOut = true;
+          recordSessionScannerOutcome(binary, 'healthy');
           debugLogger.warn(
             `Rust session-artifact helper ${binary} made no stream progress for ${ARTIFACT_SCAN_IDLE_TIMEOUT_MS}ms; killing and falling back to JS.`,
           );
@@ -487,6 +492,7 @@ export async function scanSessionArtifactsBatchWithRust(
       };
 
       child.stdout.on('data', (chunk: Buffer | string) => {
+        if (chunk.length > 0) sawStdout = true;
         armInactivityTimer();
         const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
         processTextChunk(text);
@@ -522,6 +528,7 @@ export async function scanSessionArtifactsBatchWithRust(
         ) {
           retireArtifactScanBinary(binary, code);
         }
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(undefined);
       });
 
@@ -529,26 +536,45 @@ export async function scanSessionArtifactsBatchWithRust(
         helperExited = true;
         exitCode = code;
         exitSignal = sig;
+        if (signal?.aborted) {
+          if (
+            helperExited &&
+            !spawnError &&
+            exitCode === 0 &&
+            exitSignal === null
+          ) {
+            recordSessionScannerOutcome(binary, 'healthy');
+          }
+          finish(undefined);
+          return;
+        }
         if (
-          !signal?.aborted &&
           !timedOut &&
           (exitCode === 2 || exitCode === 126 || exitCode === 127)
         ) {
           retireArtifactScanBinary(binary, `exit code ${exitCode}`);
-        }
-        if (
-          spawnError ||
-          signal?.aborted ||
-          timedOut ||
-          protocolInvalid ||
-          !sawHeader ||
-          !sawDone ||
-          exitCode !== 0 ||
-          exitSignal !== null
-        ) {
+          recordSessionScannerOutcome(binary, 'healthy');
           finish(undefined);
           return;
         }
+        if (spawnError || timedOut || protocolInvalid) {
+          finish(undefined);
+          return;
+        }
+        if (!sawHeader || !sawDone || exitCode !== 0 || exitSignal !== null) {
+          if (exitSignal === 'SIGKILL' && !sawStdout) {
+            recordSessionScannerOutcome(
+              binary,
+              'sigkill-empty',
+              'scan-artifacts',
+            );
+          } else {
+            recordSessionScannerOutcome(binary, 'healthy');
+          }
+          finish(undefined);
+          return;
+        }
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(results);
       });
 
