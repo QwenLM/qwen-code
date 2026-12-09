@@ -12,6 +12,14 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const timeoutMinutes = Number(process.env['TB_TIMEOUT_MINUTES'] || '5');
 const testTimeoutMs = timeoutMinutes * 60 * 1000;
 const isSelfHostedRunner = process.env['RUNNER_ENVIRONMENT'] === 'self-hosted';
+const configuredMaxForks = Number(process.env['VITEST_MAX_FORKS']);
+const maxForks =
+  Number.isInteger(configuredMaxForks) && configuredMaxForks > 0
+    ? configuredMaxForks
+    : isSelfHostedRunner
+      ? 1
+      : 4;
+const minForks = isSelfHostedRunner ? 1 : Math.min(2, maxForks);
 const sandboxMode = process.env['QWEN_SANDBOX']?.toLowerCase().trim();
 const isContainerSandbox = sandboxMode === 'docker' || sandboxMode === 'podman';
 
@@ -80,10 +88,13 @@ export default defineConfig({
     poolOptions: {
       forks: {
         // Each ECS host runs several Actions runners. Keep every E2E shard to
-        // one child process there so concurrent jobs cannot multiply the host
-        // load and starve latency-sensitive integration paths.
-        minForks: isSelfHostedRunner ? 1 : 2,
-        maxForks: isSelfHostedRunner ? 1 : 4,
+        // one child process there by default so concurrent jobs cannot
+        // multiply the host load and starve latency-sensitive integration
+        // paths. The release integration jobs raise the cap to two forks via
+        // the QWEN_RELEASE_INTEGRATION_MAX_FORKS variable (exported as
+        // VITEST_MAX_FORKS above).
+        minForks,
+        maxForks,
       },
     },
     // The worker->main `onTaskUpdate` RPC runs on a 60s budget; under
