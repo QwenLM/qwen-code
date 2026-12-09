@@ -34,6 +34,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -150,9 +151,15 @@ public class RuntimeBrokerConfiguration {
         return broker.workspaceRuntimeResolver();
     }
 
+    // The composer command surface is servlet-only: UserShellController is the
+    // sole consumer and the terminal relay it shells through is published by
+    // TerminalWebSocketConfig, which only the servlet configuration imports.
+    // Non-web embeds (EmbeddedManagedAgentBootstrap, control-plane contexts)
+    // must keep booting with the Broker on but no terminal endpoint.
     @Bean
     @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
             name = "enabled", havingValue = "true")
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
     public WorkspaceUserShellService workspaceUserShellService(
             ManagedAgentService sessions,
             RuntimeBrokerService broker,
