@@ -355,51 +355,58 @@ final class SharedDispatchWait {
         ScheduledFuture<?> watchdog = armDeadlineWatchdog(prepared, deadline, queued);
         safeStage(() -> reconciler.reconcile(blocker))
                 .whenComplete((reconciled, error) -> {
-                    if (watchdog != null) {
-                        watchdog.cancel(false);
-                    }
-                    if (queued.isDone() || closed.get()) {
-                        return;
-                    }
-                    if (error != null) {
-                        Throwable cause = unwrap(error);
-                        if (cause instanceof Error jvmError) {
-                            try {
-                                settleStrandedPrepared(prepared, "dispatch_failed",
-                                        "Shared Workspace dispatch failed before claim");
-                            } catch (RuntimeException | Error settleFailure) {
-                                jvmError.addSuppressed(settleFailure);
-                            }
-                            queued.completeExceptionally(jvmError);
+                    try {
+                        if (queued.isDone() || closed.get()) {
                             return;
                         }
-                    }
-                    boolean resolved = error == null && reconciled != null
-                            && reconciled.isTerminal();
-                    if (!resolved) {
-                        try {
-                            ToolExecutionRecord latest = executionRepository
-                                    .findByExecutionCallId(blocker.getExecutionCallId());
-                            resolved = latest == null || latest.isTerminal();
-                        } catch (RuntimeException ignored) {
-                            resolved = false;
-                        }
-                    }
-                    if (resolved) {
-                        if (!rescheduleImmediate(tick) && !queued.isDone()) {
-                            try {
-                                settleStrandedPrepared(prepared, "dispatch_failed",
-                                        "Shared Workspace dispatch failed before claim");
-                            } catch (RuntimeException | Error ignored) {
-                                // Best-effort settle while broker is closing.
+                        if (error != null) {
+                            Throwable cause = unwrap(error);
+                            if (cause instanceof Error jvmError) {
+                                try {
+                                    settleStrandedPrepared(prepared, "dispatch_failed",
+                                            "Shared Workspace dispatch failed before claim");
+                                } catch (RuntimeException | Error settleFailure) {
+                                    jvmError.addSuppressed(settleFailure);
+                                }
+                                queued.completeExceptionally(jvmError);
+                                return;
                             }
-                            queued.completeExceptionally(unavailable(
-                                    "runtime_admission_closed",
-                                    "Runtime broker is closing"));
                         }
-                        return;
+                        boolean resolved = error == null && reconciled != null
+                                && reconciled.isTerminal();
+                        if (!resolved) {
+                            try {
+                                ToolExecutionRecord latest = executionRepository
+                                        .findByExecutionCallId(blocker.getExecutionCallId());
+                                resolved = latest == null || latest.isTerminal();
+                            } catch (RuntimeException ignored) {
+                                resolved = false;
+                            }
+                        }
+                        if (resolved) {
+                            if (!rescheduleImmediate(tick) && !queued.isDone()) {
+                                try {
+                                    settleStrandedPrepared(prepared, "dispatch_failed",
+                                            "Shared Workspace dispatch failed before claim");
+                                } catch (RuntimeException | Error ignored) {
+                                    // Best-effort settle while broker is closing.
+                                }
+                                queued.completeExceptionally(unavailable(
+                                        "runtime_admission_closed",
+                                        "Runtime broker is closing"));
+                            }
+                            return;
+                        }
+                        failBlockedByUnknown(prepared, blocker, queued);
+                    } finally {
+                        // Cancel only after this callback settles the waiter or
+                        // hands it to a scheduled retry: the blocker re-read and
+                        // failBlockedByUnknown above hit the store synchronously,
+                        // and a stall there must still answer dispatch_timeout.
+                        if (watchdog != null) {
+                            watchdog.cancel(false);
+                        }
                     }
-                    failBlockedByUnknown(prepared, blocker, queued);
                 });
     }
 
