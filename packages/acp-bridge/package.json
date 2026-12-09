@@ -148,6 +148,10 @@
       "types": "./dist/transcript-replay.d.ts",
       "import": "./dist/transcript-replay.js"
     },
+    "./sameHostStaging": {
+      "types": "./dist/same-host-staging.d.ts",
+      "import": "./dist/same-host-staging.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

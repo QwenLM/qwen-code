@@ -4,9 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
-import { makeBridge, makeChannel } from './internal/testUtils.js';
+import * as fs from 'node:fs/promises';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 import type { AcpSessionBridge } from './bridgeTypes.js';
+import {
+  LOAD_REPLAY_BULK_MODE,
+  LOAD_REPLAY_MODE_META_KEY,
+  LOAD_REPLAY_PAGE_SIZE_META_KEY,
+} from './bridgeTypes.js';
+import {
+  SAME_HOST_STAGING_CAPABILITY_META_KEY,
+  STAGED_LOAD_REPLAY_META_KEY,
+  STAGED_WRITE_META_KEY,
+  parseSameHostStagingCapability,
+  writeStagedPayload,
+} from './same-host-staging.js';
+import {
+  SERVE_STATUS_EXT_METHODS,
+  type ServeSessionWorkflowTaskStatus,
+} from './status.js';
 
 describe('ACP bridge file capabilities', () => {
   let bridge: AcpSessionBridge | undefined;
@@ -43,5 +60,296 @@ describe('ACP bridge file capabilities', () => {
       readTextFile: false,
       writeTextFile: true,
     });
+    expect(
+      handle.agent.initializeCalls[0]!.clientCapabilities!._meta?.[
+        SAME_HOST_STAGING_CAPABILITY_META_KEY
+      ],
+    ).toBeUndefined();
+  });
+
+  it('fails closed when a staged write arrives on a bridge without staging enabled', async () => {
+    const handle = makeChannel();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      fileSystem: {
+        readText: vi.fn(),
+        writeText,
+      },
+    });
+    const spawned = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+    await expect(
+      handle.agentConnection.writeTextFile({
+        sessionId: spawned.sessionId,
+        path: `${WS_A}/target.txt`,
+        content: '',
+        _meta: {
+          [STAGED_WRITE_META_KEY]: {
+            v: 1,
+            fileName: `${'a'.repeat(32)}.txt`,
+            byteLength: 10,
+          },
+        },
+      }),
+    ).rejects.toThrow(/Staged write metadata is not enabled/i);
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it('advertises same-host staging, resolves staged writeTextFile and LOAD_REPLAY, and cleans up on shutdown', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    let stagingDir = '';
+    const largeReplayText = 'r'.repeat(160 * 1024);
+    const handle = makeChannel({
+      loadSessionImpl: async (params) => {
+        if (
+          params._meta?.[LOAD_REPLAY_MODE_META_KEY] === LOAD_REPLAY_BULK_MODE &&
+          stagingDir
+        ) {
+          const envelope = {
+            v: 1,
+            updates: [
+              {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: largeReplayText },
+              },
+            ],
+            hasMore: false,
+          };
+          const { ref } = await writeStagedPayload(
+            stagingDir,
+            JSON.stringify(envelope),
+            'json',
+          );
+          return {
+            _meta: { [STAGED_LOAD_REPLAY_META_KEY]: ref },
+          };
+        }
+        return {};
+      },
+    });
+    bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      delegateReadTextFileToClient: false,
+      stageLargeSameHostWrites: true,
+      fileSystem: {
+        readText: vi.fn(),
+        writeText,
+      },
+    });
+
+    await bridge.preheat();
+    const cap = parseSameHostStagingCapability(
+      handle.agent.initializeCalls[0]!.clientCapabilities!._meta,
+    );
+    expect(cap).toBeDefined();
+    stagingDir = cap!.dir;
+
+    const loaded = await bridge.loadSession({
+      sessionId: '11111111-2222-4333-8444-555555555555',
+      workspaceCwd: WS_A,
+      historyReplay: 'response',
+      historyPageSize: 10,
+    });
+    expect(
+      loaded.compactedReplay?.some((e) =>
+        JSON.stringify(e).includes(largeReplayText),
+      ),
+    ).toBe(true);
+    expect(await fs.readdir(stagingDir)).toEqual([]);
+
+    const largeContent = `line1\n${'x'.repeat(200 * 1024)}`;
+    const { ref, filePath } = await writeStagedPayload(
+      stagingDir,
+      largeContent,
+      'txt',
+    );
+    await handle.agentConnection.writeTextFile({
+      sessionId: loaded.sessionId,
+      path: `${WS_A}/big.txt`,
+      content: '',
+      _meta: {
+        encoding: 'utf8',
+        [STAGED_WRITE_META_KEY]: ref,
+      },
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: loaded.sessionId,
+        path: `${WS_A}/big.txt`,
+        content: largeContent,
+        _meta: { encoding: 'utf8' },
+      }),
+    );
+    await expect(fs.stat(filePath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // Rejects mixed inline + staged content.
+    const mixed = await writeStagedPayload(stagingDir, 'abc', 'txt');
+    await expect(
+      handle.agentConnection.writeTextFile({
+        sessionId: loaded.sessionId,
+        path: `${WS_A}/mixed.txt`,
+        content: 'non-empty',
+        _meta: { [STAGED_WRITE_META_KEY]: mixed.ref },
+      }),
+    ).rejects.toThrow(/empty inline content/i);
+    await fs.rm(mixed.filePath, { force: true });
+
+    await bridge.shutdown();
+    bridge = undefined;
+    await expect(fs.stat(stagingDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('uses flushOnly + local transcript reader on warm attach and merges local workflow history on tasks polls', async () => {
+    const extCalls: Array<{ method: string; params: Record<string, unknown> }> =
+      [];
+    const handle = makeChannel({
+      extMethodImpl: (method, params) => {
+        extCalls.push({ method, params });
+        if (method === SERVE_STATUS_EXT_METHODS.sessionTranscript) {
+          return {
+            v: 1,
+            sessionId: params['sessionId'],
+            events: [],
+            hasMore: false,
+          };
+        }
+        if (method === SERVE_STATUS_EXT_METHODS.sessionTasks) {
+          return {
+            v: 1,
+            sessionId: params['sessionId'],
+            now: 2000,
+            workflowHistoryAnchor: 'workspace',
+            tasks: [
+              {
+                id: 'wf-live',
+                kind: 'workflow',
+                label: 'live',
+                status: 'running',
+                startTime: 500,
+                runtimeMs: 10,
+                description: 'live run',
+                workflowName: 'live',
+                isBackgrounded: false,
+                currentPhase: null,
+                phaseVisits: [],
+                dispatches: [],
+                agentsDispatched: 0,
+                agentsCompleted: 0,
+                tokensSpent: 0,
+                tokenBudgetTotal: null,
+                recentLogs: [],
+                pendingApprovalCount: 0,
+              },
+            ],
+          };
+        }
+        return {};
+      },
+    });
+
+    const readLocalTranscriptPage = vi.fn().mockResolvedValue({
+      v: 1,
+      sessionId: '22222222-3333-4444-8555-666666666666',
+      events: [
+        {
+          v: 1,
+          type: 'session_update',
+          data: {
+            sessionUpdate: 'user_message_chunk',
+            content: { type: 'text', text: 'from local reader' },
+          },
+        },
+      ],
+      hasMore: false,
+    });
+    const historicalWorkflow: ServeSessionWorkflowTaskStatus = {
+      id: 'wf-hist-1',
+      kind: 'workflow',
+      label: 'hist',
+      status: 'completed',
+      startTime: 100,
+      runtimeMs: 10,
+      description: 'historical run',
+      workflowName: 'hist',
+      isBackgrounded: false,
+      currentPhase: null,
+      phaseVisits: [],
+      dispatches: [],
+      agentsDispatched: 0,
+      agentsCompleted: 0,
+      tokensSpent: 0,
+      tokenBudgetTotal: null,
+      recentLogs: [],
+      pendingApprovalCount: 0,
+      isHistorical: true,
+    };
+    const readLocalWorkflowHistory = vi
+      .fn()
+      .mockResolvedValue([historicalWorkflow]);
+
+    bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      readLocalTranscriptPage,
+      readLocalWorkflowHistory,
+    });
+
+    const cold = await bridge.loadSession({
+      sessionId: '22222222-3333-4444-8555-666666666666',
+      workspaceCwd: WS_A,
+      historyReplay: 'response',
+      historyPageSize: 10,
+    });
+    expect(cold.attached).toBe(false);
+
+    // Warm attach should flush via flushOnly: true and read transcript locally.
+    extCalls.length = 0;
+    const warm = await bridge.loadSession({
+      sessionId: cold.sessionId,
+      workspaceCwd: WS_A,
+      historyReplay: 'response',
+      historyPageSize: 10,
+    });
+    expect(warm.attached).toBe(true);
+    expect(readLocalTranscriptPage).toHaveBeenCalled();
+    const transcriptRpcCalls = extCalls.filter(
+      (c) => c.method === SERVE_STATUS_EXT_METHODS.sessionTranscript,
+    );
+    expect(transcriptRpcCalls.length).toBeGreaterThan(0);
+    expect(
+      transcriptRpcCalls.every((c) => c.params['flushOnly'] === true),
+    ).toBe(true);
+    expect(
+      warm.compactedReplay?.some((e) =>
+        JSON.stringify(e).includes('from local reader'),
+      ),
+    ).toBe(true);
+
+    // Tasks poll asks child with includeWorkflowHistory: false and merges locally.
+    extCalls.length = 0;
+    const tasks = await bridge.getSessionTasksStatus!(cold.sessionId, {
+      includeWorkflows: true,
+    });
+    expect(extCalls).toEqual([
+      {
+        method: SERVE_STATUS_EXT_METHODS.sessionTasks,
+        params: {
+          sessionId: cold.sessionId,
+          includeWorkflows: true,
+          includeWorkflowHistory: false,
+        },
+      },
+    ]);
+    expect(readLocalWorkflowHistory).toHaveBeenCalledWith({
+      workspaceCwd: WS_A,
+      effectiveCwd: WS_A,
+      anchor: 'workspace',
+    });
+    expect('workflowHistoryAnchor' in tasks).toBe(false);
+    expect(tasks.tasks.map((t) => t.id)).toEqual(['wf-hist-1', 'wf-live']);
+    expect(
+      handle.agent.loadSessionCalls[0]?._meta?.[LOAD_REPLAY_PAGE_SIZE_META_KEY],
+    ).toBe(10);
   });
 });

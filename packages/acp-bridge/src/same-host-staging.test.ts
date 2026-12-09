@@ -1,0 +1,356 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { MAX_RETAINED_SNAPSHOTS } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
+import { LOAD_REPLAY_META_KEY } from './bridgeTypes.js';
+import {
+  SAME_HOST_STAGING_CAPABILITY_META_KEY,
+  SAME_HOST_STAGING_THRESHOLD_BYTES,
+  STAGED_LOAD_REPLAY_META_KEY,
+  STAGED_WRITE_MAX_BYTES,
+  cleanupSameHostStagingDir,
+  createSameHostStagingDir,
+  createSameHostStagingManager,
+  mergeLocalWorkflowHistoryTasks,
+  parseSameHostStagingCapability,
+  parseStagedPayloadRef,
+  readAndUnlinkStagedPayload,
+  resolveStagedLoadReplayState,
+  stripWorkflowHistoryAnchor,
+  writeStagedPayload,
+} from './same-host-staging.js';
+import type {
+  ServeSessionTasksStatus,
+  ServeSessionWorkflowTaskStatus,
+} from './status.js';
+
+describe('same-host staging helpers', () => {
+  const dirsToCleanup: string[] = [];
+
+  afterEach(async () => {
+    for (const dir of dirsToCleanup.splice(0)) {
+      await cleanupSameHostStagingDir(dir);
+    }
+  });
+
+  async function makeStagingDir(): Promise<string> {
+    const dir = await createSameHostStagingDir();
+    dirsToCleanup.push(dir);
+    return dir;
+  }
+
+  it('validates capability metadata strictly', () => {
+    expect(
+      parseSameHostStagingCapability({
+        [SAME_HOST_STAGING_CAPABILITY_META_KEY]: {
+          v: 1,
+          dir: path.resolve(os.tmpdir(), 'stage'),
+          thresholdBytes: SAME_HOST_STAGING_THRESHOLD_BYTES,
+        },
+      }),
+    ).toEqual({
+      v: 1,
+      dir: path.resolve(os.tmpdir(), 'stage'),
+      thresholdBytes: SAME_HOST_STAGING_THRESHOLD_BYTES,
+    });
+
+    expect(
+      parseSameHostStagingCapability({
+        [SAME_HOST_STAGING_CAPABILITY_META_KEY]: {
+          v: 2,
+          dir: '/tmp/stage',
+          thresholdBytes: 1024,
+        },
+      }),
+    ).toBeUndefined();
+    expect(
+      parseSameHostStagingCapability({
+        [SAME_HOST_STAGING_CAPABILITY_META_KEY]: {
+          v: 1,
+          dir: 'relative/path',
+          thresholdBytes: 1024,
+        },
+      }),
+    ).toBeUndefined();
+    expect(
+      parseSameHostStagingCapability({
+        [SAME_HOST_STAGING_CAPABILITY_META_KEY]: {
+          v: 1,
+          dir: '/tmp/stage',
+          thresholdBytes: 0,
+        },
+      }),
+    ).toBeUndefined();
+  });
+
+  it('rejects traversal, wrong extensions, and oversize payload refs', () => {
+    const validHex = 'a'.repeat(32);
+    expect(
+      parseStagedPayloadRef(
+        { v: 1, fileName: `${validHex}.txt`, byteLength: 10 },
+        'txt',
+        1024,
+      ),
+    ).toEqual({ v: 1, fileName: `${validHex}.txt`, byteLength: 10 });
+    expect(
+      parseStagedPayloadRef(
+        { v: 1, fileName: `../${validHex}.txt`, byteLength: 10 },
+        'txt',
+        1024,
+      ),
+    ).toBeUndefined();
+    expect(
+      parseStagedPayloadRef(
+        { v: 1, fileName: `${validHex}.json`, byteLength: 10 },
+        'txt',
+        1024,
+      ),
+    ).toBeUndefined();
+    expect(
+      parseStagedPayloadRef(
+        { v: 1, fileName: `${validHex}.txt`, byteLength: 2048 },
+        'txt',
+        1024,
+      ),
+    ).toBeUndefined();
+    expect(
+      parseStagedPayloadRef(
+        { v: 1, fileName: `${validHex}.txt`, byteLength: -1 },
+        'txt',
+        1024,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('round-trips UTF-8 payloads including BOM and CJK and unlinks after read', async () => {
+    const dir = await makeStagingDir();
+    const payload = `\uFEFF中文负载\n${'x'.repeat(200 * 1024)}`;
+    const { ref, filePath } = await writeStagedPayload(dir, payload, 'txt');
+
+    const content = await readAndUnlinkStagedPayload(
+      dir,
+      ref,
+      'txt',
+      STAGED_WRITE_MAX_BYTES,
+    );
+    expect(content).toBe(payload);
+    await expect(fs.stat(filePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('rejects symlinks, hard links, size mismatches, and loose directory permissions', async () => {
+    const dir = await makeStagingDir();
+    const outsideDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-stage-outside-'),
+    );
+    dirsToCleanup.push(outsideDir);
+
+    const secretFile = path.join(outsideDir, 'secret.txt');
+    await fs.writeFile(secretFile, 'secret', 'utf8');
+    const symName = `${'1'.repeat(32)}.txt`;
+    await fs.symlink(secretFile, path.join(dir, symName));
+    await expect(
+      readAndUnlinkStagedPayload(
+        dir,
+        { v: 1, fileName: symName, byteLength: 6 },
+        'txt',
+        1024,
+      ),
+    ).rejects.toThrow();
+    expect(await fs.readFile(secretFile, 'utf8')).toBe('secret');
+
+    if (process.platform !== 'win32') {
+      const hardName = `${'2'.repeat(32)}.txt`;
+      const hardPath = path.join(dir, hardName);
+      await fs.writeFile(hardPath, 'hello', { mode: 0o600 });
+      await fs.link(hardPath, path.join(outsideDir, 'alias.txt'));
+      await expect(
+        readAndUnlinkStagedPayload(
+          dir,
+          { v: 1, fileName: hardName, byteLength: 5 },
+          'txt',
+          1024,
+        ),
+      ).rejects.toThrow('hard links');
+    }
+
+    const { ref, filePath } = await writeStagedPayload(dir, 'abcdef', 'txt');
+    await expect(
+      readAndUnlinkStagedPayload(dir, { ...ref, byteLength: 3 }, 'txt', 1024),
+    ).rejects.toThrow('size mismatch');
+    await expect(fs.stat(filePath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    if (process.platform !== 'win32') {
+      await fs.chmod(dir, 0o755);
+      await expect(writeStagedPayload(dir, 'data', 'txt')).rejects.toThrow(
+        '0700',
+      );
+      await fs.chmod(dir, 0o700);
+    }
+  });
+
+  it('manages lazy staging directory creation and cleanup', async () => {
+    const disabled = createSameHostStagingManager(false);
+    expect(await disabled.getCapability()).toBeUndefined();
+    expect(disabled.getDir()).toBeUndefined();
+
+    const enabled = createSameHostStagingManager(true);
+    const [capA, capB] = await Promise.all([
+      enabled.getCapability(),
+      enabled.getCapability(),
+    ]);
+    expect(capA).toBeDefined();
+    expect(capB).toEqual(capA);
+    expect(enabled.getDir()).toBe(capA!.dir);
+    expect((await fs.stat(capA!.dir)).isDirectory()).toBe(true);
+
+    await enabled.cleanup();
+    expect(enabled.getDir()).toBeUndefined();
+    expect(await enabled.getCapability()).toBeUndefined();
+    await expect(fs.stat(capA!.dir)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('resolves staged LOAD_REPLAY envelopes and fails closed when disabled or conflicting', async () => {
+    const dir = await makeStagingDir();
+    const envelope = {
+      v: 1,
+      updates: [{ sessionUpdate: 'agent_message_chunk' }],
+      hasMore: false,
+    };
+    const { ref, filePath } = await writeStagedPayload(
+      dir,
+      JSON.stringify(envelope),
+      'json',
+    );
+
+    await expect(
+      resolveStagedLoadReplayState(
+        { _meta: { [STAGED_LOAD_REPLAY_META_KEY]: ref } },
+        undefined,
+      ),
+    ).rejects.toThrow('disabled');
+
+    await expect(
+      resolveStagedLoadReplayState(
+        {
+          _meta: {
+            [STAGED_LOAD_REPLAY_META_KEY]: ref,
+            [LOAD_REPLAY_META_KEY]: envelope,
+          },
+        },
+        dir,
+      ),
+    ).rejects.toThrow('both inline and staged');
+
+    const resolved = await resolveStagedLoadReplayState(
+      { _meta: { [STAGED_LOAD_REPLAY_META_KEY]: ref, other: 'kept' } },
+      dir,
+    );
+    expect(resolved._meta).toEqual({
+      [LOAD_REPLAY_META_KEY]: envelope,
+      other: 'kept',
+    });
+    await expect(fs.stat(filePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('merges local persisted workflow history identically to Session.refreshWorkflowHistory', () => {
+    const makeWf = (
+      id: string,
+      startTime: number,
+      extra: Partial<ServeSessionWorkflowTaskStatus> = {},
+    ): ServeSessionWorkflowTaskStatus => ({
+      id,
+      kind: 'workflow',
+      status: 'completed',
+      startTime,
+      runtimeMs: 10,
+      label: id,
+      description: id,
+      workflowName: id,
+      isBackgrounded: false,
+      currentPhase: null,
+      phaseVisits: [],
+      dispatches: [],
+      agentsDispatched: 0,
+      agentsCompleted: 0,
+      tokensSpent: 0,
+      tokenBudgetTotal: null,
+      recentLogs: [],
+      pendingApprovalCount: 0,
+      isHistorical: true,
+      ...extra,
+    });
+
+    const rawStatus: ServeSessionTasksStatus & {
+      workflowHistoryAnchor?: 'workspace' | 'effective';
+    } = {
+      v: 1,
+      sessionId: 'sess-1',
+      now: 1000,
+      workflowHistoryAnchor: 'workspace',
+      tasks: [
+        {
+          id: 'shell-1',
+          kind: 'shell',
+          label: 'npm test',
+          description: 'npm test',
+          status: 'running',
+          startTime: 50,
+          runtimeMs: 10,
+          command: 'npm test',
+          cwd: '/tmp',
+        },
+        makeWf('wf-live', 200, { status: 'running', isHistorical: undefined }),
+        makeWf('wf-unpersisted', 300, { description: 'in-memory' }),
+        makeWf('wf-overlap', 400, { description: 'stale-unpersisted' }),
+      ],
+    };
+
+    const { clean, anchor } = stripWorkflowHistoryAnchor(rawStatus);
+    expect(anchor).toBe('workspace');
+    expect('workflowHistoryAnchor' in clean).toBe(false);
+
+    const persisted: ServeSessionWorkflowTaskStatus[] = [
+      makeWf('wf-live', 200, { description: 'persisted-shadowed-by-live' }),
+      makeWf('wf-overlap', 400, { description: 'authoritative-persisted' }),
+      ...Array.from({ length: MAX_RETAINED_SNAPSHOTS + 5 }, (_, idx) =>
+        makeWf(`wf-old-${idx}`, 1000 + idx),
+      ),
+    ];
+
+    const merged = mergeLocalWorkflowHistoryTasks(clean, persisted);
+    const workflowTasks = merged.tasks.filter((t) => t.kind === 'workflow');
+    const historicalWorkflows = workflowTasks.filter((t) => t.isHistorical);
+    expect(merged.tasks[0]?.id).toBe('shell-1');
+    expect(
+      workflowTasks.some((t) => t.id === 'wf-live' && !t.isHistorical),
+    ).toBe(true);
+    expect(historicalWorkflows.some((t) => t.id === 'wf-live')).toBe(false);
+    expect(historicalWorkflows.length).toBeLessThanOrEqual(
+      MAX_RETAINED_SNAPSHOTS,
+    );
+    expect(
+      merged.tasks.every(
+        (t, idx) =>
+          idx === 0 || merged.tasks[idx - 1]!.startTime <= t.startTime,
+      ),
+    ).toBe(true);
+
+    // When persisted + unpersisted fit within cap, persisted wins on duplicate ID.
+    const smallMerged = mergeLocalWorkflowHistoryTasks(clean, [
+      makeWf('wf-overlap', 400, { description: 'authoritative-persisted' }),
+    ]);
+    expect(
+      smallMerged.tasks.find((t) => t.id === 'wf-overlap')?.description,
+    ).toBe('authoritative-persisted');
+    expect(
+      smallMerged.tasks.find((t) => t.id === 'wf-unpersisted')?.description,
+    ).toBe('in-memory');
+  });
+});

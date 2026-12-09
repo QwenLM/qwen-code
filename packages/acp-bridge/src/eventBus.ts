@@ -206,6 +206,23 @@ export interface EventBusOptions {
    * trailing SSE stream finishes closing.
    */
   onLastSubscriberRemoved?: () => void;
+  /**
+   * Retained event size threshold (bytes) above which an entry is subject to
+   * bounded oversized-frame ring retention. Default: 256 KiB.
+   */
+  oversizedFrameThresholdBytes?: number;
+  /**
+   * Maximum total bytes of oversized (`>= oversizedFrameThresholdBytes`)
+   * frames kept in the replay ring before older oversized frames are evicted.
+   * Default: `min(2 MiB, maxRingBytes)`.
+   */
+  maxOversizedRingBytes?: number;
+  /**
+   * Maximum age (ms) an oversized frame stays in the replay ring before a
+   * contiguous prefix up through that frame is evicted. `0` or `Infinity`
+   * disables TTL eviction. Default: 60_000 (60s).
+   */
+  oversizedFrameRetentionMs?: number;
 }
 
 const DEFAULT_MAX_QUEUED = 256;
@@ -213,6 +230,45 @@ export const DEFAULT_MAX_QUEUED_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_REPLAY_BUDGET_BYTES = 4 * DEFAULT_MAX_QUEUED_BYTES;
 export const DEFAULT_RING_MAX_BYTES = 8 * 1024 * 1024;
 export const MAX_RING_MAX_BYTES = 256 * 1024 * 1024;
+export const DEFAULT_OVERSIZED_RING_FRAME_BYTES = 256 * 1024;
+export const DEFAULT_MAX_OVERSIZED_RING_BYTES = 2 * 1024 * 1024;
+export const DEFAULT_OVERSIZED_RING_RETENTION_MS = 60_000;
+
+function normalizeOversizedThresholdBytes(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_OVERSIZED_RING_FRAME_BYTES;
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new TypeError(
+      'oversizedFrameThresholdBytes must be a positive safe integer',
+    );
+  }
+  return value;
+}
+
+function normalizeMaxOversizedRingBytes(
+  value: number | undefined,
+  maxRingBytes: number,
+): number {
+  if (value === undefined) {
+    return Math.min(DEFAULT_MAX_OVERSIZED_RING_BYTES, maxRingBytes);
+  }
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new TypeError(
+      'maxOversizedRingBytes must be a positive safe integer',
+    );
+  }
+  return value;
+}
+
+function normalizeOversizedRetentionMs(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_OVERSIZED_RING_RETENTION_MS;
+  if (value === 0 || value === Infinity) return Infinity;
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError(
+      'oversizedFrameRetentionMs must be a non-negative safe integer or Infinity',
+    );
+  }
+  return value;
+}
 
 export function normalizeMaxRingBytes(value: number | undefined): number {
   if (value === undefined) return DEFAULT_RING_MAX_BYTES;
@@ -469,12 +525,24 @@ export class EventBus {
   private projectionWatermark = 0;
   private readonly onCompactionError?: (err: unknown) => void;
   private readonly onLastSubscriberRemoved?: () => void;
-  private readonly ring: Array<{ event: BridgeEvent; bytes: number }> = [];
+  private readonly ring: Array<{
+    event: BridgeEvent;
+    bytes: number;
+    oversized: boolean;
+    publishedAt: number;
+  }> = [];
   private ringBytes = 0;
+  private oversizedRingBytes = 0;
+  private oversizedRingCount = 0;
+  private oversizedExpiryTimer?: ReturnType<typeof setTimeout>;
+  private oversizedExpiryTargetId?: number;
   private ringEvictedEvents = 0;
   private ringEvictedBytes = 0;
   private latestAvailableCommands?: { event: BridgeEvent; bytes: number };
   private readonly maxRingBytes: number;
+  private readonly oversizedFrameThresholdBytes: number;
+  private readonly maxOversizedRingBytes: number;
+  private readonly oversizedFrameRetentionMs: number;
   private readonly subs = new Set<InternalSub>();
   private readonly maxQueuedBytes: number;
   private readonly replayBudgetBytes: number;
@@ -487,6 +555,16 @@ export class EventBus {
     opts: EventBusOptions = {},
   ) {
     this.maxRingBytes = normalizeMaxRingBytes(opts.maxRingBytes);
+    this.oversizedFrameThresholdBytes = normalizeOversizedThresholdBytes(
+      opts.oversizedFrameThresholdBytes,
+    );
+    this.maxOversizedRingBytes = normalizeMaxOversizedRingBytes(
+      opts.maxOversizedRingBytes,
+      this.maxRingBytes,
+    );
+    this.oversizedFrameRetentionMs = normalizeOversizedRetentionMs(
+      opts.oversizedFrameRetentionMs,
+    );
     this.maxQueuedBytes = normalizeMaxQueuedBytes(opts.maxQueuedBytes);
     this.replayBudgetBytes = normalizeReplayBudgetBytes(opts.replayBudgetBytes);
     this.onCompactionError = opts.onCompactionError;
@@ -579,6 +657,7 @@ export class EventBus {
     evictedBytes: number;
     availableCommandsSnapshotBytes: number;
   } {
+    this.evictExpiredOversizedEntries();
     return {
       ringCount: this.ring.length,
       ringBytes: this.retainedBytes(),
@@ -614,9 +693,101 @@ export class EventBus {
     return retained;
   }
 
+  private clearOversizedExpiryTimer(): void {
+    if (this.oversizedExpiryTimer !== undefined) {
+      clearTimeout(this.oversizedExpiryTimer);
+      this.oversizedExpiryTimer = undefined;
+    }
+    this.oversizedExpiryTargetId = undefined;
+  }
+
+  private evictRingHead(): void {
+    const dropped = this.ring.shift()!;
+    this.ringBytes -= dropped.bytes;
+    if (dropped.oversized) {
+      this.oversizedRingBytes -= dropped.bytes;
+      this.oversizedRingCount -= 1;
+    }
+    this.ringEvictedEvents += 1;
+    this.ringEvictedBytes += dropped.bytes;
+  }
+
+  private rescheduleOversizedExpiryTimer(now = Date.now()): void {
+    if (
+      this.closed ||
+      this.oversizedRingCount === 0 ||
+      !Number.isFinite(this.oversizedFrameRetentionMs)
+    ) {
+      this.clearOversizedExpiryTimer();
+      return;
+    }
+    const oldestOversized = this.ring.find((entry) => entry.oversized);
+    if (!oldestOversized) {
+      this.clearOversizedExpiryTimer();
+      return;
+    }
+    if (
+      this.oversizedExpiryTimer !== undefined &&
+      this.oversizedExpiryTargetId === oldestOversized.event.id
+    ) {
+      return;
+    }
+    this.clearOversizedExpiryTimer();
+    const delayMs = Math.max(
+      1,
+      oldestOversized.publishedAt + this.oversizedFrameRetentionMs - now,
+    );
+    this.oversizedExpiryTargetId = oldestOversized.event.id;
+    this.oversizedExpiryTimer = setTimeout(() => {
+      this.oversizedExpiryTimer = undefined;
+      this.oversizedExpiryTargetId = undefined;
+      if (!this.closed) {
+        this.evictExpiredOversizedEntries();
+      }
+    }, delayMs);
+    this.oversizedExpiryTimer.unref?.();
+  }
+
+  private evictExpiredOversizedEntries(now = Date.now()): void {
+    if (
+      this.oversizedRingCount === 0 ||
+      !Number.isFinite(this.oversizedFrameRetentionMs)
+    ) {
+      return;
+    }
+    let lastExpiredIdx = -1;
+    for (let i = 0; i < this.ring.length; i += 1) {
+      const entry = this.ring[i]!;
+      if (
+        entry.oversized &&
+        now - entry.publishedAt >= this.oversizedFrameRetentionMs
+      ) {
+        lastExpiredIdx = i;
+      }
+    }
+    if (lastExpiredIdx < 0) return;
+    for (let i = 0; i <= lastExpiredIdx; i += 1) {
+      this.evictRingHead();
+    }
+    this.rescheduleOversizedExpiryTimer(now);
+  }
+
+  private canEvictOversizedPrefix(): boolean {
+    if (this.oversizedRingBytes <= this.maxOversizedRingBytes) return false;
+    if (this.ring.length <= 1) return false;
+    if (this.oversizedRingCount > 1) return true;
+    return (
+      this.oversizedRingCount === 1 &&
+      !this.ring[this.ring.length - 1]!.oversized
+    );
+  }
+
   private clearRetention(): void {
+    this.clearOversizedExpiryTimer();
     this.ring.length = 0;
     this.ringBytes = 0;
+    this.oversizedRingBytes = 0;
+    this.oversizedRingCount = 0;
     this.latestAvailableCommands = undefined;
   }
 
@@ -771,8 +942,19 @@ export class EventBus {
     if (this.eventDetailMode === 'summary') {
       this.projectionWatermark = this.lastEventId;
     }
-    this.ring.push({ event: retained, bytes: retainedBytes });
+    const publishedAt = Date.now();
+    const oversized = retainedBytes >= this.oversizedFrameThresholdBytes;
+    this.ring.push({
+      event: retained,
+      bytes: retainedBytes,
+      oversized,
+      publishedAt,
+    });
     this.ringBytes += retainedBytes;
+    if (oversized) {
+      this.oversizedRingBytes += retainedBytes;
+      this.oversizedRingCount += 1;
+    }
     try {
       this.compactionEngine?.ingest(retained, retainedBytes);
     } catch (err) {
@@ -781,6 +963,7 @@ export class EventBus {
       // degraded so consumers stop trusting it silently (DAEMON-008).
       this.markCompactionDegraded(err);
     }
+    this.evictExpiredOversizedEntries(publishedAt);
     // Eviction-by-shift is O(n) once the ring is full. At the current
     // default `ringSize=8000` (the target) the per-publish shift work
     // measures in low milliseconds on chatty sessions — still well
@@ -790,13 +973,12 @@ export class EventBus {
     // `--event-ring-size` to an order of magnitude larger.
     while (
       this.ring.length > this.ringSize ||
-      (this.retainedBytes() > this.maxRingBytes && this.ring.length > 1)
+      (this.retainedBytes() > this.maxRingBytes && this.ring.length > 1) ||
+      this.canEvictOversizedPrefix()
     ) {
-      const dropped = this.ring.shift()!;
-      this.ringBytes -= dropped.bytes;
-      this.ringEvictedEvents += 1;
-      this.ringEvictedBytes += dropped.bytes;
+      this.evictRingHead();
     }
+    this.rescheduleOversizedExpiryTimer(publishedAt);
     const getEventBytes = () => eventBytes;
     // Snapshot the subscribers so an in-loop `this.subs.delete(sub)`
     // (the new immediate-eviction cleanup below) doesn't mutate the
@@ -1013,6 +1195,7 @@ export class EventBus {
     this.subs.add(sub);
 
     if (opts.lastEventId !== undefined) {
+      this.evictExpiredOversizedEntries();
       // Detect ring eviction on resume
       // (ring eviction detection): if the earliest event still in the ring has
       // `id > lastEventId + 1`, then events between `lastEventId + 1`
@@ -1285,6 +1468,7 @@ export class EventBus {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.clearOversizedExpiryTimer();
     for (const sub of this.subs) {
       sub.queue.close();
       // Dispose, not just close: `dispose()` also detaches the

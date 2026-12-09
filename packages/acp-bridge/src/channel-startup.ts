@@ -30,6 +30,7 @@ import {
   createChannelInitializeRequest,
   negotiateChannelCapabilities,
 } from './channel-handshake.js';
+import type { SameHostStagingCapability } from './same-host-staging.js';
 import {
   terminateChannel,
   raceChannelUnavailable,
@@ -71,6 +72,7 @@ export interface ChannelStartupOptions {
   initialRuntimeEpoch: number;
   runtimeEpochSource: BridgeRuntimeEpochSource;
   delegateReadTextFileToClient: boolean;
+  getSameHostStaging?: () => Promise<SameHostStagingCapability | undefined>;
   isExternalToolGuardRequired(): boolean;
   isShuttingDown(): boolean;
   constructHarnessChannel(
@@ -135,6 +137,7 @@ export function createChannelStartup({
   initialRuntimeEpoch,
   runtimeEpochSource,
   delegateReadTextFileToClient,
+  getSameHostStaging,
   isExternalToolGuardRequired,
   isShuttingDown,
   constructHarnessChannel,
@@ -309,6 +312,7 @@ export function createChannelStartup({
             1,
             initTimeoutMs - (Date.now() - startupStartedAt),
           );
+          const sameHostStaging = await getSameHostStaging?.();
           const response = await withTimeout(
             raceChannelUnavailable(
               channel,
@@ -316,6 +320,7 @@ export function createChannelStartup({
                 createChannelInitializeRequest(
                   privateParentCapability,
                   delegateReadTextFileToClient,
+                  sameHostStaging,
                 ),
               ),
               'during initialize',

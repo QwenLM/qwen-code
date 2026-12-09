@@ -12,6 +12,13 @@ import {
   type SessionStartupConfig,
 } from './session-startup-config.js';
 import {
+  createSameHostStagingManager,
+  mergeLocalWorkflowHistoryTasks,
+  resolveStagedLoadReplayState,
+  stripWorkflowHistoryAnchor,
+  type SessionTasksResponseWithAnchor,
+} from './same-host-staging.js';
+import {
   SessionRetirementError,
   SessionRetirementLedger,
   isRetirementId,
@@ -108,7 +115,6 @@ import {
   type ServeSessionResourcesStatus,
   type ServeSessionSavedWorkflowStatus,
   type ServeSessionTaskRuntimeStatus,
-  type ServeSessionTasksStatus,
   type ServeSessionWorkflowTaskStatus,
   type ServeWorkspaceMcpResourcesStatus,
   type ServeWorkspaceMcpStatus,
@@ -2636,6 +2642,9 @@ export function createSessionControlPlane(
   // would let a second `initialize` site drift away from it.
   const delegateReadTextFileToClient =
     opts.delegateReadTextFileToClient ?? true;
+  const sameHostStaging = createSameHostStagingManager(
+    opts.stageLargeSameHostWrites === true,
+  );
   // `undefined` → default 32 (intentionally tight to avoid resource cliffs).
   // `0` → explicitly unlimited (operator opt-out).
   // `Infinity` → unlimited (programmatic opt-out — accepted as a
@@ -5251,6 +5260,7 @@ export function createSessionControlPlane(
         }).setLastUserPromptAt(entry.sessionId, timestamp);
       },
       opts.onResolveSubSessionWorkspace,
+      () => sameHostStaging.getDir(),
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5462,6 +5472,9 @@ export function createSessionControlPlane(
     initialRuntimeEpoch,
     runtimeEpochSource,
     delegateReadTextFileToClient,
+    ...(opts.stageLargeSameHostWrites === true
+      ? { getSameHostStaging: () => sameHostStaging.getCapability() }
+      : {}),
     isExternalToolGuardRequired: () => !!opts.externalToolGuard,
     isShuttingDown: () => shuttingDown,
     isRuntimeStopping: () => runtimeStop !== undefined,
@@ -8348,7 +8361,7 @@ export function createSessionControlPlane(
     return harness.withWorkspaceControl(ci.harness, () => fn(ci));
   }
 
-  async function requestSessionTranscriptPage(
+  async function requestSessionTranscriptPageViaChannel(
     req: BridgeSessionTranscriptPageRequest,
   ): Promise<BridgeSessionTranscriptPage> {
     try {
@@ -8372,6 +8385,30 @@ export function createSessionControlPlane(
       }
       throw err;
     }
+  }
+
+  async function requestSessionTranscriptPage(
+    req: BridgeSessionTranscriptPageRequest,
+  ): Promise<BridgeSessionTranscriptPage> {
+    if (opts.readLocalTranscriptPage && !req.flushOnly) {
+      const liveEntry = byId.get(req.sessionId);
+      if (req.cursor === undefined && liveEntry) {
+        await requestSessionTranscriptPageViaChannel({
+          sessionId: req.sessionId,
+          direction: 'backward',
+          limit: 1,
+          flushOnly: true,
+        });
+      }
+      const afterFlush = byId.get(req.sessionId);
+      const finalizeDangling = !(
+        afterFlush?.promptActive ||
+        afterFlush?.goalTurnActive ||
+        !!afterFlush?.backgroundTurn
+      );
+      return opts.readLocalTranscriptPage(req, { finalizeDangling });
+    }
+    return requestSessionTranscriptPageViaChannel(req);
   }
 
   async function requestSessionTurnIndexPage(
@@ -9652,6 +9689,10 @@ export function createSessionControlPlane(
           throw error;
         }
         if (action === 'load' && historyReplay === 'response') {
+          state = await resolveStagedLoadReplayState(
+            state,
+            sameHostStaging.getDir(),
+          );
           const extracted = extractLoadReplayResponse(state);
           state = extracted.state;
           replayUpdates = extracted.updates;
@@ -14998,12 +15039,28 @@ export function createSessionControlPlane(
       );
     },
 
-    async getSessionTasksStatus(sessionId, opts) {
-      return requestSessionStatus<ServeSessionTasksStatus>(
+    async getSessionTasksStatus(sessionId, reqOpts) {
+      const includeWorkflows = reqOpts?.includeWorkflows === true;
+      const omitWorkflowHistory =
+        includeWorkflows && opts.readLocalWorkflowHistory !== undefined;
+      const raw = await requestSessionStatus<SessionTasksResponseWithAnchor>(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionTasks,
-        { includeWorkflows: opts?.includeWorkflows === true },
+        omitWorkflowHistory
+          ? { includeWorkflows: true, includeWorkflowHistory: false }
+          : { includeWorkflows },
       );
+      const { clean, anchor } = stripWorkflowHistoryAnchor(raw);
+      if (!omitWorkflowHistory || !anchor || !opts.readLocalWorkflowHistory) {
+        return clean;
+      }
+      const entry = byId.get(sessionId);
+      const persistedHistory = await opts.readLocalWorkflowHistory({
+        workspaceCwd: entry?.workspaceCwd ?? boundWorkspace,
+        effectiveCwd: entry?.effectiveCwd ?? boundWorkspace,
+        anchor,
+      });
+      return mergeLocalWorkflowHistoryTasks(clean, persistedHistory);
     },
 
     async getSessionTaskRuntime(sessionId, taskId) {
@@ -15131,12 +15188,11 @@ export function createSessionControlPlane(
     },
 
     async flushSessionTranscript(sessionId) {
-      // The child flushes before every backward page; a one-record page is the
-      // existing read-only barrier without adding another ACP extension.
-      await requestSessionTranscriptPage({
+      await requestSessionTranscriptPageViaChannel({
         sessionId,
         direction: 'backward',
         limit: 1,
+        flushOnly: true,
       });
     },
 
@@ -18261,6 +18317,7 @@ export function createSessionControlPlane(
           ...inFlightRestoreAwaits,
           ...abandonedNewSessionAwaits,
           ...inFlightChannelAwaits,
+          sameHostStaging.cleanup(),
         ]);
         const teardownFailures = teardownResults.flatMap((result) =>
           result.status === 'rejected' ? [result.reason] : [],

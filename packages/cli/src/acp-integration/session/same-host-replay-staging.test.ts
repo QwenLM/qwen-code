@@ -1,0 +1,224 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  LOAD_REPLAY_META_KEY,
+  type BridgeLoadReplayEnvelope,
+} from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  STAGED_LOAD_REPLAY_META_KEY,
+  readAndUnlinkStagedPayload,
+  STAGED_LOAD_REPLAY_MAX_BYTES,
+} from '@qwen-code/acp-bridge/sameHostStaging';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import type { WorkflowSnapshot } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
+import {
+  buildLoadReplayMetaWithStaging,
+  buildSessionTasksStatusForAgent,
+  cleanupStagedReplayFile,
+  parseSessionTranscriptParams,
+  resolveTrustedSameHostStaging,
+  resolveWorkflowHistoryStorageAnchor,
+} from './same-host-replay-staging.js';
+
+describe('same-host replay staging and agent helpers', () => {
+  const dirsToCleanup: string[] = [];
+
+  afterEach(async () => {
+    for (const dir of dirsToCleanup.splice(0)) {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  async function makeStagingDir(): Promise<string> {
+    const dir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-replay-stage-')),
+    );
+    if (process.platform !== 'win32') {
+      await fs.chmod(dir, 0o700);
+    }
+    dirsToCleanup.push(dir);
+    return dir;
+  }
+
+  it('honors same-host staging capability only for trusted managed parents', () => {
+    const meta = {
+      qwenSameHostStaging: { v: 1, dir: '/tmp/stage', thresholdBytes: 1024 },
+    };
+    expect(resolveTrustedSameHostStaging(false, meta)).toBeUndefined();
+    expect(resolveTrustedSameHostStaging(true, meta)).toEqual({
+      v: 1,
+      dir: '/tmp/stage',
+      thresholdBytes: 1024,
+    });
+  });
+
+  it('stages oversized LOAD_REPLAY envelopes, falls back inline on write failure, and cleans up on failure', async () => {
+    const dir = await makeStagingDir();
+    const bigEnvelope: BridgeLoadReplayEnvelope = {
+      v: 1,
+      updates: [
+        {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'z'.repeat(2048) },
+        },
+      ],
+      hasMore: false,
+    };
+
+    const small = await buildLoadReplayMetaWithStaging(
+      { v: 1, updates: [], hasMore: false },
+      { v: 1, dir, thresholdBytes: 1024 },
+    );
+    expect(small.stagedFilePath).toBeUndefined();
+    expect(small.meta[LOAD_REPLAY_META_KEY]).toBeDefined();
+
+    const staged = await buildLoadReplayMetaWithStaging(bigEnvelope, {
+      v: 1,
+      dir,
+      thresholdBytes: 1024,
+    });
+    expect(staged.stagedFilePath).toBeDefined();
+    expect(staged.meta[LOAD_REPLAY_META_KEY]).toBeUndefined();
+    const rawJson = await readAndUnlinkStagedPayload(
+      dir,
+      staged.meta[STAGED_LOAD_REPLAY_META_KEY],
+      'json',
+      STAGED_LOAD_REPLAY_MAX_BYTES,
+    );
+    expect(JSON.parse(rawJson)).toEqual(bigEnvelope);
+
+    // Cleanup helper removes a staged file when loadSession fails before returning.
+    const toCleanup = await buildLoadReplayMetaWithStaging(bigEnvelope, {
+      v: 1,
+      dir,
+      thresholdBytes: 1024,
+    });
+    await cleanupStagedReplayFile(toCleanup.stagedFilePath);
+    await expect(fs.stat(toCleanup.stagedFilePath!)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+
+    // Missing staging dir falls back cleanly to inline LOAD_REPLAY.
+    const debug = vi.fn();
+    const fallback = await buildLoadReplayMetaWithStaging(
+      bigEnvelope,
+      { v: 1, dir: path.join(dir, 'nonexistent'), thresholdBytes: 1024 },
+      { debug },
+    );
+    expect(fallback.stagedFilePath).toBeUndefined();
+    expect(fallback.meta[LOAD_REPLAY_META_KEY]).toEqual(bigEnvelope);
+    expect(debug).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits persisted workflow disk refresh when includeWorkflowHistory=false and reports exact storage anchor', async () => {
+    const workspaceDir = await makeStagingDir();
+    const worktreeDir = await makeStagingDir();
+    const runtimeBase = await makeStagingDir();
+
+    const makeMockConfig = (storageCwd: string, targetDir: string): Config =>
+      ({
+        storage: new Storage(storageCwd, runtimeBase),
+        getTargetDir: () => targetDir,
+        getSessionRuntimeBaseDir: () => runtimeBase,
+        getBackgroundTaskRegistry: () => ({ getAll: () => [] }),
+        getBackgroundShellRegistry: () => ({ getAll: () => [] }),
+        getMonitorRegistry: () => ({ getAll: () => [] }),
+        getWorkflowRunRegistry: () => ({ list: () => [] }),
+        getCronScheduler: () => undefined,
+      }) as unknown as Config;
+
+    const worktreeConfig = makeMockConfig(workspaceDir, worktreeDir);
+    const cdConfig = makeMockConfig(worktreeDir, worktreeDir);
+    expect(resolveWorkflowHistoryStorageAnchor(worktreeConfig)).toBe(
+      'workspace',
+    );
+    expect(resolveWorkflowHistoryStorageAnchor(cdConfig)).toBe('effective');
+
+    const unpersisted: WorkflowSnapshot = {
+      runId: 'wf_mem',
+      workflowName: 'mem',
+      description: 'in-memory',
+      meta: null,
+      status: 'completed',
+      script: '',
+      startTime: 500,
+      endTime: 600,
+      phases: [],
+      phaseVisits: [],
+      dispatches: [],
+      agentsDispatched: 0,
+      agentsCompleted: 0,
+      agentsRespawned: 0,
+      tokensSpent: 0,
+      tokenBudgetTotal: null,
+      perPhaseTokens: [],
+      recentLogs: [],
+      events: [],
+    };
+    const refreshWorkflowHistory = vi.fn().mockResolvedValue([]);
+    const recoverInterruptedWorkflows = vi.fn().mockResolvedValue(undefined);
+
+    const lightStatus = await buildSessionTasksStatusForAgent({
+      sessionId: 'sess-1',
+      config: worktreeConfig,
+      includeWorkflows: true,
+      includeWorkflowHistory: false,
+      recoverInterruptedWorkflows,
+      refreshWorkflowHistory,
+      getUnpersistedWorkflowHistory: () => [unpersisted],
+    });
+    expect(recoverInterruptedWorkflows).toHaveBeenCalledTimes(1);
+    expect(refreshWorkflowHistory).not.toHaveBeenCalled();
+    expect(lightStatus.workflowHistoryAnchor).toBe('workspace');
+    expect(lightStatus.tasks.map((t) => t.id)).toEqual(['wf_mem']);
+
+    const fullStatus = await buildSessionTasksStatusForAgent({
+      sessionId: 'sess-1',
+      config: worktreeConfig,
+      includeWorkflows: true,
+      includeWorkflowHistory: true,
+      recoverInterruptedWorkflows,
+      refreshWorkflowHistory,
+      getUnpersistedWorkflowHistory: () => [unpersisted],
+    });
+    expect(refreshWorkflowHistory).toHaveBeenCalledTimes(1);
+    expect(fullStatus.workflowHistoryAnchor).toBeUndefined();
+  });
+
+  it('validates flushOnly flag in parseSessionTranscriptParams', () => {
+    const pattern = /^[0-9a-f-]{32,36}$/i;
+    const validId = '11111111-2222-4333-8444-555555555555';
+    expect(
+      parseSessionTranscriptParams(
+        {
+          sessionId: validId,
+          direction: 'backward',
+          limit: 1,
+          flushOnly: true,
+        },
+        pattern,
+      ),
+    ).toEqual({
+      sessionId: validId,
+      direction: 'backward',
+      limit: 1,
+      flushOnly: true,
+    });
+
+    expect(() =>
+      parseSessionTranscriptParams(
+        { sessionId: validId, flushOnly: 'yes' },
+        pattern,
+      ),
+    ).toThrow(/flushOnly/i);
+  });
+});

@@ -2787,4 +2787,94 @@ describe('EventBus', () => {
       expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('bounded oversized-frame ring retention', () => {
+    it('caps cumulative oversized ring bytes without evicting healthy small frames behind a single newest oversized frame', () => {
+      const bus = new EventBus(100, 10, undefined, {
+        maxRingBytes: 8 * 1024 * 1024,
+        oversizedFrameThresholdBytes: 1024,
+        maxOversizedRingBytes: 2500,
+        oversizedFrameRetentionMs: Infinity,
+      });
+
+      const small1 = bus.publish({ type: 'small', data: 'ok' })!;
+      const big1 = bus.publish({ type: 'big', data: 'a'.repeat(3000) })!;
+      // Single newest oversized frame must NOT pointlessly drop small1.
+      expect(bus.retentionSnapshot().earliestEventId).toBe(small1.id);
+      expect(bus.retentionSnapshot().ringCount).toBe(2);
+
+      // Once a newer event arrives after big1, big1 (> maxOversizedRingBytes)
+      // and its prefix are evicted while keeping the newest event intact.
+      const small2 = bus.publish({ type: 'small', data: 'after' })!;
+      expect(bus.retentionSnapshot().earliestEventId).toBe(small2.id);
+      expect(bus.retentionSnapshot().ringCount).toBe(1);
+      expect(bus.retentionSnapshot().evictedEvents).toBe(2);
+      expect(big1.id).toBeLessThan(small2.id!);
+
+      // Two 1500B oversized frames exceed 2500B cap; older oversized frame drops.
+      const big2 = bus.publish({ type: 'big', data: 'b'.repeat(1500) })!;
+      const big3 = bus.publish({ type: 'big', data: 'c'.repeat(1500) })!;
+      expect(bus.retentionSnapshot().earliestEventId).toBe(big3.id);
+      expect(bus.retentionSnapshot().ringCount).toBe(1);
+      expect(big2.id).toBeLessThan(big3.id!);
+
+      bus.close();
+    });
+
+    it('evicts aged oversized frames after oversizedFrameRetentionMs while preserving ID contiguity and cleaning up timers on close', async () => {
+      vi.useFakeTimers();
+      try {
+        const bus = new EventBus(100, 10, undefined, {
+          oversizedFrameThresholdBytes: 1024,
+          maxOversizedRingBytes: 1024 * 1024,
+          oversizedFrameRetentionMs: 5_000,
+        });
+
+        const e1 = bus.publish({ type: 'small', data: 'before' })!;
+        const e2 = bus.publish({ type: 'big', data: 'x'.repeat(2048) })!;
+        const e3 = bus.publish({ type: 'small', data: 'after' })!;
+        expect(bus.retentionSnapshot().ringCount).toBe(3);
+
+        // Before TTL expires, e2 is still retained for immediate reconnect;
+        // streaming small events must not re-arm the expiry timer.
+        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+        for (let i = 0; i < 20; i += 1) {
+          bus.publish({ type: 'small', data: `chunk-${i}` });
+        }
+        expect(setTimeoutSpy).not.toHaveBeenCalled();
+        setTimeoutSpy.mockRestore();
+
+        vi.advanceTimersByTime(4_999);
+        expect(bus.retentionSnapshot().ringCount).toBe(23);
+
+        // At TTL boundary, contiguous prefix [e1, e2] is evicted, leaving [e3 + 20 chunks].
+        vi.advanceTimersByTime(1);
+        const snap = bus.retentionSnapshot();
+        expect(snap.ringCount).toBe(21);
+        expect(snap.earliestEventId).toBe(e3.id);
+        expect(snap.evictedEvents).toBe(2);
+        expect(snap.ringBytes).toBeLessThan(2048);
+
+        // Reconnect from before e3 gets state_resync_required cleanly.
+        const abort = new AbortController();
+        const iter = bus
+          .subscribe({
+            lastEventId: e1.id,
+            signal: abort.signal,
+          })
+          [Symbol.asyncIterator]();
+        const first = await iter.next();
+        expect(first.value?.type).toBe('state_resync_required');
+        abort.abort();
+        expect(e2.id).toBeLessThan(e3.id!);
+
+        // Publishing another oversized frame and calling close() cancels its timer.
+        bus.publish({ type: 'big', data: 'y'.repeat(2048) });
+        bus.close();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 });

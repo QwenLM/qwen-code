@@ -280,7 +280,7 @@ function serializeWorkflowTask(
   };
 }
 
-function serializeWorkflowSnapshot(
+export function serializeWorkflowSnapshot(
   snapshot: WorkflowSnapshot,
 ): ServeSessionWorkflowTaskStatus {
   return {
