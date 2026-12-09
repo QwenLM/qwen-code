@@ -5191,7 +5191,6 @@ describe('App session callbacks', () => {
     expect(testState.latestAskInSideTask).toBeNull();
   });
 
-
   it('refuses a host-disabled model setup side task before provisioning', async () => {
     mockConnection.capabilities.features = ['session_side_task'];
     const onToast = vi.fn();
