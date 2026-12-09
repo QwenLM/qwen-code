@@ -206,7 +206,7 @@ final class SharedDispatchWait {
                         if (blocker != null
                                 && blocker.getState() == ToolExecutionRecord.State.UNKNOWN) {
                             handleUnknownOccupant(prepared, blocker,
-                                    reconciledOccupants, this, queued);
+                                    reconciledOccupants, this, deadline, queued);
                             return;
                         }
                         if (blocker != null && isLapsedActiveOccupant(blocker)) {
@@ -340,7 +340,7 @@ final class SharedDispatchWait {
      */
     private void handleUnknownOccupant(ToolExecutionRecord prepared,
             ToolExecutionRecord blocker, Set<String> reconciledOccupants,
-            Runnable tick, CompletableFuture<Void> queued) {
+            Runnable tick, Instant deadline, CompletableFuture<Void> queued) {
         OccupantReconciler reconciler = occupantReconciler;
         if (reconciler == null
                 || !reconciledOccupants.add(blocker.getExecutionCallId())) {
@@ -392,6 +392,46 @@ final class SharedDispatchWait {
                     }
                     failBlockedByUnknown(prepared, blocker, queued);
                 });
+        // A synchronous resolution already rescheduled the tick (deadline
+        // still re-read) or failed the wait; only a reconcile still
+        // outstanding needs the watchdog, otherwise it could outlive the
+        // result window without any tick left to re-read the deadline.
+        if (!queued.isDone()) {
+            armDeadlineWatchdog(prepared, deadline, queued);
+        }
+    }
+
+    /**
+     * The reconcile stage is the one wait exit that stops re-reading the
+     * deadline (the tick is not rescheduled until it completes). A hung store
+     * read or an uncapped scan would otherwise strand the PREPARED row past
+     * the result window, so arm a watchdog that settles it dispatch_timeout
+     * exactly like the tick's deadline branch.
+     */
+    private void armDeadlineWatchdog(ToolExecutionRecord prepared,
+            Instant deadline, CompletableFuture<Void> queued) {
+        long remainingMillis = Math.max(0L,
+                Duration.between(clock.instant(), deadline).toMillis());
+        try {
+            scheduler.schedule(() -> {
+                if (queued.isDone() || closed.get()) {
+                    return;
+                }
+                try {
+                    settleStrandedPrepared(prepared, "dispatch_timeout",
+                            "Shared Workspace dispatch slot did not free in time");
+                } catch (RuntimeException | Error settleFailure) {
+                    queued.completeExceptionally(conflict("runtime_execution_conflict",
+                            "Shared Workspace dispatch slot did not free in time"));
+                    return;
+                }
+                queued.completeExceptionally(conflict("runtime_execution_conflict",
+                        "Shared Workspace dispatch slot did not free in time"));
+            }, remainingMillis, TimeUnit.MILLISECONDS);
+        } catch (RuntimeException | Error rejected) {
+            // The scheduler is shut down (broker closing): the reconcile's own
+            // completion path settles the row, and close() sweeps awaiting.
+        }
     }
 
     private void failBlockedByUnknown(ToolExecutionRecord prepared,
