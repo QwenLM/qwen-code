@@ -111,3 +111,21 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
 - [x] 本机真实语料 100 个最大冷会话（`2.54 GiB`）与 202 个混合活跃/归档会话 A/B 深度等价校验通过，并在本地用 `QWEN_ARTIFACT_SCAN_MIN_BYTES=0` 与 `QWEN_DISABLE_RUST_ARTIFACT_SCAN=1` 双模式实跑通过 `session-artifact-library.test.ts`（38 用例）。
 - [x] `.github/workflows/verify-session-scan-helper.yml` 已补充 `scan-artifacts` 跨平台自检（批扫、活跃链、`session_artifact_snapshot`、畸形/symlink/FIFO 回退、`--max-line-bytes` 与 `--max-retained-bytes`）并同步 `.github/workflows/.size-baseline`。
 - [x] `arm64-linux` 与 `arm64-darwin` 二进制已从 CI `Verify Session Scan helper` run `47752764938` 产物（`16030688028` / `16031346481`）同步并核验对齐合并后源码 SHA-256 `30f319575705`。
+
+## PR #19612 增量更新（Issue #19606）：融合 SIMD 校验、零分配行解析与 64 KiB 边界平价契约
+
+在不改动通信协议与 fail-closed 语义的前提下加速 `scan-artifacts`。原有的多遍通用成员解析被替换为单遍严格 RFC 8259 校验器，并与 RFC 3629 UTF-8 校验融合：按架构基线指令集实现换行与字符串扫描（x86-64 用 SSE2、小端 ARM64 用 NEON、其余平台用 8 字节 SWAR），常见键使用共享的 `ARTIFACT_KEY_*` 位掩码表、未知键复用溢出缓冲，重型非产物载荷用栈上 256 层容器栈跳过，连续 `ArtifactRecordArena` 消除每行 UUID 堆分配。产物记录直接以已校验字节（`Vec<u8>`）透传给写出端，不再保留第二遍整行 UTF-8 校验。有效对话链归并改用按规范索引下标的布尔数组替代重复字符串哈希集合，并在线性父链上跳过回溯查找。
+
+**读缓冲与边界契约。** `ARTIFACT_READ_BUF_SIZE` 由 `64 KiB` 提升到 `256 KiB`，但 `line_too_large` 仍须报出 Node 的 64 KiB `createReadStream` 会产生的字节数。`first_exceed_64k_boundary` / `exact_64k_line_too_large_measured` 依据文件绝对偏移还原该网格。以下三个常量必须一起移动，该设计契约现记录于此，而不再只存在于代码注释中：
+
+- Rust 侧 `ARTIFACT_JS_STREAM_CHUNK_BYTES`（`qwen-session-scan.rs`），由 `first_exceed_64k_boundary` 使用；
+- TypeScript 侧 `READ_CHUNK_SIZE`（`session-transcript-reader.ts`），现已导出并被产物扫描器以 `ARTIFACT_JS_STREAM_HIGH_WATER_MARK` 别名导入，使两条 TypeScript 通道不会各自漂移；
+- `readArtifactLibraryRecordsWithJs` 中传给 `handle.createReadStream` 的 `highWaterMark`，即上述同一个导入常量。
+
+只改其中之一，会让同一条超限物理行因应答通道不同而报出不同字节数。
+
+**批处理与预算。** 每工作线程的 `ArtifactScanScratch`（读缓冲、`pending` 尾行、未知键缓冲）在批内跨文件复用；`reset_for_next_file` 清空尾行，使正在追加、末条记录缺少换行的转录不会粘连到下一个文件。共享保留预算改为本地分批记账后再触碰全局原子量，消除跨核缓存行争用，同时保持延后重扫行为不变。
+
+**二进制重同步。** 本次改动再次移动了 Rust 源码摘要；四个随仓辅助程序（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）均经 `.github/workflows/verify-session-scan-helper.yml` 重新同步至源码 SHA-256 `bea655907476`。上文原始状态行与验收清单中引用的摘要（`30f319575705`）描述的是 PR #19318 落地时的状态，作为历史记录原样保留，不代表当前二进制。
+
+**验证。** 辅助程序校验工作流现在在全部原生 runner 上运行 Rust 单元测试（`matrix.rust_target == ''`），因此 ARM64 NEON 通道映射扫描会在 `arm64-linux` 与 `arm64-darwin` 上真实执行，而不再是编译后未被运行。本轮新增覆盖钉住了三条此前无守卫的路径，且每条都由「只有夹具在位时才变红」的变异确认：`parse_artifact_physical_line` 的转义已知键拒绝、`finalize_artifact_records` 的 `!has_dup_conv_uuid` 邻接快路径（无环链上的重复对话 UUID 不得选中挂在非活跃记录下的产物），以及由「首个文件末尾无换行的单工作线程多文件批扫」触达的跨文件 `pending.clear()` 重置。

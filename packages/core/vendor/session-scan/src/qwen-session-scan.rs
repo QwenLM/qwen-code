@@ -14818,6 +14818,58 @@ mod tests {
             ParsedArtifactLine::Fallback
         ));
 
+        // Escaped twin of a known key alongside its plain form: the required keys are all
+        // present in plain form, so only the `key_has_esc` guard can reject this line.
+        // Without it the escaped twin misses `artifact_known_key_bit` (raw-byte lookup),
+        // lands in `extra_keys`, and the record is accepted with the plain `type` — while
+        // JS decodes both keys and applies last-wins, diverging on role and retained size.
+        let escaped_known_twin = format!(
+            "{{\"uuid\":\"u1\",\"parentUuid\":null,\"sessionId\":\"{sid}\",\"type\":\"user\",\"\\u0074ype\":\"assistant\"}}"
+        );
+        assert!(matches!(
+            parse_artifact_physical_line(
+                escaped_known_twin.as_bytes(),
+                sid,
+                sid_u16,
+                false,
+                &mut extra,
+                &mut arena
+            ),
+            ParsedArtifactLine::Fallback
+        ));
+
+        // Duplicate unknown key inside the <= 16 linear-scan window (no HashSet upgrade).
+        let dup_extra_linear = format!(
+            "{{\"uuid\":\"u1\",\"parentUuid\":null,\"sessionId\":\"{sid}\",\"type\":\"user\",\"x1\":1,\"x2\":2,\"x1\":3}}"
+        );
+        assert!(matches!(
+            parse_artifact_physical_line(
+                dup_extra_linear.as_bytes(),
+                sid,
+                sid_u16,
+                false,
+                &mut extra,
+                &mut arena
+            ),
+            ParsedArtifactLine::Fallback
+        ));
+
+        // Escaped unknown key: same fail-closed rule applies to non-known keys.
+        let escaped_extra_key = format!(
+            "{{\"uuid\":\"u1\",\"parentUuid\":null,\"sessionId\":\"{sid}\",\"type\":\"user\",\"\\u00781\":1}}"
+        );
+        assert!(matches!(
+            parse_artifact_physical_line(
+                escaped_extra_key.as_bytes(),
+                sid,
+                sid_u16,
+                false,
+                &mut extra,
+                &mut arena
+            ),
+            ParsedArtifactLine::Fallback
+        ));
+
         let truncated = format!(
             "{{\"uuid\":\"u1\",\"parentUuid\":null,\"sessionId\":\"{sid}\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"executionId\":\"58"
         );
@@ -15006,6 +15058,53 @@ mod tests {
             finalize_artifact_records(collision, None),
             FileArtifactOutcome::Fallback
         ));
+
+        // 5. Duplicate conversation UUID on a clean (acyclic) chain: JS first-occurrence
+        // semantics canonicalize `v` to its first record, so `u1` stays inactive and the
+        // artifact hanging off it must NOT be selected. Without the `!has_dup_conv_uuid`
+        // guard on the adjacency shortcut the walk drifts onto the later duplicate `v`,
+        // activates `u1`, and wrongly selects the artifact.
+        let dup_clean_chain = make_arena(&[
+            ("v", None, ArtifactRecordRole::ConversationNonSystem, None),
+            (
+                "u1",
+                Some("v"),
+                ArtifactRecordRole::ConversationNonSystem,
+                None,
+            ),
+            (
+                "art",
+                Some("u1"),
+                ArtifactRecordRole::Artifact,
+                Some("{\"dup\":true}"),
+            ),
+            (
+                "v",
+                Some("u1"),
+                ArtifactRecordRole::ConversationNonSystem,
+                None,
+            ),
+            (
+                "w",
+                Some("v"),
+                ArtifactRecordRole::ConversationNonSystem,
+                None,
+            ),
+        ]);
+        match finalize_artifact_records(dup_clean_chain, None) {
+            FileArtifactOutcome::Ok {
+                artifact_parent_uuid,
+                artifact_records,
+                ..
+            } => {
+                assert_eq!(artifact_parent_uuid.as_deref(), Some("w"));
+                assert!(
+                    artifact_records.is_empty(),
+                    "duplicate-UUID clean chain must not select artifacts off inactive u1"
+                );
+            }
+            _ => panic!("expected Ok with empty artifacts for duplicate-UUID clean chain"),
+        }
     }
 
     #[test]

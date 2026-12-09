@@ -2439,6 +2439,78 @@ describe.skipIf(!hasRealBinary)(
       expect(rustMap.get(ids[8]!)?.status).toBe('error');
     });
 
+    it('reuses one batch worker scratch across files without gluing an unterminated tail into the next file', async () => {
+      const record = (id: string, uuid: string, parentUuid: string | null) =>
+        JSON.stringify({
+          uuid,
+          parentUuid,
+          sessionId: id,
+          cwd,
+          timestamp: STAMP,
+          version: '0.29.5',
+          type: 'user',
+        });
+
+      // Largest-first scheduling with `threads: 1` makes the order deterministic: the
+      // padded file is scanned first and leaves a complete-but-unterminated record in the
+      // worker's `pending` buffer; `reset_for_next_file` must clear it before the next file.
+      const tailId = randomUUID();
+      const tailFile = path.join(chatsDir, `${tailId}.jsonl`);
+      const tailPadding = record(tailId, 'pad', null).replace(
+        '"type":"user"',
+        `"type":"tool_result","message":{"role":"user","parts":[{"text":"${'p'.repeat(
+          4096,
+        )}"}]}`,
+      );
+      await fs.writeFile(
+        tailFile,
+        `${tailPadding}\n${record(tailId, 'u1', 'pad')}`,
+      );
+
+      const cleanId = randomUUID();
+      const cleanFile = path.join(chatsDir, `${cleanId}.jsonl`);
+      await fs.writeFile(
+        cleanFile,
+        `${record(cleanId, 'u1', null)}\n${record(cleanId, 'u2', 'u1')}\n`,
+      );
+
+      const targets = [];
+      for (const [id, filePath] of [
+        [tailId, tailFile],
+        [cleanId, cleanFile],
+      ] as const) {
+        const st = await fs.lstat(filePath);
+        targets.push({
+          key: filePath,
+          filePath,
+          expectedSessionId: id,
+          expectedSize: st.size,
+          expectedDev: st.dev,
+          expectedIno: st.ino,
+        });
+      }
+      expect(targets[0]!.expectedSize).toBeGreaterThan(
+        targets[1]!.expectedSize,
+      );
+
+      const raw = await scanSessionArtifactsBatchWithRust(targets, {
+        threads: 1,
+      });
+      expect(raw?.get(tailFile)?.status).toBe('ok');
+      expect(raw?.get(cleanFile)?.status).toBe('ok');
+      if (raw?.get(cleanFile)?.status === 'ok') {
+        expect(raw.get(cleanFile)).toMatchObject({
+          artifactParentUuid: 'u2',
+          artifactRecords: [],
+        });
+      }
+
+      for (const id of [tailId, cleanId]) {
+        const outcome = await assertSingleParity(id);
+        expect(outcome.ok).toBe(true);
+      }
+    });
+
     it('rejects oversized single-session files via SessionTranscriptTooLargeError without invoking Rust', async () => {
       const id = randomUUID();
       const filePath = path.join(chatsDir, `${id}.jsonl`);
