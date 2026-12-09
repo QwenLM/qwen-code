@@ -139,6 +139,7 @@ async function openFixture(
       turnCompleteEvent(admissionId, { id: 5, sessionId }),
     ],
   });
+  scenario.capabilities.features.push('session_attachments');
   const daemon = await installMockDaemon(page, scenario, { baseURL });
   let total = 55;
   let failed = false;
@@ -391,9 +392,83 @@ test('shows hook statistics with copy actions once the reply finishes', async ({
   await expect(hooks).toHaveCount(0);
   await expect(copy).toHaveCount(0);
 
-  await daemon.sendEvent(turnCompleteEvent(promptId, { id: 5, sessionId }));
+  await daemon.sendEvent({
+    ...thoughtTextEvent('Checking the result.', { id: 5 }),
+    promptId,
+  });
+  await expect(list.getByText(/^Thinking/)).toBeVisible();
+  await list.getByText(reply, { exact: true }).hover();
+  await expect(hooks).toHaveCount(0);
+  await expect(copy).toHaveCount(0);
+
+  await daemon.sendEvent(turnCompleteEvent(promptId, { id: 6, sessionId }));
   await expect(hooks).toBeVisible();
   await expect(copy).toBeVisible();
+});
+
+test('keeps completed hook statistics available during a later attachment upload', async ({
+  page,
+}, testInfo) => {
+  await openFixture(page, String(testInfo.project.use.baseURL));
+  const releaseUpload = Promise.withResolvers<void>();
+  await page.route(
+    (url) => url.pathname.endsWith('/attachments'),
+    async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback();
+        return;
+      }
+      await releaseUpload.promise;
+      await route.fulfill({
+        json: {
+          type: 'resource',
+          attachmentId: 'notes',
+          name: 'notes.txt',
+          mimeType: 'text/plain',
+          size: 5,
+        },
+      });
+    },
+  );
+
+  const list = page.locator('[data-web-shell-message-list]');
+  const reply = list.getByText('The reply is complete.', { exact: true });
+  const hook = list.getByRole('button', {
+    name: 'Hook statistics',
+    exact: true,
+  });
+  await reply.hover();
+  await expect(hook).toBeVisible();
+
+  const composer = page.locator('[data-web-shell-composer]');
+  const prompt = 'Read this new attachment.';
+  await composer.locator('.cm-content').fill(prompt);
+  await composer
+    .locator('input[type="file"]')
+    .first()
+    .setInputFiles({
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Notes'),
+    });
+  await expect(
+    composer.locator('[data-web-shell-composer-attachments]'),
+  ).toContainText('notes.txt');
+  try {
+    const upload = page.waitForRequest(
+      (request) =>
+        request.method() === 'POST' &&
+        new URL(request.url()).pathname.endsWith('/attachments'),
+    );
+    await composer.locator('[data-web-shell-composer-submit]').click();
+    await upload;
+    await expect(list.getByText(/^Processing/)).toBeVisible();
+    await expect(list.getByText(prompt, { exact: true })).toHaveCount(0);
+    await reply.hover();
+    await expect(hook).toBeVisible();
+  } finally {
+    releaseUpload.resolve();
+  }
 });
 
 test('prompt hook statistics stays clickable above message actions', async ({

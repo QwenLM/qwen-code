@@ -80,9 +80,22 @@ it('keeps turns independent and ignores injected messages as new turn heads', ()
   expect(turns.get('answer')?.recordId).toBe('record');
   expect(turns.get('next')?.recordId).toBe('next-record');
   expect([
-    ...collectHookStatisticsTurns(messages, 'session', true).keys(),
+    ...collectHookStatisticsTurns(messages, 'session', 'next').keys(),
   ]).toEqual(['answer']);
 });
+
+it.each([false, true])(
+  'hides the active answer while its turn is running (streaming: %s)',
+  (isStreaming) => {
+    expect(
+      collectHookStatisticsTurns(
+        [user, { ...answer, isStreaming }],
+        'session',
+        user.id,
+      ).size,
+    ).toBe(0);
+  },
+);
 
 it('does not take a message sent to another session as a turn', () => {
   const sent: Message = {
