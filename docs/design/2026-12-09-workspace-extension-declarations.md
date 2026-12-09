@@ -26,7 +26,7 @@ That global-only binding model leaves three practical gaps in day-to-day workflo
 - Preserve strict no-fallback semantics: a declared extension that is disabled or missing locally never falls back to a global primary install.
 - Support explicit user-consented installation of missing declared extensions via `qwen extensions sync` with `versionKey` integrity verification.
 - Observe changes to `<workspace>/.qwen/extensions.json` via runtime refresh without switching resources mid-turn.
-- Keep delivery small and reviewable by splitting implementation into three vertical PRs.
+- Keep delivery small and reviewable by splitting implementation into two vertical PRs.
 
 ### Non-Goals
 
@@ -67,7 +67,7 @@ Schema rules:
 - `source`: Strict non-secret allowlist covering `npm`, `github-release`, `git`, `archive-url`, `local`, and `link`. URLs with embedded userinfo/credentials, `snapshot` installs, and `credentialPersistence: "stored"` installs are rejected and stay host-local in `state.json`. For `link` and `local`, relative paths (e.g., `./tools/my-ext`) resolve against the workspace root so each Git worktree targets its own local tree.
 - `versionKey`: Exact deterministic locator produced by `computeVersionKey()`. Used with `getExtensionId()` to locate the exact cached artifact in `<QWEN_HOME>/extension-versions/`.
 - `enabled`: Optional boolean (default `true`). Setting `false` keeps the extension disabled for the workspace with no fallback to global primary.
-- `settings` (optional, Phase 3 / PR 3): Non-sensitive project default values only. Any key declared `sensitive: true` in `qwen-extension.json` is ignored with a warning. Precedence: `user extension settings < .qwen/extensions.json non-sensitive settings < host-local workspace-env override`.
+- `settings` (optional, PR 2): Non-sensitive project default values only. Any key declared `sensitive: true` in `qwen-extension.json` is ignored with a warning. Precedence: `user extension settings < .qwen/extensions.json non-sensitive settings < host-local workspace-env override`.
 
 ### Selection Precedence and Security Boundaries
 
@@ -87,16 +87,14 @@ Schema rules:
 - **Workspace toggle and uninstall (PR 2)**: When an extension is owned by `.qwen/extensions.json`, `enable` / `disable` updates `enabled` and `uninstall --scope workspace` removes its entry from `.qwen/extensions.json` without deleting the shared artifact.
 - **Explicit sync (PR 2)**: `qwen extensions sync` requires `isTrusted === true`, runs the standard consented install flow for each `missing` entry, and verifies that the installed artifact's computed `versionKey` / `extensionId` matches the declaration.
 - **Explicit prune (PR 2)**: `qwen extensions prune` remains manual and protects slots referenced by either `state.json` `workspaceOverrides` or the current workspace's `.qwen/extensions.json`. No global workspace registry or automatic GC is introduced; if a cached slot referenced only by another directory is explicitly pruned, reopening that directory surfaces a `missing` diagnostic recoverable via `qwen extensions sync`.
-- **Live refresh and mid-turn pinning (PR 3)**: `ExtensionFileWatcher` watches `<workspace>/.qwen/extensions.json` (`followSymlinks: false`) and marks `ExtensionRefreshState` stale on changes, reusing existing turn-boundary refresh pinning.
+- **Live refresh and mid-turn pinning (PR 2)**: `ExtensionFileWatcher` watches `<workspace>/.qwen/extensions.json` (`followSymlinks: false`) and marks `ExtensionRefreshState` stale on changes, reusing existing turn-boundary refresh pinning.
 
 ## Vertical Phased Delivery Plan
 
 1. **PR 1 — Design Docs + Manifest Module + Read-Only Selection Precedence (`packages/core`)**:
    - Add bilingual design docs, `workspace-extension-manifest.ts` (schema validation, symlink-confined read/atomic write, deterministic ID resolution), and wire read-only manifest selection, `missing`/`invalid_manifest` diagnostics, and source fingerprinting into `ExtensionManager`.
-2. **PR 2 — CLI Write Path + `qwen extensions sync` + Prune Awareness (`packages/core` + `packages/cli`)**:
-   - Route workspace-scoped `install`/`link`/`enable`/`disable`/`uninstall` writes to `.qwen/extensions.json` (with `--local-only` and credentialed fallback), add `qwen extensions sync`, display `missing` declarations in `list`, and honor current workspace declarations during `prune`.
-3. **PR 3 — Live File Watcher Refresh + Optional Non-Sensitive Default Settings (`packages/cli` + `packages/core`)**:
-   - Watch `<workspace>/.qwen/extensions.json` in `ExtensionFileWatcher` and layer optional non-sensitive `settings` defaults beneath host-local `workspace-env/` overrides.
+2. **PR 2 — CLI Write Path + `qwen extensions sync` + Watcher & Non-Sensitive Defaults (`packages/core` + `packages/cli`)**:
+   - Route workspace-scoped `install`/`link`/`enable`/`disable`/`uninstall` writes to `.qwen/extensions.json` (with `--local-only` and credentialed fallback), add `qwen extensions sync`, display `missing` declarations in `list`, protect current workspace declarations during `prune`, watch `<workspace>/.qwen/extensions.json` in `ExtensionFileWatcher`, and layer non-sensitive `settings` defaults beneath host-local `workspace-env/` overrides.
 
 ## Constraints and Risks
 
@@ -110,4 +108,4 @@ Schema rules:
 2. **No-fallback on disabled or missing**: Setting `enabled: false` or pointing `.qwen/extensions.json` at an uninstalled `versionKey` hides global `foo@1.0.0` and, for missing artifacts, reports an actionable `missing` diagnostic.
 3. **Fail-closed trust and symlink confinement**: Untrusted workspaces ignore `.qwen/extensions.json`; symlinks escaping the workspace root are rejected.
 4. **Source change detection**: Editing `<workspace>/.qwen/extensions.json` causes `refreshCacheIfSourcesChanged()` to reload selection state.
-5. **PR 2 & PR 3 criteria**: Explicit `qwen extensions sync` installs missing declarations with consent and `versionKey` verification; failed declaration writes preserve prior selection; watcher updates take effect at turn boundaries without mutating an in-flight turn.
+5. **PR 2 criteria**: Explicit `qwen extensions sync` installs missing declarations with consent and `versionKey` verification; failed declaration writes preserve prior selection; watcher updates take effect at turn boundaries without mutating an in-flight turn; non-sensitive project `settings` defaults apply below host-local workspace overrides while ignoring `sensitive: true` keys.

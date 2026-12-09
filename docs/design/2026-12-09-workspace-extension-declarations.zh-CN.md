@@ -26,7 +26,7 @@
 - 保持严格不回退语义：声明为禁用或本机缺失产物的扩展绝不静默回退到全局主安装。
 - 提供显式用户授权的 `qwen extensions sync` 命令安装缺失声明，并校验实际安装产物的 `versionKey` 一致性。
 - 通过运行时刷新感知 `<workspace>/.qwen/extensions.json` 变更，同时保证进行中的 Turn 不中途切换资源版本。
-- 拆分为三个垂直小 PR 交付，控制单 PR 规模与评审收敛成本。
+- 拆分为两个垂直小 PR 交付，控制单 PR 规模与评审收敛成本。
 
 ### 非目标
 
@@ -67,7 +67,7 @@ Schema 规则：
 - `source`：严格非敏感白名单，仅允许 `npm`、`github-release`、`git`、`archive-url`、`local` 与 `link`。含内嵌凭据（userinfo）的 URL、`snapshot` 安装以及 `credentialPersistence: "stored"` 安装一律拒绝写入声明，继续保留在本机 `state.json`。对于 `link` 和 `local`，支持相对工作区路径（如 `./tools/my-ext`），以便每个 Git Worktree 自动指向各自目录树。
 - `versionKey`：直接采用 `computeVersionKey()` 产出的确定性版本键，结合 `getExtensionId()` 在 `<QWEN_HOME>/extension-versions/` 中精确定位共享产物。
 - `enabled`：可选布尔值（默认 `true`）。设为 `false` 时在该工作区禁用该扩展，且不回退到全局主安装。
-- `settings`（可选，PR 3）：仅限非敏感项目级默认配置；若某配置在 `qwen-extension.json` 中声明了 `sensitive: true`，加载时直接忽略并打警告。优先级为：`用户级扩展设置 < .qwen/extensions.json 非敏感设置 < 本机 workspace-env 覆盖`。
+- `settings`（可选，PR 2）：仅限非敏感项目级默认配置；若某配置在 `qwen-extension.json` 中声明了 `sensitive: true`，加载时直接忽略并打警告。优先级为：`用户级扩展设置 < .qwen/extensions.json 非敏感设置 < 本机 workspace-env 覆盖`。
 
 ### 选择优先级与安全边界
 
@@ -87,16 +87,14 @@ Schema 规则：
 - **工作区启停与卸载（PR 2）**：扩展由 `.qwen/extensions.json` 持有时，`enable` / `disable` 更新其 `enabled` 字段，`uninstall --scope workspace` 移除对应声明条目，但不删除本机共享产物。
 - **显式同步（PR 2）**：`qwen extensions sync` 要求 `isTrusted === true`，对每个 `missing` 声明走标准授权安装流程，并校验安装后算出的 `versionKey` / `extensionId` 与声明一致。
 - **显式清理（PR 2）**：`qwen extensions prune` 保持手动触发，同时保护 `state.json` 的 `workspaceOverrides` 与当前工作区 `.qwen/extensions.json` 引用的版本槽。不引入全局工作区注册表或自动 GC；即使其他目录仅靠声明引用的缓存被手动 `prune`，回到该目录后也会明确进入 `missing` 状态，通过 `qwen extensions sync` 即可无损恢复，绝不静默回退。
-- **热刷新与 Turn 内锁定（PR 3）**：`ExtensionFileWatcher` 监听 `<workspace>/.qwen/extensions.json`（`followSymlinks: false`），文件变更时标记 `ExtensionRefreshState` 过期，直接复用现有 Turn 边界刷新锁定机制。
+- **热刷新与 Turn 内锁定（PR 2）**：`ExtensionFileWatcher` 监听 `<workspace>/.qwen/extensions.json`（`followSymlinks: false`），文件变更时标记 `ExtensionRefreshState` 过期，直接复用现有 Turn 边界刷新锁定机制。
 
 ## 垂直分 PR 交付计划
 
 1. **PR 1 — 双语设计文档 + 声明解析模块 + 只读选版优先级（`packages/core`）**：
    - 新增中英文设计文档、`workspace-extension-manifest.ts`（Schema 校验、防 symlink 逃逸读写、确定性 ID 推导），并将只读声明选版、`missing`/`invalid_manifest` 诊断与来源指纹接入 `ExtensionManager`。
-2. **PR 2 — CLI 写路径 + `qwen extensions sync` + `prune` 感知（`packages/core` + `packages/cli`）**：
-   - 将工作区级 `install`/`link`/`enable`/`disable`/`uninstall` 接入 `.qwen/extensions.json` 写入（保留 `--local-only` 与私有凭据本机回退），新增 `qwen extensions sync`，在 `list` 展示 `missing` 声明，并让 `prune` 保护当前工作区声明。
-3. **PR 3 — 文件监听热刷新 + 可选非敏感默认设置层（`packages/cli` + `packages/core`）**：
-   - 在 `ExtensionFileWatcher` 中监听 `<workspace>/.qwen/extensions.json`，并将可选非敏感 `settings` 默认值叠加在本机 `workspace-env/` 覆盖之下。
+2. **PR 2 — CLI 写路径 + `qwen extensions sync` + 热刷新与非敏感默认配置（`packages/core` + `packages/cli`）**：
+   - 将工作区级 `install`/`link`/`enable`/`disable`/`uninstall` 接入 `.qwen/extensions.json` 写入（保留 `--local-only` 与私有凭据本机回退），新增 `qwen extensions sync`，在 `list` 展示 `missing` 声明，在 `prune` 中保护当前工作区声明，在 `ExtensionFileWatcher` 中监听 `<workspace>/.qwen/extensions.json`，并将非敏感 `settings` 默认值叠加在本机 `workspace-env/` 覆盖之下。
 
 ## 约束与风险
 
@@ -110,4 +108,4 @@ Schema 规则：
 2. **禁用或缺失不回退**：在 `.qwen/extensions.json` 中设置 `enabled: false` 或指向本机不存在的 `versionKey`，确认遮蔽全局 `foo@1.0.0` 且缺失场景输出可操作的 `missing` 诊断。
 3. **Fail-Closed 信任与符号链接防逃逸**：不可信工作区完全忽略 `.qwen/extensions.json`；指向工作区外的符号链接被拒绝。
 4. **变更指纹感知**：修改 `<workspace>/.qwen/extensions.json` 后 `refreshCacheIfSourcesChanged()` 返回变更并重新加载选版。
-5. **PR 2 与 PR 3 验收**：显式 `qwen extensions sync` 经用户确认并校验 `versionKey` 后安装缺失声明；声明写入失败保留原选版；文件监听触发的刷新在 Turn 边界生效，不干扰进行中的 Turn。
+5. **PR 2 验收**：显式 `qwen extensions sync` 经用户确认并校验 `versionKey` 后安装缺失声明；声明写入失败保留原选版；文件监听触发的刷新在 Turn 边界生效，不干扰进行中的 Turn；非敏感项目 `settings` 默认值生效在本机工作区覆盖之下并忽略 `sensitive: true` 项。

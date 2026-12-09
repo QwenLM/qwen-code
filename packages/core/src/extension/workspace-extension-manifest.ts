@@ -374,3 +374,247 @@ export function resolveDeclaredInstallMetadata(
     versionKey: declaration.versionKey,
   };
 }
+
+function relativizeLocalSource(
+  rawSource: string,
+  workspaceDir: string,
+): string {
+  const canonicalWs = canonicalizeWorkspacePath(workspaceDir);
+  const canonicalSrc = canonicalizeWorkspacePath(rawSource);
+  const relative = path.relative(canonicalWs, canonicalSrc);
+  if (
+    relative &&
+    !relative.startsWith(`..${path.sep}`) &&
+    relative !== '..' &&
+    !path.isAbsolute(relative)
+  ) {
+    const normalized = relative.split(path.sep).join('/');
+    return normalized.startsWith('./') ? normalized : `./${normalized}`;
+  }
+  return rawSource;
+}
+
+/**
+ * Builds a portable, secret-free workspace declaration from resolved install
+ * metadata. Returns `null` for credentialed (`stored`/`snapshot`) installs or
+ * installs without a deterministic `versionKey`.
+ */
+export function buildWorkspaceExtensionDeclaration(
+  installMetadata: ExtensionInstallMetadata,
+  workspaceDir: string,
+  options?: { enabled?: boolean; settings?: Record<string, string> },
+): WorkspaceExtensionDeclaration | null {
+  if (
+    !installMetadata.versionKey ||
+    installMetadata.type === 'snapshot' ||
+    installMetadata.credentialPersistence === 'stored' ||
+    !ALLOWED_SOURCE_TYPES.has(
+      installMetadata.type as WorkspaceExtensionSourceType,
+    )
+  ) {
+    return null;
+  }
+  if (
+    hasEmbeddedUrlCredentials(installMetadata.source) ||
+    (installMetadata.registryUrl &&
+      hasEmbeddedUrlCredentials(installMetadata.registryUrl))
+  ) {
+    return null;
+  }
+  const sourceValue =
+    installMetadata.type === 'link' || installMetadata.type === 'local'
+      ? relativizeLocalSource(installMetadata.source, workspaceDir)
+      : installMetadata.source;
+  const source: WorkspaceExtensionDeclaredSource = {
+    type: installMetadata.type as WorkspaceExtensionSourceType,
+    source: sourceValue,
+    ...(installMetadata.ref ? { ref: installMetadata.ref } : {}),
+    ...(installMetadata.gitCommit
+      ? { gitCommit: installMetadata.gitCommit }
+      : {}),
+    ...(installMetadata.releaseTag
+      ? { releaseTag: installMetadata.releaseTag }
+      : {}),
+    ...(installMetadata.registryUrl
+      ? { registryUrl: installMetadata.registryUrl }
+      : {}),
+    ...(installMetadata.pluginName
+      ? { pluginName: installMetadata.pluginName }
+      : {}),
+  };
+  return {
+    source,
+    versionKey: installMetadata.versionKey,
+    enabled: options?.enabled ?? true,
+    ...(options?.settings && Object.keys(options.settings).length > 0
+      ? { settings: options.settings }
+      : {}),
+  };
+}
+
+export async function upsertWorkspaceExtensionDeclaration(
+  workspaceDir: string,
+  name: string,
+  declaration: WorkspaceExtensionDeclaration,
+): Promise<WorkspaceExtensionsManifest> {
+  const existing = readWorkspaceExtensionsManifest(workspaceDir);
+  if (existing.error) {
+    throw new Error(`Cannot update ${existing.filePath}: ${existing.error}`);
+  }
+  const extensions: Record<string, WorkspaceExtensionDeclaration> = {
+    ...(existing.manifest?.extensions ?? {}),
+  };
+  const previous = findWorkspaceExtensionDeclaration(existing.manifest, name);
+  const preservedSettings =
+    declaration.settings ?? previous?.declaration.settings;
+  if (previous && previous.name !== name) {
+    delete extensions[previous.name];
+  }
+  extensions[name] = {
+    ...declaration,
+    ...(preservedSettings ? { settings: preservedSettings } : {}),
+  };
+  const next: WorkspaceExtensionsManifest = {
+    version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
+    extensions,
+  };
+  await writeWorkspaceExtensionsManifest(workspaceDir, next);
+  return next;
+}
+
+export async function setWorkspaceExtensionDeclarationEnabled(
+  workspaceDir: string,
+  name: string,
+  enabled: boolean,
+): Promise<WorkspaceExtensionsManifest | null> {
+  const existing = readWorkspaceExtensionsManifest(workspaceDir);
+  if (existing.error) {
+    throw new Error(`Cannot update ${existing.filePath}: ${existing.error}`);
+  }
+  const found = findWorkspaceExtensionDeclaration(existing.manifest, name);
+  if (!found || !existing.manifest) {
+    return null;
+  }
+  const next: WorkspaceExtensionsManifest = {
+    version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
+    extensions: {
+      ...existing.manifest.extensions,
+      [found.name]: {
+        ...found.declaration,
+        enabled,
+      },
+    },
+  };
+  await writeWorkspaceExtensionsManifest(workspaceDir, next);
+  return next;
+}
+
+export async function removeWorkspaceExtensionDeclaration(
+  workspaceDir: string,
+  name: string,
+): Promise<{
+  removed: boolean;
+  name?: string;
+  declaration?: WorkspaceExtensionDeclaration;
+  manifest: WorkspaceExtensionsManifest | null;
+}> {
+  const existing = readWorkspaceExtensionsManifest(workspaceDir);
+  if (existing.error) {
+    throw new Error(`Cannot update ${existing.filePath}: ${existing.error}`);
+  }
+  const found = findWorkspaceExtensionDeclaration(existing.manifest, name);
+  if (!found || !existing.manifest) {
+    return { removed: false, manifest: existing.manifest };
+  }
+  const nextExtensions = { ...existing.manifest.extensions };
+  delete nextExtensions[found.name];
+  const next: WorkspaceExtensionsManifest = {
+    version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
+    extensions: nextExtensions,
+  };
+  await writeWorkspaceExtensionsManifest(workspaceDir, next);
+  return {
+    removed: true,
+    name: found.name,
+    declaration: found.declaration,
+    manifest: next,
+  };
+}
+
+export function collectDeclaredExtensionIds(
+  manifest: WorkspaceExtensionsManifest | null,
+  resolveId: (
+    name: string,
+    declaration: WorkspaceExtensionDeclaration,
+  ) => string,
+): Set<string> {
+  const ids = new Set<string>();
+  if (!manifest) return ids;
+  for (const [name, declaration] of Object.entries(manifest.extensions)) {
+    ids.add(resolveId(name, declaration));
+  }
+  return ids;
+}
+
+export function collectWorkspaceManifestDiagnostics(
+  manifest: WorkspaceExtensionsManifest | null,
+  manifestError: string | undefined,
+  loadedIds: ReadonlySet<string>,
+  resolveId: (
+    name: string,
+    declaration: WorkspaceExtensionDeclaration,
+  ) => string,
+): WorkspaceExtensionDiagnostic[] {
+  const diagnostics: WorkspaceExtensionDiagnostic[] = [];
+  if (manifestError) {
+    diagnostics.push({ kind: 'invalid_manifest', message: manifestError });
+  }
+  if (!manifest) return diagnostics;
+  for (const [name, declaration] of Object.entries(manifest.extensions)) {
+    if (declaration.enabled === false) continue;
+    const expectedExtensionId = resolveId(name, declaration);
+    if (!loadedIds.has(expectedExtensionId)) {
+      diagnostics.push({
+        kind: 'missing',
+        name,
+        expectedExtensionId,
+        source: declaration.source,
+        versionKey: declaration.versionKey,
+        message: `Extension "${name}" is declared in .qwen/extensions.json but not installed locally. Run "qwen extensions sync" to install.`,
+      });
+    }
+  }
+  return diagnostics;
+}
+
+export function resolveWorkspaceCommitDeclaration(
+  allowDeclaration: boolean,
+  installMetadata: ExtensionInstallMetadata,
+  initialActivation:
+    | { scope: 'user' }
+    | { scope: 'workspace'; workspacePath: string; declarationOwned?: boolean },
+): {
+  declaration: WorkspaceExtensionDeclaration | null;
+  commitActivation:
+    | { scope: 'user' }
+    | { scope: 'workspace'; workspacePath: string; declarationOwned?: boolean };
+} {
+  const declaration =
+    allowDeclaration &&
+    initialActivation.scope === 'workspace' &&
+    initialActivation.declarationOwned
+      ? buildWorkspaceExtensionDeclaration(
+          installMetadata,
+          initialActivation.workspacePath,
+        )
+      : null;
+  const commitActivation =
+    initialActivation.scope === 'workspace'
+      ? {
+          scope: 'workspace' as const,
+          workspacePath: initialActivation.workspacePath,
+          ...(declaration ? { declarationOwned: true } : {}),
+        }
+      : { scope: 'user' as const };
+  return { declaration, commitActivation };
+}

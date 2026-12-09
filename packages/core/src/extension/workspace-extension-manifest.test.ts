@@ -11,7 +11,13 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExtensionStore } from './extension-store.js';
 import {
+  ExtensionSettingScope,
+  getEnvContents,
+  updateSetting,
+} from './extensionSettings.js';
+import {
   ExtensionManager,
+  SettingScope,
   resolveDeclaredExtensionId,
 } from './extensionManager.js';
 import {
@@ -372,5 +378,236 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(mgrUntrusted.getWorkspaceExtensionDiagnostics()).toEqual([]);
     expect(mgrUntrusted.getLoadedExtensions()).toHaveLength(1);
     expect(mgrUntrusted.getLoadedExtensions()[0]!.id).toBe(v1.id);
+  });
+
+  it('writes declaration-owned installs to .qwen/extensions.json, toggles/uninstalls without touching global state.json, and protects slots during prune', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
+
+    const mgr = await makeManager(wsMain, true);
+    const installed = await mgr.installExtension(
+      { type: 'local', source: srcV2 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+
+    // Artifact committed into shared store with empty global workspaceOverrides.
+    const snapshot = await mgr.getExtensionStoreSnapshot();
+    expect(snapshot.extensions[installed.id]?.versionSlot).toBeDefined();
+    expect(snapshot.extensions[installed.id]?.workspaceOverrides).toEqual({});
+
+    // Declaration landed in .qwen/extensions.json.
+    const manifest = readWorkspaceExtensionsManifest(wsMain).manifest;
+    expect(manifest?.extensions['foo']?.versionKey).toBe(
+      installed.installMetadata?.versionKey,
+    );
+    expect(manifest?.extensions['foo']?.enabled).toBe(true);
+
+    // Prune protects slots referenced by current workspace's .qwen/extensions.json.
+    const pruneProtected = await mgr.pruneUnusedVersions({ dryRun: true });
+    expect(pruneProtected.pruned).toEqual([]);
+
+    // Disable & re-enable update .qwen/extensions.json directly.
+    await mgr.disableExtension('foo', SettingScope.Workspace, wsMain);
+    expect(
+      readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['foo']
+        ?.enabled,
+    ).toBe(false);
+    expect(mgr.getLoadedExtensions()[0]!.isActive).toBe(false);
+
+    await mgr.enableExtension('foo', SettingScope.Workspace, wsMain);
+    expect(
+      readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['foo']
+        ?.enabled,
+    ).toBe(true);
+    expect(mgr.getLoadedExtensions()[0]!.isActive).toBe(true);
+
+    // Uninstall removes only the workspace declaration, retaining the shared artifact.
+    await mgr.uninstallExtension('foo', false, wsMain);
+    expect(
+      readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['foo'],
+    ).toBeUndefined();
+    expect(
+      (await mgr.getExtensionStoreSnapshot()).extensions[installed.id],
+    ).toBeDefined();
+
+    // Once removed from .qwen/extensions.json, explicit prune reclaims the unused slot.
+    const pruneReclaimed = await mgr.pruneUnusedVersions();
+    expect(pruneReclaimed.pruned.map((item) => item.id)).toEqual([
+      installed.id,
+    ]);
+  });
+
+  it('syncWorkspaceExtensions installs missing declarations with integrity verification and rejects untrusted workspaces', async () => {
+    const { sourcesDir, wsMain, wsWorktree, makeManager } =
+      await setupHarness();
+    const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
+
+    // Compute exact versionKey by installing once in wsMain, then pruning so the
+    // shared store no longer has the artifact before wsWorktree runs sync.
+    const mgrMain = await makeManager(wsMain, true);
+    const installed = await mgrMain.installExtension(
+      { type: 'local', source: srcV2 },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+    const versionKey = installed.installMetadata!.versionKey!;
+    await mgrMain.uninstallExtension('foo', false, wsMain);
+    await mgrMain.pruneUnusedVersions();
+
+    await writeWorkspaceExtensionsManifest(wsWorktree, {
+      version: 1,
+      extensions: {
+        foo: {
+          source: { type: 'local', source: srcV2 },
+          versionKey,
+          enabled: true,
+        },
+      },
+    });
+
+    // Fail closed when untrusted.
+    const mgrUntrusted = await makeManager(wsWorktree, false);
+    await expect(mgrUntrusted.syncWorkspaceExtensions()).rejects.toThrow(
+      /untrusted workspace/i,
+    );
+
+    // Sync installs missing artifact without rewriting .qwen/extensions.json.
+    const mgrWorktree = await makeManager(wsWorktree, true);
+    expect(mgrWorktree.getWorkspaceExtensionDiagnostics()).toHaveLength(1);
+    const synced = await mgrWorktree.syncWorkspaceExtensions();
+    expect(synced.installed.map((ext) => ext.id)).toEqual([installed.id]);
+    expect(mgrWorktree.getWorkspaceExtensionDiagnostics()).toEqual([]);
+    expect(mgrWorktree.getLoadedExtensions()[0]!.id).toBe(installed.id);
+
+    // Tampering with source content causes integrity mismatch on sync.
+    await mgrWorktree.uninstallExtension('foo', false, wsWorktree);
+    await mgrWorktree.pruneUnusedVersions();
+    await fs.writeFile(path.join(srcV2, 'tampered.txt'), 'changed');
+    await writeWorkspaceExtensionsManifest(wsWorktree, {
+      version: 1,
+      extensions: {
+        foo: {
+          source: { type: 'local', source: srcV2 },
+          versionKey,
+          enabled: true,
+        },
+      },
+    });
+    await expect(mgrWorktree.syncWorkspaceExtensions()).rejects.toThrow(
+      /Integrity mismatch/,
+    );
+  });
+
+  it('layers non-sensitive .qwen/extensions.json settings between user and host workspace overrides while ignoring sensitive keys', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const src = path.join(sourcesDir, 'cfg-ext');
+    await fs.mkdir(src, { recursive: true });
+    await fs.writeFile(
+      path.join(src, 'qwen-extension.json'),
+      JSON.stringify({
+        name: 'cfg-ext',
+        version: '1.0.0',
+        settings: [
+          {
+            name: 'Base URL',
+            description: 'API base',
+            envVar: 'API_BASE_URL',
+            sensitive: false,
+          },
+          {
+            name: 'Mode',
+            description: 'Mode',
+            envVar: 'MODE',
+            sensitive: false,
+          },
+          {
+            name: 'Secret',
+            description: 'Token',
+            envVar: 'API_TOKEN',
+            sensitive: true,
+          },
+        ],
+      }),
+    );
+
+    const mgr = await makeManager(wsMain, true);
+    const installed = await mgr.installExtension(
+      { type: 'local', source: src },
+      undefined,
+      async (setting) => `prompted-${setting.envVar}`,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+
+    await writeWorkspaceExtensionsManifest(wsMain, {
+      version: 1,
+      extensions: {
+        'cfg-ext': {
+          source: { type: 'local', source: src },
+          versionKey: installed.installMetadata!.versionKey!,
+          enabled: true,
+          settings: {
+            API_BASE_URL: 'https://project.example.com',
+            MODE: 'project-mode',
+            API_TOKEN: 'leaked-in-repo',
+          },
+        },
+      },
+    });
+    await mgr.refreshCache();
+    const ext = mgr.getLoadedExtensions()[0]!;
+    const pathOpts = mgr.getExtensionSettingsPathOptions(ext, wsMain);
+
+    // Clear workspace env from initial install prompt so we observe pure layering.
+    if (pathOpts.workspaceEnvFilePath) {
+      await fs.rm(pathOpts.workspaceEnvFilePath, { force: true });
+    }
+    await updateSetting(
+      ext.config,
+      ext.id,
+      'API_BASE_URL',
+      async () => 'https://user.example.com',
+      ExtensionSettingScope.USER,
+      pathOpts,
+    );
+    await updateSetting(
+      ext.config,
+      ext.id,
+      'MODE',
+      async () => 'host-workspace-override',
+      ExtensionSettingScope.WORKSPACE,
+      pathOpts,
+    );
+
+    const env = await getEnvContents(ext.config, ext.id, pathOpts);
+    // Project default beats user setting.
+    expect(env['API_BASE_URL']).toBe('https://project.example.com');
+    // Host-local workspace override beats project default.
+    expect(env['MODE']).toBe('host-workspace-override');
+    // Sensitive key declared in .qwen/extensions.json is never applied.
+    expect(env['API_TOKEN']).not.toBe('leaked-in-repo');
   });
 });

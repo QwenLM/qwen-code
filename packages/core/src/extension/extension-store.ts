@@ -152,6 +152,7 @@ export interface PrunedExtensionVersion {
 export interface PruneUnusedVersionsOptions {
   dryRun?: boolean;
   pruneMissingWorkspaces?: boolean;
+  protectedIds?: ReadonlySet<string>;
   uninstall?: { identity: ExtensionIdentity; workspacePath: string };
 }
 
@@ -185,7 +186,16 @@ function isStoreName(name: string): boolean {
 
 export type InitialExtensionActivation =
   | { scope: 'user' }
-  | { scope: 'workspace'; workspacePath: string };
+  | {
+      scope: 'workspace';
+      workspacePath: string;
+      /**
+       * When true, the workspace's selection is owned by its folder manifest
+       * (`.qwen/extensions.json`), so the global store commits/reuses the
+       * artifact without recording a path-keyed `workspaceOverrides` entry.
+       */
+      declarationOwned?: boolean;
+    };
 
 export interface CommitExtensionArtifactInput {
   operation: 'install' | 'update' | 'uninstall';
@@ -1508,9 +1518,12 @@ export class ExtensionStore {
         throw new Error('install requires a staging directory.');
       }
       if (isIdempotentReuse) {
+        const initial = input.initialActivation!;
+        if (initial.scope === 'workspace' && initial.declarationOwned) {
+          return snapshot;
+        }
         const targetSnapshot = structuredClone(snapshot);
         const policy = targetSnapshot.extensions[input.identity.id]!;
-        const initial = input.initialActivation!;
         if (initial.scope === 'workspace') {
           const canonicalWs = canonicalizeWorkspacePath(initial.workspacePath);
           this.setWorkspacePolicyActivation(
@@ -1636,12 +1649,14 @@ export class ExtensionStore {
             policy.versionSlot = versionSlot;
             const initial = input.initialActivation!;
             if (initial.scope === 'workspace') {
-              this.setWorkspacePolicyActivation(
-                targetSnapshot,
-                policy,
-                canonicalizeWorkspacePath(initial.workspacePath),
-                'enabled',
-              );
+              if (!initial.declarationOwned) {
+                this.setWorkspacePolicyActivation(
+                  targetSnapshot,
+                  policy,
+                  canonicalizeWorkspacePath(initial.workspacePath),
+                  'enabled',
+                );
+              }
             } else {
               assertPrimaryActivation(policy);
             }
@@ -1665,12 +1680,14 @@ export class ExtensionStore {
             ...(rules.length > 0 ? { legacyPathRules: [...rules] } : {}),
           };
           if (initial.scope === 'workspace') {
-            this.setWorkspacePolicyActivation(
-              targetSnapshot,
-              targetSnapshot.extensions[input.identity.id]!,
-              canonicalizeWorkspacePath(initial.workspacePath),
-              'enabled',
-            );
+            if (!initial.declarationOwned) {
+              this.setWorkspacePolicyActivation(
+                targetSnapshot,
+                targetSnapshot.extensions[input.identity.id]!,
+                canonicalizeWorkspacePath(initial.workspacePath),
+                'enabled',
+              );
+            }
           } else {
             assertPrimaryActivation(
               targetSnapshot.extensions[input.identity.id]!,
@@ -2072,6 +2089,7 @@ export class ExtensionStore {
       for (const [id, policy] of Object.entries(targetSnapshot.extensions)) {
         if (uninstall) continue;
         if (!policy.versionSlot || policy.declarationOnly) continue;
+        if (options.protectedIds?.has(id)) continue;
         const hasWorkspaceRefs =
           Object.keys(policy.workspaceOverrides).length > 0;
         const hasSkillWorkspaceRefs = Object.values(

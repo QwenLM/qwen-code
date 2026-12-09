@@ -1,0 +1,114 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+  type MockInstance,
+} from 'vitest';
+import { handleSync } from './sync.js';
+import { loadSettings } from '../../config/settings.js';
+import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+
+const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
+const mockWriteStderrLine = vi.hoisted(() => vi.fn());
+
+vi.mock('../../utils/stdioHelpers.js', () => ({
+  writeStdoutLine: mockWriteStdoutLine,
+  writeStderrLine: mockWriteStderrLine,
+}));
+
+vi.mock('../../config/settings.js', () => ({
+  loadSettings: vi.fn(),
+}));
+
+vi.mock('../../config/trustedFolders.js', () => ({
+  isWorkspaceTrusted: vi.fn(),
+}));
+
+vi.mock('@qwen-code/qwen-code-core/extension/extensionManager.js', () => ({
+  ExtensionManager: vi.fn(),
+}));
+
+vi.mock('@qwen-code/qwen-code-core/telemetry/config.js', () => ({
+  resolveExtensionTelemetryProxy: vi.fn(() => undefined),
+  resolveUsageStatisticsEnabled: vi.fn(() => false),
+}));
+
+vi.mock('../../i18n/index.js', () => ({
+  getCurrentLanguage: () => 'en',
+  t: (text: string, params?: Record<string, string>) =>
+    params
+      ? Object.entries(params).reduce(
+          (acc, [key, value]) => acc.replace(`{{${key}}}`, value),
+          text,
+        )
+      : text,
+}));
+
+describe('extensions sync command', () => {
+  const mockedLoadSettings = loadSettings as Mock;
+  const mockedIsWorkspaceTrusted = isWorkspaceTrusted as Mock;
+  const MockedExtensionManager = ExtensionManager as unknown as Mock;
+  let mockSyncWorkspaceExtensions: Mock;
+  let exitSpy: MockInstance;
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mockWriteStdoutLine.mockClear();
+    mockWriteStderrLine.mockClear();
+    mockSyncWorkspaceExtensions = vi.fn().mockResolvedValue({
+      installed: [],
+      alreadyPresent: [],
+    });
+    MockedExtensionManager.mockImplementation(() => ({
+      syncWorkspaceExtensions: mockSyncWorkspaceExtensions,
+    }));
+    mockedLoadSettings.mockReturnValue({ merged: {} });
+    mockedIsWorkspaceTrusted.mockReturnValue({ isTrusted: true });
+    exitSpy = vi
+      .spyOn(process, 'exit')
+      .mockImplementation(() => undefined as never);
+  });
+
+  it.each([false, undefined])(
+    'fails closed when workspace trust is %s',
+    async (isTrusted) => {
+      mockedIsWorkspaceTrusted.mockReturnValue({ isTrusted });
+
+      await handleSync({ consent: true });
+
+      expect(MockedExtensionManager).not.toHaveBeenCalled();
+      expect(mockWriteStderrLine).toHaveBeenCalledWith(
+        expect.stringMatching(/untrusted workspace/i),
+      );
+      expect(exitSpy).toHaveBeenCalledWith(1);
+    },
+  );
+
+  it('syncs declared workspace extensions in a trusted workspace', async () => {
+    mockSyncWorkspaceExtensions.mockResolvedValue({
+      installed: [{ name: 'my-ext', version: '2.0.0' }],
+      alreadyPresent: [],
+    });
+
+    await handleSync({ consent: true });
+
+    expect(MockedExtensionManager).toHaveBeenCalledWith(
+      expect.objectContaining({ isWorkspaceTrusted: true }),
+    );
+    expect(mockSyncWorkspaceExtensions).toHaveBeenCalledOnce();
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      'Synced workspace extension "my-ext" (2.0.0).',
+    );
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+});
