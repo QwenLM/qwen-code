@@ -14,6 +14,7 @@ import {
   fetchGitHubPullRequests,
   fetchPullRequestByReference,
   canonicalGhRepoArg,
+  canonicalGhRepoHost,
   getDefaultBranch,
   ghRepoArgHost,
   pullRequestViewUrl,
@@ -22,7 +23,6 @@ import {
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { isAllowedPrSelectorHost } from '../server/pr-watch-gh-hosts.js';
-import { normalizeWatchHost } from '../server/pr-watch-observation.js';
 import { safeBody } from '../server/request-helpers.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
@@ -62,7 +62,7 @@ function parseResolvePrReference(
     const canonical = pullRequestViewUrl(trimmed);
     if (!canonical || !isValidSessionPrUrl(canonical)) return undefined;
     try {
-      const host = normalizeWatchHost(new URL(canonical).host);
+      const host = canonicalGhRepoHost(new URL(canonical).host);
       return host ? { kind: 'url', value: canonical, host } : undefined;
     } catch {
       return undefined;
@@ -452,8 +452,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           // gh builds its API base from the selector's host verbatim, so an
           // explicit default port would reach `https://host:443/api/graphql`
           // and answer 422. Hostless and malformed slugs pass through.
-          // Deliberately NOT the gate's spelling: that one folds `www.` for
-          // comparison, while gh must be handed the endpoint the caller named.
+          // Uses the same endpoint spelling (`canonicalGhRepoHost`) the trust
+          // gate above checked so gate and spawn cannot diverge.
           repo === undefined ? undefined : (canonicalGhRepoArg(repo) ?? repo),
         );
         switch (result.kind) {

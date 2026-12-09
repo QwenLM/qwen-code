@@ -208,7 +208,9 @@ const TOOLTIP_STYLES = `
 }
 `;
 
-export function ensureTooltipStyles(root: Document | ShadowRoot) {
+export function ensureTooltipStyles(parent: HTMLElement) {
+  const node = parent.getRootNode();
+  const root = node instanceof ShadowRoot ? node : parent.ownerDocument;
   if (root.getElementById(TOOLTIP_STYLE_ID)) return;
   const ownerDocument = root instanceof Document ? root : root.ownerDocument;
   const style = ownerDocument.createElement('style');
@@ -219,11 +221,4 @@ export function ensureTooltipStyles(root: Document | ShadowRoot) {
   } else {
     root.appendChild(style);
   }
-}
-
-export function getTooltipStyleRoot(
-  parent: HTMLElement,
-): Document | ShadowRoot {
-  const root = parent.getRootNode();
-  return root instanceof ShadowRoot ? root : parent.ownerDocument;
 }

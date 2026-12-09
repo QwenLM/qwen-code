@@ -39,6 +39,7 @@ this page in the same change.
 | `QWEN_RELEASE_VITEST_RETRY`              | `2`     | `release.yml`           | Retry count for the release workspace test shards                                                 |
 | `QWEN_RELEASE_WORKSPACE_TIMEOUT_MINUTES` | `45`    | `release.yml`           | Job timeout of each release workspace test shard                                                  |
 | `QWEN_CI_VITEST_MAX_WORKERS`             | `4`     | `ci.yml`, `release.yml` | Worker cap for main CI unit tests and release workspace/quality tests on reserved runners         |
+| `QWEN_RELEASE_INTEGRATION_MAX_FORKS`     | `2`     | `release.yml`           | Max Vitest forks for the release no-sandbox and Docker integration jobs                           |
 
 ### Retry counts
 
@@ -173,7 +174,10 @@ test regression.
 The variable is exported only by the main CI workspace-test step and the
 release `workspace_tests` and `quality_scripts` steps; other
 integration tests running Vitest that land on the same reserved pool in the CI
-and release workflows do not consume it; they use their own Vitest limits.
+and release workflows do not consume it. The release `integration_none` and
+`integration_docker` jobs have their own fork cap,
+`QWEN_RELEASE_INTEGRATION_MAX_FORKS` (default `2`), exported as
+`VITEST_MAX_FORKS`.
 The web-shell E2E smoke runs on the ARM64 pool with its own two Playwright
 workers, so the cap does not apply to it. On GitHub-hosted runners
 the variable is ignored and Vitest uses its own defaults.

@@ -5984,9 +5984,58 @@ describe('release lane runner routing', () => {
     });
   });
 
+  it('splits no-sandbox integration suites across parallel matrix jobs', () => {
+    const job = releaseYaml.jobs.integration_none;
+    expect(job.strategy?.['fail-fast']).toBe(false);
+    expect(job.strategy?.matrix?.suite).toEqual(['cli', 'interactive']);
+    const testStep = job.steps.find((step) =>
+      String(step.run ?? '').includes('test:integration:'),
+    );
+    expect(testStep?.env?.VITEST_MAX_FORKS).toBe(
+      "${{ vars.QWEN_RELEASE_INTEGRATION_MAX_FORKS || '2' }}",
+    );
+    expect(testStep?.run).toContain(
+      'npm run test:integration:cli:sandbox:none --',
+    );
+    expect(testStep?.run).toContain(
+      'npm run test:integration:interactive:sandbox:none',
+    );
+    // Pin the isolation arrangement, not just the filenames: each name also
+    // appears inside an --exclude glob, so a bare `toContain` stays green when
+    // either exclusion or the single-fork re-run prefix is dropped.
+    expect(
+      testStep?.run.match(/--exclude '\*\*\/qwen-serve-routes\.test\.ts'/g),
+    ).toHaveLength(1);
+    expect(
+      testStep?.run.match(
+        /--exclude '\*\*\/cli\/qwen-serve-liveness-grace\.test\.ts'/g,
+      ),
+    ).toHaveLength(1);
+    // Both excluded suites must be re-included in the single-fork re-run, or
+    // the exclusion above silently drops them from release CI entirely.
+    expect(testStep?.run).toMatch(
+      /VITEST_MAX_FORKS=1 npm run test:integration:sandbox:none --[\s\\]+cli\/qwen-serve-routes\.test\.ts[\s\\]+cli\/qwen-serve-liveness-grace\.test\.ts/,
+    );
+    const dockerTestStep = releaseYaml.jobs.integration_docker.steps.find(
+      (step) => step.name === 'Run Docker Integration Tests',
+    );
+    expect(dockerTestStep?.env?.VITEST_MAX_FORKS).toBe(
+      "${{ vars.QWEN_RELEASE_INTEGRATION_MAX_FORKS || '2' }}",
+    );
+  });
+
+  it('uses prebuilt sandbox packaging on Linux when the target ref supports it', () => {
+    expect(dockerIntegrationScript).toContain(
+      `if [ "$(uname -s)" = 'Linux' ] && [ -f scripts/build_sandbox.js ] && grep -q -- "'prebuilt'" scripts/build_sandbox.js; then`,
+    );
+    expect(dockerIntegrationScript).toContain('prebuilt_args=(--prebuilt)');
+    expect(dockerIntegrationScript).toContain(
+      'npm run build:sandbox -- -s ${prebuilt_args[@]+"${prebuilt_args[@]}"} --no-prune -i "$sandbox_image" 7>&- 8>&- 9>&-',
+    );
+  });
   it('passes the runner environment to integration test configuration', () => {
     for (const [name, expectedSteps] of [
-      ['integration_none', 2],
+      ['integration_none', 1],
       ['integration_docker', 1],
     ]) {
       const job = releaseYaml.jobs[name];

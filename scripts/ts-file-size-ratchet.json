@@ -16,7 +16,7 @@
     "packages/cli/src/serve/run-qwen-serve.ts": 12435,
     "packages/cli/src/serve/server.ts": 5001,
     "packages/cli/src/ui/AppContainer.tsx": 5900,
-    "packages/cli/src/ui/hooks/use-llm-stream.ts": 8830,
+    "packages/cli/src/ui/hooks/use-llm-stream.ts": 8587,
     "packages/core/src/config/config.ts": 15108,
     "packages/core/src/core/client.ts": 6921,
     "packages/core/src/core/coreToolScheduler.ts": 9591,
