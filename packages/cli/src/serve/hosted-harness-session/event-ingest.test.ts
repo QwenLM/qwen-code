@@ -246,6 +246,47 @@ describe('startHostedEventIngest', () => {
     expect(requests).toHaveLength(2);
   });
 
+  it('backs off a journal-behind refusal while the sequence does not advance', async () => {
+    vi.useFakeTimers();
+    try {
+      const origin = 1_000_000;
+      vi.setSystemTime(origin);
+      const times: number[] = [];
+      const journalBehind = () => async () => {
+        times.push(Date.now() - origin);
+        throw new ManagedSessionStoreHttpError(
+          409,
+          'managed_event_ingest_end_refused',
+          'The end marker does not follow the committed journal.',
+          false,
+          { reason: 'journal_behind', committedSequence: 3 },
+        );
+      };
+      const { session } = fixture(2, [
+        journalBehind(),
+        journalBehind(),
+        journalBehind(),
+        journalBehind(),
+      ]);
+      session.active = undefined;
+      session.blocked = true;
+      startHostedEventIngest({
+        session,
+        sessionId: 'session-1',
+        epoch: 'epoch_1',
+        promptId: PROMPT,
+        turnId: 'turn_1',
+        afterSequence: 0,
+      });
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(times).toEqual([0, 250, 500, 1000]);
+      expect(session.streams.size).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('drains multiple batches before sending the parked marker', async () => {
     const { session, events, requests, start } = fixture(2, []);
     const ingest = start(0);
