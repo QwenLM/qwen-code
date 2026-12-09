@@ -516,12 +516,18 @@ jobs:
           done
 
   integration_none:
-    name: 'Integration Tests (No Sandbox)'
+    name: 'Integration Tests (No Sandbox - ${{ matrix.suite }})'
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen-hk4-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 120
     needs: 'prepare'
     if: |-
       ${{ github.event.inputs.force_skip_tests != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - 'cli'
+          - 'interactive'
     permissions:
       contents: 'read'
     env: *release_test_env
@@ -537,15 +543,10 @@ jobs:
       - name: 'Build Bundle'
         run: 'npm run build && npm run bundle'
 
-      - name: 'Run CLI Integration Tests'
+      - name: 'Run ${{ matrix.suite }} Integration Tests'
         env:
           RUNNER_ENVIRONMENT: '${{ runner.environment }}'
-        run: 'npm run test:integration:cli:sandbox:none'
-
-      - name: 'Run Interactive Integration Tests'
-        env:
-          RUNNER_ENVIRONMENT: '${{ runner.environment }}'
-        run: 'npm run test:integration:interactive:sandbox:none'
+        run: 'npm run test:integration:${{ matrix.suite }}:sandbox:none'
 
   integration_docker:
     name: 'Integration Tests (Docker)'
