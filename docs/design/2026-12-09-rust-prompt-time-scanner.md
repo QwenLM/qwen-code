@@ -93,7 +93,7 @@ qwen-session-scan scan-prompt-time - [--threads N] [--max-line-bytes N] [--max-i
 
 1. **Co-located subcommand in `qwen-session-scan`:** Reuses `open_regular_nofollow`, `p_parse_object_members_with_stack`, `Sha256`, `parse_strict_iso8601_ms`, and `BatchMemoryBudget`, avoiding new binary packaging overhead against the 160 MiB npm unpacked size gate.
 2. **Capping single-file JSON parser partitions at 4:** Benchmarked on a 239 MiB real transcript on x86_64 without SHA-NI: 4 parser workers + 1 SHA-256 thread completed in **988.6 ms** vs **1,296.0 ms** with 8 parser workers, because 4 parser workers already finish in ~200 ms while creating less memory-bus contention with the linear SHA-256 thread.
-3. **Separate `session-prompt-time-scanner.ts` module:** Keeps `session-transcript-reader.ts` below its 7,368-line TS file-size ratchet (`7,357` lines) and avoids any circular imports.
+3. **Separate `session-prompt-time-scanner.ts` module:** Keeps `session-transcript-reader.ts` below its 7,368-line TS file-size ratchet (`7,351` lines) and avoids any circular imports.
 4. **Skipping warm/sidecar-eligible sessions during batch candidate collection:** Prevents unnecessary full-file scans when a session already hits in-memory cache, warm index cache, `sidecar_exact`, or `sidecar_tail`.
 
 ## Constraints and Risks
