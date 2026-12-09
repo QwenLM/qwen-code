@@ -1433,20 +1433,26 @@ jobs:
         # fd77fae7a92 CLI 1818s + core 649s = 41.1min, which passed with under
         # four minutes to spare; push 2efb2f55276 reached CLI 2082s alone and
         # the step was killed at 45 with core still running and every test
-        # that had reported having passed. A flat 45 therefore priced the
-        # cheaper event and left the coverage run single-digit headroom, so
-        # ordinary contention on the shared pool read as a timeout.
+        # that had reported having passed. A flat 45 therefore left the
+        # coverage run single-digit headroom, so ordinary contention on the
+        # shared pool read as a timeout.
         #
-        # 55 restores roughly the headroom the old cap had over the honest
-        # pull-request lane. It is one literal for both events rather than an
-        # event split (55 on push, 45 on the cheaper pull-request lane): the
-        # split is allowed — the budget ratchet reads job-level keys only, so
-        # a step expression is invisible to it either way — but one number is
-        # what a reviewer reads off this file and what the two workflow
-        # meta-tests pin. The cost of that choice is that a genuine
-        # pull-request hang burns ten more minutes before it is called, still
-        # well above that lane's measured 34.5min and still inside the job cap
-        # above, which is what keeps the diagnostic steps below alive.
+        # Coverage is not the only way to reach that tail. pull_request
+        # 43be0fb3a4f (#19617) ran with QWEN_CI_COVERAGE empty and still timed
+        # out at 45 on shard 2/2 attempt 1: CLI alone measured 2088s (34.8min)
+        # against the 1653s of the healthy sample above, core was killed ten
+        # minutes in, and attempt 2 on another host passed. Host contention
+        # moves the same work by half again on either event, so the cap has to
+        # clear the contended tail on BOTH, not just the coverage one.
+        #
+        # 55 is one literal for both events rather than an event split (55 on
+        # push, 45 on pull_request): the split is allowed — the budget ratchet
+        # reads job-level keys only, so a step expression is invisible to it
+        # either way — but the measurement above says the cheaper event needs
+        # the headroom too, and one number is what a reviewer reads off this
+        # file and what the two workflow meta-tests pin. A genuine hang still
+        # fails well inside the job cap above, which is what keeps the
+        # diagnostic steps below alive.
         timeout-minutes: 55
         env:
           NO_COLOR: true
