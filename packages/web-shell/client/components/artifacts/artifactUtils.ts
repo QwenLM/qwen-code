@@ -483,7 +483,8 @@ export function resolveWorkspaceCwdForPath(
     const candidate = compare(root);
     if (
       (target === candidate || target.startsWith(`${candidate}/`)) &&
-      candidate.length > bestLength
+      (candidate.length > bestLength ||
+        (candidate.length === bestLength && entry === preferredEntry))
     ) {
       bestCwd = entry.cwd;
       bestLength = candidate.length;

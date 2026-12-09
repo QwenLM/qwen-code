@@ -2659,3 +2659,59 @@ it('resolves a prompt-only history identity using the shared turn-index page siz
     'wanted-record',
   );
 });
+
+it('pages turn-index lookups and loads tool calls against the foreign owner session', async () => {
+  connection.sessionId = 'session-b';
+  transcript.blocks = [];
+  const size = WEB_SHELL_TURN_INDEX_PAGE_SIZE;
+  client.getSessionTurnIndexPage
+    .mockResolvedValueOnce({
+      snapshot: 'snapshot-a',
+      start: size,
+      totalTurns: size * 2,
+      turns: [
+        {
+          ordinal: size,
+          turnId: 'later-record',
+          promptId: 'later-prompt',
+          kind: 'prompt',
+          label: 'Later',
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      snapshot: 'snapshot-a',
+      start: 0,
+      totalTurns: size * 2,
+      turns: [
+        {
+          ordinal: 0,
+          turnId: 'record-a',
+          promptId: 'prompt-a',
+          kind: 'prompt',
+          label: 'Owner prompt',
+        },
+      ],
+    });
+  client.getSessionToolCalls.mockResolvedValue(
+    recordedCalls('record-a', 'Foreign prompt calls'),
+  );
+  await act(async () =>
+    render(
+      <TurnCallsPanel
+        turnId="unresolved"
+        ownerSessionId="session-a"
+        promptId="prompt-a"
+      />,
+    ),
+  );
+  expect(client.getSessionTurnIndexPage.mock.calls).toEqual([
+    ['session-a', { limit: size }],
+    ['session-a', { snapshot: 'snapshot-a', start: 0, limit: size }],
+  ]);
+  expect(client.getSessionToolCalls).toHaveBeenCalledWith(
+    'session-a',
+    'record-a',
+  );
+  expect(container?.textContent).toContain('Foreign prompt calls');
+});

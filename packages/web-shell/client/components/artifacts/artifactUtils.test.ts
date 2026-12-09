@@ -393,7 +393,7 @@ describe('artifactUtils', () => {
     ).toBe('/tmp');
     const windowsCapabilities: DaemonCapabilities = {
       v: 1,
-      mode: 'local',
+      mode: 'native',
       workspaceCwd: 'C:\\Work',
       features: [],
       modelServices: [],
@@ -461,6 +461,44 @@ describe('artifactUtils', () => {
         workspaces,
       ),
     ).toBe('/home/me/repo');
+  });
+
+  it('breaks equal-length SSH directory ties in favour of preferredCwd without overriding a longer prefix', () => {
+    const workspaces = [
+      {
+        cwd: '/shadow-a',
+        trusted: true,
+        ssh: { directory: '/home/me/repo' },
+      },
+      {
+        cwd: '/shadow-b',
+        trusted: true,
+        ssh: { directory: '/home/me/repo' },
+      },
+    ];
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/home/me/repo/docs/note.md',
+        '/shadow-b',
+        workspaces,
+      ),
+    ).toBe('/shadow-b');
+
+    const withNested = [
+      ...workspaces,
+      {
+        cwd: '/shadow-nested',
+        trusted: true,
+        ssh: { directory: '/home/me/repo/nested' },
+      },
+    ];
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/home/me/repo/nested/file.md',
+        '/shadow-b',
+        withNested,
+      ),
+    ).toBe('/shadow-nested');
   });
 
   it('prefers the artifact type from metadata', () => {
