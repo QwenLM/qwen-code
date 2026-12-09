@@ -20,6 +20,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -347,8 +348,16 @@ final class SharedDispatchWait {
             failBlockedByUnknown(prepared, blocker, queued);
             return;
         }
+        // Arm the deadline watchdog before the reconcile work begins: a
+        // synchronous blocking reconciliation (or a completion callback
+        // blocked on a store read) would otherwise never reach the arming,
+        // leaving the PREPARED row stranded past the result window.
+        ScheduledFuture<?> watchdog = armDeadlineWatchdog(prepared, deadline, queued);
         safeStage(() -> reconciler.reconcile(blocker))
                 .whenComplete((reconciled, error) -> {
+                    if (watchdog != null) {
+                        watchdog.cancel(false);
+                    }
                     if (queued.isDone() || closed.get()) {
                         return;
                     }
@@ -392,28 +401,23 @@ final class SharedDispatchWait {
                     }
                     failBlockedByUnknown(prepared, blocker, queued);
                 });
-        // A synchronous resolution already rescheduled the tick (deadline
-        // still re-read) or failed the wait; only a reconcile still
-        // outstanding needs the watchdog, otherwise it could outlive the
-        // result window without any tick left to re-read the deadline.
-        if (!queued.isDone()) {
-            armDeadlineWatchdog(prepared, deadline, queued);
-        }
     }
 
     /**
      * The reconcile stage is the one wait exit that stops re-reading the
      * deadline (the tick is not rescheduled until it completes). A hung store
      * read or an uncapped scan would otherwise strand the PREPARED row past
-     * the result window, so arm a watchdog that settles it dispatch_timeout
-     * exactly like the tick's deadline branch.
+     * the result window, so this watchdog settles it dispatch_timeout exactly
+     * like the tick's deadline branch. It is armed before the reconcile starts
+     * so a synchronous blocking reconcile cannot skip it, and the returned
+     * handle lets the completion path cancel it once the reconcile settles.
      */
-    private void armDeadlineWatchdog(ToolExecutionRecord prepared,
+    private ScheduledFuture<?> armDeadlineWatchdog(ToolExecutionRecord prepared,
             Instant deadline, CompletableFuture<Void> queued) {
         long remainingMillis = Math.max(0L,
                 Duration.between(clock.instant(), deadline).toMillis());
         try {
-            scheduler.schedule(() -> {
+            return scheduler.schedule(() -> {
                 if (queued.isDone() || closed.get()) {
                     return;
                 }
@@ -431,6 +435,7 @@ final class SharedDispatchWait {
         } catch (RuntimeException | Error rejected) {
             // The scheduler is shut down (broker closing): the reconcile's own
             // completion path settles the row, and close() sweeps awaiting.
+            return null;
         }
     }
 
