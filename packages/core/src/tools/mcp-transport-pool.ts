@@ -31,7 +31,10 @@ import type { PromptRegistry } from '../prompts/prompt-registry.js';
 import type { ResourceRegistry } from '../resources/resource-registry.js';
 import type { ToolRegistry } from './tool-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
-import type { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
+import {
+  hasSdkBudgetHolders,
+  type WorkspaceMcpBudget,
+} from './mcp-workspace-budget.js';
 import {
   discoveryTimeoutFor,
   runWithTimeout,
@@ -70,7 +73,7 @@ export interface McpTransportPoolOptions {
    * When present, pool's `acquire` consults `tryReserve` pre-spawn
    * (refused → `BudgetExhaustedError` after `recordRefusal`) and
    * pool releases the slot when an entry transitions to `closed`
-   * with no sibling entry sharing the same `serverName`. Absent →
+   * with no sibling entry, pending spawn, or SDK holder for that name. Absent →
    * pool runs unbounded (the per-session `McpClientManager`'s budget
    * machinery is dormant in pool mode anyway, so absent here means
    * "no enforcement at all" — operators get this when
@@ -191,6 +194,10 @@ export class McpTransportPool {
       }
     }
     return false;
+  }
+
+  hasNameHolder(serverName: string): boolean {
+    return this.hasNameSibling(serverName);
   }
 
   /**
@@ -894,7 +901,8 @@ export class McpTransportPool {
     if (
       this.opts.budget !== undefined &&
       reservationResult === 'reserved' &&
-      !this.hasNameSibling(serverName)
+      !this.hasNameSibling(serverName) &&
+      !hasSdkBudgetHolders(this.opts.budget, serverName)
     ) {
       this.opts.budget.release(serverName);
     }
@@ -923,10 +931,8 @@ export class McpTransportPool {
    *   the assignment hasn't completed; in production the callback
    *   is never invoked synchronously from the constructor.
    *
-   * Budget release: matches the prior inline logic exactly
-   * `hasNameSibling` keeps the slot reserved when divergent-
-   * fingerprint entries (e.g. multi-OAuth) or in-flight spawns share
-   * the name.
+   * Same-named pool entries, pending spawns, and SDK clients can
+   * independently keep the slot reserved.
    */
   private evictEntry(id: ConnectionId, entry: PoolEntry | undefined): void {
     if (entry === undefined) return;
@@ -934,7 +940,10 @@ export class McpTransportPool {
     if (current !== entry) return;
     this.entries.delete(id);
     if (this.opts.budget !== undefined) {
-      if (!this.hasNameSibling(entry.serverName)) {
+      if (
+        !this.hasNameSibling(entry.serverName) &&
+        !hasSdkBudgetHolders(this.opts.budget, entry.serverName)
+      ) {
         this.opts.budget.release(entry.serverName);
       }
     }
@@ -1203,13 +1212,16 @@ export class McpTransportPool {
       // budget release on close — the slot was never reserved
       // either, but this hook makes the close-path symmetric for
       // when budget is now reserved at acquire (follow-on).
-      // `hasNameSibling` keeps the slot reserved if any pooled
-      // entry or in-flight spawn shares the name.
+      // Same-named pool entries, pending spawns, and SDK clients
+      // can independently keep the slot reserved.
       (closedId) => {
         this.entries.delete(closedId);
         this.unpooledIds.delete(closedId);
         if (this.opts.budget !== undefined) {
-          if (!this.hasNameSibling(serverName)) {
+          if (
+            !this.hasNameSibling(serverName) &&
+            !hasSdkBudgetHolders(this.opts.budget, serverName)
+          ) {
             this.opts.budget.release(serverName);
           }
         }

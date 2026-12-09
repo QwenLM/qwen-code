@@ -25,7 +25,7 @@ import {
   McpBudgetWouldExceedError,
   McpServerSpawnFailedError,
 } from './mcp-errors.js';
-import type { McpTransportPool } from './mcp-transport-pool.js';
+import { McpTransportPool } from './mcp-transport-pool.js';
 import { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
 import { ToolRegistry } from './tool-registry.js';
 import { MCPServerConfig, type Config } from '../config/config.js';
@@ -2716,27 +2716,25 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
 
   const wsSdkServer = { type: 'sdk', __clientMcpOverWs: true } as const;
 
-  it.each(['channel', 'channel-worker:1'])(
-    'adds the channel_loop SDK server under wildcard exclusion from %s',
-    async (origin) => {
-      const config = makeFakeConfig({ excludedMcpServers: ['*'] });
-      const manager = mkManager({
-        config,
-        toolRegistry: new ToolRegistry(config),
-      });
-      stubLiveClient();
+  it('adds the channel_loop SDK server under wildcard exclusion', async () => {
+    const config = makeFakeConfig({ excludedMcpServers: ['*'] });
+    const manager = mkManager({
+      config,
+      toolRegistry: new ToolRegistry(config),
+    });
+    stubLiveClient();
 
-      await expect(
-        manager.addRuntimeMcpServer('channel_loop', wsSdkServer, origin, {
-          firstParty: true,
-        }),
-      ).resolves.toMatchObject({ name: 'channel_loop', transport: 'sdk' });
-      expect(config.getRuntimeMcpServers()).toHaveProperty('channel_loop');
-    },
-  );
+    await expect(
+      manager.addRuntimeMcpServer('channel_loop', wsSdkServer, 'channel', {
+        firstParty: true,
+      }),
+    ).resolves.toMatchObject({ name: 'channel_loop', transport: 'sdk' });
+    expect(config.getRuntimeMcpServers()).toHaveProperty('channel_loop');
+  });
 
   it.each([
     {
+      label: 'unprivileged channel SDK',
       name: 'channel_loop',
       pattern: '*',
       server: wsSdkServer,
@@ -2744,6 +2742,7 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       firstParty: false,
     },
     {
+      label: 'non-SDK with first-party flag',
       name: 'channel_loop',
       pattern: '*',
       server: { command: 'node' },
@@ -2751,6 +2750,7 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       firstParty: true,
     },
     {
+      label: 'first-party SDK with exact exclusion',
       name: 'channel_loop',
       pattern: ['*', 'channel_loop'],
       server: wsSdkServer,
@@ -2758,6 +2758,7 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       firstParty: true,
     },
     {
+      label: 'untrusted command',
       name: 'channel_loop',
       pattern: '*',
       server: { command: 'echo' },
@@ -2765,6 +2766,7 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       firstParty: false,
     },
     {
+      label: 'unprivileged WS SDK',
       name: 'channel_loop',
       pattern: '*',
       server: wsSdkServer,
@@ -2772,6 +2774,7 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       firstParty: false,
     },
     {
+      label: 'third-party WS SDK',
       name: 'third-party-client-mcp',
       pattern: '*',
       server: wsSdkServer,
@@ -2779,7 +2782,7 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       firstParty: false,
     },
   ])(
-    'rejects excluded runtime MCP add from $origin',
+    'rejects excluded runtime MCP add: $label',
     async ({ name, pattern, server, origin, firstParty }) => {
       const config = makeFakeConfig({
         excludedMcpServers: Array.isArray(pattern) ? pattern : [pattern],
@@ -2823,6 +2826,27 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       transport: 'sdk',
       shadowedSettings: true,
     });
+  });
+
+  it('discovers a new SDK config locally during pooled incremental discovery', async () => {
+    const config = makeFakeConfig({ mcpServers: { sdk: wsSdkServer } });
+    vi.spyOn(config, 'getPromptRegistry').mockReturnValue(new PromptRegistry());
+    vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+      new ResourceRegistry(),
+    );
+    const acquire = vi.fn();
+    const manager = mkManager({
+      config,
+      toolRegistry: new ToolRegistry(config),
+      options: { pool: mkPool(acquire) },
+    });
+    const client = stubLiveClient();
+
+    await manager.discoverAllMcpToolsIncremental(config);
+
+    expect(client.connect).toHaveBeenCalledOnce();
+    expect(client.discover).toHaveBeenCalledOnce();
+    expect(acquire).not.toHaveBeenCalled();
   });
 
   it('keeps first-party SDK channel_loop alive during pooled incremental discovery', async () => {
@@ -2869,10 +2893,370 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     expect(config.getMcpServerUnavailableReason(name)).toBeUndefined();
     await manager.discoverAllMcpToolsIncremental(config);
 
-    expect(client.connect).toHaveBeenCalledTimes(2);
-    expect(client.disconnect).toHaveBeenCalledTimes(1);
+    expect(client.connect).toHaveBeenCalledOnce();
+    expect(client.disconnect).not.toHaveBeenCalled();
     expect(registry.getToolsByServer(name)).toHaveLength(1);
     expect(budget.getReservedSlots()).toEqual([name]);
+
+    vi.mocked(client.getStatus).mockReturnValue(MCPServerStatus.DISCONNECTED);
+    await manager.discoverAllMcpToolsIncremental(config);
+    expect(client.connect).toHaveBeenCalledTimes(2);
+
+    vi.mocked(client.getStatus).mockReturnValue(MCPServerStatus.CONNECTED);
+    config.addRuntimeMcpServer(
+      name,
+      { ...wsSdkServer, includeTools: ['channel_loop_list'] },
+      { firstParty: true },
+    );
+    await manager.discoverAllMcpToolsIncremental(config);
+    expect(client.connect).toHaveBeenCalledTimes(3);
+  });
+
+  describe('pooled SDK budget', () => {
+    const name = 'channel_loop';
+
+    function makeSession(pool: McpTransportPool) {
+      const config = makeFakeConfig({ excludedMcpServers: ['*'] });
+      vi.spyOn(config, 'getPromptRegistry').mockReturnValue(
+        new PromptRegistry(),
+      );
+      vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+        new ResourceRegistry(),
+      );
+      const manager = mkManager({
+        config,
+        toolRegistry: new ToolRegistry(config),
+        options: { pool },
+      });
+      return { config, manager };
+    }
+
+    it('keeps the SDK budget slot when its replaced stdio entry drains', async () => {
+      vi.useFakeTimers();
+      const budget = new WorkspaceMcpBudget({
+        mode: 'enforce',
+        clientBudget: 1,
+      });
+      const poolConfig = makeFakeConfig();
+      const pool = new McpTransportPool(poolConfig, {
+        budget,
+        workspaceContext: poolConfig.getWorkspaceContext(),
+        debugMode: false,
+        drainDelayMs: 100,
+      });
+      const { config, manager } = makeSession(pool);
+      const stdioClient = asyncClient({
+        getStatus: vi.fn().mockReturnValue(MCPServerStatus.CONNECTED),
+        discoverAndReturn: vi
+          .fn()
+          .mockResolvedValue({ tools: [], prompts: [], resources: [] }),
+      });
+      stubLiveClient();
+      vi.mocked(McpClient).mockReturnValueOnce(
+        stdioClient as unknown as McpClient,
+      );
+      try {
+        config.setExcludedMcpServers([]);
+        await manager.addRuntimeMcpServer(name, { command: 'node' }, 'test');
+        expect(pool.getSnapshot().byName[name]?.entryCount).toBe(1);
+
+        await manager.addRuntimeMcpServer(name, wsSdkServer, 'channel', {
+          firstParty: true,
+        });
+        expect(budget.getReservedSlots()).toEqual([name]);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(stdioClient.disconnect).toHaveBeenCalledOnce();
+        expect(pool.getSnapshot().byName[name]).toBeUndefined();
+        expect(budget.getReservedSlots()).toEqual([name]);
+        await expect(
+          manager.addRuntimeMcpServer('other', wsSdkServer, 'test'),
+        ).rejects.toThrow(McpBudgetWouldExceedError);
+
+        await manager.removeRuntimeMcpServer(name, 'channel', {
+          firstParty: true,
+        });
+        await manager.addRuntimeMcpServer('other', wsSdkServer, 'test');
+        expect(budget.getReservedSlots()).toEqual(['other']);
+      } finally {
+        await manager.stop();
+        await pool.drainAll({ force: true });
+        vi.useRealTimers();
+      }
+    });
+
+    it('releases the held SDK budget slot when disabled after rediscovery times out', async () => {
+      vi.useFakeTimers();
+      const budget = new WorkspaceMcpBudget({
+        mode: 'enforce',
+        clientBudget: 1,
+      });
+      const { config, manager } = makeSession(mkPool(vi.fn(), budget));
+      const client = stubLiveClient();
+      try {
+        await manager.addRuntimeMcpServer(name, wsSdkServer, 'channel', {
+          firstParty: true,
+        });
+        config.addRuntimeMcpServer(
+          name,
+          {
+            ...wsSdkServer,
+            includeTools: ['list'],
+            discoveryTimeoutMs: 100,
+          },
+          { firstParty: true },
+        );
+        let rejectConnect!: (error: Error) => void;
+        client.connect.mockReturnValueOnce(
+          new Promise<never>((_resolve, reject) => {
+            rejectConnect = reject;
+          }),
+        );
+        const discovery = manager.discoverAllMcpToolsIncremental(config);
+        await vi.advanceTimersByTimeAsync(100);
+        rejectConnect(new Error('connect ended'));
+        await discovery;
+        expect(client.connect).toHaveBeenCalledTimes(2);
+        expect(manager.getMcpClientAccounting().total).toBe(0);
+        expect(budget.getReservedSlots()).toEqual([name]);
+
+        config.setExcludedMcpServers(['*', name]);
+        await manager.discoverAllMcpToolsIncremental(config);
+        expect(budget.getReservedSlots()).toEqual([]);
+        config.setExcludedMcpServers([name]);
+        await manager.addRuntimeMcpServer('other', wsSdkServer, 'test');
+        expect(budget.getReservedSlots()).toEqual(['other']);
+      } finally {
+        await manager.stop();
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the budget slot while a same-named stdio entry is spawning', async () => {
+      const budget = new WorkspaceMcpBudget({
+        mode: 'enforce',
+        clientBudget: 1,
+      });
+      const poolConfig = makeFakeConfig();
+      const pool = new McpTransportPool(poolConfig, {
+        budget,
+        workspaceContext: poolConfig.getWorkspaceContext(),
+        debugMode: false,
+      });
+      const { manager } = makeSession(pool);
+      const peer = makeSession(pool);
+      peer.config.setExcludedMcpServers([]);
+      const client = stubLiveClient();
+      await manager.addRuntimeMcpServer(name, wsSdkServer, 'channel', {
+        firstParty: true,
+      });
+      let finishConnect!: () => void;
+      const stdioClient = asyncClient({
+        getStatus: vi.fn().mockReturnValue(MCPServerStatus.CONNECTED),
+        connect: vi.fn().mockReturnValue(
+          new Promise<void>((resolve) => {
+            finishConnect = resolve;
+          }),
+        ),
+        discoverAndReturn: vi
+          .fn()
+          .mockResolvedValue({ tools: [], prompts: [], resources: [] }),
+      });
+      vi.mocked(McpClient).mockReturnValueOnce(
+        stdioClient as unknown as McpClient,
+      );
+      const spawn = peer.manager.addRuntimeMcpServer(
+        name,
+        { command: 'node' },
+        'test',
+      );
+      try {
+        expect(stdioClient.connect).toHaveBeenCalledOnce();
+        expect(pool.getSnapshot().byName[name]).toBeUndefined();
+        await manager.removeRuntimeMcpServer(name, 'channel', {
+          firstParty: true,
+        });
+        expect(budget.getReservedSlots()).toEqual([name]);
+        expect(client.disconnect).toHaveBeenCalledOnce();
+      } finally {
+        finishConnect();
+        await spawn;
+        await peer.manager.stop();
+        await pool.drainAll({ force: true });
+      }
+      expect(budget.getReservedSlots()).toEqual([]);
+    });
+
+    it.each(['sdk', 'stdio'] as const)(
+      'releases an excluded SDK slot for a %s replacement and enforces the cap on re-enable',
+      async (transport) => {
+        const budget = new WorkspaceMcpBudget({
+          mode: 'enforce',
+          clientBudget: 1,
+        });
+        const other = transport === 'sdk' ? wsSdkServer : { command: 'node' };
+        const acquire = vi.fn().mockResolvedValue(
+          mkConn('other', {
+            toolsSnapshot: [],
+            transportId: connectionIdOf('other', other),
+            updateConfig: vi.fn(),
+          }),
+        );
+        const { config, manager } = makeSession(mkPool(acquire, budget));
+        const client = stubLiveClient();
+        await manager.addRuntimeMcpServer(name, wsSdkServer, 'channel', {
+          firstParty: true,
+        });
+
+        config.setExcludedMcpServers(['*', name]);
+        await manager.discoverAllMcpToolsIncremental(config);
+        expect(budget.getReservedSlots()).toEqual([]);
+
+        config.setExcludedMcpServers([name]);
+        await manager.addRuntimeMcpServer('other', other, 'test');
+        expect(client.connect).toHaveBeenCalledTimes(
+          transport === 'sdk' ? 2 : 1,
+        );
+        expect(acquire).toHaveBeenCalledTimes(transport === 'stdio' ? 1 : 0);
+        config.setExcludedMcpServers([]);
+        await manager.discoverAllMcpToolsIncremental(config);
+        expect(client.connect).toHaveBeenCalledTimes(
+          transport === 'sdk' ? 2 : 1,
+        );
+        expect(acquire).toHaveBeenCalledTimes(transport === 'stdio' ? 1 : 0);
+        expect(budget.getReservedSlots()).toEqual(['other']);
+        expect(budget.getRefusedServerNames()).toEqual([name]);
+      },
+    );
+
+    it.each(['exclude', 'remove', 'disconnect', 'stop'] as const)(
+      'keeps the shared slot until the last SDK holder leaves via %s',
+      async (action) => {
+        const budget = new WorkspaceMcpBudget({
+          mode: 'enforce',
+          clientBudget: 1,
+        });
+        const pool = mkPool(vi.fn(), budget);
+        const sessions = [makeSession(pool), makeSession(pool)];
+        stubLiveClient();
+        for (const { manager } of sessions) {
+          await manager.addRuntimeMcpServer(name, wsSdkServer, 'channel', {
+            firstParty: true,
+          });
+        }
+        expect(budget.getReservedSlots()).toEqual([name]);
+
+        for (const [index, { config, manager }] of sessions.entries()) {
+          if (action === 'exclude') {
+            config.setExcludedMcpServers(['*', name]);
+            await manager.discoverAllMcpToolsIncremental(config);
+          } else if (action === 'remove') {
+            await manager.removeRuntimeMcpServer(name, 'channel', {
+              firstParty: true,
+            });
+          } else if (action === 'disconnect') {
+            await manager.disconnectServer(name);
+          } else {
+            await manager.stop();
+          }
+          expect(budget.getReservedSlots()).toEqual(index === 0 ? [name] : []);
+        }
+      },
+    );
+
+    it('releases the slot after initial SDK discovery fails', async () => {
+      const budget = new WorkspaceMcpBudget({
+        mode: 'enforce',
+        clientBudget: 1,
+      });
+      const { config, manager } = makeSession(mkPool(vi.fn(), budget));
+      const client = stubLiveClient();
+      config.setExcludedMcpServers([]);
+      config.addRuntimeMcpServer(name, wsSdkServer);
+      client.connect.mockImplementationOnce(async () => {
+        expect(budget.getReservedSlots()).toEqual([name]);
+        throw new Error('connect failed');
+      });
+      await manager.discoverAllMcpToolsIncremental(config);
+      expect(client.disconnect).toHaveBeenCalledOnce();
+      expect(budget.getReservedSlots()).toEqual([]);
+    });
+
+    it('releases a fresh pooled SDK slot when discovery times out', async () => {
+      vi.useFakeTimers();
+      const budget = new WorkspaceMcpBudget({
+        mode: 'enforce',
+        clientBudget: 1,
+      });
+      const { config, manager } = makeSession(mkPool(vi.fn(), budget));
+      const client = stubLiveClient();
+      config.setExcludedMcpServers([]);
+      config.addRuntimeMcpServer(name, {
+        ...wsSdkServer,
+        discoveryTimeoutMs: 100,
+      });
+      let rejectConnect!: (error: Error) => void;
+      client.connect.mockReturnValueOnce(
+        new Promise<never>((_resolve, reject) => {
+          rejectConnect = reject;
+        }),
+      );
+      const discovery = manager.discoverAllMcpToolsIncremental(config);
+      try {
+        expect(budget.getReservedSlots()).toEqual([name]);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(budget.getReservedSlots()).toEqual([]);
+        expect(client.disconnect).toHaveBeenCalledOnce();
+      } finally {
+        rejectConnect(new Error('connect ended'));
+        await discovery;
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps a same-named pool entry reserved after the last SDK holder leaves', async () => {
+      const budget = new WorkspaceMcpBudget({
+        mode: 'enforce',
+        clientBudget: 1,
+      });
+      budget.tryReserve(name);
+      const pool = Object.assign(mkPool(vi.fn(), budget), {
+        getSnapshot: () => ({ byName: { [name]: { entryCount: 1 } } }),
+      });
+      const { manager } = makeSession(pool);
+      stubLiveClient();
+      await manager.addRuntimeMcpServer(name, wsSdkServer, 'channel', {
+        firstParty: true,
+      });
+
+      await manager.removeRuntimeMcpServer(name, 'channel', {
+        firstParty: true,
+      });
+      expect(budget.getReservedSlots()).toEqual([name]);
+    });
+
+    it('does not release a peer SDK slot when a second runtime add fails', async () => {
+      const budget = new WorkspaceMcpBudget({
+        mode: 'enforce',
+        clientBudget: 1,
+      });
+      const pool = mkPool(vi.fn(), budget);
+      const { manager: owner } = makeSession(pool);
+      const { manager: peer } = makeSession(pool);
+      const client = stubLiveClient();
+      await owner.addRuntimeMcpServer(name, wsSdkServer, 'channel', {
+        firstParty: true,
+      });
+      client.connect.mockRejectedValueOnce(new Error('connect failed'));
+      await expect(
+        peer.addRuntimeMcpServer(name, wsSdkServer, 'channel', {
+          firstParty: true,
+        }),
+      ).rejects.toThrow(McpServerSpawnFailedError);
+      expect(budget.getReservedSlots()).toEqual([name]);
+
+      await owner.stop();
+      expect(budget.getReservedSlots()).toEqual([]);
+    });
   });
 
   it('keeps first-party SDK channel_loop alive during non-pool incremental discovery', async () => {
@@ -2941,6 +3325,25 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     expect(client.disconnect).toHaveBeenCalledOnce();
     expect(removeTools).toHaveBeenCalledWith('channel_loop');
     expect(client.connect).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a first-party channel_loop add under a bare wildcard in safe mode', async () => {
+    const config = makeFakeConfig({
+      safeMode: true,
+      excludedMcpServers: ['*'],
+    });
+    const manager = mkManager({
+      config,
+      toolRegistry: new ToolRegistry(config),
+    });
+    stubLiveClient();
+
+    expect(config.isMcpServerDisabled('channel_loop')).toBe(false);
+    await expect(
+      manager.addRuntimeMcpServer('channel_loop', wsSdkServer, 'channel', {
+        firstParty: true,
+      }),
+    ).rejects.toThrow(InvalidMcpConfigError);
   });
 
   it('rejects a first-party channel_loop add under a wildcard in safe mode', async () => {
@@ -3047,38 +3450,62 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     },
   );
 
-  it('tears down first-party SDK channel_loop after exact exclusion is added', async () => {
-    const name = 'channel_loop';
-    const config = makeFakeConfig({ excludedMcpServers: ['*'] });
-    vi.spyOn(config, 'getPromptRegistry').mockReturnValue(new PromptRegistry());
-    vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
-      new ResourceRegistry(),
-    );
-    const registry = new ToolRegistry(config);
-    const manager = mkManager({ config, toolRegistry: registry });
-    const client = stubLiveClient();
-    client.discover.mockImplementationOnce(async () => {
-      registry.registerTool(
-        new DiscoveredMCPTool(
-          { tool: vi.fn(), callTool: vi.fn() },
-          name,
-          'channel_loop_list',
-          'List channel loops',
-          { type: 'object', properties: {} },
-          false,
-        ),
+  describe.each(['non-pool', 'pooled'])('SDK teardown in %s mode', (mode) => {
+    const reasons = ['exact exclusion', 'removal', 'pending approval'] as const;
+    it.each(
+      mode === 'pooled' ? [...reasons, 'transport change' as const] : reasons,
+    )('tears down channel_loop after %s', async (reason) => {
+      const name = 'channel_loop';
+      const config = makeFakeConfig({ excludedMcpServers: [] });
+      vi.spyOn(config, 'getPromptRegistry').mockReturnValue(
+        new PromptRegistry(),
+      );
+      vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+        new ResourceRegistry(),
+      );
+      const registry = new ToolRegistry(config);
+      const acquire = vi.fn().mockResolvedValue(mkConn(name));
+      const manager = mkManager({
+        config,
+        toolRegistry: registry,
+        options: mode === 'pooled' ? { pool: mkPool(acquire) } : undefined,
+      });
+      const client = stubLiveClient();
+      client.discover.mockImplementationOnce(async () => {
+        registry.registerTool(
+          new DiscoveredMCPTool(
+            { tool: vi.fn(), callTool: vi.fn() },
+            name,
+            'channel_loop_list',
+            'List channel loops',
+            { type: 'object', properties: {} },
+            false,
+          ),
+        );
+      });
+      await manager.addRuntimeMcpServer(name, wsSdkServer, 'channel', {
+        firstParty: reason === 'exact exclusion',
+      });
+
+      if (reason === 'exact exclusion')
+        config.setExcludedMcpServers(['*', name]);
+      else if (reason === 'removal') config.removeRuntimeMcpServer(name);
+      else if (reason === 'pending approval') {
+        vi.spyOn(config, 'isMcpServerPendingApproval').mockReturnValue(true);
+      } else {
+        config.addRuntimeMcpServer(name, { command: 'node' });
+      }
+      await manager.discoverAllMcpToolsIncremental(config);
+
+      expect(client.disconnect).toHaveBeenCalledOnce();
+      expect(acquire).toHaveBeenCalledTimes(
+        reason === 'transport change' ? 1 : 0,
+      );
+      expect(registry.getToolsByServer(name)).toEqual([]);
+      expect(Boolean(config.getRuntimeMcpServers()[name])).toBe(
+        reason !== 'removal',
       );
     });
-    await manager.addRuntimeMcpServer(name, wsSdkServer, 'channel', {
-      firstParty: true,
-    });
-
-    config.setExcludedMcpServers(['*', name]);
-    await manager.discoverAllMcpToolsIncremental(config);
-
-    expect(client.disconnect).toHaveBeenCalledOnce();
-    expect(registry.getToolsByServer(name)).toEqual([]);
-    expect(config.getRuntimeMcpServers()).toHaveProperty(name);
   });
 
   it.each(['standalone', 'pooled replacement', 'pooled metadata refresh'])(

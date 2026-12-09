@@ -161,6 +161,10 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
   private readonly channelLoopMcpBindClaims = new Map<string, object>();
   /** In-flight per-session bindings, so one session binds once. */
   private readonly channelLoopMcpBindings = new Map<string, Promise<boolean>>();
+  private readonly pendingChannelLoopMcpNoticeBySession = new Map<
+    string,
+    string
+  >();
   private readonly channelLoopMcpWarnedReasonBySession = new Map<
     string,
     Set<string>
@@ -235,6 +239,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
       this.channelLoopMcpBindClaims.clear();
       this.channelLoopMcpBindings.clear();
       this.channelLoopMcpWarnedReasonBySession.clear();
+      this.pendingChannelLoopMcpNoticeBySession.clear();
       this.toolCallKindsBySession.clear();
       this.connection = null;
       this.child = null;
@@ -563,6 +568,18 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
         taskResult.trim()
           ? taskResult
           : chunks.join('') || slashCommandOutput;
+      if (
+        result?.stopReason !== 'cancelled' &&
+        !turnNotice &&
+        !this.channelLoopMcpBoundSessions.has(sessionId)
+      ) {
+        const pendingNotice =
+          this.pendingChannelLoopMcpNoticeBySession.get(sessionId);
+        if (pendingNotice) {
+          this.pendingChannelLoopMcpNoticeBySession.delete(sessionId);
+          this.emit('turnNotice', sessionId, pendingNotice);
+        }
+      }
       return turnNotice && body
         ? `${turnNotice}\n\n${body}`
         : turnNotice || body;
@@ -703,6 +720,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     this.channelLoopMcpBindings.delete(sessionId);
     this.channelLoopMcpBindClaims.delete(sessionId);
     this.channelLoopMcpWarnedReasonBySession.delete(sessionId);
+    this.pendingChannelLoopMcpNoticeBySession.delete(sessionId);
     const wasBound = this.channelLoopMcpBoundSessions.delete(sessionId);
     this.resolvePendingPermissions(sessionId);
 
@@ -743,6 +761,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     this.channelLoopMcpBindClaims.clear();
     this.channelLoopMcpBindings.clear();
     this.channelLoopMcpWarnedReasonBySession.clear();
+    this.pendingChannelLoopMcpNoticeBySession.clear();
     this.toolCallKindsBySession.clear();
     if (this.child) {
       this.child.kill();
@@ -1046,8 +1065,9 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     const claim: object = {};
     this.channelLoopMcpBindClaims.set(sessionId, claim);
     try {
+      const conn = this.connection!;
       const result = await withTimeout(
-        this.connection!.extMethod(SESSION_MCP_RUNTIME_ADD_METHOD, {
+        conn.extMethod(SESSION_MCP_RUNTIME_ADD_METHOD, {
           sessionId,
           name: CHANNEL_LOOP_MCP_SERVER_NAME,
           originatorClientId: 'channel',
@@ -1068,8 +1088,24 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
         );
         return false;
       }
+      if (
+        typeof result === 'object' &&
+        result !== null &&
+        (result as { shadowedSettings?: boolean }).shadowedSettings === true
+      ) {
+        if (this.channelLoopMcpBindClaims.get(sessionId) === claim) {
+          await this.removeChannelLoopMcpServer(conn, sessionId);
+        }
+        this.warnChannelLoopMcpBindFailure(
+          sessionId,
+          claim,
+          'skipped: conflicts with a configured MCP server',
+        );
+        return false;
+      }
       if (this.channelLoopMcpBindClaims.get(sessionId) === claim) {
         this.channelLoopMcpWarnedReasonBySession.delete(sessionId);
+        this.pendingChannelLoopMcpNoticeBySession.delete(sessionId);
       }
       return true;
     } catch (error) {
@@ -1100,6 +1136,10 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     if (warnedReasons.has(reason)) return;
     warnedReasons.add(reason);
     this.channelLoopMcpWarnedReasonBySession.set(sessionId, warnedReasons);
+    this.pendingChannelLoopMcpNoticeBySession.set(
+      sessionId,
+      `Warning: Channel loop tools are unavailable for this session (${sanitizeLogText(reason, 200)}).`,
+    );
     process.stderr.write(
       `[AcpBridge] Warning: Channel loop MCP server binding for session ${sanitizeLogText(sessionId, 128)} ${reason}\n`,
     );

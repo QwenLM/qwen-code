@@ -146,6 +146,7 @@ type TestableAcpBridge = AcpBridge & {
   channelLoopToolHandlers: ChannelLoopToolHandler[];
   channelLoopMcpBoundSessions: Set<string>;
   channelLoopMcpWarnedReasonBySession: Map<string, Set<string>>;
+  pendingChannelLoopMcpNoticeBySession: Map<string, string>;
   channelLoopMcpBindings: Map<string, Promise<boolean>>;
   handleExtMethod(
     method: string,
@@ -253,7 +254,10 @@ describe('AcpBridge', () => {
   });
 
   it('binds each new session through the session-scoped runtime add', async () => {
-    const extMethod = vi.fn().mockResolvedValue({});
+    const extMethod = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ shadowedSettings: 'true' });
     const newSession = vi
       .fn()
       .mockResolvedValueOnce({ sessionId: 's-1' })
@@ -273,6 +277,7 @@ describe('AcpBridge', () => {
       's-2',
     );
 
+    expect([...bridge.channelLoopMcpBoundSessions]).toEqual(['s-1', 's-2']);
     expect(extMethod.mock.calls).toEqual([
       [
         SESSION_MCP_RUNTIME_ADD_METHOD,
@@ -449,12 +454,18 @@ describe('AcpBridge', () => {
           true,
         );
 
+        expect(bridge.pendingChannelLoopMcpNoticeBySession.has('s-1')).toBe(
+          true,
+        );
+
         if (shutdown === 'child exit') {
           child.instances.at(-1)!.emit('exit', 1, null);
         } else {
           bridge.stop();
         }
         expect(bridge.channelLoopMcpWarnedReasonBySession.size).toBe(0);
+
+        expect(bridge.pendingChannelLoopMcpNoticeBySession.size).toBe(0);
 
         await start();
         await expect(bridge.newSession('/tmp')).resolves.toBe('s-1');
@@ -526,44 +537,212 @@ describe('AcpBridge', () => {
     },
   );
 
-  it('does not let a stale failed bind erase a newer successful bind', async () => {
-    const pending: Array<{
-      resolve: (value: unknown) => void;
-      reject: (error: unknown) => void;
-    }> = [];
-    let addCalls = 0;
-    const extMethod = vi.fn((method: string) => {
-      if (method !== SESSION_MCP_RUNTIME_ADD_METHOD) {
+  it.each([
+    { label: 'stale failed bind', conflict: false },
+    { label: 'stale conflicting bind', conflict: true },
+  ])(
+    'does not let a $label erase a newer successful bind',
+    async ({ conflict }) => {
+      const pending: Array<{
+        resolve: (value: unknown) => void;
+        reject: (error: unknown) => void;
+      }> = [];
+      let addCalls = 0;
+      const extMethod = vi.fn((method: string) => {
+        if (method !== SESSION_MCP_RUNTIME_ADD_METHOD) {
+          return Promise.resolve({});
+        }
+        addCalls += 1;
+        if (addCalls === 1) {
+          return new Promise((resolve, reject) =>
+            pending.push({ resolve, reject }),
+          );
+        }
         return Promise.resolve({});
-      }
-      addCalls += 1;
-      if (addCalls === 1) {
-        return new Promise((resolve, reject) =>
-          pending.push({ resolve, reject }),
+      });
+      const newSession = vi.fn().mockResolvedValue({ sessionId: 's-1' });
+      const bridge = new AcpBridge({
+        cliEntryPath: '/tmp/qwen',
+        cwd: '/tmp',
+      }) as unknown as TestableAcpBridge;
+      bridge.child = { killed: false, exitCode: null };
+      bridge.connection = { extMethod, newSession };
+      bridge.channelLoopMcpServer = {};
+
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      const warnings = () =>
+        stderr.mock.calls.filter(([line]) =>
+          String(line).startsWith('[AcpBridge] Warning:'),
         );
+      try {
+        const firstSession = bridge.newSession('/tmp');
+        await vi.waitFor(() => expect(addCalls).toBe(1));
+
+        await bridge.discardSession('s-1');
+        await expect(bridge.newSession('/tmp')).resolves.toBe('s-1');
+        expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(true);
+        extMethod.mockClear();
+
+        if (conflict)
+          pending[0]!.resolve({ toolCount: 0, shadowedSettings: true });
+        else pending[0]!.reject(new Error('connection closed'));
+        await expect(firstSession).resolves.toBe('s-1');
+        expect(extMethod).not.toHaveBeenCalled();
+        expect(warnings()).toHaveLength(0);
+        expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(true);
+
+        extMethod.mockRejectedValueOnce(new Error('owning failure'));
+        await expect(bridge.registerChannelLoopMcpServer('s-2')).resolves.toBe(
+          false,
+        );
+        expect(warnings()).toEqual([
+          [expect.stringContaining('owning failure')],
+        ]);
+      } finally {
+        stderr.mockRestore();
       }
-      return Promise.resolve({});
-    });
-    const newSession = vi.fn().mockResolvedValue({ sessionId: 's-1' });
+    },
+  );
+
+  it('rolls back an owning channel loop bind that conflicts with settings', async () => {
+    const extMethod = vi
+      .fn()
+      .mockResolvedValueOnce({ toolCount: 0, shadowedSettings: true })
+      .mockResolvedValueOnce({});
     const bridge = new AcpBridge({
       cliEntryPath: '/tmp/qwen',
       cwd: '/tmp',
     }) as unknown as TestableAcpBridge;
-    bridge.child = { killed: false, exitCode: null };
-    bridge.connection = { extMethod, newSession };
+    bridge.connection = { extMethod };
     bridge.channelLoopMcpServer = {};
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      await expect(bridge.registerChannelLoopMcpServer('s-1')).resolves.toBe(
+        false,
+      );
+      expect(extMethod).toHaveBeenLastCalledWith(
+        SESSION_MCP_RUNTIME_REMOVE_METHOD,
+        {
+          sessionId: 's-1',
+          name: 'channel_loop',
+          originatorClientId: 'channel',
+          firstParty: true,
+        },
+      );
+      expect(
+        stderr.mock.calls.filter(([line]) =>
+          String(line).startsWith('[AcpBridge] Warning:'),
+        ),
+      ).toEqual([
+        [expect.stringContaining('conflicts with a configured MCP server')],
+      ]);
+      expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(false);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
 
-    const firstSession = bridge.newSession('/tmp');
-    await vi.waitFor(() => expect(addCalls).toBe(1));
-
-    await bridge.discardSession('s-1');
-    await expect(bridge.newSession('/tmp')).resolves.toBe('s-1');
-    expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(true);
-
-    pending[0]!.reject(new Error('connection closed'));
-    await expect(firstSession).resolves.toBe('s-1');
-
-    expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(true);
+  it.each([
+    'deliver',
+    'defer',
+    'cancelled',
+    'retrying',
+    'recover',
+    'discard',
+  ] as const)('handles a pending bind turn notice: %s', async (scenario) => {
+    const sessionId = 's-1';
+    const bridge = new AcpBridge({
+      cliEntryPath: '/tmp/qwen',
+      cwd: '/tmp',
+    }) as unknown as TestableAcpBridge;
+    const extMethod = vi.fn().mockRejectedValue(new Error('excluded'));
+    const prompt = vi.fn(async () => {
+      await bridge.channelLoopMcpBindings.get(sessionId);
+      bridge.emit('textChunk', sessionId, 'Model text');
+      return { stopReason: 'end_turn' };
+    });
+    bridge.child = { killed: false, exitCode: null };
+    bridge.connection = {
+      extMethod,
+      prompt,
+      newSession: vi.fn().mockResolvedValue({ sessionId }),
+    };
+    bridge.channelLoopMcpServer = {};
+    const notice = vi.fn();
+    bridge.on('turnNotice', notice);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      await bridge.newSession('/tmp');
+      if (scenario === 'recover' || scenario === 'discard') {
+        extMethod.mockResolvedValue({});
+        if (scenario === 'recover') {
+          await expect(
+            bridge.registerChannelLoopMcpServer(sessionId),
+          ).resolves.toBe(true);
+          bridge.channelLoopMcpBoundSessions.delete(sessionId);
+        } else {
+          await bridge.discardSession(sessionId);
+        }
+        bridge.channelLoopMcpServer = undefined;
+        await expect(bridge.prompt(sessionId, 'hello')).resolves.toBe(
+          'Model text',
+        );
+        expect(notice).not.toHaveBeenCalled();
+        return;
+      }
+      if (scenario === 'cancelled') {
+        prompt.mockImplementationOnce(async () => {
+          await bridge.channelLoopMcpBindings.get(sessionId);
+          return { stopReason: 'cancelled' };
+        });
+        await expect(bridge.prompt(sessionId, 'cancel me')).resolves.toBe('');
+        expect(notice).not.toHaveBeenCalled();
+      }
+      if (scenario === 'defer') {
+        prompt.mockImplementationOnce(async () => {
+          await bridge.channelLoopMcpBindings.get(sessionId);
+          bridge.emit('turnNotice', sessionId, 'Existing notice');
+          bridge.emit('textChunk', sessionId, 'Model text');
+          return { stopReason: 'end_turn' };
+        });
+        await expect(bridge.prompt(sessionId, 'hello')).resolves.toBe(
+          'Existing notice\n\nModel text',
+        );
+        expect(notice.mock.calls).toEqual([[sessionId, 'Existing notice']]);
+        notice.mockClear();
+      }
+      if (scenario === 'retrying') {
+        let rejectRetry!: (error: Error) => void;
+        extMethod.mockReturnValueOnce(
+          new Promise<never>((_resolve, reject) => {
+            rejectRetry = reject;
+          }),
+        );
+        prompt.mockImplementationOnce(async () => {
+          bridge.emit('textChunk', sessionId, 'Model text');
+          return { stopReason: 'end_turn' };
+        });
+        await expect(bridge.prompt(sessionId, 'hello')).resolves.toBe(
+          'Model text',
+        );
+        expect(notice).not.toHaveBeenCalled();
+        const binding = bridge.channelLoopMcpBindings.get(sessionId);
+        rejectRetry(new Error('excluded'));
+        await expect(binding).resolves.toBe(false);
+      }
+      const warning =
+        'Warning: Channel loop tools are unavailable for this session (failed: excluded).';
+      await expect(bridge.prompt(sessionId, 'hello')).resolves.toBe(
+        warning + '\n\nModel text',
+      );
+      expect(notice.mock.calls).toEqual([[sessionId, warning]]);
+      await expect(bridge.prompt(sessionId, 'hello')).resolves.toBe(
+        'Model text',
+      );
+      expect(notice).toHaveBeenCalledOnce();
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it('bounds session creation when the runtime add never settles', async () => {

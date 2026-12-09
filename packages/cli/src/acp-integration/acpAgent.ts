@@ -15675,11 +15675,21 @@ class QwenAgent implements Agent {
         const firstParty =
           this.privateParentState === 'trusted' &&
           params['firstParty'] === true;
-        const result = await getRuntimeMcpManager(
-          session.getConfig(),
-        ).removeRuntimeMcpServer(request.name, request.runtimeClientId, {
-          firstParty,
-        });
+        const sessionConfig = session.getConfig();
+        const manager = getRuntimeMcpManager(sessionConfig);
+        const result = await manager.removeRuntimeMcpServer(
+          request.name,
+          request.runtimeClientId,
+          { firstParty },
+        );
+        if (
+          firstParty &&
+          'removed' in result &&
+          result.removed &&
+          result.wasShadowingSettings
+        ) {
+          await manager.discoverMcpToolsForServer(request.name, sessionConfig);
+        }
         return result as unknown as Record<string, unknown>;
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceExtensionsRefresh: {

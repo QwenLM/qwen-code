@@ -5,15 +5,76 @@
  */
 
 import { createDebugLogger } from '../utils/debugLogger.js';
-import {
-  type McpBudgetEvent,
-  type McpBudgetMode,
-  type McpRefusedServer,
-  MCP_BUDGET_REARM_FRACTION,
-  MCP_BUDGET_WARN_FRACTION,
+import type {
+  McpBudgetEvent,
+  McpBudgetMode,
+  McpRefusedServer,
 } from './mcp-client-manager.js';
 
+/**
+ * Upper threshold of the dual-threshold hysteresis used by both the
+ * snapshot-based budget cell (v1) and the push-event state
+ * machine. When `reservedSlots.size / clientBudget` crosses
+ * this fraction upward, a `budget_warning` event fires and the
+ * armed-state flips to "fired"; the next fire requires the ratio to
+ * drop below `MCP_BUDGET_REARM_FRACTION` first.
+ *
+ * Picked 0.75 to mirror `slow_client_warning`
+ * (`eventBus.ts:WARN_THRESHOLD_RATIO`) — same rationale: "warning"
+ * fires before "error" with enough headroom for the operator to act.
+ */
+export const MCP_BUDGET_WARN_FRACTION = 0.75 as const;
+
+/**
+ * Lower threshold for the hysteresis state machine. After a
+ * warning fires, the ratio must drop below this fraction before the
+ * state machine re-arms — so a server that flaps just above 0.75
+ * doesn't produce a flood of identical warnings. Mirrors
+ * `eventBus.ts:WARN_RESET_RATIO` (0.375 = half of the warn fraction).
+ */
+export const MCP_BUDGET_REARM_FRACTION = 0.375 as const;
+
 const debugLogger = createDebugLogger('McpPool:Budget');
+
+const sdkHoldersByBudget = new WeakMap<object, Map<string, Set<object>>>();
+
+export function recordSdkBudgetHold(
+  budget: object,
+  serverName: string,
+  holder: object,
+): void {
+  let byName = sdkHoldersByBudget.get(budget);
+  if (!byName) {
+    byName = new Map();
+    sdkHoldersByBudget.set(budget, byName);
+  }
+  let holders = byName.get(serverName);
+  if (!holders) {
+    holders = new Set();
+    byName.set(serverName, holders);
+  }
+  holders.add(holder);
+}
+
+export function releaseSdkBudgetHold(
+  budget: object,
+  serverName: string,
+  holder: object,
+): boolean {
+  const byName = sdkHoldersByBudget.get(budget);
+  if (!byName) return false;
+  const holders = byName.get(serverName);
+  if (!holders?.delete(holder) || holders.size > 0) return false;
+  byName.delete(serverName);
+  return true;
+}
+
+export function hasSdkBudgetHolders(
+  budget: object,
+  serverName: string,
+): boolean {
+  return sdkHoldersByBudget.get(budget)?.has(serverName) ?? false;
+}
 
 /**
  * workspace-scoped MCP budget controller.
@@ -45,12 +106,9 @@ const debugLogger = createDebugLogger('McpPool:Budget');
  *     Out-of-pass refusals (e.g. lazy `readResource` spawn) emit
  *     length-1 batches inline for shape consistency.
  *
- * The legacy `McpClientManager` budget machinery STAYS as-is for
- * standalone qwen and SDK MCP servers (which bypass the pool per
- * ). Pool mode → pool's `WorkspaceMcpBudget` enforces;
- * standalone / SDK MCP → manager's inline machinery enforces. No
- * double-counting because pool mode's `discoverAllMcpToolsViaPool`
- * never calls the manager's `tryReserveSlot`.
+ * SDK clients are per-session, but share this budget with their workspace
+ * pool. The holder ledger prevents either lifecycle from releasing a name
+ * still held by the other. Standalone managers keep their local budget.
  */
 export class WorkspaceMcpBudget {
   private readonly clientBudget?: number;

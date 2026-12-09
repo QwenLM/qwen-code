@@ -510,8 +510,12 @@ describe('DaemonChannelBridge', () => {
         unregister: vi.fn().mockResolvedValue(undefined),
       },
     });
-    const { channelLoopMcpWarnedReasonBySession } = bridge as unknown as {
+    const {
+      channelLoopMcpWarnedReasonBySession,
+      pendingChannelLoopMcpNoticeBySession,
+    } = bridge as unknown as {
       channelLoopMcpWarnedReasonBySession: Map<string, Set<string>>;
+      pendingChannelLoopMcpNoticeBySession: Map<string, string>;
     };
     bridge.registerChannelLoopToolHandler({
       create: vi.fn(),
@@ -528,9 +532,12 @@ describe('DaemonChannelBridge', () => {
       );
       expect(channelLoopMcpWarnedReasonBySession.has('s-1')).toBe(true);
 
+      expect(pendingChannelLoopMcpNoticeBySession.has('s-1')).toBe(true);
+
       await bridge.discardSession('s-1');
       expect(bridge.listSessions()).toEqual([]);
       expect(channelLoopMcpWarnedReasonBySession.has('s-1')).toBe(false);
+      expect(pendingChannelLoopMcpNoticeBySession.has('s-1')).toBe(false);
 
       await expect(bridge.newSession('/repo')).resolves.toBe('s-1');
       expect(stderr).toHaveBeenCalledTimes(2);
@@ -1269,6 +1276,15 @@ describe('DaemonChannelBridge', () => {
       enableChannelLoops: false,
     });
     await waitFor(() => expect(host.unregister).toHaveBeenCalledTimes(1));
+
+    const notice = vi.fn();
+    bridge.on('turnNotice', notice);
+    secondSession.prompt.mockImplementation(async () => {
+      secondEvents.push(turnCompleteEvent());
+      return { stopReason: 'end_turn' };
+    });
+    await expect(bridge.prompt('session-1', 'hello')).resolves.toBe('');
+    expect(notice).not.toHaveBeenCalled();
 
     await bridge.discardSession('session-1');
     await waitFor(() => expect(host.unregister).toHaveBeenCalledTimes(2));
@@ -2455,6 +2471,90 @@ describe('DaemonChannelBridge', () => {
     events.close();
     bridge.stop();
   });
+
+  it.each(['deliver', 'defer', 'cancelled', 'recover'] as const)(
+    'handles a pending reconcile turn notice: %s',
+    async (scenario) => {
+      const sessionId = 'session-1';
+      const events = new EventQueue();
+      const session = createFakeSession(events);
+      const register = vi.fn().mockRejectedValue(new Error('excluded'));
+      const bridge = new DaemonChannelBridge({
+        cwd: '/repo',
+        sessionFactory: vi.fn().mockResolvedValue(session),
+        channelLoopMcpHost: { register, unregister: vi.fn() },
+      });
+      const handler = { create: vi.fn(), list: vi.fn(), cancel: vi.fn() };
+      const notice = vi.fn();
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      bridge.on('turnNotice', notice);
+      session.prompt.mockImplementation(async () => {
+        bridge.emit('textChunk', sessionId, 'Model text');
+        events.push(turnCompleteEvent());
+        return { stopReason: 'end_turn' };
+      });
+      try {
+        bridge.registerChannelLoopToolHandler(handler);
+        await bridge.start();
+        await bridge.newSession('/repo');
+        expect(register).toHaveBeenCalledOnce();
+        if (scenario === 'recover') {
+          register.mockResolvedValue(undefined);
+          bridge.registerChannelLoopToolHandler(handler);
+          await waitFor(() => expect(register).toHaveBeenCalledTimes(2));
+          const { pendingChannelLoopMcpNoticeBySession } =
+            bridge as unknown as {
+              pendingChannelLoopMcpNoticeBySession: Map<string, string>;
+            };
+          expect(pendingChannelLoopMcpNoticeBySession.has(sessionId)).toBe(
+            false,
+          );
+          await expect(bridge.prompt(sessionId, 'hello')).resolves.toBe(
+            'Model text',
+          );
+          expect(notice).not.toHaveBeenCalled();
+          return;
+        }
+        if (scenario === 'cancelled') {
+          session.prompt.mockImplementationOnce(async () => {
+            events.push(turnCompleteEvent());
+            return { stopReason: 'cancelled' };
+          });
+          await expect(bridge.prompt(sessionId, 'cancel me')).resolves.toBe('');
+          expect(notice).not.toHaveBeenCalled();
+        }
+        if (scenario === 'defer') {
+          session.prompt.mockImplementationOnce(async () => {
+            bridge.emit('turnNotice', sessionId, 'Existing notice');
+            bridge.emit('textChunk', sessionId, 'Model text');
+            events.push(turnCompleteEvent());
+            return { stopReason: 'end_turn' };
+          });
+          await expect(bridge.prompt(sessionId, 'hello')).resolves.toBe(
+            'Existing notice\n\nModel text',
+          );
+          expect(notice.mock.calls).toEqual([[sessionId, 'Existing notice']]);
+          notice.mockClear();
+        }
+        const warning = expect.stringContaining(
+          'Warning: Channel loop tools are unavailable for this session',
+        );
+        const reply = await bridge.prompt(sessionId, 'hello');
+        expect(notice.mock.calls).toEqual([[sessionId, warning]]);
+        expect(reply).toBe(notice.mock.calls[0]![1] + '\n\nModel text');
+        bridge.registerChannelLoopToolHandler(handler);
+        await waitFor(() => expect(register).toHaveBeenCalledTimes(2));
+        await expect(bridge.prompt(sessionId, 'hello')).resolves.toBe(
+          'Model text',
+        );
+        expect(notice).toHaveBeenCalledOnce();
+      } finally {
+        events.close();
+        bridge.stop();
+        stderr.mockRestore();
+      }
+    },
+  );
 
   it('carries a turn notice ahead of the model text instead of shadowing it', async () => {
     const events = new EventQueue();

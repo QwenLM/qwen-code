@@ -46,10 +46,22 @@ import {
   InvalidMcpConfigError,
 } from './mcp-errors.js';
 import { listDescendantPids, sigtermPids } from './pid-descendants.js';
+import {
+  MCP_BUDGET_REARM_FRACTION,
+  MCP_BUDGET_WARN_FRACTION,
+  hasSdkBudgetHolders,
+  recordSdkBudgetHold,
+  releaseSdkBudgetHold,
+} from './mcp-workspace-budget.js';
 import { mcpSessionMetadataKey } from './mcp-session-config.js';
 import { runWithTimeout } from './mcp-discovery-timeout.js';
 import { warnOnUnmatchedEagerToolEntries } from '../permissions/eager-allowlist-coverage.js';
 import { warnOnUnmatchedDisabledToolEntries } from '../permissions/disabled-tools-coverage.js';
+
+export {
+  MCP_BUDGET_REARM_FRACTION,
+  MCP_BUDGET_WARN_FRACTION,
+} from './mcp-workspace-budget.js';
 
 const debugLogger = createDebugLogger('MCP');
 export const RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG = '__qwenRuntimeMcpIfAbsent';
@@ -74,29 +86,6 @@ const DEFAULT_HEALTH_CONFIG: MCPHealthMonitorConfig = {
   autoReconnect: true,
   reconnectDelayMs: 5000, // 5 seconds
 };
-
-/**
- * Upper threshold of the dual-threshold hysteresis used by both the
- * snapshot-based budget cell (v1) and the push-event state
- * machine. When `reservedSlots.size / clientBudget` crosses
- * this fraction upward, a `budget_warning` event fires and the
- * armed-state flips to "fired"; the next fire requires the ratio to
- * drop below `MCP_BUDGET_REARM_FRACTION` first.
- *
- * Picked 0.75 to mirror `slow_client_warning`
- * (`eventBus.ts:WARN_THRESHOLD_RATIO`) — same rationale: "warning"
- * fires before "error" with enough headroom for the operator to act.
- */
-export const MCP_BUDGET_WARN_FRACTION = 0.75 as const;
-
-/**
- * Lower threshold for the hysteresis state machine. After a
- * warning fires, the ratio must drop below this fraction before the
- * state machine re-arms — so a server that flaps just above 0.75
- * doesn't produce a flood of identical warnings. Mirrors
- * `eventBus.ts:WARN_RESET_RATIO` (0.375 = half of the warn fraction).
- */
-export const MCP_BUDGET_REARM_FRACTION = 0.375 as const;
 
 /**
  * Budget enforcement mode for MCP client guardrails.
@@ -392,6 +381,7 @@ export interface McpClientManagerOptions {
  */
 export class McpClientManager {
   private clients: Map<string, McpClient> = new Map();
+  private readonly heldPoolSdkBudgetNames = new Set<string>();
   private readonly toolRegistry: ToolRegistry;
   private readonly cliConfig: Config;
   private discoveryState: MCPDiscoveryState = MCPDiscoveryState.NOT_STARTED;
@@ -672,6 +662,24 @@ export class McpClientManager {
     const had = this.reservedSlots.delete(name);
     if (had) this.evaluateBudgetState();
     return had;
+  }
+
+  private recordPoolSdkBudgetHold(name: string): void {
+    const budget = this.pool?.getBudget();
+    if (!budget) return;
+    this.heldPoolSdkBudgetNames.add(name);
+    recordSdkBudgetHold(budget, name, this);
+  }
+
+  private releasePoolSdkBudgetHold(name: string): void {
+    this.heldPoolSdkBudgetNames.delete(name);
+    const budget = this.pool?.getBudget();
+    if (!budget || !releaseSdkBudgetHold(budget, name, this)) return;
+
+    const poolHolds = this.pool?.hasNameHolder
+      ? this.pool.hasNameHolder(name)
+      : Boolean(this.pool?.getSnapshot?.().byName[name]?.entryCount);
+    if (!poolHolds) budget.release(name);
   }
 
   /**
@@ -1346,8 +1354,15 @@ export class McpClientManager {
     // the refusal and return without creating an `McpClient`; the caller
     // observes the absence via `getStatus()` like any other discovery
     // failure.
-    const reservation = this.tryReserveSlot(serverName);
+    const poolBudget = this.pool?.getBudget();
+    const reservation = poolBudget
+      ? poolBudget.tryReserve(serverName)
+      : this.tryReserveSlot(serverName);
     if (reservation === 'refused') {
+      if (poolBudget) {
+        poolBudget.recordRefusal(serverName, mcpTransportOf(serverConfig));
+        return;
+      }
       this.refuseAndLog(serverName, serverConfig);
       // single-server refusal (e.g. health-monitor retry into
       // a full budget, `/mcp reconnect <name>`) emits a length-1
@@ -1372,8 +1387,17 @@ export class McpClientManager {
     // health-monitor-driven retry loop (regression test:
     // "should restore health checks after failed server
     // rediscovery").
-    const weReservedSlot =
+    let weReservedSlot =
       reservation === 'reserved' && this.reservedSlots.has(serverName);
+    if (
+      poolBudget &&
+      poolBudget.getMode() !== 'off' &&
+      poolBudget.getBudget() !== undefined
+    ) {
+      // A session can be a new holder even when another session reserved the name.
+      weReservedSlot = !this.heldPoolSdkBudgetNames.has(serverName);
+      this.recordPoolSdkBudgetHold(serverName);
+    }
     // mark this name in
     // `freshReservations` so the `runWithDiscoveryTimeout` timeout
     // handler can distinguish fresh-reservation timeouts (release
@@ -1502,6 +1526,7 @@ export class McpClientManager {
           // best-effort transport cleanup
         }
         this.releaseSlotName(serverName);
+        this.releasePoolSdkBudgetHold(serverName);
         this.clients.delete(serverName);
         this.connectedConfigKeys.delete(serverName);
       }
@@ -1613,10 +1638,6 @@ export class McpClientManager {
       //      attached, no tool registry churn.
       //   3. Refresh surviving session views, and acquire only desired
       //      connections we don't already hold by transport identity.
-      // SDK MCP servers always re-run via legacy
-      // `discoverMcpToolsForServer` (idempotent on re-call; the
-      // legacy path's `discoverMcpToolsForServer` purges existing
-      // entries before rediscovery).
       const desiredIds = new Map<string, ConnectionId>();
       for (const [name, config] of Object.entries(servers)) {
         if (cliConfig.isMcpServerDisabled(name)) continue;
@@ -1643,6 +1664,21 @@ export class McpClientManager {
             );
           }
           this.pooledConnections.delete(name);
+        }
+      }
+      // A rediscovery timeout can drop the client while keeping its budget hold.
+      for (const name of new Set([
+        ...this.clients.keys(),
+        ...this.heldPoolSdkBudgetNames,
+      ])) {
+        const config = servers[name];
+        if (
+          !config ||
+          !isSdkMcpServerConfig(config) ||
+          cliConfig.isMcpServerDisabled(name) ||
+          cliConfig.isMcpServerPendingApproval?.(name)
+        ) {
+          await this.removeServer(name);
         }
       }
       const acquirePromises = Object.entries(servers).map(
@@ -1673,7 +1709,28 @@ export class McpClientManager {
           // per-session callback wiring and SDK servers continue to
           // work bit-for-bit identically to the legacy daemon mode.
           if (isSdkMcpServerConfig(config)) {
-            await this.discoverMcpToolsForServer(name, cliConfig);
+            const existingClient = this.clients.get(name);
+            if (
+              existingClient &&
+              existingClient.getStatus() !== MCPServerStatus.DISCONNECTED &&
+              this.connectedConfigKeys.get(name) ===
+                this.singleSessionConnectedKeyOf(name, config)
+            ) {
+              return;
+            }
+            if (poolBudget) {
+              try {
+                await this.runWithDiscoveryTimeout(name, config, () =>
+                  this.discoverMcpToolsForServer(name, cliConfig),
+                );
+              } catch (error) {
+                debugLogger.error(
+                  `Pool SDK discovery failed for ${name}: ${getErrorMessage(error)}`,
+                );
+              }
+            } else {
+              await this.discoverMcpToolsForServer(name, cliConfig);
+            }
             return;
           }
           // A surviving transport still needs its per-session metadata
@@ -1914,6 +1971,9 @@ export class McpClientManager {
     );
 
     await Promise.all(disconnectionPromises);
+    for (const name of [...this.heldPoolSdkBudgetNames]) {
+      this.releasePoolSdkBudgetHold(name);
+    }
     this.clients.clear();
     this.connectedConfigKeys.clear();
     this.consecutiveFailures.clear();
@@ -1980,6 +2040,7 @@ export class McpClientManager {
     // calls `existingClient.disconnect()` directly, NOT this public
     // method, so reconnect still doesn't release the slot.
     this.releaseSlotName(serverName);
+    this.releasePoolSdkBudgetHold(serverName);
     this.dropRefusalEntry(serverName);
   }
 
@@ -2527,6 +2588,7 @@ export class McpClientManager {
         // path's `weReservedSlot` guard. Now they match.
         if (this.freshReservations.has(serverName)) {
           this.releaseSlotName(serverName);
+          this.releasePoolSdkBudgetHold(serverName);
           this.freshReservations.delete(serverName);
         }
         // And drop any stale refusal entry — operator intent shifts
@@ -2652,6 +2714,7 @@ export class McpClientManager {
     // be running", so it must not block a different server from taking
     // its place on the next discovery pass.
     this.releaseSlotName(serverName);
+    this.releasePoolSdkBudgetHold(serverName);
     // also drop the entry from the per-pass
     // refusal log so a snapshot taken between discoveries doesn't
     // stale-tag the (now-disabled or now-removed) server as
@@ -3118,6 +3181,7 @@ export class McpClientManager {
 
     // Budget guard — check using the appropriate budget layer
     const budget = this.pool?.getBudget();
+    const isSdk = isSdkMcpServerConfig(config);
     if (budget) {
       // Pool mode: use workspace budget
       const mode = budget.getMode();
@@ -3129,6 +3193,7 @@ export class McpClientManager {
           // Hard cap — enforce mode
           throw new McpBudgetWouldExceedError(name);
         }
+        if (isSdk) this.recordPoolSdkBudgetHold(name);
         // In warn mode, if the budget is at or above capacity and this
         // is a new reservation, return a soft refusal
         if (
@@ -3138,7 +3203,8 @@ export class McpClientManager {
           budget.getReservedCount() > budget.getBudget()!
         ) {
           // Roll back the reservation — we're not actually spawning
-          budget.release(name);
+          if (isSdk) this.releasePoolSdkBudgetHold(name);
+          else budget.release(name);
           return {
             name,
             skipped: true,
@@ -3206,7 +3272,7 @@ export class McpClientManager {
     // Acquire the transport
     let toolCount = 0;
     try {
-      if (this.pool && !isSdkMcpServerConfig(config)) {
+      if (this.pool && !isSdk) {
         // Pool mode: acquire through the shared pool
         const sessionId = this.cliConfig.getSessionId();
         const promptRegistry = this.cliConfig.getPromptRegistry();
@@ -3220,12 +3286,11 @@ export class McpClientManager {
           resourceRegistry,
         );
         this.pooledConnections.set(name, conn);
+        this.releasePoolSdkBudgetHold(name);
         toolCount = conn.toolsSnapshot.length;
       } else {
         // Standalone mode: create a per-session McpClient
-        const sdkCallback = isSdkMcpServerConfig(config)
-          ? this.sendSdkMcpMessage
-          : undefined;
+        const sdkCallback = isSdk ? this.sendSdkMcpMessage : undefined;
         const client = new McpClient(
           name,
           config,
@@ -3247,13 +3312,7 @@ export class McpClientManager {
         toolCount = this.toolRegistry.getToolsByServer(name).length;
       }
     } catch (err) {
-      // Spawn failed — roll back Config overlay + budget reservation
       this.cliConfig.removeRuntimeMcpServer(name);
-      if (budget) {
-        budget.release(name);
-      } else if (this.budgetMode !== 'off') {
-        this.releaseSlotName(name);
-      }
       // Clean up any partial state (including tools/prompts/resources from a
       // partial discover) so a failed runtime add leaves nothing behind.
       this.purgeServerRegistries(name);
@@ -3270,6 +3329,12 @@ export class McpClientManager {
       this.clients.delete(name);
       this.connectedConfigKeys.delete(name);
       this.stopHealthCheck(name);
+      if (budget) {
+        if (isSdk || existingClient) this.releasePoolSdkBudgetHold(name);
+        else if (!hasSdkBudgetHolders(budget, name)) budget.release(name);
+      } else if (this.budgetMode !== 'off') {
+        this.releaseSlotName(name);
+      }
       this.eventEmitter?.emit('mcp-client-update', this.clients);
 
       const message = err instanceof Error ? err.message : String(err);
@@ -3366,7 +3431,7 @@ export class McpClientManager {
     // Release budget slot
     const budget = this.pool?.getBudget();
     if (budget) {
-      budget.release(name);
+      if (!poolConn) this.releasePoolSdkBudgetHold(name);
     } else if (this.budgetMode !== 'off') {
       this.releaseSlotName(name);
     }

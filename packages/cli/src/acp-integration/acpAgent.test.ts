@@ -1281,6 +1281,12 @@ import {
 } from './acpAgent.js';
 import type { LoadedSettings } from '../config/settings.js';
 import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import {
+  isMcpServerExcluded,
+  isSdkMcpServerConfig,
+  isWildcardExemptFirstPartyMcpServer,
+  matchesAnyServerPattern,
+} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { CliArgs } from '../config/config.js';
 import {
   AuthType,
@@ -2811,6 +2817,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
     try {
       await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      expect(
+        (innerConfig as unknown as Config).isMcpServerDisabled('channel_loop'),
+      ).toBe(false);
       await expect(
         agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd, {
           sessionId,
@@ -2834,6 +2843,105 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await agentPromise;
     }
   });
+
+  it('rejects a spoofed first-party channel_loop remove from an untrusted ACP parent', async () => {
+    const sessionId = 'session-untrusted-channel-loop';
+    const innerConfig = await setupSessionMocks(sessionId);
+    const { manager, runtimeMcpServers } = attachRealMcpManager(
+      innerConfig as unknown as Record<string, unknown>,
+      ['*'],
+    );
+    const settings = makeSessionSettings({ mcp: { excluded: ['*'] } });
+    vi.mocked(loadSettings).mockReturnValue(settings);
+    const { agent, agentPromise } = await bootInitializedAcpAgent(settings);
+
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      const sdkServer = { type: 'sdk' as const, __clientMcpOverWs: true };
+      await manager.addRuntimeMcpServer('channel_loop', sdkServer, 'channel', {
+        firstParty: true,
+      });
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove, {
+          sessionId,
+          name: 'channel_loop',
+          originatorClientId: 'attacker',
+          firstParty: true,
+        }),
+      ).resolves.toMatchObject({ skipped: true, reason: 'not_present' });
+      expect(runtimeMcpServers.has('channel_loop')).toBe(true);
+      expect(manager.getMcpClientAccounting().total).toBe(1);
+    } finally {
+      mockConnectionState.resolve();
+      await manager.stop();
+      await agentPromise;
+    }
+  });
+
+  it.each([false, true])(
+    'restores the settings channel_loop after first-party rollback when allowed (wildcard=%s)',
+    async (wildcard) => {
+      const sessionId = 'session-shadowed-channel-loop';
+      const name = 'channel_loop';
+      const excluded = wildcard ? ['*'] : [];
+      const settingsMcpServers = { [name]: { type: 'sdk' as const } };
+      const innerConfig = await setupSessionMocks(sessionId);
+      const config = innerConfig as unknown as Config;
+      const { manager, registry } = attachRealMcpManager(
+        innerConfig as unknown as Record<string, unknown>,
+        excluded,
+        settingsMcpServers,
+      );
+      const settings = makeSessionSettings({
+        mcp: { excluded },
+        mcpServers: settingsMcpServers,
+      });
+      vi.mocked(loadSettings).mockReturnValue(settings);
+      const { agent, agentPromise } = await bootInitializedAcpAgent(
+        settings,
+        'test-private-parent',
+      );
+
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        await manager.discoverMcpToolsForServer(name, config);
+        expect(
+          registry.getToolsByServer(name).map((tool) => tool.name),
+        ).toEqual(wildcard ? [] : ['mcp__channel_loop__settings_channel_loop']);
+
+        const request = {
+          sessionId,
+          name,
+          originatorClientId: 'channel',
+          firstParty: true,
+        };
+        await expect(
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd, {
+            ...request,
+            config: { type: 'sdk', __clientMcpOverWs: true },
+          }),
+        ).resolves.toMatchObject({ shadowedSettings: true });
+        expect(
+          registry.getToolsByServer(name).map((tool) => tool.name),
+        ).toEqual(['mcp__channel_loop__channel_loop_list']);
+
+        await expect(
+          agent.extMethod(
+            SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
+            request,
+          ),
+        ).resolves.toMatchObject({ removed: true, wasShadowingSettings: true });
+        expect(manager.getMcpClientAccounting().total).toBe(wildcard ? 0 : 1);
+        expect(
+          registry.getToolsByServer(name).map((tool) => tool.name),
+        ).toEqual(wildcard ? [] : ['mcp__channel_loop__settings_channel_loop']);
+      } finally {
+        mockConnectionState.resolve();
+        await manager.stop();
+        await agentPromise;
+      }
+    },
+  );
 
   it('protects a trusted session channel_loop from workspace and untrusted removals', async () => {
     const previousCapability = process.env[ACP_PRIVATE_PARENT_CAPABILITY_ENV];
@@ -6409,17 +6517,33 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
   function attachRealMcpManager(
     config: Record<string, unknown>,
     excludedMcpServers: string[],
+    settingsMcpServers: Record<string, MCPServerConfig> = {},
   ) {
-    const runtimeMcpServers = new Map<string, Record<string, unknown>>();
+    const runtimeMcpServers = new Map<string, MCPServerConfig>();
     const firstPartyRuntimeMcpServers = new Set<string>();
     const promptRegistry = new PromptRegistry();
     const resourceRegistry = new ResourceRegistry();
+    const sessionConfig = config as unknown as Config;
+    const hasFirstPartyRuntimeMcpBinding = (name: string) => {
+      const runtimeServer = runtimeMcpServers.get(name);
+      return (
+        isWildcardExemptFirstPartyMcpServer(name) &&
+        firstPartyRuntimeMcpServers.has(name) &&
+        Boolean(runtimeServer && isSdkMcpServerConfig(runtimeServer))
+      );
+    };
+    const isFirstPartyRuntimeMcpServer = (name: string) =>
+      !sessionConfig.isSafeMode() && hasFirstPartyRuntimeMcpBinding(name);
     Object.assign(config, {
       assertGeneratedUiServerNotReplaced: vi.fn(),
       getExcludedMcpServers: () => excludedMcpServers,
-      getSettingsMcpServers: () => ({}),
+      getSettingsMcpServers: () => settingsMcpServers,
       getRuntimeMcpServers: () => Object.fromEntries(runtimeMcpServers),
-      getMcpServers: () => Object.fromEntries(runtimeMcpServers),
+      getMcpServers: () => ({
+        ...settingsMcpServers,
+        ...Object.fromEntries(runtimeMcpServers),
+      }),
+      getMcpServerCommand: () => undefined,
       getMcpTransportPool: () => undefined,
       getPromptRegistry: () => promptRegistry,
       getResourceRegistry: () => resourceRegistry,
@@ -6427,20 +6551,25 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       getWorkspaceContext: () => ({}),
       getDebugMode: () => false,
       isMcpServerDisabled: (name: string) =>
-        firstPartyRuntimeMcpServers.has(name)
-          ? excludedMcpServers.includes(name)
-          : excludedMcpServers.includes('*') ||
-            excludedMcpServers.includes(name),
+        isWildcardExemptFirstPartyMcpServer(name) &&
+        !isFirstPartyRuntimeMcpServer(name) &&
+        (runtimeMcpServers.has(name) ||
+          sessionConfig.getSettingsMcpServers()?.[name])
+          ? matchesAnyServerPattern(name, excludedMcpServers)
+          : isMcpServerExcluded(name, excludedMcpServers),
       isMcpServerPendingApproval: () => false,
-      isFirstPartyRuntimeMcpServer: (name: string) =>
-        firstPartyRuntimeMcpServers.has(name),
+      hasFirstPartyRuntimeMcpBinding,
+      isFirstPartyRuntimeMcpServer,
       addRuntimeMcpServer: (
         name: string,
-        serverConfig: Record<string, unknown>,
+        serverConfig: MCPServerConfig,
         options?: { firstParty?: boolean },
       ) => {
         runtimeMcpServers.set(name, serverConfig);
-        if (options?.firstParty === true && serverConfig['type'] === 'sdk') {
+        if (
+          options?.firstParty === true &&
+          isSdkMcpServerConfig(serverConfig)
+        ) {
           firstPartyRuntimeMcpServers.add(name);
         } else {
           firstPartyRuntimeMcpServers.delete(name);
@@ -6454,7 +6583,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     const registry = new ToolRegistry(
       config as unknown as Config,
       undefined,
-      async (_serverName, message) => {
+      async (serverName, message) => {
         const method = 'method' in message ? message.method : undefined;
         const result =
           method === 'initialize'
@@ -6467,7 +6596,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
               ? {
                   tools: [
                     {
-                      name: 'channel_loop_list',
+                      name: runtimeMcpServers.has(serverName)
+                        ? 'channel_loop_list'
+                        : 'settings_channel_loop',
                       description: 'List channel loops',
                       inputSchema: { type: 'object', properties: {} },
                     },
@@ -28866,7 +28997,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     { scope: 'session', trusted: true, firstParty: true },
     { scope: 'session', trusted: true, firstParty: undefined },
   ])(
-    'resolves first-party channel_loop capability across session and workspace runtime adds (scope=$scope, trusted=$trusted, firstParty=$firstParty)',
+    'forwards first-party runtime-add capability only on trusted session scope (scope=$scope, trusted=$trusted, firstParty=$firstParty)',
     async ({ scope, trusted, firstParty }) => {
       const sessionId = 'session-channel-loop';
       const innerConfig = await setupSessionMocks(sessionId);
@@ -38544,11 +38675,20 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     const setExcludedMcpServers = vi.fn();
     const disableMcpServer = vi.fn();
     vi.mocked(loadSettings).mockReturnValue({
-      forScope: vi.fn().mockReturnValue({ settings: { mcp: { excluded } } }),
+      forScope: vi.fn((scope: SettingScope) => ({
+        settings:
+          scope === SettingScope.User
+            ? {
+                mcpServers: { channel_loop: { command: 'user-cmd' } },
+                mcp: { excluded: [] },
+              }
+            : { mcp: { excluded } },
+      })),
       setValue,
     } as unknown as LoadedSettings);
     Object.assign(mockConfig, {
       getMcpServers: () => ({ channel_loop: { type: 'sdk' } }),
+      getRuntimeMcpServers: () => ({ channel_loop: { type: 'sdk' } }),
       getExcludedMcpServers: () => excluded,
       setExcludedMcpServers,
       getToolRegistry: () => ({ disableMcpServer }),
@@ -38567,7 +38707,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         ok: true,
         changed: true,
       });
-      expect(setValue).toHaveBeenCalledWith(
+      expect(setValue).toHaveBeenCalledExactlyOnceWith(
         SettingScope.Workspace,
         'mcp.excluded',
         ['*', 'channel_loop'],

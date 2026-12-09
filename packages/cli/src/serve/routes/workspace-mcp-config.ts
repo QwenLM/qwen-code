@@ -4,8 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { isMcpServerExcluded } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  isMcpServerExcluded,
+  isWildcardExemptFirstPartyMcpServer,
+  matchesAnyServerPattern,
+} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { Application, Request, RequestHandler, Response } from 'express';
+import stripJsonComments from 'strip-json-comments';
+import { stripUtf8Bom } from '../../config/execution-sandbox-settings.js';
 import { redactMcpServersSetting } from '../../config/mcp-server-secrets.js';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import {
@@ -61,6 +69,36 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (redactMcpServersSetting(value) as Record<string, unknown>)
     : {};
+}
+
+function hasProjectMcpServerDefinition(
+  workspaceCwd: string,
+  serverName: string,
+): boolean {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(path.join(workspaceCwd, '.mcp.json'), 'utf-8');
+  } catch {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(stripJsonComments(stripUtf8Bom(raw))) as {
+      mcpServers?: unknown;
+    };
+    const mcpServers = parsed?.mcpServers;
+    if (
+      !mcpServers ||
+      typeof mcpServers !== 'object' ||
+      Array.isArray(mcpServers) ||
+      !Object.hasOwn(mcpServers, serverName)
+    ) {
+      return false;
+    }
+    const entry = (mcpServers as Record<string, unknown>)[serverName];
+    return Boolean(entry && typeof entry === 'object' && !Array.isArray(entry));
+  } catch {
+    return false;
+  }
 }
 
 function buildMcpConfigStatus(workspaceCwd: string) {
@@ -332,6 +370,18 @@ function registerFor(
                 const existing =
                   settings.forScope(settingScope).settings.mcp?.excluded ?? [];
                 if (action === 'enable') {
+                  const matchExcludedPattern =
+                    isWildcardExemptFirstPartyMcpServer(serverName) &&
+                    (Object.hasOwn(
+                      settings.merged.mcpServers ?? {},
+                      serverName,
+                    ) ||
+                      hasProjectMcpServerDefinition(
+                        target.workspaceCwd,
+                        serverName,
+                      ))
+                      ? matchesAnyServerPattern
+                      : isMcpServerExcluded;
                   const blockingScopes = [
                     SettingScope.SystemDefaults,
                     SettingScope.System,
@@ -346,7 +396,7 @@ function registerFor(
                         ?.excluded ?? []
                     ).filter(
                       (pattern) =>
-                        isMcpServerExcluded(serverName, [pattern]) &&
+                        matchExcludedPattern(serverName, [pattern]) &&
                         (candidateScope !== settingScope ||
                           pattern !== serverName),
                     ),
