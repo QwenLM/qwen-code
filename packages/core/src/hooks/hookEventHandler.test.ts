@@ -970,6 +970,91 @@ describe('HookEventHandler', () => {
       expect(mockHookRunner.executeHooksParallel).not.toHaveBeenCalled();
     });
 
+    it('uses the runtime workspace directories for an implicit search path', async () => {
+      Object.assign(mockConfig, {
+        getWorkspaceContext: () => ({
+          getDirectories: () => ['/test/cwd', '/test/notes'],
+        }),
+      });
+      const notes = guard('Read(//test/notes)');
+      arrange([notes]);
+
+      await hookEventHandler.firePreToolUseEvent(
+        'glob',
+        { pattern: '*.md', path: '   ' },
+        'toolu_123',
+        PermissionMode.Default,
+      );
+
+      expectRan([notes], HookEventName.PreToolUse);
+    });
+
+    it('uses the invoking workspace for search hooks on a shared hook system', async () => {
+      Object.assign(mockConfig, {
+        getWorkspaceContext: () => ({
+          getDirectories: () => ['/test/cwd'],
+        }),
+      });
+      const toolConfig = createBaseConfig();
+      Object.assign(toolConfig, {
+        getProjectRoot: () => '/test/child',
+        getWorkspaceContext: () => ({
+          getDirectories: () => ['/test/child', '/test/child/notes'],
+        }),
+      });
+      const getPermissionContext = () => ({
+        toolName: 'glob',
+        config: toolConfig,
+      });
+      const notes = guard('Read(/notes)');
+      const input = { pattern: '*.md' };
+      arrange([notes, guard('Read(//test/cwd)')]);
+      await hookEventHandler.firePreToolUseEvent(
+        'glob',
+        input,
+        'toolu_123',
+        PermissionMode.Default,
+        undefined,
+        undefined,
+        undefined,
+        getPermissionContext,
+      );
+      expectRan([notes], HookEventName.PreToolUse);
+
+      const eventName = HookEventName.PermissionRequest;
+      const aggregator = new RealHookAggregator();
+      arrange([notes], {
+        aggregated: null,
+        results: [
+          {
+            hookConfig: notes,
+            eventName,
+            success: true,
+            duration: 0,
+            output: { hookSpecificOutput: { decision: { behavior: 'allow' } } },
+          },
+        ],
+      });
+      vi.mocked(mockHookAggregator.aggregateResults).mockImplementation(
+        (results, event) => aggregator.aggregateResults(results, event),
+      );
+      const result = await hookEventHandler.firePermissionRequestEvent(
+        'glob',
+        input,
+        PermissionMode.Default,
+        undefined,
+        undefined,
+        undefined,
+        getPermissionContext,
+      );
+      expectRan([notes], eventName);
+      expect(
+        new PermissionRequestHookOutput(
+          result.finalOutput ?? {},
+        ).getPermissionDecision(),
+      ).toBeUndefined();
+    });
+
     it('uses a sequential replacement for registry and session conditions', async () => {
       const rewrite = commandHook('rewrite');
       const oldPath = guard('Read(drafts/**)', 'old-path');

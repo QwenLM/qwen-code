@@ -18313,16 +18313,17 @@ export class Session implements SessionContext {
         const toolUseId = generateToolUseId();
         const hooksEnabledForTool = !this.config.getDisableAllHooks?.();
         const messageBusForTool = this.config.getMessageBus?.();
-        const getAppPermissionContext: GetHookPermissionContext | undefined =
-          appExecution &&
-          (() => ({
-            toolName: policyToolName,
+        const getPreToolPermissionContext: GetHookPermissionContext = () => ({
+          toolName: policyToolName,
+          config: this.config,
+          ...(appExecution && {
             toolAliases: appExecution.tool.permissionAliases,
             mcpIdentity: {
               serverName: appExecution.tool.serverName,
               serverToolName: appExecution.tool.serverToolName,
             },
-          }));
+          }),
+        });
         let preToolUseAsk: PreToolUseAsk | undefined;
         if (hooksEnabledForTool && messageBusForTool) {
           const preHookResult = await firePreToolUseHook(
@@ -18334,7 +18335,7 @@ export class Session implements SessionContext {
             activeToolAbortSignal,
             callId,
             hookOwner,
-            getAppPermissionContext,
+            getPreToolPermissionContext,
           );
           preToolUseContext = preHookResult.additionalContext;
           const preHookCancellation = cancelBeforeExecutionIfAborted(toolName);
@@ -18444,7 +18445,7 @@ export class Session implements SessionContext {
         let approvalMode = this.config.getApprovalMode();
 
         let toolBuildSucceeded = false;
-        let getResultPermissionContext = getAppPermissionContext;
+        let getResultPermissionContext = getPreToolPermissionContext;
         try {
           const buildInvocation = (input: Record<string, unknown>) => {
             const built = appExecution
@@ -18466,6 +18467,7 @@ export class Session implements SessionContext {
           let permissionMatchParams: Record<string, unknown> | undefined;
           getResultPermissionContext = () => ({
             toolName: policyToolName,
+            config: this.config,
             toolParams: permissionMatchParams,
             toolAliases: invocation.permissionAliases,
             mcpIdentity: invocation.mcpIdentity,
@@ -18823,7 +18825,7 @@ export class Session implements SessionContext {
               callId,
               abortSignal,
               hookOwner,
-              () => ctx,
+              () => ({ ...ctx, config: this.config }),
             );
             const permissionDeniedHookCancellation =
               cancelBeforeExecutionIfAborted(toolName);
@@ -19158,7 +19160,7 @@ export class Session implements SessionContext {
                 undefined,
                 activeToolAbortSignal,
                 hookOwner,
-                () => pmCtx,
+                () => ({ ...pmCtx, config: this.config }),
               );
               const permissionHookCancellation =
                 cancelBeforeExecutionIfAborted(toolName);

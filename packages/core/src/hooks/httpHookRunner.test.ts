@@ -394,7 +394,7 @@ describe('HttpHookRunner', () => {
       expectContinued(await run({ timeout: 1 }));
     });
 
-    it('should skip once hook on second execution', async () => {
+    it('shares the once count for absent and empty conditions', async () => {
       mockFetch.mockResolvedValue(okJson());
       const config = createMockConfig({ once: true });
       const input = createMockInput();
@@ -405,7 +405,7 @@ describe('HttpHookRunner', () => {
 
       // Second execution - should skip
       const result = await httpRunner.execute(
-        config,
+        { ...config, if: '' },
         HookEventName.PreToolUse,
         input,
       );
@@ -424,6 +424,26 @@ describe('HttpHookRunner', () => {
 
       await runRegularHook();
       await runPolicyHook();
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('tracks once hooks at the same URL separately by condition', async () => {
+      mockFetch.mockResolvedValue(okJson());
+      const event = HookEventName.PreToolUse;
+      const docs = createMockConfig({ once: true, if: 'Read(docs/**)' });
+      const drafts = createMockConfig({ once: true, if: 'Read(drafts/**)' });
+      const input = createMockInput();
+
+      await httpRunner.execute(docs, event, input);
+      expect(httpRunner.hasExecutedOnce(docs, event)).toBe(true);
+      expect(httpRunner.hasExecutedOnce(drafts, event)).toBe(false);
+
+      await httpRunner.execute(drafts, event, input);
+      expect(httpRunner.hasExecutedOnce(drafts, event)).toBe(true);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+
+      await httpRunner.execute(docs, event, input);
+      await httpRunner.execute(drafts, event, input);
       expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 

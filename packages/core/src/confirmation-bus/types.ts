@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Config } from '../config/config.js';
 import type { HookExecutionOwner } from '../hooks/hook-execution-context.js';
 import type { HookOutput } from '../hooks/types.js';
 import type { PermissionCheckContext } from '../permissions/types.js';
@@ -112,7 +113,17 @@ export type RegisterHookTimeoutOutput = (
   getOutput: () => HookOutput | undefined,
 ) => void;
 
-export type GetHookPermissionContext = () => PermissionCheckContext | undefined;
+export type GetHookPermissionContext = () =>
+  | (PermissionCheckContext & {
+      config?: Pick<
+        Config,
+        | 'getProjectRoot'
+        | 'getWorkspaceContext'
+        | 'getFileSystemService'
+        | 'getToolRegistry'
+      >;
+    })
+  | undefined;
 
 export interface HookExecutionRequest {
   owner: HookExecutionOwner | undefined;

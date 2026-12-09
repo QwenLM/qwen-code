@@ -1055,9 +1055,15 @@ export class HookEventHandler {
             eventName === HookEventName.PreToolUse
               ? originalPreToolUseContext
               : getPermissionContext?.();
-          const registry = this.config.getToolRegistry?.();
+          const toolConfig = checked?.config ?? this.config;
+          const registry = toolConfig.getToolRegistry?.();
           permissionContext = {
+            projectRoot: toolConfig.getProjectRoot(),
             getToolRegistry: registry && (() => registry),
+            getWorkspaceDirectories: () =>
+              toolConfig.getWorkspaceContext().getDirectories(),
+            readFileUsesResolvedPath: () =>
+              Boolean(toolConfig.getFileSystemService?.().withReadFile),
             toolAliases:
               checked?.toolAliases ??
               registry?.getPermissionAliases?.(toolName),

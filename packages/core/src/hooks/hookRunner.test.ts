@@ -790,6 +790,63 @@ describe('HookRunner', () => {
       ).toEqual({ path: 'b', keep: true });
     });
 
+    it.each([false, true])(
+      'tracks the replacement separately from the hook payload (alternate input: %s)',
+      async (hasAlternateInput) => {
+        const eventName = HookEventName.PreToolUse;
+        const preview = cmd('preview');
+        const replace = cmd('replace');
+        const inspect = cmd('inspect');
+        const toolInput = { file_path: '/test/notes/today.md', offset: 1 };
+        const previewInput = { file_path: '/test/preview/today.md' };
+        const updatedInput = { file_path: '/test/notes/tomorrow.md' };
+        const input = { ...createMockInput(), tool_input: toolInput };
+        const originalToolInput = hasAlternateInput
+          ? { ...toolInput, file_path: '  /test/notes/today.md  ' }
+          : toolInput;
+        const alternateInput = { ...input, tool_input: originalToolInput };
+        const outputs = new Map<HookConfig, Record<string, unknown>>([
+          [preview, { tool_input: previewInput }],
+          [replace, { updatedInput }],
+        ]);
+        const execute = vi
+          .spyOn(hookRunner, 'executeHook')
+          .mockImplementation(async (hookConfig) => ({
+            hookConfig,
+            eventName,
+            success: true,
+            duration: 0,
+            output: { hookSpecificOutput: outputs.get(hookConfig) },
+          }));
+        const shouldRun = vi.fn<
+          (config: HookConfig, input: HookInput) => boolean
+        >(() => true);
+
+        await hookRunner.executeHooksSequential(
+          [preview, replace, inspect],
+          eventName,
+          input,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          shouldRun,
+          hasAlternateInput ? alternateInput : undefined,
+        );
+
+        expect(
+          shouldRun.mock.calls.map(
+            ([, matchInput]) => (matchInput as PreToolUseInput).tool_input,
+          ),
+        ).toEqual([originalToolInput, originalToolInput, updatedInput]);
+        expect(
+          execute.mock.calls.map(
+            ([, , hookInput]) => (hookInput as PreToolUseInput).tool_input,
+          ),
+        ).toEqual([toolInput, { ...toolInput, ...previewInput }, updatedInput]);
+      },
+    );
+
     it('leaves the next hook input unchanged for an invalid updatedInput', async () => {
       expect(
         await nextToolInput({

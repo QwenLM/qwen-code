@@ -97,7 +97,10 @@ import {
   runWithHookExecutionOwner,
 } from '../hooks/hook-execution-context.js';
 import { MessageBusType } from '../confirmation-bus/types.js';
-import type { HookExecutionResponse } from '../confirmation-bus/types.js';
+import type {
+  GetHookPermissionContext,
+  HookExecutionResponse,
+} from '../confirmation-bus/types.js';
 import { type NotificationType } from '../hooks/types.js';
 import { InputFormat } from '../output/types.js';
 import { unescapePath } from '../utils/paths.js';
@@ -704,6 +707,7 @@ type HookRequest = {
   eventName: string;
   input?: Record<string, unknown>;
   signal?: AbortSignal;
+  getPermissionContext?: GetHookPermissionContext;
 };
 
 /** Hook bus whose `request` mock runs `respond` for every request. */
@@ -1016,6 +1020,64 @@ describe('CoreToolScheduler', () => {
     });
     expect(settled).toHaveBeenCalledOnce();
   });
+
+  it.each([false, true])(
+    'carries the executing Config through tool hooks (normalized path: %s)',
+    async (normalizePath) => {
+      const tool = new MockTool({
+        name: ToolNames.READ_FILE,
+        execute: async () => textResult('done'),
+      });
+      const matchContext = vi.fn();
+      const messageBus = hookBus((request) => {
+        const context = request.getPermissionContext?.();
+        matchContext(
+          request.eventName,
+          context?.config,
+          context?.toolParams?.['file_path'],
+        );
+        return hookResponse('observe', {});
+      });
+      const config = makeSchedulerConfig(makeToolRegistry(tool), {
+        getDisableAllHooks: () => false,
+        getMessageBus: () => messageBus,
+        getProjectRoot: () => '/child',
+        getTargetDir: () => '/child',
+      });
+      const { scheduler, onAllToolCallsComplete } =
+        schedulerWithCallbacks(config);
+      const filePath = '/child/notes/today.md';
+      const fileArgs = {
+        file_path: normalizePath ? `  ${filePath}  ` : filePath,
+      };
+      await scheduleBatch(
+        scheduler,
+        toolRequest('observe', tool.name, fileArgs, 'child-observe'),
+      );
+      await vi.waitFor(() =>
+        expect(onAllToolCallsComplete).toHaveBeenCalledOnce(),
+      );
+
+      const requests = messageBus.request.mock.calls.map(
+        ([request]) => request,
+      );
+      const pre = requests.find(({ eventName }) => eventName === 'PreToolUse');
+      const post = requests.find(
+        ({ eventName }) => eventName === 'PostToolUse',
+      );
+      const [, preConfig, matchingPath] =
+        matchContext.mock.calls.find(([event]) => event === 'PreToolUse') ?? [];
+      expect(preConfig).toBe(config);
+      expect(matchingPath).toBe(normalizePath ? fileArgs.file_path : undefined);
+      expect(pre?.input?.['tool_input']).toEqual({ file_path: filePath });
+      expect(matchContext).toHaveBeenCalledWith(
+        'PostToolUse',
+        config,
+        expect.any(String),
+      );
+      expect(post?.input?.['tool_input']).toEqual({ file_path: filePath });
+    },
+  );
 
   it('keeps execution observer unsettled until an abort-ignoring tool actually returns', async () => {
     let resolveExecution!: (result: ToolResult) => void;

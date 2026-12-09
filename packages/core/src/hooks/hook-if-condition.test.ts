@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PermissionManager } from '../permissions/permission-manager.js';
+import * as shellUtils from '../utils/shell-utils.js';
 import {
   hookIfMatches,
   hookIfProblem,
@@ -13,6 +16,8 @@ import {
 import { HookEventName, HookType, type HookConfig } from './types.js';
 
 const root = '/repo';
+
+afterEach(() => vi.restoreAllMocks());
 
 function runs(
   condition: string,
@@ -59,6 +64,19 @@ describe('hookIfMatches', () => {
     ).toBe(false);
     expect(runs('Bash(x *)', 'monitor', { command: 'echo $(x)' })).toBe(true);
   });
+
+  it.each(['run_shell_command', 'monitor'])(
+    'dispatches a scoped %s hook when the shell checker reports a substitution',
+    (toolName) => {
+      const detected = vi
+        .spyOn(shellUtils, 'hasShellSubstitution')
+        .mockReturnValue(true);
+      const command = 'git status';
+      expect(runs('Bash(git log)', toolName, { command })).toBe(true);
+      expect(detected).toHaveBeenCalledWith(command);
+      expect(runs('Read', toolName, { command })).toBe(false);
+    },
+  );
 
   it('matches file tools by path', () => {
     expect(runs('Edit(*.ts)', 'edit', { file_path: '/repo/a.ts' })).toBe(true);
@@ -119,6 +137,75 @@ describe('hookIfMatches', () => {
       ).toBe(true);
     },
   );
+
+  it.each([true, false])(
+    'prepares Read conditions for a file service that resolves the path: %s',
+    (readFileUsesResolvedPath) => {
+      const findRule = vi
+        .spyOn(PermissionManager.prototype, 'findMatchingDenyRule')
+        .mockReturnValue(undefined);
+      const filePath = '/repo/notes/./overview.md';
+      const toolInput = { file_path: `  ${filePath}  ` };
+      hookIfMatches(
+        'Read(notes/**)',
+        HookEventName.PreToolUse,
+        { cwd: root, tool_name: 'read_file', tool_input: toolInput },
+        root,
+        { readFileUsesResolvedPath: () => readFileUsesResolvedPath },
+      );
+
+      expect(findRule).toHaveBeenCalledWith(
+        expect.objectContaining({
+          filePath: readFileUsesResolvedPath
+            ? path.resolve(filePath)
+            : filePath,
+        }),
+      );
+      expect(toolInput.file_path).toBe(`  ${filePath}  `);
+    },
+  );
+
+  it.each(['glob', 'grep_search'])(
+    'checks the workspace search scope for %s',
+    (toolName) => {
+      const getWorkspaceDirectories = () => [root, '/repo/notes'];
+      const matches = (
+        condition: string,
+        toolInput: Record<string, unknown>,
+        match: 'dispatch' | 'approval',
+      ) =>
+        hookIfMatches(
+          condition,
+          HookEventName.PermissionRequest,
+          { cwd: root, tool_name: toolName, tool_input: toolInput },
+          root,
+          { getWorkspaceDirectories },
+          match,
+        );
+
+      for (const toolInput of [{}, { path: '' }]) {
+        expect(matches('Read(//repo/notes)', toolInput, 'dispatch')).toBe(true);
+        expect(matches('Read(//repo)', toolInput, 'approval')).toBe(false);
+        expect(matches('Read(//repo/**)', toolInput, 'approval')).toBe(true);
+      }
+      expect(
+        matches('Read(//repo/notes)', { path: '/repo/notes' }, 'approval'),
+      ).toBe(true);
+    },
+  );
+
+  it('uses ordinary approval when workspace search directories are unknown', () => {
+    expect(
+      hookIfMatches(
+        'Read(//repo)',
+        HookEventName.PermissionRequest,
+        { cwd: root, tool_name: 'grep_search', tool_input: { path: '' } },
+        root,
+        { getWorkspaceDirectories: () => [] },
+        'approval',
+      ),
+    ).toBe(false);
+  });
 
   it('does not match another tool', () => {
     expect(runs('Bash(git *)', 'edit', { file_path: '/repo/a.ts' })).toBe(

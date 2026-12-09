@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import path from 'node:path';
 import { buildPermissionCheckContext } from '../core/permission-helpers.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
 import type { PermissionManagerConfig } from '../permissions/permission-manager.js';
@@ -19,6 +20,10 @@ import type {
 } from '../permissions/types.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { resolvePath, unescapePath } from '../utils/paths.js';
+import {
+  hasShellSubstitution,
+  normalizeMonitorCommand,
+} from '../utils/shell-utils.js';
 import {
   HookEventName,
   PermissionRequestHookOutput,
@@ -54,7 +59,11 @@ export type HookPermissionContext = Pick<
   PermissionCheckContext,
   'toolAliases' | 'mcpIdentity' | 'toolParams'
 > &
-  Pick<PermissionManagerConfig, 'getToolRegistry'>;
+  Pick<PermissionManagerConfig, 'getToolRegistry'> & {
+    projectRoot?: string;
+    getWorkspaceDirectories?: () => readonly string[];
+    readFileUsesResolvedPath?: () => boolean;
+  };
 
 /**
  * Why a hook's `if` keeps it from ever running on `eventName`, or undefined
@@ -113,13 +122,14 @@ export function hookIfMatches(
   condition: string,
   eventName: string,
   input: { cwd: string; tool_name?: unknown; tool_input?: unknown },
-  projectRoot: string,
+  defaultProjectRoot: string,
   permissionContext?: HookPermissionContext,
   match: 'dispatch' | 'approval' = 'dispatch',
 ): boolean {
   const rule = parseRule(condition);
   if (!IF_EVENTS.has(eventName) || !isHookRule(rule)) return false;
   if (typeof input.tool_name !== 'string') return false;
+  const projectRoot = permissionContext?.projectRoot ?? defaultProjectRoot;
   const toolName = resolveToolName(input.tool_name);
   const effectiveToolParams = permissionContext?.toolParams;
   const derivedParameter = DERIVED_PARAMETERS.get(toolName);
@@ -158,6 +168,9 @@ export function hookIfMatches(
   if (pathParameter && filePath !== toolPath) {
     toolInput = { ...toolInput, [pathParameter]: filePath };
   }
+  const searchesWorkspace =
+    (toolName === ToolNames.GREP || toolName === ToolNames.GLOB) &&
+    (filePath === undefined || filePath === '');
   const matcher = new PermissionManager({
     getToolRegistry: permissionContext?.getToolRegistry,
     getPermissionsAllow: () => [],
@@ -175,23 +188,48 @@ export function hookIfMatches(
   );
   if (pathParameter) {
     ctx.cwd = undefined;
-    ctx.filePath =
-      typeof filePath !== 'string'
-        ? undefined
-        : pathParameter === 'path'
-          ? resolvePath(projectRoot, filePath)
-          : filePath;
+    if (typeof filePath !== 'string' || searchesWorkspace) {
+      ctx.filePath = undefined;
+    } else if (pathParameter === 'path') {
+      ctx.filePath = resolvePath(projectRoot, filePath);
+    } else if (
+      toolName === ToolNames.READ_FILE &&
+      permissionContext?.readFileUsesResolvedPath?.()
+    ) {
+      ctx.filePath = path.resolve(filePath);
+    } else {
+      ctx.filePath = filePath;
+    }
+  }
+  if (match === 'dispatch') matcher.initialize();
+  if (searchesWorkspace && rule.specifierKind === 'path' && rule.specifier) {
+    const directories = permissionContext?.getWorkspaceDirectories?.() ?? [];
+    if (match === 'approval') {
+      return (
+        directories.length > 0 &&
+        directories.every((filePath) =>
+          matcher.matchesRuleForApproval(rule, { ...ctx, filePath }),
+        )
+      );
+    }
+    return directories.some(
+      (filePath) =>
+        matcher.findMatchingDenyRule({ ...ctx, filePath }) !== undefined,
+    );
   }
   if (match === 'approval') return matcher.matchesRuleForApproval(rule, ctx);
-
-  matcher.initialize();
   if (matcher.findMatchingDenyRule(ctx) !== undefined) return true;
   // Rules do not look inside command substitutions, so a hook that a
   // substitution might concern runs rather than being skipped.
+  const { command } = ctx;
   return (
+    command !== undefined &&
     SHELL_TOOL_NAMES.has(rule.toolName) &&
     toolMatchesRuleToolName(rule.toolName, toolName) &&
-    /\$\(|`/.test(ctx.command ?? '')
+    (/\$\(|`/.test(command) ||
+      hasShellSubstitution(command) ||
+      (toolName === ToolNames.MONITOR &&
+        hasShellSubstitution(normalizeMonitorCommand(command).safetyCommand)))
   );
 }
 

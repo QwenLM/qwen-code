@@ -526,7 +526,9 @@ export class HttpHookRunner {
   }
 
   private onceKey(config: HttpHookConfig, eventName: HookEventName): string {
-    return withOnFailure(config, `${config.url}:${eventName}`, eventName);
+    const key = withOnFailure(config, `${config.url}:${eventName}`, eventName);
+    const condition = typeof config.if === 'string' ? config.if : '';
+    return JSON.stringify([key, condition]);
   }
 
   /**

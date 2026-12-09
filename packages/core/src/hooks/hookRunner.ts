@@ -1158,7 +1158,7 @@ export class HookRunner {
   ): Promise<HookExecutionResult[]> {
     const results: HookExecutionResult[] = [];
     let currentInput = input;
-    let currentConditionInput = conditionInput;
+    let currentConditionInput = conditionInput ?? input;
 
     for (let i = 0; i < hookConfigs.length; i++) {
       // Check if aborted before each hook
@@ -1166,11 +1166,7 @@ export class HookRunner {
         break;
       }
       const config = hookConfigs[i];
-      if (
-        shouldRun &&
-        !shouldRun(config, currentConditionInput ?? currentInput)
-      )
-        continue;
+      if (shouldRun && !shouldRun(config, currentConditionInput)) continue;
       onHookStart?.(config, i);
       const result = await this.executeHook(
         config,
@@ -1188,9 +1184,12 @@ export class HookRunner {
           result.output,
           eventName,
         );
-        // The terminal may have normalized the original paths in the payload.
-        // Apply partial updates to the original arguments for matching.
-        if (currentConditionInput) {
+        // A legacy tool_input update only changes the next hook's payload.
+        if (
+          shouldRun &&
+          (eventName !== HookEventName.PreToolUse ||
+            result.output.hookSpecificOutput?.['updatedInput'] !== undefined)
+        ) {
           currentConditionInput = applyHookOutputToInput(
             currentConditionInput,
             result.output,

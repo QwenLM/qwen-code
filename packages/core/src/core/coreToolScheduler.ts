@@ -6424,12 +6424,15 @@ export class CoreToolScheduler {
                 signal,
                 callId, // Original API call ID (e.g., call_xxx)
                 this.hookOwners.get(callId),
-                pathWasNormalized && getSpecifierKind(canonicalName) === 'path'
-                  ? () => ({
-                      toolName: canonicalName,
-                      toolParams: reqInfo.args,
-                    })
-                  : undefined,
+                () => ({
+                  config: this.config,
+                  toolName: canonicalName,
+                  toolParams:
+                    pathWasNormalized &&
+                    getSpecifierKind(canonicalName) === 'path'
+                      ? reqInfo.args
+                      : undefined,
+                }),
               ),
             ),
           (r) =>
@@ -6629,7 +6632,7 @@ export class CoreToolScheduler {
     invocation: AnyToolInvocation,
     context: PermissionCheckContext,
   ): GetHookPermissionContext {
-    const getPermissionContext = () => context;
+    const getPermissionContext = () => ({ ...context, config: this.config });
     this.hookPermissionContexts.set(invocation, getPermissionContext);
     return getPermissionContext;
   }
@@ -6643,7 +6646,9 @@ export class CoreToolScheduler {
     const batch = this.activeRequest;
     const canonicalName = canonicalToolName(toolName);
     const invocation = scheduledCall.invocation;
-    const getPermissionContext = this.hookPermissionContexts.get(invocation);
+    const getPermissionContext =
+      this.hookPermissionContexts.get(invocation) ??
+      (() => ({ config: this.config, toolName: canonicalName }));
     const toolInput = scheduledCall.request.args as Record<string, unknown>;
 
     // Normalize shell-escaped path params so Post hooks see actual
