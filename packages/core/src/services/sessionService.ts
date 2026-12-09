@@ -30,6 +30,10 @@ import {
   setArtifactLibraryRetainedRecordsHookForTest,
   type PrefetchedArtifactScanIdentity,
 } from './session-artifact-scanner.js';
+import type {
+  PrefetchedPromptTimeIdentity,
+  PromptTimeScanLimits,
+} from './session-prompt-time-scanner.js';
 import {
   restoreSessionSources,
   type SessionSourcesRestoreState,
@@ -3764,6 +3768,23 @@ export class SessionService {
     return (
       this.initializeSessionRecencyAt(sessionId, fallback, archiveState) ??
       fallback
+    );
+  }
+
+  getPromptTimeScanLimits(): PromptTimeScanLimits {
+    return this.transcriptReader.getPromptTimeScanLimits();
+  }
+
+  async resolveColdPromptTimeScanCandidate(
+    sessionId: string,
+    archiveState: SessionArchiveState = 'active',
+    options: { preferCache?: boolean; signal?: AbortSignal } = {},
+  ): Promise<PrefetchedPromptTimeIdentity | undefined> {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
+    return this.transcriptReader.resolveColdPromptTimeScanCandidate(
+      sessionId,
+      archiveState,
+      options,
     );
   }
 

@@ -25,7 +25,7 @@
     "packages/core/src/services/chatRecordingService.ts": 5908,
     "packages/core/src/services/gitWorktreeService.ts": 6079,
     "packages/core/src/services/session-transcript-reader.ts": 7368,
-    "packages/core/src/services/sessionService.ts": 7527,
+    "packages/core/src/services/sessionService.ts": 7548,
     "packages/core/src/tools/agent/agent.ts": 5602,
     "packages/core/src/tools/shell.ts": 7311,
     "packages/sdk-typescript/src/daemon/DaemonClient.ts": 11158,

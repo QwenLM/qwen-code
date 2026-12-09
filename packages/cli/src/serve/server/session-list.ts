@@ -9,6 +9,11 @@ import * as fs from 'node:fs/promises';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { CATALOG_HEAD_WINDOW_BUF_SIZE } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import {
+  collectPromptTimeScanBatchCandidates,
+  runWithPromptTimeScanBatch,
+  startPromptTimeScanBatch,
+} from '@qwen-code/qwen-code-core/services/session-prompt-time-scanner.js';
+import {
   compareSessionStorageOrder,
   extractSessionCatalogIdFromFilename,
   formatSessionCursor,
@@ -2698,42 +2703,75 @@ async function enrichPromptTimes(
           ...(!allowSidecarWrite ? { allowSidecarWrite: false } : {}),
         }
       : undefined;
-  await runWithConcurrency(
-    toResolve,
-    PROMPT_TIME_ENRICH_CONCURRENCY,
-    async (session) => {
-      try {
-        const resolved = await waitForQuestionTime(
-          promptReadOptions
-            ? service.getLastUserPromptAt(
-                session.sessionId,
+  const batch =
+    toResolve.length > 1
+      ? startPromptTimeScanBatch(
+          await collectPromptTimeScanBatchCandidates(
+            toResolve.map((session) => session.sessionId),
+            (sessionId) =>
+              service.resolveColdPromptTimeScanCandidate(
+                sessionId,
                 archiveState,
-                promptReadOptions,
-              )
-            : service.getLastUserPromptAt(session.sessionId, archiveState),
-          readOptions.signal,
-        );
-        session.lastUserPromptAt = resolved;
-        if (
-          promptTimeCache !== undefined &&
-          !liveSessionIds?.has(session.sessionId)
-        ) {
-          promptTimeCache.set(session.sessionId, {
-            value: resolved,
-            persisted: allowSidecarWrite,
-            ...(allowSidecarWrite
-              ? { ignoreSidecarEchoUntil: Date.now() + 500 }
-              : {}),
-          });
+                {
+                  ...(preferCache ? { preferCache: true } : {}),
+                  ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+                },
+              ),
+            { signal: readOptions.signal },
+          ),
+          {
+            ...service.getPromptTimeScanLimits(),
+            ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+          },
+        )
+      : undefined;
+  readOptions.signal?.throwIfAborted();
+  const resolveAll = () =>
+    runWithConcurrency(
+      toResolve,
+      PROMPT_TIME_ENRICH_CONCURRENCY,
+      async (session) => {
+        try {
+          const resolved = await waitForQuestionTime(
+            promptReadOptions
+              ? service.getLastUserPromptAt(
+                  session.sessionId,
+                  archiveState,
+                  promptReadOptions,
+                )
+              : service.getLastUserPromptAt(session.sessionId, archiveState),
+            readOptions.signal,
+          );
+          session.lastUserPromptAt = resolved;
+          if (
+            promptTimeCache !== undefined &&
+            !liveSessionIds?.has(session.sessionId)
+          ) {
+            promptTimeCache.set(session.sessionId, {
+              value: resolved,
+              persisted: allowSidecarWrite,
+              ...(allowSidecarWrite
+                ? { ignoreSidecarEchoUntil: Date.now() + 500 }
+                : {}),
+            });
+          }
+        } catch {
+          // One unreadable transcript must not fail the page; abort still wins.
+          readOptions.signal?.throwIfAborted();
+          session.lastUserPromptAt = undefined;
         }
-      } catch {
-        // One unreadable transcript must not fail the page; abort still wins.
-        readOptions.signal?.throwIfAborted();
-        session.lastUserPromptAt = undefined;
-      }
-    },
-    { signal: readOptions.signal },
-  );
+      },
+      { signal: readOptions.signal },
+    );
+  if (!batch) {
+    await resolveAll();
+    return;
+  }
+  try {
+    await runWithPromptTimeScanBatch(batch.lookup, resolveAll);
+  } finally {
+    batch.dispose();
+  }
 }
 
 async function listWorkspaceSessionsForResponseInRuntime(
