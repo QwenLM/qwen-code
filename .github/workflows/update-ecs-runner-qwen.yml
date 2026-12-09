@@ -124,7 +124,23 @@ jobs:
       cancel-in-progress: false
     timeout-minutes: 10
     steps:
+      - name: 'Update runner-owned Qwen'
+        if: "${{ matrix.runner == 'ecs-update-hz-17' || matrix.runner == 'ecs-update-hz-18' }}"
+        env:
+          VERSION: '${{ needs.resolve.outputs.version }}'
+        run: |-
+          set -euo pipefail
+          prefix="${HOME:?}/.local/qwen-runner"
+          if [[ "$(command -v qwen)" != "${prefix}/bin/qwen" ]]; then
+            echo "::error::Runner PATH must resolve ${prefix}/bin/qwen before the system installation"
+            exit 1
+          fi
+          cd "${RUNNER_TEMP:?}"
+          env -u NPM_CONFIG_PREFIX npm install -g --prefix "${prefix}" --registry=https://registry.npmjs.org "@qwen-code/qwen-code@${VERSION}"
+          test "$(qwen --version)" = "${VERSION}"
+
       - name: 'Update qwen'
+        if: "${{ matrix.runner != 'ecs-update-hz-17' && matrix.runner != 'ecs-update-hz-18' }}"
         env:
           VERSION: '${{ needs.resolve.outputs.version }}'
         run: |-
@@ -185,6 +201,7 @@ jobs:
           )
 
       - name: 'Verify version'
+        if: "${{ matrix.runner != 'ecs-update-hz-17' && matrix.runner != 'ecs-update-hz-18' }}"
         env:
           VERSION: '${{ needs.resolve.outputs.version }}'
         run: |-

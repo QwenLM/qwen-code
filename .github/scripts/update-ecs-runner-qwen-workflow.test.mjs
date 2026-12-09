@@ -147,6 +147,28 @@ describe('ECS runner qwen update workflow', () => {
     );
   });
 
+  it('uses an unprivileged install and verifies the active runner path on hz17 and hz18', () => {
+    const rootless = step('Update runner-owned Qwen');
+    const body = codeLines(stepBody('Update runner-owned Qwen'));
+    assert.ok(
+      rootless.includes(
+        "matrix.runner == 'ecs-update-hz-17' || matrix.runner == 'ecs-update-hz-18'",
+      ),
+    );
+    for (const name of ['Update qwen', 'Verify version']) {
+      assert.ok(
+        step(name).includes(
+          "matrix.runner != 'ecs-update-hz-17' && matrix.runner != 'ecs-update-hz-18'",
+        ),
+      );
+    }
+    assert.ok(!body.includes('sudo'));
+    assert.ok(body.includes('prefix="${HOME:?}/.local/qwen-runner"'));
+    assert.ok(body.includes('"$(command -v qwen)" != "${prefix}/bin/qwen"'));
+    assert.ok(body.includes('npm install -g --prefix "${prefix}"'));
+    assert.ok(body.includes('test "$(qwen --version)" = "${VERSION}"'));
+  });
+
   it('pins the install to the /usr/local prefix', () => {
     // Clearing NPM_CONFIG_PREFIX only drops the environment variable; npm's
     // own computed default survives it, and on hk-4 and hk-5 that default is a
@@ -339,13 +361,13 @@ describe('ECS runner qwen update workflow', () => {
       ),
     );
     assert.ok(workflow.includes("    needs: 'resolve'"));
-    // All three consumers (install, verify, failure report) read the job
+    // All four consumers (two install paths, verify, failure report) read the job
     // output; a leftover step reference would silently expand to an empty
     // version and install `@qwen-code/qwen-code@`.
     const consumers = workflow.match(
       /VERSION: '\$\{\{ needs\.resolve\.outputs\.version \}\}'/g,
     );
-    assert.equal(consumers?.length, 3);
+    assert.equal(consumers?.length, 4);
     assert.ok(
       !workflow.includes("VERSION: '${{ steps.version.outputs.version }}'"),
     );
