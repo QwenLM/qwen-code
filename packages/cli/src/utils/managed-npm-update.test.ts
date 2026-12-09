@@ -1664,6 +1664,66 @@ describe('scoped registry tarball routing with real npm', () => {
   );
 
   it.skipIf(!currentNativePkg)(
+    'retries without the host override when the scoped registry is itself a pass-through proxy',
+    async () => {
+      scrubNpmEnv();
+      const fixture = await createRegistryFixture(currentNativePkg!);
+      const mirrorTarballs: string[] = [];
+      let egressConnects = 0;
+      // The scope points at the proxy itself, so the gate forces `never` and
+      // the first attempt aims at the advertised public host.
+      const mirror = await listenLoopback(
+        serveRegistry(
+          fixture,
+          [],
+          () => 'https://registry.npmjs.org',
+          (url) => mirrorTarballs.push(url),
+        ),
+      );
+      const proxy = await listenLoopback((_req, res) => {
+        res.statusCode = 403;
+        res.end('egress denied');
+      });
+      proxy.server.on('connect', (_req, socket) => {
+        egressConnects += 1;
+        socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+      });
+      try {
+        fixture.useUserConfig([
+          `registry=${mirror.baseUrl}`,
+          `@qwen-code:registry=${mirror.baseUrl}`,
+        ]);
+        vi.stubEnv('HTTPS_PROXY', proxy.baseUrl);
+        vi.stubEnv('HTTP_PROXY', proxy.baseUrl);
+        vi.stubEnv('NO_PROXY', '127.0.0.1,localhost');
+
+        const update = await stageManagedNpmUpdate(
+          fixture.version,
+          fixture.bootstrap,
+          fixture.updateRoot,
+        );
+        await activateManagedNpmUpdate(
+          update,
+          fixture.version,
+          fixture.bootstrap,
+        );
+        // First attempt reached for the public host; the retry stayed local.
+        expect(egressConnects).toBeGreaterThan(0);
+        expect(mirrorTarballs).toEqual(
+          expect.arrayContaining([
+            fixture.mainTarballPath,
+            fixture.nativeTarballPath,
+          ]),
+        );
+        expectNativeInstalled(fixture, update);
+      } finally {
+        await closeServers(mirror, proxy);
+      }
+    },
+    90_000,
+  );
+
+  it.skipIf(!currentNativePkg)(
     'keeps a pass-through mirror install on the mirror under the default npmjs rewrite',
     async () => {
       scrubNpmEnv();

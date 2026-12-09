@@ -151,6 +151,8 @@ function resolveNpmGlobalConfigPath(): string {
   return output;
 }
 
+const HOST_REPLACE_FLAG = '--replace-registry-host=never';
+
 // npm's `replace-registry-host=npmjs` default rewrites `registry.npmjs.org`
 // tarball URLs onto the top-level registry. A pass-through proxy relies on that
 // rewrite to keep downloads inside the network, so `never` may only be forced
@@ -497,9 +499,7 @@ export function prepareManagedNpmUpdate(
       // pulls this scope's tarballs back onto the top-level mirror, which 404s
       // while that mirror has not synced the version. Decided here, before the
       // spec, so the `--prefer-online` retry inherits the same choice.
-      ...(hasScopedQwenRegistry(stagingDir)
-        ? ['--replace-registry-host=never']
-        : []),
+      ...(hasScopedQwenRegistry(stagingDir) ? [HOST_REPLACE_FLAG] : []),
       `${PACKAGE_NAME}@${version}`,
     ],
   };
@@ -535,8 +535,21 @@ export async function stageManagedNpmUpdate(
 ): Promise<ManagedNpmUpdate> {
   const update = prepareManagedNpmUpdate(version, bootstrapPath, updateRoot);
   const env = resolveUserConfigEnv({ ...process.env });
+  let installArgs: readonly string[] = update.installArgs;
   try {
-    await runNpmInstall(update.installArgs, update.stagingDir, env, spawnFn);
+    try {
+      await runNpmInstall(installArgs, update.stagingDir, env, spawnFn);
+    } catch (error) {
+      if (!installArgs.includes(HOST_REPLACE_FLAG)) throw error;
+      // A scoped registry that is itself a pass-through proxy relies on npm's
+      // default rewrite to keep tarballs on that proxy. Retry once without the
+      // override instead of failing closed on an egress-restricted network.
+      debugLogger.warn(
+        `Managed update install failed with ${HOST_REPLACE_FLAG}; retrying once with npm's default registry-host rewrite`,
+      );
+      installArgs = installArgs.filter((arg) => arg !== HOST_REPLACE_FLAG);
+      await runNpmInstall(installArgs, update.stagingDir, env, spawnFn);
+    }
     const manifest = await validateInstallation(update.stagingDir, version, {
       requireNativePackage: false,
     });
@@ -552,7 +565,7 @@ export async function stageManagedNpmUpdate(
       // without a root package.json, npm prunes unlisted packages from
       // node_modules when `--no-save` installs a different top-level spec.
       const retryArgs = [
-        ...update.installArgs.slice(0, -1),
+        ...installArgs.slice(0, -1),
         '--prefer-online',
         `${PACKAGE_NAME}@${version}`,
         `${nativeSpec.packageName}@${nativeSpec.version}`,
