@@ -40,7 +40,7 @@ import {
   setupRipgrepBinaries,
   setupSessionScanBinary,
 } from '../../packages/core/scripts/postinstall.js';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 
 import { getWorkflowJob, getWorkflowStep } from './workflow-helpers.js';
 
@@ -1894,29 +1894,29 @@ describe('package scripts', () => {
 
   it('keeps every copy of the permission-bit probe identical', () => {
     // The probe is copied, not shared: each package that uses it keeps its
-    // own copy, and cli, core and browser-use also keep its tests (wecom
+    // own copy, and serve, core and browser-use also keep its tests (wecom
     // inlines a smaller probe for its one case). A fix to one copy has to
     // reach the others, or the packages measure differently.
     const copies = {
       'permission-bits.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
         'packages/sdk-typescript/test/test-utils',
         'integrations/test-failure-explorer/src/test-utils',
       ],
       'permission-bits.test.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
       ],
       'permission-bits.mocked-fs.test.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
       ],
       'permission-bits.mocked-path.test.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
       ],
@@ -2576,12 +2576,12 @@ describe('package scripts', () => {
 
   it('keeps both copies of the slow-test-host predicate identical', () => {
     // The predicate is copied, not shared, and each copy's header says to keep
-    // them in sync. The files are not byte-identical (only the cli copy also
+    // them in sync. The files are not byte-identical (only the serve copy also
     // exports slowHostBudgetMs), so compare the shared function itself. A
     // threshold tweak that reaches one copy and not the other silently splits
     // the suites the two packages put on the raised budgets.
     const copies = [
-      'packages/cli/src/test-utils/slow-test-host.ts',
+      'packages/serve/src/support/test-utils/slow-test-host.ts',
       'packages/core/src/test-utils/slow-test-host.ts',
     ];
     const bodies = copies.map((file) => {
