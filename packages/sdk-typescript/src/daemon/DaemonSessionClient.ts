@@ -1643,8 +1643,8 @@ export class DaemonSessionClient {
     return await this.client.closeSession(this.sessionId, this.clientId);
   }
 
-  async detach(): Promise<void> {
-    return await this.client.detachSession(this.sessionId, this.clientId);
+  async detach(opts?: { keepalive?: boolean }): Promise<void> {
+    return await this.client.detachSession(this.sessionId, this.clientId, opts);
   }
 
   async updateMetadata(metadata: {

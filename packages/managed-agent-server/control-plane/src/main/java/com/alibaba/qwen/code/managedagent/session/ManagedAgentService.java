@@ -121,6 +121,9 @@ public class ManagedAgentService implements UserMessagePolicy {
     private static final long UNBOUND_CREATE_RETRY_BACKOFF_MS = 25L;
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile(
             "^[\\x21-\\x7e]{1,128}$");
+    // The Session ID is also the Hosted Harness Session ID, so it must be one the Harness accepts.
+    private static final Pattern SESSION_ID = Pattern.compile(
+            "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$");
     // A Turn cursor is the creation time and ID of the last Turn of a page.
     private static final Pattern TURN_CURSOR = Pattern.compile(
             "^(0|[1-9][0-9]{0,18}):([A-Za-z0-9_-]{1,64})$");
@@ -151,7 +154,9 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     private BooleanSupplier sideQueriesEnabled = () -> false;
     private BooleanSupplier terminalEnabled = () -> false;
+    private BooleanSupplier externalUserShellEnabled = () -> false;
     private Predicate<SessionRecord> terminalPlacementCapable = session -> false;
+    private Predicate<SessionRecord> externalUserShellPlacementCapable = session -> false;
 
     @Autowired
     void configureSideQueries(ManagedAgentSettings properties) {
@@ -162,6 +167,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     @Autowired
     void configureTerminal(ManagedAgentSettings properties) {
         terminalEnabled = () -> properties.getRuntimeBroker().isWebTerminal();
+        externalUserShellEnabled = () -> properties.getRuntimeBroker().isExternalUserShell();
     }
 
     @Autowired(required = false)
@@ -171,6 +177,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         var resolver = resolvers.getIfAvailable();
         if (resolver != null) {
             terminalPlacementCapable = resolver::terminalCapable;
+            externalUserShellPlacementCapable = resolver::externalUserShellCapable;
         }
     }
 
@@ -664,7 +671,28 @@ public class ManagedAgentService implements UserMessagePolicy {
             List<com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin> extensionPins,
             SessionWorktreeService.Request worktree, com.alibaba.qwen.code.managedagent.model.SessionModelConfig modelConfig,
             String memoryStoreId, String requestedToolProfile) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title, metadata,
+                blocks, selection, approvalMode, planMode, skills, modelId, extensionPins, worktree, modelConfig,
+                memoryStoreId, requestedToolProfile, null);
+    }
+
+    /**
+     * The creation entry that carries a caller-supplied Session ID. Null lets
+     * admission generate one; otherwise the ID must be a lowercase RFC 4122
+     * UUID of version 1-5 that no Session in any tenant already uses.
+     */
+    public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
+            String memoryStoreId, String requestedToolProfile, String sessionId) {
         validateIdempotencyKey(idempotencyKey);
+        if (sessionId != null && !SESSION_ID.matcher(sessionId).matches()) {
+            throw new ManagedAgentException(400, "invalid_session_id",
+                    "The Session ID must be a lowercase RFC 4122 UUID of version 1-5.");
+        }
         validateMemoryBinding(actorId, memoryStoreId);
         requireRequestedToolProfile(agentId, requestedToolProfile);
         if (modelId != null && modelConfig != null) {
@@ -714,6 +742,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         if (worktree != null) {
             semantic.put("worktree", worktree.baseRef() == null ? Map.of() : Map.of("baseRef", worktree.baseRef()));
+        }
+        if (sessionId != null) {
+            semantic.put("sessionId", sessionId);
         }
         String requestDigest = digests.digest(semantic);
         String payloadDigest = input.isEmpty() ? null
@@ -855,10 +886,15 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .modelConfig(modelConfig)
                     .memoryStoreId(memoryStoreId)
                     .requestedToolProfile(requestedToolProfile)
+                    .sessionId(sessionId)
                     .build());
         } catch (DuplicateKeyException error) {
-            admission = store.replayWorkspaceSessionCommand(tenantId,
-                    actorId, idempotencyKey, requestDigest);
+            // A duplicate without this key's receipt is the requested Session ID itself.
+            admission = sessionId == null
+                    ? store.replayWorkspaceSessionCommand(tenantId, actorId, idempotencyKey, requestDigest)
+                    : store.findWorkspaceCreateReplay(tenantId, actorId, idempotencyKey, requestDigest)
+                            .orElseThrow(() -> new ManagedAgentException(409, "session_id_conflict",
+                                    "The Session ID is already in use."));
         }
         dispatch(tenantId, admission, true);
         return response(admission);
@@ -1783,6 +1819,15 @@ public class ManagedAgentService implements UserMessagePolicy {
         approvalExecutable = approvalExecutable && (approvalSelection == null
                 || (!"auto".equals(approvalSelection.mode()) || harness.supportsAutoApproval())
                 && (approvalSelection.permissionRules() == null || harness.supportsPermissionRules()));
+        Boolean foregroundShell = foregroundShell(session, worktree);
+        boolean shellAllowed = maySubmit && Boolean.TRUE.equals(foregroundShell);
+        Boolean terminal = terminalEnabled.getAsBoolean()
+                ? shellAllowed && terminalPlacementCapable.test(session) : null;
+        Boolean userShell = terminal;
+        if (externalUserShellEnabled.getAsBoolean()) {
+            userShell = Boolean.TRUE.equals(terminal)
+                    || shellAllowed && externalUserShellPlacementCapable.test(session);
+        }
         return new WebShellSession(
                 session.sessionId(),
                 session.title(),
@@ -1802,9 +1847,9 @@ public class ManagedAgentService implements UserMessagePolicy {
                         hasArtifacts(session),
                         hasActions(session), maySubmit && approvalExecutable, close, keep, keep,
                         visible && lifecycleOwner && supportsDelete(session, retention),
-                        false, foregroundShell(session, worktree),
+                        false, foregroundShell,
                         visible && session.modelConfigDigest() == null && modelSelectionSupported && mayChangeContext,
-                        visible && approvalSupported && mayChangeContext && !Boolean.FALSE.equals(foregroundShell(session, worktree)),
+                        visible && approvalSupported && mayChangeContext && !Boolean.FALSE.equals(foregroundShell),
                         // Unbound Turns skip the Workspace admission conjuncts
                         // (requireSubmitterFacts only enforces them when bound),
                         // so an ACTIVE unbound Session advertises attachments
@@ -1818,14 +1863,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                         childAgentsCapability(session, worktree),
                         (session.workspace() == null || maySubmit) && supportsSideQueries(session),
                         (session.workspace() == null || maySubmit) && supportsSideQueries(session),
-                        // UI hint only; the relay re-runs the full admission on attach.
-                        // Null while the opt-in is off so both surfaces omit it alike.
-                        // Only advertise it for placements that can actually attach
-                        // (local-mount measured), not ssh/resident/extension ones.
-                        terminalEnabled.getAsBoolean()
-                                ? maySubmit && Boolean.TRUE.equals(foregroundShell(session, worktree))
-                                        && terminalPlacementCapable.test(session)
-                                : null,
+                        terminal, userShell,
                         // Registration refuses a Workspace-less Session (mayExecute
                         // requires a bound Workspace), so the capability must not
                         // advertise it there.
