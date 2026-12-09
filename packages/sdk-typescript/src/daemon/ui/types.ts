@@ -940,6 +940,7 @@ export interface NormalizeDaemonEventOptions {
 export interface DaemonTranscriptQuestionOption {
   label: string;
   description?: string;
+  recommended?: boolean;
   raw: unknown;
 }
 

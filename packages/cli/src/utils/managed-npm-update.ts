@@ -6,7 +6,10 @@
 
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { nativePlatformPackageName } from '@qwen-code/qwen-code-core/utils/native-platform-package.js';
+import {
+  nativePlatformPackageName,
+  resolveNativePlatformPackageRoot,
+} from '@qwen-code/qwen-code-core/utils/native-platform-package.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -167,20 +170,150 @@ function readBaseInstallation(bootstrapPath: string): {
   };
 }
 
+interface InstalledPackageManifest {
+  name?: unknown;
+  version?: unknown;
+  optionalDependencies?: unknown;
+}
+
+interface DeclaredNativePlatformPackage {
+  packageName: string;
+  version: string;
+}
+
+function declaredNativePlatformPackage(
+  manifest: InstalledPackageManifest,
+): DeclaredNativePlatformPackage | null {
+  const packageName = nativePlatformPackageName();
+  if (!packageName) return null;
+  const optionalDeps = manifest.optionalDependencies;
+  if (
+    !optionalDeps ||
+    typeof optionalDeps !== 'object' ||
+    Array.isArray(optionalDeps)
+  ) {
+    return null;
+  }
+  const expectedVersion = (optionalDeps as Record<string, unknown>)[
+    packageName
+  ];
+  if (
+    typeof expectedVersion !== 'string' ||
+    semver.valid(expectedVersion) !== expectedVersion
+  ) {
+    return null;
+  }
+  return { packageName, version: expectedVersion };
+}
+
+async function readInstalledManifest(
+  prefix: string,
+): Promise<InstalledPackageManifest> {
+  return JSON.parse(
+    await fsPromises.readFile(
+      path.join(packageDir(prefix), 'package.json'),
+      'utf8',
+    ),
+  ) as InstalledPackageManifest;
+}
+
 async function validateInstallation(
   prefix: string,
   version: string,
-): Promise<void> {
+  options?: { requireNativePackage?: boolean },
+): Promise<InstalledPackageManifest> {
   const root = packageDir(prefix);
-  const manifest = JSON.parse(
-    await fsPromises.readFile(path.join(root, 'package.json'), 'utf8'),
-  ) as { name?: unknown; version?: unknown };
+  const manifest = await readInstalledManifest(prefix);
   if (manifest.name !== PACKAGE_NAME || manifest.version !== version) {
     throw new Error(
       `Installed package did not match ${PACKAGE_NAME}@${version}`,
     );
   }
   await fsPromises.access(path.join(root, 'cli.js'));
+  if (options?.requireNativePackage !== false) {
+    const nativeSpec = declaredNativePlatformPackage(manifest);
+    if (nativeSpec && resolveNativePlatformPackageRoot(root) === null) {
+      throw new Error(
+        `Installed package is missing platform native package ${nativeSpec.packageName}@${nativeSpec.version}`,
+      );
+    }
+  }
+  return manifest;
+}
+
+async function adoptMissingNativePlatformPackage(
+  fromPrefix: string,
+  toPrefix: string,
+): Promise<void> {
+  const toRoot = packageDir(toPrefix);
+  if (resolveNativePlatformPackageRoot(toRoot) !== null) return;
+  let toSpec: DeclaredNativePlatformPackage | null;
+  try {
+    toSpec = declaredNativePlatformPackage(
+      await readInstalledManifest(toPrefix),
+    );
+  } catch {
+    return;
+  }
+  if (!toSpec) return;
+
+  const sourceRoot = resolveNativePlatformPackageRoot(packageDir(fromPrefix));
+  if (!sourceRoot) return;
+  try {
+    const sourceManifest = JSON.parse(
+      await fsPromises.readFile(path.join(sourceRoot, 'package.json'), 'utf8'),
+    ) as { name?: unknown; version?: unknown };
+    if (
+      sourceManifest.name !== toSpec.packageName ||
+      sourceManifest.version !== toSpec.version
+    ) {
+      return;
+    }
+  } catch {
+    return;
+  }
+
+  // Only adds the previously absent native package directory under `node_modules`,
+  // leaving the running `qwen-code/` files untouched for live sessions.
+  const destDir = path.join(
+    toPrefix,
+    'node_modules',
+    ...toSpec.packageName.split('/'),
+  );
+  await fsPromises.mkdir(path.dirname(destDir), { recursive: true });
+  try {
+    await fsPromises.rename(sourceRoot, destDir);
+  } catch (error) {
+    if (!fs.existsSync(destDir)) {
+      throw error;
+    }
+  }
+}
+
+async function runNpmInstall(
+  installArgs: readonly string[],
+  stagingDir: string,
+  env: NodeJS.ProcessEnv,
+  spawnFn: typeof spawn,
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawnFn(
+      getNpmNodePath(),
+      [getNpmCliPath(getNpmNodePath(), process.platform), ...installArgs],
+      {
+        cwd: stagingDir,
+        env,
+        stdio: ['ignore', 'ignore', 'inherit'],
+        timeout: 10 * 60_000,
+        windowsHide: true,
+      },
+    );
+    child.once('error', reject);
+    child.once('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`npm install exited with code ${code}`));
+    });
+  });
 }
 
 async function smokeTest(prefix: string): Promise<void> {
@@ -345,27 +478,35 @@ export async function stageManagedNpmUpdate(
     if (configured) env[key] = path.resolve(configured);
   }
   try {
-    await new Promise<void>((resolve, reject) => {
-      const child = spawnFn(
-        getNpmNodePath(),
-        [
-          getNpmCliPath(getNpmNodePath(), process.platform),
-          ...update.installArgs,
-        ],
-        {
-          cwd: update.stagingDir,
-          env,
-          stdio: ['ignore', 'ignore', 'inherit'],
-          timeout: 10 * 60_000,
-          windowsHide: true,
-        },
-      );
-      child.once('error', reject);
-      child.once('close', (code) => {
-        if (code === 0) resolve();
-        else reject(new Error(`npm install exited with code ${code}`));
-      });
+    await runNpmInstall(update.installArgs, update.stagingDir, env, spawnFn);
+    const manifest = await validateInstallation(update.stagingDir, version, {
+      requireNativePackage: false,
     });
+    const nativeSpec = declaredNativePlatformPackage(manifest);
+    if (
+      nativeSpec &&
+      resolveNativePlatformPackageRoot(packageDir(update.stagingDir)) === null
+    ) {
+      debugLogger.warn(
+        `Optional platform native package ${nativeSpec.packageName}@${nativeSpec.version} missing after update install; retrying explicitly with --prefer-online`,
+      );
+      // Include the main package alongside the native package: in a prefix
+      // without a root package.json, npm prunes unlisted packages from
+      // node_modules when `--no-save` installs a different top-level spec.
+      const retryArgs = [
+        ...update.installArgs.slice(0, -1),
+        '--prefer-online',
+        `${PACKAGE_NAME}@${version}`,
+        `${nativeSpec.packageName}@${nativeSpec.version}`,
+      ];
+      try {
+        await runNpmInstall(retryArgs, update.stagingDir, env, spawnFn);
+      } catch (error) {
+        throw new Error(
+          `Platform native package ${nativeSpec.packageName}@${nativeSpec.version} could not be installed (your npm registry mirror may not have synced it yet): ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
     await validateInstallation(update.stagingDir, version);
     return update;
   } catch (error) {
@@ -426,7 +567,9 @@ export async function activateManagedNpmUpdate(
           'versions',
           activeVersion,
         );
-        await validateInstallation(activeDir, activeVersion);
+        await validateInstallation(activeDir, activeVersion, {
+          requireNativePackage: false,
+        });
         // Heal the payload that stays active, not only the staged one: the
         // existing pointer keeps this version in use, and it may have been
         // activated by a build without the heal.
@@ -442,6 +585,10 @@ export async function activateManagedNpmUpdate(
       await fsPromises.rename(update.stagingDir, update.versionDir);
     } catch (error) {
       if (!fs.existsSync(update.versionDir)) throw error;
+      await adoptMissingNativePlatformPackage(
+        update.stagingDir,
+        update.versionDir,
+      );
       await validateInstallation(update.versionDir, version);
       // The healed staging tree is discarded here, so heal the payload that
       // survives the collision instead.

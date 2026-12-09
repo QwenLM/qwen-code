@@ -8,9 +8,13 @@ import { describe, expect, it } from 'vitest';
 import type { Part } from '@google/genai';
 import type { ChatRecord } from './chatRecordingService.js';
 import {
+  appendSparseBranchPointRecord,
   resolveBranchPoints,
+  resolveBranchPointsForReplayChain,
   resolveCompletedTurnBranchCandidateFromRecords,
   type BranchPoint,
+  type BranchPointBaseIdentity,
+  type BranchPointRecord,
 } from './branch-points.js';
 
 function record(
@@ -340,5 +344,136 @@ describe('branch points', () => {
     ];
 
     expect([...resolveBranchPoints(chain).keys()]).toEqual(['c1', 'c2']);
+  });
+
+  it('sparse branchPointRecords omits non-branch records, merges duplicate parts fragments with first-wins identity, and matches full resolveBranchPoints', () => {
+    const sparse = new Map<string, BranchPointRecord>();
+    const byUuid = new Map<string, BranchPointBaseIdentity>();
+    const allRecords: ChatRecord[] = [];
+    const feed = (rec: ChatRecord) => {
+      allRecords.push(rec);
+      const existing = byUuid.get(rec.uuid);
+      appendSparseBranchPointRecord(sparse, rec, existing);
+      if (!existing) {
+        byUuid.set(rec.uuid, {
+          parentUuid: rec.parentUuid,
+          type: rec.type,
+          ...(rec.subtype !== undefined ? { subtype: rec.subtype } : {}),
+        });
+      }
+    };
+
+    const u1 = record('u1', null, 'user', [{ text: 'question' }]);
+    const uiTel: ChatRecord = {
+      ...record('tel-1', 'u1', 'system'),
+      subtype: 'ui_telemetry',
+    };
+    // Fragment 1 of a1 has no visible text (thought only); fragment 2 has type='user'
+    // (projects nothing for assistant branch-point parts); fragment 3 adds call-1 and
+    // fragment 4 merges call-2 onto existing sparse['a1']. Similarly tr-1 merges two
+    // functionResponse fragments; dropping existing.message.parts breaks tool closure
+    // and makes the checkpoint below unresolvable.
+    const a1Frag1 = record('a1', 'tel-1', 'assistant', [
+      { text: 'thinking', thought: true },
+    ]);
+    const a1Frag2 = record('a1', 'wrong-parent', 'user', [
+      { text: 'ignored user fragment' },
+    ]);
+    const a1Frag3 = record('a1', 'wrong-parent-2', 'assistant', [
+      { functionCall: { id: 'call-1', name: 'read_file', args: {} } },
+    ]);
+    const a1Frag4 = record('a1', 'wrong-parent-3', 'assistant', [
+      { functionCall: { id: 'call-2', name: 'grep_search', args: {} } },
+    ]);
+    const tr1Frag1 = record('tr-1', 'a1', 'tool_result', [
+      { functionResponse: { id: 'call-1', name: 'read_file', response: {} } },
+    ]);
+    const tr1Frag2 = record('tr-1', 'wrong-parent-4', 'tool_result', [
+      { functionResponse: { id: 'call-2', name: 'grep_search', response: {} } },
+    ]);
+    const a2 = record('a2', 'tr-1', 'assistant', [{ text: 'final answer' }]);
+    // Fragment 1 of cp-bad has no payload; fragment 2 attempts to inject one (must stay ignored).
+    const cpEmptyFrag1: ChatRecord = {
+      ...record('cp-bad', 'a2', 'system'),
+      subtype: 'branch_checkpoint',
+    };
+    const cpEmptyFrag2 = checkpoint('cp-bad', 'a2', 'a2');
+    const cpValid = checkpoint('cp-1', 'a2', 'a2');
+
+    for (const r of [
+      u1,
+      uiTel,
+      a1Frag1,
+      a1Frag2,
+      a1Frag3,
+      a1Frag4,
+      tr1Frag1,
+      tr1Frag2,
+      a2,
+      cpEmptyFrag1,
+      cpEmptyFrag2,
+    ]) {
+      feed(r);
+    }
+
+    // Non-branch records (u1, uiTel, cp-bad) were omitted from sparse map.
+    expect(sparse.has('u1')).toBe(false);
+    expect(sparse.has('tel-1')).toBe(false);
+    expect(sparse.has('cp-bad')).toBe(false);
+    // a1 and tr-1 kept first-wins identity and merged parts across both fragments.
+    expect(sparse.get('a1')?.parentUuid).toBe('tel-1');
+    expect(sparse.get('a1')?.type).toBe('assistant');
+    expect(sparse.get('a1')?.message?.parts).toEqual([
+      { functionCall: { id: 'call-1', name: 'read_file' } },
+      { functionCall: { id: 'call-2', name: 'grep_search' } },
+    ]);
+    expect(sparse.get('tr-1')?.parentUuid).toBe('a1');
+    expect(sparse.get('tr-1')?.message?.parts).toEqual([
+      { functionResponse: { id: 'call-1', name: 'read_file' } },
+      { functionResponse: { id: 'call-2', name: 'grep_search' } },
+    ]);
+
+    // Without any valid checkpoint, O(1) fast path returns empty Map matching full resolver.
+    const preChainIds = ['u1', 'tel-1', 'a1', 'tr-1', 'a2', 'cp-bad'];
+    expect(
+      resolveBranchPointsForReplayChain(preChainIds, byUuid, sparse),
+    ).toEqual(new Map());
+
+    // Adding valid checkpoint resolves assistant 'a2' -> 'cp-1' and matches full resolveBranchPoints
+    // over the aggregated replay chain records.
+    feed(cpValid);
+    const replayChainIds = ['u1', 'tel-1', 'a1', 'tr-1', 'a2', 'cp-1'];
+    const aggregatedChain: ChatRecord[] = [
+      u1,
+      uiTel,
+      record('a1', 'tel-1', 'assistant', [
+        { text: 'thinking', thought: true },
+        { text: 'ignored user fragment' },
+        { functionCall: { id: 'call-1', name: 'read_file', args: {} } },
+        { functionCall: { id: 'call-2', name: 'grep_search', args: {} } },
+      ]),
+      record('tr-1', 'a1', 'tool_result', [
+        { functionResponse: { id: 'call-1', name: 'read_file', response: {} } },
+        {
+          functionResponse: { id: 'call-2', name: 'grep_search', response: {} },
+        },
+      ]),
+      a2,
+      cpValid,
+    ];
+    const resolvedSparse = resolveBranchPointsForReplayChain(
+      replayChainIds,
+      byUuid,
+      sparse,
+    );
+    const resolvedFull = resolveBranchPoints(aggregatedChain);
+    const fullByAssistant = new Map(
+      [...resolvedFull.values()].map((bp) => [
+        bp.assistantRecordUuid,
+        bp.checkpointUuid,
+      ]),
+    );
+    expect(resolvedSparse).toEqual(new Map([['a2', 'cp-1']]));
+    expect(resolvedSparse).toEqual(fullByAssistant);
   });
 });

@@ -130,6 +130,7 @@ describe('installAccessLogMiddleware', () => {
     expect(h.logger.info).toHaveBeenCalledWith(
       'request completed',
       expect.objectContaining({ route: 'GET /success', status: 399 }),
+      { accessLog: true },
     );
     expect(h.logger.warn).toHaveBeenCalledWith(
       'request completed',
@@ -197,6 +198,7 @@ describe('installAccessLogMiddleware', () => {
     expect(h.logger.info).toHaveBeenCalledWith(
       'request completed',
       expect.objectContaining({ traceId: '3'.repeat(32) }),
+      { accessLog: true },
     );
   });
 
@@ -307,6 +309,7 @@ describe('installAccessLogMiddleware', () => {
     expect(h.logger.info).toHaveBeenLastCalledWith(
       'request completed',
       expect.objectContaining({ route: 'GET /current' }),
+      { accessLog: true },
     );
     expect(
       vi.mocked(h.logger.warn).mock.invocationCallOrder.at(-1),
@@ -378,6 +381,7 @@ describe('installAccessLogMiddleware', () => {
     expect(h.logger.info).toHaveBeenCalledWith(
       'request completed',
       expect.objectContaining({ route: 'GET /capabilities', status: 200 }),
+      { accessLog: true },
     );
     // The reject flood's overflow surfaces at seal, counted on the reject
     // side only — the flush spends nothing from the operator budget.

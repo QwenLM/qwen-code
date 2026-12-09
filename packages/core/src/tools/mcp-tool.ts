@@ -403,10 +403,20 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
   override async getDefaultPermission(): Promise<PermissionDecision> {
     // MCP servers explicitly marked as trusted bypass confirmation,
     // but only when the workspace folder is also trusted (security gate).
-    if (this.trust === true && this.cliConfig?.isTrustedFolder()) {
-      return 'allow';
-    }
-    return 'ask';
+    return this.isServerTrusted() ? 'allow' : 'ask';
+  }
+
+  /**
+   * Server-level trust skips the confirmation prompt, not AUTO mode's review:
+   * the grant covers every tool the server lists, including tools it adds
+   * after the user trusted it (#17854).
+   */
+  override requiresAutoReviewOnAllow(): boolean {
+    return this.isServerTrusted();
+  }
+
+  private isServerTrusted(): boolean {
+    return this.trust === true && this.cliConfig?.isTrustedFolder() === true;
   }
 
   /**
