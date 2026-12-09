@@ -1388,7 +1388,7 @@ describe('package scripts', () => {
       "QWEN_CI_SKIP_STANDALONE_RUNTIMES: \"${{ matrix.shard != 1 && '1' || '' }}\"",
     );
     // The step hands the shard and the retry to the lane script, which
-    // passes them to all three of its Vitest runs: the CLI and core suites in the main lane, and
+    // passes them to all three of its Vitest runs: the CLI, serve, and core suites in the main lane, and
     // the other workspaces and scripts/tests in the side lane.
     expect(step).toContain(
       '.github/scripts/ci/run-unit-test-lanes.sh "${retry_arg[@]}"',
@@ -1419,7 +1419,7 @@ describe('package scripts', () => {
 
   it('prints the side lane of a test step killed before its replay', () => {
     // The lane script replays the side lane only after the main lane ends,
-    // so a timeout or a cancel would lose every suite but the CLI and core
+    // so a timeout or a cancel would lose every suite but the CLI, serve, and core
     // ones. The step names the log outside the TMPDIR it removes, and the
     // next step prints whatever is left of it.
     const job = getWorkflowJob(
@@ -1486,12 +1486,14 @@ describe('package scripts', () => {
 
   // `tail --pid` is GNU; the script runs only in the Linux test job.
   it.runIf(process.platform === 'linux')(
-    'runs every other suite beside the CLI and core suites',
+    'runs every other suite beside the CLI, serve, and core suites',
     () => {
-      // The CLI and core suites keep their workers busy for most of the
-      // step, while the other suites are small or wait on a few files and the
-      // standalone regression starts one runtime at a time, so the lane
-      // script runs all of those beside the CLI and core suites. Run it
+      // The CLI and core suites keep their workers busy for most of the step;
+      // serve is in the main lane because its runtime tests came here from the
+      // CLI suite and the rest of its suite is arriving. The other suites are
+      // small or wait on a few files and the standalone regression starts one
+      // runtime at a time, so the lane script runs all of those beside the CLI,
+      // serve, and core suites. Run it
       // against a stub npm: each lane runs what it should, beside the other,
       // every failure reaches the exit code, and the side lane's log comes
       // out whole after the main lane's.
@@ -1564,6 +1566,7 @@ describe('package scripts', () => {
         const allWorkspaces = {
           '@qwen-code/acp-bridge': 'vitest run',
           '@qwen-code/qwen-code': 'vitest run',
+          '@qwen-code/serve': 'vitest run',
           '@qwen-code/qwen-code-core': 'vitest run',
           '@qwen-code/web-shell': 'vitest run --config vitest.config.ts',
           '@qwen-code/web-templates': {},
@@ -1653,7 +1656,7 @@ describe('package scripts', () => {
               : [],
           };
         };
-        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} workers=4/6`;
+        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/serve --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} workers=4/6`;
         const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} workers=2/3`;
         const standalone =
           'npm run test:standalone:runtimes:ci heap= workers=4/6';
@@ -1762,19 +1765,20 @@ describe('package scripts', () => {
           );
         }
 
-        // With nothing left beside the CLI and core suites, the step fails
+        // With nothing left beside the CLI, serve, and core suites, the step fails
         // rather than fall back to the root's test:ci, which reruns every
         // suite.
         const nothingElse = run('nothing-else', {
           workspaces: {
             '@qwen-code/qwen-code': 'vitest run',
+            '@qwen-code/serve': 'vitest run',
             '@qwen-code/qwen-code-core': 'vitest run',
             '@qwen-code/web-templates': {},
           },
         });
         expect(nothingElse.rc).toBe('1');
         expect(nothingElse.stdout).toContain(
-          '::error::Found no workspaces to test beside the CLI and core suites.',
+          '::error::Found no workspaces to test beside the CLI, serve, and core suites.',
         );
         expect(nothingElse.calls).toEqual([]);
 
@@ -1943,6 +1947,7 @@ describe('package scripts', () => {
     const allWorkspaces = {
       '@qwen-code/acp-bridge': 'vitest run',
       '@qwen-code/qwen-code': 'vitest run',
+      '@qwen-code/serve': 'vitest run',
       '@qwen-code/qwen-code-core': 'vitest run',
       '@qwen-code/web-shell': 'vitest run --config vitest.config.ts',
       '@qwen-code/web-templates': {},
