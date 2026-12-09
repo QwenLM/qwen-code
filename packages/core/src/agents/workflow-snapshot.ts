@@ -366,7 +366,10 @@ export async function listWorkflowSnapshotsInDirDetailed(
   try {
     files = (await fs.readdir(dir)).filter((f) => f.endsWith('.json'));
   } catch {
-    return { snapshots: [], readErrors: 0, invalid: 0 };
+    // A failed directory read must never look like an empty directory: the
+    // caller caches listings with no read errors, so reporting zero here
+    // would pin every workflow out of the task list until a rewrite.
+    return { snapshots: [], readErrors: 1, invalid: 0 };
   }
   const snapshots: WorkflowSnapshot[] = [];
   let readErrors = 0;

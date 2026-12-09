@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const workflowReadGate = vi.hoisted(() => ({ hang: false }));
+const listingGate = vi.hoisted(() => ({ failDir: '', failOnce: false }));
 vi.mock(
   '@qwen-code/qwen-code-core/agents/workflow-snapshot.js',
   async (importOriginal) => {
@@ -19,14 +20,18 @@ vi.mock(
       >();
     return {
       ...actual,
-      listWorkflowSnapshotsInDir: ((
-        ...args: Parameters<typeof actual.listWorkflowSnapshotsInDir>
-      ) =>
-        workflowReadGate.hang
-          ? new Promise<never>(() => {})
-          : actual.listWorkflowSnapshotsInDir(
-              ...args,
-            )) as typeof actual.listWorkflowSnapshotsInDir,
+      listWorkflowSnapshotsInDirDetailed: ((
+        ...args: Parameters<typeof actual.listWorkflowSnapshotsInDirDetailed>
+      ) => {
+        if (workflowReadGate.hang) return new Promise<never>(() => {});
+        if (listingGate.failOnce && args[0] === listingGate.failDir) {
+          listingGate.failOnce = false;
+          // A transient directory-read failure must not look like an empty
+          // directory; the caller must not cache this listing.
+          return Promise.resolve({ snapshots: [], readErrors: 1, invalid: 0 });
+        }
+        return actual.listWorkflowSnapshotsInDirDetailed(...args);
+      }) as typeof actual.listWorkflowSnapshotsInDirDetailed,
     };
   },
 );
@@ -803,6 +808,116 @@ describe('local workflow history cache vs permanently invalid entries', () => {
     } finally {
       await fs.rm(workspaceCwd, { recursive: true, force: true });
       await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+    }
+  });
+});
+
+const wfSnapshotFixture = (runId: string) =>
+  JSON.stringify({
+    runId,
+    workflowName: runId,
+    description: runId,
+    meta: null,
+    status: 'completed',
+    script: '',
+    startTime: 1,
+    endTime: 2,
+    phases: [],
+    phaseVisits: [],
+    dispatches: [],
+    agentsDispatched: 0,
+    agentsCompleted: 0,
+    agentsRespawned: 0,
+    tokensSpent: 0,
+    tokenBudgetTotal: null,
+    perPhaseTokens: [],
+    recentLogs: [],
+    events: [],
+  });
+
+function makeWorkflowOptions(workspaceCwd: string, runtimeBaseDir: string) {
+  return createSameHostBridgeOptions({
+    workspaceCwd,
+    fsFactory: (() => {}) as never,
+    allowSameHostToolWritesOutsideWorkspace: true,
+    isWorkspaceTrusted: () => true,
+    sessionRuntimeBaseDir: runtimeBaseDir,
+  });
+}
+
+describe('local workflow listing reliability', () => {
+  it('never caches an empty listing produced by a failed directory read', async () => {
+    const workspaceCwd = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-emfile-ws-')),
+    );
+    const runtimeBaseDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-emfile-rt-')),
+    );
+    const wfDir = new Storage(
+      workspaceCwd,
+      runtimeBaseDir,
+    ).getWorkflowRunsDir();
+    await fs.mkdir(wfDir, { recursive: true });
+    await fs.writeFile(
+      path.join(wfDir, 'wf_aa000004.json'),
+      wfSnapshotFixture('wf_aa000004'),
+      'utf8',
+    );
+    const opts = makeWorkflowOptions(workspaceCwd, runtimeBaseDir);
+    const read = () =>
+      opts.readLocalWorkflowHistory!({
+        workspaceCwd,
+        effectiveCwd: workspaceCwd,
+        anchor: 'workspace',
+      });
+    try {
+      // Signature readdir succeeds; the listing's own readdir throws EMFILE.
+      listingGate.failDir = wfDir;
+      listingGate.failOnce = true;
+      expect(await read()).toEqual([]);
+      // An empty listing caused by a read failure must not be cached: the next
+      // poll retries the directory and finds the run again.
+      const after = await read();
+      expect(after.map((t) => t.id)).toContain('wf_aa000004');
+    } finally {
+      await fs.rm(workspaceCwd, { recursive: true, force: true });
+      await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports retryable read failures separately from permanent validation skips', async () => {
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      '@qwen-code/qwen-code-core/agents/workflow-snapshot.js'
+    );
+    const dir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-counts-')),
+    );
+    try {
+      // Empty directory is neither a read failure nor a validation skip.
+      expect(await listWorkflowSnapshotsInDirDetailed(dir)).toEqual({
+        snapshots: [],
+        readErrors: 0,
+        invalid: 0,
+      });
+      await fs.writeFile(
+        path.join(dir, 'wf_aa000005.json'),
+        JSON.stringify({ notASnapshot: true }),
+        'utf8',
+      );
+      const listing = await listWorkflowSnapshotsInDirDetailed(dir);
+      expect(listing.readErrors).toBe(0);
+      expect(listing.invalid).toBe(1);
+      expect(listing.snapshots).toEqual([]);
+
+      // A failed readdir must report a read error, not an empty directory.
+      const notADir = path.join(dir, 'not-a-dir.json');
+      await fs.writeFile(notADir, '{}', 'utf8');
+      const failed = await listWorkflowSnapshotsInDirDetailed(notADir);
+      expect(failed.snapshots).toEqual([]);
+      expect(failed.readErrors).toBe(1);
+      expect(failed.invalid).toBe(0);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
     }
   });
 });
