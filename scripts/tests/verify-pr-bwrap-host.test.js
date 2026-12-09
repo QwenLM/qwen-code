@@ -697,18 +697,22 @@ describe('verify-pr-bwrap-host unit tests', () => {
       }),
     ).toThrow(/sensitive host path.*credential-path/);
 
-    // R4-2 & R5-2: /home parent is always refused; temp-rooted mkdtemp parents
+    // R4-2 & R5-2: /home parent is refused on Linux, where bwrap runs.
+    // macOS resolves /home through auto_home to /System/Volumes/Data/home, so
+    // the literal check cannot fire there; temp-rooted mkdtemp parents
     // (e.g. /tmp/vbw-plan-xxx) do not false-positive regular clones.
-    expect(() =>
-      buildBwrapLaunchPlan({
-        runId: 'bw-home-parent',
-        prCloneDir: prClone,
-        artifactDir: '/home',
-        command: ['/usr/bin/true'],
-        prlimitPath: '/usr/bin/prlimit',
-        hostHome: fakeHome,
-      }),
-    ).toThrow(/sensitive host path.*home-parent-directory/);
+    if (process.platform === 'linux') {
+      expect(() =>
+        buildBwrapLaunchPlan({
+          runId: 'bw-home-parent',
+          prCloneDir: prClone,
+          artifactDir: '/home',
+          command: ['/usr/bin/true'],
+          prlimitPath: '/usr/bin/prlimit',
+          hostHome: fakeHome,
+        }),
+      ).toThrow(/sensitive host path.*home-parent-directory/);
+    }
 
     let realPasswdHome = null;
     try {
@@ -4010,13 +4014,15 @@ assert mod.is_os_env(sys.argv[3]) is False, "multicall sibling true must NOT mat
           true,
           0,
         ],
-        // Under kernel-observed execve, `/bin/sh` genuinely execs and exits
-        // non-zero (1 on bash, 2 on dash) on its own invalid argv (`"-e -x"`).
+        // Linux passes the whole shebang tail as one argv entry, so `/bin/sh`
+        // rejects `"-e -x"` and exits non-zero (1 on bash, 2 on dash). Darwin
+        // splits the tail on whitespace, so the same script runs and exits 0;
+        // the marker still proves the workload ran.
         [
           'interpreter-two-args',
           [script('i2a', '#!/bin/sh -e -x\nexit 0\n')],
           true,
-          null,
+          process.platform === 'darwin' ? 0 : null,
         ],
         // Shebang content is never parsed by a shell, so metacharacters fail
         // in kernel execve with ENOENT and never trigger the canary.
