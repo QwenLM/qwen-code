@@ -150,8 +150,9 @@ afterAll(() => {
   }
 });
 
-// Give every test its own autofix anchor dir path inside suiteQwenHome so
-// anchors never leak between tests or onto the host's real ~/.qwen without
+// Give every test its own autofix anchor dir path inside suiteQwenHome (the
+// pinned QWEN_HOME) so anchors never leak between tests or onto the host's
+// real ~/.qwen without
 // creating/deleting an empty temp directory on disk for every single test case.
 // `writeAnchor` creates the directory lazily via mkdirSync(..., { recursive: true })
 // only for tests that actually write anchors; `suiteQwenHome` is already
