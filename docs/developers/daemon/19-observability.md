@@ -195,6 +195,8 @@ Start the Hosted Harness with `QWEN_SERVE_DEBUG=1`. It writes one `qwen serve de
 - `store`: the Session Store calls the Turn started, each with its start `at` and its time to response headers `ms`. A call still open has no `ms`. The list ends when the line is written, so the Turn's later calls are not in it.
 - `loopBusyMs` and `loopUtilization`: how busy the event loop was from `route` on, for all Sessions together.
 
+Each create or load that takes a cold-open slot writes a `qwen serve debug: Hosted cold open timing {...}` line when it releases the slot, whether or not the open succeeded. It has the same fields without `promptId`, and `receivedAt` is when the route started. Its marks are `slot`, `recovered` (writer acquired, journal replayed and activation installed) and `ended`.
+
 A `qwen serve debug: Hosted event loop delay {...}` line every 10 seconds gives the delay since the previous line. It includes the 20 ms sampling interval, so an idle process reports about 20.
 
 To see how long a store call waited before Java handled it, enable the Tomcat access log on the control plane with a pattern such as `%{begin:msec}t %D %m %U` and compare its begin time with `receivedAt + at`. The hosts' clocks must agree.
