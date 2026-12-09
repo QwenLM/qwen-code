@@ -146,8 +146,7 @@ interface PopulatedDirSlot {
    * so a permanently unreadable file neither trips the incremental-dirty cap nor
    * costs the warm path on every request; retried on a bounded cadence.
    */
-  readonly retrySessionIds: Set<string>;
-  nextRetryAt: number;
+  readonly retryDeadlines: Map<string, number>;
   fullRescanRequired: boolean;
   watcher?: RestartRecoveryWatcher;
   watcherHealthy: boolean;
@@ -313,6 +312,7 @@ async function inspectLedgerEntry(
   coarseClockTickMs: number,
   prevEntry: CachedLedgerEntry | undefined,
   signal?: AbortSignal,
+  armedRetryDeadline?: number,
 ): Promise<LedgerInspectOutcome> {
   let stat: fs.Stats;
   try {
@@ -326,6 +326,21 @@ async function inspectLedgerEntry(
   signal?.throwIfAborted();
 
   const hot = !isTimestampSettled(startedAt, stat.mtimeMs, coarseClockTickMs);
+  // An unchanged ledger still inside its retry backoff is not re-read, even by
+  // a TTL-expiry full scan: otherwise the unwatched TTL would reopen a
+  // permanently unreadable file on every cycle.
+  if (
+    armedRetryDeadline !== undefined &&
+    armedRetryDeadline > startedAt &&
+    prevEntry !== undefined &&
+    prevEntry.isFile &&
+    prevEntry.ino === stat.ino &&
+    prevEntry.size === stat.size &&
+    prevEntry.mtimeMs === stat.mtimeMs &&
+    prevEntry.ctimeMs === stat.ctimeMs
+  ) {
+    return { kind: 'entry', hot, retry: true, entry: prevEntry };
+  }
   if (!stat.isFile()) {
     return {
       kind: 'entry',
@@ -568,7 +583,9 @@ export class RestartRecoveryCache {
             const needsEntryRefresh =
               slot.dirtySessionIds.size > 0 ||
               slot.hotSessionIds.size > 0 ||
-              (slot.retrySessionIds.size > 0 && checkNow >= slot.nextRetryAt);
+              [...slot.retryDeadlines.values()].some(
+                (deadline) => deadline <= checkNow,
+              );
             const needsWindowWiden = sinceMs < slot.cachedSinceMs;
 
             if (!needsDirReconcile && !needsEntryRefresh && !needsWindowWiden) {
@@ -994,6 +1011,9 @@ export class RestartRecoveryCache {
               this.coarseClockTickMs,
               prevEntry,
               loadSignal,
+              sameDirAsPrev
+                ? prevSlotForReuse.retryDeadlines.get(sessionId)
+                : undefined,
             );
             if (inspected.kind === 'missing') return;
             if (inspected.kind === 'transient_error') {
@@ -1061,10 +1081,30 @@ export class RestartRecoveryCache {
             sessionIdsByMtimeDesc: [],
             mtimeIndexDirty: true,
             dirtySessionIds: new Set(load.dirtySessionIds),
-            retrySessionIds,
-            // Due immediately: the first retry after a failed read is free of
-            // backoff, so a transient failure recovers on the next request.
-            nextRetryAt: 0,
+            retryDeadlines: new Map(
+              [...retrySessionIds].map((sessionId) => {
+                const previousDeadline =
+                  prevSlotForReuse?.retryDeadlines.get(sessionId);
+                const previousEntry =
+                  prevSlotForReuse?.ledgersById.get(sessionId);
+                const entry = ledgersById.get(sessionId);
+                const unchanged =
+                  previousEntry !== undefined &&
+                  entry !== undefined &&
+                  previousEntry.ino === entry.ino &&
+                  previousEntry.size === entry.size &&
+                  previousEntry.mtimeMs === entry.mtimeMs &&
+                  previousEntry.ctimeMs === entry.ctimeMs;
+                // A newly discovered failure retries on the next request; an
+                // unchanged ledger keeps the backoff it already armed.
+                return [
+                  sessionId,
+                  unchanged && previousDeadline !== undefined
+                    ? previousDeadline
+                    : 0,
+                ];
+              }),
+            ),
             fullRescanRequired: false,
             watcher: watcherHealthy ? watcher : undefined,
             watcherHealthy,
@@ -1165,11 +1205,10 @@ export class RestartRecoveryCache {
           load.dirtySessionIds.clear();
           const incrementalBudget = toRefresh.size;
           const retriedThisPass = new Set<string>();
-          if (refreshStartedAt >= slot.nextRetryAt) {
-            for (const id of slot.retrySessionIds) {
-              toRefresh.add(id);
-              retriedThisPass.add(id);
-            }
+          for (const [id, deadline] of slot.retryDeadlines) {
+            if (deadline > refreshStartedAt) continue;
+            toRefresh.add(id);
+            retriedThisPass.add(id);
           }
 
           if (incrementalBudget > RESTART_RECOVERY_MAX_INCREMENTAL_DIRTY) {
@@ -1202,7 +1241,7 @@ export class RestartRecoveryCache {
                   slot.ledgersById.delete(sessionId);
                   slot.interruptedIds.delete(sessionId);
                   slot.hotSessionIds.delete(sessionId);
-                  slot.retrySessionIds.delete(sessionId);
+                  slot.retryDeadlines.delete(sessionId);
                   slot.mtimeIndexDirty = true;
                   return;
                 }
@@ -1218,8 +1257,16 @@ export class RestartRecoveryCache {
                 }
                 if (inspected.hot) slot.hotSessionIds.add(sessionId);
                 else slot.hotSessionIds.delete(sessionId);
-                if (inspected.retry) slot.retrySessionIds.add(sessionId);
-                else slot.retrySessionIds.delete(sessionId);
+                if (inspected.retry) {
+                  slot.retryDeadlines.set(
+                    sessionId,
+                    retriedThisPass.has(sessionId)
+                      ? refreshStartedAt + RETRY_BACKOFF_MS
+                      : 0,
+                  );
+                } else {
+                  slot.retryDeadlines.delete(sessionId);
+                }
                 slot.mtimeIndexDirty = true;
               },
               { signal: loadSignal },
@@ -1264,8 +1311,11 @@ export class RestartRecoveryCache {
                   } else {
                     slot.interruptedIds.delete(entry.sessionId);
                   }
-                  if (retry) slot.retrySessionIds.add(entry.sessionId);
-                  else slot.retrySessionIds.delete(entry.sessionId);
+                  if (retry) {
+                    slot.retryDeadlines.set(entry.sessionId, 0);
+                  } else {
+                    slot.retryDeadlines.delete(entry.sessionId);
+                  }
                 },
                 { signal: loadSignal },
               );
@@ -1293,16 +1343,6 @@ export class RestartRecoveryCache {
               this.touchSlot(chatsDir, slot);
             }
           }
-
-          // A newly discovered failure retries on the very next request; only
-          // a retry that was already due and failed again backs off, so a
-          // permanently unreadable ledger cannot cost every request.
-          const failedAgain = [...slot.retrySessionIds].some((id) =>
-            retriedThisPass.has(id),
-          );
-          slot.nextRetryAt = failedAgain
-            ? refreshStartedAt + RETRY_BACKOFF_MS
-            : 0;
 
           for (const id of load.dirtySessionIds) slot.dirtySessionIds.add(id);
           if (

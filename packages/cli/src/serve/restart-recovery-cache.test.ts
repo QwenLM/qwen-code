@@ -1902,4 +1902,149 @@ describe('RestartRecoveryCache', () => {
     });
     expect(listSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('does not reopen a backed-off unreadable ledger when an unrelated write dirties the slot', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    const virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const mtime = realNow - 60_000;
+    const tornId = randomUUID();
+    const tornPath = ws.sessionService.getPromptLedgerPath(tornId);
+    mkdirSync(ws.chatsDir, { recursive: true });
+    fs.writeFileSync(tornPath, '{"v":1,"promptId":"p1"\n');
+    utimesSync(tornPath, new Date(mtime), new Date(mtime));
+    const healthyId = randomUUID();
+    const healthyPath = ws.seedLedger(healthyId, settled('p1', mtime), mtime);
+    utimesSync(ws.chatsDir, new Date(mtime), new Date(mtime));
+
+    const { watchDirectory } = createFakeWatcherRegistry();
+    const cache = makeCache({ watchDirectory, now: () => virtualNow });
+    const scan = () =>
+      cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - day,
+      });
+    await scan(); // cold: arms an immediate retry
+    await scan(); // due retry fails again: arms the backoff
+
+    // An unrelated in-process write dirties the slot inside the backoff.
+    appendPromptLedgerRecord(healthyPath, inFlight('p2', realNow));
+    notifyRestartRecoveryLedgerChanged(healthyPath);
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    await scan();
+    const opened = openSpy.mock.calls.map(([target]) => String(target));
+    expect(opened.some((target) => target.includes(tornId))).toBe(false);
+    expect(opened.some((target) => target.includes(healthyId))).toBe(true);
+  });
+
+  it('re-reads a backed-off ledger once the backoff expires and clears it after a successful read', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    let virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const mtime = realNow - 60_000;
+    const id = randomUUID();
+    const ledgerPath = ws.sessionService.getPromptLedgerPath(id);
+    mkdirSync(ws.chatsDir, { recursive: true });
+    fs.writeFileSync(ledgerPath, '{"v":1,"promptId":"p1"\n');
+    utimesSync(ledgerPath, new Date(mtime), new Date(mtime));
+    utimesSync(ws.chatsDir, new Date(mtime), new Date(mtime));
+
+    const { watchDirectory } = createFakeWatcherRegistry();
+    const cache = makeCache({ watchDirectory, now: () => virtualNow });
+    const scan = () =>
+      cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - day,
+      });
+    await scan();
+    await scan(); // backoff armed
+
+    virtualNow += 6_000; // past RETRY_BACKOFF_MS
+    const listSpy = vi.spyOn(ws.sessionService, 'listPromptLedgerSessionIds');
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    await scan();
+    expect(listSpy).not.toHaveBeenCalled();
+    expect(openSpy).toHaveBeenCalledTimes(1);
+
+    // Repair the ledger: the next due retry reads it and lists the session.
+    fs.writeFileSync(
+      ledgerPath,
+      JSON.stringify({ v: 1, promptId: 'p1', state: 'in_flight', at: mtime }) +
+        '\n',
+    );
+    virtualNow += 6_000;
+    expect((await scan()).map((item) => item.sessionId)).toEqual([id]);
+  });
+
+  it('escalates an over-budget reconcile to a full scan that returns every new session', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    let virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const mtime = realNow - 60_000;
+    ws.seedLedger(randomUUID(), settled('p1', mtime), mtime);
+    utimesSync(ws.chatsDir, new Date(mtime), new Date(mtime));
+
+    const { watchDirectory } = createFakeWatcherRegistry();
+    const cache = makeCache({ watchDirectory, now: () => virtualNow });
+    expect(
+      await cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - day,
+      }),
+    ).toEqual([]);
+
+    const created: string[] = [];
+    for (let i = 0; i < RESTART_RECOVERY_MAX_INCREMENTAL_DIRTY + 1; i += 1) {
+      const id = randomUUID();
+      created.push(id);
+      ws.seedLedger(id, [inFlight('p1', mtime)], mtime);
+    }
+    bumpDirClock(ws.chatsDir);
+    virtualNow += 1_000; // clear the coarse window
+
+    const listSpy = vi.spyOn(ws.sessionService, 'listPromptLedgerSessionIds');
+    const items = await cache.scan({
+      sessionService: ws.sessionService,
+      sinceMs: virtualNow - day,
+    });
+    expect(items.map((item) => item.sessionId).sort()).toEqual(
+      [...created].sort(),
+    );
+    expect(listSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds unreadable-ledger reads across unwatched TTL cycles', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    let virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const mtime = realNow - 60_000;
+    const id = randomUUID();
+    const ledgerPath = ws.sessionService.getPromptLedgerPath(id);
+    mkdirSync(ws.chatsDir, { recursive: true });
+    fs.writeFileSync(ledgerPath, '{"v":1,"promptId":"p1"\n');
+    utimesSync(ledgerPath, new Date(mtime), new Date(mtime));
+    utimesSync(ws.chatsDir, new Date(mtime), new Date(mtime));
+
+    // No watcher: the 2 s unwatched TTL expires several times inside one backoff.
+    const cache = makeCache({
+      watchDirectory: null,
+      watchedTtlMs: 30_000,
+      unwatchedTtlMs: 2_000,
+      now: () => virtualNow,
+    });
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    for (let i = 0; i < 12; i += 1) {
+      await cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - day,
+      });
+      virtualNow += 500;
+    }
+    // 6 s of requests: the cold read plus at most one retry per 5 s backoff.
+    expect(openSpy.mock.calls.length).toBeLessThanOrEqual(3);
+  });
 });
