@@ -179,4 +179,4 @@ qwen-session-scan search-sessions <chats_dir> --query-stdin [--threads N] [--max
 | 非 ASCII 折叠词（`οδυσσευς`，无预筛） |      0 | 6,794 ms |            455 ms |            154 ms |        2.9x |     44.0x | EXACT  |
 
 - **新增测试覆盖（#19596）**：`qwen-session-scan.rs` 新增 5 组 Rust 单元测试（合计 13/13 全绿，涵盖 1,114,112 码点预筛不变式穷举与独立 `has_i`/`has_k` 断言、AVX2/SWAR/标量边界对齐、孤立代理对与截断行判定以及 `3..=64` 字节步长分块行切分验证）；`session-search-scanner.test.ts` 新增 3 组双轨 Vitest 套件（28/28 全绿）；`sessionService.search.test.ts` 补齐事件驱动的确定性 mid-scan abort 校验（60/60 全绿）。
-- **多平台二进制同步**：全部四个预编译目标（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）均已对齐至最终源码摘要（`ec5967bd1b61`，合入 main 的 #19016 仅改 catalog 路径的 `inputAnnotations` 变更之后，搜索路径逐字节不变），Windows（`x86_64-pc-windows-msvc`）元数据检查 0 告警通过。
+- **多平台二进制同步**：全部四个预编译目标（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）均已对齐至最终源码摘要（`3004fa24b898`，合入 main 的 #19016 仅改 catalog 路径的 `inputAnnotations` 变更与 #19618 用量路径变更之后；搜索逻辑不变，#19618 对共享 `contains_bytes_anchored` 辅助函数的 SWAR 加速保持语义等价），Windows（`x86_64-pc-windows-msvc`）元数据检查 0 告警通过。
