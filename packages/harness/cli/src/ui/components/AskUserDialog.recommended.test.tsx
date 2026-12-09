@@ -227,8 +227,19 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
     );
   });
 
-  it('keeps showing the confirmed answer when a custom draft is edited', async () => {
-    const questions = databaseQuestions();
+  it('keeps the badge when a selected label itself contains the join separator', async () => {
+    const questions: Question[] = [
+      {
+        question: 'Pick protocols?',
+        header: 'Protocol',
+        options: [
+          { label: 'API, v2', description: 'Versioned', recommended: true },
+          { label: 'gRPC', description: 'RPC' },
+        ],
+        multiSelect: true,
+      },
+      cacheQuestion(),
+    ];
     const onSubmit = vi.fn();
     const result = await renderWithProviders(
       <AskUserDialog
@@ -241,34 +252,32 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
     );
     await result.waitUntilReady();
 
-    // Confirm a custom answer, then return and extend the draft without
-    // confirming it: the review must keep the confirmed text, undecorated.
-    for (const key of [
-      '\x1b[B',
-      '\x1b[B',
-      'Confirmed response',
-      '\r',
-      '\x1b[Z',
-      '\x1b[B',
-      '\x1b[B',
-      ' edited',
-      '\x1b[A',
-      '\t',
-      '\t',
-    ]) {
-      writeKey(result.stdin, key);
-      await result.waitUntilReady();
-    }
+    writeKey(result.stdin, '\r'); // toggle "API, v2" (recommended)
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\x1b[B');
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\r'); // toggle gRPC
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\x1b[B'); // custom response row
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\x1b[B'); // Done row
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\r'); // Done → Q2
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\r'); // Q2: Redis
+    await result.waitUntilReady();
 
+    // The badge must survive the join: projecting from selection indices keeps
+    // "API, v2" intact, where splitting the answer on ', ' would lose it.
     const frame = result.lastFrame() ?? '';
     expect(frame).toContain('Review your answers:');
-    expect(frame).toContain('Confirmed response');
-    expect(frame).not.toContain('Confirmed response edited');
+    expect(frame).toContain('API, v2 (Recommended), gRPC');
 
     writeKey(result.stdin, '\r');
     await waitFor(() =>
       expect(onSubmit).toHaveBeenCalledWith({
-        'Pick a database?': 'Confirmed response',
+        'Pick protocols?': 'API, v2, gRPC',
+        'Pick a cache?': 'Redis',
       }),
     );
   });
