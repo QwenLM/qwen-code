@@ -2334,16 +2334,38 @@ export class ExtensionStore {
     );
   }
 
-  async clearSkillWorkspaceOverrides(
-    identities: readonly ExtensionIdentity[],
+  async clearDeclarationWorkspaceOverrides(
+    name: string,
     workspacePath: string,
-  ): Promise<ExtensionStoreBatchMutationOutcome> {
+  ): Promise<ExtensionStoreSnapshot> {
+    const snapshot = await this.readSnapshot();
     const workspace = canonicalizeWorkspacePath(workspacePath);
-    return await this.mutateMany(
-      identities,
-      (policy) => clearSkillWorkspaceOverrides(policy, workspace),
-      false,
+    const bindings = Object.entries(snapshot.extensions).filter(
+      ([, policy]) => policy.name.toLowerCase() === name.toLowerCase(),
     );
+    // Detach host-local bindings so uninstall cannot resurrect an older slot.
+    const staleBindings = bindings
+      .filter(([, policy]) => Object.hasOwn(policy.workspaceOverrides, workspace))
+      .map(([id, policy]) => ({ id, name: policy.name }));
+    // A declaration can have skill overrides without an activation binding.
+    const staleSkillBindings = bindings
+      .filter(([, policy]) =>
+        Object.hasOwn(policy.skillWorkspaceOverrides ?? {}, workspace),
+      )
+      .map(([id, policy]) => ({ id, name: policy.name }));
+    if (staleBindings.length > 0) {
+      await this.clearWorkspaceActivations(staleBindings, workspacePath);
+    }
+    if (staleSkillBindings.length > 0) {
+      await this.mutateMany(
+        staleSkillBindings,
+        (policy) => clearSkillWorkspaceOverrides(policy, workspace),
+        false,
+      );
+    }
+    return staleBindings.length > 0 || staleSkillBindings.length > 0
+      ? await this.readSnapshot()
+      : snapshot;
   }
 
   async setLegacyPathActivation(
