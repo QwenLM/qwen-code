@@ -3841,44 +3841,91 @@ describe('createDaemonSessionActions', () => {
     expect(getConnection().sessionId).toBe('session-c');
   });
 
-  it('keeps the created client through preparation when navigation interrupts the model update', async () => {
-    const session = createMockSession('new-session');
-    const model = createDeferred<void>();
-    const setModel = vi.fn(() => model.promise);
-    const { actions, pendingSessionLoadRef, getConnection } =
-      createActionsHarness({
-        createDetachedSession: vi.fn(
-          async () => session as unknown as DaemonSessionClient,
-        ),
+  it.each(['attach', 'model update'])(
+    'keeps preparation on the created client when navigation interrupts %s',
+    async (step) => {
+      const session = createMockSession('new-session');
+      session.client.setSessionApprovalMode.mockImplementationOnce(
+        async () => ({
+          sessionId: session.sessionId,
+          mode: 'plan',
+          previous: 'default',
+          persisted: false,
+        }),
+      );
+      const model = createDeferred<void>();
+      const setModel = vi.fn(() => model.promise);
+      const setApprovalMode = vi.fn();
+      const setReasoningEffort = vi.fn();
+      const { actions, pendingSessionLoadRef, getConnection } =
+        createActionsHarness({
+          createDetachedSession: vi.fn(
+            async () => session as unknown as DaemonSessionClient,
+          ),
+        });
+      const preparing = createAndAttachSessionForPrompt({
+        sessionActions: {
+          ...actions,
+          setModel,
+          setApprovalMode,
+          setReasoningEffort,
+        },
+        modelId: 'selected-model',
+        modeId: 'default',
+        planMode: true,
+        reasoningEffort: 'high',
+        getCurrentSessionId: () => getConnection().sessionId,
+        retainAttachedSession: () => true,
       });
-    const preparing = createAndAttachSessionForPrompt({
-      sessionActions: { ...actions, setModel },
-      modelId: 'selected-model',
-      getCurrentSessionId: () => getConnection().sessionId,
-      retainAttachedSession: () => true,
-    });
-    await vi.waitFor(() =>
-      expect(pendingSessionLoadRef.current?.mode).toBe('attach'),
-    );
-    pendingSessionLoadRef.current?.resolve();
-    await vi.waitFor(() =>
-      expect(setModel).toHaveBeenCalledExactlyOnceWith('selected-model'),
-    );
+      await vi.waitFor(() =>
+        expect(pendingSessionLoadRef.current?.mode).toBe('attach'),
+      );
+      if (step === 'model update') {
+        pendingSessionLoadRef.current?.resolve();
+        await vi.waitFor(() =>
+          expect(setModel).toHaveBeenCalledExactlyOnceWith('selected-model'),
+        );
+      }
 
-    const switched = actions.loadSession('previous-session');
-    const detachedWhilePreparing = session.detach.mock.calls.length;
-    pendingSessionLoadRef.current?.resolve();
-    await switched;
-    model.resolve();
-    const result = await preparing;
+      const switched = actions.loadSession('previous-session');
+      const detachedWhilePreparing = session.detach.mock.calls.length;
+      pendingSessionLoadRef.current?.resolve();
+      await switched;
+      model.resolve();
+      const result = await preparing;
 
-    expect(detachedWhilePreparing).toBe(0);
-    expect(result.detachedSession).toBe(session);
-    await actions.sendDetachedPrompt(result.detachedSession!, 'first question');
-    expect(session.submitPrompt).toHaveBeenCalledOnce();
-    expect(session.detach).toHaveBeenCalledOnce();
-    expect(getConnection().sessionId).toBe('previous-session');
-  });
+      expect(detachedWhilePreparing).toBe(0);
+      expect(result.detachedSession).toBe(session);
+      if (step === 'attach') {
+        expect(session.setModel).toHaveBeenCalledExactlyOnceWith(
+          'selected-model',
+        );
+        expect(setModel).not.toHaveBeenCalled();
+      } else {
+        expect(session.setModel).not.toHaveBeenCalled();
+      }
+      expect(
+        session.client.setSessionApprovalMode,
+      ).toHaveBeenCalledExactlyOnceWith(session.sessionId, 'default', {
+        clientId: session.clientId,
+        planMode: true,
+      });
+      expect(session.setConfigOption).toHaveBeenCalledExactlyOnceWith(
+        'reasoning_effort',
+        'high',
+        { persistIfUnset: true },
+      );
+      expect(setApprovalMode).not.toHaveBeenCalled();
+      expect(setReasoningEffort).not.toHaveBeenCalled();
+      await actions.sendDetachedPrompt(
+        result.detachedSession!,
+        'first question',
+      );
+      expect(session.submitPrompt).toHaveBeenCalledOnce();
+      expect(session.detach).toHaveBeenCalledOnce();
+      expect(getConnection().sessionId).toBe('previous-session');
+    },
+  );
 
   it('detaches the client when detached admission fails', async () => {
     const session = createMockSession('session-b');
@@ -10474,6 +10521,58 @@ describe('Workflow mode actions', () => {
 });
 
 describe('sendPrompt idempotent admission auto-retry', () => {
+  it.each([503, 409])(
+    'settles first prompt admission after navigating away and receiving HTTP %s',
+    async (status) => {
+      const error = new DaemonHttpError(status, undefined, 'admission failed');
+      const admission = createDeferred<{ promptId: string }>();
+      const session = createMockSession('session-a');
+      session.submitPrompt.mockReturnValueOnce(admission.promise);
+      const addNotice = vi.fn();
+      const { actions } = createActionsHarness({ session, addNotice });
+      const onAdmitted = vi.fn();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const sent = actions
+          .sendPrompt('first question', {
+            idempotencyKey: 'first-send',
+            keepOnNavigation: true,
+            onAdmitted,
+          })
+          .catch((reason: unknown) => reason);
+        await vi.waitFor(() =>
+          expect(session.submitPrompt).toHaveBeenCalledOnce(),
+        );
+        await actions.clearSession({ preserveFirstPrompt: true });
+        expect(session.detach).not.toHaveBeenCalled();
+        admission.reject(error);
+
+        if (status === 503) {
+          await expect(sent).resolves.toEqual({ stopReason: 'cancelled' });
+          expect(session.submitPrompt).toHaveBeenCalledTimes(2);
+          expect(session.submitPrompt.mock.calls[1]).toEqual(
+            session.submitPrompt.mock.calls[0],
+          );
+          expect(onAdmitted).toHaveBeenCalledExactlyOnceWith({
+            promptId: 'prompt-1',
+          });
+        } else {
+          await expect(sent).resolves.toBe(error);
+          expect(session.submitPrompt).toHaveBeenCalledOnce();
+          expect(onAdmitted).not.toHaveBeenCalled();
+          expect(warn).toHaveBeenCalledWith(
+            '[DaemonSessionActions] deferred first prompt admission failed:',
+            error,
+          );
+        }
+        expect(session.detach).toHaveBeenCalledOnce();
+        expect(addNotice).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
   it('retries transient admission errors silently with the same idempotencyKey and attachments', async () => {
     vi.useFakeTimers();
     try {

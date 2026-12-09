@@ -516,12 +516,18 @@ jobs:
           done
 
   integration_none:
-    name: 'Integration Tests (No Sandbox)'
+    name: 'Integration Tests (No Sandbox - ${{ matrix.suite }})'
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen-hk4-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 120
     needs: 'prepare'
     if: |-
       ${{ github.event.inputs.force_skip_tests != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - 'cli'
+          - 'interactive'
     permissions:
       contents: 'read'
     env: *release_test_env
@@ -537,15 +543,22 @@ jobs:
       - name: 'Build Bundle'
         run: 'npm run build && npm run bundle'
 
-      - name: 'Run CLI Integration Tests'
+      - name: 'Run ${{ matrix.suite }} Integration Tests'
         env:
           RUNNER_ENVIRONMENT: '${{ runner.environment }}'
-        run: 'npm run test:integration:cli:sandbox:none'
-
-      - name: 'Run Interactive Integration Tests'
-        env:
-          RUNNER_ENVIRONMENT: '${{ runner.environment }}'
-        run: 'npm run test:integration:interactive:sandbox:none'
+          SUITE: '${{ matrix.suite }}'
+          VITEST_MAX_FORKS: "${{ vars.QWEN_RELEASE_INTEGRATION_MAX_FORKS || '2' }}"
+        run: |-
+          if [ "${SUITE}" = 'cli' ]; then
+            npm run test:integration:cli:sandbox:none -- \
+              --exclude '**/qwen-serve-routes.test.ts' \
+              --exclude '**/cli/qwen-serve-liveness-grace.test.ts'
+            VITEST_MAX_FORKS=1 npm run test:integration:sandbox:none -- \
+              cli/qwen-serve-routes.test.ts \
+              cli/qwen-serve-liveness-grace.test.ts
+          else
+            npm run test:integration:interactive:sandbox:none
+          fi
 
   integration_docker:
     name: 'Integration Tests (Docker)'
@@ -592,6 +605,7 @@ jobs:
           RELEASE_CONTAINER_OWNER: '${{ github.run_id }}-${{ github.run_attempt }}-release'
           SANDBOX_FLAGS: '--label org.qwen-code.ci.owner=${RELEASE_CONTAINER_OWNER}'
           RUNNER_ENVIRONMENT: '${{ runner.environment }}'
+          VITEST_MAX_FORKS: "${{ vars.QWEN_RELEASE_INTEGRATION_MAX_FORKS || '2' }}"
         run: '.release-workflow/.github/scripts/run-release-docker-integration.sh'
 
       - name: 'Remove job-owned release containers'

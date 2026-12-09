@@ -268,6 +268,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.discarded': '已丟棄本次請求。草稿已放回輸入框。',
   'managed.newRequired': '請新建任務後傳送訊息。',
   'managed.truncated': '[詳情已截斷]',
+  'managed.userShell.timedOut': '已逾時',
+  'managed.userShell.exitCode': (v) => `退出碼：${v?.code}`,
   'managed.actions.title': '待處理請求',
   'managed.actions.root': '當前會話',
   'managed.actions.child': (v) => `子會話 · ${v?.session}`,
@@ -1234,6 +1236,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'composerMobile.caretDown': '游標下移',
   'composerMobile.caretRight': '游標右移',
   'composerMobile.insertSlash': '插入斜線',
+  'composerMobile.insertAt': '插入 @',
   'composerMobile.stop': '停止',
   'composerMobile.attachments': (v) => `已新增附件/圖片：${v?.count ?? 0}`,
   'composerAdd.emptyState': '此處沒有可用的新增操作',
@@ -2793,6 +2796,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPr': (v) => `拉取請求 #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `拉取請求 #${v?.number ?? ''}（共 ${v?.count ?? 0} 個）`,
+  'sidebar.sessionPrStateDraft': '草稿',
   'sidebar.sessionPrStateMerged': '已合入',
   'sidebar.sessionPrStateClosed': '已關閉',
   'sidebar.sessionPrConflict': '存在衝突',
@@ -2800,6 +2804,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrCiFailedCount': (v) => `CI 失敗（${v?.count ?? 0}）`,
   'sidebar.sessionPrCiFailedMore': (v) => `另有 ${v?.count ?? 0} 項`,
   'sidebar.sessionPrCiPending': '檢查待完成',
+  'sidebar.sessionPrUnresolvedThreads': (v) =>
+    `${v?.count ?? 0} 則未解決行內留言`,
+  'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
+    `${v?.count ?? 0}+ 則未解決行內留言`,
+  'sidebar.sessionPrReadyToMerge': '可合併',
+  'sidebar.sessionPrBehindBase': '分支落後於目標分支',
+  'sidebar.sessionPrMergeBlocked': '受合併規則阻擋',
   'sidebar.sessionPrApproved': '已核准',
   'sidebar.sessionPrChangesRequested': '需要修改',
   'sidebar.sessionPrReviewRequired': '待審核',
@@ -3022,6 +3033,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'error.loopDetected.providerDuplicateId':
     '模型服務發來了一個已經執行過的工具呼叫，為避免重複執行，系統停止了本輪操作。會話並未結束，你可以傳送新訊息繼續。',
   'shell.command': 'Shell 命令',
+  'managed.shell.unavailable': '此會話不支援直接執行 Shell 命令。',
+  'managed.shell.idle': '請等目前會話閒置後再執行 Shell 命令。',
+  'managed.shell.textOnly': '請輸入命令，不要附帶附件。',
   'shell.result.timedOut': '執行超時',
   'shell.result.notices': '提示',
   'shell.result.truncated': '輸出預覽已截斷',

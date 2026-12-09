@@ -107,6 +107,7 @@ import {
   type DaemonProductSessionContext,
   type DaemonScheduledTask,
   type DaemonStreamingState,
+  type SendPromptOptions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   createDaemonTranscriptState,
@@ -1025,25 +1026,6 @@ function resolvePreparedSubmit(
     prompt: prepared.prompt,
     inputAnnotations: prepared.inputAnnotations ?? inputAnnotations,
   };
-}
-
-interface SendPromptOptionsWithRetry {
-  submittedPrompt?: string;
-  suppressInputHistory?: boolean;
-  source?: 'mcp-app';
-  optimisticUserMessage?: boolean;
-  bindBlockId?: string;
-  images?: PromptImage[];
-  files?: PromptFile[];
-  inputAnnotations?: DaemonInputAnnotation[];
-  retry?: boolean;
-  idempotencyKey?: string;
-  keepOnNavigation?: boolean;
-  beforeDispatch?: (clientId: string | undefined) => void | Promise<void>;
-  onAdmissionStarted?: () => void;
-  clearComposerOnPromptStart?: boolean;
-  commitComposerAccepted?: ComposerSubmitCommit;
-  onAdmitted?: (admission: { promptId: string }) => void;
 }
 
 interface OptimisticUserMessage {
@@ -1993,25 +1975,6 @@ interface AppProps extends WebShellProps {
   restartSseOnPrompt?: boolean;
   historyPageSize?: number;
 }
-
-type SessionActionsWithCreate = {
-  createSession: (options?: {
-    workspaceCwd?: string;
-    getCurrentWorkspaceCwd?: () => string | undefined;
-    sessionContext?: DaemonProductSessionContext;
-    approvalMode?: string;
-    sourceType?: string;
-    worktree?: { slug?: string };
-    branch?: { name: string };
-  }) => Promise<{
-    sessionId: string;
-    worktree?: { slug: string; path: string; branch: string };
-    branch?: { name: string; baseBranch: string };
-  }>;
-  attachSession: () => Promise<void>;
-  clearSession: DaemonSessionActions['clearSession'];
-  releaseSession: (sessionId: string) => Promise<void>;
-};
 
 type NewSessionIntent =
   | { kind: 'global' }
@@ -11673,8 +11636,8 @@ export function App({
     waitForSubagentPanelAnimation &&
     artifactPanelOpen &&
     !artifactPanelFullscreen &&
-    (useFloatingArtifactPanel ||
-      (!prefersReducedMotion && !suppressArtifactDockOpenAnimation));
+    !prefersReducedMotion &&
+    (useFloatingArtifactPanel || !suppressArtifactDockOpenAnimation);
   useLayoutEffect(() => {
     if (waitForSubagentPanelAnimation && !deferSubagentMount) {
       setWaitForSubagentPanelAnimation(false);
@@ -14210,8 +14173,7 @@ export function App({
               ? { modelServiceId: subscriptionDraftModel }
               : undefined;
           preparedSession = await createAndAttachSessionForPrompt({
-            sessionActions: sessionActions as typeof sessionActions &
-              SessionActionsWithCreate,
+            sessionActions,
             modelId: startupConfig || useWorkspaceDefault ? undefined : modelId,
             startupConfig,
             supportsSessionStartupConfig:
@@ -14973,7 +14935,7 @@ export function App({
           opts?.onSessionAllocated,
           opts?.suppressSessionTitle
             ? undefined
-            : titleFromPrompt(preparedPrompt),
+            : titleFromPrompt(preparedPrompt, preparedInputAnnotations),
           { retainAttachedSession: true },
         );
         allocatedSessionId = allocation?.sessionId;
@@ -15234,7 +15196,7 @@ export function App({
             }
           }
         : undefined;
-      const promptOptions: SendPromptOptionsWithRetry = {
+      const promptOptions: SendPromptOptions = {
         ...(opts?.submittedPrompt !== undefined
           ? { submittedPrompt: opts.submittedPrompt }
           : {}),
@@ -15294,12 +15256,10 @@ export function App({
           queued: false,
         });
       }
-      const resultPromise = (
-        sessionActions.sendPrompt as (
-          promptText: string,
-          options?: SendPromptOptionsWithRetry,
-        ) => ReturnType<typeof sessionActions.sendPrompt>
-      )(preparedPrompt, promptOptions);
+      const resultPromise = sessionActions.sendPrompt(
+        preparedPrompt,
+        promptOptions,
+      );
       trackInFlightPrompt();
       let optimisticUserMessageReported = false;
       const reportOptimisticUserMessage = () => {
@@ -15413,9 +15373,7 @@ export function App({
             );
           }
         }
-        const result = await (
-          sessionActions as typeof sessionActions & SessionActionsWithCreate
-        ).createSession({
+        const result = await sessionActions.createSession({
           workspaceCwd: cwd,
           getCurrentWorkspaceCwd: getComposerWorkspaceCwd,
         });
@@ -18976,9 +18934,7 @@ export function App({
             );
           }
         }
-        const clearPromise = (
-          sessionActions as typeof sessionActions & SessionActionsWithCreate
-        ).clearSession({
+        const clearPromise = sessionActions.clearSession({
           ...(dropSessionContextOnClear ? { dropSessionContext: true } : {}),
           preserveFirstPrompt: true,
         });

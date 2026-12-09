@@ -44,7 +44,6 @@ import {
   DaemonStandaloneCreationOutcomeUnknownError,
   DaemonTransportClosedError,
   isDaemonTurnError,
-  isSessionLevelNotFound,
   isStaleBranchPointError,
   type PromptResult,
 } from '@qwen-code/sdk/daemon';
@@ -85,12 +84,14 @@ import {
   type SessionConfigSyncMap,
   type SessionConfigSync,
 } from './session-config-sync.js';
+import { daemonPromptImageToBlob } from './promptContent.js';
 import {
-  attachmentUriForName,
-  daemonPromptImageToBlob,
-  toDaemonPromptContent,
-  withAttachmentTokens,
-} from './promptContent.js';
+  AttachmentUploadError,
+  imageAttachmentMimeType,
+  imageAttachmentName,
+  promptContentWithUploadedAttachments,
+  removeUploadedAttachments,
+} from './prompt-attachments.js';
 import {
   clearPassiveAssistantDoneTimer,
   withActionTimeout,
@@ -158,17 +159,6 @@ function normalizePromptFiles(
   }));
 }
 
-function imageAttachmentMimeType(mimeType: string): string {
-  return mimeType.split(';', 1)[0]?.trim().toLowerCase() || mimeType;
-}
-
-function imageAttachmentName(mimeType: string): string {
-  const extension = imageAttachmentMimeType(mimeType)
-    .slice('image/'.length)
-    .split('+', 1)[0];
-  return `image.${extension === 'jpg' ? 'jpeg' : extension || 'img'}`;
-}
-
 function promptFilesForTranscript(
   files: ReturnType<typeof normalizePromptFiles>,
   fileReferences: ReadonlyArray<DaemonSessionAttachmentReference | undefined>,
@@ -183,12 +173,6 @@ function promptFilesForTranscript(
       ? { attachmentId: fileReferences[index].attachmentId }
       : {}),
   }));
-}
-
-class AttachmentUploadError extends Error {
-  constructor(readonly reason: unknown) {
-    super(reason instanceof Error ? reason.message : String(reason));
-  }
 }
 
 const DEFAULT_RESTORE_SERVER_TIMEOUT_MS = 60_000;
@@ -807,127 +791,9 @@ export function createDaemonSessionActions({
     );
   }
 
-  async function promptContentWithUploadedAttachments(
-    session: DaemonSessionClient,
-    text: string,
-    images: ReadonlyArray<{ data: string; mimeType: string }>,
-    files: ReadonlyArray<{
-      name: string;
-      data: Blob;
-      text?: string;
-      mimeType: string;
-    }>,
-    discardAttachments: boolean,
-    signal?: AbortSignal,
-    supportsAttachmentUpload = getConnection().capabilities?.features.includes(
-      'session_attachments',
-    ) === true,
-  ): Promise<{
-    content: PromptContentBlock[];
-    references: DaemonSessionAttachmentReference[];
-    fileReferences: DaemonSessionAttachmentReference[];
-  }> {
-    if (discardAttachments) {
-      return {
-        content: toDaemonPromptContent(text),
-        references: [],
-        fileReferences: [],
-      };
-    }
-    const canUploadAttachments =
-      supportsAttachmentUpload &&
-      typeof session.uploadAttachment === 'function';
-    if (files.length > 0 && !canUploadAttachments) {
-      throw new Error('File attachment upload is not supported');
-    }
-    const uploadableImages = canUploadAttachments
-      ? images.filter((image) => image.mimeType !== 'image/*')
-      : [];
-    const inlineImages = images.filter(
-      (image) => !uploadableImages.includes(image),
-    );
-    const uploadableFiles = canUploadAttachments ? files : [];
-    const inlineFiles = files.filter((file) => !uploadableFiles.includes(file));
-    if (uploadableImages.length === 0 && uploadableFiles.length === 0) {
-      return {
-        content: toDaemonPromptContent(text, images, files),
-        references: [],
-        fileReferences: [],
-      };
-    }
-    const results = await Promise.allSettled([
-      ...uploadableImages.map(
-        async (image) =>
-          await session.uploadAttachment(
-            daemonPromptImageToBlob(image),
-            imageAttachmentName(image.mimeType),
-            imageAttachmentMimeType(image.mimeType),
-            signal,
-          ),
-      ),
-      ...uploadableFiles.map(
-        async (file) =>
-          await session.uploadAttachment(
-            file.data,
-            file.name,
-            file.mimeType,
-            signal,
-          ),
-      ),
-    ]);
-    const references = results.flatMap((result) =>
-      result.status === 'fulfilled' ? [result.value] : [],
-    );
-    const failures = results.filter(
-      (result): result is PromiseRejectedResult => result.status === 'rejected',
-    );
-    const failure = failures[0];
-    if (!failure) {
-      const content = toDaemonPromptContent(text, inlineImages, inlineFiles);
-      const fileReferences = references.slice(uploadableImages.length);
-      content[0] = {
-        type: 'text',
-        text: withAttachmentTokens(
-          text,
-          files.map((file, index) =>
-            attachmentUriForName(
-              fileReferences[index]?.attachmentId ?? file.name,
-            ),
-          ),
-        ),
-      };
-      content.splice(1, 0, ...references);
-      return {
-        content,
-        references,
-        fileReferences,
-      };
-    }
-    await removeUploadedAttachments(session, references);
-    const uploadError = failures.find(
-      ({ reason }) =>
-        isSessionLevelNotFound(reason) || extractHttpStatus(reason) !== 404,
-    );
-    if (uploadError || uploadableFiles.length > 0) {
-      throw new AttachmentUploadError((uploadError ?? failure).reason);
-    }
-    return {
-      content: toDaemonPromptContent(text, images, files),
-      references: [],
-      fileReferences: [],
-    };
-  }
-
-  async function removeUploadedAttachments(
-    session: DaemonSessionClient,
-    references: readonly DaemonSessionAttachmentReference[],
-  ): Promise<void> {
-    await Promise.allSettled(
-      references.map((reference) =>
-        session.removeAttachment(reference.attachmentId),
-      ),
-    );
-  }
+  const supportsAttachmentUpload = () =>
+    getConnection().capabilities?.features.includes('session_attachments') ===
+    true;
 
   const PROMPT_ADMISSION_RETRY_DELAYS_MS = [400, 1200] as const;
 
@@ -1669,10 +1535,7 @@ export function createDaemonSessionActions({
       activePromptsRef.current.set(sessionId, activePrompt);
       const ownsSubmission = () =>
         sessionRef.current === session || detachAfterSubmission !== undefined;
-      const supportsAttachmentUpload =
-        getConnection().capabilities?.features.includes(
-          'session_attachments',
-        ) === true;
+      const canUploadAttachments = supportsAttachmentUpload();
       let admissionError = false;
       let beforeDispatchFailed = false;
       try {
@@ -1744,8 +1607,8 @@ export function createDaemonSessionActions({
             normalizedImages,
             normalizedFiles,
             discardAttachments,
+            canUploadAttachments,
             ctrl.signal,
-            supportsAttachmentUpload,
           );
         } catch (error) {
           if (
@@ -1843,14 +1706,14 @@ export function createDaemonSessionActions({
                 adapter ||
                 retryDelayMs === undefined ||
                 ctrl.signal.aborted ||
-                sessionRef.current !== session ||
+                !ownsSubmission() ||
                 isAbortError(error) ||
                 isDefinitelyRejectedPromptAdmission(error)
               ) {
                 throw error;
               }
               await waitForAdmissionRetryDelay(retryDelayMs, ctrl.signal);
-              if (sessionRef.current !== session) {
+              if (!ownsSubmission()) {
                 throw new DOMException(
                   'Session changed before prompt retry',
                   'AbortError',
@@ -2013,6 +1876,16 @@ export function createDaemonSessionActions({
         }
         if (options?.source === 'mcp-app' && admissionError) {
           throw error;
+        }
+        if (
+          admissionError &&
+          detachAfterSubmission &&
+          sessionRef.current !== session
+        ) {
+          console.warn(
+            '[DaemonSessionActions] deferred first prompt admission failed:',
+            error,
+          );
         }
         throw dispatchActionError(
           noticeForSession(session),
@@ -2245,6 +2118,7 @@ export function createDaemonSessionActions({
           normalizedImages,
           normalizedFiles,
           discardAttachments,
+          supportsAttachmentUpload(),
           options?.signal,
         );
         // Only a cancelled upload has a payload that must not be submitted.
@@ -2455,6 +2329,7 @@ export function createDaemonSessionActions({
           normalizedImages,
           normalizedFiles,
           discardAttachments,
+          supportsAttachmentUpload(),
         );
         const inputAnnotations =
           options?.inputAnnotations && options.inputAnnotations.length > 0
