@@ -33,31 +33,53 @@ function userMessage(id: string): Message {
   };
 }
 
+function assistantMessage(id: string): Message {
+  return {
+    id,
+    role: 'assistant',
+    content: 'hi there',
+    timestamp: 4,
+  };
+}
+
+function systemInfoMessage(id: string): Message {
+  return {
+    id,
+    role: 'system',
+    variant: 'info',
+    content: 'Session resumed',
+    timestamp: 5,
+  };
+}
+
 describe('filterModelSwitchMessages', () => {
   it('hides model switch messages at the start of a new session', () => {
     expect(
       filterModelSwitchMessages([
         modelSwitchSummary('summary', 'qwen-plus'),
+        modelSwitchStatus('status', 'qwen-plus'),
         userMessage('user'),
       ]),
     ).toEqual([userMessage('user')]);
   });
 
-  it('keeps model switch messages after conversation content exists', () => {
-    const messages = [
-      userMessage('user'),
-      modelSwitchSummary('summary', 'qwen-plus'),
-    ];
-    expect(filterModelSwitchMessages(messages)).toEqual(messages);
-  });
-
-  it('deduplicates SDK status noise covered by a summary message', () => {
+  it('hides model switch messages mid-conversation after content exists', () => {
     expect(
       filterModelSwitchMessages([
-        modelSwitchStatus('status', 'qwen-plus'),
-        modelSwitchSummary('summary', 'qwen-plus'),
         userMessage('user'),
+        modelSwitchSummary('summary', 'qwen-plus'),
+        modelSwitchStatus('status', 'qwen-max'),
+        assistantMessage('assistant'),
       ]),
-    ).toEqual([userMessage('user')]);
+    ).toEqual([userMessage('user'), assistantMessage('assistant')]);
+  });
+
+  it('preserves regular messages and unrelated system info messages', () => {
+    const messages = [
+      userMessage('user'),
+      systemInfoMessage('info'),
+      assistantMessage('assistant'),
+    ];
+    expect(filterModelSwitchMessages(messages)).toEqual(messages);
   });
 });
