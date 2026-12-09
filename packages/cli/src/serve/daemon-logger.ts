@@ -50,6 +50,11 @@ interface DaemonTraceContext {
   spanId: string;
 }
 
+// The access log's routine per-request record. The stderr mirror policy in
+// createConcreteLogger keys on this message, so the emitter and the policy
+// share one literal instead of drifting apart.
+export const DAEMON_ACCESS_LOG_MESSAGE = 'request completed';
+
 const FIXED_CTX_ORDER = [
   'route',
   'sessionId',
@@ -1355,15 +1360,25 @@ function createConcreteLogger(input: {
     }
   };
 
-  const submitFileRecord = (record: string): void => {
+  const submitFileRecord = (record: string, onLost?: () => void): void => {
     if (!acceptingFileRecords) return;
     const bytes = Buffer.byteLength(record, 'utf8');
     if (!fileMutationAllowed()) {
       markDropped(bytes);
+      onLost?.();
       return;
     }
     enqueueDropSummary();
-    enqueueRecord(record, true);
+    const accepted = enqueueRecord(
+      record,
+      true,
+      onLost
+        ? (outcome) => {
+            if (outcome !== 'written') onLost();
+          }
+        : undefined,
+    );
+    if (!accepted) onLost?.();
   };
 
   const tee = (
@@ -1374,7 +1389,22 @@ function createConcreteLogger(input: {
   ): void => {
     const timestamp = input.now();
     const traceContext = getActiveTraceContext();
-    input.stderr(
+    // Steady-state polling must not grow an external supervisor's unrotated
+    // stderr capture (launchd/systemd/shell redirection), so the access log's
+    // routine INFO record stays file-only while the stable sink is healthy
+    // and still accepting records. WARN/ERROR access records, every other
+    // INFO record, fallback runs, and a degraded stable run keep their stderr
+    // copy. Health at emit time is not enough: the file copy can still be
+    // refused or lost afterwards, so a suppressed record carries a drop-point
+    // fallback — a loss the daemon observes must not cost the record its only
+    // copy. A record still queued at process exit has no second copy.
+    const mirrorToStderr =
+      level !== 'INFO' ||
+      message !== DAEMON_ACCESS_LOG_MESSAGE ||
+      input.family.mode !== 'stable' ||
+      input.issues.size > 0 ||
+      !acceptingFileRecords;
+    const stderrLine = () =>
       formatDaemonLogLine({
         level,
         message,
@@ -1384,8 +1414,10 @@ function createConcreteLogger(input: {
         traceContext,
         pid: input.identity.pid,
         port: input.identity.port,
-      }).trimEnd(),
-    );
+      }).trimEnd();
+    if (mirrorToStderr) {
+      input.stderr(stderrLine());
+    }
     submitFileRecord(
       capUtf8Record(
         buildDaemonFileLogLine(
@@ -1396,6 +1428,10 @@ function createConcreteLogger(input: {
         ),
         input.policy.maxRecordBytes,
       ),
+      // Only suppressed records get the fallback, so every other record keeps
+      // its synchronous stderr order; a recovered copy lands after the records
+      // queued behind it.
+      mirrorToStderr ? undefined : () => input.stderr(stderrLine()),
     );
   };
 

@@ -25,6 +25,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { trace, TraceFlags, type Span } from '@opentelemetry/api';
 import {
   buildDaemonLogLine,
+  DAEMON_ACCESS_LOG_MESSAGE,
   initDaemonLogger,
   type DaemonLogger,
 } from './daemon-logger.js';
@@ -565,7 +566,9 @@ describe('initDaemonLogger info/warn/error', () => {
       stderr: (s) => stderr.push(s),
     });
 
-    logger.info('request completed', {
+    // A non-access INFO record: the access log's routine record is file-only
+    // on a healthy stable sink, so it cannot exercise the stderr arm here.
+    logger.info('prompt enqueued', {
       route: 'GET /daemon/status',
       trace_id: 'spoofed-trace',
       span_id: 'spoofed-span',
@@ -576,7 +579,7 @@ describe('initDaemonLogger info/warn/error', () => {
     const stderrRecord = stderr.at(-1) ?? '';
     const fileRecord = readFileSync(logger.getLogPath(), 'utf8')
       .split('\n')
-      .find((line) => line.endsWith('request completed'));
+      .find((line) => line.endsWith('prompt enqueued'));
     expect(getActiveSpan).toHaveBeenCalledOnce();
     expect(stderrRecord).toContain(`[DAEMON] pid=1 ${tracePrefix} route=`);
     expect(fileRecord).toContain(
@@ -719,6 +722,403 @@ describe('initDaemonLogger info/warn/error', () => {
       issues: ['write_failed'],
       droppedRecords: 1,
     });
+  });
+});
+
+describe('access-log stderr mirror policy', () => {
+  let tmp: string;
+  beforeEach(() => {
+    tmp = mkdtempSync(path.join(os.tmpdir(), 'daemon-log-access-'));
+  });
+  afterEach(() => {
+    try {
+      rmSync(tmp, { recursive: true, force: true });
+    } catch {
+      // cleanup best-effort
+    }
+  });
+
+  const accessCtx = { route: 'GET /daemon/status', status: 200 };
+
+  it('keeps a routine access record file-only on a healthy stable sink', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+    });
+    expect(logger.getStatus()).toMatchObject({ mode: 'stable', health: 'ok' });
+
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+    logger.info('prompt enqueued', { sessionId: 's-1' });
+    await logger.flush();
+
+    expect(
+      stderr.filter((line) => line.includes(DAEMON_ACCESS_LOG_MESSAGE)),
+    ).toHaveLength(0);
+    // Only the non-access INFO record reaches stderr.
+    expect(stderr.filter((line) => line.includes('[INFO]'))).toHaveLength(1);
+    expect(stderr.at(-1)).toContain('prompt enqueued');
+    // The file copy is unchanged: same record, same immutable run identity.
+    expect(readFileSync(logger.getLogPath(), 'utf8')).toContain(
+      `[INFO] [DAEMON] runId=${logger.getStatus().runId} pid=1 ` +
+        'route=GET /daemon/status status=200 request completed',
+    );
+  });
+
+  it('keeps the active trace context on the file-only access record', async () => {
+    vi.spyOn(trace, 'getActiveSpan').mockReturnValue(fakeSpan());
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+    });
+
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+    await logger.flush();
+
+    expect(
+      stderr.filter((line) => line.includes(DAEMON_ACCESS_LOG_MESSAGE)),
+    ).toHaveLength(0);
+    expect(readFileSync(logger.getLogPath(), 'utf8')).toContain(
+      `[trace_id=${TRACE_ID} span_id=${SPAN_ID}] route=GET /daemon/status`,
+    );
+  });
+
+  it.each(['warn', 'error'] as const)(
+    'still tees %s access records on a healthy stable sink',
+    async (level) => {
+      const stderr: string[] = [];
+      const logger = await createLogger({
+        boundWorkspace: '/w',
+        pid: 1,
+        baseDir: tmp,
+        stderr: (line) => stderr.push(line),
+      });
+
+      if (level === 'warn') {
+        logger.warn(DAEMON_ACCESS_LOG_MESSAGE, { ...accessCtx, status: 404 });
+      } else {
+        logger.error(DAEMON_ACCESS_LOG_MESSAGE, null, accessCtx);
+      }
+      await logger.flush();
+
+      expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+      expect(readFileSync(logger.getLogPath(), 'utf8')).toContain(
+        DAEMON_ACCESS_LOG_MESSAGE,
+      );
+    },
+  );
+
+  it('restores the stderr copy once the stable sink degrades', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+    });
+    // Sabotage the parent directory so an append result becomes unknown.
+    rmSync(path.dirname(logger.getLogPath()), { recursive: true, force: true });
+    logger.info('probe');
+    await logger.flush();
+    expect(logger.getStatus()).toMatchObject({
+      mode: 'stable',
+      health: 'degraded',
+    });
+
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+    await logger.flush();
+
+    expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+  });
+
+  it('keeps the first access record after the sink fails on stderr', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+    });
+    await logger.flush();
+    // The transition record: health is still ok when tee decides, and the
+    // append only fails afterwards.
+    rmSync(path.dirname(logger.getLogPath()), { recursive: true, force: true });
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+    await logger.flush();
+
+    expect(logger.getStatus().issues).toContain('write_failed');
+    expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+  });
+
+  it('keeps the overflow-triggering access record on stderr', async () => {
+    let releaseAppend: (() => void) | undefined;
+    let blockAppends = false;
+    const gate = new Promise<void>((resolve) => {
+      releaseAppend = resolve;
+    });
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+      fs: {
+        ...fsPromises,
+        appendFile: async (...args) => {
+          if (blockAppends) await gate;
+          return fsPromises.appendFile(...args);
+        },
+      },
+      policy: {
+        maxBytes: 4 * 1024,
+        maxRecordBytes: 256,
+        maxPendingBytes: 400,
+      },
+    });
+    blockAppends = true;
+    const routes = Array.from({ length: 6 }, (_, i) => `GET /probe/${i}`);
+    for (const route of routes) {
+      logger.info(DAEMON_ACCESS_LOG_MESSAGE, { route, status: 200 });
+    }
+    expect(logger.getStatus().issues).toContain('queue_overflow');
+
+    releaseAppend?.();
+    await logger.flush();
+
+    const file = existsSync(logger.getLogPath())
+      ? readFileSync(logger.getLogPath(), 'utf8')
+      : '';
+    const err = stderr.join('\n');
+    for (const route of routes) {
+      expect(file.includes(route) || err.includes(route)).toBe(true);
+    }
+  });
+
+  it('re-emits queued access records the sink drops after it fails', async () => {
+    let releaseAppend: (() => void) | undefined;
+    let blockAppends = false;
+    const gate = new Promise<void>((resolve) => {
+      releaseAppend = resolve;
+    });
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+      fs: {
+        ...fsPromises,
+        appendFile: async (...args) => {
+          if (blockAppends) await gate;
+          return fsPromises.appendFile(...args);
+        },
+      },
+      policy: { maxRecordBytes: 256, maxPendingBytes: 4 * 1024 },
+    });
+    blockAppends = true;
+    const routes = Array.from({ length: 3 }, (_, i) => `GET /queued/${i}`);
+    for (const route of routes) {
+      logger.info(DAEMON_ACCESS_LOG_MESSAGE, { route, status: 200 });
+    }
+    // All three are in flight and the sink still reports healthy.
+    expect(logger.getStatus().health).toBe('ok');
+    rmSync(path.dirname(logger.getLogPath()), { recursive: true, force: true });
+
+    releaseAppend?.();
+    await logger.flush();
+
+    const err = stderr.join('\n');
+    for (const route of routes) {
+      expect(err).toContain(route);
+    }
+  });
+
+  it('re-emits an access record dropped by a failed rotation', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+      fs: {
+        ...fsPromises,
+        rename: async () => {
+          throw new Error('rename denied');
+        },
+      },
+      policy: {
+        maxBytes: 256,
+        maxRecordBytes: 256,
+        maxPendingBytes: 4 * 1024,
+      },
+    });
+
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, {
+      ...accessCtx,
+      note: 'x'.repeat(200),
+    });
+    await logger.flush();
+
+    const status = logger.getStatus();
+    expect(status.issues).toContain('rotation_failed');
+    expect(status.issues).not.toContain('write_failed');
+    expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+  });
+
+  it('does not re-emit a record that already kept its stderr copy', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+      fs: {
+        ...fsPromises,
+        rename: async () => {
+          throw new Error('rename denied');
+        },
+      },
+      policy: {
+        maxBytes: 256,
+        maxRecordBytes: 256,
+        maxPendingBytes: 4 * 1024,
+      },
+    });
+
+    // Both records lose their file copy to the failed rotation, and both
+    // already mirrored at emit time: the fallback must not double them.
+    logger.warn(DAEMON_ACCESS_LOG_MESSAGE, { ...accessCtx, status: 404 });
+    logger.info('prompt enqueued', { sessionId: 's-1' });
+    await logger.flush();
+
+    expect(
+      stderr.filter((line) => line.includes(DAEMON_ACCESS_LOG_MESSAGE)),
+    ).toHaveLength(1);
+    expect(
+      stderr.filter((line) => line.includes('prompt enqueued')),
+    ).toHaveLength(1);
+    expect(
+      stderr.findIndex((line) => line.includes('prompt enqueued')),
+    ).toBeGreaterThan(
+      stderr.findIndex((line) => line.includes(DAEMON_ACCESS_LOG_MESSAGE)),
+    );
+  });
+
+  it('mirrors again for any issue, even while the file still takes records', async () => {
+    // Seed more archives than the policy keeps and refuse the pruning unlink:
+    // boot reports retention_failed while the sink stays writable, so the file
+    // copy succeeds and only the breadth of the health term can mirror it.
+    const archiveDir = path.join(tmp, 'daemon', 'archive');
+    await fsPromises.mkdir(archiveDir, { recursive: true });
+    for (const generation of ['000000000001', '000000000002']) {
+      writeFileSync(
+        path.join(
+          archiveDir,
+          `daemon-${generation}-20260101T000000000Z-aaaaaaaa.log`,
+        ),
+        'seed\n',
+      );
+    }
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+      fs: {
+        ...fsPromises,
+        unlink: async () => {
+          throw new Error('unlink denied');
+        },
+      },
+      policy: { maxArchives: 1 },
+    });
+    expect(logger.getStatus().issues).toContain('retention_failed');
+    expect(logger.getStatus().issues).not.toContain('write_failed');
+
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+    await logger.flush();
+
+    expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+    expect(readFileSync(logger.getLogPath(), 'utf8')).toContain(
+      DAEMON_ACCESS_LOG_MESSAGE,
+    );
+  });
+
+  it('keeps the stderr copy in fallback mode', async () => {
+    const owner = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      runId: '11111111111111111111111111111111',
+      policy: { stableAcquireBudgetMs: 0 },
+      stderr: () => {},
+    });
+    const stderr: string[] = [];
+    const contender = await createLogger({
+      boundWorkspace: '/w',
+      pid: 2,
+      baseDir: tmp,
+      runId: '22222222222222222222222222222222',
+      policy: { stableAcquireBudgetMs: 0 },
+      stderr: (line) => stderr.push(line),
+    });
+    expect(contender.getStatus()).toMatchObject({
+      mode: 'fallback',
+      health: 'ok',
+    });
+    expect(owner.getStatus().mode).toBe('stable');
+
+    contender.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+    await contender.flush();
+
+    expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+    expect(readFileSync(contender.getLogPath(), 'utf8')).toContain(
+      DAEMON_ACCESS_LOG_MESSAGE,
+    );
+  });
+
+  it('keeps the stderr copy when file logging is opted out', async () => {
+    const original = process.env['QWEN_DAEMON_LOG_FILE'];
+    process.env['QWEN_DAEMON_LOG_FILE'] = '0';
+    try {
+      const stderr: string[] = [];
+      const logger = await createLogger({
+        boundWorkspace: '/w',
+        pid: 1,
+        baseDir: tmp,
+        stderr: (line) => stderr.push(line),
+      });
+      expect(logger.getStatus()).toMatchObject({ mode: 'stderr-only' });
+
+      logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+
+      expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+      expect(logger.getLogPath()).toBe('');
+    } finally {
+      if (original === undefined) delete process.env['QWEN_DAEMON_LOG_FILE'];
+      else process.env['QWEN_DAEMON_LOG_FILE'] = original;
+    }
+  });
+
+  it('keeps the stderr copy after close stopped accepting file records', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+    });
+    await logger.close();
+
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+
+    expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
   });
 });
 

@@ -7,7 +7,11 @@
 import { performance } from 'node:perf_hooks';
 import { context, ROOT_CONTEXT } from '@opentelemetry/api';
 import type { Application, Response } from 'express';
-import type { DaemonLogContext, DaemonLogger } from '../daemon-logger.js';
+import {
+  DAEMON_ACCESS_LOG_MESSAGE,
+  type DaemonLogContext,
+  type DaemonLogger,
+} from '../daemon-logger.js';
 import { getDaemonTelemetryInboundTraceId } from './telemetry-context.js';
 
 const SESSION_ID_RE = /\/session\/([^/]+)/;
@@ -278,8 +282,8 @@ export function installAccessLogMiddleware(
           status,
           durationMs: Math.max(0, Math.round(monotonicNow() - startMs)),
         };
-        if (status >= 400) daemonLog.warn('request completed', ctx);
-        else daemonLog.info('request completed', ctx);
+        if (status >= 400) daemonLog.warn(DAEMON_ACCESS_LOG_MESSAGE, ctx);
+        else daemonLog.info(DAEMON_ACCESS_LOG_MESSAGE, ctx);
       } catch {
         // Logging failure must not affect the request.
       }
