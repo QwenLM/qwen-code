@@ -312,6 +312,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 bindingProvisioning, bindingRepository, sessionRepository, provisioner, transport,
                 executionRecovery, this.brokerOwnerId, clock, closed);
         this.executionRecovery.setAdoptedSessionLookup(observationCoordinator::requireOrAdoptReadySession);
+        this.executionDispatcher.setSharedSlotOccupantReconciler(executionRecovery::reconcileUnknownOccupant);
     }
 
     public void configureStageStore(RuntimeStageStore stageStore) {

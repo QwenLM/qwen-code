@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelRouteRepo
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelSegmentRepository;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.PrWatchInjectionRepository;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.SessionWorktreeOperations;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
@@ -27,6 +28,7 @@ import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeBackendSelection;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies;
 import com.alibaba.qwen.code.runtimebroker.spi.SshConnections;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.AutoConfigurationExcludeFilter;
@@ -183,8 +185,11 @@ public class ManagedAgentConfiguration {
 
     @Bean
     public ChannelDeliveryRepository managedChannelDeliveries(
-            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
-        return new JdbcChannelDeliveryRepository(jdbc);
+            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            ObjectProvider<ManagedTracer> tracer) {
+        var deliveries = new JdbcChannelDeliveryRepository(jdbc);
+        deliveries.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+        return deliveries;
     }
 
     @Bean
