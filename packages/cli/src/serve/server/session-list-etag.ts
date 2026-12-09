@@ -59,10 +59,18 @@ interface ActiveWorktreeCheckTarget {
   markerStamp?: WorktreeMarkerStamp;
 }
 
+interface RemovedWorktreeSnapshotPairCheck {
+  archivePath: string;
+  archiveStamp: WorktreeMarkerStamp;
+  metaPath: string;
+  metaStamp: WorktreeMarkerStamp;
+}
+
 interface RemovedWorktreeCheckTarget {
   kind: 'removed';
   path: string;
   sessionId: string;
+  snapshotPair?: RemovedWorktreeSnapshotPairCheck;
 }
 
 type WorktreeCheckTarget =
@@ -407,6 +415,29 @@ async function activeWorktreeTargetStillMatches(
   return true;
 }
 
+async function removedWorktreeTargetStillMatches(
+  target: RemovedWorktreeCheckTarget,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (!(await isPathAbsent(target.path, signal))) {
+    return false;
+  }
+  const pair = target.snapshotPair;
+  if (pair === undefined) {
+    return true;
+  }
+  const [curArchive, curMeta] = await Promise.all([
+    readRegularFileStamp(pair.archivePath, signal),
+    readRegularFileStamp(pair.metaPath, signal),
+  ]);
+  return (
+    curArchive !== undefined &&
+    curMeta !== undefined &&
+    markerStampsEqual(curArchive, pair.archiveStamp) &&
+    markerStampsEqual(curMeta, pair.metaStamp)
+  );
+}
+
 async function worktreeTargetsStillMatch(
   targets: readonly WorktreeCheckTarget[],
   removedParents: readonly RemovedWorktreeParentCheck[],
@@ -421,7 +452,7 @@ async function worktreeTargetsStillMatch(
   }
   for (const target of targets) {
     if (target.kind === 'removed') {
-      checks.push(() => isPathAbsent(target.path, signal));
+      checks.push(() => removedWorktreeTargetStillMatches(target, signal));
     } else {
       checks.push(() => activeWorktreeTargetStillMatches(target, signal));
     }
@@ -664,6 +695,7 @@ export async function recordSessionListResponseEtag(
     path: string;
     archiveKey: string;
     canRestore: boolean;
+    target: RemovedWorktreeCheckTarget;
   }> = [];
   for (const session of result.sessions) {
     const wt = session.worktree;
@@ -673,17 +705,19 @@ export async function recordSessionListResponseEtag(
         fastEtagEntries.delete(capture.cacheKey);
         return;
       }
+      const target: RemovedWorktreeCheckTarget = {
+        kind: 'removed',
+        path: wt.path,
+        sessionId: session.sessionId,
+      };
       removedSessions.push({
         sessionId: session.sessionId,
         path: wt.path,
         archiveKey: wt.worktreeRemoved.archiveKey,
         canRestore: wt.canRestore === true,
+        target,
       });
-      worktreeTargets.push({
-        kind: 'removed',
-        path: wt.path,
-        sessionId: session.sessionId,
-      });
+      worktreeTargets.push(target);
     } else if (wt.path) {
       worktreeTargets.push({
         kind: 'active',
@@ -772,13 +806,12 @@ export async function recordSessionListResponseEtag(
             return;
           }
           const metaKey = `${entry.archiveKey.slice(0, -'.tar.gz'.length)}.json`;
+          const archivePath = path.join(chatsDir, entry.archiveKey);
+          const metaPath = path.join(chatsDir, metaKey);
           if (entry.canRestore) {
             const [archiveInChats, metaInChats] = await Promise.all([
-              readRegularFileStamp(
-                path.join(chatsDir, entry.archiveKey),
-                ctx.signal,
-              ),
-              readRegularFileStamp(path.join(chatsDir, metaKey), ctx.signal),
+              readRegularFileStamp(archivePath, ctx.signal),
+              readRegularFileStamp(metaPath, ctx.signal),
             ]);
             if (
               archiveInChats === undefined ||
@@ -787,17 +820,39 @@ export async function recordSessionListResponseEtag(
               metaInChats.nlink !== 1n
             ) {
               removedValid = false;
+            } else {
+              entry.target.snapshotPair = {
+                archivePath,
+                archiveStamp: archiveInChats,
+                metaPath,
+                metaStamp: metaInChats,
+              };
             }
-          } else if (otherChatsDir !== undefined) {
-            const [archiveAbsent, metaAbsent] = await Promise.all([
-              isPathAbsent(
-                path.join(otherChatsDir, entry.archiveKey),
-                ctx.signal,
-              ),
-              isPathAbsent(path.join(otherChatsDir, metaKey), ctx.signal),
-            ]);
-            if (!archiveAbsent || !metaAbsent) {
+          } else {
+            // Skip memoization if both pair files still exist in chats/ (a
+            // transient read failure or temporary fence could have forced
+            // canRestore=false without mutating disk) or if either pair member
+            // sits in chats/archive (where an in-place repair would not change
+            // directory mtime).
+            const [archiveAbsentInChats, metaAbsentInChats] = await Promise.all(
+              [
+                isPathAbsent(archivePath, ctx.signal),
+                isPathAbsent(metaPath, ctx.signal),
+              ],
+            );
+            if (!archiveAbsentInChats && !metaAbsentInChats) {
               removedValid = false;
+            } else if (otherChatsDir !== undefined) {
+              const [archiveAbsent, metaAbsent] = await Promise.all([
+                isPathAbsent(
+                  path.join(otherChatsDir, entry.archiveKey),
+                  ctx.signal,
+                ),
+                isPathAbsent(path.join(otherChatsDir, metaKey), ctx.signal),
+              ]);
+              if (!archiveAbsent || !metaAbsent) {
+                removedValid = false;
+              }
             }
           }
         }

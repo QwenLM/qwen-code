@@ -9417,7 +9417,7 @@ describe('workspace session live-state route', () => {
     expect(res.headers['retry-after']).toBeDefined();
   });
 
-  it('exposes a new version only after invalidating both catalog cache scopes', async () => {
+  it('reconciles both catalog cache scopes before exposing a new version', async () => {
     await withRuntimeDir(async () => {
       const activeOne = '550e8400-e29b-41d4-a716-446655440201';
       const archivedOne = '550e8400-e29b-41d4-a716-446655440202';
@@ -9576,7 +9576,7 @@ describe('workspace session live-state route', () => {
     });
   });
 
-  it('invalidates both organized cache scopes on the first live-state exposure, revision unchanged', async () => {
+  it('reconciles both organized cache scopes on the first live-state exposure, revision unchanged', async () => {
     await withRuntimeDir(async () => {
       const activeOne = '550e8400-e29b-41d4-a716-446655440211';
       const archivedOne = '550e8400-e29b-41d4-a716-446655440212';

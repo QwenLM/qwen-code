@@ -942,7 +942,6 @@ export async function selectWorktreeSnapshot(options: {
   for (const base of [...bases].sort()) {
     const snapshotPath = path.join(options.directory, `${base}.tar.gz`);
     const metaPath = path.join(options.directory, `${base}.json`);
-    let snapshotMtimeNs: bigint | undefined;
     for (const file of [snapshotPath, metaPath]) {
       let stat;
       try {
@@ -964,9 +963,6 @@ export async function selectWorktreeSnapshot(options: {
       if (file === metaPath && stat.size > 64n * 1024n) {
         throw new Error(`Snapshot metadata exceeds 64 KiB: ${file}`);
       }
-      if (file === snapshotPath) {
-        snapshotMtimeNs = stat.mtimeNs;
-      }
     }
     const meta = await readWorktreeSnapshotMeta(metaPath);
     if (
@@ -984,11 +980,17 @@ export async function selectWorktreeSnapshot(options: {
       }
       continue;
     }
+    const finalSnapshotStat = await fs.lstat(snapshotPath, { bigint: true });
+    if (!finalSnapshotStat.isFile() || finalSnapshotStat.nlink !== 1n) {
+      throw new Error(
+        `Snapshot pair file is not an owned regular file: ${snapshotPath}`,
+      );
+    }
     selected.push({
       snapshotPath,
       metaPath,
       meta,
-      mtimeNs: snapshotMtimeNs!,
+      mtimeNs: finalSnapshotStat.mtimeNs,
     });
   }
   selected.sort(

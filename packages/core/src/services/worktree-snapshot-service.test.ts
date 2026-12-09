@@ -1276,6 +1276,69 @@ describe('worktreeSnapshotService (P6 U1)', () => {
     }
   });
 
+  it('rejects a snapshot whose archive is unlinked or hardlinked during meta read (R1-5)', async () => {
+    await fs.mkdir(snapshotDir, { recursive: true });
+    const captured = await captureWorktreeSnapshot({
+      worktreePath: worktree,
+      snapshotDir,
+      meta: meta(),
+    });
+    const archiveKey = path.basename(captured.snapshotPath);
+
+    // 1. Concurrent hardlink during readFile raises nlink to 2 -> rejected.
+    const extraLink = path.join(root, 'concurrent-hardlink.tar.gz');
+    const origReadFile = fs.readFile;
+    let linkedOnce = false;
+    const linkSpy = vi
+      .spyOn(fs, 'readFile')
+      .mockImplementation(async (filePath, ...rest) => {
+        const res = await origReadFile(filePath, ...(rest as []));
+        if (String(filePath) === captured.metaPath && !linkedOnce) {
+          linkedOnce = true;
+          await fs.link(captured.snapshotPath, extraLink);
+        }
+        return res;
+      });
+    try {
+      await expect(
+        selectWorktreeSnapshot({
+          directory: snapshotDir,
+          sessionId: 'session-snap',
+          slug: 'snap',
+          archiveKey,
+        }),
+      ).rejects.toThrow('Snapshot pair file is not an owned regular file');
+    } finally {
+      linkSpy.mockRestore();
+      await fs.unlink(extraLink).catch(() => {});
+    }
+
+    // 2. Concurrent unlink during readFile removes archive -> throws ENOENT.
+    let unlinkedOnce = false;
+    const unlinkSpy = vi
+      .spyOn(fs, 'readFile')
+      .mockImplementation(async (filePath, ...rest) => {
+        const res = await origReadFile(filePath, ...(rest as []));
+        if (String(filePath) === captured.metaPath && !unlinkedOnce) {
+          unlinkedOnce = true;
+          await fs.unlink(captured.snapshotPath);
+        }
+        return res;
+      });
+    try {
+      await expect(
+        selectWorktreeSnapshot({
+          directory: snapshotDir,
+          sessionId: 'session-snap',
+          slug: 'snap',
+          archiveKey,
+        }),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      unlinkSpy.mockRestore();
+    }
+  });
+
   it('matches an unchanged sha256 repository', async () => {
     const shaRepo = path.join(root, 'sha256-repo');
     await fs.mkdir(shaRepo);

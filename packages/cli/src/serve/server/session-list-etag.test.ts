@@ -1239,6 +1239,30 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
         .set('If-None-Match', settledEtag)
         .expect(200);
       expect(afterRewrite.headers['etag']).not.toBe(settledEtag);
+
+      // R1-6: Unsettled marker timestamps (inside the 50ms coarse FS clock
+      // window, pinned deterministically by setting mtime slightly ahead of
+      // Date.now()) must NOT be cached into markerStamp, so consecutive 304
+      // checks still run full two-pass lstat validation instead of the 1-lstat
+      // shortcut.
+      await fs.writeFile(mutatedPath, `${sids[0]}\n`, 'utf-8');
+      const futureSec = (Date.now() + 10_000) / 1000;
+      for (let i = 0; i < count; i += 1) {
+        await fs.utimes(
+          path.join(wtRoot, `slug-${i}`, WORKTREE_SESSION_FILE),
+          futureSec,
+          futureSec,
+        );
+      }
+      clearSessionListEtagCache();
+      const unsettled = await get(url).expect(200);
+      const unsettledEtag = unsettled.headers['etag'] as string;
+      markerLstatCalls = 0;
+      await get(url).set('If-None-Match', unsettledEtag).expect(304);
+      expect(markerLstatCalls).toBe(count * 2);
+      markerLstatCalls = 0;
+      await get(url).set('If-None-Match', unsettledEtag).expect(304);
+      expect(markerLstatCalls).toBe(count * 2);
     } finally {
       lstatSpy.mockRestore();
       lookupSpy.mockRestore();
@@ -1331,12 +1355,40 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       await get(url).set('If-None-Match', etag3).expect(304);
       expect(lookupSpy).not.toHaveBeenCalled();
 
+      // 1b (R1-3): An out-of-tree hardlink to the snapshot archive raises
+      // nlink 1 -> 2 without touching chats/ or chats/archive/ directory
+      // entries; the fast path must re-validate the memoized pair stamps and
+      // return 200 with canRestore=false.
+      const outOfTreeLink = path.join(tmpRoot, 'out-of-tree-backup.tar.gz');
+      await fs.link(path.join(chatsDir, remArchiveKey), outOfTreeLink);
+      try {
+        lookupSpy.mockClear();
+        const afterHardlink = await get(url)
+          .set('If-None-Match', etag3)
+          .expect(200);
+        expect(lookupSpy).toHaveBeenCalled();
+        expect(afterHardlink.body.sessions[0]?.worktree?.canRestore).toBe(
+          false,
+        );
+      } finally {
+        await fs.unlink(outOfTreeLink);
+      }
+      const afterHardlinkRemoved = await get(url).expect(200);
+      expect(afterHardlinkRemoved.body.sessions[0]?.worktree?.canRestore).toBe(
+        true,
+      );
+      const etag3b = afterHardlinkRemoved.headers['etag'] as string;
+      await new Promise((r) => setTimeout(r, 80));
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag3b).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+
       // 2. Deleting the snapshot archive in chats/ flips canRestore false and
       // invalidates fast 304.
       await fs.unlink(path.join(chatsDir, remArchiveKey));
       await new Promise((r) => setTimeout(r, 80));
       const afterSnapshotDelete = await get(url)
-        .set('If-None-Match', etag3)
+        .set('If-None-Match', etag3b)
         .expect(200);
       expect(afterSnapshotDelete.body.sessions[0]?.worktree?.canRestore).toBe(
         false,
@@ -1348,12 +1400,13 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       await get(url).set('If-None-Match', etag4).expect(304);
       expect(lookupSpy).not.toHaveBeenCalled();
 
-      // 3. Reappearing directory at worktree.path invalidates fast 304 (even
-      // if the response body happens to stay 304 via full recompute, lookup
-      // must run instead of trusting the stale removed-path fast record).
+      // 3 (R1-7). Reappearing directory at worktree.path invalidates fast 304
+      // (even if the response body happens to stay 304 via full recompute,
+      // lookup must run and response status must not be an error).
       await fs.mkdir(remWtPath, { recursive: true });
       lookupSpy.mockClear();
-      await get(url).set('If-None-Match', etag4);
+      const afterReappear = await get(url).set('If-None-Match', etag4);
+      expect([200, 304]).toContain(afterReappear.status);
       expect(lookupSpy).toHaveBeenCalled();
       await fs.rm(remWtPath, { recursive: true, force: true });
 
@@ -1465,6 +1518,47 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       lookupSpy.mockClear();
       await get(url).set('If-None-Match', etagCorrupt).expect(304);
       expect(lookupSpy).toHaveBeenCalled();
+
+      // 5d (R1-4): Transient read error (EIO) while both valid snapshot pair
+      // files exist in chats/ yields canRestore=false; fast-304 memoization
+      // must be skipped so the next conditional request self-heals to
+      // canRestore=true instead of sticking at 304.
+      await fs.unlink(path.join(archivedDir, remArchiveKey));
+      await fs.unlink(path.join(archivedDir, remMetaKey));
+      await fs.writeFile(path.join(chatsDir, remMetaKey), makeMeta());
+      await new Promise((r) => setTimeout(r, 80));
+      const origReadFile = fs.readFile;
+      let injectedEio = false;
+      const eioSpy = vi
+        .spyOn(fs, 'readFile')
+        .mockImplementation(async (filePath, ...rest) => {
+          if (
+            String(filePath) === path.join(chatsDir, remMetaKey) &&
+            !injectedEio
+          ) {
+            injectedEio = true;
+            const err = new Error('transient EIO') as NodeJS.ErrnoException;
+            err.code = 'EIO';
+            throw err;
+          }
+          return origReadFile(filePath, ...(rest as []));
+        });
+      let etagAfterEio: string;
+      try {
+        clearSessionListEtagCache();
+        const transientRes = await get(url).expect(200);
+        expect(injectedEio).toBe(true);
+        expect(transientRes.body.sessions[0]?.worktree?.canRestore).toBe(false);
+        etagAfterEio = transientRes.headers['etag'] as string;
+      } finally {
+        eioSpy.mockRestore();
+      }
+      lookupSpy.mockClear();
+      const healedRes = await get(url)
+        .set('If-None-Match', etagAfterEio)
+        .expect(200);
+      expect(lookupSpy).toHaveBeenCalled();
+      expect(healedRes.body.sessions[0]?.worktree?.canRestore).toBe(true);
     } finally {
       lookupSpy.mockRestore();
     }

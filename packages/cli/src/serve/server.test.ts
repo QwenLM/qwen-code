@@ -26442,7 +26442,7 @@ describe('createServeApp', () => {
       }
     });
 
-    it('invalidates a warm catalog on metadata update while keeping persistence asynchronous', async () => {
+    it('reconciles a warm catalog on metadata update while keeping persistence asynchronous', async () => {
       const sessionId = '550e8400-e29b-41d4-a716-446655440015';
       const createdAt = '2026-05-17T12:00:00.000Z';
       await writeStoredSession({
