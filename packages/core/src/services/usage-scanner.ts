@@ -1174,6 +1174,7 @@ export async function discoverAndSummarizeUsageWithRust(
       child,
       () => {
         timedOut = true;
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(null);
       },
       debugLogger,
@@ -1189,6 +1190,7 @@ export async function discoverAndSummarizeUsageWithRust(
 
     const failProtocol = (): void => {
       protocolError = true;
+      recordSessionScannerOutcome(binary, 'healthy');
       child.kill('SIGKILL');
       finish(null);
     };
@@ -1206,7 +1208,9 @@ export async function discoverAndSummarizeUsageWithRust(
       manifestLines.length > 0 ? `${manifestLines.join('\n')}\n` : '',
     );
 
+    let sawStdout = false;
     rl.on('line', (line) => {
+      sawStdout = true;
       if (settled || protocolError) return;
       if (!line) {
         emptyLineCount += 1;
@@ -1394,6 +1398,7 @@ export async function discoverAndSummarizeUsageWithRust(
           `Rust summarize-usage --projects-dir spawn error: ${err.message}`,
         );
       }
+      recordSessionScannerOutcome(binary, 'healthy');
       finish(null);
     });
 
@@ -1408,6 +1413,7 @@ export async function discoverAndSummarizeUsageWithRust(
           binary,
           `exit code ${code}${stderrChunks.length ? `: ${stderrChunks.join('').trim()}` : ''}`,
         );
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(null);
         return;
       }
@@ -1418,6 +1424,15 @@ export async function discoverAndSummarizeUsageWithRust(
         !sawDone ||
         entriesByIdx.size !== expectedDiscovered
       ) {
+        if (signal === 'SIGKILL' && !sawStdout) {
+          recordSessionScannerOutcome(
+            binary,
+            'sigkill-empty',
+            'summarize-usage-discover',
+          );
+        } else {
+          recordSessionScannerOutcome(binary, 'healthy');
+        }
         debugLogger.debug(
           `Rust summarize-usage --projects-dir fallback (code=${code}, signal=${signal}, done=${sawDone}, entries=${entriesByIdx.size}/${expectedDiscovered})`,
         );
@@ -1428,11 +1443,13 @@ export async function discoverAndSummarizeUsageWithRust(
       for (let i = 0; i < expectedDiscovered; i++) {
         const entry = entriesByIdx.get(i);
         if (!entry) {
+          recordSessionScannerOutcome(binary, 'healthy');
           finish(null);
           return;
         }
         ordered[i] = entry;
       }
+      recordSessionScannerOutcome(binary, 'healthy');
       finish({ entries: ordered, dirErrors });
     });
   });
