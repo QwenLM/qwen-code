@@ -69,12 +69,14 @@ function createHarness({
       sessionId,
       displayName,
     })),
-    export: vi.fn(async () => ({
-      format: 'md' as const,
-      filename: 'session.md',
-      mimeType: 'text/markdown; charset=utf-8',
-      content: '# Session',
-    })),
+    export: vi.fn(
+      async (_sessionId: string, _format: string, _signal?: AbortSignal) => ({
+        format: 'md' as const,
+        filename: 'session.md',
+        mimeType: 'text/markdown; charset=utf-8',
+        content: '# Session',
+      }),
+    ),
     archive: vi.fn(async () => ({
       archived: [sessionId],
       alreadyArchived: [],
@@ -649,7 +651,72 @@ describe('standalone session routes', () => {
       'attachment; filename="session.md"',
     );
     expect(response.text).toBe('# Session');
-    expect(service.export).toHaveBeenCalledWith(sessionId, 'md');
+    expect(service.export).toHaveBeenCalledWith(
+      sessionId,
+      'md',
+      expect.any(AbortSignal),
+    );
+    const passedSignal = service.export.mock.calls[0]?.[2];
+    expect(passedSignal).toBeInstanceOf(AbortSignal);
+    expect(passedSignal?.aborted).toBe(false);
+  });
+
+  it('aborts the export AbortSignal when the HTTP client disconnects before headers are sent', async () => {
+    const { app, service } = createHarness();
+    let capturedSignal: AbortSignal | undefined;
+    let exportStarted!: () => void;
+    const exportStartedPromise = new Promise<void>((resolve) => {
+      exportStarted = resolve;
+    });
+    let abortObserved!: () => void;
+    const abortObservedPromise = new Promise<void>((resolve) => {
+      abortObserved = resolve;
+    });
+
+    service.export.mockImplementationOnce(
+      (_id: string, _format: string, signal?: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          capturedSignal = signal;
+          signal?.addEventListener(
+            'abort',
+            () => {
+              abortObserved();
+              const err = new Error('Session export aborted.');
+              err.name = 'AbortError';
+              reject(err);
+            },
+            { once: true },
+          );
+          exportStarted();
+        }),
+    );
+
+    const server = await new Promise<ReturnType<typeof app.listen>>(
+      (resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      },
+    );
+    try {
+      const { port } = server.address() as AddressInfo;
+      const clientReq = httpRequest({
+        host: '127.0.0.1',
+        port,
+        path: `/standalone/sessions/${sessionId}/export?format=md`,
+        method: 'GET',
+      });
+      clientReq.on('error', () => {});
+      clientReq.end();
+
+      await exportStartedPromise;
+      expect(capturedSignal).toBeInstanceOf(AbortSignal);
+      expect(capturedSignal!.aborted).toBe(false);
+
+      clientReq.destroy();
+      await abortObservedPromise;
+      expect(capturedSignal!.aborted).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it.each(['archive', 'unarchive', 'delete'] as const)(
