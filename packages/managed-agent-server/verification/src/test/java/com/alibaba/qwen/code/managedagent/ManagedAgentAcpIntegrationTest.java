@@ -2,9 +2,13 @@ package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.ManagedAcpController;
 import com.alibaba.qwen.code.managedagent.api.ManagedAcpWebSocketHandler;
+import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
+import com.alibaba.qwen.code.managedagent.artifact.ManagedArtifactService;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.ArtifactAccess;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.ArtifactResponse;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicCommandOperation;
@@ -14,6 +18,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItem;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItemList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTask;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicWorkspace;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalChangeResult;
@@ -25,12 +30,17 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApprova
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService.SessionMutationResult;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionDiagnosticsService;
+import com.alibaba.qwen.code.managedagent.session.ManagedTaskCancelService;
+import com.alibaba.qwen.code.managedagent.session.ManagedTaskService;
 import com.alibaba.qwen.code.managedagent.session.SessionLifecycleService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,6 +51,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.server.ServerHttpResponse;
+import org.springframework.http.server.ServletServerHttpRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -58,6 +72,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -70,8 +85,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -81,6 +98,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -114,10 +132,14 @@ class ManagedAgentAcpIntegrationTest {
     @LocalServerPort private int port;
     @Autowired private ObjectMapper json;
     @Autowired @Qualifier("managedJdbcTemplate") private JdbcTemplate jdbc;
+    @Autowired private ManagedAcpController acpController;
     @Autowired private ManagedAcpWebSocketHandler wsHandler;
     @MockitoBean private ManagedAgentService sessions;
     @MockitoBean private ManagedActionService actions;
     @MockitoBean private ManagedSessionDiagnosticsService diagnostics;
+    @MockitoBean private ManagedArtifactService artifacts;
+    @MockitoBean private ManagedTaskService tasks;
+    @MockitoBean private ManagedTaskCancelService taskCancels;
     @MockitoBean private SessionLifecycleService lifecycle;
 
     @BeforeEach
@@ -915,7 +937,7 @@ class ManagedAgentAcpIntegrationTest {
                 }
             });
             assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
-            jdbc.update("UPDATE ma_acp_control_request SET gmt_create = gmt_create - 20000"
+            jdbc.update("UPDATE ma_acp_control_request SET gmt_modified = gmt_modified - 20000"
                     + " WHERE connection_hash = ? AND method = 'session/new'", hash);
             JsonNode timeoutError = next(control);
             assertThat(timeoutError.path("id").asInt()).isEqualTo(2);
@@ -1465,7 +1487,7 @@ class ManagedAgentAcpIntegrationTest {
                  "functionCallId":"call-q1","toolName":"ask_user_question","inputRevision":2,"policyRevision":"policy-q",
                  "questions":[
                    {"id":"q1","prompt":"Pick a DB","multiple":false,
-                    "options":[{"id":"pg","label":"PostgreSQL","description":"Relational"}]},
+                    "options":[{"id":"pg","label":"PostgreSQL","description":"Relational","recommended":true}]},
                    {"id":"q2","prompt":"Pick features","multiple":true,
                     "options":[
                       {"id":"api","label":"API, v2","description":"HTTP API"},
@@ -1501,6 +1523,10 @@ class ManagedAgentAcpIntegrationTest {
                         .isEqualTo("user_question");
                 assertThat(promptReq.at("/params/toolCall/_meta/qwenQuestions")).hasSize(2);
                 assertThat(promptReq.at("/params/toolCall/_meta/qwenQuestions/0").has("header")).isFalse();
+                assertThat(promptReq.at("/params/toolCall/_meta/qwenQuestions/0/options/0/recommended").booleanValue())
+                        .isTrue();
+                assertThat(promptReq.at("/params/toolCall/_meta/qwenQuestions/1/options/0").has("recommended"))
+                        .isFalse();
                 assertThat(promptReq.at("/params/options/0/optionId").asText()).isEqualTo("proceed_once");
                 assertThat(promptReq.at("/params/options/1/optionId").asText()).isEqualTo("cancel");
 
@@ -2536,10 +2562,1141 @@ class ManagedAgentAcpIntegrationTest {
         }
     }
 
+    @Test
+    void sdkInteropOptionalMcpServersWorkspaceCwdListAndSingleReaderTakeover() throws Exception {
+        PublicWorkspace ws = new PublicWorkspace("ws", ".", 1, "active");
+        PublicWorkspace otherWs = new PublicWorkspace("other-ws", ".", 1, "active");
+        PublicSession matching = new PublicSession(SESSION, "agent.session", "qwen-code", null, null, "active",
+                1_700_000_000L, 1_700_000_100L, Map.of("title", "Matching"), null, 0L, 0L, 0L, null, ws,
+                null, null, null, null, null, null);
+        PublicSession other = new PublicSession("s-other", "agent.session", "qwen-code", null, null, "active",
+                1_700_000_000L, 1_700_000_100L, Map.of("title", "Other"), null, 0L, 0L, 0L, null, otherWs,
+                null, null, null, null, null, null);
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(matching);
+        when(sessions.listPublicSessions(eq(TENANT), eq(ACTOR), any(), anyInt(), any(), any()))
+                .thenReturn(new PublicList<>("list", List.of(matching, other), false, null));
+        when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
+                .thenReturn(new PublicList<>("list", List.of(), false, null));
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(), false, null, 0L));
+        when(sessions.queryWebShellSessionModels(TENANT, ACTOR, SESSION)).thenReturn(new WebShellSessionModels(
+                List.of(new WebShellModelOption("qwen-max", "Qwen Max")),
+                new WebShellModelSelection("qwen-max", 0L), true));
+        when(sessions.queryWebShellSessionApproval(TENANT, ACTOR, SESSION)).thenReturn(
+                new WebShellSessionApproval("default", 0L, List.of("default", "auto-edit", "yolo"),
+                        true, true, true, true, false, null));
+        when(sessions.changeWebShellSessionModel(eq(TENANT), eq(ACTOR), eq(SESSION), anyString(),
+                eq("qwen-max"), eq(0L)))
+                .thenReturn(mock(WebShellModelChangeResult.class));
+        when(sessions.changeWebShellSessionApproval(eq(TENANT), eq(ACTOR), eq(SESSION), anyString(),
+                eq("auto-edit"), eq(0L), isNull()))
+                .thenReturn(mock(WebShellApprovalChangeResult.class));
+
+        String connection = initialize();
+        try {
+            // Non-empty or non-array mcpServers still return 400 acp_invalid_params.
+            var nonEmptyMcp = post(connection, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"session/new",
+                     "params":{"cwd":"/workspaces/ws","mcpServers":[{"name":"ext"}]}}
+                    """, 400);
+            assertThat(json.readTree(nonEmptyMcp.body()).at("/error/data/code").asText())
+                    .isEqualTo("acp_invalid_params");
+            var invalidMcp = post(connection, null, """
+                    {"jsonrpc":"2.0","id":3,"method":"session/new",
+                     "params":{"cwd":"/workspaces/ws","mcpServers":"bad"}}
+                    """, 400);
+            assertThat(json.readTree(invalidMcp.body()).at("/error/data/code").asText())
+                    .isEqualTo("acp_invalid_params");
+
+            // session/new, session/resume, session/load all accept omitted or null mcpServers.
+            try (BufferedReader control1 = stream(connection, null)) {
+                post(connection, null, """
+                        {"jsonrpc":"2.0","id":4,"method":"session/new","params":{"cwd":"/workspaces/ws"}}
+                        """, 202);
+                assertThat(next(control1).at("/result/sessionId").asText()).isEqualTo(SESSION);
+
+                // session/list accepts workspaceCwd (SDK GET /workspace/:cwd/sessions) and rejects conflicts.
+                post(connection, null, """
+                        {"jsonrpc":"2.0","id":5,"method":"session/list","params":{"workspaceCwd":"/workspaces/ws"}}
+                        """, 202);
+                JsonNode listed = next(control1);
+                assertThat(listed.at("/result/sessions")).hasSize(1);
+                assertThat(listed.at("/result/sessions/0/sessionId").asText()).isEqualTo(SESSION);
+
+                var mismatch = post(connection, null, """
+                        {"jsonrpc":"2.0","id":6,"method":"session/list",
+                         "params":{"cwd":"/workspaces/ws","workspaceCwd":"/workspaces/other-ws"}}
+                        """, 400);
+                assertThat(json.readTree(mismatch.body()).at("/error/data/code").asText())
+                        .isEqualTo("acp_invalid_params");
+
+                // Single-reader Control SSE takeover without Last-Event-ID supersedes control1 cleanly.
+                try (BufferedReader control2 = stream(connection, null)) {
+                    post(connection, null, """
+                            {"jsonrpc":"2.0","id":7,"method":"session/resume",
+                             "params":{"sessionId":"s1","cwd":"/workspaces/ws","mcpServers":null}}
+                            """, 202);
+                    assertThat(next(control2).at("/result/sessionId").asText()).isEqualTo(SESSION);
+
+                    post(connection, null, """
+                            {"jsonrpc":"2.0","id":8,"method":"session/load",
+                             "params":{"sessionId":"s1","cwd":"/workspaces/ws"}}
+                            """, 202);
+                    assertThat(next(control2).path("id").asInt()).isEqualTo(8);
+                }
+
+                // Single-reader Session SSE takeover without Last-Event-ID (matching AcpHttpTransport
+                // sessionReplyPump release + immediate follow-up RPC / subscribeEvents).
+                try (BufferedReader session1 = stream(connection, SESSION)) {
+                    post(connection, null, """
+                            {"jsonrpc":"2.0","id":9,"method":"session/set_model",
+                             "params":{"sessionId":"s1","modelId":"qwen-max"}}
+                            """, 202);
+                    assertThat(next(session1).path("id").asInt()).isEqualTo(9);
+
+                    // Immediately open a replacement Session SSE without Last-Event-ID while session1 is open.
+                    try (BufferedReader session2 = stream(connection, SESSION)) {
+                        post(connection, null, """
+                                {"jsonrpc":"2.0","id":10,"method":"session/set_config_option",
+                                 "params":{"sessionId":"s1","configId":"mode","value":"auto-edit"}}
+                                """, 202);
+                        JsonNode modeReply = next(session2);
+                        assertThat(modeReply.path("id").asInt()).isEqualTo(10);
+                        assertThat(modeReply.at("/result/configOptions")).isNotEmpty();
+                    }
+                }
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void sessionPermissionSucceedsWhilePreAttachSessionLoadIsPendingOnControlStream() throws Exception {
+        stubApproval();
+        PublicSession session2 = mock(PublicSession.class);
+        when(session2.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
+        SessionRecord record2 = mock(SessionRecord.class);
+        when(record2.lastSequence()).thenReturn(0L);
+        when(sessions.requireReadableSession(TENANT, ACTOR, "s2")).thenReturn(record2);
+        when(sessions.getPublicSession(TENANT, ACTOR, "s2")).thenReturn(session2);
+        when(sessions.listPublicItems(TENANT, ACTOR, "s2", null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(), false, null, 0L));
+        when(sessions.listPublicTurns(TENANT, ACTOR, "s2", null, 20))
+                .thenReturn(new PublicList<>("list", List.of(), false, null));
+        when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
+                any(), eq("policy-1"), eq("allow"))).thenAnswer(inv -> {
+                    events.add(event(3, TURN, "item.output_text.delta", "message-1", Map.of("text", "Approved"), false));
+                    events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+                    return null;
+                });
+
+        String connection = initialize();
+        try {
+            // Create s1 before opening Control SSE; control stream remains detached.
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/workspaces/ws"}}
+                    """, 202);
+            try (BufferedReader output = stream(connection, SESSION)) {
+                post(connection, null, PROMPT, 202);
+                assertThat(next(output).at("/params/update/content/text").asText()).isEqualTo("Before");
+                assertThat(next(output).at("/params/update/sessionUpdate").asText()).isEqualTo("tool_call");
+                JsonNode approval = next(output);
+                assertThat(approval.path("method").asText()).isEqualTo("session/request_permission");
+                String requestId = approval.at("/params/_meta/qwen/requestId").asText();
+                assertThat(requestId).isEqualTo(ACTION);
+
+                // Queue an unrelated pre-attach session/load that remains PENDING until Control SSE opens.
+                post(connection, null, """
+                        {"jsonrpc":"2.0","id":4,"method":"session/load",
+                         "params":{"sessionId":"s2","cwd":"/workspaces/ws"}}
+                        """, 202);
+
+                // Synchronous session/permission must NOT fail with 409 acp_busy while session/load is PENDING.
+                post(connection, null, """
+                        {"jsonrpc":"2.0","id":5,"method":"session/permission","params":{
+                         "requestId":"%s","sessionId":"s1",
+                         "outcome":{"outcome":"selected","optionId":"allow"}}}
+                        """.formatted(requestId), 202);
+                assertThat(next(output).at("/params/update/content/text").asText()).isEqualTo("Approved");
+                JsonNode terminal = next(output);
+                assertThat(terminal.path("id").asInt()).isEqualTo(3);
+                assertThat(terminal.at("/result/stopReason").asText()).isEqualTo("end_turn");
+            }
+
+            // Attaching Control SSE later drains session/new, session/load, and session/permission in order.
+            try (BufferedReader control = stream(connection, null)) {
+                assertThat(next(control).path("id").asInt()).isEqualTo(2);
+                assertThat(next(control).path("id").asInt()).isEqualTo(4);
+                JsonNode permReply = next(control);
+                assertThat(permReply.path("id").asInt()).isEqualTo(5);
+                assertThat(permReply.path("result").isObject()).isTrue();
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void webSocketPreInitAdmissionCapEnforces503AndReleasesExactOnce() throws Exception {
+        String capTenant = "ws-cap-tenant";
+        List<WebSocket> opened = new ArrayList<>();
+        List<WsCollector> collectors = new ArrayList<>();
+        Object originalTimeout = ReflectionTestUtils.getField(wsHandler, "initTimeout");
+        try {
+            // Fill all 32 per-tenant pre-init slots with uninitialized WebSockets.
+            for (int i = 0; i < 32; i++) {
+                WsCollector c = new WsCollector();
+                collectors.add(c);
+                opened.add(connectWs(c, capTenant, ACTOR));
+            }
+
+            // 33rd uninitialized upgrade on the same tenant is rejected with 503 + Retry-After: 5.
+            WsCollector rejected = new WsCollector();
+            assertThatThrownBy(() -> connectWs(rejected, capTenant, ACTOR))
+                    .hasCauseInstanceOf(WebSocketHandshakeException.class)
+                    .satisfies(error -> {
+                        WebSocketHandshakeException handshake = (WebSocketHandshakeException) error.getCause();
+                        assertThat(handshake.getResponse().statusCode()).isEqualTo(503);
+                        assertThat(handshake.getResponse().headers().firstValue("Retry-After")).contains("5");
+                    });
+
+            // A different tenant is not blocked by capTenant's per-tenant quota.
+            WsCollector otherTenantCollector = new WsCollector();
+            WebSocket otherTenantWs = connectWs(otherTenantCollector, "ws-cap-other", ACTOR);
+            otherTenantWs.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
+            otherTenantCollector.awaitCloseCode();
+
+            // 1. Initializing one socket releases its pre-init slot -> one more upgrade succeeds.
+            opened.getFirst().sendText("""
+                    {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            assertThat(collectors.getFirst().nextJson(json).at("/result/protocolVersion").asInt()).isEqualTo(1);
+            WsCollector afterInitCollector = new WsCollector();
+            opened.add(connectWs(afterInitCollector, capTenant, ACTOR));
+            collectors.add(afterInitCollector);
+
+            // 2. Failed upgrade path in AcpHandshakeInterceptor.afterHandshake releases exact-once.
+            var interceptor = new ManagedAcpWebSocketHandler.AcpHandshakeInterceptor(wsHandler);
+            HttpServletRequest servletReq = mock(HttpServletRequest.class);
+            Map<String, Object> reqAttrs = new HashMap<>();
+            TenantContext ctx = new TenantContext(capTenant, ACTOR);
+            when(servletReq.getAttribute(TenantContextFilter.ATTRIBUTE)).thenReturn(ctx);
+            when(servletReq.getAttribute(anyString())).thenAnswer(inv -> {
+                String name = inv.getArgument(0);
+                return TenantContextFilter.ATTRIBUTE.equals(name) ? ctx : reqAttrs.get(name);
+            });
+            doAnswer(inv -> {
+                reqAttrs.put(inv.getArgument(0), inv.getArgument(1));
+                return null;
+            }).when(servletReq).setAttribute(anyString(), any());
+            ServerHttpResponse serverResp = mock(ServerHttpResponse.class);
+            HttpHeaders respHeaders = new HttpHeaders();
+            when(serverResp.getHeaders()).thenReturn(respHeaders);
+            // At capacity -> beforeHandshake returns false with 503 + Retry-After: 5.
+            assertThat(interceptor.beforeHandshake(new ServletServerHttpRequest(servletReq),
+                    serverResp, wsHandler, new HashMap<>())).isFalse();
+            verify(serverResp).setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+            assertThat(respHeaders.getFirst("Retry-After")).isEqualTo("5");
+
+            // Free one slot by closing one uninitialized socket, acquire via beforeHandshake, fail via afterHandshake.
+            WebSocket victim = opened.removeLast();
+            WsCollector victimCollector = collectors.removeLast();
+            victim.sendClose(WebSocket.NORMAL_CLOSURE, "free").get(5, TimeUnit.SECONDS);
+            victimCollector.awaitCloseCode();
+            Map<String, Object> wsAttrs = new HashMap<>();
+            assertThat(interceptor.beforeHandshake(new ServletServerHttpRequest(servletReq),
+                    serverResp, wsHandler, wsAttrs)).isTrue();
+            interceptor.afterHandshake(new ServletServerHttpRequest(servletReq),
+                    serverResp, wsHandler, new IOException("upgrade failed"));
+            // Second call is a no-op (exact-once release) and slot is now free for a real WebSocket upgrade.
+            interceptor.afterHandshake(new ServletServerHttpRequest(servletReq),
+                    serverResp, wsHandler, new IOException("upgrade failed again"));
+
+            // 3. Init-timeout close releases its slot cleanly so a subsequent upgrade succeeds.
+            ReflectionTestUtils.setField(wsHandler, "initTimeout", Duration.ofMillis(120));
+            WsCollector timedOutCollector = new WsCollector();
+            connectWs(timedOutCollector, capTenant, ACTOR);
+            assertThat(timedOutCollector.awaitCloseCode()).isEqualTo(1008);
+            ReflectionTestUtils.setField(wsHandler, "initTimeout", originalTimeout);
+
+            WsCollector recoveredCollector = new WsCollector();
+            WebSocket recovered = connectWs(recoveredCollector, capTenant, ACTOR);
+            opened.add(recovered);
+            collectors.add(recoveredCollector);
+        } finally {
+            ReflectionTestUtils.setField(wsHandler, "initTimeout", originalTimeout);
+            for (int i = 0; i < opened.size(); i++) {
+                try {
+                    opened.get(i).sendClose(WebSocket.NORMAL_CLOSURE, "cleanup").get(2, TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                    opened.get(i).abort();
+                }
+            }
+            for (WsCollector c : collectors) {
+                try {
+                    c.awaitCloseCode();
+                } catch (Exception ignored) {
+                    // Best-effort wait so pre-init slots release before subsequent tests.
+                }
+            }
+        }
+    }
+
+    @Test
+    void webSocketDetachedSessionPumpReattachesOnSessionMethodAndPermissionReply() throws Exception {
+        AtomicBoolean failNextPoll = new AtomicBoolean(false);
+        AtomicInteger pollFailures = new AtomicInteger(0);
+        stubApproval();
+        when(sessions.queryWebShellSessionApproval(TENANT, ACTOR, SESSION)).thenReturn(
+                new WebShellSessionApproval("default", 0L, List.of("default", "auto-edit", "yolo"),
+                        true, false, true, true, false, null));
+        when(sessions.changeWebShellSessionApproval(eq(TENANT), eq(ACTOR), eq(SESSION), anyString(),
+                eq("auto-edit"), eq(0L), isNull()))
+                .thenReturn(mock(WebShellApprovalChangeResult.class));
+        when(sessions.publicEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), eq(100)))
+                .thenAnswer(inv -> {
+                    if (failNextPoll.compareAndSet(true, false)) {
+                        pollFailures.incrementAndGet();
+                        throw new ManagedAgentException(503, "transient_poll", "Transient event poll failure.");
+                    }
+                    long after = inv.getArgument(3);
+                    return new PublicList<>("list",
+                            events.stream().filter(e -> e.sequence() > after).toList(), false, null);
+                });
+        when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
+                any(), eq("policy-1"), eq("allow"))).thenAnswer(inv -> {
+                    events.add(event(3, TURN, "item.output_text.delta", "message-1",
+                            Map.of("text", "After reattach"), false));
+                    events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+                    return null;
+                });
+
+        WsCollector collector = new WsCollector();
+        WebSocket ws = connectWs(collector);
+        try {
+            ws.sendText("""
+                    {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            assertThat(collector.nextJson(json).at("/result/protocolVersion").asInt()).isEqualTo(1);
+
+            ws.sendText("""
+                    {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/workspaces/ws"}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            assertThat(collector.nextJson(json).at("/result/sessionId").asText()).isEqualTo(SESSION);
+
+            // Start Turn 1 and wait until session/request_permission arrives.
+            ws.sendText(PROMPT, true).get(5, TimeUnit.SECONDS);
+            assertThat(collector.nextJson(json).at("/params/update/content/text").asText()).isEqualTo("Before");
+            assertThat(collector.nextJson(json).at("/params/update/sessionUpdate").asText()).isEqualTo("tool_call");
+            JsonNode approval = collector.nextJson(json);
+            assertThat(approval.path("method").asText()).isEqualTo("session/request_permission");
+            String approvalRpcId = approval.path("id").asText();
+
+            // Force the WS session pump to exit on a transient 503 poll error while the SQL binding stays open.
+            failNextPoll.set(true);
+            awaitCondition(() -> pollFailures.get() == 1 && countActiveSessionPumps() == 0);
+
+            // 1. Direct JSON-RPC permission reply frame (no method) re-attaches the detached pump and completes Turn 1.
+            ws.sendText("""
+                    {"jsonrpc":"2.0","id":"%s","result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+                    """.formatted(approvalRpcId), true).get(5, TimeUnit.SECONDS);
+            assertThat(collector.nextJson(json).at("/params/update/content/text").asText()).isEqualTo("After reattach");
+            JsonNode terminal = collector.nextJson(json);
+            assertThat(terminal.path("id").asInt()).isEqualTo(3);
+            assertThat(terminal.at("/result/stopReason").asText()).isEqualTo("end_turn");
+
+            // 2. Force another transient pump exit, then send session/set_mode -> pump re-attaches and delivers reply.
+            failNextPoll.set(true);
+            awaitCondition(() -> pollFailures.get() == 2 && countActiveSessionPumps() == 0);
+
+            ws.sendText("""
+                    {"jsonrpc":"2.0","id":10,"method":"session/set_mode",
+                     "params":{"sessionId":"s1","modeId":"auto-edit"}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            JsonNode modeReply = collector.nextJson(json);
+            assertThat(modeReply.path("id").asInt()).isEqualTo(10);
+            assertThat(modeReply.path("result").isObject()).isTrue();
+        } finally {
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
+            collector.awaitCloseCode();
+        }
+    }
+
+    @Test
+    void initializeAdvertisesQwenVendorMethodsOnHttpAndWebSocketWithoutLeakingWsConnectionId() throws Exception {
+        List<String> expectedMethods = List.of(
+                "_qwen/health",
+                "_qwen/session/artifacts",
+                "_qwen/session/context",
+                "_qwen/session/context_usage",
+                "_qwen/session/detach",
+                "_qwen/session/heartbeat",
+                "_qwen/session/tasks",
+                "_qwen/session/tasks/cancel",
+                "_qwen/session/update_metadata",
+                "_qwen/sessions/archive",
+                "_qwen/sessions/delete",
+                "_qwen/sessions/unarchive");
+
+        var httpInit = post(null, null,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}", 200);
+        String connId = httpInit.headers().firstValue("Acp-Connection-Id").orElseThrow();
+        try {
+            JsonNode httpQwenMeta = json.readTree(httpInit.body()).at("/result/agentCapabilities/_meta/qwen");
+            assertThat(httpQwenMeta.path("methods")).hasSize(expectedMethods.size());
+            List<String> httpMethods = new ArrayList<>();
+            httpQwenMeta.path("methods").forEach(node -> httpMethods.add(node.asText()));
+            assertThat(httpMethods).containsExactlyElementsOf(expectedMethods);
+            assertThat(httpQwenMeta.has("connectionId")).isFalse();
+        } finally {
+            close(connId);
+        }
+
+        WsCollector collector = new WsCollector();
+        WebSocket ws = connectWs(collector);
+        try {
+            ws.sendText("""
+                    {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            JsonNode wsQwenMeta = collector.nextJson(json).at("/result/agentCapabilities/_meta/qwen");
+            List<String> wsMethods = new ArrayList<>();
+            wsQwenMeta.path("methods").forEach(node -> wsMethods.add(node.asText()));
+            assertThat(wsMethods).containsExactlyElementsOf(expectedMethods);
+            assertThat(wsQwenMeta.has("connectionId")).isFalse();
+        } finally {
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
+            collector.awaitCloseCode();
+        }
+    }
+
+    @Test
+    void qwenHealthHeartbeatAndDetachFollowBindingAndAccessRules() throws Exception {
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            // _qwen/health rejects Acp-Session-Id header and succeeds without it.
+            var healthWithSession = post(connection, SESSION, """
+                    {"jsonrpc":"2.0","id":2,"method":"_qwen/health","params":{}}
+                    """, 400);
+            assertThat(json.readTree(healthWithSession.body()).at("/error/data/code").asText())
+                    .isEqualTo("acp_invalid_params");
+
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":3,"method":"_qwen/health","params":{}}
+                    """, 202);
+            JsonNode healthReply = next(control);
+            assertThat(healthReply.path("id").asInt()).isEqualTo(3);
+            assertThat(healthReply.at("/result/status").asText()).isEqualTo("ok");
+
+            // Heartbeat on an unbound session returns synchronous 404 session_not_found.
+            var unboundBeat = post(connection, null, """
+                    {"jsonrpc":"2.0","id":4,"method":"_qwen/session/heartbeat","params":{"sessionId":"s1"}}
+                    """, 404);
+            assertThat(json.readTree(unboundBeat.body()).at("/error/data/code").asText())
+                    .isEqualTo("session_not_found");
+
+            // Bind session via session/new, then verify heartbeat succeeds.
+            create(connection, control);
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":5,"method":"_qwen/session/heartbeat","params":{"sessionId":"s1"}}
+                    """, 202);
+            JsonNode beatReply = next(control);
+            assertThat(beatReply.path("id").asInt()).isEqualTo(5);
+            assertThat(beatReply.at("/result/sessionId").asText()).isEqualTo(SESSION);
+            assertThat(beatReply.at("/result/lastSeenAt").asLong()).isGreaterThan(0L);
+
+            // Revoked session access surfaces as 404 error frame on control stream.
+            when(sessions.requireReadableSession(TENANT, ACTOR, SESSION))
+                    .thenThrow(new ManagedAgentException(404, "session_not_found", "The Session was not found."));
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":55,"method":"_qwen/session/heartbeat","params":{"sessionId":"s1"}}
+                    """, 202);
+            JsonNode revokedBeat = next(control);
+            assertThat(revokedBeat.path("id").asInt()).isEqualTo(55);
+            assertThat(revokedBeat.at("/error/data/httpStatus").asInt()).isEqualTo(404);
+            org.mockito.Mockito.doReturn(sessionRecord).when(sessions).requireReadableSession(TENANT, ACTOR, SESSION);
+
+            // Detach closes ONLY the ACP binding without closing the underlying Managed Session.
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":6,"method":"_qwen/session/detach","params":{"sessionId":"s1"}}
+                    """, 202);
+            JsonNode detachReply = next(control);
+            assertThat(detachReply.path("id").asInt()).isEqualTo(6);
+            assertThat(detachReply.at("/result/ok").asBoolean()).isTrue();
+            verify(lifecycle, never()).admitPublic(anyString(), anyString(), anyString(), eq(SESSION),
+                    eq(OperationKind.CLOSE));
+
+            // Subsequent heartbeat on the detached binding returns 410 acp_stream_closed.
+            var closedBeat = post(connection, null, """
+                    {"jsonrpc":"2.0","id":7,"method":"_qwen/session/heartbeat","params":{"sessionId":"s1"}}
+                    """, 410);
+            assertThat(json.readTree(closedBeat.body()).at("/error/data/code").asText())
+                    .isEqualTo("acp_stream_closed");
+            // Overlong (>64 char) sessionId is rejected synchronously with 400 rather than hitting DB column limit.
+            String overlongId = "s".repeat(65);
+            var overlongRes = post(connection, null,
+                    "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"_qwen/session/context\",\"params\":{\"sessionId\":\""
+                            + overlongId + "\"}}",
+                    400);
+            assertThat(json.readTree(overlongRes.body()).at("/error/data/code").asText())
+                    .isEqualTo("acp_invalid_params");
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void qwenSessionUpdateMetadataAcceptsNestedAndFlatDisplayNameAndRejectsUnsupportedFields() throws Exception {
+        PublicWorkspace ws = new PublicWorkspace("ws", ".", 1, "active");
+        PublicSession current = new PublicSession(SESSION, "agent.session", "qwen-code", null, null, "active",
+                1_700_000_000L, 1_700_000_050L, Map.of("title", "Original Title"), null, 0L, 0L, 0L, null, ws,
+                null, null, null, null, null, null);
+        PublicSession renamedNested = new PublicSession(SESSION, "agent.session", "qwen-code", null, null, "active",
+                1_700_000_000L, 1_700_000_100L, Map.of("title", "Nested Title"), null, 0L, 0L, 0L, null, ws,
+                null, null, null, null, null, null);
+        PublicSession renamedFlat = new PublicSession(SESSION, "agent.session", "qwen-code", null, null, "active",
+                1_700_000_000L, 1_700_000_150L, Map.of("title", "Flat Title"), null, 0L, 0L, 0L, null, ws,
+                null, null, null, null, null, null);
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(current);
+        when(sessions.renameSession(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq("Nested Title")))
+                .thenReturn(new SessionMutationResult<>(renamedNested, false));
+        when(sessions.renameSession(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq("Flat Title")))
+                .thenReturn(new SessionMutationResult<>(renamedFlat, false));
+
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            // 1. Daemon nested metadata shape.
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"_qwen/session/update_metadata",
+                     "params":{"sessionId":"s1","metadata":{"displayName":"Nested Title","titleSource":"manual"}}}
+                    """, 202);
+            JsonNode nestedReply = next(control);
+            assertThat(nestedReply.path("id").asInt()).isEqualTo(2);
+            assertThat(nestedReply.at("/result/displayName").asText()).isEqualTo("Nested Title");
+
+            // 2. SDK flat displayName shape (works without requiring an open ACP session binding).
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":3,"method":"_qwen/session/update_metadata",
+                     "params":{"sessionId":"s1","displayName":"Flat Title"}}
+                    """, 202);
+            JsonNode flatReply = next(control);
+            assertThat(flatReply.path("id").asInt()).isEqualTo(3);
+            assertThat(flatReply.at("/result/displayName").asText()).isEqualTo("Flat Title");
+
+            // 3. No-op read when displayName is omitted.
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":4,"method":"_qwen/session/update_metadata",
+                     "params":{"sessionId":"s1","metadata":{}}}
+                    """, 202);
+            JsonNode noopReply = next(control);
+            assertThat(noopReply.path("id").asInt()).isEqualTo(4);
+            assertThat(noopReply.at("/result/displayName").asText()).isEqualTo("Original Title");
+
+            // 4. Synchronous validation failures: conflicting displayName, non-object metadata, unsupported pr.
+            var conflict = post(connection, null, """
+                    {"jsonrpc":"2.0","id":5,"method":"_qwen/session/update_metadata",
+                     "params":{"sessionId":"s1","displayName":"A","metadata":{"displayName":"B"}}}
+                    """, 400);
+            assertThat(json.readTree(conflict.body()).at("/error/data/code").asText()).isEqualTo("acp_invalid_params");
+
+            var badMeta = post(connection, null, """
+                    {"jsonrpc":"2.0","id":6,"method":"_qwen/session/update_metadata",
+                     "params":{"sessionId":"s1","metadata":"invalid"}}
+                    """, 400);
+            assertThat(json.readTree(badMeta.body()).at("/error/data/code").asText()).isEqualTo("acp_invalid_params");
+
+            var unsupportedPr = post(connection, null, """
+                    {"jsonrpc":"2.0","id":7,"method":"_qwen/session/update_metadata",
+                     "params":{"sessionId":"s1","metadata":{"pr":{"number":42,"url":"https://example.com/pr/42"}}}}
+                    """, 400);
+            assertThat(json.readTree(unsupportedPr.body()).at("/error/data/code").asText())
+                    .isEqualTo("acp_invalid_params");
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void qwenBulkSessionsArchiveUnarchiveAndDeleteClassifyMixedOutcomesAndEnforceBounds() throws Exception {
+        PublicWorkspace ws = new PublicWorkspace("ws", ".", 1, "active");
+        PublicSession closedSession = new PublicSession(SESSION, "agent.session", "qwen-code", null, null, "closed",
+                1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
+                null, null, null, null, null, null);
+        PublicSession closedSession2 = new PublicSession("s-closed-2", "agent.session", "qwen-code", null, null,
+                "closed", 1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
+                null, null, null, null, null, null);
+        PublicSession archivedSession = new PublicSession("s-archived", "agent.session", "qwen-code", null, null,
+                "archived", 1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
+                null, null, null, null, null, null);
+        PublicSession busySession = new PublicSession("s-busy", "agent.session", "qwen-code", null, null, "active",
+                1_700_000_000L, 1_700_000_050L, Map.of(),
+                new PublicTurn(TURN, "agent.turn", "s-busy", "in-1", "running", 1_700_000_050L, null, null),
+                1L, 0L, 1L, null, ws, null, null, null, null, null, null);
+        PublicSession activeSession = new PublicSession("s-active", "agent.session", "qwen-code", null, null, "active",
+                1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
+                null, null, null, null, null, null);
+
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(closedSession);
+        when(sessions.getPublicSession(TENANT, ACTOR, "s-closed-2")).thenReturn(closedSession2);
+        when(sessions.getPublicSession(TENANT, ACTOR, "s-archived")).thenReturn(archivedSession);
+        when(sessions.getPublicSession(TENANT, ACTOR, "s-busy")).thenReturn(busySession);
+        when(sessions.getPublicSession(TENANT, ACTOR, "s-active")).thenReturn(activeSession);
+        when(sessions.getPublicSession(TENANT, ACTOR, "s-missing"))
+                .thenThrow(new ManagedAgentException(404, "session_not_found", "The Session was not found."));
+
+        when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq(OperationKind.ARCHIVE)))
+                .thenReturn(new PublicCommandOperation("op-arch", SESSION, "archive",
+                        "completed", "admitted", "delivered", "rcpt-a", false, null, null));
+        when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq("s-closed-2"), eq(OperationKind.ARCHIVE)))
+                .thenReturn(new PublicCommandOperation("op-arch-2", "s-closed-2", "archive",
+                        "completed", "admitted", "delivered", "rcpt-a2", false, null, null));
+        when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq("s-active"), eq(OperationKind.ARCHIVE)))
+                .thenThrow(new ManagedAgentException(409, "session_state_conflict",
+                        "The Session is active and cannot perform this operation."));
+        when(sessions.unarchiveSession(eq(TENANT), eq(ACTOR), anyString(), eq("s-archived")))
+                .thenReturn(new SessionMutationResult<>(closedSession, false));
+        when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq(OperationKind.DELETE)))
+                .thenReturn(new PublicCommandOperation("op-del", SESSION, "delete",
+                        "completed", "admitted", "delivered", "rcpt-d", false, null, null));
+
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            // Validation bounds: empty array, >100 items, >64 char sessionId, and Acp-Session-Id header rejected.
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":10,"method":"_qwen/sessions/archive","params":{"sessionIds":[]}}
+                    """, 400);
+            StringBuilder tooManyIds = new StringBuilder("[");
+            for (int i = 0; i < 101; i++) {
+                if (i > 0) {
+                    tooManyIds.append(',');
+                }
+                tooManyIds.append("\"s").append(i).append('"');
+            }
+            tooManyIds.append(']');
+            post(connection, null,
+                    "{\"jsonrpc\":\"2.0\",\"id\":101,\"method\":\"_qwen/sessions/archive\",\"params\":{\"sessionIds\":"
+                            + tooManyIds + "}}",
+                    400);
+            var overlongBulkId = post(connection, null,
+                    "{\"jsonrpc\":\"2.0\",\"id\":102,\"method\":\"_qwen/sessions/archive\",\"params\":{\"sessionIds\":[\""
+                            + "s".repeat(65) + "\"]}}",
+                    400);
+            assertThat(json.readTree(overlongBulkId.body()).at("/error/data/code").asText())
+                    .isEqualTo("acp_invalid_params");
+            post(connection, SESSION, """
+                    {"jsonrpc":"2.0","id":11,"method":"_qwen/sessions/archive","params":{"sessionIds":["s1"]}}
+                    """, 400);
+
+            // Bind s1 first so we verify archive also closes its ACP binding on this connection.
+            create(connection, control);
+
+            // 1. Bulk archive with mixed outcomes (including duplicate "s1" deduplicated and distinct per-item keys).
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":12,"method":"_qwen/sessions/archive",
+                     "params":{"sessionIds":["s1","s1","s-closed-2","s-archived","s-missing","s-busy","s-active"],"requireIdle":true}}
+                    """, 202);
+            JsonNode archiveResult = next(control).path("result");
+            assertThat(archiveResult.path("archived")).hasSize(2);
+            assertThat(archiveResult.at("/archived/0").asText()).isEqualTo(SESSION);
+            assertThat(archiveResult.at("/archived/1").asText()).isEqualTo("s-closed-2");
+            assertThat(archiveResult.at("/alreadyArchived/0").asText()).isEqualTo("s-archived");
+            assertThat(archiveResult.path("resolvedConflicts")).isEmpty();
+            assertThat(archiveResult.at("/notFound/0").asText()).isEqualTo("s-missing");
+            assertThat(archiveResult.path("errors")).hasSize(2);
+            assertThat(archiveResult.at("/errors/0/sessionId").asText()).isEqualTo("s-busy");
+            assertThat(archiveResult.at("/errors/1/sessionId").asText()).isEqualTo("s-active");
+            ArgumentCaptor<String> archiveKeyCaptor = ArgumentCaptor.forClass(String.class);
+            verify(lifecycle, times(3)).admitPublic(eq(TENANT), eq(ACTOR), archiveKeyCaptor.capture(), anyString(),
+                    eq(OperationKind.ARCHIVE));
+            assertThat(new HashSet<>(archiveKeyCaptor.getAllValues())).hasSize(3);
+            // Bound s1 stream should now be closed (410).
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":13,"method":"_qwen/session/heartbeat","params":{"sessionId":"s1"}}
+                    """, 410);
+
+            // 2. Bulk unarchive with mixed outcomes.
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":14,"method":"_qwen/sessions/unarchive",
+                     "params":{"sessionIds":["s-archived","s-active","s-missing"]}}
+                    """, 202);
+            JsonNode unarchiveResult = next(control).path("result");
+            assertThat(unarchiveResult.at("/unarchived/0").asText()).isEqualTo("s-archived");
+            assertThat(unarchiveResult.at("/alreadyActive/0").asText()).isEqualTo("s-active");
+            assertThat(unarchiveResult.at("/notFound/0").asText()).isEqualTo("s-missing");
+            assertThat(unarchiveResult.path("errors")).isEmpty();
+
+            // 3. Bulk delete with mixed outcomes + requireIdle check.
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":15,"method":"_qwen/sessions/delete",
+                     "params":{"sessionIds":["s1","s-busy","s-missing"],"requireIdle":true}}
+                    """, 202);
+            JsonNode deleteResult = next(control).path("result");
+            assertThat(deleteResult.at("/removed/0").asText()).isEqualTo(SESSION);
+            assertThat(deleteResult.at("/notFound/0").asText()).isEqualTo("s-missing");
+            assertThat(deleteResult.path("errors")).hasSize(1);
+            assertThat(deleteResult.at("/errors/0/sessionId").asText()).isEqualTo("s-busy");
+            // Concurrent deletion between getPublicSession and admitPublic classifies into notFound without extra turn lookup.
+            PublicSession vanishing = new PublicSession("s-vanish", "agent.session", "qwen-code", null, null, "closed",
+                    1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
+                    null, null, null, null, null, null);
+            when(sessions.getPublicSession(TENANT, ACTOR, "s-vanish")).thenReturn(vanishing);
+            when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq("s-vanish"), eq(OperationKind.DELETE)))
+                    .thenThrow(new ManagedAgentException(404, "session_not_found", "The Session was not found."));
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":16,"method":"_qwen/sessions/delete",
+                     "params":{"sessionIds":["s-vanish","s1"],"requireIdle":true}}
+                    """, 202);
+            JsonNode vanishDelete = next(control).path("result");
+            assertThat(vanishDelete.at("/notFound/0").asText()).isEqualTo("s-vanish");
+            assertThat(vanishDelete.at("/removed/0").asText()).isEqualTo(SESSION);
+            assertThat(vanishDelete.path("errors")).isEmpty();
+            verify(sessions, never()).listPublicTurns(eq(TENANT), eq(ACTOR), eq("s-vanish"), any(), anyInt());
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void qwenBulkSessionsRenewFreshnessAcrossLongBatchAndStopIfFenced() throws Exception {
+        PublicWorkspace ws = new PublicWorkspace("ws", ".", 1, "active");
+        List<String> longBatch = List.of("sb-1", "sb-2", "sb-3", "sb-4", "sb-5", "sb-6");
+        for (String sid : longBatch) {
+            PublicSession closed = new PublicSession(sid, "agent.session", "qwen-code", null, null, "closed",
+                    1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
+                    null, null, null, null, null, null);
+            when(sessions.getPublicSession(TENANT, ACTOR, sid)).thenReturn(closed);
+            when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq(sid), eq(OperationKind.ARCHIVE)))
+                    .thenAnswer(inv -> {
+                        Thread.sleep(80L);
+                        return new PublicCommandOperation("op-" + sid, sid, "archive",
+                                "completed", "admitted", "delivered", "rcpt-" + sid, false, null, null);
+                    });
+        }
+        List<String> fencedBatch = List.of("sf-1", "sf-2", "sf-3");
+        for (String sid : fencedBatch) {
+            PublicSession closed = new PublicSession(sid, "agent.session", "qwen-code", null, null, "closed",
+                    1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
+                    null, null, null, null, null, null);
+            when(sessions.getPublicSession(TENANT, ACTOR, sid)).thenReturn(closed);
+        }
+
+        ReflectionTestUtils.setField(acpController, "admittingStaleMillis", 300L);
+        try {
+            String connection = initialize();
+            String hash = DigestUtils.sha256Hex(connection);
+            when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq("sf-1"), eq(OperationKind.ARCHIVE)))
+                    .thenAnswer(inv -> {
+                        jdbc.update("UPDATE ma_acp_control_request SET state = 'FAILED', error_status = 500,"
+                                + " error_code = 'acp_request_failed', error_message = 'The ACP request timed out.'"
+                                + " WHERE connection_hash = ? AND method = '_qwen/sessions/archive'"
+                                + " AND state = 'PENDING'", hash);
+                        return new PublicCommandOperation("op-sf-1", "sf-1", "archive",
+                                "completed", "admitted", "delivered", "rcpt-sf-1", false, null, null);
+                    });
+            try (BufferedReader control = stream(connection, null)) {
+                // 1. 6 items * 80ms (~480ms > 300ms stale window) succeeds because per-item touch renews gmt_modified.
+                post(connection, null, """
+                        {"jsonrpc":"2.0","id":201,"method":"_qwen/sessions/archive",
+                         "params":{"sessionIds":["sb-1","sb-2","sb-3","sb-4","sb-5","sb-6"]}}
+                        """, 202);
+                JsonNode longReply = next(control);
+                assertThat(longReply.has("result")).isTrue();
+                assertThat(longReply.has("error")).isFalse();
+                assertThat(longReply.at("/result/archived")).hasSize(6);
+
+                // 2. If another node fences the row FAILED mid-batch, remaining items are not mutated.
+                post(connection, null, """
+                        {"jsonrpc":"2.0","id":202,"method":"_qwen/sessions/archive",
+                         "params":{"sessionIds":["sf-1","sf-2","sf-3"]}}
+                        """, 202);
+                JsonNode fencedReply = next(control);
+                assertThat(fencedReply.path("id").asInt()).isEqualTo(202);
+                assertThat(fencedReply.at("/error/data/code").asText()).isEqualTo("acp_request_failed");
+                verify(lifecycle, never()).admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq("sf-2"),
+                        eq(OperationKind.ARCHIVE));
+                verify(lifecycle, never()).admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq("sf-3"),
+                        eq(OperationKind.ARCHIVE));
+            } finally {
+                close(connection);
+            }
+        } finally {
+            ReflectionTestUtils.setField(acpController, "admittingStaleMillis", 15_000L);
+        }
+    }
+
+    @Test
+    void qwenSessionContextAndContextUsageProjectStateAndDiagnostics() throws Exception {
+        PublicWorkspace ws = new PublicWorkspace("ws", "sub", 1, "active");
+        PublicSession session = new PublicSession(SESSION, "agent.session", "qwen-code", null, null, "active",
+                1_700_000_000L, 1_700_000_050L, Map.of("title", "Work"), null, 0L, 0L, 0L, null, ws,
+                null, null, null, null, null, null);
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sessions.queryWebShellSessionApproval(TENANT, ACTOR, SESSION)).thenReturn(
+                new WebShellSessionApproval("default", 1L, List.of("default", "auto-edit", "yolo"),
+                        true, false, true, true, false, null));
+        when(sessions.queryWebShellSessionModels(TENANT, ACTOR, SESSION)).thenReturn(new WebShellSessionModels(
+                List.of(new WebShellModelOption("qwen3-coder-plus", "Qwen3 Coder Plus")),
+                new WebShellModelSelection("qwen3-coder-plus", 1L), true));
+
+        JsonNode recordedDiag = json.readTree("""
+                {
+                  "schemaVersion": 1,
+                  "sessionId": "s1",
+                  "availability": "available",
+                  "estimated": true,
+                  "stale": false,
+                  "context": {
+                    "version": 1,
+                    "turnId": "turn-1",
+                    "model": "qwen3-coder-plus",
+                    "inputTokens": 25000,
+                    "cachedTokens": 4000,
+                    "contextWindowSize": 100000,
+                    "breakdown": {
+                      "systemPrompt": 2000,
+                      "builtinTools": 3000,
+                      "mcpTools": 1000,
+                      "instructionFiles": 500,
+                      "memoryFiles": 1500,
+                      "skills": 800,
+                      "startupContext": 200,
+                      "messages": 15000
+                    },
+                    "thresholds": {"warn": 0.7, "auto": 0.85, "hard": 0.95},
+                    "attributionComplete": false,
+                    "detailsTruncated": false,
+                    "details": [
+                      {"category": "builtinTools", "name": "run_shell_command", "tokens": 3000},
+                      {"category": "mcpTools", "name": "github.search", "tokens": 1000},
+                      {"category": "instructionFiles", "name": "AGENTS.md", "tokens": 500},
+                      {"category": "memoryFiles", "name": "MEMORY.md", "tokens": 1500},
+                      {"category": "skills", "name": "babysit-pr", "tokens": 800}
+                    ]
+                  }
+                }
+                """);
+        JsonNode unrecordedDiag = json.readTree("""
+                {"schemaVersion":1,"sessionId":"s1","availability":"not_recorded","estimated":true,"context":null}
+                """);
+        when(diagnostics.context(TENANT, ACTOR, SESSION)).thenReturn(recordedDiag, recordedDiag, unrecordedDiag);
+
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            // 1. _qwen/session/context
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":20,"method":"_qwen/session/context","params":{"sessionId":"s1"}}
+                    """, 202);
+            JsonNode ctx = next(control).path("result");
+            assertThat(ctx.path("v").asInt()).isEqualTo(1);
+            assertThat(ctx.path("sessionId").asText()).isEqualTo(SESSION);
+            assertThat(ctx.path("workspaceCwd").asText()).isEqualTo("/workspaces/ws/sub");
+            assertThat(ctx.at("/state/models/currentModelId").asText()).isEqualTo("qwen3-coder-plus");
+            assertThat(ctx.at("/state/modes/currentModeId").asText()).isEqualTo("default");
+            assertThat(ctx.at("/state/configOptions")).hasSize(2);
+
+            // 2. _qwen/session/context_usage with detail=true returns recorded breakdown + 5 detail arrays
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":21,"method":"_qwen/session/context_usage",
+                     "params":{"sessionId":"s1","detail":true}}
+                    """, 202);
+            JsonNode usageRes = next(control).path("result");
+            assertThat(usageRes.path("v").asInt()).isEqualTo(1);
+            assertThat(usageRes.path("workspaceCwd").asText()).isEqualTo("/workspaces/ws/sub");
+            assertThat(usageRes.path("workspaceRoot").asText()).isEqualTo("/workspaces/ws");
+            assertThat(usageRes.at("/usage/modelName").asText()).isEqualTo("qwen3-coder-plus");
+            assertThat(usageRes.at("/usage/totalTokens").asLong()).isEqualTo(25000L);
+            assertThat(usageRes.at("/usage/contextWindowSize").asLong()).isEqualTo(100000L);
+            assertThat(usageRes.at("/usage/breakdown/autocompactBuffer").asLong()).isEqualTo(15000L);
+            assertThat(usageRes.at("/usage/breakdown/freeSpace").asLong()).isEqualTo(60000L);
+            assertThat(usageRes.at("/usage/breakdown/unattributed").asLong()).isEqualTo(1000L);
+            assertThat(usageRes.at("/usage/breakdown/cachedTokens").asLong()).isEqualTo(4000L);
+            assertThat(usageRes.at("/usage/builtinTools/0/name").asText()).isEqualTo("run_shell_command");
+            assertThat(usageRes.at("/usage/mcpTools/0/name").asText()).isEqualTo("github.search");
+            assertThat(usageRes.at("/usage/instructionFiles/0/path").asText()).isEqualTo("AGENTS.md");
+            assertThat(usageRes.at("/usage/memoryFiles/0/path").asText()).isEqualTo("MEMORY.md");
+            assertThat(usageRes.at("/usage/skills/0/name").asText()).isEqualTo("babysit-pr");
+            assertThat(usageRes.at("/usage/showDetails").asBoolean()).isTrue();
+            assertThat(usageRes.path("formattedText").asText()).contains("25000 / 100000");
+
+            // 3. _qwen/session/context_usage with detail omitted gates the 5 detail arrays empty
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":22,"method":"_qwen/session/context_usage","params":{"sessionId":"s1"}}
+                    """, 202);
+            JsonNode summaryUsage = next(control).path("result");
+            assertThat(summaryUsage.at("/usage/totalTokens").asLong()).isEqualTo(25000L);
+            assertThat(summaryUsage.at("/usage/showDetails").asBoolean()).isFalse();
+            assertThat(summaryUsage.at("/usage/builtinTools")).isEmpty();
+            assertThat(summaryUsage.at("/usage/mcpTools")).isEmpty();
+            assertThat(summaryUsage.at("/usage/instructionFiles")).isEmpty();
+            assertThat(summaryUsage.at("/usage/memoryFiles")).isEmpty();
+            assertThat(summaryUsage.at("/usage/skills")).isEmpty();
+
+            // 4. _qwen/session/context_usage fallback when diagnostics not recorded yet
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":23,"method":"_qwen/session/context_usage","params":{"sessionId":"s1"}}
+                    """, 202);
+            JsonNode emptyUsage = next(control).path("result");
+            assertThat(emptyUsage.at("/usage/totalTokens").asLong()).isZero();
+            assertThat(emptyUsage.at("/usage/contextWindowSize").asLong()).isZero();
+            assertThat(emptyUsage.at("/usage/isEstimated").asBoolean()).isTrue();
+            assertThat(emptyUsage.path("formattedText").asText()).isEqualTo("Context usage not recorded yet.");
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void qwenSessionArtifactsAndTasksProjectManagedModelsAndCancelMapsOutcomes() throws Exception {
+        PublicWorkspace ws = new PublicWorkspace("ws", ".", 1, "active");
+        PublicSession session = new PublicSession(SESSION, "agent.session", "qwen-code", null, null, "active",
+                1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
+                null, null, null, null, null, null);
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+
+        JsonNode stdoutDesc = json.readTree("""
+                {"id":"artifact_1","session_id":"s1","result_id":"res-1","revision":"rev-1",
+                 "stream_role":"stdout","byte_length":512,"sha256":"abc123",
+                 "media_type":"text/plain","availability":"available","created_at":1700000010000}
+                """);
+        JsonNode stderrDesc = json.readTree("""
+                {"id":"artifact_2","session_id":"s1","result_id":"res-1","revision":"rev-1",
+                 "stream_role":"stderr","byte_length":64,"sha256":"def456",
+                 "media_type":"application/octet-stream","availability":"unavailable","created_at":1700000020000}
+                """);
+        when(artifacts.page(any(TenantContext.class), eq(SESSION), isNull(), eq(100)))
+                .thenReturn(new WebShellPage<>(List.of(
+                        new ArtifactResponse(stdoutDesc, new ArtifactAccess(true)),
+                        new ArtifactResponse(stderrDesc, new ArtifactAccess(false))), null, false))
+                .thenThrow(new ManagedAgentException(404, "artifact_not_found", "The resource was not found."));
+
+        PublicTask agentTask = new PublicTask("task-agent", "agent.task", SESSION, "child_agent", "running",
+                1L, "running", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(), List.of("cancel"),
+                "child-s1", false, "default");
+        PublicTask agentWaiting = new PublicTask("task-agent-wait", "agent.task", SESSION, "child_agent", "waiting",
+                1L, "awaiting input", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(), List.of("cancel"),
+                "child-s2", false, "default");
+        PublicTask agentBlocked = new PublicTask("task-agent-blocked", "agent.task", SESSION, "child_agent",
+                "recovery_blocked", 1L, "blocked", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(),
+                List.of(), "child-s3", false, "default");
+        PublicTask shellTask = new PublicTask("task-shell", "agent.task", SESSION, "background_shell", "completed",
+                1L, "exited", 1_700_000_000_000L, 1_700_000_001_000L, 1_700_000_005_000L, null, List.of(), List.of(),
+                null, false, null);
+        PublicTask shellDegraded = new PublicTask("task-shell-deg", "agent.task", SESSION, "background_shell",
+                "degraded", 1L, "degraded", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(), List.of(),
+                null, false, null);
+        PublicTask monitorTask = new PublicTask("task-mon", "agent.task", SESSION, "monitor", "cancelled",
+                1L, "stopped", 1_700_000_000_000L, 1_700_000_001_000L, 1_700_000_003_000L, null, List.of(), List.of(),
+                null, false, null);
+        PublicTask internalTask = new PublicTask("task-chan", "agent.task", SESSION, "channel_delivery", "pending",
+                1L, "queued", 1_700_000_000_000L, null, null, null, List.of(), List.of(), null, false, null);
+        when(tasks.listPublicTasks(TENANT, ACTOR, SESSION, null, 100))
+                .thenReturn(new PublicList<>("list",
+                        List.of(agentTask, agentWaiting, agentBlocked, shellTask, shellDegraded,
+                                monitorTask, internalTask),
+                        false, null));
+
+        when(sessions.requireReadableSession(TENANT, ACTOR, "s-revoked"))
+                .thenThrow(new ManagedAgentException(404, "session_not_found", "The Session was not found."));
+        when(taskCancels.cancelPublic(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq("task-agent")))
+                .thenReturn(new PublicCommandOperation("op-tc", SESSION, "task_cancel",
+                        "pending", "java_durable", "pending", null, false, null, null, "task-agent"));
+        when(taskCancels.cancelPublic(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq("task-shell")))
+                .thenThrow(new ManagedAgentException(409, "task_action_unavailable",
+                        "The task does not accept a cancellation now."));
+        when(taskCancels.cancelPublic(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq("task-forbidden")))
+                .thenThrow(new ManagedAgentException(403, "task_forbidden", "Not allowed to cancel task."));
+
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            // 1. _qwen/session/artifacts mapping
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":30,"method":"_qwen/session/artifacts","params":{"sessionId":"s1"}}
+                    """, 202);
+            JsonNode artRes = next(control).path("result");
+            assertThat(artRes.path("v").asInt()).isEqualTo(1);
+            assertThat(artRes.path("artifacts")).hasSize(2);
+            assertThat(artRes.at("/artifacts/0/id").asText()).isEqualTo("artifact_1");
+            assertThat(artRes.at("/artifacts/0/storage").asText()).isEqualTo("managed");
+            assertThat(artRes.at("/artifacts/0/source").asText()).isEqualTo("tool");
+            assertThat(artRes.at("/artifacts/0/status").asText()).isEqualTo("available");
+            assertThat(artRes.at("/artifacts/0/sizeBytes").asLong()).isEqualTo(512L);
+            assertThat(artRes.at("/artifacts/0/metadata/canReadContent").asBoolean()).isTrue();
+            assertThat(artRes.at("/artifacts/1/status").asText()).isEqualTo("missing");
+            assertThat(artRes.at("/limits/maxArtifacts").asInt()).isEqualTo(100);
+
+            // 2. _qwen/session/artifacts empty fallback when artifacts feature is disabled
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":31,"method":"_qwen/session/artifacts","params":{"sessionId":"s1"}}
+                    """, 202);
+            JsonNode emptyArtifactsReply = next(control);
+            assertThat(emptyArtifactsReply.has("result")).isTrue();
+            assertThat(emptyArtifactsReply.has("error")).isFalse();
+            assertThat(emptyArtifactsReply.at("/result/artifacts")).isEmpty();
+
+            // 3. _qwen/session/tasks projection including waiting/recovery_blocked/degraded states
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":32,"method":"_qwen/session/tasks","params":{"sessionId":"s1"}}
+                    """, 202);
+            JsonNode tasksRes = next(control).path("result");
+            assertThat(tasksRes.path("v").asInt()).isEqualTo(1);
+            assertThat(tasksRes.path("tasks")).hasSize(6);
+            assertThat(tasksRes.at("/tasks/0/kind").asText()).isEqualTo("agent");
+            assertThat(tasksRes.at("/tasks/0/status").asText()).isEqualTo("running");
+            assertThat(tasksRes.at("/tasks/0/isBackgrounded").asBoolean()).isTrue();
+            assertThat(tasksRes.at("/tasks/1/kind").asText()).isEqualTo("agent");
+            assertThat(tasksRes.at("/tasks/1/status").asText()).isEqualTo("paused");
+            assertThat(tasksRes.at("/tasks/1").has("error")).isFalse();
+            assertThat(tasksRes.at("/tasks/2/kind").asText()).isEqualTo("agent");
+            assertThat(tasksRes.at("/tasks/2/status").asText()).isEqualTo("paused");
+            assertThat(tasksRes.at("/tasks/2/resumeBlockedReason").asText()).isEqualTo("recovery_blocked");
+            assertThat(tasksRes.at("/tasks/2/error").asText()).isEqualTo("recovery_blocked");
+            assertThat(tasksRes.at("/tasks/3/kind").asText()).isEqualTo("shell");
+            assertThat(tasksRes.at("/tasks/3/status").asText()).isEqualTo("completed");
+            assertThat(tasksRes.at("/tasks/3/cwd").asText()).isEqualTo("/workspaces/ws");
+            assertThat(tasksRes.at("/tasks/3/runtimeMs").asLong()).isEqualTo(4000L);
+            assertThat(tasksRes.at("/tasks/4/kind").asText()).isEqualTo("shell");
+            assertThat(tasksRes.at("/tasks/4/status").asText()).isEqualTo("running");
+            assertThat(tasksRes.at("/tasks/4/error").asText()).isEqualTo("degraded");
+            assertThat(tasksRes.at("/tasks/5/kind").asText()).isEqualTo("monitor");
+            assertThat(tasksRes.at("/tasks/5/status").asText()).isEqualTo("cancelled");
+
+            // 4. _qwen/session/tasks/cancel: admitted -> true, terminal -> false, cron -> false, revoked cron -> 404, 403 -> error
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":33,"method":"_qwen/session/tasks/cancel",
+                     "params":{"sessionId":"s1","taskId":"task-agent","kind":"agent"}}
+                    """, 202);
+            JsonNode admittedCancelReply = next(control);
+            assertThat(admittedCancelReply.has("result")).isTrue();
+            assertThat(admittedCancelReply.has("error")).isFalse();
+            assertThat(admittedCancelReply.at("/result/cancelled").asBoolean()).isTrue();
+
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":34,"method":"_qwen/session/tasks/cancel",
+                     "params":{"sessionId":"s1","taskId":"task-shell","kind":"shell"}}
+                    """, 202);
+            JsonNode terminalCancelReply = next(control);
+            assertThat(terminalCancelReply.has("result")).isTrue();
+            assertThat(terminalCancelReply.has("error")).isFalse();
+            assertThat(terminalCancelReply.at("/result/cancelled").asBoolean()).isFalse();
+
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":35,"method":"_qwen/session/tasks/cancel",
+                     "params":{"sessionId":"s1","taskId":"cron-1","kind":"cron","source":"cron"}}
+                    """, 202);
+            JsonNode cronCancelReply = next(control);
+            assertThat(cronCancelReply.has("result")).isTrue();
+            assertThat(cronCancelReply.has("error")).isFalse();
+            assertThat(cronCancelReply.at("/result/cancelled").asBoolean()).isFalse();
+
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":38,"method":"_qwen/session/tasks/cancel",
+                     "params":{"sessionId":"s-revoked","taskId":"cron-2","kind":"cron","source":"cron"}}
+                    """, 202);
+            JsonNode revokedCronReply = next(control);
+            assertThat(revokedCronReply.path("id").asInt()).isEqualTo(38);
+            assertThat(revokedCronReply.at("/error/data/code").asText()).isEqualTo("session_not_found");
+            assertThat(revokedCronReply.at("/error/data/httpStatus").asInt()).isEqualTo(404);
+
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":36,"method":"_qwen/session/tasks/cancel",
+                     "params":{"sessionId":"s1","taskId":"task-forbidden","kind":"agent"}}
+                    """, 202);
+            JsonNode forbiddenReply = next(control);
+            assertThat(forbiddenReply.path("id").asInt()).isEqualTo(36);
+            assertThat(forbiddenReply.at("/error/data/code").asText()).isEqualTo("task_forbidden");
+            assertThat(forbiddenReply.at("/error/data/httpStatus").asInt()).isEqualTo(403);
+
+            // source without kind=cron fails synchronously with 400 acp_invalid_params
+            var badSource = post(connection, null, """
+                    {"jsonrpc":"2.0","id":37,"method":"_qwen/session/tasks/cancel",
+                     "params":{"sessionId":"s1","taskId":"task-agent","kind":"agent","source":"cron"}}
+                    """, 400);
+            assertThat(json.readTree(badSource.body()).at("/error/data/code").asText()).isEqualTo("acp_invalid_params");
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void qwenVendorMethodsWorkOverMultiplexedWebSocketAndDetachStopsSessionPump() throws Exception {
+        PublicWorkspace ws = new PublicWorkspace("ws", ".", 1, "active");
+        PublicSession session = new PublicSession(SESSION, "agent.session", "qwen-code", null, null, "active",
+                1_700_000_000L, 1_700_000_050L, Map.of("title", "WS Session"), null, 0L, 0L, 0L, null, ws,
+                null, null, null, null, null, null);
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+
+        WsCollector collector = new WsCollector();
+        WebSocket wsConn = connectWs(collector);
+        try {
+            wsConn.sendText("""
+                    {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            assertThat(collector.nextJson(json).at("/result/protocolVersion").asInt()).isEqualTo(1);
+
+            wsConn.sendText("""
+                    {"jsonrpc":"2.0","id":2,"method":"_qwen/health","params":{}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            assertThat(collector.nextJson(json).at("/result/status").asText()).isEqualTo("ok");
+
+            wsConn.sendText("""
+                    {"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"/workspaces/ws"}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            assertThat(collector.nextJson(json).at("/result/sessionId").asText()).isEqualTo(SESSION);
+            awaitCondition(() -> countActiveSessionPumps() == 1);
+
+            wsConn.sendText("""
+                    {"jsonrpc":"2.0","id":4,"method":"_qwen/session/context","params":{"sessionId":"s1"}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            JsonNode ctxReply = collector.nextJson(json);
+            assertThat(ctxReply.path("id").asInt()).isEqualTo(4);
+            assertThat(ctxReply.at("/result/workspaceCwd").asText()).isEqualTo("/workspaces/ws");
+
+            wsConn.sendText("""
+                    {"jsonrpc":"2.0","id":5,"method":"_qwen/session/detach","params":{"sessionId":"s1"}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            JsonNode detachReply = collector.nextJson(json);
+            assertThat(detachReply.path("id").asInt()).isEqualTo(5);
+            assertThat(detachReply.at("/result/ok").asBoolean()).isTrue();
+            awaitCondition(() -> countActiveSessionPumps() == 0);
+            verify(lifecycle, never()).admitPublic(anyString(), anyString(), anyString(), eq(SESSION),
+                    eq(OperationKind.CLOSE));
+        } finally {
+            wsConn.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
+            collector.awaitCloseCode();
+        }
+    }
+
+    private int countActiveSessionPumps() {
+        Map<?, ?> sockets = (Map<?, ?>) ReflectionTestUtils.getField(wsHandler, "sockets");
+        if (sockets == null) {
+            return 0;
+        }
+        int total = 0;
+        for (Object state : sockets.values()) {
+            Map<?, ?> pumps = (Map<?, ?>) ReflectionTestUtils.getField(state, "sessionPumps");
+            if (pumps != null) {
+                total += pumps.size();
+            }
+        }
+        return total;
+    }
+
+    private static void awaitCondition(BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (!condition.getAsBoolean()) {
+            assertThat(System.nanoTime()).as("Timed out waiting for condition").isLessThan(deadline);
+            Thread.sleep(20L);
+        }
+    }
+
     private WebSocket connectWs(WsCollector collector) throws Exception {
+        return connectWs(collector, TENANT, ACTOR);
+    }
+
+    private WebSocket connectWs(WsCollector collector, String tenant, String actor) throws Exception {
         return http.newWebSocketBuilder()
-                .header("X-Qwen-Tenant-Id", TENANT)
-                .header("X-Qwen-Actor-Id", ACTOR)
+                .header("X-Qwen-Tenant-Id", tenant)
+                .header("X-Qwen-Actor-Id", actor)
                 .buildAsync(URI.create("ws://127.0.0.1:" + port + "/acp"), collector)
                 .get(5, TimeUnit.SECONDS);
     }

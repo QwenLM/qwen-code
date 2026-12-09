@@ -10,8 +10,8 @@ const WORKSPACE_CWD = '/tmp/qwen-web-shell-e2e';
 function session(
   sessionId: string,
   displayName: string,
-  goal?: { status: string; objective: string; updatedAt: string },
-) {
+  goal?: DaemonSessionSummary['goal'],
+): DaemonSessionSummary {
   return {
     sessionId,
     workspaceCwd: WORKSPACE_CWD,

@@ -18,6 +18,8 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.TransactionPage;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WriterGrant;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.extensions.ManagedSkillGrantAuthorizer;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
@@ -81,6 +83,12 @@ public class ManagedSessionStoreController {
     private HarnessEventIngest eventIngest;
     @Autowired(required = false)
     private ManagedSkillGrantAuthorizer skillGrantAuthorizer;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
     @Value("${qwen.managed-agent.wake-dispatch.enabled:false}")
     private boolean wakeDispatch;
     @Value("${qwen.managed-agent.action-parking.enabled:false}")
@@ -305,8 +313,23 @@ public class ManagedSessionStoreController {
             @Valid @RequestBody CommitTransactionRequest request,
             @RequestHeader HttpHeaders headers) {
         RuntimeLifecycleAuthority authority = lifecycleAuthority(headers);
-        return retryDeadlock(() -> store.commit(tenant.tenantId(), sessionId,
-                writerToken, request, authority));
+        TraceContext inboundParent = tracer.currentContext().isEmpty()
+                ? tracer.extract(headers::getFirst) : null;
+        try (var span = tracer.spanBuilder("managed_agent.session_store.commit")
+                .parent(inboundParent)
+                .attribute("managed_agent.tenant_id", tenant.tenantId())
+                .attribute("session.id", sessionId)
+                .start()) {
+            try {
+                CommitReceipt receipt = retryDeadlock(() -> store.commit(tenant.tenantId(), sessionId,
+                        writerToken, request, authority));
+                span.setAttribute("managed_agent.journal_revision", receipt.journalRevision());
+                return receipt;
+            } catch (RuntimeException error) {
+                span.recordError(error);
+                throw error;
+            }
+        }
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

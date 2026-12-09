@@ -7,7 +7,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 import type { AcpChannel } from './channel.js';
-import type { BridgeSession } from './bridgeTypes.js';
+import {
+  SESSION_INITIAL_CWD_META_KEY,
+  WORKTREE_MCP_DEFER_META_KEY,
+  type BridgeSession,
+} from './bridgeTypes.js';
 import { createChannelHarness } from './channel-harness.js';
 import * as channelLifecycle from './channel-lifecycle.js';
 import { createSessionControlPlane } from './session-control-plane.js';
@@ -276,6 +280,278 @@ describe('channel harness ownership', () => {
       expect(order).toEqual([first.sessionId, second.sessionId, 'kill']);
       await shutdown;
     } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('attaches initialCwd metadata alongside MCP defer and parses canonical receipts', async () => {
+    const handle = makeChannel();
+    let harness!: ReturnType<typeof createChannelHarness>;
+    const bridge = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        channelFactory: async () => handle.channel,
+      },
+      (options) => {
+        harness = createChannelHarness(options);
+        return harness;
+      },
+    );
+
+    try {
+      const baseRequest = { cwd: WS_A, mcpServers: [] };
+      const wtPath = `${WS_A}/.qwen/worktrees/task-1`;
+      const wtRoot = `${WS_A}/.qwen/worktrees`;
+
+      expect(harness.withWorktreeInitialization(baseRequest, false)).toBe(
+        baseRequest,
+      );
+      expect(
+        harness.withWorktreeInitialization(baseRequest, true, {
+          path: wtPath,
+          allowedRoots: [wtRoot],
+        })._meta,
+      ).toEqual({
+        [WORKTREE_MCP_DEFER_META_KEY]: true,
+        [SESSION_INITIAL_CWD_META_KEY]: {
+          path: wtPath,
+          allowedRoots: [wtRoot],
+        },
+      });
+
+      expect(
+        harness.extractAppliedInitialCwd(
+          { _meta: { [SESSION_INITIAL_CWD_META_KEY]: wtPath } },
+          { path: wtPath, allowedRoots: [wtRoot] },
+        ),
+      ).toBe(wtPath);
+      expect(
+        harness.extractAppliedInitialCwd(
+          { _meta: { [SESSION_INITIAL_CWD_META_KEY]: wtPath } },
+          undefined,
+        ),
+      ).toBeUndefined();
+      expect(
+        harness.extractAppliedInitialCwd(
+          { _meta: { [SESSION_INITIAL_CWD_META_KEY]: 'relative/path' } },
+          { path: wtPath },
+        ),
+      ).toBeUndefined();
+      expect(
+        harness.extractAppliedInitialCwd(
+          { _meta: { [SESSION_INITIAL_CWD_META_KEY]: `${wtPath}\0bad` } },
+          { path: wtPath },
+        ),
+      ).toBeUndefined();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('retires an unused channel when preheat is aborted with channelIdleTimeoutMs=0 and respects active keepAliveMs', async () => {
+    let resolveInit!: () => void;
+    let markInitStarted!: () => void;
+    const initStarted = new Promise<void>((r) => {
+      markInitStarted = r;
+    });
+    const handle = makeChannel({
+      initializeImpl: () => {
+        markInitStarted();
+        return new Promise((resolve) => {
+          resolveInit = () =>
+            resolve({
+              protocolVersion: 1,
+              agentCapabilities: {},
+              authMethods: [],
+            });
+        });
+      },
+    });
+    const bridge = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        channelIdleTimeoutMs: 0,
+        channelFactory: async () => handle.channel,
+      },
+      createChannelHarness,
+    );
+
+    try {
+      const ac = new AbortController();
+      const preheatPromise = bridge.preheat({ signal: ac.signal });
+      await initStarted;
+      ac.abort();
+      resolveInit();
+      await preheatPromise;
+      expect(handle.killed).toBe(true);
+      expect(bridge.isChannelLive()).toBe(false);
+    } finally {
+      await bridge.shutdown();
+    }
+
+    // KeepAlive-only protection: once an explicit `keepAliveMs` preheat has
+    // ALREADY finished (`hasNoChannelWork === true`), aborting a speculative
+    // preheat must still keep the channel alive solely via
+    // `resolvedChannelIdleTimeoutMs > 0`.
+    const handle2 = makeChannel();
+    const bridge2 = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        channelIdleTimeoutMs: 0,
+        channelFactory: async () => handle2.channel,
+      },
+      createChannelHarness,
+    );
+
+    try {
+      await bridge2.preheat({ keepAliveMs: 60_000 });
+      const ac = new AbortController();
+      ac.abort();
+      await bridge2.preheat({ signal: ac.signal });
+      expect(handle2.killed).toBe(false);
+      expect(bridge2.isChannelLive()).toBe(true);
+    } finally {
+      await bridge2.shutdown();
+    }
+
+    // In-flight spawn protection: when a concurrent `spawnOrAttach` is active
+    // on the channel (`hasNoChannelWork === false`), aborting a speculative
+    // preheat must not kill the channel.
+    let resolveSpawn!: (resp: { sessionId: string }) => void;
+    let markSpawnStarted!: () => void;
+    const spawnStarted = new Promise<void>((r) => {
+      markSpawnStarted = r;
+    });
+    const handle3 = makeChannel({
+      newSessionImpl: () => {
+        markSpawnStarted();
+        return new Promise((resolve) => {
+          resolveSpawn = resolve;
+        });
+      },
+    });
+    const bridge3 = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        channelIdleTimeoutMs: 0,
+        channelFactory: async () => handle3.channel,
+      },
+      createChannelHarness,
+    );
+
+    try {
+      const spawnPromise = bridge3.spawnOrAttach({ workspaceCwd: WS_A });
+      await spawnStarted;
+      const ac = new AbortController();
+      ac.abort();
+      await bridge3.preheat({ signal: ac.signal });
+      expect(handle3.killed).toBe(false);
+      resolveSpawn({ sessionId: 'sess-inflight' });
+      await spawnPromise;
+    } finally {
+      await bridge3.shutdown();
+    }
+  });
+
+  it('resolves killChannelWithLog false when the synchronous termination prefix throws', async () => {
+    const handle = makeChannel({
+      newSessionImpl: async () => {
+        throw new Error('newSession boom');
+      },
+    });
+    const bridge = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        channelFactory: async () => handle.channel,
+      },
+      (options) =>
+        createChannelHarness({
+          ...options,
+          onChannelTerminationStart: () => {
+            throw new Error('termination hook threw');
+          },
+        }),
+    );
+
+    try {
+      const teardowns: Array<Promise<boolean>> = [];
+      await expect(
+        bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          onFailedSpawnTeardown: (settlement) => {
+            teardowns.push(settlement);
+          },
+        }),
+      ).rejects.toThrow();
+
+      expect(teardowns).toHaveLength(1);
+      // Always-resolves-boolean invariant holds even when the prefix throws,
+      // so the failed-spawn consumer preserves the checkout instead of
+      // surfacing an unhandled rejection.
+      await expect(teardowns[0]).resolves.toBe(false);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('keeps the draining workspace-control command resolving when the pending-empty reap prefix throws', async () => {
+    let calls = 0;
+    const handle = makeChannel({
+      newSessionImpl: async () => {
+        calls += 1;
+        if (calls === 2) throw new Error('second newSession failed');
+        return { sessionId: `sess-reap-${calls}` };
+      },
+    });
+    let throwOnTermination = false;
+    let reapTerminationStarts = 0;
+    let bootedChannel: { emptyReapPending: boolean } | undefined;
+    const bridge = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        channelIdleTimeoutMs: 0,
+        channelFactory: async () => handle.channel,
+      },
+      (options) =>
+        createChannelHarness({
+          ...options,
+          constructHarnessChannel(channel, id) {
+            const info = options.constructHarnessChannel(channel, id);
+            bootedChannel = info;
+            return info;
+          },
+          onChannelTerminationStart: (info) => {
+            // Only the reap clears `emptyReapPending` before invoking the hook;
+            // `killChannelWithLog` leaves it set. Counting every termination
+            // would not distinguish the two, because dropping the reap lets
+            // `startIdleTimer` kill the same channel through the other path.
+            if (!info.emptyReapPending) reapTerminationStarts += 1;
+            if (throwOnTermination) throw new Error('termination hook threw');
+          },
+        }),
+    );
+
+    try {
+      const first = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      // Failing newSession while the channel still hosts `first` takes the
+      // `emptyReapPending = true` branch instead of registering a teardown.
+      await expect(
+        bridge.spawnOrAttach({ workspaceCwd: WS_A, sessionScope: 'thread' }),
+      ).rejects.toThrow();
+
+      // The premise the count below relies on: the flag is genuinely pending,
+      // so only the reap can clear it before a termination hook runs.
+      expect(bootedChannel?.emptyReapPending).toBe(true);
+
+      // Arm the throwing hook BEFORE draining: the drain's own settlement is
+      // what reaps the now-empty channel, so its prefix throws inside the
+      // workspace-control command's finally.
+      throwOnTermination = true;
+      reapTerminationStarts = 0;
+      await expect(bridge.killSession(first.sessionId)).resolves.not.toThrow();
+      expect(reapTerminationStarts).toBeGreaterThanOrEqual(1);
+    } finally {
+      throwOnTermination = false;
       await bridge.shutdown();
     }
   });

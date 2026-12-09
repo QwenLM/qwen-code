@@ -7,14 +7,17 @@ import com.alibaba.qwen.code.managedagent.api.ManagedAcpStore.ControlReservation
 import com.alibaba.qwen.code.managedagent.api.ManagedAcpStore.SessionAttachment;
 import com.alibaba.qwen.code.managedagent.api.ManagedAcpStore.SessionBinding;
 import com.alibaba.qwen.code.managedagent.api.ManagedAcpStore.TrackingResult;
+import com.alibaba.qwen.code.managedagent.artifact.ManagedArtifactService;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.contracts.session.ReplayCursorExpired;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.ArtifactResponse;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicEvent;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItemList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTask;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicWorkspace;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval;
@@ -25,6 +28,8 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionDiagnosticsService;
+import com.alibaba.qwen.code.managedagent.session.ManagedTaskCancelService;
+import com.alibaba.qwen.code.managedagent.session.ManagedTaskService;
 import com.alibaba.qwen.code.managedagent.session.SessionEventHub;
 import com.alibaba.qwen.code.managedagent.session.SessionLifecycleService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -64,9 +69,11 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -101,18 +108,26 @@ public class ManagedAcpController {
     private static final long MAX_SESSION_IDLE_POLL_MILLIS = 500L;
     private static final int MAX_LIST_FILTER_PAGES = 4;
     private static final int DEFAULT_SESSION_LIST_SIZE = 20;
+    private static final int MAX_BULK_SESSION_IDS = 100;
+    private static final int MAX_ACP_PAGE_SIZE = 100;
     private static final Set<String> STOP_REASONS = Set.of("end_turn", "max_tokens", "max_turn_requests", "refusal");
     private static final Set<String> ACTIVE_TURN_STATUSES = Set.of("accepted", "running", "cancelling");
     private static final Set<String> APPROVAL_MODES = Set.of("plan", "default", "auto", "auto-edit", "yolo");
-    private static final Set<String> CONTROL_METHODS = Set.of(
+    private static final Set<String> TASK_CANCEL_KINDS = Set.of("agent", "shell", "monitor", "workflow", "cron");
+    private static final Set<String> TASK_CANCEL_CRON_SOURCES = Set.of("cron", "wakeup");
+    private static final Set<String> CONNECTION_ONLY_CONTROL_METHODS = Set.of(
             "authenticate", "session/new", "session/load", "session/resume",
-            "session/list", "session/close", "session/permission");
+            "session/list", "session/close",
+            "_qwen/health", "_qwen/sessions/archive", "_qwen/sessions/unarchive", "_qwen/sessions/delete");
 
     private final ConcurrentHashMap<String, LocalSignal> localSignals = new ConcurrentHashMap<>();
     private final ManagedAcpStore store;
     private final ManagedAgentService sessions;
     private final ManagedActionService actions;
     private final ManagedSessionDiagnosticsService diagnostics;
+    private final ManagedArtifactService artifacts;
+    private final ManagedTaskService tasks;
+    private final ManagedTaskCancelService taskCancels;
     private final SessionLifecycleService lifecycle;
     private final SessionEventHub events;
     private final ManagedAgentSettings settings;
@@ -120,9 +135,11 @@ public class ManagedAcpController {
     private final ObjectMapper mapper;
     private final ObjectReader reader;
     private final String agentId;
+    volatile long admittingStaleMillis = ADMITTING_STALE_MILLIS;
 
     public ManagedAcpController(ManagedAcpStore store, ManagedAgentService sessions, ManagedActionService actions,
-            ManagedSessionDiagnosticsService diagnostics, SessionLifecycleService lifecycle, SessionEventHub events,
+            ManagedSessionDiagnosticsService diagnostics, ManagedArtifactService artifacts, ManagedTaskService tasks,
+            ManagedTaskCancelService taskCancels, SessionLifecycleService lifecycle, SessionEventHub events,
             ManagedAgentSettings settings,
             @Qualifier("managedAgentExecutor") ExecutorService executor,
             @Qualifier("managedAgentObjectMapper") ObjectMapper mapper,
@@ -131,6 +148,9 @@ public class ManagedAcpController {
         this.sessions = sessions;
         this.actions = actions;
         this.diagnostics = diagnostics;
+        this.artifacts = artifacts;
+        this.tasks = tasks;
+        this.taskCancels = taskCancels;
         this.lifecycle = lifecycle;
         this.events = events;
         this.settings = settings;
@@ -200,6 +220,7 @@ public class ManagedAcpController {
         StreamingResponseBody body;
         if (sessionId == null) {
             ControlAttachment attachment = store.openControlStream(tenant, connectionId, resumeAfter);
+            signalControl(attachment.connection().hash());
             body = output -> serveControlStream(attachment, resumeAfter, sseSink(output));
         } else {
             long lastSequence = requireReadable(tenant, sessionId).lastSequence();
@@ -234,7 +255,7 @@ public class ManagedAcpController {
         return reader.readTree(payload);
     }
 
-    void dispatchMessage(TenantContext tenant, Connection connection, String sessionId, JsonNode frame)
+    String dispatchMessage(TenantContext tenant, Connection connection, String sessionId, JsonNode frame)
             throws IOException {
         JsonNode id = frame.get("id");
         String method = frame.path("method").asText();
@@ -246,19 +267,19 @@ public class ManagedAcpController {
             if (sessionId != null) {
                 store.requireOpenBinding(connection.hash(), sessionId);
             }
-            acceptApproval(tenant, connection, sessionId, frame);
-            return;
+            return acceptApproval(tenant, connection, sessionId, frame);
         }
         if ("session/cancel".equals(method) && id == null) {
             String targetSessionId = resolveSessionId(sessionId, params);
             requireMatchingSessionParam(targetSessionId, params);
             store.requireOpenBinding(connection.hash(), targetSessionId);
             cancelActiveTurn(tenant, connection, targetSessionId);
-            return;
+            return targetSessionId;
         }
         if (id != null) {
-            acceptRequest(connection, sessionId, id, method, params);
+            return acceptRequest(connection, sessionId, id, method, params);
         }
+        return null;
     }
 
     private ResponseEntity<JsonNode> initialize(TenantContext tenant, JsonNode id, JsonNode params) {
@@ -268,30 +289,113 @@ public class ManagedAcpController {
                 .body(ManagedAcpFrames.result(id, ManagedAcpFrames.initializeResult()));
     }
 
-    private void acceptRequest(Connection connection, String sessionId,
+    private String acceptRequest(Connection connection, String sessionId,
             JsonNode id, String method, JsonNode params) throws IOException {
-        if (CONTROL_METHODS.contains(method) && !"session/permission".equals(method) && sessionId != null) {
+        if (CONNECTION_ONLY_CONTROL_METHODS.contains(method) && sessionId != null) {
             throw badParams("Use the ACP stream for this method.");
         }
         String rpcIdJson = mapper.writeValueAsString(id);
         switch (method) {
-            case "authenticate" -> handleAuthenticate(connection, rpcIdJson);
-            case "session/new" -> handleSessionNew(connection, rpcIdJson, params);
-            case "session/load" -> handleSessionLoad(connection, rpcIdJson, params);
-            case "session/resume" -> handleSessionResume(connection, rpcIdJson, params);
-            case "session/list" -> handleSessionList(connection, rpcIdJson, params);
-            case "session/close" -> handleSessionClose(connection, rpcIdJson, params);
-            case "session/permission" -> handleSessionPermission(connection, sessionId, rpcIdJson, params);
-            case "session/prompt" ->
-                    handleSessionPrompt(connection, resolveSessionId(sessionId, params), rpcIdJson, params);
-            case "session/cancel" ->
-                    handleSessionCancelRequest(connection, resolveSessionId(sessionId, params), rpcIdJson, params);
-            case "session/set_config_option" -> handleSessionSetConfigOption(
-                    connection, resolveSessionId(sessionId, params), rpcIdJson, params);
-            case "session/set_mode" ->
-                    handleSessionSetMode(connection, resolveSessionId(sessionId, params), rpcIdJson, params);
-            case "session/set_model" ->
-                    handleSessionSetModel(connection, resolveSessionId(sessionId, params), rpcIdJson, params);
+            case "authenticate" -> {
+                handleAuthenticate(connection, rpcIdJson);
+                return null;
+            }
+            case "session/new" -> {
+                handleSessionNew(connection, rpcIdJson, params);
+                return null;
+            }
+            case "session/load" -> {
+                handleSessionLoad(connection, rpcIdJson, params);
+                return null;
+            }
+            case "session/resume" -> {
+                handleSessionResume(connection, rpcIdJson, params);
+                return null;
+            }
+            case "session/list" -> {
+                handleSessionList(connection, rpcIdJson, params);
+                return null;
+            }
+            case "session/close" -> {
+                handleSessionClose(connection, rpcIdJson, params);
+                return null;
+            }
+            case "session/permission" -> {
+                return handleSessionPermission(connection, sessionId, rpcIdJson, params);
+            }
+            case "session/prompt" -> {
+                String targetSessionId = resolveSessionId(sessionId, params);
+                handleSessionPrompt(connection, targetSessionId, rpcIdJson, params);
+                return targetSessionId;
+            }
+            case "session/cancel" -> {
+                String targetSessionId = resolveSessionId(sessionId, params);
+                handleSessionCancelRequest(connection, targetSessionId, rpcIdJson, params);
+                return targetSessionId;
+            }
+            case "session/set_config_option" -> {
+                String targetSessionId = resolveSessionId(sessionId, params);
+                handleSessionSetConfigOption(connection, targetSessionId, rpcIdJson, params);
+                return targetSessionId;
+            }
+            case "session/set_mode" -> {
+                String targetSessionId = resolveSessionId(sessionId, params);
+                handleSessionSetMode(connection, targetSessionId, rpcIdJson, params);
+                return targetSessionId;
+            }
+            case "session/set_model" -> {
+                String targetSessionId = resolveSessionId(sessionId, params);
+                handleSessionSetModel(connection, targetSessionId, rpcIdJson, params);
+                return targetSessionId;
+            }
+            case "_qwen/health" -> {
+                handleQwenHealth(connection, rpcIdJson);
+                return null;
+            }
+            case "_qwen/session/heartbeat" -> {
+                handleQwenSessionHeartbeat(connection, resolveSessionId(sessionId, params), rpcIdJson);
+                return null;
+            }
+            case "_qwen/session/detach" -> {
+                handleQwenSessionDetach(connection, resolveSessionId(sessionId, params), rpcIdJson);
+                return null;
+            }
+            case "_qwen/session/update_metadata" -> {
+                handleQwenSessionUpdateMetadata(connection, resolveSessionId(sessionId, params), rpcIdJson, params);
+                return null;
+            }
+            case "_qwen/sessions/archive" -> {
+                handleQwenSessionsArchive(connection, rpcIdJson, params);
+                return null;
+            }
+            case "_qwen/sessions/unarchive" -> {
+                handleQwenSessionsUnarchive(connection, rpcIdJson, params);
+                return null;
+            }
+            case "_qwen/sessions/delete" -> {
+                handleQwenSessionsDelete(connection, rpcIdJson, params);
+                return null;
+            }
+            case "_qwen/session/context" -> {
+                handleQwenSessionContext(connection, resolveSessionId(sessionId, params), rpcIdJson);
+                return null;
+            }
+            case "_qwen/session/context_usage" -> {
+                handleQwenSessionContextUsage(connection, resolveSessionId(sessionId, params), rpcIdJson, params);
+                return null;
+            }
+            case "_qwen/session/artifacts" -> {
+                handleQwenSessionArtifacts(connection, resolveSessionId(sessionId, params), rpcIdJson);
+                return null;
+            }
+            case "_qwen/session/tasks" -> {
+                handleQwenSessionTasks(connection, resolveSessionId(sessionId, params), rpcIdJson, params);
+                return null;
+            }
+            case "_qwen/session/tasks/cancel" -> {
+                handleQwenSessionTasksCancel(connection, resolveSessionId(sessionId, params), rpcIdJson, params);
+                return null;
+            }
             default -> throw new ManagedAgentException(400, "acp_method_not_found", "Unknown ACP method.");
         }
     }
@@ -387,8 +491,7 @@ public class ManagedAcpController {
     }
 
     private void handleSessionList(Connection connection, String rpcIdJson, JsonNode params) throws IOException {
-        WorkspaceSelection cwdFilter = params.has("cwd") && !params.get("cwd").isNull()
-                ? parseCwd(params.get("cwd")) : null;
+        WorkspaceSelection cwdFilter = parseOptionalListWorkspace(params);
         String cursor = optionalNonEmptyString(params.get("cursor"), "cursor");
         String archiveState = parseListArchiveState(params);
         String titleQuery = optionalNonEmptyString(params.get("titleQuery"), "titleQuery");
@@ -456,7 +559,7 @@ public class ManagedAcpController {
         }
     }
 
-    private void handleSessionPermission(Connection connection, String headerSessionId, String rpcIdJson,
+    private String handleSessionPermission(Connection connection, String headerSessionId, String rpcIdJson,
             JsonNode params) throws IOException {
         String rawRequestId = params.path("requestId").isTextual() ? params.path("requestId").asText() : "";
         String actionId = rawRequestId.startsWith(PERMISSION_PREFIX)
@@ -476,6 +579,7 @@ public class ManagedAcpController {
         ControlReservation reservation = store.reserveControlPending(connection.hash(), rpcIdJson,
                 "session/permission", explicitSessionId, null, null);
         TenantContext tenant = connection.tenant();
+        String resolvedSessionId = null;
         try {
             ResolvedAction resolved = resolveActionForPermissionRpc(tenant, connection, explicitSessionId, actionId);
             JsonNode rawAnswers = params.has("answers") ? params.get("answers") : outcome.get("answers");
@@ -484,7 +588,8 @@ public class ManagedAcpController {
             if (!applied) {
                 throw alreadyResolvedPermission();
             }
-            store.completeControlRequest(reservation.id(), resolved.binding().sessionId(),
+            resolvedSessionId = resolved.binding().sessionId();
+            store.completeControlRequest(reservation.id(), resolvedSessionId,
                     mapper.writeValueAsString(ManagedAcpFrames.object()));
         } catch (ManagedAgentException refused) {
             store.failControlRequest(reservation.id(), refused.getStatus(), refused.getCode(), refused.getMessage());
@@ -494,6 +599,7 @@ public class ManagedAcpController {
         } finally {
             signalControl(connection.hash());
         }
+        return resolvedSessionId;
     }
 
     private void handleSessionCancelRequest(Connection connection, String sessionId, String rpcIdJson,
@@ -558,18 +664,352 @@ public class ManagedAcpController {
         });
     }
 
+    private void handleQwenHealth(Connection connection, String rpcIdJson) throws IOException {
+        runControlRequest(connection, rpcIdJson, "_qwen/health", null,
+                reservation -> ManagedAcpFrames.object().put("status", "ok"));
+    }
+
+    private void handleQwenSessionHeartbeat(Connection connection, String targetSessionId,
+            String rpcIdJson) throws IOException {
+        store.requireOpenBinding(connection.hash(), targetSessionId);
+        runControlRequest(connection, rpcIdJson, "_qwen/session/heartbeat", targetSessionId, reservation -> {
+            requireReadable(connection.tenant(), targetSessionId);
+            return ManagedAcpFrames.object()
+                    .put("sessionId", targetSessionId)
+                    .put("lastSeenAt", store.databaseNowMillis());
+        });
+    }
+
+    private void handleQwenSessionDetach(Connection connection, String targetSessionId,
+            String rpcIdJson) throws IOException {
+        store.requireBinding(connection.hash(), targetSessionId);
+        runControlRequest(connection, rpcIdJson, "_qwen/session/detach", targetSessionId, reservation -> {
+            store.closeSessionBinding(connection.hash(), targetSessionId);
+            return ManagedAcpFrames.object().put("ok", true);
+        });
+    }
+
+    private void handleQwenSessionUpdateMetadata(Connection connection, String targetSessionId,
+            String rpcIdJson, JsonNode params) throws IOException {
+        JsonNode metadataNode = params.get("metadata");
+        if (metadataNode != null && !metadataNode.isNull() && !metadataNode.isObject()) {
+            throw badParams("The metadata field must be an object.");
+        }
+        if ((metadataNode != null && metadataNode.has("pr") && !metadataNode.get("pr").isNull())
+                || (params.has("pr") && !params.get("pr").isNull())) {
+            throw badParams("Managed Agent only supports updating displayName via _qwen/session/update_metadata.");
+        }
+        String nestedName = optionalStringField(metadataNode == null ? null : metadataNode.get("displayName"),
+                "metadata.displayName");
+        String flatName = optionalStringField(params.get("displayName"), "displayName");
+        if (nestedName != null && flatName != null && !nestedName.equals(flatName)) {
+            throw badParams("Conflicting displayName values.");
+        }
+        String requestedName = nestedName != null ? nestedName : flatName;
+        runControlRequest(connection, rpcIdJson, "_qwen/session/update_metadata", targetSessionId, reservation -> {
+            TenantContext tenant = connection.tenant();
+            PublicSession updated = requestedName != null
+                    ? sessions.renameSession(tenant.tenantId(), tenant.actorId(), reservation.requestKey(),
+                            targetSessionId, requestedName).body()
+                    : sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
+            ObjectNode result = ManagedAcpFrames.object();
+            if (updated != null && updated.metadata() != null
+                    && updated.metadata().get("title") instanceof String title && !title.isBlank()) {
+                result.put("displayName", title);
+            } else if (requestedName != null && !requestedName.isBlank()) {
+                result.put("displayName", requestedName);
+            }
+            return result;
+        });
+    }
+
+    private void handleQwenSessionsArchive(Connection connection, String rpcIdJson, JsonNode params)
+            throws IOException {
+        List<String> sessionIds = parseBulkSessionIds(params);
+        optionalBoolean(params.get("resolveConflicts"), "resolveConflicts");
+        boolean requireIdle = optionalBoolean(params.get("requireIdle"), "requireIdle");
+        runControlRequest(connection, rpcIdJson, "_qwen/sessions/archive", null, reservation -> {
+            TenantContext tenant = connection.tenant();
+            String key = reservation.requestKey();
+            ObjectNode result = ManagedAcpFrames.object();
+            ArrayNode archived = result.putArray("archived");
+            ArrayNode alreadyArchived = result.putArray("alreadyArchived");
+            result.putArray("resolvedConflicts");
+            ArrayNode notFound = result.putArray("notFound");
+            ArrayNode errors = result.putArray("errors");
+            for (String sid : sessionIds) {
+                if (!store.touchControlRequest(reservation.id())) {
+                    break;
+                }
+                try {
+                    PublicSession current = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), sid);
+                    if ("archived".equalsIgnoreCase(current.status())) {
+                        alreadyArchived.add(sid);
+                        continue;
+                    }
+                    if (requireIdle && current.activeTurn() != null) {
+                        addBulkError(errors, sid, "Session has an active turn.");
+                        continue;
+                    }
+                    lifecycle.admitPublic(tenant.tenantId(), tenant.actorId(),
+                            itemRequestKey(key, sid), sid, OperationKind.ARCHIVE);
+                    store.closeSessionBinding(connection.hash(), sid);
+                    archived.add(sid);
+                } catch (ManagedAgentException refused) {
+                    if (refused.getStatus() == 404) {
+                        notFound.add(sid);
+                    } else {
+                        addBulkError(errors, sid, refused.getMessage());
+                    }
+                }
+            }
+            return result;
+        });
+    }
+
+    private void handleQwenSessionsUnarchive(Connection connection, String rpcIdJson, JsonNode params)
+            throws IOException {
+        List<String> sessionIds = parseBulkSessionIds(params);
+        optionalBoolean(params.get("resolveConflicts"), "resolveConflicts");
+        runControlRequest(connection, rpcIdJson, "_qwen/sessions/unarchive", null, reservation -> {
+            TenantContext tenant = connection.tenant();
+            String key = reservation.requestKey();
+            ObjectNode result = ManagedAcpFrames.object();
+            ArrayNode unarchived = result.putArray("unarchived");
+            ArrayNode alreadyActive = result.putArray("alreadyActive");
+            result.putArray("resolvedConflicts");
+            ArrayNode notFound = result.putArray("notFound");
+            ArrayNode errors = result.putArray("errors");
+            for (String sid : sessionIds) {
+                if (!store.touchControlRequest(reservation.id())) {
+                    break;
+                }
+                try {
+                    PublicSession current = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), sid);
+                    if ("active".equalsIgnoreCase(current.status()) || "closed".equalsIgnoreCase(current.status())) {
+                        alreadyActive.add(sid);
+                        continue;
+                    }
+                    sessions.unarchiveSession(tenant.tenantId(), tenant.actorId(), itemRequestKey(key, sid), sid);
+                    unarchived.add(sid);
+                } catch (ManagedAgentException refused) {
+                    if (refused.getStatus() == 404) {
+                        notFound.add(sid);
+                    } else {
+                        addBulkError(errors, sid, refused.getMessage());
+                    }
+                }
+            }
+            return result;
+        });
+    }
+
+    private void handleQwenSessionsDelete(Connection connection, String rpcIdJson, JsonNode params)
+            throws IOException {
+        List<String> sessionIds = parseBulkSessionIds(params);
+        boolean requireIdle = optionalBoolean(params.get("requireIdle"), "requireIdle");
+        runControlRequest(connection, rpcIdJson, "_qwen/sessions/delete", null, reservation -> {
+            TenantContext tenant = connection.tenant();
+            String key = reservation.requestKey();
+            ObjectNode result = ManagedAcpFrames.object();
+            ArrayNode removed = result.putArray("removed");
+            ArrayNode notFound = result.putArray("notFound");
+            ArrayNode errors = result.putArray("errors");
+            for (String sid : sessionIds) {
+                if (!store.touchControlRequest(reservation.id())) {
+                    break;
+                }
+                try {
+                    PublicSession current = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), sid);
+                    if (requireIdle && current.activeTurn() != null) {
+                        addBulkError(errors, sid, "Session has an active turn.");
+                        continue;
+                    }
+                    lifecycle.admitPublic(tenant.tenantId(), tenant.actorId(),
+                            itemRequestKey(key, sid), sid, OperationKind.DELETE);
+                    store.closeSessionBinding(connection.hash(), sid);
+                    removed.add(sid);
+                } catch (ManagedAgentException refused) {
+                    if (refused.getStatus() == 404) {
+                        notFound.add(sid);
+                    } else {
+                        addBulkError(errors, sid, refused.getMessage());
+                    }
+                }
+            }
+            return result;
+        });
+    }
+
+    private void handleQwenSessionContext(Connection connection, String targetSessionId,
+            String rpcIdJson) throws IOException {
+        runControlRequest(connection, rpcIdJson, "_qwen/session/context", targetSessionId, reservation -> {
+            TenantContext tenant = connection.tenant();
+            PublicSession session = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
+            return ManagedAcpFrames.sessionContextResult(targetSessionId, session.workspace(),
+                    loadConfigOptions(tenant, targetSessionId));
+        });
+    }
+
+    private void handleQwenSessionContextUsage(Connection connection, String targetSessionId,
+            String rpcIdJson, JsonNode params) throws IOException {
+        boolean detail = optionalBoolean(params.get("detail"), "detail");
+        runControlRequest(connection, rpcIdJson, "_qwen/session/context_usage", targetSessionId, reservation -> {
+            TenantContext tenant = connection.tenant();
+            PublicSession session = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
+            JsonNode diag = diagnostics.context(tenant.tenantId(), tenant.actorId(), targetSessionId);
+            return ManagedAcpFrames.sessionContextUsageResult(targetSessionId, session.workspace(), diag, detail);
+        });
+    }
+
+    private void handleQwenSessionArtifacts(Connection connection, String targetSessionId,
+            String rpcIdJson) throws IOException {
+        runControlRequest(connection, rpcIdJson, "_qwen/session/artifacts", targetSessionId, reservation -> {
+            TenantContext tenant = connection.tenant();
+            PublicSession session = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
+            List<ArtifactResponse> list;
+            try {
+                var page = artifacts.page(tenant, targetSessionId, null, MAX_ACP_PAGE_SIZE);
+                list = page == null || page.data() == null ? List.of() : page.data();
+            } catch (ManagedAgentException unavailable) {
+                if (unavailable.getStatus() == 404 && "artifact_not_found".equals(unavailable.getCode())
+                        && !"deleting".equalsIgnoreCase(session.status())) {
+                    list = List.of();
+                } else {
+                    throw unavailable;
+                }
+            }
+            return ManagedAcpFrames.sessionArtifactsResult(targetSessionId, list,
+                    store.databaseNowMillis(), MAX_ACP_PAGE_SIZE);
+        });
+    }
+
+    private void handleQwenSessionTasks(Connection connection, String targetSessionId,
+            String rpcIdJson, JsonNode params) throws IOException {
+        optionalBoolean(params.get("includeWorkflows"), "includeWorkflows");
+        runControlRequest(connection, rpcIdJson, "_qwen/session/tasks", targetSessionId, reservation -> {
+            TenantContext tenant = connection.tenant();
+            PublicSession session = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
+            var page = tasks.listPublicTasks(tenant.tenantId(), tenant.actorId(),
+                    targetSessionId, null, MAX_ACP_PAGE_SIZE);
+            List<PublicTask> items = page == null || page.data() == null ? List.of() : page.data();
+            return ManagedAcpFrames.sessionTasksResult(targetSessionId, session.workspace(),
+                    items, store.databaseNowMillis());
+        });
+    }
+
+    private void handleQwenSessionTasksCancel(Connection connection, String targetSessionId,
+            String rpcIdJson, JsonNode params) throws IOException {
+        String taskId = params.path("taskId").isTextual() ? params.path("taskId").asText() : "";
+        if (taskId.isBlank()) {
+            throw badParams("A non-empty taskId is required.");
+        }
+        String kind = optionalNonEmptyString(params.get("kind"), "kind");
+        if (kind != null && !TASK_CANCEL_KINDS.contains(kind)) {
+            throw badParams("Unsupported task cancel kind.");
+        }
+        String source = optionalNonEmptyString(params.get("source"), "source");
+        if (source != null && (!"cron".equals(kind) || !TASK_CANCEL_CRON_SOURCES.contains(source))) {
+            throw badParams("Task cancel source is only valid for kind cron.");
+        }
+        runControlRequest(connection, rpcIdJson, "_qwen/session/tasks/cancel", targetSessionId, reservation -> {
+            TenantContext tenant = connection.tenant();
+            if ("cron".equals(kind)) {
+                requireReadable(tenant, targetSessionId);
+                return ManagedAcpFrames.object().put("cancelled", false);
+            }
+            try {
+                taskCancels.cancelPublic(tenant.tenantId(), tenant.actorId(), reservation.requestKey(),
+                        targetSessionId, taskId);
+                return ManagedAcpFrames.object().put("cancelled", true);
+            } catch (ManagedAgentException refused) {
+                if (refused.getStatus() == 409 && "task_action_unavailable".equals(refused.getCode())) {
+                    return ManagedAcpFrames.object().put("cancelled", false);
+                }
+                throw refused;
+            }
+        });
+    }
+
+    private void runControlRequest(Connection connection, String rpcIdJson, String method, String sessionId,
+            ControlRequestAction action) throws IOException {
+        ControlReservation reservation = store.reserveControlPending(connection.hash(), rpcIdJson,
+                method, sessionId, null, null);
+        try {
+            JsonNode result = action.execute(reservation);
+            if (!store.completeControlRequest(reservation.id(), sessionId, mapper.writeValueAsString(result))) {
+                LOG.warn("ACP {} control request {} was already settled before completion", method, reservation.id());
+            }
+        } catch (ManagedAgentException refused) {
+            store.failControlRequest(reservation.id(), refused.getStatus(), refused.getCode(), refused.getMessage());
+        } catch (RuntimeException failure) {
+            LOG.warn("ACP {} failed", method, failure);
+            store.failControlRequest(reservation.id(), 500, "acp_request_failed", "The ACP request failed.");
+        } finally {
+            signalControl(connection.hash());
+        }
+    }
+
+    private static List<String> parseBulkSessionIds(JsonNode params) {
+        JsonNode node = params.get("sessionIds");
+        if (node == null || !node.isArray() || node.isEmpty() || node.size() > MAX_BULK_SESSION_IDS) {
+            throw badParams("sessionIds must be an array of 1 to 100 session IDs.");
+        }
+        Set<String> ids = new LinkedHashSet<>();
+        for (JsonNode item : node) {
+            if (item == null || !item.isTextual() || item.asText().isBlank() || item.asText().length() > 64) {
+                throw badParams("Each sessionId must be a non-empty string of at most 64 characters.");
+            }
+            ids.add(item.asText());
+        }
+        return List.copyOf(ids);
+    }
+
+    private static boolean optionalBoolean(JsonNode node, String field) {
+        if (node == null || node.isNull()) {
+            return false;
+        }
+        if (!node.isBoolean()) {
+            throw badParams("The " + field + " field must be a boolean.");
+        }
+        return node.booleanValue();
+    }
+
+    private static String optionalStringField(JsonNode node, String field) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isTextual()) {
+            throw badParams("The " + field + " field must be a string.");
+        }
+        return node.asText();
+    }
+
+    private static String itemRequestKey(String requestKey, String sessionId) {
+        return UUID.nameUUIDFromBytes((requestKey + ":" + sessionId).getBytes(StandardCharsets.UTF_8)).toString();
+    }
+
+    private static void addBulkError(ArrayNode errors, String sessionId, String message) {
+        errors.addObject().put("sessionId", sessionId).put("error", message == null ? "Request failed." : message);
+    }
+
     private static String resolveSessionId(String headerSessionId, JsonNode params) {
         String paramSessionId = params.path("sessionId").isTextual() ? params.path("sessionId").asText() : "";
+        String resolved;
         if (headerSessionId != null && !headerSessionId.isEmpty()) {
             if (!paramSessionId.isEmpty() && !headerSessionId.equals(paramSessionId)) {
                 throw badParams("The ACP Session IDs differ.");
             }
-            return headerSessionId;
+            resolved = headerSessionId;
+        } else if (!paramSessionId.isEmpty()) {
+            resolved = paramSessionId;
+        } else {
+            throw badParams("An ACP Session is required.");
         }
-        if (!paramSessionId.isEmpty()) {
-            return paramSessionId;
+        if (resolved.length() > 64) {
+            throw badParams("The ACP Session ID is too long.");
         }
-        throw badParams("An ACP Session is required.");
+        return resolved;
     }
 
     private static void requireMatchingSessionParam(String sessionId, JsonNode params) {
@@ -728,7 +1168,7 @@ public class ManagedAcpController {
                     if ("session/load".equals(row.method())) {
                         cursorId = deliverSessionLoad(connection, gen, row, cursorId, sink);
                     } else if ("PENDING".equals(row.state())) {
-                        if (store.databaseNowMillis() - row.gmtCreate() > ADMITTING_STALE_MILLIS) {
+                        if (store.databaseNowMillis() - row.gmtModified() > admittingStaleMillis) {
                             store.failControlRequest(row.id(), 500, "acp_request_failed",
                                     "The ACP request timed out.");
                         }
@@ -780,7 +1220,7 @@ public class ManagedAcpController {
         if ("COMPLETED".equals(row.state()) && row.sessionId() != null) {
             if ("session/new".equals(row.method()) || "session/resume".equals(row.method())) {
                 sink.onSessionReady(row.sessionId());
-            } else if ("session/close".equals(row.method())) {
+            } else if ("session/close".equals(row.method()) || "_qwen/session/detach".equals(row.method())) {
                 sink.onSessionClosed(row.sessionId());
             }
         }
@@ -1497,24 +1937,25 @@ public class ManagedAcpController {
         }
     }
 
-    private void acceptApproval(TenantContext tenant, Connection connection, String sessionId, JsonNode response) {
+    private String acceptApproval(TenantContext tenant, Connection connection, String sessionId, JsonNode response) {
         String rpcId = response.path("id").asText();
         if (!rpcId.startsWith(PERMISSION_PREFIX)) {
-            return;
+            return null;
         }
         String actionId = rpcId.substring(PERMISSION_PREFIX.length());
         if (actionId.isEmpty()) {
-            return;
+            return null;
         }
         ResolvedAction resolved = resolveActionForReply(tenant, connection, sessionId, actionId);
         if (resolved == null) {
-            return;
+            return null;
         }
         JsonNode result = response.path("result");
         JsonNode outcome = result.path("outcome");
         JsonNode rawAnswers = result.has("answers") ? result.get("answers") : outcome.get("answers");
         applyActionDecision(tenant, connection, resolved.binding(), actionId, resolved.action(),
                 response.has("error"), outcome, rawAnswers);
+        return resolved.binding().sessionId();
     }
 
     private ResolvedAction resolveActionForReply(TenantContext tenant, Connection connection,
@@ -1883,7 +2324,7 @@ public class ManagedAcpController {
         boolean waitingPending = false;
         for (ControlRequest row : rows) {
             if ("PENDING".equals(row.state())) {
-                if (store.databaseNowMillis() - row.gmtCreate() > ADMITTING_STALE_MILLIS) {
+                if (store.databaseNowMillis() - row.gmtModified() > admittingStaleMillis) {
                     store.failControlRequest(row.id(), 500, "acp_request_failed", "The ACP request timed out.");
                 }
                 waitingPending = true;
@@ -2044,9 +2485,21 @@ public class ManagedAcpController {
         return filterRel.equals(wsRel);
     }
 
+    private static WorkspaceSelection parseOptionalListWorkspace(JsonNode params) {
+        JsonNode cwdNode = params.get("cwd");
+        JsonNode workspaceCwdNode = params.get("workspaceCwd");
+        WorkspaceSelection cwd = cwdNode != null && !cwdNode.isNull() ? parseCwd(cwdNode) : null;
+        WorkspaceSelection workspaceCwd = workspaceCwdNode != null && !workspaceCwdNode.isNull()
+                ? parseCwd(workspaceCwdNode) : null;
+        if (cwd != null && workspaceCwd != null && !cwd.equals(workspaceCwd)) {
+            throw badParams("The ACP working directory parameters differ.");
+        }
+        return cwd != null ? cwd : workspaceCwd;
+    }
+
     private static WorkspaceSelection workspace(JsonNode params) {
-        JsonNode mcp = params.path("mcpServers");
-        if (!mcp.isArray() || !mcp.isEmpty()) {
+        JsonNode mcp = params.get("mcpServers");
+        if (mcp != null && !mcp.isNull() && (!mcp.isArray() || !mcp.isEmpty())) {
             throw badParams("Use an empty mcpServers array with a Managed Agent Workspace.");
         }
         return parseCwd(params.path("cwd"));
@@ -2158,6 +2611,11 @@ public class ManagedAcpController {
     @FunctionalInterface
     private interface SessionRequestAction {
         JsonNode execute(String requestKey) throws IOException;
+    }
+
+    @FunctionalInterface
+    private interface ControlRequestAction {
+        JsonNode execute(ControlReservation reservation) throws IOException;
     }
 
     private record SessionRequestDrain(long lastSentId, boolean waitingPending, boolean overflowed) {

@@ -351,6 +351,7 @@ type ChatEditorTestProps = {
   btwEnabled?: boolean;
   contextChipPlacement?: 'toolbar' | 'below' | 'header';
   liveVoicePortalContainer?: HTMLElement | null;
+  collapsedVoice?: import('../components/composer/CollapsedComposerBar').CollapsedComposerVoiceBridge;
   composerIntegrations?: ComposerIntegrations;
   onSkillsOpenChange?: (open: boolean) => void;
   skillsLoading?: boolean;
@@ -1225,6 +1226,7 @@ const {
       } | null,
       latestSettingsWorkspaceControl: null as ReactNode,
       latestSettingsWorkspaceDirectoriesSection: null as ReactNode,
+      latestSettingsDesktopConversationsSection: null as ReactNode,
       artifactPanelExtra: null as ReactNode,
       captureArtifactPanelOnly: false,
       latestArtifactPanelProps: null as React.ComponentProps<
@@ -1995,6 +1997,7 @@ vi.mock('../components/messages/SettingsMessage', async () => {
       presentation?: WebShellSettingsOptions;
       workspaceControl?: ReactNode;
       workspaceDirectoriesSection?: ReactNode;
+      desktopConversationsSection?: ReactNode;
       onSubDialog?: (key: string, scope: 'user' | 'workspace') => void;
       onLanguageChange?: (
         language: string,
@@ -2019,6 +2022,8 @@ vi.mock('../components/messages/SettingsMessage', async () => {
       testState.latestSettingsWorkspaceControl = props.workspaceControl ?? null;
       testState.latestSettingsWorkspaceDirectoriesSection =
         props.workspaceDirectoriesSection ?? null;
+      testState.latestSettingsDesktopConversationsSection =
+        props.desktopConversationsSection ?? null;
       testState.latestModelManagement =
         props.modelManagementSectionProps ?? null;
       return React.createElement(
@@ -4279,6 +4284,7 @@ beforeEach(() => {
   testState.latestSettingsState = null;
   testState.latestSettingsWorkspaceControl = null;
   testState.latestSettingsWorkspaceDirectoriesSection = null;
+  testState.latestSettingsDesktopConversationsSection = null;
   testState.latestSettingsInitialCategory = undefined;
   testState.latestSettingsPresentation = undefined;
   testState.latestModelManagement = null;

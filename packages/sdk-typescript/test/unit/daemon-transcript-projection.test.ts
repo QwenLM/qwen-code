@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import {
+  createStreamingChatRecordProjector,
   projectChatRecordsToDaemonTranscript,
   projectChatRecordsToDaemonTranscriptAsync,
   TranscriptProjectionInputError,
@@ -868,5 +869,47 @@ describe('projectChatRecordsToDaemonTranscript', () => {
       singleNow.mockRestore();
     }
     expect(singleYields).toBe(1);
+  });
+
+  it('createStreamingChatRecordProjector matches batch projection including maxBlocks truncation', () => {
+    const records = [
+      record('r1', null, {
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'first' }] },
+      }),
+      record('r2', 'r1', {
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'reply 1' }] },
+      }),
+      record('r3', 'r2', {
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'second' }] },
+      }),
+      record('r4', 'r3', {
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'reply 2' }] },
+      }),
+      record('r5', 'r4', {
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'third' }] },
+      }),
+    ];
+
+    const batch = projectChatRecordsToDaemonTranscript(records, {
+      maxBlocks: 3,
+    });
+    const streaming = createStreamingChatRecordProjector({ maxBlocks: 3 });
+    for (const r of records) {
+      streaming.addRecord(r);
+    }
+    expect(streaming.finalize()).toEqual(batch);
+
+    expect(() =>
+      createStreamingChatRecordProjector({ maxBlocks: 0 }),
+    ).toThrowError(
+      expect.objectContaining<Partial<TranscriptProjectionInputError>>({
+        code: 'invalid_max_blocks',
+      }),
+    );
   });
 });

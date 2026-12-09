@@ -8,9 +8,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { findBlockingMcpExcludedPatterns } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { Application, Request, RequestHandler, Response } from 'express';
+import { redactMcpServersSetting } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
 import stripJsonComments from 'strip-json-comments';
 import { stripUtf8Bom } from '../../config/execution-sandbox-settings.js';
-import { redactMcpServersSetting } from '../../config/mcp-server-secrets.js';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import {
   getSettingDefinition,

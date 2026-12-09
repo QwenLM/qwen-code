@@ -1853,6 +1853,8 @@ export interface ServeExtensionDetails {
 }
 
 export interface ServeExtensionEntry {
+  /** SHA-256 of the verified replacement ZIP. The original source identifies the installation. */
+  archiveSha256?: string;
   kind: 'extension';
   id: string;
   name: string;

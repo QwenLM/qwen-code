@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
@@ -57,6 +58,10 @@ final class AgentTurnExecution {
 
     long databaseNow() {
         return storeRows.lifecycleDatabaseTime();
+    }
+
+    Optional<LeasedTurn> findLeasedTurn(String tenantId, String sessionId, String turnId) {
+        return storeRows.findLeasedTurn(tenantId, sessionId, turnId);
     }
 
     List<DispatchTarget> findDispatchable(int limit) {
@@ -723,6 +728,7 @@ final class AgentTurnExecution {
         if (updated != 1) {
             return;
         }
+        JdbcHarnessPlacementStore.withdrawDemand(jdbc, tenantId, sessionId);
         eventJournal.appendEvent(tenantId, sessionId, turnId, "turn.cancelled",
                 Map.of("turnId", turnId), true, null, now);
         sessionCommands.settleTurnCommands(tenantId, sessionId, turnId, now);
@@ -780,6 +786,10 @@ final class AgentTurnExecution {
                 code, message, now, now, tenantId, sessionId, turnId, owner);
         if (updated != 1) {
             return false;
+        }
+        // A submitted Turn can leave state that only a later open settles.
+        if (!turn.submissionAttempted()) {
+            JdbcHarnessPlacementStore.withdrawDemand(jdbc, tenantId, sessionId);
         }
         eventJournal.appendEvent(tenantId, sessionId, turnId, "turn.failed",
                 Map.of("code", code, "message", message), true, null, now);
