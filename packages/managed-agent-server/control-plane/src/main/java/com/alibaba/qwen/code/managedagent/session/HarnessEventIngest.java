@@ -130,9 +130,19 @@ public class HarnessEventIngest {
                         "The Hosted Harness stopped with recovery blocked;"
                                 + " reconcile its saved execution before continuing.");
         if (!ended) {
+            TurnRecord current = store.findTurn(turn.tenantId(), turn.sessionId(), turn.turnId())
+                    .orElse(turn);
+            boolean stateSupportsMarker = ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end())
+                    ? "RUNNING".equals(current.status())
+                    : ACTIVE.contains(current.status()) && !"CANCELLING".equals(current.status());
+            if (stateSupportsMarker) {
+                throw refusalWithDetails(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED,
+                        "The Turn no longer accepts the end marker.",
+                        Map.of("reason", "end_marker_not_applicable"));
+            }
             throw refusalWithDetails(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED,
                     "The Turn's durable state does not support the end marker.",
-                    Map.of("reason", "turn_state_unsupported", "turnStatus", turn.status()));
+                    Map.of("reason", "turn_state_unsupported", "turnStatus", current.status()));
         }
     }
 

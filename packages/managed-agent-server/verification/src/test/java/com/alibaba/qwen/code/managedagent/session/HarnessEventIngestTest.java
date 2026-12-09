@@ -531,6 +531,31 @@ class HarnessEventIngestTest {
     }
 
     @Test
+    void refusesAParkEndMarkerWhenTheParkPreconditionsDoNotHold() {
+        committed.set(1);
+        assertThatThrownBy(() -> ingest(0, 1, ManagedSessionStoreModels.INGEST_END_PARKED, text(1, "a")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED);
+                    assertThat(error.getDetails()).containsEntry("reason", "end_marker_not_applicable")
+                            .doesNotContainKey("turnStatus");
+                });
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().dispatchOwner())
+                .isEqualTo(OWNER);
+    }
+
+    @Test
+    void refusesParkEndMarkerOnCancellingTurnWithTurnStateReason() {
+        committed.set(1);
+        jdbc.update("UPDATE ma_turn SET status = 'CANCELLING' WHERE turn_id = ?", turn.turnId());
+        assertThatThrownBy(() -> ingest(0, 1, ManagedSessionStoreModels.INGEST_END_PARKED, text(1, "a")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED);
+                    assertThat(error.getDetails()).containsEntry("reason", "turn_state_unsupported")
+                            .containsEntry("turnStatus", "CANCELLING");
+                });
+    }
+
+    @Test
     void marksARecoveryBlockAndReleasesTheTurn() {
         committed.set(1);
         ingest(0, 1, ManagedSessionStoreModels.INGEST_END_RECOVERY_BLOCKED, text(1, "a"));

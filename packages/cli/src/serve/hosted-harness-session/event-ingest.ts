@@ -137,8 +137,12 @@ export function startHostedEventIngest(options: {
           }
         }
       }
+      const details =
+        cause instanceof ManagedSessionStoreHttpError
+          ? cause.details
+          : undefined;
       writeStderrLineSafe(
-        `qwen serve: Hosted Session ${sessionId} stopped event ingest for ${promptId}: ${String(cause)}`,
+        `qwen serve: Hosted Session ${sessionId} stopped event ingest for ${promptId}: ${String(cause)}${details ? ` (${JSON.stringify(details)})` : ''}`,
       );
       finish();
       return false;
