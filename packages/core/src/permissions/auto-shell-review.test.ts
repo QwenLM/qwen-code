@@ -114,6 +114,7 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     'pytest tests/',
     'go test ./...',
     'mkdir -p dist && cp a.txt dist/',
+    'wc -c < ./notes.txt',
     'mv old.ts new.ts',
     'echo "rm file"',
     'echo "a > .qwen/settings.json"',
@@ -247,6 +248,22 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
       });
     }
   });
+
+  it.each([
+    'wc -c < ~/.ssh/example-config',
+    'wc -c 0< "$HOME/.ssh/example-config"',
+    'wc -c < ${HOME}/.ssh/example-config',
+    'cd ~/.ssh && wc -c < ./example-config',
+    "sh -c 'wc -c < ~/.ssh/example-config'",
+  ])(
+    'reviews protected input redirection under explicit allow: %s',
+    async (command) => {
+      expect(await review(command, { explicitAllow: true })).toEqual({
+        shouldReview: true,
+        reason: 'protected_path',
+      });
+    },
+  );
 
   it('reviews critical or ancestor removals even under explicit allow', async () => {
     expect(await review('rmdir /', { explicitAllow: true })).toEqual({

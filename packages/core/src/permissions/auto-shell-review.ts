@@ -23,6 +23,7 @@ import { splitCompoundCommand } from './rule-parser.js';
 import {
   extractShellOperationsAcrossCommand,
   shellWords,
+  type ShellOperation,
 } from './shell-semantics.js';
 
 type SyntaxNode = Parser.SyntaxNode;
@@ -48,11 +49,16 @@ export interface ShellCommandHead {
   args: readonly string[];
 }
 
+interface ShellFileRedirect {
+  target: string;
+  isOutput: boolean;
+}
+
 export interface CollectedShellHeads {
   heads: ShellCommandHead[];
   nestedScripts: string[];
   scriptPayloads: string[];
-  outputRedirects: string[];
+  fileRedirects: ShellFileRedirect[];
   hasRemotePipeToInterpreter: boolean;
   parseFailed: boolean;
 }
@@ -373,7 +379,7 @@ export async function evaluateShellAutoReview(
     heads,
     nestedScripts,
     scriptPayloads,
-    outputRedirects,
+    fileRedirects,
     hasRemotePipeToInterpreter,
     parseFailed,
   } = collected;
@@ -381,14 +387,23 @@ export async function evaluateShellAutoReview(
   const isProtectedOrSensitive = (filePath: string) =>
     input.isProtectedWritePath(filePath) ||
     isSensitiveCredentialOrSystemPath(filePath);
+  const hasProtectedAccess = (script: string) =>
+    extractShellOperationsAcrossCommand(script, input.cwd).some((op) => {
+      if (op.virtualTool === ToolNames.READ_FILE) {
+        return Boolean(op.filePath && isSensitiveCredentialPath(op.filePath));
+      }
+      return isProtectedShellWrite(op, isProtectedOrSensitive);
+    });
 
   if (
-    hasProtectedShellWrite(command, input.cwd, isProtectedOrSensitive) ||
-    nestedScripts.some((script) =>
-      hasProtectedShellWrite(script, input.cwd, isProtectedOrSensitive),
-    ) ||
-    outputRedirects.some((target) =>
-      containsProtectedPathFragment(target, input.cwd, isProtectedOrSensitive),
+    hasProtectedAccess(command) ||
+    nestedScripts.some(hasProtectedAccess) ||
+    fileRedirects.some(({ target, isOutput }) =>
+      containsProtectedPathFragment(
+        target,
+        input.cwd,
+        isOutput ? isProtectedOrSensitive : isSensitiveCredentialPath,
+      ),
     ) ||
     scriptPayloads.some((payload) =>
       containsProtectedPathFragment(payload, input.cwd, isProtectedOrSensitive),
@@ -452,18 +467,25 @@ export function hasProtectedShellWrite(
   cwd: string,
   isProtectedWritePath: (filePath: string) => boolean,
 ): boolean {
-  return extractShellOperationsAcrossCommand(command, cwd).some((op) => {
-    if (
-      op.virtualTool !== ToolNames.EDIT &&
-      op.virtualTool !== ToolNames.WRITE_FILE
-    ) {
-      return false;
-    }
-    if (op.cwdUnknown && op.pathMayDependOnCwd) {
-      return true;
-    }
-    return Boolean(op.filePath && isProtectedWritePath(op.filePath));
-  });
+  return extractShellOperationsAcrossCommand(command, cwd).some((op) =>
+    isProtectedShellWrite(op, isProtectedWritePath),
+  );
+}
+
+function isProtectedShellWrite(
+  op: ShellOperation,
+  isProtectedWritePath: (filePath: string) => boolean,
+): boolean {
+  if (
+    op.virtualTool !== ToolNames.EDIT &&
+    op.virtualTool !== ToolNames.WRITE_FILE
+  ) {
+    return false;
+  }
+  return Boolean(
+    (op.cwdUnknown && op.pathMayDependOnCwd) ||
+      (op.filePath && isProtectedWritePath(op.filePath)),
+  );
 }
 
 export async function collectShellCommandHeads(
@@ -475,7 +497,7 @@ export async function collectShellCommandHeads(
       heads: [],
       nestedScripts: [],
       scriptPayloads: [],
-      outputRedirects: [],
+      fileRedirects: [],
       hasRemotePipeToInterpreter: false,
       parseFailed: false,
     };
@@ -485,7 +507,7 @@ export async function collectShellCommandHeads(
       heads: [],
       nestedScripts: [],
       scriptPayloads: [],
-      outputRedirects: [],
+      fileRedirects: [],
       hasRemotePipeToInterpreter: false,
       parseFailed: true,
     };
@@ -494,7 +516,7 @@ export async function collectShellCommandHeads(
   const heads: ShellCommandHead[] = [];
   const nestedScripts: string[] = [];
   const scriptPayloads: string[] = [];
-  const outputRedirects: string[] = [];
+  const fileRedirects: ShellFileRedirect[] = [];
   let hasRemotePipeToInterpreter = false;
   let parseFailed = false;
 
@@ -510,7 +532,7 @@ export async function collectShellCommandHeads(
       heads,
       nestedScripts,
       scriptPayloads,
-      outputRedirects,
+      fileRedirects,
       state,
     );
     hasRemotePipeToInterpreter = state.hasRemotePipeToInterpreter;
@@ -532,7 +554,7 @@ export async function collectShellCommandHeads(
     heads.push(...nested.heads);
     allNestedScripts.push(...nested.nestedScripts);
     scriptPayloads.push(...nested.scriptPayloads);
-    outputRedirects.push(...nested.outputRedirects);
+    fileRedirects.push(...nested.fileRedirects);
     if (nested.hasRemotePipeToInterpreter) hasRemotePipeToInterpreter = true;
     if (nested.parseFailed) parseFailed = true;
   }
@@ -541,7 +563,7 @@ export async function collectShellCommandHeads(
     heads,
     nestedScripts: allNestedScripts,
     scriptPayloads,
-    outputRedirects,
+    fileRedirects,
     hasRemotePipeToInterpreter,
     parseFailed,
   };
@@ -600,7 +622,7 @@ function walkAstForCommands(
   out: ShellCommandHead[],
   nestedScripts: string[],
   scriptPayloads: string[],
-  outputRedirects: string[],
+  fileRedirects: ShellFileRedirect[],
   state: { hasRemotePipeToInterpreter: boolean },
 ): void {
   if (node.type === 'pipeline') {
@@ -624,14 +646,14 @@ function walkAstForCommands(
   }
 
   if (node.type === 'file_redirect') {
-    const isOutputRedirect = node.children.some((ch) =>
+    const isOutput = node.children.some((ch) =>
       OUTPUT_REDIRECT_OPERATORS.has(ch.type),
     );
-    if (isOutputRedirect) {
+    if (isOutput || node.children.some((ch) => ch.type === '<')) {
       const dest = node.childForFieldName('destination');
       const decoded = dest ? decodeNodeToken(dest).trim() : '';
       if (decoded) {
-        outputRedirects.push(decoded);
+        fileRedirects.push({ target: decoded, isOutput });
       }
     }
   }
@@ -674,7 +696,7 @@ function walkAstForCommands(
       out,
       nestedScripts,
       scriptPayloads,
-      outputRedirects,
+      fileRedirects,
       state,
     );
   }
