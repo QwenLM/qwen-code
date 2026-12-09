@@ -851,21 +851,29 @@ export class ExtensionManager {
     }
     await this.refreshCache();
     const extension = this.findExtensionForMutation(name, scope);
-    if (!extension) {
+    const declaredName =
+      scope === SettingScope.Workspace
+        ? findWorkspaceExtensionDeclaration(this.workspaceManifest, name)?.name
+        : undefined;
+    if (!extension && !declaredName) {
       throw new Error(`Extension with name ${name} does not exist.`);
     }
 
     const endMutation = this.beginMutation('enableExtension');
     try {
+      const toggledName = extension?.name ?? declaredName;
       let snapshot =
-        scope === SettingScope.Workspace
+        scope === SettingScope.Workspace && toggledName
           ? await this.toggleWorkspaceManifestExtension(
-              extension.name,
+              toggledName,
               true,
               currentDir,
             )
           : null;
       if (!snapshot) {
+        if (!extension) {
+          throw new Error(`Extension with name ${name} does not exist.`);
+        }
         snapshot =
           scope === SettingScope.Workspace
             ? await this.extensionStore.setWorkspaceActivation(
@@ -909,21 +917,29 @@ export class ExtensionManager {
     }
     await this.refreshCache();
     const extension = this.findExtensionForMutation(name, scope);
-    if (!extension) {
+    const declaredName =
+      scope === SettingScope.Workspace
+        ? findWorkspaceExtensionDeclaration(this.workspaceManifest, name)?.name
+        : undefined;
+    if (!extension && !declaredName) {
       throw new Error(`Extension with name ${name} does not exist.`);
     }
 
     const endMutation = this.beginMutation('disableExtension');
     try {
+      const toggledName = extension?.name ?? declaredName;
       let snapshot =
-        scope === SettingScope.Workspace
+        scope === SettingScope.Workspace && toggledName
           ? await this.toggleWorkspaceManifestExtension(
-              extension.name,
+              toggledName,
               false,
               currentDir,
             )
           : null;
       if (!snapshot) {
+        if (!extension) {
+          throw new Error(`Extension with name ${name} does not exist.`);
+        }
         snapshot =
           scope === SettingScope.Workspace
             ? await this.extensionStore.setWorkspaceActivation(

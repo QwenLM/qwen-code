@@ -623,6 +623,43 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     ).toBeDefined();
   });
 
+  it('toggles a declared extension whose artifact is not installed', async () => {
+    const { wsMain, makeManager } = await setupHarness();
+    const missingDecl = {
+      source: {
+        type: 'npm' as const,
+        source: '@acme/foo',
+        releaseTag: '9.9.9',
+      },
+      versionKey: 'npm:default:foo@9.9.9',
+      enabled: true,
+    };
+    await writeWorkspaceExtensionsManifest(wsMain, {
+      version: 1,
+      extensions: { foo: missingDecl },
+    });
+
+    const mgr = await makeManager(wsMain, true);
+    expect(mgr.getLoadedExtensions()).toEqual([]);
+    expect(mgr.getWorkspaceExtensionDiagnostics()).toEqual([
+      expect.objectContaining({ kind: 'missing', name: 'foo' }),
+    ]);
+
+    // Toggling a missing declaration updates .qwen/extensions.json directly
+    // instead of requiring a resolved installed artifact.
+    await mgr.disableExtension('foo', SettingScope.Workspace, wsMain);
+    expect(
+      readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['foo']
+        ?.enabled,
+    ).toBe(false);
+
+    await mgr.enableExtension('foo', SettingScope.Workspace, wsMain);
+    expect(
+      readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['foo']
+        ?.enabled,
+    ).toBe(true);
+  });
+
   it('does not reclaim a declaration-owned slot when pruning from a different workspace', async () => {
     const { sourcesDir, wsMain, wsWorktree, makeManager } =
       await setupHarness();
