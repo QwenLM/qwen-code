@@ -559,7 +559,7 @@ describe('cleanupEmptyProjectDirs', () => {
     expect(fs.existsSync(victim)).toBe(true);
     fs.unlinkSync(regDir);
 
-    // Real kernel EACCES on non-root POSIX hosts.
+    // Real kernel EACCES on non-root POSIX hosts (registry dir + per-record file).
     fs.mkdirSync(regDir, { recursive: true });
     if (process.platform !== 'win32' && process.getuid?.() !== 0) {
       fs.chmodSync(regDir, 0o000);
@@ -576,7 +576,60 @@ describe('cleanupEmptyProjectDirs', () => {
       } finally {
         fs.chmodSync(regDir, 0o700);
       }
+
+      // Per-record read-error: an intact live-looking record file chmod'd 000
+      // must fail closed rather than silently dropping the session's exclusion.
+      const unreadableRecord = path.join(
+        regDir,
+        `${process.pid}-deadbeef.json`,
+      );
+      fs.writeFileSync(
+        unreadableRecord,
+        JSON.stringify({
+          schemaVersion: 1,
+          pid: process.pid,
+          procStart: null,
+          pidNs: null,
+          sessionId: 'unreadable-live',
+          cwd: '/some/live/repo',
+          projectRoot: '/some/live/repo',
+          name: 'unreadable-live',
+          startedAt: Date.now(),
+          qwenVersion: null,
+        }),
+      );
+      fs.chmodSync(unreadableRecord, 0o000);
+      try {
+        const recordReadErrResult = await cleanupEmptyProjectDirs({
+          projectsDir,
+        });
+        expect(recordReadErrResult).toEqual({
+          scanned: 0,
+          removed: 0,
+          skipped: 0,
+          errors: 1,
+          completed: false,
+        });
+        expect(fs.existsSync(victim)).toBe(true);
+      } finally {
+        fs.chmodSync(unreadableRecord, 0o600);
+        fs.unlinkSync(unreadableRecord);
+      }
     }
+
+    // Present-but-corrupt record (torn JSON) also fails closed.
+    const corruptRecord = path.join(regDir, '555555.json');
+    fs.writeFileSync(corruptRecord, '{"schemaVersion":1,"pid":');
+    const corruptResult = await cleanupEmptyProjectDirs({ projectsDir });
+    expect(corruptResult).toEqual({
+      scanned: 0,
+      removed: 0,
+      skipped: 0,
+      errors: 1,
+      completed: false,
+    });
+    expect(fs.existsSync(victim)).toBe(true);
+    fs.unlinkSync(corruptRecord);
 
     // Unsupported newer schema record also fails closed.
     fs.writeFileSync(
@@ -592,6 +645,53 @@ describe('cleanupEmptyProjectDirs', () => {
       completed: false,
     });
     expect(fs.existsSync(victim)).toBe(true);
+  });
+
+  it('aborts bottom-up rmdir if an intermediate directory is swapped for a symlink after scan', async () => {
+    const externalTree = path.join(externalDir, 'external-parent');
+    const externalVictim = path.join(externalTree, 'archive');
+    fs.mkdirSync(externalVictim, { recursive: true });
+    setDirMtimeRecursive(externalTree, oldDate);
+
+    const projectDir = mkProjectTree(
+      projectsDir,
+      '-tmp-intermediate-swap',
+      ['chats/archive'],
+      oldDate,
+    );
+    const chatsDir = path.join(projectDir, 'chats');
+    const archiveDir = path.join(chatsDir, 'archive');
+
+    // Immediately after readdir(chats/archive) finishes inside the scan,
+    // replace the intermediate chats/ dir with a symlink to externalTree so
+    // removeEmptyDirsBottomUp sees postOrderDirs=['.../chats/archive', ...].
+    const realReaddir = fs.promises.readdir.bind(fs.promises);
+    let swapped = false;
+    vi.spyOn(fs.promises, 'readdir').mockImplementation((async (
+      target: fs.PathLike,
+      options?: unknown,
+    ) => {
+      const entries = await realReaddir(target, options as never);
+      if (!swapped && String(target) === archiveDir) {
+        swapped = true;
+        fs.rmSync(chatsDir, { recursive: true, force: true });
+        fs.symlinkSync(externalTree, chatsDir);
+      }
+      return entries;
+    }) as typeof fs.promises.readdir);
+
+    const result = await cleanupEmptyProjectDirs({ projectsDir });
+
+    expect(swapped).toBe(true);
+    expect(result).toEqual({
+      scanned: 1,
+      removed: 0,
+      skipped: 1,
+      errors: 0,
+      completed: true,
+    });
+    expect(fs.existsSync(externalVictim)).toBe(true);
+    expect(fs.lstatSync(chatsDir).isSymbolicLink()).toBe(true);
   });
 
   it('fails closed on subtrees deeper than the depth cap or wider than the dir cap', async () => {

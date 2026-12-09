@@ -808,8 +808,10 @@ export async function listLiveSessions(): Promise<SessionRegistryRecord[]> {
  * Unlike `listLiveSessions()` (which is never-throws and filters to this PID
  * namespace and boot), this reader:
  * - throws on any non-ENOENT registry directory read error, per-record
- *   transient read error (`read-error`), or newer-schema record
- *   (`unsupported-version`) so destructive maintenance fails closed;
+ *   transient read error (`read-error`), present-but-corrupt record
+ *   (`unreadable`), or newer-schema record (`unsupported-version`) so
+ *   destructive maintenance fails closed;
+ * - skips vanished records (`missing` / ENOENT, provably unregistered);
  * - retains records from foreign PID namespaces or other boots (shared `$HOME`
  *   / containers) without attempting local PID liveness checks or sweeping;
  * - skips only records provably dead in this PID namespace and boot;
@@ -836,13 +838,13 @@ export async function listSessionStorageRoots(): Promise<string[]> {
       if (!RECORD_FILENAME.test(name)) return;
       const filePath = path.join(dir, name);
       const read = await readRecord(filePath);
-      if (read.status === 'read-error') {
+      if (read.status === 'missing') return;
+      if (read.status === 'read-error' || read.status === 'unreadable') {
         throw new Error(`Unreadable session registry record: ${name}`);
       }
       if (read.status === 'unsupported-version') {
         throw new Error(`Unsupported session registry schema in: ${name}`);
       }
-      if (read.status !== 'ok') return;
 
       const record = read.record;
       const sameNamespace = record.pidNs === ownNamespace;
@@ -935,10 +937,12 @@ async function sweepOrphanedTempFile(
  */
 type ReadRecordResult =
   | { status: 'ok'; record: SessionRegistryRecord }
+  | { status: 'missing' }
   | { status: 'unreadable' }
   | { status: 'read-error' }
   | { status: 'unsupported-version' };
 
+const MISSING: ReadRecordResult = { status: 'missing' };
 const UNREADABLE: ReadRecordResult = { status: 'unreadable' };
 const READ_ERROR: ReadRecordResult = { status: 'read-error' };
 const UNSUPPORTED_VERSION: ReadRecordResult = {
@@ -957,7 +961,7 @@ async function readRecord(filePath: string): Promise<ReadRecordResult> {
     // unowned path; any other coded failure is an intact file we cannot
     // read this moment.
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-      return UNREADABLE;
+      return MISSING;
     }
     return READ_ERROR;
   }

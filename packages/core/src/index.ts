@@ -595,7 +595,6 @@ export * from './utils/safe-mode.js';
 export * from './utils/sanitize-child-env.js';
 export { isUnusableScriptEntry } from './services/shellContextEnv.js';
 export * from './utils/toolResultDisplayCompaction.js';
-export * from './services/project-dir-cleanup.js';
 
 // ============================================================================
 // Managed Auto-Memory

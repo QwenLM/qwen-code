@@ -8,6 +8,7 @@ import { type Dirent, promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { Storage } from '../config/storage.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { getErrnoCode } from '../utils/errors.js';
 import { getProjectKey, sanitizeCwd } from '../utils/paths.js';
 import { listSessionStorageRoots } from './session-registry.js';
 
@@ -48,12 +49,6 @@ export interface EmptyProjectDirCleanupResult {
   skipped: number;
   errors: number;
   completed: boolean;
-}
-
-function getErrnoCode(error: unknown): string | undefined {
-  return error && typeof error === 'object' && 'code' in error
-    ? String((error as NodeJS.ErrnoException).code)
-    : undefined;
 }
 
 function normalizeEntryKey(name: string): string {
@@ -245,14 +240,91 @@ async function inspectEmptyProjectSubtree(
   return { kind: outcome };
 }
 
+type PathCheckOutcome = 'ok' | 'missing' | 'unsafe' | 'error';
+
+/**
+ * Re-validates every path component from `managedRoot` down to `targetDir` via
+ * `lstat` (plus `realpath` parent containment) immediately before `rmdir`,
+ * narrowing the intermediate-symlink-swap window between scan and delete.
+ * Note: Node.js lacks `unlinkat(AT_REMOVEDIR)`, so a same-user concurrent
+ * swap inside the single `rmdir(path)` syscall remains a POSIX platform limit.
+ */
+async function verifyNoSymlinkAncestors(
+  managedRoot: string,
+  realManagedRoot: string | undefined,
+  targetDir: string,
+): Promise<PathCheckOutcome> {
+  const rel = path.relative(managedRoot, targetDir);
+  if (
+    !rel ||
+    rel === '.' ||
+    rel === '..' ||
+    rel.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(rel)
+  ) {
+    return 'unsafe';
+  }
+
+  let cur = managedRoot;
+  for (const segment of rel.split(path.sep)) {
+    cur = path.join(cur, segment);
+    let st;
+    try {
+      st = await fs.lstat(cur);
+    } catch (error) {
+      return getErrnoCode(error) === 'ENOENT' ? 'missing' : 'error';
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      return 'unsafe';
+    }
+  }
+
+  if (realManagedRoot) {
+    const realParent = await safeRealpath(path.dirname(targetDir));
+    if (!realParent) {
+      return 'missing';
+    }
+    const parentRel = path.relative(realManagedRoot, realParent);
+    if (
+      parentRel === '..' ||
+      parentRel.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(parentRel)
+    ) {
+      return 'unsafe';
+    }
+  }
+
+  return 'ok';
+}
+
 type RemoveOutcome = 'removed' | 'race' | 'vanished' | 'error';
 
 async function removeEmptyDirsBottomUp(
+  managedRoot: string,
+  realManagedRoot: string | undefined,
   postOrderDirs: readonly string[],
 ): Promise<RemoveOutcome> {
   const lastIndex = postOrderDirs.length - 1;
   for (let i = 0; i <= lastIndex; i++) {
     const dir = postOrderDirs[i]!;
+    const check = await verifyNoSymlinkAncestors(
+      managedRoot,
+      realManagedRoot,
+      dir,
+    );
+    if (check === 'unsafe') {
+      return 'race';
+    }
+    if (check === 'error') {
+      return 'error';
+    }
+    if (check === 'missing') {
+      if (i === lastIndex) {
+        return 'vanished';
+      }
+      continue;
+    }
+
     try {
       await fs.rmdir(dir);
     } catch (error) {
@@ -391,7 +463,11 @@ export async function cleanupEmptyProjectDirs(
         continue;
       }
 
-      const removed = await removeEmptyDirsBottomUp(inspected.postOrderDirs);
+      const removed = await removeEmptyDirsBottomUp(
+        resolvedProjectsDir,
+        realProjectsDir,
+        inspected.postOrderDirs,
+      );
       if (removed === 'removed') {
         result.removed++;
       } else if (removed === 'error') {

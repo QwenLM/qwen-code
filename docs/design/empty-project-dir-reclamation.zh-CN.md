@@ -34,7 +34,7 @@
 
 ### 1. 核心空项目目录回收器（`packages/core/src/services/project-dir-cleanup.ts`）
 
-在 `packages/core/src/config/storage.ts` 中新增 `Storage.getProjectsDir()`，在 `session-registry.ts` 中发布存储锚点 `projectRoot`（`config.storage.getProjectRoot()`）并新增只读 fail-closed 读取函数 `listSessionStorageRoots()`，为 `ChatRecordingService` 补充 `ENOENT` 目录自愈，并在 `packages/core/src/services/project-dir-cleanup.ts` 中提供 `cleanupEmptyProjectDirs(options)`（通过 `@qwen-code/qwen-code-core/services/project-dir-cleanup.js` 及 core 包入口导出）。
+在 `packages/core/src/config/storage.ts` 中新增 `Storage.getProjectsDir()`，在 `packages/core/src/utils/errors.ts` 中与 `isNodeError()` 并列提供共享的 `getErrnoCode()`，在 `session-registry.ts` 中发布存储锚点 `projectRoot`（`config.storage.getProjectRoot()`）并新增只读 fail-closed 读取函数 `listSessionStorageRoots()`，为 `ChatRecordingService` 补充 `ENOENT` 目录自愈，并在 `packages/core/src/services/project-dir-cleanup.ts` 中提供 `cleanupEmptyProjectDirs(options)`（仅通过 `@qwen-code/qwen-code-core/services/project-dir-cleanup.js` 子路径导出）。
 
 安全性与有界性不变量：
 
@@ -43,10 +43,10 @@
 - **已注册会话、存储锚点与未注册写入方保护：**
   - `excludeProjectDirs` 保护显式传入的项目目录路径（同时兼容 `<projectsDir>/<slug>/chats` 等嵌套路径，并在存在时结合 `path.resolve` 与 `fs.realpath` 归一）。
   - `excludeProjectRoots` 同时保护 `sanitizeCwd(root)` 与 `getProjectKey(root)`（及其可解析的 `realpath` 变体）。
-  - `listSessionStorageRoots()` 以纯只读方式读取 `<QWEN_HOME>/sessions/`（不执行清理），排除所有本机活跃会话（含同进程 peer `'own'` 槽位与 worktree 存储锚点 `projectRoot`）以及全部跨 PID namespace 与跨 boot 记录（共享 `$HOME` / 容器场景）对应的 `cwd` 与 `projectRoot`；遇到任意非 `ENOENT` 目录读取错误、单条记录读取错误或未知更高版本 schema 时直接**抛错**，使 `cleanupEmptyProjectDirs` 严格 fail-closed（`completed: false` 且零删除）。
+  - `listSessionStorageRoots()` 以纯只读方式读取 `<QWEN_HOME>/sessions/`（不执行清理），仅跳过已消失的 `missing`（`ENOENT`）记录，排除所有本机活跃会话（含同进程 peer `'own'` 槽位与 worktree 存储锚点 `projectRoot`）以及全部跨 PID namespace 与跨 boot 记录（共享 `$HOME` / 容器场景）对应的 `cwd` 与 `projectRoot`；遇到任意非 `ENOENT` 目录读取错误、单条记录 `read-error`、存在但损坏的 `unreadable` 记录或未知更高版本 schema 时直接**抛错**，使 `cleanupEmptyProjectDirs` 严格 fail-closed（`completed: false` 且零删除）。
   - 对于不会出现在本机注册表中的写入方（headless、关闭跨会话消息的 ACP、尚未完成注册或使用不同运行目录的会话），`ChatRecordingService` 在 `ensureChatsDir()` 中复核 `fs.existsSync(chatsDir)`，并在 `createConversationFile()` 遇到 `ENOENT` 时通过 `fs.mkdirSync(..., { recursive: true })` 重建并重试一次，避免即使旧空 `chats/` 被回收也不会静默丢弃转录。
 - **仅使用自底向上的原子 `rmdir`：** 删除路径绝不调用 `fs.unlink` 或 `fs.rm({ recursive: true })`。先按最深子目录优先的顺序逐级调用 `fs.rmdir()`，最后移除 `<projectDir>`。如果扫描与删除之间有并发写入方新建了文件或子目录，内核会原子返回 `ENOTEMPTY`/`EEXIST`/`EBUSY`，清理立即中止该项目的删除且零数据丢失。
-- **符号链接安全：** 全程使用 `dirent.isDirectory()` 与 `fs.lstat()`；遇到符号链接（包括 `readdir` 与 `lstat` 之间目录被替换为符号链接的竞态）一律视为非空目录，绝不跟随、绝不删除。
+- **符号链接安全：** 全程使用 `dirent.isDirectory()` 与 `fs.lstat()`，并在每次 `fs.rmdir()` 前立即逐级重验受管根到目标路径的所有分量（并校核父目录 `realpath` 归属），阻断 `readdir`→`lstat` 以及扫描→`rmdir` 之间的中间路径软链替换。由于 Node.js 未暴露 `unlinkat(AT_REMOVEDIR)`，单次 POSIX `rmdir(path)` 系统调用窗口内的同用户并发替换属于已接受的平台限制（且仅影响空目录）。
 - **有界遍历与完成语义：** 限制 `MAX_SUBTREE_DEPTH = 4`（项目根目录深度为 0）、`MAX_SUBTREE_DIRS = 32`（包含项目根目录自身计为 1，最多允许 31 个嵌套子目录）与 `SWEEP_CONCURRENCY = 20`，通过 `fs.opendir()` 读取顶层条目并在执行任何 `rmdir` 之前关闭目录句柄，避免在目录迭代期间并发修改目录。返回 `{ scanned, removed, skipped, errors, completed }`：仅在根级失败（非法 `cutoffDate`、无法读取 `projectsDir` 或会话注册表不可读/schema 过高）时 `completed` 为 `false`，遍历完目录后 `completed` 为 `true`，避免单个持续 `EACCES` 目录永久抑制 24 小时节流标记。
 
 ### 2. `~/.qwen/tmp` 空哈希目录回收与字节统计（`packages/core/src/utils/toolResultCleanup.ts`）
@@ -57,7 +57,7 @@
 - 对非法 `maxAgeMs`（`!Number.isFinite(maxAgeMs) || maxAgeMs < 0`）执行 fail-closed 直接返回。
 - 在删除过期文件**之前**先通过 `lstat` 记录 `<hash>/` 与 `<hash>/tool-results/` 的年龄，确保本轮因删除过期文件而变空的旧目录即使父目录 `mtime` 被刷新也能在同轮被回收，同时未超过 `maxAgeMs` 的新目录绝不被删除。
 - 仅对空的 `tool-results/` 与 64 位小写十六进制 SHA-256 目录（`/^[0-9a-f]{64}$/`）尝试原子 `fs.rmdir()`，完整保留非哈希目录（`clipboard`、`gh-pr-watch`、`session-writer-locks` 等）。各写入方均按需 `mkdir(..., { recursive: true })` 重建 `<hash>/`。
-- 绝不跟随指向外部的符号链接 `tool-results/` 目录。
+- 绝不跟随指向外部的符号链接 `tool-results/` 目录，并在每次 `fs.rmdir()` 前立即逐级重验 `globalTempDir` 到目标路径的所有分量及父目录 `realpath` 归属。
 
 ### 3. 后台 Housekeeping 集成（`packages/cli/src/services/housekeeping/scheduler.ts`）
 
@@ -82,9 +82,10 @@
 
 ## 验证计划与验收标准
 
-- `packages/core/src/services/project-dir-cleanup.test.ts` 覆盖：空目录与嵌套空子目录（`chats/`、`workflows/`、`chats/archive/`）回收、对 `/tmp` 与非 `/tmp` 名称一视同仁、含任意文件/隐藏文件/元数据/符号链接（含 `Dirent`→`lstat` 软链替换）/近期子目录/超深超宽目录树/显式排除目录/排除工作区根时的完整保留、本机活跃会话 + worktree `projectRoot` + 跨 `pidNs` + 跨 `bootId` 保护、`EACCES` 与高版本 schema 注册表 fail-closed、1 小时硬下限钳制、非法日期或根路径 fail-closed、单条目 `EACCES` 不阻断本轮完成，以及并发 `ENOTEMPTY` 竞态安全。
-- `packages/core/src/services/chatRecordingService.chatsDirRecovery.test.ts` 覆盖 `chatsDirEnsured` 置位后 `chats/` 被删的自动重建，以及 `createConversationFile` 遇 `ENOENT` 的单次重试。
-- `packages/core/src/utils/toolResultCleanup.test.ts` 覆盖：真实写入并整体老化超 24 小时的 `bytesFreed` 与 `dirsRemoved` 统计、回收既有过期空哈希目录、保留近期哈希目录、保留含 `checkpoints/`、`shell_history` 与未过期文件的非空哈希目录、保留非哈希目录（`clipboard`、`gh-pr-watch`）、符号链接安全，以及在含真实过期文件夹具上验证非法 `maxAgeMs`（`NaN`、`-1`）的 fail-closed。
+- `packages/core/src/services/project-dir-cleanup.test.ts` 覆盖：空目录与嵌套空子目录（`chats/`、`workflows/`、`chats/archive/`）回收、对 `/tmp` 与非 `/tmp` 名称一视同仁、含任意文件/隐藏文件/元数据/符号链接（含 `Dirent`→`lstat` 与扫描→`rmdir` 中间路径软链替换）/近期子目录/超深超宽目录树/显式排除目录/排除工作区根时的完整保留、本机活跃会话 + worktree `projectRoot` + 跨 `pidNs` + 跨 `bootId` 保护、`EACCES`（注册表目录与单条记录 `chmod 000` `read-error`）、损坏 JSON（`unreadable`）与高版本 schema 注册表 fail-closed、1 小时硬下限钳制、非法日期或根路径 fail-closed、单条目 `EACCES` 不阻断本轮完成，以及并发 `ENOTEMPTY` 竞态安全。
+- `packages/core/src/services/chatRecordingService.chatsDirRecovery.test.ts` 覆盖 `chats/` 被删后直接调用 `ensureChatsDir()` 的独立恢复、`chatsDirEnsured` 置位后写入消息的自动重建，以及 `createConversationFile` 遇 `ENOENT` 的单次重试。
+- `packages/core/src/utils/toolResultCleanup.test.ts` 覆盖：真实写入并整体老化超 24 小时的 `bytesFreed` 与 `dirsRemoved` 统计、回收既有过期空哈希目录、保留近期哈希目录、保留含 `checkpoints/`、`shell_history` 与未过期文件的非空哈希目录、保留非哈希目录（`clipboard`、`gh-pr-watch`）、符号链接安全（含扫描→`rmdir` 中间哈希目录软链替换），以及在含真实过期文件夹具上验证非法 `maxAgeMs`（`NaN`、`-1`）的 fail-closed。
+- `startInteractiveUI.test.tsx`、`start-opentui-ui.test.tsx`、`acpAgent.test.ts` 与 `config.test.ts` 覆盖 `projectRoot`（`storage.getProjectRoot()`）注册载荷发布。
 - `packages/core/src/config/storage.test.ts` 补充 `Storage.getProjectsDir()` 单测。
 - `packages/cli/src/services/housekeeping/scheduler.test.ts` 覆盖空项目目录后台清理执行、当前项目与 `projectRoot` 保护、按运行目录独立节流、追赶延迟触发、`cleanupPeriodDays = 0` 与默认配置行为、根级失败跳过写标记，以及单条目 `EACCES` 仍写标记并恢复 10 分钟正常延迟。
 - 在隔离临时 `QWEN_HOME`/`QWEN_RUNTIME_DIR` 中完成端到端实测验证，确认空项目目录与空临时哈希目录被安全回收，非空项目目录、已注册会话与释放字节统计完好无损。

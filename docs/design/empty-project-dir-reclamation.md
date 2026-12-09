@@ -69,14 +69,14 @@ A census on the host that triggered issue #19600 (2026-12-09) showed:
 
 ### 1. Core Empty-Project Directory Reclaimer (`packages/core/src/services/project-dir-cleanup.ts`)
 
-Add `Storage.getProjectsDir()` in `packages/core/src/config/storage.ts`, publish
-the storage anchor `projectRoot` (`config.storage.getProjectRoot()`) in
+Add `Storage.getProjectsDir()` in `packages/core/src/config/storage.ts`, share
+`getErrnoCode()` next to `isNodeError()` in `packages/core/src/utils/errors.ts`,
+publish the storage anchor `projectRoot` (`config.storage.getProjectRoot()`) in
 `session-registry.ts` alongside a fail-closed read-only
 `listSessionStorageRoots()` helper, add `ENOENT` directory self-healing to
 `ChatRecordingService`, and provide `cleanupEmptyProjectDirs(options)` in
-`packages/core/src/services/project-dir-cleanup.ts` (exported via
-`@qwen-code/qwen-code-core/services/project-dir-cleanup.js` and the core package
-index).
+`packages/core/src/services/project-dir-cleanup.ts` (exported solely via the
+`@qwen-code/qwen-code-core/services/project-dir-cleanup.js` subpath).
 
 Safety and boundedness invariants:
 
@@ -97,12 +97,13 @@ Safety and boundedness invariants:
   - `excludeProjectRoots` protects both `sanitizeCwd(root)` and
     `getProjectKey(root)` (and their `realpath` variants when resolvable).
   - `listSessionStorageRoots()` reads `<QWEN_HOME>/sessions/` read-only without
-    sweeping, excludes `cwd` and `projectRoot` for every live local session
-    (including peer `'own'` slots and worktree storage anchors) as well as every
-    foreign PID-namespace and foreign-boot record (shared `$HOME` / containers),
-    and **throws** on any non-`ENOENT` directory error, per-record read error,
-    or unknown newer schema version so `cleanupEmptyProjectDirs` fails closed
-    (`completed: false`, zero deletions).
+    sweeping, skips only `missing` (`ENOENT`) records, excludes `cwd` and
+    `projectRoot` for every live local session (including peer `'own'` slots
+    and worktree storage anchors) as well as every foreign PID-namespace and
+    foreign-boot record (shared `$HOME` / containers), and **throws** on any
+    non-`ENOENT` directory error, per-record `read-error`, present-but-corrupt
+    `unreadable` record, or unknown newer schema version so
+    `cleanupEmptyProjectDirs` fails closed (`completed: false`, zero deletions).
   - Because headless runs, ACP sessions with cross-session messaging disabled,
     sessions that have not finished registering, or sessions using a separate
     runtime base do not appear in the local registry, `ChatRecordingService`
@@ -116,9 +117,13 @@ Safety and boundedness invariants:
   a file or subdirectory between inspection and removal, the kernel atomically
   rejects `rmdir` with `ENOTEMPTY`/`EEXIST`/`EBUSY`, stopping cleanup for that
   project with zero data loss.
-- **Symlink safety:** Uses `dirent.isDirectory()` and `fs.lstat()` throughout;
-  symlinks are never followed and never unlinked, including when a directory is
-  swapped for a symlink between `readdir` and `lstat`.
+- **Symlink safety:** Uses `dirent.isDirectory()` and `fs.lstat()` throughout
+  and re-validates every path component from the managed root down to the
+  target (plus `realpath` parent containment) immediately before each
+  `fs.rmdir()`, blocking both `readdir`→`lstat` and scan→`rmdir` intermediate
+  symlink swaps. Because Node.js lacks `unlinkat(AT_REMOVEDIR)`, a concurrent
+  same-user swap inside the single POSIX `rmdir(path)` syscall itself remains
+  an accepted platform limit (bounded to empty directories only).
 - **Bounded traversal and completion semantics:** Enforces
   `MAX_SUBTREE_DEPTH = 4` (project root is depth 0), `MAX_SUBTREE_DIRS = 32`
   (project root counts as 1, allowing up to 31 nested subdirectories), and
@@ -148,7 +153,9 @@ Extend `cleanupOldToolResults(globalTempDir, maxAgeMs)` to:
   preserving non-hash directories (`clipboard`, `gh-pr-watch`,
   `session-writer-locks`, etc.). Writers recreate `<hash>/` on demand via
   `mkdir(..., { recursive: true })`.
-- Never follow symlinked `tool-results/` directories.
+- Never follow symlinked `tool-results/` directories, and re-validate every
+  path component from `globalTempDir` down to the target (plus `realpath`
+  parent containment) immediately before each `fs.rmdir()`.
 
 ### 3. Background Housekeeping Integration (`packages/cli/src/services/housekeeping/scheduler.ts`)
 
@@ -188,20 +195,28 @@ Add `empty-projects-cleanup` to the existing serial interactive
 - Unit tests in `packages/core/src/services/project-dir-cleanup.test.ts` covering:
   empty dirs and nested empty subdirs (`chats/`, `workflows/`, `chats/archive/`),
   uniform handling regardless of `/tmp` vs non-`/tmp` names, preservation of any
-  file/dotfile/metadata/symlink (including `Dirent`→`lstat` symlink swap)/recent-child/deep-tree/wide-tree/excluded-dir/excluded-root,
+  file/dotfile/metadata/symlink (including `Dirent`→`lstat` and scan→`rmdir`
+  intermediate symlink swaps)/recent-child/deep-tree/wide-tree/excluded-dir/excluded-root,
   live local + worktree `projectRoot` + foreign-`pidNs` + foreign-`bootId`
-  protection, fail-closed `EACCES` and newer-schema registry handling, 1-hour
-  safety floor clamp, invalid date/root fail-closed behavior, per-entry `EACCES`
-  completing cleanly, and concurrent `ENOTEMPTY` race safety.
+  protection, fail-closed `EACCES` (registry dir and per-record `chmod 000`
+  `read-error`), present-but-corrupt JSON (`unreadable`), and newer-schema
+  registry handling, 1-hour safety floor clamp, invalid date/root fail-closed
+  behavior, per-entry `EACCES` completing cleanly, and concurrent `ENOTEMPTY`
+  race safety.
 - Unit tests in `packages/core/src/services/chatRecordingService.chatsDirRecovery.test.ts`
-  covering `chatsDirEnsured` recovery after `chats/` removal and single `ENOENT`
-  retry in `createConversationFile`.
+  covering direct `ensureChatsDir()` recovery after `chats/` removal,
+  `recordUserMessage` recovery after latch, and single `ENOENT` retry in
+  `createConversationFile`.
 - Unit tests in `packages/core/src/utils/toolResultCleanup.test.ts` covering:
   `bytesFreed` + `dirsRemoved` tracking with a real write + >24h aging timeline,
   reclaiming pre-existing old empty hash dirs, preserving fresh hash dirs,
   non-empty hash dirs (`checkpoints/`, `shell_history`, fresh files), non-hash
-  dirs (`clipboard`, `gh-pr-watch`), symlink safety, and invalid `maxAgeMs`
-  (`NaN`, `-1`) against a real expired regular file.
+  dirs (`clipboard`, `gh-pr-watch`), symlink safety (including scan→`rmdir`
+  intermediate hash-dir swap), and invalid `maxAgeMs` (`NaN`, `-1`) against a
+  real expired regular file.
+- Registration-wiring tests in `startInteractiveUI.test.tsx`,
+  `start-opentui-ui.test.tsx`, `acpAgent.test.ts`, and `config.test.ts`
+  verifying `projectRoot` (`storage.getProjectRoot()`) publication.
 - Unit tests in `packages/core/src/config/storage.test.ts` for
   `Storage.getProjectsDir()`.
 - Unit tests in `packages/cli/src/services/housekeeping/scheduler.test.ts`

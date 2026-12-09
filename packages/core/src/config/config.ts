@@ -7257,12 +7257,10 @@ export class Config {
         // folder this session left. Unlike the /clear path, `name`
         // follows: it is derived from the directory's basename, which is
         // exactly what changed here.
+        const projectRoot = this.storage.getProjectRoot();
+        const name = deriveSessionName(workDir, sessionId);
         await patchSessionRecord(
-          {
-            cwd: workDir,
-            projectRoot: this.storage.getProjectRoot(),
-            name: deriveSessionName(workDir, sessionId),
-          },
+          { cwd: workDir, projectRoot, name },
           this.sessionRegistrySlot,
         );
       });

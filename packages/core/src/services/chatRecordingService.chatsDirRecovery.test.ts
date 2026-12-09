@@ -111,4 +111,27 @@ describe('ChatRecordingService - empty chats dir recovery', () => {
       'hello after wx race',
     );
   });
+
+  it('recreates chats/ directly on a subsequent ensureChatsDir() call after external removal', () => {
+    const service = new ChatRecordingService(
+      makeConfig(),
+      undefined,
+      /* writerLeaseRequired */ false,
+    );
+    recorders.push(service);
+
+    const ensure = () =>
+      (service as unknown as { ensureChatsDir(): string }).ensureChatsDir();
+    const chatsDir = ensure();
+    expect(fs.existsSync(chatsDir)).toBe(true);
+
+    // Remove chats/ without going through createConversationFile so only
+    // ensureChatsDir's fs.existsSync(chatsDir) re-check can recreate it.
+    fs.rmdirSync(chatsDir);
+    fs.rmdirSync(projectDir);
+    expect(fs.existsSync(chatsDir)).toBe(false);
+
+    expect(ensure()).toBe(chatsDir);
+    expect(fs.existsSync(chatsDir)).toBe(true);
+  });
 });

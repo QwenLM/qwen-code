@@ -8,7 +8,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanupOldToolResults } from './toolResultCleanup.js';
 
 const MS_PER_HOUR = 60 * 60 * 1000;
@@ -37,6 +37,7 @@ describe('cleanupOldToolResults', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     fs.rmSync(globalTempDir, { recursive: true, force: true });
     fs.rmSync(externalDir, { recursive: true, force: true });
   });
@@ -253,5 +254,48 @@ describe('cleanupOldToolResults', () => {
       expect(fs.existsSync(realExpiredFile)).toBe(true);
       expect(fs.existsSync(realHashDir)).toBe(true);
     }
+  });
+
+  it('aborts rmdir if the project hash directory is swapped for a symlink before tool-results removal', async () => {
+    const externalParent = path.join(externalDir, 'external-hash');
+    const externalToolResults = path.join(externalParent, 'tool-results');
+    fs.mkdirSync(externalToolResults, { recursive: true });
+    fs.utimesSync(externalToolResults, oldDate, oldDate);
+    fs.utimesSync(externalParent, oldDate, oldDate);
+
+    const hashDir = path.join(globalTempDir, sha256('swapped-hash-dir'));
+    const toolResultsDir = path.join(hashDir, 'tool-results');
+    fs.mkdirSync(toolResultsDir, { recursive: true });
+    fs.utimesSync(toolResultsDir, oldDate, oldDate);
+    fs.utimesSync(hashDir, oldDate, oldDate);
+
+    // Swap hashDir for a symlink right after cleanupLegacyOutputFiles reads it,
+    // immediately before tryRemoveEmptyDir(toolResultsDir) executes.
+    const realReaddir = fs.promises.readdir.bind(fs.promises);
+    let swapped = false;
+    vi.spyOn(fs.promises, 'readdir').mockImplementation((async (
+      target: fs.PathLike,
+      options?: unknown,
+    ) => {
+      const entries = await realReaddir(target, options as never);
+      if (!swapped && String(target) === hashDir) {
+        swapped = true;
+        fs.rmSync(hashDir, { recursive: true, force: true });
+        fs.symlinkSync(externalParent, hashDir);
+      }
+      return entries;
+    }) as typeof fs.promises.readdir);
+
+    const res = await cleanupOldToolResults(globalTempDir, MS_PER_DAY);
+
+    expect(swapped).toBe(true);
+    expect(res).toEqual({
+      filesDeleted: 0,
+      bytesFreed: 0,
+      dirsRemoved: 0,
+      errors: 0,
+    });
+    expect(fs.existsSync(externalToolResults)).toBe(true);
+    expect(fs.lstatSync(hashDir).isSymbolicLink()).toBe(true);
   });
 });
