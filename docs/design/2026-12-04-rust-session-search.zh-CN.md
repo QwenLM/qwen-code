@@ -178,5 +178,5 @@ qwen-session-scan search-sessions <chats_dir> --query-stdin [--threads N] [--max
 | 高频早停（`session`，上限 20）        |     20 |    57 ms |             31 ms |             30 ms |        1.0x |      1.9x | EXACT  |
 | 非 ASCII 折叠词（`οδυσσευς`，无预筛） |      0 | 6,794 ms |            455 ms |            154 ms |        2.9x |     44.0x | EXACT  |
 
-- **新增测试覆盖（#19596）**：`qwen-session-scan.rs` 新增 5 组 Rust 单元测试（合计 13/13 全绿，涵盖 1,114,112 码点预筛不变式穷举、AVX2/SWAR/标量边界对齐、孤立代理对与截断行判定以及 `3..=64` 字节步长分块行切分验证）；`session-search-scanner.test.ts` 新增 2 组双轨 Vitest 套件（27/27 全绿）；`sessionService.search.test.ts` 补齐事件驱动的确定性 mid-scan abort 校验（60/60 全绿）。
+- **新增测试覆盖（#19596）**：`qwen-session-scan.rs` 新增 5 组 Rust 单元测试（合计 13/13 全绿，涵盖 1,114,112 码点预筛不变式穷举与独立 `has_i`/`has_k` 断言、AVX2/SWAR/标量边界对齐、孤立代理对与截断行判定以及 `3..=64` 字节步长分块行切分验证）；`session-search-scanner.test.ts` 新增 3 组双轨 Vitest 套件（28/28 全绿）；`sessionService.search.test.ts` 补齐事件驱动的确定性 mid-scan abort 校验（60/60 全绿）。
 - **多平台二进制同步说明**：本机已重建 `x64-linux` 与 `riscv64-linux` 并完成 Windows 元数据检查（`x86_64-pc-windows-msvc`）；`arm64-linux` 与 `arm64-darwin` 二进制在提 PR 触发 `.github/workflows/verify-session-scan-helper.yml` 后从 CI 产物同步回分支即可合入。

@@ -14240,10 +14240,14 @@ mod tests {
                         .collect(),
                     b"\\u".to_vec(),
                 ];
-                if has_i {
+                let expected_has_i = bytes.contains(&b'i');
+                let expected_has_k = bytes.contains(&b'k');
+                assert_eq!(has_i, expected_has_i, "has_i mismatch for query {q}");
+                assert_eq!(has_k, expected_has_k, "has_k mismatch for query {q}");
+                if expected_has_i {
                     v.push(vec![0xC4, 0xB0]); // İ
                 }
-                if has_k {
+                if expected_has_k {
                     v.push(vec![0xE2, 0x84, 0xAA]); // K
                 }
                 v

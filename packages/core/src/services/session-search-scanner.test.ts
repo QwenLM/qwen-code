@@ -2251,14 +2251,15 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         filler,
         // \uXXXX-escaped ASCII needle
         `{"uuid":"esc","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"escaped \\u0062\\u0072\\u0069\\u0064\\u0067\\u0065 token"}]}}`,
-        // U+0130 (İ) -> lowercases to i\u0307 (no ASCII 'i'/'I' in message; exercises has_i prefilter)
+        // U+0130 (İ) -> lowercases to i\u0307; query 'mxi\u0307' extracts needle 'mxi'
+        // which does not appear in JSON keys, so only the has_i ([0xC4, 0xB0]) guard passes this line.
         JSON.stringify(
           makeRecord(SESSION_1, {
             uuid: 'doti',
             type: 'assistant',
             message: {
               role: 'model',
-              parts: [{ text: 'metro \u0130' }],
+              parts: [{ text: 'mx\u0130' }],
             },
           }),
         ),
@@ -2289,7 +2290,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       writeRawSession(SESSION_1, headLines.join('\n') + '\n');
 
       expect(await runParity('bridge')).toHaveLength(1);
-      expect(await runParity('i\u0307')).toHaveLength(1);
+      expect(await runParity('mxi\u0307')).toHaveLength(1);
       expect(await runParity('kelvin')).toHaveLength(1);
       expect(await runParity('split256k-needle')).toHaveLength(1);
 
@@ -2331,6 +2332,155 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
           allowHelperFallback: true,
         }),
       ).toHaveLength(1);
+    },
+  );
+
+  it.skipIf(!hasLocalScanner)(
+    'preserves exact chunk-order precedence, leading blank probes, exact 2 MiB CRLF splits, and lone-surrogate displayText/hook boundaries',
+    async () => {
+      const attr32k = JSON.stringify({
+        ...makeRecord(SESSION_1, {
+          uuid: 'a',
+          type: 'system',
+          subtype: 'attribution_snapshot',
+        }),
+        systemPayload: { b: 'p'.repeat(32 * 1024) },
+      });
+
+      // 1. >8 MiB file whose first 2.5 MiB are blank lines, ending with an unterminated EOF hit.
+      const blankParts: string[] = [];
+      for (let i = 0; i < 2560; i++) {
+        blankParts.push(`${' '.repeat(1023)}\n`);
+      }
+      blankParts.push(
+        `${JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'first',
+            type: 'user',
+            message: { role: 'user', parts: [{ text: 'first-after-blank' }] },
+          }),
+        )}\n`,
+      );
+      let blankSz = 2560 * 1024;
+      while (blankSz < 9 * 1024 * 1024) {
+        blankParts.push(`${attr32k}\n`);
+        blankSz += attr32k.length + 1;
+      }
+      blankParts.push(
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'eof-hit',
+            type: 'assistant',
+            message: {
+              role: 'model',
+              parts: [{ text: 'eof-after-blank-probe-hit' }],
+            },
+          }),
+        ),
+      );
+      writeRawSession(SESSION_1, blankParts.join(''));
+      expect(await runParity('eof-after-blank-probe-hit')).toHaveLength(1);
+
+      // 2. >8 MiB file with \r\n straddling exact byte 2 MiB (2097151=\r, 2097152=\n),
+      //    plus tail chunk 0 clean match beating tail chunk 1 glued fallback (0 fallback).
+      const head2 = `${JSON.stringify(
+        makeRecord(SESSION_2, {
+          uuid: 'h2',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'init' }] },
+        }),
+      )}\n`;
+      const p2: string[] = [head2];
+      let sz2 = Buffer.byteLength(head2);
+      const attr32k2 = attr32k.replaceAll(SESSION_1, SESSION_2);
+      while (sz2 < 2 * 1024 * 1024 - 40 * 1024) {
+        p2.push(`${attr32k2}\n`);
+        sz2 += Buffer.byteLength(attr32k2) + 1;
+      }
+      const pfx = `{"uuid":"ex2m","sessionId":"${SESSION_2}","cwd":${JSON.stringify(cwd)},"type":"system","pad":"`;
+      const sfx = '"}';
+      const need =
+        2 * 1024 * 1024 -
+        1 -
+        sz2 -
+        Buffer.byteLength(pfx) -
+        Buffer.byteLength(sfx);
+      expect(need).toBeGreaterThan(0);
+      const exactLine = `${pfx}${'k'.repeat(need)}${sfx}\r\n`;
+      p2.push(exactLine);
+      sz2 += Buffer.byteLength(exactLine);
+      expect(sz2).toBe(2 * 1024 * 1024 + 1);
+      const afterSplit = `${JSON.stringify(
+        makeRecord(SESSION_2, {
+          uuid: 'after-split',
+          type: 'assistant',
+          message: {
+            role: 'model',
+            parts: [{ text: 'exact-2m-split-crlf-hit' }],
+          },
+        }),
+      )}\n`;
+      p2.push(afterSplit);
+      sz2 += Buffer.byteLength(afterSplit);
+      while (sz2 < 3.5 * 1024 * 1024) {
+        p2.push(`${attr32k2}\n`);
+        sz2 += Buffer.byteLength(attr32k2) + 1;
+      }
+      p2.push(
+        `${JSON.stringify(
+          makeRecord(SESSION_2, {
+            uuid: 'c0-win',
+            type: 'assistant',
+            message: {
+              role: 'model',
+              parts: [{ text: 'precedence-token chunk0-clean' }],
+            },
+          }),
+        )}\n`,
+      );
+      while (sz2 < 9 * 1024 * 1024) {
+        p2.push(`${attr32k2}\n`);
+        sz2 += Buffer.byteLength(attr32k2) + 1;
+      }
+      const gluedC1 =
+        JSON.stringify(makeRecord(SESSION_2, { uuid: 'g0', type: 'system' })) +
+        JSON.stringify(
+          makeRecord(SESSION_2, {
+            uuid: 'g1',
+            type: 'assistant',
+            message: {
+              role: 'model',
+              parts: [{ text: 'precedence-token chunk1-glued' }],
+            },
+          }),
+        );
+      p2.push(`${gluedC1}\n`);
+      writeRawSession(SESSION_2, p2.join(''));
+
+      expect(await runParity('exact-2m-split-crlf-hit')).toHaveLength(1);
+      const precHits = await runParity('precedence-token');
+      expect(precHits).toHaveLength(1);
+      expect(precHits[0].snippet).toContain('chunk0-clean');
+
+      // 3. Lone surrogate followed by valid surrogate pair & lone surrogate in displayText (0 fallback),
+      //    plus lone surrogate in hook context escalating fail-closed without leaking hook text.
+      writeRawSession(
+        SESSION_3,
+        [
+          JSON.stringify(
+            makeRecord(SESSION_3, {
+              uuid: 'h3',
+              type: 'user',
+              message: { role: 'user', parts: [{ text: 'init' }] },
+            }),
+          ),
+          `{"uuid":"sp","parentUuid":null,"sessionId":"${SESSION_3}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"hi\\uD800\\uD83D\\uDE80rocket-pair"}]}}`,
+          `{"uuid":"dt","parentUuid":null,"sessionId":"${SESSION_3}","timestamp":"2026-12-04T00:02:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"user","systemPayload":{"hookContext":"hc","displayText":"dispA\\uD800dispB-hit"},"message":{"role":"user","parts":[{"text":"hidden-by-displaytext"}]}}`,
+        ].join('\n') + '\n',
+      );
+      expect(await runParity('🚀rocket-pair')).toHaveLength(1);
+      expect(await runParity('dispB-hit')).toHaveLength(1);
+      expect(await runParity('hidden-by-displaytext')).toEqual([]);
     },
   );
 });
