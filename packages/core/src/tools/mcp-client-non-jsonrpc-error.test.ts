@@ -35,6 +35,7 @@ import {
   createStreamableHttpCompatibilityFetch,
   getMCPServerLastError,
   improveMcpNonJsonRpcError,
+  invokeMcpPrompt,
   McpClient,
   removeMCPServerStatus,
 } from './mcp-client.js';
@@ -347,6 +348,26 @@ describe('non-JSON-RPC 200 response error surface', () => {
       );
     } finally {
       await client.disconnect();
+    }
+  });
+
+  it('invokeMcpPrompt surfaces the captured gateway metadata in-session', async () => {
+    // Same shape as resources/read: a spec-legal initialize, then the
+    // gateway answers the prompts/get POST with HTTP 200 + a non-JSON-RPC
+    // body. invokeMcpPrompt must surface the safe capture, not the SDK's
+    // opaque Zod dump; the method-not-found path stays on the raw error.
+    mode = 'jsonrpc-ok';
+    const client = new Client({ name: 'test-client', version: '0.0.1' });
+    await client.connect(transport());
+    try {
+      mode = 'auth200';
+      await expect(
+        invokeMcpPrompt(serverName, client, 'test-prompt', {}),
+      ).rejects.toThrow(
+        /non-JSON-RPC response \(HTTP 200, application\/json, code=401\)/,
+      );
+    } finally {
+      await client.close();
     }
   });
 
