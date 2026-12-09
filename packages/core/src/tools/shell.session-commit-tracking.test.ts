@@ -358,6 +358,7 @@ describe.skipIf(process.platform === 'win32')(
         getPermissionsAllow: vi.fn().mockReturnValue([]),
         getPermissionsAsk: vi.fn().mockReturnValue([]),
         getPermissionsDeny: vi.fn().mockReturnValue([]),
+        getDisabledTools: vi.fn().mockReturnValue(new Set()),
         getDebugMode: vi.fn().mockReturnValue(false),
         getTargetDir: vi.fn().mockReturnValue(repoDir),
         getSessionId: vi.fn().mockReturnValue('test-session'),

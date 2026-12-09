@@ -39,7 +39,7 @@ async function handleRemotes(
     res.status(200).json({ v: 1, workspaceCwd: cwd, available: true, remotes });
   } catch (err) {
     if (sendGenerationClosedError(res, err)) return;
-    sendGitError(res, err, route, sendBridgeError, cwd);
+    await sendGitError(res, err, route, sendBridgeError, cwd);
   }
 }
 
@@ -73,7 +73,7 @@ async function handleRemoteAdd(
     const remotes = await gitRemoteAdd(cwd, name, url, env);
     res.status(200).json({ v: 1, workspaceCwd: cwd, remotes });
   } catch (err) {
-    sendGitError(res, err, route, sendBridgeError, cwd);
+    await sendGitError(res, err, route, sendBridgeError, cwd);
   }
 }
 
@@ -97,7 +97,7 @@ async function handleRemoteRemove(
     const remotes = await gitRemoteRemove(cwd, name, env);
     res.status(200).json({ v: 1, workspaceCwd: cwd, remotes });
   } catch (err) {
-    sendGitError(res, err, route, sendBridgeError, cwd);
+    await sendGitError(res, err, route, sendBridgeError, cwd);
   }
 }
 

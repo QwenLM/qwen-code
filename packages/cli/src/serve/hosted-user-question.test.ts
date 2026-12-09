@@ -145,6 +145,68 @@ describe('Hosted question protocol', () => {
       hostedQuestions({ questions: [{ ...input.questions[0], extra: true }] }),
     ).toThrow();
   });
+
+  it('canonicalizes option recommended flags and rejects non-boolean values', () => {
+    const withRecommended = hostedQuestions({
+      questions: [
+        {
+          question: 'Which database?',
+          header: 'Database',
+          options: [
+            {
+              label: 'PostgreSQL',
+              description: 'Relational',
+              recommended: true,
+            },
+            {
+              label: 'SQLite',
+              description: 'Embedded',
+              recommended: false,
+            },
+          ],
+        },
+      ],
+    });
+    expect(withRecommended[0]?.options).toEqual([
+      {
+        id: 'q1o1',
+        label: 'PostgreSQL',
+        description: 'Relational',
+        recommended: true,
+      },
+      { id: 'q1o2', label: 'SQLite', description: 'Embedded' },
+    ]);
+    expect(() => assertHostedQuestions(withRecommended)).not.toThrow();
+    expect(() =>
+      hostedQuestions({
+        questions: [
+          {
+            question: 'Which database?',
+            header: 'Database',
+            options: [
+              {
+                label: 'PostgreSQL',
+                description: 'Relational',
+                recommended: 'true',
+              },
+              { label: 'SQLite', description: 'Embedded' },
+            ],
+          },
+        ],
+      }),
+    ).toThrow();
+    expect(() =>
+      assertHostedQuestions([
+        {
+          ...withRecommended[0]!,
+          options: [
+            { ...withRecommended[0]!.options[0]!, recommended: false },
+            withRecommended[0]!.options[1]!,
+          ],
+        },
+      ]),
+    ).toThrow();
+  });
 });
 
 const scenarios: Array<{
