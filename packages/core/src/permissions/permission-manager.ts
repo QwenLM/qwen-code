@@ -33,6 +33,7 @@ import {
 } from '../utils/shellAstParser.js';
 import {
   getShellConfiguration,
+  hasShellSubstitution,
   normalizeMonitorCommand,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -1495,6 +1496,46 @@ export class PermissionManager {
     return this.eagerToolAllowList !== null;
   }
 
+  /** Check whether one rule explicitly covers the entire tool request. */
+  matchesRuleForApproval(
+    rule: PermissionRule,
+    input: PermissionCheckContext,
+  ): boolean {
+    const ctx = this.normalizePermissionContext(input);
+    const { toolName, command, cwd, mcpIdentity } = ctx;
+    if (this.isMcpAllowAmbiguous(rule.toolName, mcpIdentity)) return false;
+
+    const pathCtx: PathMatchContext | undefined =
+      this.config.getProjectRoot && this.config.getCwd
+        ? {
+            projectRoot: this.config.getProjectRoot(),
+            cwd: cwd ?? this.config.getCwd(),
+          }
+        : undefined;
+    if (
+      !SHELL_TOOL_NAMES.has(resolveToolName(toolName)) ||
+      (!rule.specifier && !rule.toolParamMatchers?.length)
+    ) {
+      return this.createRuleMatcher(ctx, pathCtx)(rule);
+    }
+
+    if (
+      !command?.trim() ||
+      // The command splitter uses Bash quoting rules.
+      getShellConfiguration().shell !== 'bash' ||
+      hasShellSubstitution(command) ||
+      (input.command !== undefined &&
+        input.command !== command &&
+        hasShellSubstitution(input.command)) ||
+      this.isPartitionedDataSinkHeredoc(command, cwd)
+    ) {
+      return false;
+    }
+    return splitCommandForRules(command, toolName).every((segment) =>
+      this.createRuleMatcher({ ...ctx, command: segment }, pathCtx)(rule),
+    );
+  }
+
   /**
    * Find the first deny rule that matches the given context.
    * Returns the raw rule string if found, or undefined if no deny rule matches.
@@ -1503,17 +1544,7 @@ export class PermissionManager {
    */
   findMatchingDenyRule(ctx: PermissionCheckContext): string | undefined {
     ctx = this.normalizePermissionContext(ctx);
-    const {
-      toolName,
-      toolAliases,
-      mcpIdentity,
-      command,
-      cwd,
-      filePath,
-      domain,
-      specifier,
-      toolParams,
-    } = ctx;
+    const { toolName, command, cwd } = ctx;
 
     const pathCtx: PathMatchContext | undefined =
       this.config.getProjectRoot && this.config.getCwd
@@ -1549,20 +1580,16 @@ export class PermissionManager {
           ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
           : extractShellOperationsAcrossCommand(command, cwdForOps);
       for (const op of ops) {
-        const opMatchArgs = [
-          op.virtualTool,
-          undefined,
-          op.filePath,
-          op.domain,
+        const matches = this.createRuleMatcher(
+          {
+            toolName: op.virtualTool,
+            filePath: op.filePath,
+            domain: op.domain,
+          },
           pathCtx,
-          undefined,
-        ] as const;
+        );
         for (const rule of denyRules) {
-          if (
-            matchesRule(rule, ...opMatchArgs, undefined, undefined, 'canonical')
-          ) {
-            return rule.raw;
-          }
+          if (matches(rule, true)) return rule.raw;
         }
       }
     }
@@ -1617,21 +1644,9 @@ export class PermissionManager {
     }
 
     // ── Single-context match ─────────────────────────────────────────────
-    const matchArgs = [
-      toolName,
-      command,
-      filePath,
-      domain,
-      pathCtx,
-      specifier,
-      toolParams,
-      toolAliases,
-    ] as const;
-
+    const matches = this.createRuleMatcher(ctx, pathCtx);
     for (const rule of denyRules) {
-      if (matchesRule(rule, ...matchArgs, 'canonical', mcpIdentity, true)) {
-        return rule.raw;
-      }
+      if (matches(rule, true)) return rule.raw;
     }
     return undefined;
   }

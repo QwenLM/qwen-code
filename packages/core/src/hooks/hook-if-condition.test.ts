@@ -76,6 +76,50 @@ describe('hookIfMatches', () => {
     );
   });
 
+  it.each([
+    ['read_file', 'file_path', 'Read(notes/**)'],
+    ['zoom_image', 'file_path', 'Read(notes/**)'],
+    ['edit', 'file_path', 'Edit(notes/**)'],
+    ['write_file', 'file_path', 'Edit(notes/**)'],
+    ['notebook_edit', 'notebook_path', 'Edit(notes/**)'],
+    ['grep_search', 'path', 'Read(notes/**)'],
+    ['glob', 'path', 'Read(notes/**)'],
+    ['list_directory', 'path', 'Read(notes/**)'],
+  ])(
+    'matches the normalized input path for %s without changing it',
+    (tool, parameter, condition) => {
+      const path = '  /repo/notes/overview.md  ';
+      const input = { [parameter]: path };
+      expect(runs(condition, tool, input)).toBe(true);
+      expect(input[parameter]).toBe(path);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'interprets an escaped space in a file path as the file tools do',
+    () => {
+      expect(
+        runs('Read(Reference Notes/**)', 'read_file', {
+          file_path: String.raw`/repo/Reference\ Notes/index.md`,
+        }),
+      ).toBe(true);
+    },
+  );
+
+  it.each(['glob', 'grep_search', 'list_directory'])(
+    'uses the path selected by %s even when other path fields are present',
+    (tool) => {
+      expect(
+        runs('Read(notes/**)', tool, {
+          path: '  /repo/notes/  ',
+          file_path: '/repo/drafts/overview.md',
+          notebook_path: '/repo/notebooks/overview.ipynb',
+          directory: '/repo/archive',
+        }),
+      ).toBe(true);
+    },
+  );
+
   it('does not match another tool', () => {
     expect(runs('Bash(git *)', 'edit', { file_path: '/repo/a.ts' })).toBe(
       false,
@@ -150,6 +194,9 @@ describe('hookRunsForIf', () => {
     expect(runsOn('Bash(rm *', HookEventName.PreToolUse)).toBe(true);
     expect(runsOn(7, HookEventName.PreToolUse)).toBe(true);
     expect(runsOn('Read)', HookEventName.PreToolUse)).toBe(true);
+    expect(runsOn('mcp__docs__page(index)', HookEventName.PreToolUse)).toBe(
+      true,
+    );
   });
 
   it('applies a rule on tool events and never runs elsewhere', () => {
@@ -176,6 +223,7 @@ describe('hookIfProblem', () => {
     ['(Read)'],
     ['Bash(printf x))'],
     ['Read(notes) || Edit(notes)'],
+    ['mcp__docs__page(index)'],
   ])('rejects %j as invalid', (condition) => {
     expect(hookIfProblem(condition, HookEventName.PreToolUse)).toBe('invalid');
   });
@@ -184,6 +232,7 @@ describe('hookIfProblem', () => {
     'Read',
     'Custom.Tool-Name',
     'mcp__docs__page.*',
+    'mcp__docs__page.*()',
     'Read(notes (2026).md)',
     'Read(notes (draft.md)',
     'Read(notes))',

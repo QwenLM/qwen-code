@@ -136,7 +136,10 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { ToolNames, canonicalToolName } from '../tools/tool-names.js';
 import { AskUserQuestionTool } from '../tools/askUserQuestion.js';
-import { resolveToolName } from '../permissions/rule-parser.js';
+import {
+  getSpecifierKind,
+  resolveToolName,
+} from '../permissions/rule-parser.js';
 import { PLAN_EXIT_APPROVED_LLM_CONTENT_PREFIXES } from '../tools/exitPlanMode.js';
 import { approvedPlanRedactionText } from './llm-chat.js';
 import * as fsSync from 'node:fs';
@@ -6391,9 +6394,12 @@ export class CoreToolScheduler {
     // Hooks see actual filesystem paths, as tool validation does; the tool
     // is still built from the unmodified arguments and normalizes them once.
     const toolInput = structuredClone(reqInfo.args);
+    let pathWasNormalized = false;
     for (const key of PATH_ARG_KEYS) {
-      if (typeof toolInput[key] === 'string') {
-        toolInput[key] = unescapePath(String(toolInput[key]).trim());
+      const original = toolInput[key];
+      if (typeof original === 'string') {
+        toolInput[key] = unescapePath(original.trim());
+        pathWasNormalized ||= toolInput[key] !== original;
       }
     }
     const toolUseId = generateToolUseId();
@@ -6418,6 +6424,12 @@ export class CoreToolScheduler {
                 signal,
                 callId, // Original API call ID (e.g., call_xxx)
                 this.hookOwners.get(callId),
+                pathWasNormalized && getSpecifierKind(canonicalName) === 'path'
+                  ? () => ({
+                      toolName: canonicalName,
+                      toolParams: reqInfo.args,
+                    })
+                  : undefined,
               ),
             ),
           (r) =>

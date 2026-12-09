@@ -1154,9 +1154,11 @@ export class HookRunner {
     signal?: AbortSignal,
     context?: FunctionHookContext,
     shouldRun?: (config: HookConfig, input: HookInput) => boolean,
+    conditionInput?: HookInput,
   ): Promise<HookExecutionResult[]> {
     const results: HookExecutionResult[] = [];
     let currentInput = input;
+    let currentConditionInput = conditionInput;
 
     for (let i = 0; i < hookConfigs.length; i++) {
       // Check if aborted before each hook
@@ -1164,7 +1166,11 @@ export class HookRunner {
         break;
       }
       const config = hookConfigs[i];
-      if (shouldRun && !shouldRun(config, currentInput)) continue;
+      if (
+        shouldRun &&
+        !shouldRun(config, currentConditionInput ?? currentInput)
+      )
+        continue;
       onHookStart?.(config, i);
       const result = await this.executeHook(
         config,
@@ -1182,6 +1188,15 @@ export class HookRunner {
           result.output,
           eventName,
         );
+        // The terminal may have normalized the original paths in the payload.
+        // Apply partial updates to the original arguments for matching.
+        if (currentConditionInput) {
+          currentConditionInput = applyHookOutputToInput(
+            currentConditionInput,
+            result.output,
+            eventName,
+          );
+        }
       }
     }
 

@@ -6,6 +6,7 @@
 
 import { buildPermissionCheckContext } from '../core/permission-helpers.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
+import type { PermissionManagerConfig } from '../permissions/permission-manager.js';
 import {
   parseRule,
   resolveToolName,
@@ -17,7 +18,13 @@ import type {
   PermissionRule,
 } from '../permissions/types.js';
 import { ToolNames } from '../tools/tool-names.js';
-import { HookEventName, type HookConfig } from './types.js';
+import { resolvePath, unescapePath } from '../utils/paths.js';
+import {
+  HookEventName,
+  PermissionRequestHookOutput,
+  type HookConfig,
+  type HookExecutionResult,
+} from './types.js';
 
 const IF_EVENTS: ReadonlySet<string> = new Set([
   HookEventName.PreToolUse,
@@ -32,10 +39,22 @@ const DERIVED_PARAMETERS: ReadonlyMap<string, string> = new Map([
   [ToolNames.AUTOFIX_PR, 'watch'],
 ]);
 
+const FILE_TOOL_PATH_PARAMETERS: ReadonlyMap<string, string> = new Map([
+  [ToolNames.READ_FILE, 'file_path'],
+  [ToolNames.ZOOM_IMAGE, 'file_path'],
+  [ToolNames.EDIT, 'file_path'],
+  [ToolNames.WRITE_FILE, 'file_path'],
+  [ToolNames.NOTEBOOK_EDIT, 'notebook_path'],
+  [ToolNames.GREP, 'path'],
+  [ToolNames.GLOB, 'path'],
+  [ToolNames.LS, 'path'],
+]);
+
 export type HookPermissionContext = Pick<
   PermissionCheckContext,
   'toolAliases' | 'mcpIdentity' | 'toolParams'
->;
+> &
+  Pick<PermissionManagerConfig, 'getToolRegistry'>;
 
 /**
  * Why a hook's `if` keeps it from ever running on `eventName`, or undefined
@@ -58,6 +77,7 @@ function isHookRule(rule: PermissionRule): boolean {
   if (rule.invalid || !rule.toolName || /[\s()&|;,]/.test(rule.toolName)) {
     return false;
   }
+  if (rule.toolName.startsWith('mcp__') && rule.specifier) return false;
   const opening = rule.raw.indexOf('(');
   if (opening === -1) return true;
   if (rule.specifierKind !== 'command') {
@@ -95,6 +115,7 @@ export function hookIfMatches(
   input: { cwd: string; tool_name?: unknown; tool_input?: unknown },
   projectRoot: string,
   permissionContext?: HookPermissionContext,
+  match: 'dispatch' | 'approval' = 'dispatch',
 ): boolean {
   const rule = parseRule(condition);
   if (!IF_EVENTS.has(eventName) || !isHookRule(rule)) return false;
@@ -121,19 +142,30 @@ export function hookIfMatches(
       ? `${rule.toolName}(${knownSpecifiers.join(',')})`
       : rule.toolName;
   }
-  const toolInput =
+  let toolInput =
     effectiveToolParams ??
     (input.tool_input !== null && typeof input.tool_input === 'object'
       ? (input.tool_input as Record<string, unknown>)
       : {});
+  const pathParameter = FILE_TOOL_PATH_PARAMETERS.get(toolName);
+  const toolPath = pathParameter ? toolInput[pathParameter] : undefined;
+  const filePath =
+    typeof toolPath === 'string' &&
+    eventName === HookEventName.PreToolUse &&
+    !effectiveToolParams
+      ? unescapePath(toolPath.trim())
+      : toolPath;
+  if (pathParameter && filePath !== toolPath) {
+    toolInput = { ...toolInput, [pathParameter]: filePath };
+  }
   const matcher = new PermissionManager({
+    getToolRegistry: permissionContext?.getToolRegistry,
     getPermissionsAllow: () => [],
     getPermissionsAsk: () => [],
     getPermissionsDeny: () => [condition],
     getProjectRoot: () => projectRoot,
     getCwd: () => projectRoot,
   });
-  matcher.initialize();
   const ctx = buildPermissionCheckContext(
     input.tool_name,
     toolInput,
@@ -141,6 +173,18 @@ export function hookIfMatches(
     permissionContext?.toolAliases,
     permissionContext?.mcpIdentity,
   );
+  if (pathParameter) {
+    ctx.cwd = undefined;
+    ctx.filePath =
+      typeof filePath !== 'string'
+        ? undefined
+        : pathParameter === 'path'
+          ? resolvePath(projectRoot, filePath)
+          : filePath;
+  }
+  if (match === 'approval') return matcher.matchesRuleForApproval(rule, ctx);
+
+  matcher.initialize();
   if (matcher.findMatchingDenyRule(ctx) !== undefined) return true;
   // Rules do not look inside command substitutions, so a hook that a
   // substitution might concern runs rather than being skipped.
@@ -149,6 +193,54 @@ export function hookIfMatches(
     toolMatchesRuleToolName(rule.toolName, toolName) &&
     /\$\(|`/.test(ctx.command ?? '')
   );
+}
+
+export function restrictPermissionRequestApprovals(
+  results: HookExecutionResult[],
+  matches: (condition: string) => boolean,
+): HookExecutionResult[] {
+  const decisions = results.map(
+    ({ output }) =>
+      output && new PermissionRequestHookOutput(output).getPermissionDecision(),
+  );
+  // The conditions were checked against the original request. Aggregation can
+  // take a replacement from one hook and the approval from another.
+  const hasReplacement = decisions.some(
+    (decision) => decision?.updatedInput !== undefined,
+  );
+  return results.map((result, index) => {
+    const { hookConfig, output } = result;
+    const decision = decisions[index];
+    if (
+      !('if' in hookConfig) ||
+      hookConfig.if === undefined ||
+      hookConfig.if === '' ||
+      !decision ||
+      decision.behavior === 'deny' ||
+      !output?.hookSpecificOutput
+    ) {
+      return result;
+    }
+    const hookSpecificOutput = { ...output.hookSpecificOutput };
+    if (decision.behavior === 'allow') {
+      if (
+        !hasReplacement &&
+        typeof hookConfig.if === 'string' &&
+        matches(hookConfig.if)
+      ) {
+        return result;
+      }
+      delete hookSpecificOutput['decision'];
+    } else {
+      // Unrecognized decisions can carry metadata that another hook's allow
+      // would otherwise cause the caller to apply.
+      const decisionWithoutUpdates = { ...decision };
+      delete decisionWithoutUpdates.updatedInput;
+      delete decisionWithoutUpdates.updatedPermissions;
+      hookSpecificOutput['decision'] = decisionWithoutUpdates;
+    }
+    return { ...result, output: { ...output, hookSpecificOutput } };
+  });
 }
 
 /** Whether a hook runs for the event input once its `if`, if any, is read. */

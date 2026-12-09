@@ -251,9 +251,8 @@ it.each(['read_file', 'run_shell_command'])(
         ? { toolName, filePath }
         : { toolName, command: `cat "${filePath}"` };
     };
-    const deny = makePm({
-      permissionsDeny: ['Read(./skills/fixture/private.txt)'],
-    });
+    const sourceRule = 'Read(./skills/fixture/private.txt)';
+    const deny = makePm({ permissionsDeny: [sourceRule] });
     const ask = makePm({
       permissionsAsk: ['Read(./skills/fixture/review.txt)'],
     });
@@ -286,6 +285,12 @@ it.each(['read_file', 'run_shell_command'])(
         await expect(
           evaluatePermissionRules(deny, 'allow', request('private.txt')),
         ).resolves.toEqual({ finalPermission: 'deny', pmForcedAsk: false });
+        expect(deny.findMatchingDenyRule(request('private.txt'))).toBe(
+          sourceRule,
+        );
+        expect(
+          deny.findMatchingDenyRule(request('public.txt')),
+        ).toBeUndefined();
         await expect(
           evaluatePermissionRules(ask, 'allow', request('review.txt')),
         ).resolves.toEqual({ finalPermission: 'ask', pmForcedAsk: true });

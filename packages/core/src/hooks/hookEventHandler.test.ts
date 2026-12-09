@@ -4,8 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeEach,
+  afterEach,
+  type Mock,
+} from 'vitest';
 import { HookEventHandler } from './hookEventHandler.js';
+import { HookAggregator as RealHookAggregator } from './hookAggregator.js';
 import { HookRunner as RealHookRunner } from './hookRunner.js';
 import { MessageBus } from '../confirmation-bus/message-bus.js';
 import { MessageBusType } from '../confirmation-bus/types.js';
@@ -22,6 +31,7 @@ import {
   PostCompactTrigger,
   NotificationType,
   HookPhase,
+  PermissionRequestHookOutput,
 } from './types.js';
 import type { MessagesProvider, StopFailureErrorType } from './types.js';
 import type { Config } from '../config/config.js';
@@ -33,12 +43,18 @@ import type {
   SessionHooksManager,
   SessionHookEntry,
 } from './index.js';
-import type { HookConfig, HookOutput, PermissionSuggestion } from './types.js';
-import type { HookExecutionResult } from './types.js';
+import type {
+  HookConfig,
+  HookExecutionResult,
+  HookOutput,
+  PermissionRequestDecision,
+  PermissionSuggestion,
+} from './types.js';
 import { logHookCall } from '../telemetry/loggers.js';
 import { runWithAgentContext } from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { promptIdContext } from '../utils/promptIdContext.js';
+import * as shellUtils from '../utils/shell-utils.js';
 import { normalizeToolNameForProvider } from '../utils/tool-name-utils.js';
 
 // Mock the telemetry loggers module
@@ -905,7 +921,14 @@ describe('HookEventHandler', () => {
 
     beforeEach(() => {
       Object.assign(mockConfig, { getProjectRoot: () => '/test/cwd' });
+      vi.spyOn(shellUtils, 'getShellConfiguration').mockReturnValue({
+        executable: 'bash',
+        argsPrefix: ['-c'],
+        shell: 'bash',
+      });
     });
+
+    afterEach(() => vi.restoreAllMocks());
 
     it('runs only the registry and session hooks whose if matches', async () => {
       const rm = guard('Bash(rm *)', 'rm.sh');
@@ -951,7 +974,7 @@ describe('HookEventHandler', () => {
       const rewrite = commandHook('rewrite');
       const oldPath = guard('Read(drafts/**)', 'old-path');
       const newPath = guard('Read(docs/**)', 'new-path');
-      const updatedInput = { file_path: '/test/cwd/docs/today.md' };
+      const updatedInput = { file_path: '  /test/cwd/docs/today.md  ' };
       const runner = new RealHookRunner();
       const execute = vi
         .spyOn(runner, 'executeHook')
@@ -989,6 +1012,62 @@ describe('HookEventHandler', () => {
         tool_input: updatedInput,
       });
     });
+
+    it.skipIf(process.platform === 'win32')(
+      'matches the original terminal path until a sequential hook replaces it',
+      async () => {
+        const toolInput = {
+          file_path: String.raw`/test/cwd/Notebook\ Notes/today.md`,
+        };
+        const originalArgs = {
+          file_path: String.raw`/test/cwd/Notebook\\ Notes/today.md`,
+        };
+        const addOffset = commandHook('set-offset');
+        const samePath = guard('Read(Notebook/ Notes/**)', 'same-path');
+        const replace = commandHook('replace-input');
+        const newPath = guard('Read(Notebook Notes/**)', 'replacement-path');
+        const runner = new RealHookRunner();
+        const execute = vi
+          .spyOn(runner, 'executeHook')
+          .mockImplementation(async (hookConfig, eventName) => ({
+            hookConfig,
+            eventName,
+            success: true,
+            duration: 0,
+            ...(hookConfig === addOffset && {
+              output: { hookSpecificOutput: { tool_input: { offset: 2 } } },
+            }),
+            ...(hookConfig === replace && {
+              output: { hookSpecificOutput: { updatedInput: toolInput } },
+            }),
+          }));
+        arrange([addOffset, samePath, replace, newPath], { sequential: true });
+
+        await createHandler(mockConfig, runner).firePreToolUseEvent(
+          'read_file',
+          toolInput,
+          'toolu_123',
+          PermissionMode.Default,
+          undefined,
+          undefined,
+          undefined,
+          () => ({ toolName: 'read_file', toolParams: originalArgs }),
+        );
+
+        expect(execute.mock.calls.map(([config]) => config)).toEqual([
+          addOffset,
+          samePath,
+          replace,
+          newPath,
+        ]);
+        expect(execute.mock.calls[1]?.[2]).toMatchObject({
+          tool_input: { ...toolInput, offset: 2 },
+        });
+        expect(execute.mock.calls[3]?.[2]).toMatchObject({
+          tool_input: toolInput,
+        });
+      },
+    );
 
     it('matches a registered MCP permission alias on a tool event', async () => {
       const alias = 'mcp__manuals__page.read';
@@ -1039,6 +1118,135 @@ describe('HookEventHandler', () => {
       expect(inputOf<{ tool_input: unknown }>().tool_input).toEqual({
         name: 'index',
       });
+    });
+
+    const simulatePermissionDecisions = async (
+      command: string,
+      decisions: Array<[HookConfig, Partial<PermissionRequestDecision>]>,
+    ) => {
+      const hooks = decisions.map(([hookConfig]) => hookConfig);
+      const eventName = HookEventName.PermissionRequest;
+      const aggregator = new RealHookAggregator();
+      arrange(hooks, {
+        aggregated: null,
+        results: decisions.map(([hookConfig, decision]) => ({
+          hookConfig,
+          eventName,
+          success: true,
+          duration: 0,
+          output: { hookSpecificOutput: { decision } },
+        })),
+      });
+      vi.mocked(mockHookAggregator.aggregateResults).mockImplementation(
+        (results, event) => aggregator.aggregateResults(results, event),
+      );
+
+      const result = await hookEventHandler.firePermissionRequestEvent(
+        'run_shell_command',
+        { command },
+        PermissionMode.Default,
+      );
+
+      expectRan(hooks, eventName);
+      return new PermissionRequestHookOutput(
+        result.finalOutput ?? {},
+      ).getPermissionDecision();
+    };
+
+    it('accepts a conditional approval only when every shell segment matches', async () => {
+      const hook = guard('Bash(git *)');
+      const allow = { behavior: 'allow' } as const;
+      expect(
+        await simulatePermissionDecisions('git status && git log', [
+          [hook, allow],
+        ]),
+      ).toEqual(allow);
+      expect(
+        await simulatePermissionDecisions('git status && pwd', [[hook, allow]]),
+      ).toBeUndefined();
+    });
+
+    it('keeps a conditional denial even if only one shell segment matches', async () => {
+      const deny = {
+        behavior: 'deny',
+        message: 'Review this request',
+      } as const;
+      expect(
+        await simulatePermissionDecisions('git status && pwd', [
+          [guard('Bash(git *)'), deny],
+        ]),
+      ).toEqual(deny);
+    });
+
+    it('ignores a shell approval when a substitution prevents checking the command', async () => {
+      vi.spyOn(shellUtils, 'hasShellSubstitution').mockReturnValue(true);
+      expect(
+        await simulatePermissionDecisions('git status', [
+          [guard('Bash(git *)'), { behavior: 'allow' }],
+        ]),
+      ).toBeUndefined();
+    });
+
+    it('does not approve a shell pattern when the shell uses different quoting rules', async () => {
+      vi.mocked(shellUtils.getShellConfiguration).mockReturnValue({
+        executable: 'cmd.exe',
+        argsPrefix: ['/d', '/s', '/c'],
+        shell: 'cmd',
+      });
+      const allow = { behavior: 'allow' } as const;
+      expect(
+        await simulatePermissionDecisions('git status', [
+          [guard('Bash(git *)'), allow],
+        ]),
+      ).toBeUndefined();
+      expect(
+        await simulatePermissionDecisions('git status', [
+          [guard('Bash'), allow],
+        ]),
+      ).toEqual(allow);
+    });
+
+    it('runs an invalid condition and ignores the unconfirmed approval', async () => {
+      expect(
+        await simulatePermissionDecisions('git status', [
+          [guard('Bash(git *'), { behavior: 'allow' }],
+        ]),
+      ).toBeUndefined();
+    });
+
+    it.each(['allow', undefined] as const)(
+      'keeps permission updates from an unconfirmed hook (%s) out of another approval',
+      async (behavior) => {
+        expect(
+          await simulatePermissionDecisions('git status && pwd', [
+            [commandHook(), { behavior: 'allow' }],
+            [
+              guard('Bash(git *)'),
+              {
+                behavior,
+                updatedPermissions: [{ type: 'toolAlwaysAllow', tool: 'Bash' }],
+              },
+            ],
+          ]),
+        ).toEqual({ behavior: 'allow' });
+      },
+    );
+
+    it('keeps a scoped approval from applying to a replacement input', async () => {
+      const hook = guard('Bash(git *)');
+      const replacement = {
+        behavior: 'allow',
+        updatedInput: { command: 'git log' },
+      } as const;
+      expect(
+        await simulatePermissionDecisions('git status', [[hook, replacement]]),
+      ).toBeUndefined();
+      expect(
+        await simulatePermissionDecisions('git status', [
+          [hook, { behavior: 'allow' }],
+          [commandHook(), replacement],
+        ]),
+      ).toEqual(replacement);
     });
 
     it('never runs a hook with if on an event without a tool', async () => {

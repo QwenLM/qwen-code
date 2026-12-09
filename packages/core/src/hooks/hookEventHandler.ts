@@ -15,7 +15,9 @@ import type { HookAggregator, AggregatedHookResult } from './hookAggregator.js';
 import type { SessionHooksManager } from './sessionHooksManager.js';
 import { getSkillHookConfigKey } from './registerSkillHooks.js';
 import {
+  hookIfMatches,
   hookRunsForIf,
+  restrictPermissionRequestApprovals,
   type HookPermissionContext,
 } from './hook-if-condition.js';
 import { formatCommandHook, HookEventName, HookType } from './types.js';
@@ -1038,12 +1040,24 @@ export class HookEventHandler {
         this.runtimeId,
         this.config.getSessionId(),
       );
+      const originalPreToolUseContext =
+        eventName === HookEventName.PreToolUse
+          ? getPermissionContext?.()
+          : undefined;
+      const initialConditionInput = originalPreToolUseContext?.toolParams && {
+        ...input,
+        tool_input: originalPreToolUseContext.toolParams,
+      };
       let permissionContext: HookPermissionContext | undefined;
       const matchContext = (toolName: string): HookPermissionContext => {
         if (permissionContext === undefined) {
-          const checked = getPermissionContext?.();
+          const checked =
+            eventName === HookEventName.PreToolUse
+              ? originalPreToolUseContext
+              : getPermissionContext?.();
           const registry = this.config.getToolRegistry?.();
           permissionContext = {
+            getToolRegistry: registry && (() => registry),
             toolAliases:
               checked?.toolAliases ??
               registry?.getPermissionAliases?.(toolName),
@@ -1057,7 +1071,10 @@ export class HookEventHandler {
         }
         return permissionContext;
       };
-      const runsForIf = (config: HookConfig, hookInput: HookInput = input) =>
+      const runsForIf = (
+        config: HookConfig,
+        hookInput: HookInput = initialConditionInput ?? input,
+      ) =>
         hookRunsForIf(
           config,
           eventName,
@@ -1289,6 +1306,7 @@ export class HookEventHandler {
             signal,
             functionContext,
             shouldRun,
+            initialConditionInput,
           )
         : await this.hookRunner.executeHooksParallel(
             allHookConfigs,
@@ -1300,9 +1318,26 @@ export class HookEventHandler {
             functionContext,
           );
 
+      const decisionResults =
+        eventName === HookEventName.PermissionRequest
+          ? restrictPermissionRequestApprovals(
+              results,
+              (condition) =>
+                'tool_name' in input &&
+                typeof input.tool_name === 'string' &&
+                hookIfMatches(
+                  condition,
+                  eventName,
+                  input,
+                  this.config.getProjectRoot(),
+                  matchContext(input.tool_name),
+                  'approval',
+                ),
+            )
+          : results;
       // Aggregate results
       const aggregated = this.hookAggregator.aggregateResults(
-        results,
+        decisionResults,
         eventName,
       );
 
