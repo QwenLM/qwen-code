@@ -144,6 +144,13 @@ const DIST_ALLOWED_ENTRY_PATTERNS = [
 // Emitted into dist/ by prepare-package.js for npm publishing only;
 // standalone archives must not copy them into lib/.
 const DIST_NPM_PACKAGE_ONLY_ENTRIES = new Set(['postinstall.js', 'patches']);
+// The delegated export renderer pair no longer ships. A dist/ left over from a
+// build that still emitted it is stale output, not an unexpected asset: skip it
+// so a dirty working tree does not abort the archive build.
+const DIST_RETIRED_ENTRIES = new Set([
+  'export-transcript-document.js',
+  'export-transcript-document.css',
+]);
 const ROOT_REQUIRED_PATHS = ['README.md', 'LICENSE'];
 
 if (isMainModule()) {
@@ -458,7 +465,8 @@ function copyRuntimeAssets(packageRoot, outDir, runtime) {
       entry === '.DS_Store' ||
       entry === 'node_modules' ||
       (entry === 'opentui-assets' && runtime !== 'bun') ||
-      DIST_NPM_PACKAGE_ONLY_ENTRIES.has(entry)
+      DIST_NPM_PACKAGE_ONLY_ENTRIES.has(entry) ||
+      DIST_RETIRED_ENTRIES.has(entry)
     ) {
       continue;
     }

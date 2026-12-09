@@ -523,6 +523,11 @@ if (
 }
 if (rendererDelegateIdentity) {
   const delegatedVersion = rendererDelegateIdentity.split('+')[0];
+  // Classify the release core, not the exact tag: nightlies of an in-range core
+  // (0.29.7-nightly.…) shipped both assets, while the first core that stopped
+  // shipping them is 0.29.8. The emitted unpkg URL keeps the prerelease because
+  // that is the only version the registry serves, so classifying on the tag would
+  // reject usable nightlies while still accepting the pre-removal cores it names.
   const [major, minor, patch] = delegatedVersion
     .split('-')[0]
     .split('.')

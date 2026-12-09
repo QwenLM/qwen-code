@@ -464,6 +464,11 @@ describe('HTML export formatter', () => {
       schemaOverride: '2',
       delegatedIdentity: '0.29.7+88485ce86a090982',
     },
+    {
+      delegated: true,
+      schemaMaxVersion: 1,
+      delegatedIdentity: '0.23.3+88485ce86a090982',
+    },
   ])(
     'emits schema $schemaMaxVersion when delegated=$delegated and override=$schemaOverride',
     { timeout: 90_000 },
@@ -596,7 +601,11 @@ describe('HTML export formatter', () => {
     },
   );
 
-  it.each(['0.23.2+88485ce86a090982', '0.30.0+88485ce86a090982'])(
+  it.each([
+    '0.23.2+88485ce86a090982',
+    '0.29.8+88485ce86a090982',
+    '0.30.0+88485ce86a090982',
+  ])(
     'rejects delegated identity %s outside the published renderer range',
     async (identity) => {
       const snapshot = await snapshotRendererAssets(templatesDir);
