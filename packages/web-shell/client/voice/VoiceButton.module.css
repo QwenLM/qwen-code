@@ -189,6 +189,7 @@
 }
 
 .collapsedRoot {
+  position: static;
   gap: 2px;
 }
 
@@ -243,14 +244,25 @@
 }
 
 .collapsedRoot .interim {
-  inset-inline-end: -46px;
+  inset-inline-end: auto;
+  right: 0;
   bottom: calc(100% + 10px);
-  max-width: min(360px, calc(100vw - 32px));
+  max-width: min(
+    360px,
+    calc(
+      100vw - max(32px, env(safe-area-inset-left) + env(safe-area-inset-right))
+    )
+  );
 }
 
 .collapsedRoot .collapsedInterim {
   box-sizing: border-box;
-  width: min(360px, calc(100vw - 32px));
+  width: min(
+    360px,
+    calc(
+      100vw - max(32px, env(safe-area-inset-left) + env(safe-area-inset-right))
+    )
+  );
   max-height: min(160px, 28vh);
   padding: 10px 12px;
   border-radius: 12px;
@@ -264,14 +276,19 @@
 
 .reviewCard {
   position: absolute;
-  inset-inline-end: -46px;
+  right: 0;
   bottom: calc(100% + 10px);
   z-index: 120;
   display: flex;
   flex-direction: column;
   gap: 8px;
   box-sizing: border-box;
-  width: min(360px, calc(100vw - 32px));
+  width: min(
+    360px,
+    calc(
+      100vw - max(32px, env(safe-area-inset-left) + env(safe-area-inset-right))
+    )
+  );
   padding: 10px 12px 8px;
   border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
   border-radius: 14px;
@@ -309,7 +326,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 40px;
+  height: 44px;
   border: none;
   cursor: pointer;
   touch-action: manipulation;
@@ -320,7 +337,7 @@
 }
 
 .reviewDiscardBtn {
-  width: 40px;
+  width: 44px;
   padding: 0;
   border-radius: 50%;
   background: transparent;
@@ -334,6 +351,7 @@
 
 .reviewEditBtn {
   gap: 5px;
+  min-width: 44px;
   padding: 0 12px;
   border-radius: 999px;
   background: var(--secondary);
@@ -344,7 +362,7 @@
 }
 
 .reviewSendBtn {
-  width: 40px;
+  width: 44px;
   padding: 0;
   border-radius: 50%;
   background: var(--primary);
@@ -361,6 +379,15 @@
 .reviewSendBtn:focus-visible {
   outline: 2px solid var(--agent-blue-500, #4a9eff);
   outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collapsedSendBtn,
+  .reviewDiscardBtn,
+  .reviewEditBtn,
+  .reviewSendBtn {
+    transition: none;
+  }
 }
 
 @media (max-width: 300px) {

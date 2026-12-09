@@ -3409,7 +3409,7 @@ test('collapsed mobile composer surfaces voice dictation and active Live Voice c
   await installFakeAudioCapture(page);
 
   const streamingLongText =
-    'Please check the collapsed composer diff on line 42, verify that long dictated sentences wrap cleanly onto multiple lines without ellipsis truncation, and confirm the send button stays reachable.';
+    'Please check the collapsed composer diff on line 42, verify that long dictated sentences wrap cleanly onto multiple lines without ellipsis truncation, and confirm the send button stays reachable. Also double-check the scroll container auto-scrolls to the newest words when a multi-paragraph voice prompt exceeds the preview height on mobile screens so the tail remains visible before sending.';
   const batchReviewText =
     'Batch transcript ready to review in place before sending, editing, or discarding without expanding the full input box.';
   const editReviewText = 'Review in full composer before sending';
@@ -3549,8 +3549,21 @@ test('collapsed mobile composer surfaces voice dictation and active Live Voice c
   await expect(interimCard).toContainText(streamingLongText);
   const interimBox = (await interimCard.boundingBox())!;
   expect(interimBox.height).toBeGreaterThan(44);
-  expect(interimBox.x).toBeGreaterThanOrEqual(12);
-  expect(interimBox.x + interimBox.width).toBeLessThanOrEqual(390 - 12);
+  expect(interimBox.x).toBeGreaterThanOrEqual(15);
+  expect(interimBox.x + interimBox.width).toBeLessThanOrEqual(390 - 15);
+  // Overflowing streaming preview must auto-scroll to the newest spoken words (pins M6).
+  const interimScroll = await interimCard.evaluate((el) => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+    scrollTop: el.scrollTop,
+  }));
+  expect(interimScroll.scrollHeight).toBeGreaterThan(
+    interimScroll.clientHeight,
+  );
+  expect(interimScroll.scrollTop).toBeGreaterThan(0);
+  expect(
+    interimScroll.scrollTop + interimScroll.clientHeight,
+  ).toBeGreaterThanOrEqual(interimScroll.scrollHeight - 2);
   await expect(liveTrigger).toBeHidden();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     390,
@@ -3601,13 +3614,31 @@ test('collapsed mobile composer surfaces voice dictation and active Live Voice c
   await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
   const reviewBox = (await reviewCard.boundingBox())!;
   expect(reviewBox.height).toBeGreaterThan(80);
-  expect(reviewBox.x).toBeGreaterThanOrEqual(12);
-  expect(reviewBox.x + reviewBox.width).toBeLessThanOrEqual(390 - 12);
-  await expect(reviewDiscard).toBeVisible();
-  await expect(reviewEdit).toBeVisible();
-  await expect(reviewSend).toBeVisible();
+  expect(reviewBox.x).toBeGreaterThanOrEqual(15);
+  expect(reviewBox.x + reviewBox.width).toBeLessThanOrEqual(390 - 15);
+  for (const action of [reviewDiscard, reviewEdit, reviewSend]) {
+    await expect(action).toBeVisible();
+    const box = (await action.boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+  }
   await page.screenshot({
     path: testInfo.outputPath('collapsed-capsule-390-review.png'),
+  });
+
+  // Verify RTL alignment on the Web Shell root stays strictly inside the
+  // viewport with zero horizontal overflow.
+  await page.evaluate(() => {
+    document.querySelector('[data-web-shell-root]')?.setAttribute('dir', 'rtl');
+  });
+  const rtlReviewBox = (await reviewCard.boundingBox())!;
+  expect(rtlReviewBox.x).toBeGreaterThanOrEqual(15);
+  expect(rtlReviewBox.x + rtlReviewBox.width).toBeLessThanOrEqual(390 - 15);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+  await page.evaluate(() => {
+    document.querySelector('[data-web-shell-root]')?.setAttribute('dir', 'ltr');
   });
 
   // Tap Send on the review card -> submits directly and stays collapsed.

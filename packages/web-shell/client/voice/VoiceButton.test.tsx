@@ -1491,13 +1491,66 @@ describe('VoiceButton', () => {
     renderWith({ collapsed: false, sessionKey: 'session-2' });
     expect(onInsert).not.toHaveBeenCalled();
 
+    // 6) Suppresses the review card while capture is still active (transcribing, kills M2).
+    renderWith({ collapsed: true, sessionKey: 'session-2' });
+    mocks.capture.status = 'transcribing';
+    renderWith({ collapsed: true, sessionKey: 'session-2' });
+    act(() => {
+      mocks.onFinal?.('Arrived while still transcribing');
+    });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+    mocks.capture.status = 'idle';
+    renderWith({ collapsed: true, sessionKey: 'session-2' });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review-text]')
+        ?.textContent,
+    ).toBe('Arrived while still transcribing');
+
+    // 7) Suppresses no-speech feedback while the review card is displayed (kills M11).
+    act(() => {
+      mocks.onFinal?.('');
+    });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review-text]')
+        ?.textContent,
+    ).toBe('Arrived while still transcribing');
+    expect(
+      slot.querySelector('[aria-label="Dismiss voice message"]'),
+    ).toBeNull();
+
+    // 8) Drops a late onFinal belonging to a previous session started in-flight.
+    click(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-discard]',
+      )!,
+    );
+    click(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-trigger]',
+      )!,
+    );
+    mocks.capture.status = 'transcribing';
+    renderWith({ collapsed: true, sessionKey: 'session-2' });
+    renderWith({ collapsed: true, sessionKey: 'session-3' });
+    mocks.capture.status = 'idle';
+    act(() => {
+      mocks.onFinal?.('Late final from session 2');
+    });
+    renderWith({ collapsed: true, sessionKey: 'session-3' });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+    expect(onInsert).not.toHaveBeenCalled();
+
     act(() => root.unmount());
     mounted.pop();
     container.remove();
     slot.remove();
   });
 
-  it('hardens VoiceButton.module.css against iOS Safari long-press text selection and enables multi-line collapsed preview wrapping', () => {
+  it('hardens VoiceButton.module.css against iOS Safari long-press text selection, enforces 44px review targets, and enables RTL-safe multi-line collapsed preview wrapping', () => {
     const css = readFileSync(
       join(dirname(fileURLToPath(import.meta.url)), 'VoiceButton.module.css'),
       'utf8',
@@ -1510,6 +1563,11 @@ describe('VoiceButton', () => {
       expect(block).toContain('-webkit-user-select: none');
       expect(block).toContain('-webkit-touch-callout: none');
     }
+    const collapsedRootBlock =
+      css.match(/\.collapsedRoot\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(collapsedRootBlock).toContain('position: static');
+    const reviewCardBlock = css.match(/\.reviewCard\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(reviewCardBlock).toContain('right: 0');
     const collapsedInterimBlock =
       css.match(/\.collapsedRoot \.collapsedInterim\s*\{[^}]*\}/)?.[0] ?? '';
     expect(collapsedInterimBlock).toContain('white-space: normal');
@@ -1519,5 +1577,10 @@ describe('VoiceButton', () => {
     expect(reviewTextBlock).toContain('white-space: pre-wrap');
     expect(reviewTextBlock).toContain('overflow-wrap: anywhere');
     expect(reviewTextBlock).toContain('overflow-y: auto');
+    const reviewBtnsBlock =
+      css.match(
+        /\.reviewDiscardBtn,\s*\.reviewEditBtn,\s*\.reviewSendBtn\s*\{[^}]*\}/,
+      )?.[0] ?? '';
+    expect(reviewBtnsBlock).toContain('height: 44px');
   });
 });

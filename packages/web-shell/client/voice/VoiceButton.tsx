@@ -133,6 +133,9 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     );
     const isCollapsedRef = useRef(isCollapsed);
     isCollapsedRef.current = isCollapsed;
+    const sessionKeyRef = useRef(sessionKey);
+    sessionKeyRef.current = sessionKey;
+    const captureSessionKeyRef = useRef<string | undefined>(sessionKey);
     const [pendingTranscript, setPendingTranscript] = useState<string | null>(
       null,
     );
@@ -265,6 +268,9 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         ? { ownerKey: target.ownerKey, streamPath: target.streamPath }
         : undefined,
       onFinal: (text) => {
+        if (captureSessionKeyRef.current !== sessionKeyRef.current) {
+          return;
+        }
         const trimmed = text.trim();
         if (trimmed) {
           setHasNoSpeech(false);
@@ -342,8 +348,14 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     const isRecording = status === 'recording';
 
     useEffect(() => {
-      if (isActive) setPendingTranscript(null);
-    }, [isActive]);
+      if (isActive || !voiceEnabled) setPendingTranscript(null);
+    }, [isActive, voiceEnabled]);
+
+    useEffect(() => {
+      if (!isActive) {
+        captureSessionKeyRef.current = sessionKey;
+      }
+    }, [isActive, sessionKey]);
 
     useEffect(() => {
       if (!isCollapsed || status !== 'recording' || !interimText) return;
@@ -466,6 +478,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         abort();
       } else if (!disabled) {
         setHasNoSpeech(false);
+        captureSessionKeyRef.current = sessionKeyRef.current;
         start();
       }
     };
@@ -495,6 +508,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         // Pointer capture is best-effort; release on the button still works.
       }
       setHasNoSpeech(false);
+      captureSessionKeyRef.current = sessionKeyRef.current;
       start();
     };
 
