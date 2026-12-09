@@ -2827,8 +2827,7 @@ export function createServeApp(
     opts.profile === 'hosted-harness'
       ? createHostedHarnessContract(opts.hostedHarnessCapabilityDigest!)
       : undefined;
-  // Ahead of the Hosted routes: they answer before anything mounted below, and
-  // a Hosted turn takes its trace parent from this request span.
+  // Must precede the Hosted routes: a Hosted turn's trace parent is this span.
   app.use(
     daemonTelemetryMiddleware(
       createDaemonTelemetryWorkspaceResolver(
