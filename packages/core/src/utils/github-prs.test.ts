@@ -53,9 +53,11 @@ import {
   fetchGitHubPullRequestView,
   fetchGitHubPullRequestFiles,
   canonicalGhRepoArg,
+  canonicalGhRepoHost,
   fetchGitHubPullRequestCommentActivity,
   fetchPullRequestByReference,
   fetchRemoteWebUrl,
+  ghRepoArgHost,
   isSafeGhRepoArg,
   normalizeRemoteToWebUrl,
   parseGhPrList,
@@ -2662,6 +2664,30 @@ describe('canonicalGhRepoArg', () => {
   it('returns undefined for a hostless or malformed slug', () => {
     expect(canonicalGhRepoArg('o/r')).toBeUndefined();
     expect(canonicalGhRepoArg('o/r/extra/more')).toBeUndefined();
+  });
+});
+
+describe('ghRepoArgHost & canonicalGhRepoHost', () => {
+  it('uses the same endpoint spelling as canonicalGhRepoArg so gate and spawn cannot diverge', () => {
+    // Enterprise www. stays distinct from its apex so an apex trust entry
+    // never authorises a www. endpoint.
+    expect(ghRepoArgHost('www.ghe.corp.example/o/r')).toBe(
+      'www.ghe.corp.example',
+    );
+    expect(ghRepoArgHost('WWW.GHE.Corp.Example:8443/o/r')).toBe(
+      'www.ghe.corp.example:8443',
+    );
+    expect(ghRepoArgHost('ghe.corp.example:443/o/r')).toBe('ghe.corp.example');
+    expect(ghRepoArgHost('WWW.GitHub.com:443/o/r')).toBe('github.com');
+    expect(ghRepoArgHost('www.github.com:8443/o/r')).toBe(
+      'www.github.com:8443',
+    );
+    expect(ghRepoArgHost('o/r')).toBeUndefined();
+  });
+
+  it('refuses to smuggle github.com through userinfo or path components', () => {
+    expect(canonicalGhRepoHost('evil@github.com')).toBe('evil@github.com');
+    expect(canonicalGhRepoHost('github.com/evil')).toBe('github.com/evil');
   });
 });
 

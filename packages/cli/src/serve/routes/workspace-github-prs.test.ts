@@ -845,6 +845,82 @@ describe('workspace GitHub PR routes', () => {
     expect(fetchGitHubPullRequestFilesMock).not.toHaveBeenCalled();
   });
 
+  it('refuses a www-prefixed enterprise slug when only the apex is configured, while allowing exact www. match and www.github.com', async () => {
+    // Gate and spawn must use the exact same endpoint spelling: apex trust
+    // must not authorise a www. enterprise host, and www. trust must not
+    // authorise its apex.
+    fetchGitHubPullRequestFilesMock.mockResolvedValue({
+      kind: 'ok',
+      files: {
+        files: [],
+        hiddenCount: 0,
+        additions: 0,
+        deletions: 0,
+        headSha: '',
+      },
+    });
+    const apexApp = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(apexApp, {
+      workspaceRegistry: registry([
+        runtime('primary', '/work/main', true, {
+          GH_HOST: 'ghe.corp.example',
+          GH_ENTERPRISE_TOKEN: 'sekret',
+        }),
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+
+    const refusedWww = await request(apexApp).get(
+      '/workspaces/primary/github/prs/42/files?repo=www.ghe.corp.example%2Fo%2Fr',
+    );
+    expect(refusedWww.status).toBe(400);
+    expect(refusedWww.body.code).toBe('invalid_pr_reference');
+    expect(fetchGitHubPullRequestFilesMock).not.toHaveBeenCalled();
+
+    const githubWww = await request(apexApp).get(
+      '/workspaces/primary/github/prs/42/files?repo=WWW.GitHub.com%3A443%2Fo%2Fr',
+    );
+    expect(githubWww.status).toBe(200);
+    expect(fetchGitHubPullRequestFilesMock).toHaveBeenCalledWith(
+      '/work/main',
+      42,
+      { GH_HOST: 'ghe.corp.example', GH_ENTERPRISE_TOKEN: 'sekret' },
+      'github.com/o/r',
+    );
+
+    fetchGitHubPullRequestFilesMock.mockClear();
+    const wwwApp = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(wwwApp, {
+      workspaceRegistry: registry([
+        runtime('primary', '/work/main', true, {
+          GH_HOST: 'www.ghe.corp.example',
+          GH_ENTERPRISE_TOKEN: 'sekret',
+        }),
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+
+    const refusedApex = await request(wwwApp).get(
+      '/workspaces/primary/github/prs/42/files?repo=ghe.corp.example%2Fo%2Fr',
+    );
+    expect(refusedApex.status).toBe(400);
+    expect(refusedApex.body.code).toBe('invalid_pr_reference');
+    expect(fetchGitHubPullRequestFilesMock).not.toHaveBeenCalled();
+
+    const allowedWww = await request(wwwApp).get(
+      '/workspaces/primary/github/prs/42/files?repo=www.ghe.corp.example%2Fo%2Fr',
+    );
+    expect(allowedWww.status).toBe(200);
+    expect(fetchGitHubPullRequestFilesMock).toHaveBeenCalledWith(
+      '/work/main',
+      42,
+      { GH_HOST: 'www.ghe.corp.example', GH_ENTERPRISE_TOKEN: 'sekret' },
+      'www.ghe.corp.example/o/r',
+    );
+  });
+
   it.each(['xn--x.localhost:8443/o/r', 'o.example.com:99999/o/r'])(
     'refuses a slug the argv gate accepts but URL rejects: %s',
     async (slug) => {
@@ -1642,6 +1718,8 @@ describe('workspace GitHub PR routes — caching', () => {
         for (const badPortUrl of [
           'https://ghe.env.example:9999/o/r/pull/11',
           'https://ghe.hosts-file.example:9999/o/r/pull/14',
+          'https://www.ghe.hosts-file.example/o/r/pull/12',
+          'https://www.ghe.remote.example/o/r/pull/13',
         ]) {
           const wrongPort = await request(app)
             .get('/workspaces/primary/github/prs/resolve')
