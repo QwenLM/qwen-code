@@ -1610,3 +1610,88 @@ describe('daemonInboundTraceIdCaptureMiddleware', () => {
     expect(tracker.snapshot()).toEqual({ inFlightRequests: 0 });
   });
 });
+
+describe('Hosted Harness telemetry routes', () => {
+  it.each([
+    [
+      'POST',
+      '/session/sess-1/lifecycle',
+      'POST /session/:id/lifecycle',
+      'sess-1',
+    ],
+    [
+      'POST',
+      '/session/sess-1/managed-runtime/continue',
+      'POST /session/:id/managed-runtime/continue',
+      'sess-1',
+    ],
+    [
+      'POST',
+      '/session/sess-1/managed-runtime/cancel',
+      'POST /session/:id/managed-runtime/cancel',
+      'sess-1',
+    ],
+    [
+      'POST',
+      '/session/sess-1/actions/act-42/resolve',
+      'POST /session/:id/actions/:requestId/resolve',
+      'sess-1',
+    ],
+    [
+      'POST',
+      '/session/sess-1/events/push',
+      'POST /session/:id/events/push',
+      'sess-1',
+    ],
+    [
+      'POST',
+      '/session/sess-1/children/operations',
+      'POST /session/:id/children/operations',
+      'sess-1',
+    ],
+    [
+      'POST',
+      '/session/sess-1/automations/operations',
+      'POST /session/:id/automations/operations',
+      'sess-1',
+    ],
+    [
+      'POST',
+      '/session/sess-1/hooks/operations/op-9/cancel',
+      'POST /session/:id/hooks/operations/:operationId/cancel',
+      'sess-1',
+    ],
+    [
+      'GET',
+      '/session/sess-1/mcp/operations/op-9',
+      'GET /session/:id/mcp/operations/:operationId',
+      'sess-1',
+    ],
+    ['POST', '/side-queries', 'POST /side-queries', undefined],
+    [
+      'POST',
+      '/side-queries/q-1/status',
+      'POST /side-queries/:id/status',
+      undefined,
+    ],
+    [
+      'POST',
+      '/side-queries/q-1/cancel',
+      'POST /side-queries/:id/cancel',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/instance:drain',
+      'POST /internal/hosted-harness/v1/instance:drain',
+      undefined,
+    ],
+  ])(
+    'classifies %s %s to low-cardinality template %s',
+    (method, path, expectedRoute, expectedSessionId) => {
+      const resolved = resolveDaemonTelemetryRoute(mockReq(method, path));
+      expect(resolved?.route).toBe(expectedRoute);
+      expect(resolved?.sessionId).toBe(expectedSessionId);
+    },
+  );
+});
