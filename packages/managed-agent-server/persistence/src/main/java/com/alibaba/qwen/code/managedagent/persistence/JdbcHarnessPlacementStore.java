@@ -424,6 +424,15 @@ public class JdbcHarnessPlacementStore
                 tenant, session);
     }
 
+    /**
+     * Drops the demand of a Turn that ended before its submission, so no poller opens the Session for it. The caller
+     * holds the Session row lock. Any other work still waiting for the Session records demand again when it retries.
+     */
+    static void withdrawDemand(JdbcTemplate jdbc, String tenant, String session) {
+        jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL WHERE tenant_id = ? AND session_id = ?"
+                + " AND harness_claim_requested_at IS NOT NULL", tenant, session);
+    }
+
     private Claim reserveClaim(String tenant, String session, Placement expected, String instance, String boot,
             LifecycleClaim lifecycle) {
         identity(instance);
