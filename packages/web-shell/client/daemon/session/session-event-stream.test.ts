@@ -13,6 +13,11 @@ import {
   type SessionConfigSyncMap,
 } from './session-config-sync.js';
 import {
+  DaemonAvailability,
+  registerDaemonAvailability,
+  type DaemonAvailabilityState,
+} from '../availability.js';
+import {
   abortSessionEventStream,
   clearSessionEventStream,
   createInFlightSessionGuard,
@@ -202,6 +207,64 @@ describe('session-event-stream helpers', () => {
     afterEach(() => {
       vi.unstubAllGlobals();
       vi.restoreAllMocks();
+    });
+
+    it('warns on a failed daemon detach only while the daemon is not known to be down', async () => {
+      const baseUrl = 'http://localhost:4170';
+      const token = 'tok-warn-gate';
+      const availability = new DaemonAvailability(
+        baseUrl,
+        token,
+        vi.fn().mockRejectedValue(new Error('detach POST failed')),
+      );
+      const unregister = registerDaemonAvailability(
+        baseUrl,
+        token,
+        availability,
+      );
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const session = {
+        sessionId: 'sess-warn-gate',
+        clientId: 'client-warn-gate',
+      } as unknown as DaemonSessionClient;
+      try {
+        for (const [state, shouldWarn] of [
+          ['available', true],
+          ['unavailable', false],
+          ['connecting', false],
+        ] as const) {
+          warnSpy.mockClear();
+          availability.getSnapshot = () => state as DaemonAvailabilityState;
+          const rejecting = vi
+            .fn()
+            .mockRejectedValue(new Error('detach POST failed'));
+          vi.stubGlobal('fetch', rejecting);
+          detachDaemonSessionBestEffort({
+            session,
+            adapterOwnedSessions: new WeakSet(),
+            baseUrl,
+            token,
+            warnOnFailure: true,
+          });
+          await vi.waitFor(() => {
+            expect(rejecting).toHaveBeenCalled();
+          });
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          if (shouldWarn) {
+            expect(warnSpy).toHaveBeenCalledWith(
+              '[DaemonSessionProvider] detach failed:',
+              expect.any(Error),
+            );
+          } else {
+            expect(warnSpy).not.toHaveBeenCalled();
+          }
+        }
+      } finally {
+        unregister();
+        availability.dispose();
+        warnSpy.mockRestore();
+        vi.unstubAllGlobals();
+      }
     });
 
     it('detaches adapter-owned sessions via session.detach and daemon sessions via POST, both following the caller keepalive intent', async () => {

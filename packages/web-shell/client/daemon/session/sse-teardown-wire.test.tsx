@@ -1760,6 +1760,120 @@ describe('SSE teardown on clearSession, session switch, and pagehide over loopba
     }
   });
 
+  // Witnesses the commit-phase endpoint publish: the session here is born
+  // AFTER the host move, so its creating endpoint must be the committed peer B,
+  // not the mount-time peer A that `createSessionPageHideState` was seeded with.
+  it('releases a session created after a committed host move at the new daemon, not the mount one', async () => {
+    const createdId = 'sess-created-after-move';
+    wireServer = await startTeardownWireServer({
+      token: 'tok-move-a',
+      eventsStatus: 200,
+    });
+    const peerB = await startTeardownWireServer({
+      token: 'tok-move-b',
+      createdSessionId: createdId,
+      eventsStatus: 200,
+      createDelayMs: 400,
+    });
+    globalThis.fetch = createLoopbackFetch();
+
+    // Keep a live probe across the re-render; mountProvider's own probe is a
+    // child and would be dropped by a bare re-render.
+    let liveActions: DaemonSessionActions | undefined;
+    let liveConnection: DaemonConnectionState | undefined;
+    function LiveProbe() {
+      liveActions = useDaemonActions();
+      liveConnection = useDaemonConnection();
+      return null;
+    }
+
+    try {
+      const harness = await mountProvider(wireServer, {
+        sessionId: 'sess-move-a',
+      });
+      await vi.waitFor(
+        () => {
+          expect(harness.getConnection().sessionId).toBe('sess-move-a');
+        },
+        { timeout: 5_000 },
+      );
+
+      await act(async () => {
+        root!.render(
+          <DaemonSessionProvider
+            baseUrl={peerB.baseUrl}
+            token={peerB.token}
+            workspaceCwd={peerB.workspaceCwd}
+            sessionId="sess-move-b"
+            prefetchGitBranch={false}
+            prefetchSkills={false}
+            heartbeatIntervalMs={0}
+          >
+            <LiveProbe />
+          </DaemonSessionProvider>,
+        );
+      });
+      // Let B's attach commit before creating, so the create is born at B.
+      await vi.waitFor(
+        () => {
+          expect(liveConnection?.sessionId).toBe('sess-move-b');
+        },
+        { timeout: 5_000 },
+      );
+
+      let createPromise!: Promise<unknown>;
+      await act(async () => {
+        createPromise = liveActions!
+          .createSession({ keepOnNavigation: true })
+          .catch(() => undefined);
+      });
+      await vi.waitFor(
+        () => {
+          expect(
+            peerB.allRequests.some(
+              (r) =>
+                r.method === 'POST' &&
+                (r.path === '/session' || r.path === '/sessions'),
+            ),
+          ).toBe(true);
+        },
+        { timeout: 5_000 },
+      );
+
+      await act(async () => {
+        window.dispatchEvent(new Event('pagehide'));
+      });
+      await act(async () => {
+        await createPromise;
+      });
+
+      await vi.waitFor(
+        () => {
+          expect(
+            peerB.detaches.filter((d) => d.sessionId === createdId),
+          ).toHaveLength(1);
+        },
+        { timeout: 5_000 },
+      );
+      const createdRelease = peerB.detaches.find(
+        (d) => d.sessionId === createdId,
+      );
+      expect(createdRelease?.authorization).toBe('Bearer tok-move-b');
+      expect(createdRelease?.keepalive).toBe(true);
+      expect(
+        wireServer.detaches.filter((d) => d.sessionId === createdId),
+      ).toHaveLength(0);
+    } finally {
+      if (root) {
+        await act(async () => {
+          root!.unmount();
+        });
+        root = null;
+      }
+      await peerB.close();
+    }
+  });
+
   it('records the discarded switch load release before teardown instead of leaking it to a closed port', async () => {
     wireServer = await startTeardownWireServer({
       eventsStatus: 200,

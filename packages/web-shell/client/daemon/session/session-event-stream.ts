@@ -355,8 +355,8 @@ export function createInFlightSessionGuard(
       detachDaemonSessionBestEffort({
         session: target,
         adapterOwnedSessions,
-        baseUrl: recordedEndpoint?.baseUrl ?? endpoint.baseUrl,
-        token: recordedEndpoint?.token ?? endpoint.token,
+        baseUrl: (recordedEndpoint ?? endpoint).baseUrl,
+        token: (recordedEndpoint ?? endpoint).token,
         warnOnFailure: true,
         keepalive: teardown.pageHidden,
       });
