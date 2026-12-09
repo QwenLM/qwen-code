@@ -14,16 +14,21 @@ import { fileURLToPath } from 'node:url';
 
 import {
   CONTEXT,
+  MAX_COMPARE_DIFF_FILES,
   SIGNAL_WORKFLOW,
   approvers,
+  canonicalDiffHash,
   changesSignal,
+  defaultGh,
   evaluate,
   isExcludedBot,
   parseSignalTitle,
+  preservedApprovers,
   readPermission,
   resolvePrNumber,
   runGate,
   runMergeGroup,
+  staleApprovalReviews,
 } from './approval-gate.mjs';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -1058,6 +1063,7 @@ describe('workflow wiring', () => {
     assert.deepEqual(extractIndentedMap(gateYml, /^permissions:\s*$/), {
       contents: "'read'",
       'pull-requests': "'read'",
+      issues: "'read'",
       statuses: "'write'",
     });
     assert.match(
@@ -1115,5 +1121,536 @@ describe('workflow wiring', () => {
         `${key} must include .github/scripts/approval-gate.test.mjs`,
       );
     }
+  });
+});
+
+describe('canonicalDiffHash & no-op sync approval preservation', () => {
+  const BASE = 'dddddddddddddddddddddddddddddddddddddddd';
+  const makeDiff = ({
+    indexRange = '1111111..2222222',
+    mode = '100644',
+    hunk = '@@ -10,3 +10,3 @@ function greet()',
+    added = '+  return "hi";',
+    extra = '',
+  } = {}) =>
+    [
+      'diff --git a/src/greet.ts b/src/greet.ts',
+      `index ${indexRange} ${mode}`,
+      '--- a/src/greet.ts',
+      '+++ b/src/greet.ts',
+      hunk,
+      ' export function greet() {',
+      '-  return "hello";',
+      added,
+      ' }',
+      extra,
+    ]
+      .filter((line) => line !== '')
+      .join('\n');
+
+  it('normalizes only blob index SHAs and differs on shifted line numbers or any semantic/mode/whitespace edit', () => {
+    const before = canonicalDiffHash(makeDiff(), 1);
+    // The blob index SHA is the only normalization: changing it while the rest
+    // of the diff (including hunk offsets) stays identical must keep the hash.
+    const reindexed = canonicalDiffHash(
+      makeDiff({ indexRange: 'aaaaaaa..bbbbbbb' }),
+      1,
+    );
+    assert.ok(before);
+    assert.equal(reindexed, before);
+
+    // Shifting hunk line numbers is a substantive edit (e.g. relocating the
+    // change into a byte-identical duplicated block), so it must hash
+    // differently and require a fresh approval rather than preserve one.
+    const shifted = canonicalDiffHash(
+      makeDiff({ hunk: '@@ -42,3 +48,3 @@ function greet()' }),
+      1,
+    );
+    assert.ok(shifted);
+    assert.notEqual(shifted, before);
+
+    // Whitespace change, mode change, and function-header change must all differ.
+    assert.notEqual(
+      canonicalDiffHash(makeDiff({ added: '+   return "hi";' }), 1),
+      before,
+    );
+    assert.notEqual(canonicalDiffHash(makeDiff({ mode: '100755' }), 1), before);
+    assert.notEqual(
+      canonicalDiffHash(
+        makeDiff({ hunk: '@@ -10,3 +10,3 @@ function other()' }),
+        1,
+      ),
+      before,
+    );
+  });
+
+  it('fails closed on empty diffs, binary diffs, and file-count mismatches', () => {
+    assert.equal(canonicalDiffHash('', 1), null);
+    assert.equal(canonicalDiffHash(null, 1), null);
+    assert.equal(canonicalDiffHash(makeDiff(), 2), null);
+    assert.equal(
+      canonicalDiffHash(
+        'diff --git a/a.png b/a.png\nindex 111..222 100644\nBinary files a/a.png and b/a.png differ',
+        1,
+      ),
+      null,
+    );
+    assert.equal(
+      canonicalDiffHash(
+        'diff --git a/a.bin b/a.bin\nindex 111..222 100644\nGIT binary patch\nliteral 0',
+        1,
+      ),
+      null,
+    );
+    // A section truncated before its first hunk header must fail closed even
+    // though the section count matches.
+    assert.equal(
+      canonicalDiffHash(
+        [
+          'diff --git a/src/greet.ts b/src/greet.ts',
+          'index 1111111..2222222 100644',
+          '--- a/src/greet.ts',
+          '+++ b/src/greet.ts',
+        ].join('\n'),
+        1,
+      ),
+      null,
+    );
+    // A hunk truncated mid-body must also fail closed: the header declares
+    // 3 old + 3 new lines but only two body lines arrive.
+    assert.equal(
+      canonicalDiffHash(
+        [
+          'diff --git a/src/greet.ts b/src/greet.ts',
+          'index 1111111..2222222 100644',
+          '--- a/src/greet.ts',
+          '+++ b/src/greet.ts',
+          '@@ -10,3 +10,3 @@ function greet()',
+          ' export function greet() {',
+          '-  return "hello";',
+        ].join('\n'),
+        1,
+      ),
+      null,
+    );
+  });
+
+  it('keeps hunk counts so a header count change never hashes equal', () => {
+    const valid = canonicalDiffHash(
+      [
+        'diff --git a/src/f.ts b/src/f.ts',
+        'index 1111111..2222222 100644',
+        '--- a/src/f.ts',
+        '+++ b/src/f.ts',
+        '@@ -1,2 +1,3 @@ f()',
+        ' keep',
+        '+added',
+        ' tail',
+      ].join('\n'),
+      1,
+    );
+    // The same body under a 3/4 header is an incomplete hunk (its header
+    // declares more lines than the body carries) and must fail closed rather
+    // than hash equal to the valid 2/3 form.
+    const incomplete = canonicalDiffHash(
+      [
+        'diff --git a/src/f.ts b/src/f.ts',
+        'index 1111111..2222222 100644',
+        '--- a/src/f.ts',
+        '+++ b/src/f.ts',
+        '@@ -1,3 +1,4 @@ f()',
+        ' keep',
+        '+added',
+        ' tail',
+      ].join('\n'),
+      1,
+    );
+    assert.ok(valid);
+    assert.equal(incomplete, null);
+  });
+
+  it('preserves a multi-file compare diff instead of failing closed', () => {
+    const twoFile = [
+      'diff --git a/src/a.ts b/src/a.ts',
+      'index 1111111..2222222 100644',
+      '--- a/src/a.ts',
+      '+++ b/src/a.ts',
+      '@@ -1,1 +1,1 @@',
+      '-old',
+      '+new',
+      'diff --git a/src/b.ts b/src/b.ts',
+      'index 3333333..4444444 100644',
+      '--- a/src/b.ts',
+      '+++ b/src/b.ts',
+      '@@ -1,1 +1,1 @@',
+      '-old2',
+      '+new2',
+    ].join('\n');
+    assert.ok(canonicalDiffHash(twoFile, 2));
+  });
+
+  it('distinguishes CRLF from LF content line endings', () => {
+    const lf = canonicalDiffHash(makeDiff({ added: '+  return "hi";' }), 1);
+    const crlf = canonicalDiffHash(makeDiff({ added: '+  return "hi";\r' }), 1);
+    assert.ok(lf);
+    assert.ok(crlf);
+    assert.notEqual(lf, crlf);
+  });
+
+  it('strips only the transport newline from raw compare output, preserving a final-line CRLF content byte', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'approval-gate-gh-'));
+    const rawDiff =
+      'diff --git a/src/greet.ts b/src/greet.ts\n' +
+      'index 1111111..2222222 100644\n' +
+      '--- a/src/greet.ts\n' +
+      '+++ b/src/greet.ts\n' +
+      '@@ -1,2 +1,2 @@\n' +
+      '-old\n' +
+      '+new\r\n';
+    const stubScript = join(dir, 'gh-stub.mjs');
+    writeFileSync(
+      stubScript,
+      `process.stdout.write(${JSON.stringify(rawDiff)});\n`,
+    );
+    const shQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+    const ghBin = join(dir, 'gh');
+    writeFileSync(
+      ghBin,
+      `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(stubScript)} "$@"\n`,
+    );
+    chmodSync(ghBin, 0o755);
+
+    const prevPath = process.env.PATH;
+    try {
+      process.env.PATH = `${dir}${delimiter}${prevPath ?? ''}`;
+      const output = defaultGh(
+        [
+          'api',
+          '-H',
+          'Accept: application/vnd.github.v3.diff',
+          'repos/QwenLM/qwen-code/compare/aaaa...bbbb',
+        ],
+        'wf-token',
+      );
+      // Only the transport `\n` is stripped; the CRLF content byte survives
+      // verbatim into the hash, keeping a final-line LF and CRLF distinct.
+      assert.ok(output.endsWith('+new\r'), JSON.stringify(output));
+      assert.ok(!output.endsWith('\n'));
+    } finally {
+      process.env.PATH = prevPath;
+    }
+  });
+
+  it('selects only non-author, non-bot latest APPROVED reviews with valid commit SHA and submitted_at', () => {
+    const reviews = [
+      {
+        ...review('alice', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+      {
+        ...review('bob', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+      {
+        ...review('bob', 'CHANGES_REQUESTED', HEAD),
+        submitted_at: '2026-12-01T10:05:00Z',
+      },
+      {
+        ...review('carol', 'APPROVED', OLD),
+      },
+      {
+        ...review('qwen-code-review-bot', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+      {
+        ...review('author', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+    ];
+    assert.deepEqual(
+      staleApprovalReviews(reviews, HEAD, 'author').map((r) => r.user.login),
+      ['alice'],
+    );
+  });
+
+  function makeSyncFixture({
+    reviews = [],
+    permissions = { alice: 'write' },
+    events = [],
+    diffs = {},
+    changedFiles = 1,
+    files = [{ filename: 'src/greet.ts' }],
+    failEvents = false,
+  } = {}) {
+    const statuses = [];
+    const compareCalls = [];
+    let eventCalls = 0;
+    const gh = (args) => {
+      const endpoint = args.find((a) => a.startsWith('repos/')) ?? '';
+      if (endpoint === 'repos/QwenLM/qwen-code/pulls/123') {
+        return JSON.stringify({
+          state: 'open',
+          head: { sha: HEAD },
+          base: { sha: BASE },
+          user: { login: 'author' },
+          changed_files: changedFiles,
+        });
+      }
+      if (endpoint.startsWith('repos/QwenLM/qwen-code/pulls/123/files')) {
+        return JSON.stringify([files]);
+      }
+      if (endpoint.startsWith('repos/QwenLM/qwen-code/pulls/123/reviews')) {
+        return JSON.stringify([reviews]);
+      }
+      if (endpoint.startsWith('repos/QwenLM/qwen-code/issues/123/events')) {
+        eventCalls += 1;
+        if (failEvents) throw new Error('HTTP 500');
+        return JSON.stringify([events]);
+      }
+      const compareMatch =
+        /^repos\/QwenLM\/qwen-code\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(
+          endpoint,
+        );
+      if (compareMatch) {
+        compareCalls.push(compareMatch[2]);
+        const value = diffs[compareMatch[2]];
+        if (value instanceof Error) throw value;
+        return value ?? '';
+      }
+      const permMatch =
+        /^repos\/QwenLM\/qwen-code\/collaborators\/([^/]+)\/permission$/.exec(
+          endpoint,
+        );
+      if (permMatch) {
+        return permissions[decodeURIComponent(permMatch[1])] ?? 'read';
+      }
+      const statusMatch =
+        /^repos\/QwenLM\/qwen-code\/statuses\/([0-9a-f]{40})$/.exec(endpoint);
+      if (statusMatch) {
+        const state = args.find((a) => a.startsWith('state='))?.slice(6);
+        const description = args
+          .find((a) => a.startsWith('description='))
+          ?.slice(12);
+        statuses.push({ sha: statusMatch[1], state, description });
+        return '{}';
+      }
+      throw new Error(`Unexpected gh endpoint: ${endpoint}`);
+    };
+    return { gh, statuses, compareCalls, getEventCalls: () => eventCalls };
+  }
+
+  it('preserves a write-access approval across a no-op main merge/rebase', () => {
+    const fx = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      events: [
+        { event: 'base_ref_changed', created_at: '2026-12-01T09:00:00Z' },
+      ],
+      diffs: {
+        [HEAD]: makeDiff({ indexRange: 'aaaaaaa..bbbbbbb' }),
+        [OLD]: makeDiff(),
+      },
+    });
+    const res = runGate({
+      repo: 'QwenLM/qwen-code',
+      pr: '123',
+      permissionToken: 'pat',
+      gh: fx.gh,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(res.state, 'success');
+    assert.equal(
+      res.description,
+      '1/1 non-bot approvals (preserved across no-op sync)',
+    );
+    assert.deepEqual(res.counted, ['alice']);
+    assert.equal(fx.statuses.at(-1).state, 'success');
+  });
+
+  it('rejects preservation when the diff changed, base was retargeted after approval, events fail, compare fails, or changed_files exceeds cap', () => {
+    // 1. Diff actually changed (even by one space)
+    const edited = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      diffs: {
+        [HEAD]: makeDiff({ added: '+  return "hi ";' }),
+        [OLD]: makeDiff(),
+      },
+    });
+    assert.equal(
+      runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        permissionToken: 'pat',
+        gh: edited.gh,
+        sleep: () => {},
+        log: () => {},
+      }).state,
+      'pending',
+    );
+
+    // 2. Hunk line numbers shifted (relocation into an identical block) -> fail closed
+    const relocated = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      diffs: {
+        [HEAD]: makeDiff({ hunk: '@@ -30,3 +30,3 @@ function greet()' }),
+        [OLD]: makeDiff(),
+      },
+    });
+    assert.equal(
+      runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        permissionToken: 'pat',
+        gh: relocated.gh,
+        sleep: () => {},
+        log: () => {},
+      }).state,
+      'pending',
+    );
+
+    // 3. Base branch retargeted after approval
+    const retargeted = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      events: [
+        { event: 'base_ref_changed', created_at: '2026-12-01T10:00:00Z' },
+      ],
+      diffs: { [HEAD]: makeDiff(), [OLD]: makeDiff() },
+    });
+    assert.equal(
+      runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        permissionToken: 'pat',
+        gh: retargeted.gh,
+        sleep: () => {},
+        log: () => {},
+      }).state,
+      'pending',
+    );
+    assert.equal(retargeted.compareCalls.length, 0);
+
+    // 4. Issue events API fails -> fail closed without crashing runGate
+    const eventsFailed = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      failEvents: true,
+      diffs: { [HEAD]: makeDiff(), [OLD]: makeDiff() },
+    });
+    assert.equal(
+      runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        permissionToken: 'pat',
+        gh: eventsFailed.gh,
+        sleep: () => {},
+        log: () => {},
+      }).state,
+      'pending',
+    );
+
+    // 5. Compare returns HTTP 406 (diff too large) -> fail closed without retrying
+    const tooLargeErr = new Error('HTTP 406 Not Acceptable');
+    const compare406 = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      diffs: { [HEAD]: tooLargeErr, [OLD]: makeDiff() },
+    });
+    let sleepCalls = 0;
+    assert.equal(
+      runGate({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        permissionToken: 'pat',
+        gh: compare406.gh,
+        sleep: () => {
+          sleepCalls += 1;
+        },
+        log: () => {},
+      }).state,
+      'pending',
+    );
+    assert.equal(compare406.compareCalls.length, 1);
+    assert.equal(sleepCalls, 0);
+
+    // 6. changed_files exceeds MAX_COMPARE_DIFF_FILES
+    assert.deepEqual(
+      preservedApprovers({
+        repo: 'QwenLM/qwen-code',
+        pr: '123',
+        pull: {
+          head: { sha: HEAD },
+          base: { sha: BASE },
+          user: { login: 'author' },
+          changed_files: MAX_COMPARE_DIFF_FILES + 1,
+        },
+        reviews: [
+          {
+            ...review('alice', 'APPROVED', OLD),
+            submitted_at: '2026-12-01T10:00:00Z',
+          },
+        ],
+        permissionToken: 'pat',
+        gh: () => {
+          throw new Error('must not call gh above file cap');
+        },
+      }),
+      [],
+    );
+  });
+
+  it('skips compare and events API calls when a current-head approval already satisfies the gate', () => {
+    const fx = makeSyncFixture({
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T09:00:00Z',
+        },
+        {
+          ...review('bob', 'APPROVED', HEAD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      permissions: { alice: 'write', bob: 'write' },
+    });
+    const res = runGate({
+      repo: 'QwenLM/qwen-code',
+      pr: '123',
+      permissionToken: 'pat',
+      gh: fx.gh,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(res.state, 'success');
+    assert.equal(res.description, '1/1 non-bot approvals');
+    assert.equal(fx.compareCalls.length, 0);
+    assert.equal(fx.getEventCalls(), 0);
   });
 });
