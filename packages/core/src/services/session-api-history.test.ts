@@ -30,9 +30,13 @@ import {
   getLastApiPromptRecoveryBlock,
   markApiHistoryPrompt,
   cloneApiHistory,
+  SessionApiHistoryAccumulator,
 } from './session-api-history.js';
 import { composePostCompactHistory } from './postCompactAttachments.js';
-import { microcompactHistory } from './microcompaction/microcompact.js';
+import {
+  collectMicrocompactionEdits,
+  microcompactHistory,
+} from './microcompaction/microcompact.js';
 import {
   InMemoryImagePayloadStore,
   replaceImagePayloadsInPlace,
@@ -70,6 +74,62 @@ describe('compressed recovery boundaries', () => {
   const pending = (text: string): Content => ({
     role: 'user',
     parts: [{ text }],
+  });
+
+  it('replays microcompaction without replacing pending records or duplicate media', () => {
+    const attachment = { inlineData: { mimeType: 'image/png', data: 'YQ==' } };
+    const toolResult = (id: string): Content => ({
+      role: 'user',
+      parts: [
+        {
+          functionResponse: { id, name: 'read_file', response: { output: id } },
+        },
+      ],
+    });
+    const history: Content[] = [
+      { role: 'user', parts: [attachment] },
+      toolResult('old output'),
+      { role: 'user', parts: [{ ...attachment }] },
+      toolResult('recent output'),
+    ];
+    const compacted = microcompactHistory(
+      history,
+      null,
+      { toolResultsNumToKeep: 1 },
+      { force: true },
+    ).history;
+    const edits = collectMicrocompactionEdits(history, compacted);
+    expect(edits.map(({ kind }) => kind)).toEqual(['media', 'tool']);
+
+    const original = checkpoint(history);
+    const sourceBeforeRestore = JSON.stringify(original);
+    const pendingInput: ChatRecord = {
+      ...original,
+      uuid: 'pending',
+      parentUuid: original.uuid,
+      type: 'user',
+      subtype: undefined,
+      message: { role: 'user', parts: [{ ...attachment }] },
+      systemPayload: undefined,
+    };
+    const replayed = buildApiHistoryFromConversation({
+      messages: [
+        original,
+        pendingInput,
+        {
+          ...original,
+          uuid: 'microcompaction',
+          parentUuid: pendingInput.uuid,
+          subtype: 'microcompaction',
+          systemPayload: { edits },
+        },
+      ],
+    });
+    expect(JSON.parse(JSON.stringify(replayed))).toEqual([
+      ...compacted,
+      pendingInput.message,
+    ]);
+    expect(JSON.stringify(original)).toBe(sourceBeforeRestore);
   });
 
   it.each([false, true])(
@@ -983,6 +1043,72 @@ describe('trailingSystemNotifications provenance signal', () => {
     const built = buildSessionHistoryFromConversation({ messages });
     expect(built.apiHistory).toHaveLength(1);
     expect(built.trailingSystemNotifications).toBe(0);
+  });
+
+  it('recovers notifications still awaiting delivery when history is compressed', () => {
+    const pending = (taskId: string): ChatRecord => ({
+      ...notificationRecord(taskId),
+      notificationAwaitingDelivery: true,
+      systemPayload: {
+        displayText: taskId,
+        backgroundTask: { taskId, kind: 'agent', status: 'completed' },
+      },
+    });
+    const delivered = (taskId: string): ChatRecord => ({
+      ...base,
+      uuid: 'delivery',
+      parentUuid: null,
+      type: 'system',
+      subtype: 'background_notification_delivery',
+      systemPayload: { taskId },
+    });
+    const summary = { role: 'model', parts: [{ text: 'Summary' }] };
+    const compression: ChatRecord = {
+      ...base,
+      uuid: 'compression',
+      parentUuid: null,
+      type: 'system',
+      subtype: 'chat_compression',
+      systemPayload: {
+        info: {
+          originalTokenCount: 100,
+          newTokenCount: 50,
+          compressionStatus: CompressionStatus.COMPRESSED,
+        },
+        compressedHistory: [summary],
+      },
+    };
+    const messages = [
+      pending('delivered-before-compression'),
+      delivered('delivered-before-compression'),
+      pending('delivered-after-compression'),
+      pending('before-compression'),
+      compression,
+      delivered('delivered-after-compression'),
+      pending('still-pending'),
+    ];
+    const history = new SessionApiHistoryAccumulator({
+      recoverPendingNotifications: true,
+    });
+    for (const record of messages) history.add(record);
+
+    expect(history.getPendingBackgroundNotificationTaskIds()).toEqual([
+      'before-compression',
+      'still-pending',
+    ]);
+    expect(history.finishSession()).toEqual({
+      apiHistory: [
+        summary,
+        notificationRecord('delivered-after-compression').message,
+        notificationRecord('before-compression').message,
+        notificationRecord('still-pending').message,
+      ],
+      trailingSystemNotifications: 3,
+    });
+    expect(buildApiHistoryFromConversation({ messages })).toEqual([
+      summary,
+      notificationRecord('still-pending').message,
+    ]);
   });
 
   it('makes recovery keep an envelope-shaped real prompt and trim a cold notification', () => {

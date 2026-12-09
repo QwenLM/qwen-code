@@ -4,36 +4,43 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  forEachPrunedTranscriptLine,
   resetSessionScannerCacheForTesting,
   resolveSessionScanner,
   setSessionScannerExecFileForTesting,
+  type RustPrunedTranscriptHashMeta,
   type SessionScannerExecFile,
 } from './session-scanner.js';
 import {
   buildPrefixChunkStateFromRustHash,
   buildVerifiedPrefixFromRustUpgrade,
   computePrefixChunkRoot,
+  MAX_JS_MIDSTATE_DELTA_BYTES,
   parseSha256Midstate,
   PREFIX_CHUNK_SIZE,
   PREFIX_HASH_CHUNK_BYTES,
   PrefixChunkAccumulator,
+  reconstructPrefixChunkStateFromDigest,
   serializeSha256Midstate,
   setRustTranscriptHashOutcomeForTest,
   Sha256Incremental,
+  shouldAvoidPureJsMidstateDelta,
+  toPrefixChunkDigest,
+  TranscriptDeltaHasher,
   tryRunRustTranscriptIndexPass,
+  updateHashFromRange,
+  verifyByteIsNewline,
   verifyIncrementalBasePrefix,
+  verifyPrefixChunkRoot,
   verifyPrefixSha256,
 } from './session-transcript-prefix-hash.js';
-import {
-  forEachPrunedTranscriptLine,
-  type RustPrunedTranscriptHashMeta,
-} from './session-scanner.js';
 
 const hasScanner = Boolean(resolveSessionScanner());
 
@@ -669,5 +676,338 @@ describe('session-transcript-prefix-hash', () => {
       ),
     ).rejects.toThrow('mid-stream-abort');
     expect(chunksSeen).toBe(1);
+  });
+
+  it('bounds pure-JS midstate delta hashing via shouldAvoidPureJsMidstateDelta (size cap and base/delta ratio)', () => {
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '');
+    expect(
+      shouldAvoidPureJsMidstateDelta(MAX_JS_MIDSTATE_DELTA_BYTES - 1, 1024),
+    ).toBe(false);
+    expect(
+      shouldAvoidPureJsMidstateDelta(
+        MAX_JS_MIDSTATE_DELTA_BYTES,
+        MAX_JS_MIDSTATE_DELTA_BYTES * 16,
+      ),
+    ).toBe(true);
+    // R1-1: When base > 16 * delta (e.g., 900 MiB base + 2 MiB append), keep
+    // O(delta) midstate instead of paying an O(base) native re-read.
+    expect(
+      shouldAvoidPureJsMidstateDelta(
+        MAX_JS_MIDSTATE_DELTA_BYTES,
+        MAX_JS_MIDSTATE_DELTA_BYTES * 16 + 1,
+      ),
+    ).toBe(false);
+
+    // Lower threshold tightens the cap proportionally
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '16384');
+    expect(shouldAvoidPureJsMidstateDelta(16383, 16384)).toBe(false);
+    expect(shouldAvoidPureJsMidstateDelta(16384, 16384)).toBe(true);
+    expect(shouldAvoidPureJsMidstateDelta(16384, 16384 * 17)).toBe(false);
+
+    // Higher threshold never relaxes the cap above MAX_JS_MIDSTATE_DELTA_BYTES
+    vi.stubEnv(
+      'QWEN_TRANSCRIPT_INDEX_MIN_BYTES',
+      String(MAX_JS_MIDSTATE_DELTA_BYTES * 10),
+    );
+    expect(
+      shouldAvoidPureJsMidstateDelta(MAX_JS_MIDSTATE_DELTA_BYTES - 1, 1024),
+    ).toBe(false);
+    expect(
+      shouldAvoidPureJsMidstateDelta(
+        MAX_JS_MIDSTATE_DELTA_BYTES,
+        MAX_JS_MIDSTATE_DELTA_BYTES,
+      ),
+    ).toBe(true);
+  });
+
+  it('reads exact byte ranges in updateHashFromRange and honors mid-stream AbortSignal and truncation', async () => {
+    const file = path.join(tempDir, 'range.jsonl');
+    const partA = Buffer.alloc(PREFIX_HASH_CHUNK_BYTES + 17, 0x41);
+    const partB = Buffer.alloc(PREFIX_HASH_CHUNK_BYTES * 2 + 33, 0x42);
+    const full = Buffer.concat([partA, partB]);
+    fs.writeFileSync(file, full);
+
+    const h = crypto.createHash('sha256').update(partA);
+    expect(await updateHashFromRange(file, partA.length, full.length, h)).toBe(
+      true,
+    );
+    expect(h.digest('hex')).toBe(
+      crypto.createHash('sha256').update(full).digest('hex'),
+    );
+
+    // Empty/inverted range succeeds without reading
+    const hEmpty = crypto.createHash('sha256');
+    expect(await updateHashFromRange(file, 100, 100, hEmpty)).toBe(true);
+    expect(await updateHashFromRange(file, 100, 50, hEmpty)).toBe(true);
+
+    // Beyond EOF returns false (short read)
+    const hShort = crypto.createHash('sha256');
+    expect(
+      await updateHashFromRange(file, partA.length, full.length + 1, hShort),
+    ).toBe(false);
+
+    // Mid-stream cancellation stops after chunk 1
+    const ctrl = new AbortController();
+    let seen = 0;
+    const hAbort = crypto.createHash('sha256');
+    await expect(
+      updateHashFromRange(
+        file,
+        0,
+        full.length,
+        hAbort,
+        ctrl.signal,
+        async () => {
+          seen += 1;
+          if (seen === 1) ctrl.abort(new Error('range-aborted'));
+        },
+      ),
+    ).rejects.toThrow('range-aborted');
+    expect(seen).toBe(1);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses symlinks, directories, and FIFOs without hanging across all JS prefix-hash readers',
+    async () => {
+      const realFile = path.join(tempDir, 'real.jsonl');
+      const content = Buffer.from('{"uuid":"safe-1"}\n', 'utf8');
+      fs.writeFileSync(realFile, content);
+      const realSha = crypto.createHash('sha256').update(content).digest('hex');
+
+      expect(await verifyByteIsNewline(realFile, content.length - 1)).toBe(
+        true,
+      );
+
+      const symlinkPath = path.join(tempDir, 'sym.jsonl');
+      fs.symlinkSync(realFile, symlinkPath);
+      const danglingPath = path.join(tempDir, 'dangling.jsonl');
+      fs.symlinkSync(path.join(tempDir, 'missing.jsonl'), danglingPath);
+      const dirPath = path.join(tempDir, 'dir.jsonl');
+      fs.mkdirSync(dirPath);
+      const fifoPath = path.join(tempDir, 'pipe.fifo');
+      execFileSync('mkfifo', [fifoPath]);
+
+      for (const hostile of [symlinkPath, danglingPath, dirPath, fifoPath]) {
+        expect(await verifyByteIsNewline(hostile, content.length - 1)).toBe(
+          false,
+        );
+        expect(
+          await verifyPrefixSha256(hostile, content.length, realSha),
+        ).toBeUndefined();
+        expect(
+          await updateHashFromRange(
+            hostile,
+            0,
+            content.length,
+            crypto.createHash('sha256'),
+          ),
+        ).toBe(false);
+        vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+        vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', String(1024 * 1024));
+        expect(
+          await verifyIncrementalBasePrefix({
+            filePath: hostile,
+            baseSize: content.length,
+            expectedSha256: realSha,
+            preferMidstate: true,
+          }),
+        ).toBeUndefined();
+      }
+    },
+  );
+
+  it('verifies one-way PrefixChunkDigest via Rust Mode A and JS fallback, reconstructs tailMidstate with chunkRoot cross-check, and extends chunk_only cleanly', async () => {
+    const file = path.join(tempDir, 'chunk-digest.jsonl');
+    const chunkSize = 1024;
+    const baseLines = Array.from({ length: 40 }, (_, i) =>
+      JSON.stringify({
+        uuid: `b-${i}`,
+        parentUuid: i === 0 ? null : `b-${i - 1}`,
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        timestamp: '2026-12-09T00:00:00.000Z',
+        type: 'user',
+        message: {
+          role: 'user',
+          parts: [{ text: `payload-${i}-${'x'.repeat(80)}` }],
+        },
+      }),
+    );
+    const baseBuf = Buffer.from(`${baseLines.join('\n')}\n`, 'utf8');
+    expect(baseBuf.length).toBeGreaterThan(chunkSize * 3);
+    fs.writeFileSync(file, baseBuf);
+
+    const acc = PrefixChunkAccumulator.create(chunkSize);
+    acc.update(baseBuf);
+    const fullChunkState = acc.finalizeState();
+    const digest = toPrefixChunkDigest(fullChunkState);
+
+    // Direct tail reconstruction matches the exact tailMidstate.
+    const reconstructed = await reconstructPrefixChunkStateFromDigest(
+      file,
+      digest,
+    );
+    expect(reconstructed).toEqual(fullChunkState);
+
+    // JS fallback verifyPrefixChunkRoot matches fullChunkState and detects tamper.
+    const verifiedJs = await verifyPrefixChunkRoot(
+      file,
+      baseBuf.length,
+      chunkSize,
+      digest.chunkRoot,
+    );
+    expect(verifiedJs).toEqual(fullChunkState);
+    expect(
+      await verifyPrefixChunkRoot(
+        file,
+        baseBuf.length,
+        chunkSize,
+        '0'.repeat(64),
+      ),
+    ).toBeUndefined();
+
+    // verifyIncrementalBasePrefix with chunkDigest only (no linearMidstate, no sha256)
+    // produces kind='chunk_only' on BOTH JS fallback and Rust Mode A!
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+    const verifiedChunkOnlyJs = await verifyIncrementalBasePrefix({
+      filePath: file,
+      baseSize: baseBuf.length,
+      expectedSha256: '',
+      chunkDigest: digest,
+    });
+    expect(verifiedChunkOnlyJs?.kind).toBe('chunk_only');
+    if (verifiedChunkOnlyJs?.kind === 'chunk_only') {
+      expect(verifiedChunkOnlyJs.chunkState).toEqual(fullChunkState);
+    }
+
+    // Append delta and extend via TranscriptDeltaHasher(chunk_only).
+    const deltaBuf = Buffer.from(
+      `${JSON.stringify({
+        uuid: 'b-40',
+        parentUuid: 'b-39',
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        timestamp: '2026-12-09T00:01:00.000Z',
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'delta reply' }] },
+      })}\n`,
+      'utf8',
+    );
+    fs.appendFileSync(file, deltaBuf);
+    const totalBuf = Buffer.concat([baseBuf, deltaBuf]);
+    const expectedAcc = PrefixChunkAccumulator.create(chunkSize);
+    expectedAcc.update(totalBuf);
+    const expectedState = expectedAcc.finalizeState();
+
+    const stepper = new TranscriptDeltaHasher(verifiedChunkOnlyJs);
+    stepper.update(deltaBuf);
+    const stepped = stepper.finalize();
+    expect(stepped.prefixSha256).toBe('');
+    expect(stepped.chunkState).toEqual(expectedState);
+
+    if (hasScanner) {
+      // Rust Mode A (--expected-chunk-root) on chunkDigest only (no linearMidstate).
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1024');
+      const verifiedRust = await verifyIncrementalBasePrefix({
+        filePath: file,
+        baseSize: baseBuf.length,
+        expectedSha256: '',
+        chunkDigest: digest,
+      });
+      expect(verifiedRust?.kind).toBe('chunk_only');
+      if (verifiedRust?.kind === 'chunk_only') {
+        expect(verifiedRust.chunkState).toEqual(fullChunkState);
+      }
+
+      // Rust single-pass incremental prune-transcript with chunk_only base!
+      const bigDeltaBuf = Buffer.from(
+        `${Array.from({ length: 12 }, (_, i) =>
+          JSON.stringify({
+            uuid: `d-${i}`,
+            parentUuid: i === 0 ? 'b-40' : `d-${i - 1}`,
+            sessionId: '11111111-1111-4111-8111-111111111111',
+            timestamp: '2026-12-09T00:02:00.000Z',
+            type: 'user',
+            message: {
+              role: 'user',
+              parts: [{ text: `big-${i}-${'y'.repeat(120)}` }],
+            },
+          }),
+        ).join('\n')}\n`,
+        'utf8',
+      );
+      fs.appendFileSync(file, bigDeltaBuf);
+      const finalSize = totalBuf.length + bigDeltaBuf.length;
+      const expectedFinalAcc = PrefixChunkAccumulator.create(chunkSize);
+      expectedFinalAcc.update(Buffer.concat([totalBuf, bigDeltaBuf]));
+      const rustPass = await tryRunRustTranscriptIndexPass({
+        filePath: file,
+        scanStartOffset: totalBuf.length,
+        snapshotSize: finalSize,
+        maxLineBytes: 1024 * 1024,
+        verifiedBase: { kind: 'chunk_only', chunkState: expectedState },
+        verifySnapshotStable: async () => true,
+        afterUnit: async () => {},
+        onLine: () => {},
+      });
+      expect(rustPass).toBeDefined();
+      expect(rustPass!.prefixSha256).toBe('');
+      expect(rustPass!.chunkState).toEqual(expectedFinalAcc.finalizeState());
+    }
+
+    // Tampering a single byte in the tail chunk fails reconstructPrefixChunkStateFromDigest.
+    const tamperedBuf = Buffer.from(baseBuf);
+    tamperedBuf[tamperedBuf.length - 5] ^= 0x01;
+    fs.writeFileSync(file, tamperedBuf);
+    expect(
+      await reconstructPrefixChunkStateFromDigest(file, digest),
+    ).toBeUndefined();
+  });
+
+  it('reconstructs and verifies exact chunk-boundary (tailLength === 0) digests and rejects non-newline-terminated aligned prefixes', async () => {
+    const chunkSize = 1024;
+    const alignedSize = chunkSize * 4;
+    const alignedBuf = Buffer.alloc(alignedSize, 0x61);
+    alignedBuf[alignedSize - 1] = 0x0a;
+    const alignedFile = path.join(tempDir, 'aligned-boundary.jsonl');
+    fs.writeFileSync(alignedFile, alignedBuf);
+
+    const acc = PrefixChunkAccumulator.create(chunkSize);
+    acc.update(alignedBuf);
+    const expectedState = acc.finalizeState();
+    expect(expectedState.tailMidstate.totalLength).toBe(0);
+    const digest = toPrefixChunkDigest(expectedState);
+
+    const reconstructed = await reconstructPrefixChunkStateFromDigest(
+      alignedFile,
+      digest,
+    );
+    expect(reconstructed).toEqual(expectedState);
+
+    const verified = await verifyPrefixChunkRoot(
+      alignedFile,
+      alignedSize,
+      chunkSize,
+      digest.chunkRoot,
+    );
+    expect(verified).toEqual(expectedState);
+
+    // Exact chunk-aligned file whose final byte is NOT 0x0a must be rejected.
+    const badAlignedBuf = Buffer.alloc(alignedSize, 0x62);
+    const badAlignedFile = path.join(tempDir, 'aligned-no-nl.jsonl');
+    fs.writeFileSync(badAlignedFile, badAlignedBuf);
+    const badAcc = PrefixChunkAccumulator.create(chunkSize);
+    badAcc.update(badAlignedBuf);
+    const badDigest = toPrefixChunkDigest(badAcc.finalizeState());
+    expect(
+      await reconstructPrefixChunkStateFromDigest(badAlignedFile, badDigest),
+    ).toBeUndefined();
+    expect(
+      await verifyPrefixChunkRoot(
+        badAlignedFile,
+        alignedSize,
+        chunkSize,
+        badDigest.chunkRoot,
+      ),
+    ).toBeUndefined();
   });
 });

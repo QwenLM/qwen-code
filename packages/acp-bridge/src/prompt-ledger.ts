@@ -9,14 +9,16 @@ import {
   closeSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readSync,
   statSync,
   type Stats,
 } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
-import { openNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
+import {
+  openNoFollow,
+  readRangeAsync,
+} from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 
 /**
  * Per-session append-only ledger of prompt terminal outcomes.
@@ -166,7 +168,7 @@ function coercePromptLedgerRecord(
   };
 }
 
-/** Options for {@link readPromptLedgerRecords}. */
+/** Options for {@link readPromptLedgerRecordsAsync}. */
 export interface ReadPromptLedgerOptions {
   /**
    * Read at most this many trailing bytes instead of the whole file. The
@@ -176,13 +178,17 @@ export interface ReadPromptLedgerOptions {
    * entire ledger of a long session.
    */
   tailBytes?: number;
-}
-
-/** Options for {@link readPromptLedgerRecordsAsync}. */
-export interface ReadPromptLedgerAsyncOptions extends ReadPromptLedgerOptions {
+  /**
+   * Fail closed with `code: 'EFBIG'` when the ledger exceeds this many bytes
+   * instead of allocating an unbounded whole-file buffer. Checked both before
+   * reading and while reading so concurrent growth cannot bypass the ceiling.
+   */
+  maxBytes?: number;
   /** Optional signal to cancel an in-progress async read. */
   signal?: AbortSignal;
 }
+
+const BOUNDED_READ_CHUNK_BYTES = 64 * 1024;
 
 function createNonRegularLedgerError(
   filePath: string,
@@ -194,6 +200,19 @@ function createNonRegularLedgerError(
       : `Prompt ledger path is not a regular file: ${filePath}`,
   ) as NodeJS.ErrnoException;
   error.code = isDirectory ? 'EISDIR' : 'EINVAL';
+  error.path = filePath;
+  return error;
+}
+
+function createOversizedLedgerError(
+  filePath: string,
+  size: number,
+  maxBytes: number,
+): NodeJS.ErrnoException {
+  const error = new Error(
+    `Prompt ledger exceeds maxBytes (${size} > ${maxBytes}): ${filePath}`,
+  ) as NodeJS.ErrnoException;
+  error.code = 'EFBIG';
   error.path = filePath;
   return error;
 }
@@ -220,65 +239,23 @@ function parsePromptLedgerContents(
 }
 
 /**
- * Read all records in file order. A torn tail (crash mid-append) or any
- * malformed line is dropped rather than fatal: the ledger is advisory
- * evidence, and reconciliation treats "unreadable" the same as "absent"
- * (fail-closed). Only ENOENT maps to an empty ledger; other I/O errors
- * propagate to the caller.
+ * Read all records in file order asynchronously without blocking the Node.js
+ * event loop, refusing symlinks and non-regular files (such as FIFOs or
+ * directories). A torn tail (crash mid-append) or any malformed line is
+ * dropped rather than fatal: the ledger is advisory evidence, and
+ * reconciliation treats "unreadable" the same as "absent" (fail-closed). Only
+ * ENOENT maps to an empty ledger; other I/O errors propagate to the caller.
  *
  * With `options.tailBytes`, files larger than the window are read from the
  * tail only; the first line inside the window is always dropped because the
  * window start may fall mid-line.
- */
-export function readPromptLedgerRecords(
-  filePath: string,
-  options?: ReadPromptLedgerOptions,
-): PromptLedgerRecord[] {
-  let contents: string;
-  let dropFirstLine = false;
-  try {
-    const tailBytes = options?.tailBytes;
-    if (tailBytes === undefined) {
-      contents = readFileSync(filePath, 'utf8');
-    } else {
-      const size = statSync(filePath).size;
-      if (size <= tailBytes) {
-        contents = readFileSync(filePath, 'utf8');
-      } else {
-        const fd = openSync(filePath, 'r');
-        try {
-          const buffer = Buffer.alloc(tailBytes);
-          const bytesRead = readSync(
-            fd,
-            buffer,
-            0,
-            tailBytes,
-            size - tailBytes,
-          );
-          // A UTF-8 sequence torn at the window start is replaced with
-          // U+FFFD by toString; that torn first line is dropped below anyway.
-          contents = buffer.subarray(0, bytesRead).toString('utf8');
-          dropFirstLine = true;
-        } finally {
-          closeSync(fd);
-        }
-      }
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw error;
-  }
-  return parsePromptLedgerContents(contents, dropFirstLine);
-}
-
-/**
- * Async variant of {@link readPromptLedgerRecords} for daemon request paths.
- * Refuses symlinks and non-regular files (such as FIFOs or directories)
- * without blocking the Node.js event loop.
+ *
+ * With `options.maxBytes`, files exceeding the ceiling fail closed with
+ * `code: 'EFBIG'` without allocating more than `maxBytes + 1` bytes.
  */
 export async function readPromptLedgerRecordsAsync(
   filePath: string,
-  options?: ReadPromptLedgerAsyncOptions,
+  options?: ReadPromptLedgerOptions,
 ): Promise<PromptLedgerRecord[]> {
   const signal = options?.signal;
   signal?.throwIfAborted();
@@ -292,31 +269,65 @@ export async function readPromptLedgerRecordsAsync(
       throw createNonRegularLedgerError(filePath, stat.isDirectory());
     }
     signal?.throwIfAborted();
+    const maxBytes = options?.maxBytes;
+    if (maxBytes !== undefined && stat.size > maxBytes) {
+      throw createOversizedLedgerError(filePath, stat.size, maxBytes);
+    }
     if (stat.size === 0) return [];
 
     const tailBytes = options?.tailBytes;
-    if (tailBytes === undefined || stat.size <= tailBytes) {
+    if (tailBytes !== undefined && stat.size > tailBytes) {
+      const start = stat.size - tailBytes;
+      const buffer = Buffer.alloc(tailBytes);
+      const totalRead = await readRangeAsync(
+        handle,
+        buffer,
+        tailBytes,
+        start,
+        signal,
+      );
+      // A UTF-8 sequence torn at the window start is replaced with
+      // U+FFFD by toString; that torn first line is dropped below anyway.
+      contents = buffer.subarray(0, totalRead).toString('utf8');
+      dropFirstLine = true;
+    } else if (maxBytes !== undefined) {
+      const limit = maxBytes + 1;
+      const chunks: Buffer[] = [];
+      let total = 0;
+      while (total < limit) {
+        const remaining = limit - total;
+        const chunkSize =
+          total === 0
+            ? Math.min(Math.max(stat.size + 1, 1), remaining)
+            : Math.min(BOUNDED_READ_CHUNK_BYTES, remaining);
+        const chunk = Buffer.allocUnsafe(chunkSize);
+        const bytesRead = await readRangeAsync(
+          handle,
+          chunk,
+          chunkSize,
+          total,
+          signal,
+        );
+        if (bytesRead === 0) break;
+        total += bytesRead;
+        if (total > maxBytes) {
+          throw createOversizedLedgerError(filePath, total, maxBytes);
+        }
+        chunks.push(
+          bytesRead === chunkSize ? chunk : chunk.subarray(0, bytesRead),
+        );
+        if (bytesRead < chunkSize) break;
+      }
+      contents =
+        chunks.length === 0
+          ? ''
+          : chunks.length === 1
+            ? chunks[0]!.toString('utf8')
+            : Buffer.concat(chunks, total).toString('utf8');
+    } else {
       contents = await handle.readFile(
         signal ? { encoding: 'utf8', signal } : 'utf8',
       );
-    } else {
-      const start = stat.size - tailBytes;
-      const buffer = Buffer.alloc(tailBytes);
-      let totalRead = 0;
-      while (totalRead < tailBytes) {
-        signal?.throwIfAborted();
-        const { bytesRead } = await handle.read(
-          buffer,
-          totalRead,
-          tailBytes - totalRead,
-          start + totalRead,
-        );
-        if (bytesRead === 0) break;
-        totalRead += bytesRead;
-      }
-      signal?.throwIfAborted();
-      contents = buffer.subarray(0, totalRead).toString('utf8');
-      dropFirstLine = true;
     }
   } catch (error) {
     signal?.throwIfAborted();

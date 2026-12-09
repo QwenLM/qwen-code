@@ -481,7 +481,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   },
   session_shell_command: {
     standing: 'managed',
-    evidence: 'tool:run_shell_command',
+    evidence: 'surface:SESSION_USER_SHELL',
   },
   mcp_workspace_pool: NO_MANAGED_EQUIVALENT('no Managed MCP pool'),
   mcp_pool_restart: NO_MANAGED_EQUIVALENT('no Managed MCP pool'),
@@ -604,6 +604,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'Managed packages use a separate Session-pinned lifecycle contract',
   ),
   extension_git_credentials: NO_MANAGED_EQUIVALENT(
+    'Managed packages use a separate Session-pinned lifecycle contract',
+  ),
+  local_extension_atomic_update_v1: NO_MANAGED_EQUIVALENT(
     'Managed packages use a separate Session-pinned lifecycle contract',
   ),
   extension_local_path_install: NO_MANAGED_EQUIVALENT(
