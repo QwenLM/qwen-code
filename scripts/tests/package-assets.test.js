@@ -41,7 +41,7 @@ import {
   NATIVE_PLATFORM_SPECS,
   NATIVE_VENDOR_TOOLS,
 } from '../release-packages.mjs';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 
 const realReadFileSync = fs.readFileSync;
 const realReaddirSync = fs.readdirSync;

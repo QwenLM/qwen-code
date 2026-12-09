@@ -3841,6 +3841,92 @@ describe('createDaemonSessionActions', () => {
     expect(getConnection().sessionId).toBe('session-c');
   });
 
+  it.each(['attach', 'model update'])(
+    'keeps preparation on the created client when navigation interrupts %s',
+    async (step) => {
+      const session = createMockSession('new-session');
+      session.client.setSessionApprovalMode.mockImplementationOnce(
+        async () => ({
+          sessionId: session.sessionId,
+          mode: 'plan',
+          previous: 'default',
+          persisted: false,
+        }),
+      );
+      const model = createDeferred<void>();
+      const setModel = vi.fn(() => model.promise);
+      const setApprovalMode = vi.fn();
+      const setReasoningEffort = vi.fn();
+      const { actions, pendingSessionLoadRef, getConnection } =
+        createActionsHarness({
+          createDetachedSession: vi.fn(
+            async () => session as unknown as DaemonSessionClient,
+          ),
+        });
+      const preparing = createAndAttachSessionForPrompt({
+        sessionActions: {
+          ...actions,
+          setModel,
+          setApprovalMode,
+          setReasoningEffort,
+        },
+        modelId: 'selected-model',
+        modeId: 'default',
+        planMode: true,
+        reasoningEffort: 'high',
+        getCurrentSessionId: () => getConnection().sessionId,
+        retainAttachedSession: () => true,
+      });
+      await vi.waitFor(() =>
+        expect(pendingSessionLoadRef.current?.mode).toBe('attach'),
+      );
+      if (step === 'model update') {
+        pendingSessionLoadRef.current?.resolve();
+        await vi.waitFor(() =>
+          expect(setModel).toHaveBeenCalledExactlyOnceWith('selected-model'),
+        );
+      }
+
+      const switched = actions.loadSession('previous-session');
+      const detachedWhilePreparing = session.detach.mock.calls.length;
+      pendingSessionLoadRef.current?.resolve();
+      await switched;
+      model.resolve();
+      const result = await preparing;
+
+      expect(detachedWhilePreparing).toBe(0);
+      expect(result.detachedSession).toBe(session);
+      if (step === 'attach') {
+        expect(session.setModel).toHaveBeenCalledExactlyOnceWith(
+          'selected-model',
+        );
+        expect(setModel).not.toHaveBeenCalled();
+      } else {
+        expect(session.setModel).not.toHaveBeenCalled();
+      }
+      expect(
+        session.client.setSessionApprovalMode,
+      ).toHaveBeenCalledExactlyOnceWith(session.sessionId, 'default', {
+        clientId: session.clientId,
+        planMode: true,
+      });
+      expect(session.setConfigOption).toHaveBeenCalledExactlyOnceWith(
+        'reasoning_effort',
+        'high',
+        { persistIfUnset: true },
+      );
+      expect(setApprovalMode).not.toHaveBeenCalled();
+      expect(setReasoningEffort).not.toHaveBeenCalled();
+      await actions.sendDetachedPrompt(
+        result.detachedSession!,
+        'first question',
+      );
+      expect(session.submitPrompt).toHaveBeenCalledOnce();
+      expect(session.detach).toHaveBeenCalledOnce();
+      expect(getConnection().sessionId).toBe('previous-session');
+    },
+  );
+
   it('detaches the client when detached admission fails', async () => {
     const session = createMockSession('session-b');
     session.submitPrompt.mockRejectedValue(new Error('admission failed'));
@@ -6860,6 +6946,41 @@ describe('createDaemonSessionActions', () => {
     });
   });
 
+  it('does not inline attachments when any upload reports a missing session', async () => {
+    const session = createMockSession('session-a');
+    const missing = new DaemonHttpError(
+      404,
+      { code: 'session_not_found', sessionId: 'session-a' },
+      'Session is not loaded',
+    );
+    session.uploadAttachment
+      .mockRejectedValueOnce(new DaemonHttpError(404, undefined, 'Not found'))
+      .mockRejectedValueOnce(missing);
+    const { actions } = createActionsHarness({
+      session,
+      connection: {
+        status: 'connected',
+        workspaceCwd: '/workspace',
+        capabilities: {
+          v: 1,
+          mode: 'http-bridge',
+          features: ['session_attachments'],
+          modelServices: [],
+        },
+      },
+    });
+
+    await expect(
+      actions.submitPrompt('look', {
+        images: [
+          { data: 'AQID', mimeType: 'image/png' },
+          { data: 'BAUG', mimeType: 'image/png' },
+        ],
+      }),
+    ).rejects.toBe(missing);
+    expect(session.submitPrompt).not.toHaveBeenCalled();
+  });
+
   it('does not submit empty files when attachment upload is unsupported', async () => {
     const session = createMockSession('session-a');
     const { actions } = createActionsHarness({
@@ -7150,6 +7271,7 @@ describe('createDaemonSessionActions', () => {
 
     const prompt = actions.sendPrompt('look', {
       images: [{ data: 'AQID', mimeType: 'image/png' }],
+      keepOnNavigation: true,
     });
     await vi.waitFor(() => expect(session.uploadAttachment).toHaveBeenCalled());
     await actions.cancel();
@@ -7165,6 +7287,107 @@ describe('createDaemonSessionActions', () => {
     expect(store.appendLocalUserMessage).toHaveBeenCalled();
     expect(session.submitPrompt).not.toHaveBeenCalled();
   });
+
+  it.each(['another session', 'the original session', 'a new draft'])(
+    'retains a first-prompt client when navigating to %s during upload',
+    async (destination) => {
+      const upload = createDeferred<{
+        type: 'image';
+        attachmentId: string;
+        mimeType: string;
+        size: number;
+      }>();
+      const admission = createDeferred<{ promptId: string }>();
+      const session = createMockSession('session-a');
+      session.uploadAttachment.mockReturnValueOnce(upload.promise);
+      session.submitPrompt.mockReturnValueOnce(admission.promise);
+      const {
+        actions,
+        getConnection,
+        pendingSessionLoadRef,
+        sessionRef,
+        store,
+      } = createActionsHarness({
+        session,
+        connection: {
+          status: 'connected',
+          sessionId: 'session-a',
+          workspaceCwd: '/workspace',
+          capabilities: {
+            v: 1,
+            mode: 'http-bridge',
+            features: ['session_attachments'],
+            modelServices: [],
+          },
+        },
+      });
+      const onAdmitted = vi.fn();
+      const sent = actions.sendPrompt('first question', {
+        images: [{ data: 'AQID', mimeType: 'image/png' }],
+        idempotencyKey: 'first-send',
+        keepOnNavigation: true,
+        onAdmitted,
+      });
+      await vi.waitFor(() =>
+        expect(session.uploadAttachment).toHaveBeenCalled(),
+      );
+
+      const openingDraft = destination === 'a new draft';
+      const returnsToSource = destination === 'the original session';
+      const switched = openingDraft
+        ? actions.clearSession({ preserveFirstPrompt: true })
+        : actions.loadSession('session-b');
+      const detachedDuringUpload = session.detach.mock.calls.length;
+      if (!openingDraft) {
+        sessionRef.current = createMockSession(
+          'session-b',
+        ) as unknown as DaemonSessionClient;
+        pendingSessionLoadRef.current?.resolve();
+      }
+      await switched;
+      const returnLoad = returnsToSource
+        ? actions.loadSession('session-a', { workspaceCwd: '/workspace' })
+        : undefined;
+      upload.resolve({
+        type: 'image',
+        attachmentId: 'first-image',
+        mimeType: 'image/png',
+        size: 3,
+      });
+      await vi.waitFor(() =>
+        expect(session.submitPrompt).toHaveBeenCalledOnce(),
+      );
+      const detachedBeforeAdmission = session.detach.mock.calls.length;
+      admission.resolve({ promptId: 'admitted-first' });
+      await sent;
+      if (returnLoad) {
+        expect(session.detach).not.toHaveBeenCalled();
+        sessionRef.current = createMockSession(
+          'session-a',
+        ) as unknown as DaemonSessionClient;
+        pendingSessionLoadRef.current?.resolve();
+        await returnLoad;
+      }
+
+      expect(detachedDuringUpload).toBe(0);
+      expect(detachedBeforeAdmission).toBe(0);
+      expect(onAdmitted).toHaveBeenCalledExactlyOnceWith({
+        promptId: 'admitted-first',
+      });
+      expect(session.submitPrompt.mock.calls[0]?.[0]).toMatchObject({
+        idempotencyKey: 'first-send',
+        prompt: [
+          { type: 'text', text: 'first question' },
+          { type: 'image', attachmentId: 'first-image' },
+        ],
+      });
+      expect(session.detach).toHaveBeenCalledTimes(returnsToSource ? 0 : 1);
+      expect(getConnection().sessionId).toBe(
+        openingDraft ? undefined : returnsToSource ? 'session-a' : 'session-b',
+      );
+      expect(store.appendLocalUserMessage).not.toHaveBeenCalled();
+    },
+  );
 
   it('removes uploaded attachments when an admitted pending prompt is removed', async () => {
     const controller = new AbortController();
@@ -10298,6 +10521,58 @@ describe('Workflow mode actions', () => {
 });
 
 describe('sendPrompt idempotent admission auto-retry', () => {
+  it.each([503, 409])(
+    'settles first prompt admission after navigating away and receiving HTTP %s',
+    async (status) => {
+      const error = new DaemonHttpError(status, undefined, 'admission failed');
+      const admission = createDeferred<{ promptId: string }>();
+      const session = createMockSession('session-a');
+      session.submitPrompt.mockReturnValueOnce(admission.promise);
+      const addNotice = vi.fn();
+      const { actions } = createActionsHarness({ session, addNotice });
+      const onAdmitted = vi.fn();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const sent = actions
+          .sendPrompt('first question', {
+            idempotencyKey: 'first-send',
+            keepOnNavigation: true,
+            onAdmitted,
+          })
+          .catch((reason: unknown) => reason);
+        await vi.waitFor(() =>
+          expect(session.submitPrompt).toHaveBeenCalledOnce(),
+        );
+        await actions.clearSession({ preserveFirstPrompt: true });
+        expect(session.detach).not.toHaveBeenCalled();
+        admission.reject(error);
+
+        if (status === 503) {
+          await expect(sent).resolves.toEqual({ stopReason: 'cancelled' });
+          expect(session.submitPrompt).toHaveBeenCalledTimes(2);
+          expect(session.submitPrompt.mock.calls[1]).toEqual(
+            session.submitPrompt.mock.calls[0],
+          );
+          expect(onAdmitted).toHaveBeenCalledExactlyOnceWith({
+            promptId: 'prompt-1',
+          });
+        } else {
+          await expect(sent).resolves.toBe(error);
+          expect(session.submitPrompt).toHaveBeenCalledOnce();
+          expect(onAdmitted).not.toHaveBeenCalled();
+          expect(warn).toHaveBeenCalledWith(
+            '[DaemonSessionActions] deferred first prompt admission failed:',
+            error,
+          );
+        }
+        expect(session.detach).toHaveBeenCalledOnce();
+        expect(addNotice).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
   it('retries transient admission errors silently with the same idempotencyKey and attachments', async () => {
     vi.useFakeTimers();
     try {

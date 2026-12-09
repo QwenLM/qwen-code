@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import postcss, { type ChildNode, type Rule } from 'postcss';
 import { act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1236,5 +1240,519 @@ describe('VoiceButton', () => {
       expect(await pending).toBe('');
     });
     expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it('portals into the collapsed slot, preserves the button element across hold capture, suppresses hold contextmenu, and wires collapsed Direct Send', async () => {
+    mocks.workspace.client.workspaceVoice.mockResolvedValue(
+      voiceStatus(true, '/tmp/workspace', 'hold'),
+    );
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    const onAvailableChange = vi.fn();
+    const onSend = vi.fn();
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const renderCollapsed = (opts?: {
+      sendDisabled?: boolean;
+      sendLoading?: boolean;
+    }) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <VoiceButton
+              disabled={false}
+              onInsert={() => {}}
+              onAvailableChange={onAvailableChange}
+              target={legacyTarget}
+              portalContainer={slot}
+              portalVariant="collapsed"
+              onSend={onSend}
+              sendDisabled={opts?.sendDisabled}
+              sendLoading={opts?.sendLoading}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    renderCollapsed();
+    await flush();
+
+    expect(onAvailableChange).toHaveBeenLastCalledWith(true);
+    expect(container.querySelector('button')).toBeNull();
+    const idleBtn = slot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-voice-trigger]',
+    );
+    expect(idleBtn).not.toBeNull();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-send]'),
+    ).toBeNull();
+
+    // Suppresses long-press contextmenu in hold mode.
+    const ctxEvent = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      idleBtn!.dispatchEvent(ctxEvent);
+    });
+    expect(ctxEvent.defaultPrevented).toBe(true);
+
+    // Transition idle -> connecting -> recording while preserving the exact
+    // same DOM <button> node so setPointerCapture survives mid-hold on iOS.
+    act(() => {
+      pointer(idleBtn!, 'pointerdown', 7, 0, 100);
+    });
+    expect(mocks.capture.start).toHaveBeenCalledOnce();
+    mocks.capture.status = 'connecting';
+    renderCollapsed();
+    expect(slot.querySelector('button')).toBe(idleBtn);
+
+    mocks.capture.status = 'recording';
+    mocks.capture.interimText = '';
+    renderCollapsed();
+    const recordingBtn = slot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-voice-pill]',
+    );
+    expect(recordingBtn).toBe(idleBtn);
+    expect(
+      slot.querySelectorAll('[data-web-shell-voice-waveform] > span').length,
+    ).toBe(8);
+
+    // Without interim text (e.g. non-streaming ASR), Direct Send stays hidden
+    // so users never send blind before reviewing text.
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-send]'),
+    ).toBeNull();
+
+    // Once streaming interim text arrives, the multi-line interim card and
+    // Direct Send both render.
+    mocks.capture.interimText = 'Streaming multi-line preview sentence';
+    renderCollapsed();
+    const interimCard = slot.querySelector<HTMLElement>(
+      '[data-web-shell-collapsed-voice-interim]',
+    );
+    expect(interimCard).not.toBeNull();
+    expect(interimCard!.textContent).toContain(
+      'Streaming multi-line preview sentence',
+    );
+    const sendBtn = slot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-voice-send]',
+    );
+    expect(sendBtn).not.toBeNull();
+    expect(sendBtn!.disabled).toBe(false);
+    click(sendBtn!);
+    expect(onSend).toHaveBeenCalledOnce();
+
+    // sendDisabled / sendLoading disable Direct Send cleanly.
+    renderCollapsed({ sendDisabled: true });
+    expect(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-send]',
+      )!.disabled,
+    ).toBe(true);
+    renderCollapsed({ sendLoading: true });
+    expect(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-send]',
+      )!.disabled,
+    ).toBe(true);
+
+    mocks.capture.status = 'idle';
+    mocks.capture.interimText = '';
+    act(() => root.unmount());
+    mounted.pop();
+    container.remove();
+    slot.remove();
+    expect(onAvailableChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('shows the collapsed post-recording review card with Discard, Edit, Send, expand handoff, and session-switch isolation', async () => {
+    mocks.workspace.client.workspaceVoice.mockResolvedValue(
+      voiceStatus(true, '/tmp/workspace', 'tap'),
+    );
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    const onInsert = vi.fn();
+    const onSendTranscript = vi.fn();
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const voiceRef = createRef<VoiceButtonHandle>();
+
+    const renderWith = (opts?: {
+      collapsed?: boolean;
+      sessionKey?: string;
+      target?: VoiceWorkspaceTarget;
+      sendDisabled?: boolean;
+      statusRevision?: { user: number; workspace: number };
+    }) => {
+      const collapsed = opts?.collapsed ?? true;
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <VoiceButton
+              ref={voiceRef}
+              disabled={false}
+              onInsert={onInsert}
+              onSendTranscript={onSendTranscript}
+              target={opts?.target ?? legacyTarget}
+              statusRevision={opts?.statusRevision}
+              portalContainer={collapsed ? slot : null}
+              portalVariant={collapsed ? 'collapsed' : undefined}
+              sessionKey={opts?.sessionKey ?? 'session-1'}
+              sendDisabled={opts?.sendDisabled}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    renderWith();
+    await flush();
+
+    // Final transcript while collapsed opens the in-place review card instead
+    // of immediately calling onInsert.
+    act(() => {
+      mocks.onFinal?.('Full dictated sentence to review.');
+    });
+    expect(onInsert).not.toHaveBeenCalled();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review-text]')
+        ?.textContent,
+    ).toBe('Full dictated sentence to review.');
+
+    // 1) Discard drops the pending transcript without inserting or sending.
+    click(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-discard]',
+      )!,
+    );
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+    expect(onInsert).not.toHaveBeenCalled();
+    expect(onSendTranscript).not.toHaveBeenCalled();
+
+    // 2) Edit clears the card and inserts with { focus: false } to expand for editing.
+    act(() => {
+      mocks.onFinal?.('Sentence to edit before sending');
+    });
+    click(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-edit]',
+      )!,
+    );
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+    expect(onInsert).toHaveBeenCalledWith('Sentence to edit before sending', {
+      focus: false,
+    });
+
+    // 3) Send submits directly via onSendTranscript and respects sendDisabled.
+    act(() => {
+      mocks.onFinal?.('Ready to send from review card');
+    });
+    renderWith({ sendDisabled: true });
+    expect(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-review-send]',
+      )!.disabled,
+    ).toBe(true);
+    renderWith({ sendDisabled: false });
+    click(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-review-send]',
+      )!,
+    );
+    expect(onSendTranscript).toHaveBeenCalledWith(
+      'Ready to send from review card',
+    );
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+
+    // 4) Manually expanding in the same session flushes pendingTranscript without losing words.
+    onInsert.mockClear();
+    act(() => {
+      mocks.onFinal?.('Preserve on manual expand');
+    });
+    renderWith({ collapsed: false, sessionKey: 'session-1' });
+    expect(onInsert).toHaveBeenCalledWith('Preserve on manual expand', {
+      focus: false,
+    });
+
+    // 5) Switching sessions while expanding discards pendingTranscript instead of leaking it.
+    onInsert.mockClear();
+    renderWith({ collapsed: true, sessionKey: 'session-1' });
+    act(() => {
+      mocks.onFinal?.('Must not leak to session 2');
+    });
+    renderWith({ collapsed: false, sessionKey: 'session-2' });
+    expect(onInsert).not.toHaveBeenCalled();
+
+    // 6) Suppresses the review card while capture is still active (transcribing, kills M2).
+    renderWith({ collapsed: true, sessionKey: 'session-2' });
+    mocks.capture.status = 'transcribing';
+    renderWith({ collapsed: true, sessionKey: 'session-2' });
+    act(() => {
+      mocks.onFinal?.('Arrived while still transcribing');
+    });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+    mocks.capture.status = 'idle';
+    renderWith({ collapsed: true, sessionKey: 'session-2' });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review-text]')
+        ?.textContent,
+    ).toBe('Arrived while still transcribing');
+
+    // 7) Suppresses no-speech feedback while the review card is displayed (kills M11).
+    act(() => {
+      mocks.onFinal?.('');
+    });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review-text]')
+        ?.textContent,
+    ).toBe('Arrived while still transcribing');
+    expect(
+      slot.querySelector('[aria-label="Dismiss voice message"]'),
+    ).toBeNull();
+
+    // 8) Drops a late onFinal belonging to a previous session started in-flight.
+    click(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-discard]',
+      )!,
+    );
+    click(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-trigger]',
+      )!,
+    );
+    mocks.capture.status = 'transcribing';
+    renderWith({ collapsed: true, sessionKey: 'session-2' });
+    renderWith({ collapsed: true, sessionKey: 'session-3' });
+    mocks.capture.status = 'idle';
+    act(() => {
+      mocks.onFinal?.('Late final from session 2');
+    });
+    renderWith({ collapsed: true, sessionKey: 'session-3' });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+    expect(onInsert).not.toHaveBeenCalled();
+
+    // 9) Disabling and re-enabling voice clears pendingTranscript instead of resurrecting stale text (kills D7).
+    act(() => {
+      mocks.onFinal?.('Must clear when voice is disabled');
+    });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review-text]')
+        ?.textContent,
+    ).toBe('Must clear when voice is disabled');
+    mocks.workspace.client.workspaceVoice.mockResolvedValueOnce(
+      voiceStatus(false, '/tmp/workspace', 'tap'),
+    );
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-3',
+      statusRevision: { user: 1, workspace: 0 },
+    });
+    await flush();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-trigger]'),
+    ).toBeNull();
+    mocks.workspace.client.workspaceVoice.mockResolvedValueOnce(
+      voiceStatus(true, '/tmp/workspace', 'tap'),
+    );
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-3',
+      statusRevision: { user: 2, workspace: 0 },
+    });
+    await flush();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-trigger]'),
+    ).not.toBeNull();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+
+    // 10) Preserves pendingTranscript across a transient capability re-probe that settles back enabled.
+    act(() => {
+      mocks.onFinal?.('Survives transient re-probe');
+    });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review-text]')
+        ?.textContent,
+    ).toBe('Survives transient re-probe');
+    let resolveReprobe!: (value: ReturnType<typeof voiceStatus>) => void;
+    mocks.workspace.client.workspaceVoice.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveReprobe = resolve;
+      }),
+    );
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-3',
+      statusRevision: { user: 3, workspace: 0 },
+    });
+    await flush();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-trigger]'),
+    ).toBeNull();
+    await act(async () => {
+      resolveReprobe(voiceStatus(true, '/tmp/workspace', 'tap'));
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review-text]')
+        ?.textContent,
+    ).toBe('Survives transient re-probe');
+
+    // 11) Switching workspace owner (ownerChanged) with the same sessionKey discards pendingTranscript without inserting or sending.
+    onInsert.mockClear();
+    onSendTranscript.mockClear();
+    const otherWorkspaceTarget: VoiceWorkspaceTarget = {
+      ...legacyTarget,
+      workspaceKey: 'secondary',
+      ownerKey: 'secondary:/tmp/other-workspace',
+      cwd: '/tmp/other-workspace',
+    };
+    mocks.workspace.client.workspaceVoice.mockResolvedValueOnce(
+      voiceStatus(true, '/tmp/other-workspace', 'tap'),
+    );
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-3',
+      target: otherWorkspaceTarget,
+      statusRevision: { user: 3, workspace: 0 },
+    });
+    await flush();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+    expect(onInsert).not.toHaveBeenCalled();
+    expect(onSendTranscript).not.toHaveBeenCalled();
+
+    // 12) Starting a fresh capture that synchronously errors clears pendingTranscript so dismissing the error does not resurrect it.
+    act(() => {
+      mocks.onFinal?.('Prior review text before error');
+    });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review-text]')
+        ?.textContent,
+    ).toBe('Prior review text before error');
+    mocks.capture.start.mockImplementationOnce(() => {
+      mocks.capture.status = 'error';
+      mocks.capture.errorMessage = 'Microphone blocked';
+    });
+    click(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-trigger]',
+      )!,
+    );
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-3',
+      target: otherWorkspaceTarget,
+      statusRevision: { user: 3, workspace: 0 },
+    });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+    mocks.capture.status = 'idle';
+    mocks.capture.errorMessage = undefined;
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-3',
+      target: otherWorkspaceTarget,
+      statusRevision: { user: 3, workspace: 0 },
+    });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+
+    // 13) Actively flushed send drops stale text when the session switches mid-flush.
+    let resolveFlush!: (text: string) => void;
+    mocks.capture.flush.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveFlush = resolve;
+        }),
+    );
+    click(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-trigger]',
+      )!,
+    );
+    mocks.capture.status = 'recording';
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-3',
+      target: otherWorkspaceTarget,
+      statusRevision: { user: 3, workspace: 0 },
+    });
+    const pendingFlush = voiceRef.current!.flush();
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-4',
+      target: otherWorkspaceTarget,
+      statusRevision: { user: 3, workspace: 0 },
+    });
+    mocks.capture.status = 'idle';
+    await act(async () => {
+      resolveFlush('Stale flushed text from session 3');
+      expect(await pendingFlush).toBe('');
+    });
+    expect(
+      slot.querySelector('[aria-label="Dismiss voice message"]'),
+    ).toBeNull();
+
+    act(() => root.unmount());
+    mounted.pop();
+    container.remove();
+    slot.remove();
+  });
+
+  it('hardens VoiceButton.module.css against iOS Safari long-press text selection and callouts', () => {
+    const cssPath = join(
+      dirname(fileURLToPath(import.meta.url)),
+      'VoiceButton.module.css',
+    );
+    const cssRoot = postcss.parse(readFileSync(cssPath, 'utf8'), {
+      from: cssPath,
+    });
+    const declsFor = (selector: string): Map<string, string> => {
+      const merged = new Map<string, string>();
+      cssRoot.walkRules((rule: Rule) => {
+        if (
+          rule.selectors.some((s) => s.replace(/\s+/g, ' ').trim() === selector)
+        ) {
+          for (const node of (rule.nodes ?? []) as ChildNode[]) {
+            if (node.type === 'decl') {
+              merged.set(node.prop, node.value);
+            }
+          }
+        }
+      });
+      return merged;
+    };
+    for (const selector of ['.iconBtn', '.pill']) {
+      const decls = declsFor(selector);
+      expect(decls.get('touch-action')).toBe('none');
+      expect(decls.get('user-select')).toBe('none');
+      expect(decls.get('-webkit-user-select')).toBe('none');
+      expect(decls.get('-webkit-touch-callout')).toBe('none');
+    }
   });
 });
