@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.http;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
@@ -27,10 +29,12 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
 /**
@@ -51,14 +55,23 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     private final RuntimeBrokerService service;
     private final byte[] authorization;
     private final ExecutorService executor;
+    private final ManagedTracer tracer;
+    private final ConcurrentHashMap<BrokerHttpExchange, TracedExchange> activeExchanges =
+            new ConcurrentHashMap<>();
 
     RuntimeBrokerHttpProtocol(String token, RuntimeBrokerService service) {
+        this(token, service, ManagedTracer.NOOP);
+    }
+
+    RuntimeBrokerHttpProtocol(String token, RuntimeBrokerService service,
+            ManagedTracer tracer) {
         if (service == null) {
             throw new IllegalArgumentException("service is required");
         }
         this.authorization = ("Bearer " + BrokerValues.requireId(token, "token"))
                 .getBytes(StandardCharsets.UTF_8);
         this.service = service;
+        this.tracer = tracer == null ? ManagedTracer.NOOP : tracer;
         this.executor = new ThreadPoolExecutor(MAXIMUM_HTTP_THREADS, MAXIMUM_HTTP_THREADS,
                 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(MAXIMUM_QUEUED_REQUESTS),
                 Thread.ofPlatform().daemon().name("runtime-broker-http-", 0).factory(),
@@ -66,13 +79,39 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     }
 
     void accept(BrokerHttpExchange exchange) {
+        String route = requestRoute(exchange);
+        String spanName = route.startsWith(ROUTE_PREFIX + "/executions")
+                ? "managed_agent.runtime.tool_execute"
+                : "managed_agent.runtime.broker_request";
+        TraceContext current = tracer.currentContext().orElse(null);
+        TraceContext parent = current != null
+                ? current : tracer.extract(exchange::getRequestHeader);
+        ManagedTracer.SpanHandle span = tracer.spanBuilder(spanName)
+                .kind(current != null
+                        ? ManagedTracer.SpanKind.INTERNAL
+                        : ManagedTracer.SpanKind.SERVER)
+                .parent(parent)
+                .attribute("http.request.method", exchange.getRequestMethod())
+                .attribute("http.route", route)
+                .startDetached();
+        TracedExchange traced = new TracedExchange(exchange, span, activeExchanges);
+        activeExchanges.put(exchange, traced);
         try {
-            executor.execute(() -> handle(exchange));
+            executor.execute(() -> {
+                try (var ignored = span.makeCurrent()) {
+                    handle(traced);
+                }
+            });
         } catch (RejectedExecutionException rejected) {
-            sendError(exchange, new RuntimeBrokerException(503,
+            sendError(traced, new RuntimeBrokerException(503,
                     "runtime_broker_overloaded",
                     "Runtime Broker request capacity is exhausted.", true));
         }
+    }
+
+    void unavailableExchange(BrokerHttpExchange exchange) {
+        TracedExchange traced = activeExchanges.get(exchange);
+        unavailable(traced != null ? traced : exchange);
     }
 
     static void unavailable(BrokerHttpExchange exchange) {
@@ -88,6 +127,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     @Override
     public void close() {
         executor.shutdownNow();
+        for (TracedExchange traced : activeExchanges.values()) {
+            unavailable(traced);
+        }
     }
 
     private void handle(BrokerHttpExchange exchange) {
@@ -974,6 +1016,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                     "runtime_broker_internal_error",
                     "Runtime Broker operation failed.", false);
         }
+        if (exchange instanceof TracedExchange traced && failure.getStatusCode() >= 500) {
+            traced.recordFailure(actual);
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", failure.getMessage());
         body.put("code", failure.getCode());
@@ -1009,6 +1054,151 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
             }
         } finally {
             exchange.close();
+        }
+    }
+
+    /** A malformed URI only loses its route label here; handle() authorizes and answers the request. */
+    private static String requestRoute(BrokerHttpExchange exchange) {
+        try {
+            return classifyRoute(exchange.getRequestURI().getRawPath());
+        } catch (IllegalArgumentException malformed) {
+            return classifyRoute(null);
+        }
+    }
+
+    static String classifyRoute(String rawPath) {
+        if (rawPath == null || !rawPath.startsWith(ROUTE_PREFIX)) {
+            return ROUTE_PREFIX + "/*";
+        }
+        String relative = rawPath.substring(ROUTE_PREFIX.length());
+        if ("/executions".equals(relative)
+                || "/executions:prepare".equals(relative)
+                || "/executions:read-batch".equals(relative)
+                || "/tool-sessions:acquire".equals(relative)
+                || "/tool-sessions:active-holds".equals(relative)
+                || "/runtimes:warm".equals(relative)
+                || "/runtimes:capabilities".equals(relative)
+                || "/runtimes:authorize-lifecycle".equals(relative)) {
+            return ROUTE_PREFIX + relative;
+        }
+        if (relative.startsWith("/executions/")) {
+            String suffix = relative.substring("/executions/".length());
+            if (suffix.endsWith(":start")) {
+                return ROUTE_PREFIX + "/executions/{id}:start";
+            }
+            if (suffix.endsWith(":cancel")) {
+                return ROUTE_PREFIX + "/executions/{id}:cancel";
+            }
+            if (suffix.endsWith(":acknowledge")) {
+                return ROUTE_PREFIX + "/executions/{id}:acknowledge";
+            }
+            if (suffix.endsWith(":resolve")) {
+                return ROUTE_PREFIX + "/executions/{id}:resolve";
+            }
+            return ROUTE_PREFIX + "/executions/{id}";
+        }
+        if (relative.startsWith("/tool-sessions/")) {
+            String suffix = relative.substring("/tool-sessions/".length());
+            if (suffix.endsWith(":publisher")) {
+                return ROUTE_PREFIX + "/tool-sessions/{id}:publisher";
+            }
+            if (suffix.endsWith("/publisher/detach")) {
+                return ROUTE_PREFIX + "/tool-sessions/{id}/publisher/detach";
+            }
+            if (suffix.endsWith("/control")) {
+                return ROUTE_PREFIX + "/tool-sessions/{id}/control";
+            }
+            if (suffix.endsWith(":release-mount")) {
+                return ROUTE_PREFIX + "/tool-sessions/{id}:release-mount";
+            }
+            if (suffix.endsWith(":release")) {
+                return ROUTE_PREFIX + "/tool-sessions/{id}:release";
+            }
+            return ROUTE_PREFIX + "/tool-sessions/{id}";
+        }
+        if (relative.startsWith("/harness-sessions/")) {
+            if (relative.endsWith("/extensions/control")) {
+                return ROUTE_PREFIX + "/harness-sessions/{id}/extensions/control";
+            }
+            if (relative.endsWith("/staged-deliveries/list")) {
+                return ROUTE_PREFIX + "/harness-sessions/{id}/staged-deliveries/list";
+            }
+            if (relative.endsWith("/staged-deliveries/acknowledge")) {
+                return ROUTE_PREFIX + "/harness-sessions/{id}/staged-deliveries/acknowledge";
+            }
+            if (relative.endsWith("/mcp-definitions")) {
+                return ROUTE_PREFIX + "/harness-sessions/{id}/mcp-definitions";
+            }
+        }
+        return ROUTE_PREFIX + "/*";
+    }
+
+    private static final class TracedExchange implements BrokerHttpExchange {
+        private final BrokerHttpExchange delegate;
+        private final ManagedTracer.SpanHandle span;
+        private final ConcurrentHashMap<BrokerHttpExchange, TracedExchange> activeExchanges;
+        private final AtomicBoolean ended = new AtomicBoolean();
+
+        private TracedExchange(
+                BrokerHttpExchange delegate,
+                ManagedTracer.SpanHandle span,
+                ConcurrentHashMap<BrokerHttpExchange, TracedExchange> activeExchanges) {
+            this.delegate = delegate;
+            this.span = span;
+            this.activeExchanges = activeExchanges;
+        }
+
+        void recordFailure(Throwable error) {
+            if (!ended.get()) {
+                span.recordError(error);
+            }
+        }
+
+        @Override
+        public URI getRequestURI() {
+            return delegate.getRequestURI();
+        }
+
+        @Override
+        public String getRequestMethod() {
+            return delegate.getRequestMethod();
+        }
+
+        @Override
+        public String getRequestHeader(String name) {
+            return delegate.getRequestHeader(name);
+        }
+
+        @Override
+        public void setResponseHeader(String name, String value) {
+            delegate.setResponseHeader(name, value);
+        }
+
+        @Override
+        public InputStream getRequestBody() throws IOException {
+            return delegate.getRequestBody();
+        }
+
+        @Override
+        public OutputStream getResponseBody() throws IOException {
+            return delegate.getResponseBody();
+        }
+
+        @Override
+        public void sendResponseHeaders(int status, long contentLength) throws IOException {
+            if (!ended.get()) {
+                span.setAttribute("http.response.status_code", (long) status);
+            }
+            delegate.sendResponseHeaders(status, contentLength);
+        }
+
+        @Override
+        public void close() {
+            activeExchanges.remove(delegate, this);
+            if (ended.compareAndSet(false, true)) {
+                span.end();
+            }
+            delegate.close();
         }
     }
 }

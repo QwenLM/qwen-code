@@ -738,16 +738,11 @@ describe('App session callbacks', () => {
       expect(testState.latestChatEditorProps?.availableModels).toEqual([
         { id: modelId, label: 'Auto' },
       ]);
-      expect(mockStore.dispatch).toHaveBeenCalledWith({
-        type: 'debug',
-        text: 'Using model: Auto',
-        source: 'model_switch_summary',
-        data: summary,
-      });
+      expect(mockStore.dispatch).not.toHaveBeenCalled();
     },
   );
 
-  it('falls back to the effective model ID in confirmation when the label is unavailable', async () => {
+  it('updates the selected model without dispatching confirmation when the label is unavailable', async () => {
     mockConnection.models = [{ id: 'default(openai)' }];
     mockSessionActions.setModel.mockResolvedValueOnce({
       _meta: {
@@ -767,13 +762,11 @@ describe('App session callbacks', () => {
     );
     await flush();
 
-    expect(mockStore.dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'debug',
-        text: 'Using model: default',
-        source: 'model_switch_summary',
-      }),
+    expect(mockSessionActions.setModel).toHaveBeenCalledWith('default(openai)');
+    expect(testState.latestChatEditorProps?.currentModel).toBe(
+      'default(openai)',
     );
+    expect(mockStore.dispatch).not.toHaveBeenCalled();
   });
 
   it('clears model selection busy state after a same-session reattach', async () => {

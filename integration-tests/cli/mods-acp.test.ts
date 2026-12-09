@@ -271,6 +271,7 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
     });
     const env = {
       PATH: process.env['PATH'],
+      TMPDIR: process.env['TMPDIR'],
       HOME: home,
       USERPROFILE: home,
       QWEN_HOME: qwenHome,
