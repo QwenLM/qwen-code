@@ -66,18 +66,13 @@
     "packages/cli/src/ui/voice/qwen-asr-realtime-session.ts",
     "packages/cli/src/ui/voice/voice-stream-retry.ts",
     "packages/cli/src/ui/voice/voice-stream-session.ts",
-    "packages/cli/src/utils/acpModelUtils.ts",
-    "packages/cli/src/utils/aux-model-selector.ts",
     "packages/cli/src/utils/deferred-core-runtime.ts",
     "packages/cli/src/utils/errors.ts",
     "packages/cli/src/utils/installationInfo.ts",
     "packages/cli/src/utils/jsonc-editor.ts",
-    "packages/cli/src/utils/load-undici.ts",
     "packages/cli/src/utils/managed-npm-update.ts",
     "packages/cli/src/utils/modelConfigUtils.ts",
     "packages/cli/src/utils/processUtils.ts",
-    "packages/cli/src/utils/shell-history-file.ts",
-    "packages/cli/src/utils/startupProfiler.ts",
     "packages/cli/src/utils/stdioHelpers.ts",
     "packages/cli/src/utils/version.ts"
   ]
