@@ -341,6 +341,7 @@ export interface CreateDaemonSessionActionsArgs {
   detachSessionOnPageHide: (
     session: DaemonSessionClient | { sessionId: string; clientId?: string },
   ) => void;
+  beginSessionCreate: () => (session: DetachableDaemonSession) => void;
   retainSessionForPageHide: (session: DaemonSessionClient) => () => void;
   getCapabilities: () => DaemonCapabilities | undefined;
   acceptedPermissions: AcceptedPermissionTracker;
@@ -562,6 +563,7 @@ export function createDaemonSessionActions({
   isEventStreamLive,
   isPageHidden,
   detachSessionOnPageHide,
+  beginSessionCreate,
   retainSessionForPageHide,
   getCapabilities,
   acceptedPermissions,
@@ -3144,14 +3146,16 @@ export function createDaemonSessionActions({
       let rawCreateSettled = false;
       let retireLateResult = false;
       let publishStandaloneRecovery = false;
-      const trackCreate = <T>(
+      const trackCreate = <T extends DetachableDaemonSession>(
         request: Promise<T>,
         retire: (created: T) => Promise<unknown>,
       ) => {
         rawCreateStarted = true;
+        const bindCreatingEndpoint = beginSessionCreate();
         void request.then(
           (created) => {
             rawCreateSettled = true;
+            bindCreatingEndpoint(created);
             if (retireLateResult) {
               void retire(created).catch((error: unknown) => {
                 console.warn(

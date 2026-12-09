@@ -8523,6 +8523,7 @@ function createActionsHarness(
     restartEventStream?: ReturnType<typeof vi.fn>;
     isPageHidden?: () => boolean;
     detachSessionOnPageHide?: ReturnType<typeof vi.fn>;
+    beginSessionCreate?: ReturnType<typeof vi.fn>;
     retainSessionForPageHide?: ReturnType<typeof vi.fn>;
     session?: ReturnType<typeof createMockSession>;
     getSessionAdapter?: () => WebShellSessionAdapter | undefined;
@@ -8623,6 +8624,7 @@ function createActionsHarness(
       opts.isEventStreamLive ?? (() => connection.status === 'connected'),
     isPageHidden: opts.isPageHidden ?? (() => false),
     detachSessionOnPageHide: opts.detachSessionOnPageHide ?? vi.fn(),
+    beginSessionCreate: opts.beginSessionCreate ?? vi.fn(() => vi.fn()),
     retainSessionForPageHide:
       opts.retainSessionForPageHide ?? vi.fn(() => vi.fn()),
     getCapabilities: opts.getCapabilities ?? (() => connection.capabilities),
@@ -11240,6 +11242,37 @@ describe('sendPrompt idempotent admission auto-retry', () => {
 
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     expect(detachSessionOnPageHide).toHaveBeenCalledWith(created);
+  });
+
+  it('captures the creating endpoint before the create resolves and binds the created session to it', async () => {
+    const order: string[] = [];
+    const bind = vi.fn(() => order.push('bind'));
+    const beginSessionCreate = vi.fn(() => {
+      order.push('snapshot');
+      return bind;
+    });
+    let resolveCreate!: (value: unknown) => void;
+    const created = createMockSession('session-provenance');
+    const { actions } = createActionsHarness({
+      beginSessionCreate,
+      createDetachedSession: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveCreate = resolve;
+          }),
+      ) as never,
+    });
+
+    const pending = actions.createSession({ keepOnNavigation: true });
+    // The snapshot is taken synchronously, before the create POST settles.
+    expect(beginSessionCreate).toHaveBeenCalledOnce();
+    expect(order).toEqual(['snapshot']);
+    expect(bind).not.toHaveBeenCalled();
+
+    resolveCreate(created);
+    await pending.catch(() => undefined);
+    expect(bind).toHaveBeenCalledWith(created);
+    expect(order).toEqual(['snapshot', 'bind']);
   });
 
   it('detaches with keepalive on clearSession so an unload cannot cancel the release', async () => {

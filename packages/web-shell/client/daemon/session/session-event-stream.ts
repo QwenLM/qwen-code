@@ -139,9 +139,10 @@ export interface SessionEndpoint {
 export interface SessionPageHideState {
   effectAbort: AbortController | undefined;
   inFlightSessions: Map<DaemonSessionClient, SessionEndpoint>;
-  // A session kept across a same-session reload outlives the endpoint props,
-  // so releasing it must not follow the live endpoint.
-  sessionEndpoints: WeakMap<DaemonSessionClient, SessionEndpoint>;
+  // A session outlives the endpoint props (kept across a same-session reload,
+  // or created while the host moves to another daemon), so releasing it must
+  // not follow the live endpoint.
+  sessionEndpoints: WeakMap<DetachableDaemonSession, SessionEndpoint>;
   pageHidden: boolean;
   baseUrl: string | undefined;
   token: string | undefined;
@@ -164,7 +165,7 @@ export function createSessionPageHideState(
 /** First writer wins: the creating endpoint, never a later re-render's. */
 function rememberSessionEndpoint(
   state: SessionPageHideState,
-  session: DaemonSessionClient,
+  session: DetachableDaemonSession,
   endpoint: SessionEndpoint,
 ): void {
   if (!state.sessionEndpoints.has(session)) {
@@ -174,7 +175,7 @@ function rememberSessionEndpoint(
 
 function resolveSessionEndpoint(
   state: SessionPageHideState,
-  session: DaemonSessionClient,
+  session: DetachableDaemonSession,
 ): SessionEndpoint {
   return (
     state.sessionEndpoints.get(session) ?? {
@@ -230,11 +231,19 @@ export function createSessionEventStreamControls(opts: {
       detachDaemonSessionBestEffort({
         session,
         adapterOwnedSessions: opts.adapterOwnedSessions,
-        ...('detach' in session && typeof session.detach === 'function'
-          ? resolveSessionEndpoint(state, session)
-          : { baseUrl: state.baseUrl, token: state.token }),
+        ...resolveSessionEndpoint(state, session),
         keepalive: true,
       });
+    },
+    // Snapshot the endpoint BEFORE the create is awaited: the host can move to
+    // another daemon while the create POST is in flight, and the session minted
+    // by that POST belongs to the endpoint that issued it.
+    beginSessionCreate: () => {
+      const state = opts.teardownRef.current;
+      const endpoint = { baseUrl: state.baseUrl, token: state.token };
+      return (session: DetachableDaemonSession) => {
+        rememberSessionEndpoint(state, session, endpoint);
+      };
     },
     // Keeps an outgoing session reachable by the pagehide sweep while its
     // live-page detach POST is still in flight; the caller releases on settle.

@@ -531,6 +531,128 @@ describe('session-event-stream helpers', () => {
       expect(guard2.release()).toBe(false);
     });
 
+    it('passes keepalive to an adapter-owned session released through detachSessionOnPageHide', () => {
+      const detach = vi.fn(async () => undefined);
+      const adapterSession = {
+        sessionId: 'sa-control',
+        clientId: 'client-sa-control',
+        detach,
+      } as unknown as DaemonSessionClient;
+      const adapterOwned = new WeakSet<DaemonSessionClient>([adapterSession]);
+      const controls = createSessionEventStreamControls({
+        eventStreamRef: { current: undefined },
+        reconnectAbortRef: { current: undefined },
+        sessionRef: { current: undefined },
+        teardownRef: {
+          current: createSessionPageHideState('http://a:4170', 'tok-a'),
+        },
+        adapterOwnedSessions: adapterOwned,
+        restartEventStreamOnPrompt: false,
+      });
+
+      controls.detachSessionOnPageHide(adapterSession);
+
+      expect(detach).toHaveBeenCalledWith({ keepalive: true });
+    });
+
+    it('retains an outgoing session at its creating endpoint even when the live endpoint already moved', async () => {
+      const teardownRef = {
+        current: createSessionPageHideState('http://a:4170', 'tok-a'),
+      };
+      const controls = createSessionEventStreamControls({
+        eventStreamRef: { current: undefined },
+        reconnectAbortRef: { current: undefined },
+        sessionRef: { current: undefined },
+        teardownRef,
+        adapterOwnedSessions: new WeakSet(),
+        restartEventStreamOnPrompt: false,
+      });
+      const fetchMock = vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValue(new Response(null, { status: 204 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const outgoing = {
+        sessionId: 'sess-retained-a',
+        clientId: 'client-retained-a',
+        detach: vi.fn(async () => undefined),
+      } as unknown as DaemonSessionClient;
+      // Created at A, then the host moved to B before the switch retained it.
+      controls.beginSessionCreate()(outgoing);
+      teardownRef.current.baseUrl = 'http://b:4170';
+      teardownRef.current.token = 'tok-b';
+      controls.retainSessionForPageHide(outgoing);
+
+      const unregister = registerSessionPageHideRelease({
+        sessionRef: { current: undefined },
+        teardownRef,
+        eventStreamRef: { current: undefined },
+        reconnectAbortRef: { current: undefined },
+        pendingSessionLoadRef: { current: undefined },
+        adapterOwnedSessions: new WeakSet(),
+      });
+      try {
+        window.dispatchEvent(new Event('pagehide'));
+        await vi.waitFor(() => {
+          expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
+        const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+        expect(String(url)).toBe(
+          'http://a:4170/session/sess-retained-a/detach',
+        );
+        expect(new Headers(init.headers).get('authorization')).toBe(
+          'Bearer tok-a',
+        );
+        expect(init.keepalive).toBe(true);
+      } finally {
+        unregister();
+      }
+    });
+
+    it('binds a created session to the endpoint captured BEFORE the create was awaited', async () => {
+      const teardownRef = {
+        current: createSessionPageHideState('http://a:4170', 'tok-a'),
+      };
+      const controls = createSessionEventStreamControls({
+        eventStreamRef: { current: undefined },
+        reconnectAbortRef: { current: undefined },
+        sessionRef: { current: undefined },
+        teardownRef,
+        adapterOwnedSessions: new WeakSet(),
+        restartEventStreamOnPrompt: false,
+      });
+      const fetchMock = vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValue(new Response(null, { status: 204 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      // Snapshot at create start, exactly as trackCreate does before its await.
+      const bind = controls.beginSessionCreate();
+      const created = {
+        sessionId: 'sess-created-mid-move',
+        clientId: 'client-created-mid-move',
+        detach: vi.fn(async () => undefined),
+      } as unknown as DaemonSessionClient;
+
+      // The host moves to another daemon while the create POST is in flight.
+      teardownRef.current.baseUrl = 'http://b:4170';
+      teardownRef.current.token = 'tok-b';
+      bind(created);
+
+      controls.detachSessionOnPageHide(created);
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(String(url)).toBe(
+        'http://a:4170/session/sess-created-mid-move/detach',
+      );
+      const headers = new Headers(init.headers);
+      expect(headers.get('authorization')).toBe('Bearer tok-a');
+      expect(headers.get('x-qwen-client-id')).toBe('client-created-mid-move');
+      expect(init.keepalive).toBe(true);
+    });
+
     it('passes { keepalive: true } to adapter-owned active, in-flight, and restored sessions on terminal pagehide, but omits it on live-page inFlight release', async () => {
       const adapterOwned = new WeakSet<DaemonSessionClient>();
       const activeDetach = vi.fn(async () => undefined);
