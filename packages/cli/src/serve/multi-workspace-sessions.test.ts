@@ -10238,7 +10238,7 @@ it.each([false, true])(
         'chats',
       );
       const before = await fsp.readdir(dir);
-      const { app } = makeHarness({ secondaryTrusted });
+      const { app } = await makeHarness({ secondaryTrusted });
       const response = await request(app)
         .get('/workspace/secondary-id/sessions/search?q=qdrant')
         .set('Host', host());
