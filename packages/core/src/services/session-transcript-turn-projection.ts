@@ -246,6 +246,25 @@ export interface CompactTurnHookProjection {
   readonly appendState?: CompactProjectionAppendState;
 }
 
+/**
+ * Single source of truth for "this cached snapshot can serve as an append base".
+ * The retention sweep and findExtendableTurnProjectionBase must agree, so
+ * tightening the requirements here moves both together instead of silently
+ * desyncing retention from what the finder will actually accept.
+ */
+function isExtendableAppendBase(candidate: CompactTurnHookProjection): boolean {
+  const st = candidate.appendState;
+  return (
+    !candidate.hasManagedHeader &&
+    !!st &&
+    st.endsWithNewline &&
+    !!st.uuidBloom &&
+    (st.prefixSha256.length > 0 ||
+      st.chunkState !== undefined ||
+      st.chunkDigest !== undefined)
+  );
+}
+
 export type TurnProjectionModeEvent = {
   filePath: string;
   mode: 'memory_hit' | 'disk_hit' | 'incremental' | 'fallback';
@@ -429,18 +448,6 @@ export function putCachedTurnProjection(
       candidate.fileIdentity.dev === projection.fileIdentity.dev &&
       candidate.fileIdentity.ino === projection.fileIdentity.ino &&
       candidate.snapshotSize < projection.snapshotSize;
-    const extendable = (candidate: CompactTurnHookProjection): boolean => {
-      const st = candidate.appendState;
-      return (
-        !candidate.hasManagedHeader &&
-        !!st &&
-        st.endsWithNewline &&
-        !!st.uuidBloom &&
-        (st.prefixSha256.length > 0 ||
-          st.chunkState !== undefined ||
-          st.chunkDigest !== undefined)
-      );
-    };
     let newestKey: string | undefined;
     let newestSize = -1;
     let extendableKey: string | undefined;
@@ -452,7 +459,10 @@ export function putCachedTurnProjection(
         newestSize = candidate.snapshotSize;
         newestKey = existingKey;
       }
-      if (extendable(candidate) && candidate.snapshotSize > extendableSize) {
+      if (
+        isExtendableAppendBase(candidate) &&
+        candidate.snapshotSize > extendableSize
+      ) {
         extendableSize = candidate.snapshotSize;
         extendableKey = existingKey;
       }
@@ -536,20 +546,11 @@ function findExtendableTurnProjectionBase(params: {
       candidate.filePath !== params.filePath ||
       candidate.fileIdentity.dev !== params.fileIdentity.dev ||
       candidate.fileIdentity.ino !== params.fileIdentity.ino ||
-      candidate.snapshotSize >= params.snapshotSize ||
-      candidate.hasManagedHeader
+      candidate.snapshotSize >= params.snapshotSize
     ) {
       continue;
     }
-    const st = candidate.appendState;
-    if (
-      !st ||
-      !st.endsWithNewline ||
-      !st.uuidBloom ||
-      (st.prefixSha256.length === 0 &&
-        st.chunkState === undefined &&
-        st.chunkDigest === undefined)
-    ) {
+    if (!isExtendableAppendBase(candidate)) {
       continue;
     }
     if (!best || candidate.snapshotSize > best.snapshotSize) {
