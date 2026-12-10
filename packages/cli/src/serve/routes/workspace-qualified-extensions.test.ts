@@ -25,7 +25,9 @@ import {
 } from '../fs/index.js';
 import type { ServeOptions } from '../types.js';
 import {
+  createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
+  type WorkspaceGenerationGuard,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
@@ -104,6 +106,7 @@ function makeRuntime(
     workspaceId: string;
     provenance?: 'live-conversation';
     removable?: boolean;
+    generationGuard?: WorkspaceGenerationGuard;
   },
 ): WorkspaceRuntime {
   return {
@@ -123,6 +126,7 @@ function makeRuntime(
       emit: () => {},
     }),
     clientMcpSenderRegistry: new ClientMcpSenderRegistry(),
+    ...(opts.generationGuard ? { generationGuard: opts.generationGuard } : {}),
   };
 }
 
@@ -130,6 +134,8 @@ async function makeHarness(opts?: {
   internalRuntime?: boolean;
   secondaryTrusted?: boolean;
   singleWorkspace?: boolean;
+  primaryGenerationGuard?: WorkspaceGenerationGuard;
+  secondaryGenerationGuard?: WorkspaceGenerationGuard;
 }) {
   const scratch = await fsp.mkdtemp(
     path.join(os.tmpdir(), 'qwen-extension-management-v2-'),
@@ -147,11 +153,17 @@ async function makeHarness(opts?: {
     primary: true,
     trusted: true,
     workspaceId: 'primary-id',
+    ...(opts?.primaryGenerationGuard
+      ? { generationGuard: opts.primaryGenerationGuard }
+      : {}),
   });
   const secondary = makeRuntime(canonicalSecondary, {
     primary: false,
     trusted: opts?.secondaryTrusted ?? true,
     workspaceId: hashDaemonWorkspace(canonicalSecondary),
+    ...(opts?.secondaryGenerationGuard
+      ? { generationGuard: opts.secondaryGenerationGuard }
+      : {}),
   });
   const conversationRoot = conversationWorkspace
     ? (await conversationWorkspace.getRoot()).canonicalRoot
@@ -3854,6 +3866,214 @@ describe('extension management v2 REST', () => {
       expect(
         h.primary.bridge.refreshExtensionsForAllSessions,
       ).not.toHaveBeenCalled();
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('fails a versioned install when the target workspace generation closes mid-prepare', async () => {
+    const secondaryGuard = createWorkspaceGenerationGuard();
+    const primaryGuard = createWorkspaceGenerationGuard();
+    const h = await makeHarness({
+      secondaryGenerationGuard: secondaryGuard,
+      primaryGenerationGuard: primaryGuard,
+    });
+    mockExtensionManager();
+    const source = path.join(h.scratch, 'local-versioned-guarded');
+    await fsp.mkdir(source);
+    let enterPrepare!: () => void;
+    let releasePrepare!: () => void;
+    const prepareEntered = new Promise<void>((resolve) => {
+      enterPrepare = resolve;
+    });
+    const prepareGate = new Promise<void>((resolve) => {
+      releasePrepare = resolve;
+    });
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'prepareExtensionInstall',
+    ).mockImplementation(async () => {
+      enterPrepare();
+      await prepareGate;
+      return {} as never;
+    });
+    const commit = vi
+      .spyOn(ExtensionManager.prototype, 'commitPreparedExtension')
+      .mockResolvedValue({
+        identity: { id: extensionId, name: 'local-versioned-guarded' },
+        version: '2.0.0',
+        versionKey: 'local:2.0.0:guarded',
+        versionSlot: '2.0.0-guarded',
+        generation: 9,
+      } as never);
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'disposePreparedExtension',
+    ).mockResolvedValue();
+    try {
+      const started = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source,
+            consent: true,
+            activation: {
+              scope: 'workspace',
+              workspaceId: h.secondary.workspaceId,
+              versioned: true,
+            },
+          }),
+      );
+      expect(started.status).toBe(202);
+      await prepareEntered;
+      secondaryGuard.close();
+      releasePrepare();
+      await expect(
+        pollOperation(h.app, started.body.operationId),
+      ).resolves.toMatchObject({ status: 'failed' });
+      expect(commit).not.toHaveBeenCalled();
+      await expect(
+        fsp.access(
+          path.join(h.secondary.workspaceCwd, '.qwen', 'extensions.json'),
+        ),
+      ).rejects.toThrow();
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a versioned install into a healthy target when the primary generation closes', async () => {
+    const secondaryGuard = createWorkspaceGenerationGuard();
+    const primaryGuard = createWorkspaceGenerationGuard();
+    const h = await makeHarness({
+      secondaryGenerationGuard: secondaryGuard,
+      primaryGenerationGuard: primaryGuard,
+    });
+    mockExtensionManager();
+    const source = path.join(h.scratch, 'local-versioned-healthy-target');
+    await fsp.mkdir(source);
+    let enterPrepare!: () => void;
+    let releasePrepare!: () => void;
+    const prepareEntered = new Promise<void>((resolve) => {
+      enterPrepare = resolve;
+    });
+    const prepareGate = new Promise<void>((resolve) => {
+      releasePrepare = resolve;
+    });
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'prepareExtensionInstall',
+    ).mockImplementation(async () => {
+      enterPrepare();
+      await prepareGate;
+      return {} as never;
+    });
+    const commit = vi
+      .spyOn(ExtensionManager.prototype, 'commitPreparedExtension')
+      .mockResolvedValue({
+        identity: { id: extensionId, name: 'local-versioned-healthy-target' },
+        version: '2.0.0',
+        versionKey: 'local:2.0.0:healthy',
+        versionSlot: '2.0.0-healthy',
+        generation: 9,
+      } as never);
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'disposePreparedExtension',
+    ).mockResolvedValue();
+    try {
+      const started = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source,
+            consent: true,
+            activation: {
+              scope: 'workspace',
+              workspaceId: h.secondary.workspaceId,
+              versioned: true,
+            },
+          }),
+      );
+      expect(started.status).toBe(202);
+      await prepareEntered;
+      primaryGuard.close();
+      releasePrepare();
+      await expect(
+        pollOperation(h.app, started.body.operationId),
+      ).resolves.toMatchObject({
+        status: 'succeeded',
+        result: { status: 'installed', versionSlot: '2.0.0-healthy' },
+      });
+      expect(commit).toHaveBeenCalledTimes(1);
+      expect(
+        h.secondary.bridge.refreshExtensionsForAllSessions,
+      ).toHaveBeenCalledTimes(1);
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('still fails a legacy workspace install when the primary generation closes mid-prepare', async () => {
+    const secondaryGuard = createWorkspaceGenerationGuard();
+    const primaryGuard = createWorkspaceGenerationGuard();
+    const h = await makeHarness({
+      secondaryGenerationGuard: secondaryGuard,
+      primaryGenerationGuard: primaryGuard,
+    });
+    mockExtensionManager();
+    const source = path.join(h.scratch, 'local-legacy-guarded');
+    await fsp.mkdir(source);
+    let enterPrepare!: () => void;
+    let releasePrepare!: () => void;
+    const prepareEntered = new Promise<void>((resolve) => {
+      enterPrepare = resolve;
+    });
+    const prepareGate = new Promise<void>((resolve) => {
+      releasePrepare = resolve;
+    });
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'prepareExtensionInstall',
+    ).mockImplementation(async () => {
+      enterPrepare();
+      await prepareGate;
+      return {} as never;
+    });
+    const commit = vi
+      .spyOn(ExtensionManager.prototype, 'commitPreparedExtension')
+      .mockResolvedValue({
+        identity: { id: extensionId, name: 'local-legacy-guarded' },
+        version: '2.0.0',
+        versionKey: 'local:2.0.0:legacy',
+        versionSlot: '2.0.0-legacy',
+        generation: 9,
+      } as never);
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'disposePreparedExtension',
+    ).mockResolvedValue();
+    try {
+      const started = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source,
+            consent: true,
+            activation: {
+              scope: 'workspace',
+              workspaceId: h.secondary.workspaceId,
+            },
+          }),
+      );
+      expect(started.status).toBe(202);
+      await prepareEntered;
+      primaryGuard.close();
+      releasePrepare();
+      await expect(
+        pollOperation(h.app, started.body.operationId),
+      ).resolves.toMatchObject({ status: 'failed' });
+      expect(commit).not.toHaveBeenCalled();
     } finally {
       await fsp.rm(h.scratch, { recursive: true, force: true });
     }
