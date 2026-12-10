@@ -547,40 +547,89 @@ export function isSameOrRicherPromptTimeSidecar(
 
 export async function writeSessionPromptTimeSidecarIfFreshAsync(
   sidecarPath: string,
-  currentStats: { dev: number; ino: number; size: number } | undefined,
-  existing: SessionPromptTimeSidecar | undefined,
+  transcriptPath: string,
   pending: Omit<SessionPromptTimeSidecar, 'version'>,
 ): Promise<'written' | 'skipped' | 'failed'> {
-  if (
-    !currentStats ||
-    currentStats.dev !== pending.fileIdentity.dev ||
-    currentStats.ino !== pending.fileIdentity.ino ||
-    currentStats.size < pending.snapshotSize
-  ) {
-    return 'skipped';
-  }
-  if (
-    existing &&
-    ((existing.fileIdentity.dev === pending.fileIdentity.dev &&
-      existing.fileIdentity.ino === pending.fileIdentity.ino &&
-      existing.snapshotSize > pending.snapshotSize &&
-      currentStats.size >= existing.snapshotSize) ||
-      isSameOrRicherPromptTimeSidecar(existing, pending))
-  ) {
-    return 'skipped';
-  }
-  return (await writeSessionPromptTimeSidecarAsync(sidecarPath, pending))
-    ? 'written'
-    : 'failed';
+  return enqueueSidecarWrite(sidecarPath, async () => {
+    // Read inside the serialized section so the decision cannot be made
+    // against a snapshot that another write already superseded.
+    const [currentStats, existing] = await Promise.all([
+      fsPromises.stat(transcriptPath).catch(() => undefined),
+      readSessionPromptTimeSidecarAsync(sidecarPath),
+    ]);
+    if (
+      !currentStats ||
+      currentStats.dev !== pending.fileIdentity.dev ||
+      currentStats.ino !== pending.fileIdentity.ino ||
+      currentStats.size < pending.snapshotSize
+    ) {
+      return 'skipped';
+    }
+    if (
+      existing &&
+      ((existing.fileIdentity.dev === pending.fileIdentity.dev &&
+        existing.fileIdentity.ino === pending.fileIdentity.ino &&
+        existing.snapshotSize > pending.snapshotSize &&
+        currentStats.size >= existing.snapshotSize) ||
+        isSameOrRicherPromptTimeSidecar(existing, pending))
+    ) {
+      return 'skipped';
+    }
+    return (await writeSidecarPayloadAsync(sidecarPath, pending))
+      ? 'written'
+      : 'failed';
+  });
 }
 
 export async function writeSessionPromptTimeSidecarAsync(
   filePath: string,
   data: Omit<SessionPromptTimeSidecar, 'version'>,
 ): Promise<boolean> {
+  return enqueueSidecarWrite(filePath, () =>
+    writeSidecarPayloadAsync(filePath, data),
+  );
+}
+
+// Writes to one sidecar must not interleave: an older snapshot whose rename
+// lands last would silently regress a newer checkpoint.
+const sidecarWriteChains = new Map<string, Promise<unknown>>();
+let beforeSidecarWriteHookForTest:
+  | ((sidecarPath: string) => Promise<void> | void)
+  | undefined;
+
+export function setPromptTimeSidecarBeforeWriteHookForTest(
+  hook: ((sidecarPath: string) => Promise<void> | void) | undefined,
+): void {
+  beforeSidecarWriteHookForTest = hook;
+}
+
+function enqueueSidecarWrite<T>(
+  sidecarPath: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = sidecarWriteChains.get(sidecarPath) ?? Promise.resolve();
+  const run = prev.then(fn, fn);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  sidecarWriteChains.set(sidecarPath, tail);
+  void tail.then(() => {
+    if (sidecarWriteChains.get(sidecarPath) === tail) {
+      sidecarWriteChains.delete(sidecarPath);
+    }
+  });
+  return run;
+}
+
+async function writeSidecarPayloadAsync(
+  filePath: string,
+  data: Omit<SessionPromptTimeSidecar, 'version'>,
+): Promise<boolean> {
   const payload = buildSessionPromptTimeSidecarPayload(data);
   if (!payload) return false;
   try {
+    await beforeSidecarWriteHookForTest?.(filePath);
     await fsPromises.mkdir(path.dirname(filePath), { recursive: true });
     await atomicWriteFile(filePath, `${JSON.stringify(payload, null, 2)}\n`, {
       mode: 0o600,

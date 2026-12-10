@@ -20,6 +20,7 @@ import {
   readSessionPromptTimeSidecarAsync,
   removeSessionPromptTimeSidecar,
   sessionPromptTimeSidecarPath,
+  setPromptTimeSidecarBeforeWriteHookForTest,
   writeSessionPromptTimeSidecarAsync,
   writeSessionPromptTimeSidecarIfFreshAsync,
 } from './session-prompt-time-sidecar.js';
@@ -421,9 +422,12 @@ describe('session-prompt-time-sidecar', () => {
 
   it('skips redundant rewrites for identical/richer sidecars while persisting upgrades asynchronously', async () => {
     const sidecarPath = sessionPromptTimeSidecarPath(tmpDir, 'sess-async');
+    const transcriptPath = path.join(tmpDir, 'sess-async.jsonl');
+    fs.writeFileSync(transcriptPath, 'x'.repeat(2048), 'utf8');
+    const transcriptStat = fs.statSync(transcriptPath);
     const bloom = buildPromptUuidBloom(['u1', 'a1'], 2)!;
     const base = {
-      fileIdentity: { dev: 7, ino: 42 },
+      fileIdentity: { dev: transcriptStat.dev, ino: transcriptStat.ino },
       snapshotSize: 1024,
       lastUpdated: '2026-12-10T00:00:00.000Z',
       lastUserPromptAt: '2026-12-10T00:00:00.000Z',
@@ -453,8 +457,7 @@ describe('session-prompt-time-sidecar', () => {
     expect(
       await writeSessionPromptTimeSidecarIfFreshAsync(
         sidecarPath,
-        { dev: 7, ino: 42, size: 1024 },
-        existing,
+        transcriptPath,
         base,
       ),
     ).toBe('skipped');
@@ -464,8 +467,7 @@ describe('session-prompt-time-sidecar', () => {
     expect(
       await writeSessionPromptTimeSidecarIfFreshAsync(
         sidecarPath,
-        { dev: 7, ino: 42, size: 1024 },
-        existing,
+        transcriptPath,
         upgraded,
       ),
     ).toBe('written');
@@ -483,8 +485,7 @@ describe('session-prompt-time-sidecar', () => {
     expect(
       await writeSessionPromptTimeSidecarIfFreshAsync(
         sidecarPath,
-        { dev: 7, ino: 42, size: 1024 },
-        afterUpgrade,
+        transcriptPath,
         { ...upgraded, prefixSha256: undefined },
       ),
     ).toBe('skipped');
@@ -493,10 +494,73 @@ describe('session-prompt-time-sidecar', () => {
     expect(
       await writeSessionPromptTimeSidecarIfFreshAsync(
         sidecarPath,
-        { dev: 7, ino: 42, size: 2048 },
-        afterUpgrade,
+        transcriptPath,
         { ...base, snapshotSize: 512 },
       ),
     ).toBe('skipped');
+  });
+
+  it('serializes sidecar writes per path so a slower older snapshot cannot regress a newer checkpoint', async () => {
+    const sidecarPath = sessionPromptTimeSidecarPath(tmpDir, 'sess-order');
+    const transcriptPath = path.join(tmpDir, 'sess-order.jsonl');
+    fs.writeFileSync(transcriptPath, 'x'.repeat(2048), 'utf8');
+    const st = fs.statSync(transcriptPath);
+    const mk = (snapshotSize: number, leafUuid: string) => ({
+      fileIdentity: { dev: st.dev, ino: st.ino },
+      snapshotSize,
+      lastUpdated: '2026-12-10T00:00:00.000Z',
+      lastUserPromptAt: '2026-12-10T00:00:00.000Z',
+      leafUuid,
+      firstRecordOwner: { sessionId: 'sess-order', cwd: '/repo' },
+      prefixSha256: 'a'.repeat(64),
+    });
+    const older = mk(1024, 'old-leaf');
+    const newer = mk(2048, 'new-leaf');
+
+    // Gate the first write inside its serialized section, after its freshness
+    // decision, so the second call's ordering is deterministic rather than
+    // dependent on filesystem timing.
+    const reached: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    setPromptTimeSidecarBeforeWriteHookForTest(async () => {
+      reached.push('write');
+      if (reached.length === 1) await firstGate;
+    });
+    try {
+      const oldWrite = writeSessionPromptTimeSidecarIfFreshAsync(
+        sidecarPath,
+        transcriptPath,
+        older,
+      );
+      // Let the first call reach the gate before queueing the second.
+      while (reached.length === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      const newWrite = writeSessionPromptTimeSidecarIfFreshAsync(
+        sidecarPath,
+        transcriptPath,
+        newer,
+      );
+      for (let i = 0; i < 20; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      // Serialized: the newer write must not enter the write section while the
+      // older one is still inside it.
+      expect(reached).toHaveLength(1);
+      expect(fs.existsSync(sidecarPath)).toBe(false);
+
+      releaseFirst();
+      expect(await oldWrite).toBe('written');
+      expect(await newWrite).toBe('written');
+      expect(reached).toHaveLength(2);
+      const final = await readSessionPromptTimeSidecarAsync(sidecarPath);
+      expect(final?.snapshotSize).toBe(2048);
+      expect(final?.leafUuid).toBe('new-leaf');
+    } finally {
+      setPromptTimeSidecarBeforeWriteHookForTest(undefined);
+    }
   });
 });
