@@ -55,10 +55,11 @@ it('adds an exact exclusion when disabling channel_loop under a wildcard', async
     const { onSelect } = vi.mocked(RadioButtonSelect).mock.calls.at(-1)![0];
     await act(async () => onSelect('toggle-disable'));
     expect(disableMcpServer).toHaveBeenCalledWith('channel_loop');
-    expect(setValue).toHaveBeenCalledWith(SettingScope.User, 'mcp.excluded', [
-      '*',
-      'channel_loop',
-    ]);
+    expect(setValue).toHaveBeenCalledExactlyOnceWith(
+      SettingScope.Workspace,
+      'mcp.excluded',
+      ['*', 'channel_loop'],
+    );
   } finally {
     view.unmount();
     getCredentials.mockRestore();

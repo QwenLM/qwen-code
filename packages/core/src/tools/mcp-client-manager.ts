@@ -1467,6 +1467,7 @@ export class McpClientManager {
     // invocation.
     this.pendingTerminationRollback.delete(serverName);
     const expectedEpoch = this.bumpServerMutationEpoch(serverName);
+    const expectedStopGeneration = this.stopGeneration;
     if (weReservedSlot) {
       this.freshReservations.set(serverName, sdkHoldToken);
     }
@@ -1486,6 +1487,8 @@ export class McpClientManager {
       }
       if (
         this.getServerMutationEpoch(serverName) !== expectedEpoch ||
+        this.stopGeneration !== expectedStopGeneration ||
+        this.stopTimedOut ||
         this.clients.get(serverName) !== existingClient
       ) {
         if (sdkHoldToken)
@@ -1525,6 +1528,8 @@ export class McpClientManager {
 
     const isSuperseded = () =>
       this.getServerMutationEpoch(serverName) !== expectedEpoch ||
+      this.stopGeneration !== expectedStopGeneration ||
+      this.stopTimedOut ||
       this.clients.get(serverName) !== client;
     this.clients.set(serverName, client);
     this.eventEmitter?.emit('mcp-client-update', this.clients);
@@ -1628,7 +1633,7 @@ export class McpClientManager {
       if (!discovered && sdkHoldToken)
         this.releasePoolSdkBudgetHold(serverName, sdkHoldToken);
       if (this.getServerMutationEpoch(serverName) === expectedEpoch) {
-        this.startHealthCheck(serverName);
+        if (!isSuperseded()) this.startHealthCheck(serverName);
         this.eventEmitter?.emit('mcp-client-update', this.clients);
         this.freshReservations.delete(serverName);
       }
@@ -1695,6 +1700,7 @@ export class McpClientManager {
   private async runDiscoverAllMcpToolsViaPool(
     cliConfig: Config,
   ): Promise<void> {
+    const passStopGeneration = this.stopGeneration;
     if (!this.pool) return; // unreachable; caller already gates
     // reset the
     // shutdown-timeout flag at the START of every discovery pass. The
@@ -1730,6 +1736,12 @@ export class McpClientManager {
       const promptRegistry = this.cliConfig.getPromptRegistry();
       const resourceRegistry = this.cliConfig.getResourceRegistry();
       const servers = this.getEffectiveMcpServers();
+      const initialEpochs = new Map(
+        Object.keys(servers).map((name) => [
+          name,
+          this.getServerMutationEpoch(name),
+        ]),
+      );
       // diff against the
       // current `pooledConnections` instead of releasing all then
       // re-acquiring everything. Pre-fix every incremental discovery
@@ -1779,6 +1791,10 @@ export class McpClientManager {
         ...this.clients.keys(),
         ...this.heldPoolSdkBudgetNames,
       ])) {
+        const initialEpoch = initialEpochs.get(name);
+        const preSweepEpoch = this.getServerMutationEpoch(name);
+        if (initialEpoch !== undefined && preSweepEpoch !== initialEpoch)
+          continue;
         const config = this.getDiscoverableServerConfig(
           name,
           cliConfig,
@@ -1790,16 +1806,20 @@ export class McpClientManager {
           this.connectedConfigKeys.has(name) &&
           this.connectedConfigKeys.get(name) !==
             this.singleSessionConnectedKeyOf(name, config);
-        if (
+        const unavailable =
           !config ||
           cliConfig.isMcpServerDisabled(name) ||
-          cliConfig.isMcpServerPendingApproval?.(name) ||
-          keyChanged
-        ) {
+          cliConfig.isMcpServerPendingApproval?.(name);
+        if (unavailable || keyChanged) {
           if (this.pooledConnections.has(name)) {
             await this.releaseShadowedDirectClient(name);
           } else {
             await this.removeServer(name);
+            if (
+              !unavailable &&
+              this.getServerMutationEpoch(name) === preSweepEpoch + 1
+            )
+              initialEpochs.set(name, preSweepEpoch + 1);
           }
         } else if (
           !isSdkMcpServerConfig(config) &&
@@ -1810,6 +1830,8 @@ export class McpClientManager {
       }
       const acquirePromises = Object.entries(servers).map(
         async ([name, config]) => {
+          if (this.stopTimedOut || this.stopGeneration !== passStopGeneration)
+            return;
           if (cliConfig.isMcpServerDisabled(name)) {
             debugLogger.debug(
               `Skipping disabled MCP server (pool mode): ${name}`,
@@ -1825,6 +1847,20 @@ export class McpClientManager {
             );
             return;
           }
+          const expectedEpoch =
+            initialEpochs.get(name) ?? this.getServerMutationEpoch(name);
+          const shouldCommit = () =>
+            !this.stopTimedOut &&
+            this.stopGeneration === passStopGeneration &&
+            this.getServerMutationEpoch(name) === expectedEpoch &&
+            Object.hasOwn(this.getEffectiveMcpServers(), name);
+          if (!shouldCommit()) return;
+          const liveCfg = this.getEffectiveMcpServers()[name];
+          if (
+            !liveCfg ||
+            connectionIdOf(name, liveCfg) !== connectionIdOf(name, config)
+          )
+            return;
           this.pendingTerminationRollback.delete(name);
           // SDK MCP servers MUST
           // stay on the legacy McpClientManager path because their
@@ -1881,10 +1917,6 @@ export class McpClientManager {
             }
             return;
           }
-          const expectedEpoch = this.getServerMutationEpoch(name);
-          const shouldCommit = () =>
-            !this.stopTimedOut &&
-            this.getServerMutationEpoch(name) === expectedEpoch;
           try {
             const conn = await this.pool!.acquire(
               name,
@@ -1973,7 +2005,11 @@ export class McpClientManager {
         },
       );
       await Promise.all(acquirePromises);
-      if (this.healthConfig.autoReconnect) {
+      if (
+        this.healthConfig.autoReconnect &&
+        !this.stopTimedOut &&
+        this.stopGeneration === passStopGeneration
+      ) {
         this.startAllHealthChecks();
       }
     } finally {
@@ -2142,7 +2178,7 @@ export class McpClientManager {
    */
   async disconnectServer(serverName: string): Promise<void> {
     this.pendingTerminationRollback.add(serverName);
-    this.bumpServerMutationEpoch(serverName);
+    const expectedEpoch = this.bumpServerMutationEpoch(serverName);
     // Stop health check for this server
     this.stopHealthCheck(serverName);
 
@@ -2164,15 +2200,20 @@ export class McpClientManager {
         debugLogger.error(
           `Error disconnecting client '${serverName}': ${getErrorMessage(error)}`,
         );
-      } finally {
-        this.clients.delete(serverName);
-        this.connectedConfigKeys.delete(serverName);
-        this.consecutiveFailures.delete(serverName);
-        this.isReconnecting.delete(serverName);
-        this.serverDiscoveryPromises.delete(serverName);
-        this.eventEmitter?.emit('mcp-client-update', this.clients);
       }
+      if (
+        this.getServerMutationEpoch(serverName) !== expectedEpoch ||
+        this.clients.get(serverName) !== client
+      )
+        return;
+      this.clients.delete(serverName);
+      this.connectedConfigKeys.delete(serverName);
+      this.consecutiveFailures.delete(serverName);
+      this.isReconnecting.delete(serverName);
+      this.serverDiscoveryPromises.delete(serverName);
+      this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
+    if (this.getServerMutationEpoch(serverName) !== expectedEpoch) return;
     // explicit operator-driven disconnect releases the budget
     // slot AND drops the entry from the per-pass refusal log. Outside
     // the `if (client)` guard because a budget-refused server has NO
@@ -2883,7 +2924,7 @@ export class McpClientManager {
    */
   private async removeServer(serverName: string): Promise<void> {
     this.pendingTerminationRollback.add(serverName);
-    this.bumpServerMutationEpoch(serverName);
+    const expectedEpoch = this.bumpServerMutationEpoch(serverName);
     const client = this.clients.get(serverName);
     if (client) {
       try {
@@ -2894,10 +2935,16 @@ export class McpClientManager {
           `Error disconnecting removed server '${serverName}': ${getErrorMessage(error)}`,
         );
       }
+      if (
+        this.getServerMutationEpoch(serverName) !== expectedEpoch ||
+        this.clients.get(serverName) !== client
+      )
+        return;
       this.clients.delete(serverName);
       this.stopHealthCheck(serverName);
       this.consecutiveFailures.delete(serverName);
     }
+    if (this.getServerMutationEpoch(serverName) !== expectedEpoch) return;
     this.connectedConfigKeys.delete(serverName);
 
     // server gone from config (or disabled mid-session) releases
@@ -3755,6 +3802,13 @@ export class McpClientManager {
     const budget = this.pool?.getBudget();
     if (budget) {
       this.releasePoolSdkBudgetHold(name);
+      if (
+        !hasSdkBudgetHolders(budget, name) &&
+        !this.pooledConnections.has(name) &&
+        !(this.pool?.hasActiveNameHolder?.(name) ?? false)
+      ) {
+        budget.release(name);
+      }
     } else if (this.budgetMode !== 'off') {
       this.releaseSlotName(name);
     }

@@ -1105,8 +1105,10 @@ vi.mock('./runtimeOutputDirContext.js', () => ({
 vi.mock('./service/filesystem.js', () => ({
   AcpFileSystemService: vi.fn(),
 }));
-vi.mock('../config/settings.js', () => {
+vi.mock('../config/settings.js', async (importOriginal) => {
   const loadSettings = vi.fn();
+  const { resolveMcpDisableSettingScope } =
+    await importOriginal<typeof import('../config/settings.js')>();
   return {
     getOperatorTrustSettings: (settings: LoadedSettings) => {
       let enabled: boolean | undefined;
@@ -1125,6 +1127,7 @@ vi.mock('../config/settings.js', () => {
       SystemDefaults: 'SystemDefaults',
     },
     loadSettings,
+    resolveMcpDisableSettingScope,
     readSettingsSnapshot: vi.fn((cwd: string) => loadSettings(cwd)),
     reloadEnvironment: vi.fn(() => ({ updatedKeys: [], removedKeys: [] })),
   };
@@ -3119,6 +3122,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await vi.advanceTimersByTimeAsync(5_000);
       expect(onRemoved).toHaveBeenCalledExactlyOnceWith(removed);
       await expect(result).resolves.toMatchObject(removed);
+      expect(mockDebugLogger.warn).toHaveBeenCalledWith(
+        "Settings MCP server 'channel_loop' restore still running after 5000ms in workspace",
+      );
     } finally {
       vi.useRealTimers();
       mockConnectionState.resolve();
@@ -39708,6 +39714,12 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     { firstParty: true, settingsScopes: [SettingScope.Workspace], scopes: [] },
     {
       firstParty: false,
+      settingsScopes: [SettingScope.User],
+      scopes: ['User'],
+    },
+    { firstParty: true, settingsScopes: [SettingScope.User], scopes: [] },
+    {
+      firstParty: false,
       settingsScopes: [SettingScope.SystemDefaults, SettingScope.System],
       scopes: ['SystemDefaults', 'System'],
     },
@@ -39723,7 +39735,11 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
           settings: settingsScopes.includes(scope)
             ? {
                 mcp: {
-                  excluded: scope === SettingScope.Workspace ? excluded : ['*'],
+                  excluded:
+                    scope === SettingScope.Workspace ||
+                    scope === SettingScope.User
+                      ? excluded
+                      : ['*'],
                 },
               }
             : {},
@@ -39755,7 +39771,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
             changed: true,
           });
           expect(setValue).toHaveBeenCalledExactlyOnceWith(
-            SettingScope.Workspace,
+            settingsScopes[0],
             'mcp.excluded',
             ['*'],
           );
@@ -39772,6 +39788,41 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
           expect(setValue).not.toHaveBeenCalled();
           expect(setExcludedMcpServers).not.toHaveBeenCalled();
         }
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
+  it.each(['ineffective', 'safe mode', 'bare mode'])(
+    'ignores stored wildcard exclusions when enabling channel_loop (%s)',
+    async (mode) => {
+      const setValue = vi.fn();
+      vi.mocked(loadSettings).mockReturnValue({
+        forScope: (scope: SettingScope) => ({
+          settings:
+            scope === SettingScope.User ? { mcp: { excluded: ['*'] } } : {},
+        }),
+        setValue,
+      } as unknown as LoadedSettings);
+      Object.assign(mockConfig, {
+        getMcpServers: () => ({ channel_loop: { command: 'node' } }),
+        hasNonFirstPartyMcpServerConfig: () => true,
+        getExcludedMcpServers: () => [],
+        isSafeMode: () => mode === 'safe mode',
+        getBareMode: () => mode === 'bare mode',
+        getToolRegistry: () => ({ discoverToolsForServer: vi.fn() }),
+      });
+      const { agent, agentPromise } = await getAgent();
+      try {
+        await expect(
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+            serverName: 'channel_loop',
+            action: 'enable',
+          }),
+        ).resolves.toMatchObject({ ok: true, changed: false });
+        expect(setValue).not.toHaveBeenCalled();
       } finally {
         mockConnectionState.resolve();
         await agentPromise;
@@ -39959,6 +40010,51 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       await agentPromise;
     }
   });
+
+  it.each(['discovery rejects', 'LLM is uninitialized'])(
+    'completes workspace runtime removal when the shadowed restore %s',
+    async (scenario) => {
+      const name = 'channel_loop';
+      const removed = { name, removed: true, wasShadowingSettings: true };
+      mockManager.removeRuntimeMcpServer.mockResolvedValue(removed);
+      const discoverMcpToolsForServer = vi.fn().mockResolvedValue(undefined);
+      if (scenario === 'discovery rejects') {
+        discoverMcpToolsForServer.mockRejectedValue(
+          new Error('restore failed'),
+        );
+      }
+      Object.assign(mockManager, { discoverMcpToolsForServer });
+      const setTools = vi.fn();
+      const isInitialized = vi.fn(() => scenario === 'discovery rejects');
+      Object.assign(mockConfig, {
+        getLlmClient: () => ({ isInitialized, setTools }),
+      });
+      const { agent, agentPromise } = await getAgent();
+      try {
+        await expect(
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove, {
+            name,
+            originatorClientId: 'client-2',
+          }),
+        ).resolves.toEqual(removed);
+        expect(discoverMcpToolsForServer).toHaveBeenCalledExactlyOnceWith(
+          name,
+          mockConfig,
+        );
+        if (scenario === 'discovery rejects') {
+          expect(mockDebugLogger.warn).toHaveBeenCalledWith(
+            "Failed to restore settings MCP server 'channel_loop' in workspace: restore failed",
+          );
+        } else {
+          expect(isInitialized).toHaveBeenCalledOnce();
+        }
+        expect(setTools).not.toHaveBeenCalled();
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
 
   it('runtime-add propagates McpBudgetWouldExceedError with code field', async () => {
     // Use the actual mocked class so instanceof checks pass

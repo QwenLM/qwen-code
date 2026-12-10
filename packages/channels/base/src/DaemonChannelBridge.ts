@@ -26,7 +26,7 @@ import {
   type ToolCallEvent,
 } from './ChannelAgentBridge.js';
 import { readAvailableCommandAltNames } from './AcpBridge.js';
-import { sanitizeLogText } from './sanitize.js';
+import { formatBindError, sanitizeLogText } from './sanitize.js';
 import {
   CHANNEL_LOOP_MCP_TOOLS,
   CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX,
@@ -1557,6 +1557,7 @@ export class DaemonChannelBridge
   }
 
   private reconcileChannelLoopMcpForSession(sessionId: string): Promise<void> {
+    const targetSession = this.sessions.get(sessionId);
     const previous =
       this.channelLoopMcpOperations.get(sessionId) ?? Promise.resolve();
     const operation = previous
@@ -1593,8 +1594,9 @@ export class DaemonChannelBridge
       })
       .catch((error: unknown) => {
         this.lastError = error;
-        if (!this.sessions.has(sessionId)) return;
-        const reason = formatReconcileError(error);
+        if (!targetSession || this.sessions.get(sessionId) !== targetSession)
+          return;
+        const reason = formatBindError(error);
         const warnedReasons =
           this.channelLoopMcpWarnedReasonBySession.get(sessionId) ??
           new Set<string>();
@@ -1696,15 +1698,5 @@ export class DaemonChannelBridge
     const error = new Error(message) as Error & { details?: unknown };
     error.details = summarizeProtocolDetails(details);
     this.emit('error', error);
-  }
-}
-
-function formatReconcileError(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === 'string') return error;
-  try {
-    return JSON.stringify(error) ?? String(error);
-  } catch {
-    return String(error);
   }
 }

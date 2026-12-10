@@ -100,10 +100,11 @@ describe('InstalledTab', () => {
       )?.[0];
       await act(async () => handler({ name: 'space', sequence: ' ' }));
       expect(disableMcpServer).toHaveBeenCalledWith('channel_loop');
-      expect(setValue).toHaveBeenCalledWith(SettingScope.User, 'mcp.excluded', [
-        '*',
-        'channel_loop',
-      ]);
+      expect(setValue).toHaveBeenCalledExactlyOnceWith(
+        SettingScope.Workspace,
+        'mcp.excluded',
+        ['*', 'channel_loop'],
+      );
     } finally {
       view.unmount();
     }

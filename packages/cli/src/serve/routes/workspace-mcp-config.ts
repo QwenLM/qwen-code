@@ -331,6 +331,12 @@ function registerFor(
               action === 'enable'
                 ? affectedRuntimes(deps.workspaceRegistry, target, scope)
                 : [];
+            const untrustedPrimary =
+              action === 'enable' &&
+              settingScope === SettingScope.User &&
+              deps.workspaceRegistry.getManagedByWorkspaceCwd(
+                target.workspaceCwd,
+              )?.trusted === false;
             const isWildcardExempt =
               isWildcardExemptFirstPartyMcpServer(serverName);
             const evaluationTargets: McpConfigTarget[] = runtimes.map(
@@ -349,8 +355,11 @@ function registerFor(
             }
             const workspaceStatuses = await Promise.all(
               evaluationTargets.map(async (evalTarget) => {
-                if (!isWildcardExempt)
-                  return { evalTarget, mcpStatus: undefined };
+                const trustedTarget =
+                  !untrustedPrimary ||
+                  evalTarget.workspaceCwd !== target.workspaceCwd;
+                if (!isWildcardExempt || !trustedTarget)
+                  return { evalTarget, trustedTarget, mcpStatus: undefined };
                 let mcpStatus;
                 try {
                   mcpStatus =
@@ -362,9 +371,9 @@ function registerFor(
                       },
                     );
                 } catch {
-                  // Fall back to persisted definitions when live status is unavailable.
+                  // Treat unavailable live status conservatively below.
                 }
-                return { evalTarget, mcpStatus };
+                return { evalTarget, trustedTarget, mcpStatus };
               }),
             );
             let changed = false;
@@ -377,21 +386,29 @@ function registerFor(
               async () => {
                 const settings = loadSettings(target.workspaceCwd, {
                   skipLoadEnvironment: true,
+                  ...(untrustedPrimary
+                    ? { skipWorkspaceSettings: true, workspaceTrusted: false }
+                    : {}),
                 });
                 const existing =
                   settings.forScope(settingScope).settings.mcp?.excluded ?? [];
                 if (action === 'enable') {
-                  const blockingScopes = [
+                  const globalScopes = [
                     SettingScope.SystemDefaults,
                     SettingScope.System,
                     SettingScope.User,
-                    ...(settingScope === SettingScope.Workspace
-                      ? [SettingScope.Workspace]
-                      : []),
+                  ];
+                  const blockingScopes = [
+                    ...globalScopes,
+                    SettingScope.Workspace,
                   ];
                   const blockingPatterns = new Set<string>();
                   const blockedScopes = new Set<SettingScope>();
-                  for (const { evalTarget, mcpStatus } of workspaceStatuses) {
+                  for (const {
+                    evalTarget,
+                    trustedTarget,
+                    mcpStatus,
+                  } of workspaceStatuses) {
                     let evalSettings: typeof settings | undefined = settings;
                     if (evalTarget.workspaceCwd !== target.workspaceCwd) {
                       try {
@@ -409,31 +426,49 @@ function registerFor(
                         evalSettings = undefined;
                       }
                     }
+                    const liveStatusKnown = mcpStatus?.initialized === true;
                     const hasLiveNonFirstPartyDefinition =
-                      mcpStatus?.initialized
-                        ? (mcpStatus.nonFirstPartyWildcardExemptServers?.includes(
-                            serverName,
-                          ) ??
-                          mcpStatus.servers?.some(
-                            (server) => server.name === serverName,
-                          ))
-                        : false;
+                      liveStatusKnown &&
+                      (mcpStatus.nonFirstPartyWildcardExemptServers?.includes(
+                        serverName,
+                      ) ??
+                        mcpStatus.servers?.some(
+                          (server) => server.name === serverName,
+                        ));
+                    const effectiveSettings = evalSettings ?? settings;
+                    const hasGlobalNonFirstPartyDefinition =
+                      isWildcardExempt &&
+                      globalScopes.some((scope) =>
+                        Object.hasOwn(
+                          effectiveSettings.forScope(scope).settings
+                            .mcpServers ?? {},
+                          serverName,
+                        ),
+                      );
                     const hasNonFirstPartyDefinition =
                       isWildcardExempt &&
-                      (hasLiveNonFirstPartyDefinition ||
-                        evalSettings === undefined ||
-                        Object.hasOwn(
-                          evalSettings.merged.mcpServers ?? {},
-                          serverName,
-                        ) ||
-                        hasProjectMcpServerDefinition(
-                          evalTarget.workspaceCwd,
-                          serverName,
-                        ));
+                      (hasGlobalNonFirstPartyDefinition ||
+                        (trustedTarget &&
+                          (!liveStatusKnown ||
+                            hasLiveNonFirstPartyDefinition ||
+                            evalSettings === undefined ||
+                            Object.hasOwn(
+                              evalSettings.merged.mcpServers ?? {},
+                              serverName,
+                            ) ||
+                            hasProjectMcpServerDefinition(
+                              evalTarget.workspaceCwd,
+                              serverName,
+                            ))));
                     for (const candidateScope of blockingScopes) {
+                      if (
+                        !trustedTarget &&
+                        candidateScope === SettingScope.Workspace
+                      )
+                        continue;
                       const excluded =
-                        (evalSettings ?? settings).forScope(candidateScope)
-                          .settings.mcp?.excluded ?? [];
+                        effectiveSettings.forScope(candidateScope).settings.mcp
+                          ?.excluded ?? [];
                       const patterns = findBlockingMcpExcludedPatterns(
                         serverName,
                         candidateScope === settingScope

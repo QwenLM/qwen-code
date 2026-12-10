@@ -185,9 +185,15 @@ export class McpTransportPool {
    * (defensive) are skipped so a stray bad key in `spawnInFlight`
    * can't crash the rollback path.
    */
-  private hasNameSibling(serverName: string): boolean {
+  private hasNameSibling(serverName: string, activeOnly = false): boolean {
     for (const e of this.entries.values()) {
-      if (e.serverName === serverName) return true;
+      if (
+        e.serverName === serverName &&
+        (!activeOnly ||
+          (!e.isTerminated() &&
+            (e.refs.size > 0 || e.currentState !== 'draining')))
+      )
+        return true;
     }
     for (const id of this.spawnInFlight.keys()) {
       try {
@@ -201,6 +207,10 @@ export class McpTransportPool {
 
   hasNameHolder(serverName: string): boolean {
     return this.hasNameSibling(serverName);
+  }
+
+  hasActiveNameHolder(serverName: string): boolean {
+    return this.hasNameSibling(serverName, true);
   }
 
   /**
@@ -232,9 +242,7 @@ export class McpTransportPool {
       );
     }
 
-    // For pooled transports, fast-path attach to an existing entry
-    // — that entry's prior reservation already covers the slot, no
-    // new tryReserve needed.
+    // A referenced pooled transport already has a budget reservation.
     const poolable = isPoolable(cfg, this.opts.pooledTransports);
     const id = poolable ? connectionIdOf(serverName, cfg) : undefined;
     if (id !== undefined) {
@@ -253,6 +261,9 @@ export class McpTransportPool {
       if (existing && !existing.isTerminated()) {
         if (options?.shouldCommit?.() === false) {
           throw new SupersededPoolAcquireError(serverName);
+        }
+        if (this.opts.budget !== undefined && existing.refs.size === 0) {
+          this.reserveBudgetSlot(serverName, cfg, this.opts.budget);
         }
         // index update
         // happens AFTER `attach` succeeds. Pre-fix the order was
@@ -334,22 +345,12 @@ export class McpTransportPool {
     // both branches; refusal under enforce mode throws
     // BudgetExhaustedError so the caller's catch translates to
     // `refused_batch` in the snapshot.
-    let reservationResult: 'reserved' | 'already_held' | undefined;
-    if (this.opts.budget !== undefined) {
-      const reservation = this.opts.budget.tryReserve(serverName);
-      if (reservation === 'refused') {
-        const transport = mcpTransportOf(cfg);
-        this.opts.budget.recordRefusal(serverName, transport);
-        throw new BudgetExhaustedError(
-          serverName,
-          this.opts.budget.getBudget() ?? 0,
-          this.opts.budget.getReservedCount(),
-        );
-      }
-      // 'reserved' or 'already_held' both proceed — `already_held`
-      // means same-name divergent-fingerprint or a reconnect-after-
-      // drain. Either way no slot is newly consumed.
-      reservationResult = reservation;
+    const reservationResult = this.opts.budget
+      ? this.reserveBudgetSlot(serverName, cfg, this.opts.budget)
+      : undefined;
+    if (options?.shouldCommit?.() === false) {
+      this.rollbackReservationOnSpawnFailure(reservationResult, serverName);
+      throw new SupersededPoolAcquireError(serverName);
     }
 
     // SDK MCP / non-pooled HTTP go through the per-session bypass.
@@ -490,6 +491,23 @@ export class McpTransportPool {
       this.indexDetach(sessionId, id);
       throw err;
     }
+  }
+
+  private reserveBudgetSlot(
+    serverName: string,
+    config: MCPServerConfig,
+    budget: WorkspaceMcpBudget,
+  ): 'reserved' | 'already_held' {
+    const reservation = budget.tryReserve(serverName);
+    if (reservation === 'refused') {
+      budget.recordRefusal(serverName, mcpTransportOf(config));
+      throw new BudgetExhaustedError(
+        serverName,
+        budget.getBudget() ?? 0,
+        budget.getReservedCount(),
+      );
+    }
+    return reservation;
   }
 
   /**
@@ -881,7 +899,7 @@ export class McpTransportPool {
     if (
       this.opts.budget !== undefined &&
       reservationResult !== undefined &&
-      !this.hasNameSibling(serverName) &&
+      !this.hasActiveNameHolder(serverName) &&
       !hasSdkBudgetHolders(this.opts.budget, serverName)
     ) {
       this.opts.budget.release(serverName);
@@ -1200,7 +1218,7 @@ export class McpTransportPool {
         this.unpooledIds.delete(closedId);
         if (this.opts.budget !== undefined) {
           if (
-            !this.hasNameSibling(serverName) &&
+            !this.hasActiveNameHolder(serverName) &&
             !hasSdkBudgetHolders(this.opts.budget, serverName)
           ) {
             this.opts.budget.release(serverName);
@@ -1256,7 +1274,7 @@ export class McpTransportPool {
       // prior "avoid double-registration" rationale is obsolete
       // `view.applyTools` calls `removeMcpToolsByServer(serverName)`
       // first, so the snapshot path is idempotent.
-      const snap = await runWithTimeout(
+      const result = await runWithTimeout(
         (async () => {
           await client.connect();
           // same
@@ -1270,6 +1288,9 @@ export class McpTransportPool {
         timeoutMs,
         `unpooled spawn for ${id} ` +
           `(pool will roll back the spawn and free its budget slot)`,
+      ).then(
+        (snapshot) => ({ snapshot }),
+        (error: unknown) => ({ error }),
       );
       // Re-check terminal state after the await — a concurrent
       // `releaseSession(sessionId)` may have invoked `forceShutdown`
@@ -1282,7 +1303,11 @@ export class McpTransportPool {
       // below. `view.teardown` is still defensive in case a future
       // refactor moves registration earlier; it's a cheap no-op when
       // nothing has been registered for this server.
-      if (this.draining || !this.entries.has(id) || entry.isTerminated()) {
+      if (
+        this.draining ||
+        this.entries.get(id) !== entry ||
+        entry.isTerminated()
+      ) {
         try {
           view.teardown();
         } catch {
@@ -1296,14 +1321,17 @@ export class McpTransportPool {
         this.indexDetach(sessionId, id);
         throw new Error(
           `McpTransportPool is draining or unpooled ${id} was cancelled`,
+          'error' in result ? { cause: result.error } : undefined,
         );
       }
+      if ('error' in result) throw result.error;
       if (shouldCommit?.() === false) {
         this.indexDetach(sessionId, id);
         await entry.forceShutdown('manual');
         throw new SupersededPoolAcquireError(serverName);
       }
-      entry.markActive(snap.tools, snap.prompts, snap.resources);
+      const { tools, prompts, resources } = result.snapshot;
+      entry.markActive(tools, prompts, resources);
       // Unpooled handle: snapshot replay through `view.applyTools` /
       // `applyPrompts` applies per-session `includeTools` / `excludeTools`
       // filtering and the per-session trust copy (fix). Release

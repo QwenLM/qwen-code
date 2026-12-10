@@ -9,6 +9,7 @@ import * as ClientLib from '@modelcontextprotocol/client';
 import {
   SSEClientTransport,
   StreamableHTTPClientTransport,
+  type Transport,
 } from '@modelcontextprotocol/client';
 import * as SdkClientStdioLib from '@modelcontextprotocol/client/stdio';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -3420,15 +3421,78 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
     const closableClient = (transport: Obj, extra: Obj = {}) =>
       mockStdioClient({ close: vi.fn(), ...extra }, transport);
 
+    it.each(['transport creation', 'SDK handshake'])(
+      'aborts connection when disconnect runs during %s',
+      async (phase) => {
+        let resume!: () => void;
+        const pause = new Promise<void>((resolve) => {
+          resume = resolve;
+        });
+        const sdk = mockClient({
+          close: vi.fn(),
+          connect: vi.fn(async () => {
+            if (phase === 'SDK handshake') await pause;
+          }),
+        });
+        const name = 'cancelled-oauth-connect';
+        const client = clientInWorkspace(name, {
+          httpUrl: 'http://localhost/mcp',
+        });
+        const transport = {
+          start: vi.fn(),
+          send: vi.fn(),
+          close: vi.fn().mockResolvedValue(undefined),
+        };
+        vi.spyOn(
+          client as unknown as { createTransport(): Promise<Transport> },
+          'createTransport',
+        ).mockImplementation(async () => {
+          if (phase === 'transport creation') await pause;
+          return transport;
+        });
+
+        const connecting = client.connect();
+        try {
+          if (phase === 'SDK handshake') {
+            await vi.waitFor(() => expect(sdk.connect).toHaveBeenCalledOnce());
+          }
+          await client.disconnect();
+          resume();
+
+          await expect
+            .soft(connecting)
+            .rejects.toThrow(
+              `MCP server '${name}' disconnected before transport connected`,
+            );
+          expect
+            .soft(sdk.connect)
+            .toHaveBeenCalledTimes(phase === 'transport creation' ? 0 : 1);
+          expect
+            .soft(transport.close)
+            .toHaveBeenCalledTimes(phase === 'transport creation' ? 1 : 2);
+          expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+        } finally {
+          resume();
+          await connecting.catch(() => {});
+          removeMCPServerStatus(name);
+        }
+      },
+    );
+
     it('a stale status update from an in-flight connect cannot resurrect a removed server', async () => {
       // Race scenario from PR review: `disableMcpServer` removes the entry,
       // but `McpClient.connect()`'s catch block could still fire afterwards
       // and call `updateStatus(DISCONNECTED)`. The `isDisconnecting` guard
       // inside `McpClient.updateStatus` must prevent that resurrection.
-      closableClient(
-        { close: vi.fn() },
-        { connect: vi.fn().mockRejectedValue(new Error('connect failed')) },
-      );
+      let resume!: () => void;
+      const pause = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      const connect = vi.fn(async () => {
+        await pause;
+        throw new Error('connect failed');
+      });
+      closableClient({ close: vi.fn() }, { connect });
       const client = newClient('racy-server');
 
       // Kick off connect() but don't await it; it will reject and run its
@@ -3436,8 +3500,10 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       const connectPromise = client.connect();
 
       // Simulate the disable path running before connect's catch fires.
+      await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
       await client.disconnect();
       removeMCPServerStatus('racy-server');
+      resume();
 
       // Now let the rejected connect propagate.
       await expect(connectPromise).rejects.toThrow('connect failed');

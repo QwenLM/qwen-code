@@ -21,7 +21,11 @@ import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
 import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isMcpServerExcluded } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
-import { loadSettings, SettingScope } from '../../../../config/settings.js';
+import {
+  loadSettings,
+  resolveMcpDisableSettingScope,
+  SettingScope,
+} from '../../../../config/settings.js';
 import { getDisplayMcpServerConfig } from '../../../../config/mcpServers.js';
 import { getErrorMessage } from '../../../../utils/errors.js';
 import { ServerDetailStep } from '../../mcp/steps/ServerDetailStep.js';
@@ -327,11 +331,13 @@ export const McpServerActionsView = ({
         // counting an intentionally disabled server as offline.
         removeMCPServerStatus(serverName);
       } else {
-        const scope =
-          server.source === 'project'
-            ? SettingScope.Workspace
-            : SettingScope.User;
         const settings = loadSettings();
+        const scope = resolveMcpDisableSettingScope(
+          settings,
+          config,
+          serverName,
+          server.config.scope ?? server.source,
+        );
         const excluded = settings.forScope(scope).settings.mcp?.excluded || [];
         if (!isMcpServerExcluded(serverName, excluded)) {
           settings.setValue(scope, 'mcp.excluded', [...excluded, serverName]);

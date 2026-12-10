@@ -2073,7 +2073,7 @@ describe('workspace-qualified core REST', () => {
     {
       source: 'no definition',
       name: 'channel_loop',
-      status: 200,
+      status: 409,
       rejectsStatus: true,
     },
     { source: 'no definition', name: 'docs', status: 409 },
@@ -2193,7 +2193,10 @@ describe('workspace-qualified core REST', () => {
 
   it.each([
     { source: 'workspace settings', status: 409 },
+    { source: 'workspace wildcard', status: 409 },
     { source: '.mcp.json', status: 409 },
+    { source: 'uninitialized live status', status: 409 },
+    { source: 'untrusted workspace definitions', status: 200 },
     { source: 'first-party session runtime', status: 200 },
     { source: 'non-first-party session runtime', status: 409 },
     { source: 'live workspace runtime', status: 409 },
@@ -2202,7 +2205,11 @@ describe('workspace-qualified core REST', () => {
   ])(
     'evaluates secondary workspaces on a user-scope channel_loop enable ($source)',
     async ({ source, status }) => {
-      const h = await makeHarness({ token: 'secret' });
+      const untrusted = source === 'untrusted workspace definitions';
+      const h = await makeHarness({
+        token: 'secret',
+        secondaryTrusted: !untrusted,
+      });
       const previousQwenHome = process.env['QWEN_HOME'];
       const qwenHome = path.join(h.scratch, 'qwen-home');
       process.env['QWEN_HOME'] = qwenHome;
@@ -2210,9 +2217,13 @@ describe('workspace-qualified core REST', () => {
         await fsp.mkdir(qwenHome, { recursive: true });
         await fsp.writeFile(
           path.join(qwenHome, 'settings.json'),
-          JSON.stringify({ mcp: { excluded: ['*', 'channel_loop'] } }),
+          JSON.stringify(
+            source === 'workspace wildcard'
+              ? {}
+              : { mcp: { excluded: ['*', 'channel_loop'] } },
+          ),
         );
-        const mcpServers = { channel_loop: { command: 'user-cmd' } };
+        const mcpServers = { channel_loop: { command: 'ws-cmd' } };
         const legacySettingsPath = path.join(
           h.secondaryCwd,
           '.qwen',
@@ -2225,19 +2236,39 @@ describe('workspace-qualified core REST', () => {
           });
           await fsp.writeFile(legacySettingsPath, legacyBytes);
         }
-        if (source === 'workspace settings') {
+        if (
+          source === 'workspace settings' ||
+          source === 'workspace wildcard' ||
+          untrusted
+        ) {
           const settingsDir = path.join(h.secondaryCwd, '.qwen');
           await fsp.mkdir(settingsDir, { recursive: true });
           await fsp.writeFile(
             path.join(settingsDir, 'settings.json'),
-            JSON.stringify({ mcpServers }),
+            JSON.stringify({
+              mcpServers,
+              ...(source === 'workspace wildcard' || untrusted
+                ? { mcp: { excluded: ['*'] } }
+                : {}),
+            }),
           );
         }
-        if (source === '.mcp.json') {
+        if (source === '.mcp.json' || untrusted) {
           await fsp.writeFile(
             path.join(h.secondaryCwd, '.mcp.json'),
             JSON.stringify({ mcpServers }),
           );
+        }
+        if (source === 'uninitialized live status') {
+          vi.mocked(
+            h.secondaryWorkspaceService.getWorkspaceMcpStatus,
+          ).mockImplementation(async (...args) => ({
+            ...(await makeWorkspaceService('secondary').getWorkspaceMcpStatus(
+              ...args,
+            )),
+            initialized: false,
+            servers: [],
+          }));
         }
         if (
           source.endsWith('session runtime') ||
@@ -2275,10 +2306,16 @@ describe('workspace-qualified core REST', () => {
           expect(response.body).toMatchObject({
             code: 'mcp_excluded_by_pattern',
             patterns: ['*'],
+            scopes: [source === 'workspace wildcard' ? 'Workspace' : 'User'],
           });
           expect(h.persistSetting).not.toHaveBeenCalled();
         } else {
           expect(response.body).toMatchObject({ ok: true, changed: true });
+          if (untrusted) {
+            expect(
+              h.secondaryWorkspaceService.getWorkspaceMcpStatus,
+            ).not.toHaveBeenCalled();
+          }
           expect(h.persistSetting).toHaveBeenCalledExactlyOnceWith(
             h.primaryCwd,
             SettingScope.User,
@@ -2294,6 +2331,171 @@ describe('workspace-qualified core REST', () => {
       }
     },
   );
+
+  it.each([true, false])(
+    'ignores an untrusted primary on a user-scope channel_loop enable (trusted secondary: %s)',
+    async (secondaryTrusted) => {
+      const h = await makeHarness({
+        token: 'secret',
+        primaryTrusted: false,
+        secondaryTrusted,
+      });
+      const qwenHome = path.join(h.scratch, 'qwen-home');
+      vi.stubEnv('QWEN_HOME', qwenHome);
+      const remainingExclusions = secondaryTrusted ? [] : ['*'];
+      try {
+        const settingsDir = path.join(h.primaryCwd, '.qwen');
+        await fsp.mkdir(settingsDir, { recursive: true });
+        await fsp.mkdir(qwenHome, { recursive: true });
+        const mcpServers = { channel_loop: { command: 'untrusted' } };
+        await fsp.writeFile(
+          path.join(settingsDir, 'settings.json'),
+          JSON.stringify({ mcp: { excluded: ['*'] }, mcpServers }),
+        );
+        await fsp.writeFile(
+          path.join(h.primaryCwd, '.mcp.json'),
+          JSON.stringify({ mcpServers }),
+        );
+        await fsp.writeFile(
+          path.join(qwenHome, 'settings.json'),
+          JSON.stringify({
+            mcp: { excluded: [...remainingExclusions, 'channel_loop'] },
+          }),
+        );
+
+        const response = await enableMcpServer(
+          h.app,
+          '/workspace/config/mcp/channel_loop/enable',
+          'user',
+        );
+
+        expect(response.status).toBe(200);
+        expect(response.body).toMatchObject({ ok: true, changed: true });
+        expect(h.persistSetting).toHaveBeenCalledExactlyOnceWith(
+          h.primaryCwd,
+          SettingScope.User,
+          'mcp.excluded',
+          remainingExclusions,
+          undefined,
+        );
+        expect(
+          h.primaryWorkspaceService.getWorkspaceMcpStatus,
+        ).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+        await fsp.rm(h.scratch, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    SettingScope.User,
+    SettingScope.System,
+    SettingScope.SystemDefaults,
+  ])(
+    'blocks channel_loop enable with a %s definition when all workspaces are untrusted',
+    async (definitionScope) => {
+      const h = await makeHarness({
+        token: 'secret',
+        primaryTrusted: false,
+        secondaryTrusted: false,
+      });
+      const qwenHome = path.join(h.scratch, 'qwen-home');
+      const system = path.join(h.scratch, 'system-settings.json');
+      const systemDefaults = path.join(h.scratch, 'system-defaults.json');
+      vi.stubEnv('QWEN_HOME', qwenHome);
+      vi.stubEnv('QWEN_CODE_SYSTEM_SETTINGS_PATH', system);
+      vi.stubEnv('QWEN_CODE_SYSTEM_DEFAULTS_PATH', systemDefaults);
+      try {
+        await fsp.mkdir(qwenHome);
+        const definition = {
+          mcpServers: { channel_loop: { command: 'user-cmd' } },
+        };
+        await fsp.writeFile(
+          system,
+          JSON.stringify(
+            definitionScope === SettingScope.System ? definition : {},
+          ),
+        );
+        await fsp.writeFile(
+          systemDefaults,
+          JSON.stringify(
+            definitionScope === SettingScope.SystemDefaults ? definition : {},
+          ),
+        );
+        await fsp.writeFile(
+          path.join(qwenHome, 'settings.json'),
+          JSON.stringify({
+            ...(definitionScope === SettingScope.User ? definition : {}),
+            mcp: { excluded: ['*', 'channel_loop'] },
+          }),
+        );
+
+        const response = await enableMcpServer(
+          h.app,
+          '/workspace/config/mcp/channel_loop/enable',
+          'user',
+        );
+
+        expect(response.status).toBe(409);
+        expect(response.body).toMatchObject({
+          code: 'mcp_excluded_by_pattern',
+          patterns: ['*'],
+          scopes: ['User'],
+        });
+        expect(h.persistSetting).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+        await fsp.rm(h.scratch, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('enforces every global MCP exclusion scope when all workspaces are untrusted', async () => {
+    const h = await makeHarness({
+      token: 'secret',
+      primaryTrusted: false,
+      secondaryTrusted: false,
+    });
+    const qwenHome = path.join(h.scratch, 'qwen-home');
+    const system = path.join(h.scratch, 'system-settings.json');
+    const systemDefaults = path.join(h.scratch, 'system-defaults.json');
+    vi.stubEnv('QWEN_HOME', qwenHome);
+    vi.stubEnv('QWEN_CODE_SYSTEM_SETTINGS_PATH', system);
+    vi.stubEnv('QWEN_CODE_SYSTEM_DEFAULTS_PATH', systemDefaults);
+    try {
+      await fsp.mkdir(qwenHome);
+      await fsp.writeFile(
+        systemDefaults,
+        JSON.stringify({ mcp: { excluded: ['do*'] } }),
+      );
+      await fsp.writeFile(
+        system,
+        JSON.stringify({ mcp: { excluded: ['doc*'] } }),
+      );
+      await fsp.writeFile(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({ mcp: { excluded: ['docs*', 'docs'] } }),
+      );
+
+      const response = await enableMcpServer(
+        h.app,
+        '/workspace/config/mcp/docs/enable',
+        'user',
+      );
+
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        code: 'mcp_excluded_by_pattern',
+        patterns: ['do*', 'doc*', 'docs*'],
+        scopes: ['SystemDefaults', 'System', 'User'],
+      });
+      expect(h.persistSetting).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
 
   it('skips live workspace MCP status calls on a user-scope docs enable', async () => {
     const h = await makeHarness({ token: 'secret' });
@@ -2353,11 +2555,11 @@ describe('workspace-qualified core REST', () => {
           await fsp.mkdir(path.dirname(siblingSettings), { recursive: true });
           await fsp.writeFile(siblingSettings, invalidSettings);
         }
-        const response = await request(h.app)
-          .post('/workspace/config/mcp/channel_loop/enable')
-          .set('Authorization', 'Bearer secret')
-          .set('Host', host())
-          .send({ scope: 'user' });
+        const response = await enableMcpServer(
+          h.app,
+          '/workspace/config/mcp/channel_loop/enable',
+          'user',
+        );
         expect(response.status).toBe(409);
         expect(response.body).toMatchObject({
           code: 'mcp_excluded_by_pattern',

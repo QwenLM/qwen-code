@@ -17,9 +17,11 @@ import {
   stripRuntimeSnapshotPrefix,
 } from '@qwen-code/qwen-code-core';
 import type {
+  Config,
   MCPServerConfig,
   McpServerScope,
 } from '@qwen-code/qwen-code-core';
+import { isWildcardExemptFirstPartyMcpServer } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import stripJsonComments from 'strip-json-comments';
 import {
   parseExecutionSandboxSettings,
@@ -214,6 +216,29 @@ export enum SettingScope {
   Workspace = 'Workspace',
   System = 'System',
   SystemDefaults = 'SystemDefaults',
+}
+
+export function resolveMcpDisableSettingScope(
+  settings: LoadedSettings,
+  config: Pick<Config, 'getRuntimeMcpServers'>,
+  serverName: string,
+  source: McpServerScope | 'user' | 'extension' | undefined,
+): SettingScope.User | SettingScope.Workspace {
+  if (
+    source === 'project' ||
+    source === 'workspace' ||
+    settings.forScope(SettingScope.Workspace).settings.mcpServers?.[
+      serverName
+    ] ||
+    (isWildcardExemptFirstPartyMcpServer(serverName) &&
+      (config.getRuntimeMcpServers?.()?.[serverName] ||
+        !settings.forScope(SettingScope.User).settings.mcpServers?.[
+          serverName
+        ]))
+  ) {
+    return SettingScope.Workspace;
+  }
+  return SettingScope.User;
 }
 
 function mergeTrustCheckSettings(

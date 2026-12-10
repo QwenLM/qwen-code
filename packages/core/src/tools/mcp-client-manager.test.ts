@@ -3496,6 +3496,78 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     },
   );
 
+  it.each(['removed', 'removed over settings', 'reconfigured'])(
+    'does not acquire a stale runtime config after a parked sweep (%s)',
+    async (mutation) => {
+      const name = 'r';
+      const original = { httpUrl: 'http://localhost/mcp' };
+      const replacement = { httpUrl: 'http://localhost/replacement' };
+      const config = makeFakeConfig({
+        mcpServers:
+          mutation === 'removed over settings' ? { [name]: original } : {},
+      });
+      config.addRuntimeMcpServer(name, original);
+      vi.spyOn(config, 'getPromptRegistry').mockReturnValue(
+        new PromptRegistry(),
+      );
+      vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+        new ResourceRegistry(),
+      );
+      const registry = new ToolRegistry(config);
+      const tool = new DiscoveredMCPTool(
+        { tool: vi.fn(), callTool: vi.fn() },
+        name,
+        'runtime_tool',
+        'Runtime tool',
+        { type: 'object', properties: {} },
+        false,
+      );
+      const acquire = vi.fn(async () => {
+        registry.registerTool(tool);
+        return mkConn(name);
+      });
+      const manager = mkManager({
+        config,
+        toolRegistry: registry,
+        options: { pool: mkPool(acquire) },
+      });
+      const sweepStarted = deferred();
+      const finishSweep = deferred();
+      const stale = asyncClient({
+        disconnect: vi.fn(async () => {
+          sweepStarted.resolve();
+          await finishSweep.promise;
+        }),
+      });
+      priv(manager, 'clients').set('stale', stale);
+
+      const discovery = manager.discoverAllMcpToolsIncremental(config);
+      try {
+        await sweepStarted.promise;
+        if (mutation === 'reconfigured') {
+          config.addRuntimeMcpServer(name, replacement);
+        } else {
+          await expect(
+            manager.removeRuntimeMcpServer(name, 'c1'),
+          ).resolves.toMatchObject({ removed: true });
+        }
+        finishSweep.resolve();
+        await discovery;
+
+        expect.soft(acquire).not.toHaveBeenCalled();
+        expect.soft(priv(manager, 'pooledConnections').has(name)).toBe(false);
+        expect(registry.getToolsByServer(name)).toEqual([]);
+        expect(config.getRuntimeMcpServers()[name]).toBe(
+          mutation === 'reconfigured' ? replacement : undefined,
+        );
+      } finally {
+        finishSweep.resolve();
+        await discovery;
+        await manager.stop();
+      }
+    },
+  );
+
   it.each(['pooled', 'direct'] as const)(
     'reads from the %s replacement after lazy resource discovery is superseded',
     async (mode) => {
@@ -4086,6 +4158,261 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     }
 
     it.each([
+      'parked SDK sweep',
+      'parked stdio sweep',
+      'in-flight SDK discovery',
+    ])(
+      'leaves no clients or health timers after stop during a %s',
+      async (phase) => {
+        vi.useFakeTimers();
+        const acquire = vi.fn().mockResolvedValue(mkConn(name));
+        const { config, manager } = makeSession(mkPool(acquire));
+        if (phase === 'parked stdio sweep') {
+          config.setExcludedMcpServers([]);
+          config.addRuntimeMcpServer(name, { command: 'node' });
+        } else {
+          config.addRuntimeMcpServer(name, wsSdkServer, { firstParty: true });
+        }
+        const parkedSweep = phase !== 'in-flight SDK discovery';
+        manager.updateHealthConfig({ autoReconnect: true });
+        const gate = deferred();
+        const started = deferred();
+        const client = stubLiveClient();
+        if (parkedSweep) {
+          const stale = asyncClient();
+          stale.disconnect.mockImplementationOnce(() => {
+            started.resolve();
+            return gate.promise;
+          });
+          priv(manager, 'clients').set('stale', stale);
+        } else {
+          client.connect.mockImplementationOnce(() => {
+            started.resolve();
+            return gate.promise;
+          });
+        }
+        const discovery = manager.discoverAllMcpToolsIncremental(config);
+        try {
+          await started.promise;
+          const stopping = manager.stop();
+          if (parkedSweep) {
+            await vi.advanceTimersByTimeAsync(5_001);
+            await stopping;
+          }
+          gate.resolve();
+          await discovery;
+          await stopping;
+
+          if (parkedSweep) {
+            expect.soft(client.connect).not.toHaveBeenCalled();
+          } else {
+            expect(client.discover).not.toHaveBeenCalled();
+          }
+          expect.soft(priv(manager, 'clients').size).toBe(0);
+          expect(priv(manager, 'healthCheckTimers').size).toBe(0);
+          expect(priv(manager, 'pooledConnections').size).toBe(0);
+          expect(acquire).not.toHaveBeenCalled();
+        } finally {
+          gate.resolve();
+          await discovery;
+          await manager.stop();
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it.each([
+      {
+        transport: 'HTTP',
+        config: { httpUrl: 'http://localhost/mcp' },
+        drainElapsed: true,
+      },
+      {
+        transport: 'SSE',
+        config: { url: 'http://localhost/sse' },
+        drainElapsed: true,
+      },
+      {
+        transport: 'HTTP',
+        config: { httpUrl: 'http://localhost/mcp' },
+        drainElapsed: false,
+      },
+    ])(
+      'keeps a pooled runtime slot reserved while same-named unpooled $transport starts (drain elapsed: $drainElapsed)',
+      async ({ config: remoteConfig, drainElapsed }) => {
+        vi.useFakeTimers();
+        const budget = new WorkspaceMcpBudget({
+          clientBudget: 1,
+          mode: 'enforce',
+        });
+        const poolConfig = makeFakeConfig();
+        const pool = new McpTransportPool(poolConfig, {
+          budget,
+          workspaceContext: poolConfig.getWorkspaceContext(),
+          debugMode: false,
+          drainDelayMs: drainElapsed ? 100 : 30_000,
+        });
+        const owner = makeSession(pool);
+        const peer = makeSession(pool);
+        owner.config.setExcludedMcpServers([]);
+        peer.config.setExcludedMcpServers([]);
+        const stdio = { command: 'node' };
+        stubClient(
+          asyncClient({
+            getStatus: vi.fn().mockReturnValue(MCPServerStatus.CONNECTED),
+            discoverAndReturn: vi
+              .fn()
+              .mockResolvedValue({ tools: [], prompts: [], resources: [] }),
+          }),
+        );
+        const connecting = deferred();
+        const remote = asyncClient({
+          connect: vi.fn(async () => {
+            await connecting.promise;
+            throw new Error('remote connect failed');
+          }),
+        });
+        try {
+          await owner.manager.addRuntimeMcpServer('docs', stdio, 'owner');
+          vi.mocked(McpClient).mockReturnValueOnce(
+            remote as unknown as McpClient,
+          );
+          const startup = peer.manager.addRuntimeMcpServer(
+            'docs',
+            remoteConfig,
+            'peer',
+          );
+          try {
+            expect(remote.connect).toHaveBeenCalledOnce();
+            await owner.manager.removeRuntimeMcpServer('docs', 'owner');
+            expect.soft(budget.getReservedSlots()).toEqual(['docs']);
+            if (drainElapsed) {
+              await vi.advanceTimersByTimeAsync(100);
+              expect(pool.getSnapshot().byName['docs'].entryCount).toBe(1);
+            }
+            await expect(
+              owner.manager.addRuntimeMcpServer('other', stdio, 'owner'),
+            ).rejects.toBeInstanceOf(McpBudgetWouldExceedError);
+          } finally {
+            connecting.resolve();
+            await expect(startup).rejects.toBeInstanceOf(
+              McpServerSpawnFailedError,
+            );
+          }
+          if (!drainElapsed) {
+            expect(pool.getSnapshot().byName['docs'].entrySummary).toEqual([
+              expect.objectContaining({ refs: 0 }),
+            ]);
+          }
+          expect(budget.getReservedSlots()).toEqual([]);
+          await expect(
+            owner.manager.addRuntimeMcpServer('other', stdio, 'owner'),
+          ).resolves.toMatchObject({ name: 'other' });
+        } finally {
+          await owner.manager.stop();
+          await peer.manager.stop();
+          await pool.drainAll({ force: true });
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it.each([false, true])(
+      'releases the removed stdio budget slot immediately unless a peer holds it (peer: %s)',
+      async (withPeer) => {
+        vi.useFakeTimers();
+        const budget = new WorkspaceMcpBudget({
+          clientBudget: 1,
+          mode: 'enforce',
+        });
+        const poolConfig = makeFakeConfig();
+        const pool = new McpTransportPool(poolConfig, {
+          budget,
+          workspaceContext: poolConfig.getWorkspaceContext(),
+          debugMode: false,
+          drainDelayMs: 100,
+        });
+        const { config, manager } = makeSession(pool);
+        const peer = makeSession(pool);
+        const stdio = { command: 'node' };
+        config.setExcludedMcpServers([]);
+        peer.config.setExcludedMcpServers([]);
+        stubClient(
+          asyncClient({
+            getStatus: vi.fn().mockReturnValue(MCPServerStatus.CONNECTED),
+            discoverAndReturn: vi
+              .fn()
+              .mockResolvedValue({ tools: [], prompts: [], resources: [] }),
+          }),
+        );
+        try {
+          await manager.addRuntimeMcpServer('A', stdio, 'owner');
+          if (withPeer)
+            await peer.manager.addRuntimeMcpServer('A', stdio, 'peer');
+          expect(budget.getReservedSlots()).toEqual(['A']);
+
+          await manager.removeRuntimeMcpServer('A', 'owner');
+          expect(budget.getReservedSlots()).toEqual(withPeer ? ['A'] : []);
+          expect(pool.getSnapshot().byName['A'].entrySummary[0].refs).toBe(
+            withPeer ? 1 : 0,
+          );
+          if (!withPeer) {
+            await expect(
+              manager.addRuntimeMcpServer('B', stdio, 'owner'),
+            ).resolves.toMatchObject({ name: 'B', transport: 'stdio' });
+            expect(budget.getReservedSlots()).toEqual(['B']);
+          }
+        } finally {
+          await manager.stop();
+          await peer.manager.stop();
+          await pool.drainAll({ force: true });
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it.each(['disconnectServer', 'removeServer'] as const)(
+      'preserves the replacement SDK client and budget after a parked %s',
+      async (method) => {
+        const budget = new WorkspaceMcpBudget({
+          clientBudget: 1,
+          mode: 'enforce',
+        });
+        const { manager } = makeSession(mkPool(vi.fn(), budget));
+        const original = stubLiveClient();
+        await manager.addRuntimeMcpServer(name, wsSdkServer, 'c1', {
+          firstParty: true,
+        });
+        const gate = deferred();
+        original.disconnect.mockReturnValueOnce(gate.promise);
+        const removing =
+          method === 'disconnectServer'
+            ? manager.disconnectServer(name)
+            : manager['removeServer'](name);
+        try {
+          expect(original.disconnect).toHaveBeenCalledOnce();
+          const replacement = stubLiveClient();
+          await manager.addRuntimeMcpServer(name, wsSdkServer, 'c2', {
+            firstParty: true,
+          });
+          const key = priv(manager, 'connectedConfigKeys').get(name);
+          expect(key).toBeDefined();
+
+          gate.resolve();
+          await removing;
+          expect.soft(priv(manager, 'clients').get(name)).toBe(replacement);
+          expect.soft(priv(manager, 'connectedConfigKeys').get(name)).toBe(key);
+          expect.soft(hasSdkBudgetHolders(budget, name)).toBe(true);
+          expect(budget.getReservedSlots()).toEqual([name]);
+        } finally {
+          gate.resolve();
+          await removing;
+          await manager.stop();
+        }
+      },
+    );
+
+    it.each([
       { action: 'stop', slow: false },
       { action: 'stop', slow: true },
       { action: 'disconnect', slow: true },
@@ -4590,6 +4917,7 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       budget.tryReserve(name);
       const pool = Object.assign(mkPool(vi.fn(), budget), {
         getSnapshot: () => ({ byName: { [name]: { entryCount: 1 } } }),
+        hasActiveNameHolder: () => true,
       });
       const { manager } = makeSession(pool);
       stubLiveClient();

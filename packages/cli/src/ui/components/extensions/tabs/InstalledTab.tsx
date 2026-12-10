@@ -33,6 +33,7 @@ import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.j
 import { isMcpServerExcluded } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import {
   loadSettings,
+  resolveMcpDisableSettingScope,
   SettingScope as CliSettingScope,
 } from '../../../../config/settings.js';
 import { getErrorMessage } from '../../../../utils/errors.js';
@@ -580,12 +581,14 @@ export const InstalledTab = ({
           );
         }
         const settings = loadSettings();
-        const targetScope =
-          item.mcp.scope === 'project'
-            ? CliSettingScope.Workspace
-            : CliSettingScope.User;
         if (item.isActive) {
           // Disable: add to excluded + disconnect.
+          const targetScope = resolveMcpDisableSettingScope(
+            settings,
+            config,
+            item.name,
+            config.getMcpServers()?.[item.name]?.scope ?? item.mcp.scope,
+          );
           const excluded =
             settings.forScope(targetScope).settings.mcp?.excluded ?? [];
           if (!isMcpServerExcluded(item.name, excluded)) {

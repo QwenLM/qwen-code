@@ -195,7 +195,6 @@ import {
 import {
   findBlockingMcpExcludedPatterns,
   isMcpServerExcluded,
-  isWildcardExemptFirstPartyMcpServer,
   WILDCARD_EXEMPT_FIRST_PARTY_MCP_SERVERS,
 } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
@@ -293,6 +292,7 @@ import {
   getOperatorTrustSettings,
   loadSettings,
   readSettingsSnapshot,
+  resolveMcpDisableSettingScope,
   SettingScope,
 } from '../config/settings.js';
 import { loadSettingsCached } from '../config/settings-cache.js';
@@ -3218,8 +3218,10 @@ async function restoreShadowedSettingsMcpServers(
   targets: readonly ShadowedSettingsRestoreTarget[],
 ): Promise<void> {
   if (targets.length === 0) return;
+  const unsettled = new Set(targets);
   const restoreAll = Promise.all(
-    targets.map(async ({ manager, config, label }) => {
+    targets.map(async (target) => {
+      const { manager, config, label } = target;
       try {
         if (Object.hasOwn(config.getRuntimeMcpServers?.() ?? {}, name)) return;
         await manager.discoverMcpToolsForServer?.(name, config);
@@ -3231,18 +3233,30 @@ async function restoreShadowedSettingsMcpServers(
         debugLogger.warn(
           `Failed to restore settings MCP server '${name}' in ${label}: ${error instanceof Error ? error.message : String(error)}`,
         );
+      } finally {
+        unsettled.delete(target);
       }
     }),
   );
+  let timedOut = false;
   let timer: NodeJS.Timeout | undefined;
   const timeoutPromise = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, SHADOWED_SETTINGS_RESTORE_WAIT_MS);
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve();
+    }, SHADOWED_SETTINGS_RESTORE_WAIT_MS);
     timer.unref?.();
   });
   try {
     await Promise.race([restoreAll, timeoutPromise]);
   } finally {
     clearTimeout(timer);
+  }
+  if (timedOut && unsettled.size > 0) {
+    const unsettledLabels = [...unsettled].map(({ label }) => label);
+    debugLogger.warn(
+      `Settings MCP server '${name}' restore still running after ${SHADOWED_SETTINGS_RESTORE_WAIT_MS}ms in ${unsettledLabels.join(', ')}`,
+    );
   }
 }
 
@@ -12788,23 +12802,41 @@ class QwenAgent implements Agent {
           const hasNonFirstPartyDefinition = configsToCheck.some(
             (candidate) => candidate.hasNonFirstPartyDefinition,
           );
-          for (const scope of [
-            SettingScope.SystemDefaults,
-            SettingScope.System,
-            SettingScope.User,
-            SettingScope.Workspace,
-          ]) {
-            const excluded =
-              settings.forScope(scope).settings.mcp?.excluded ?? [];
-            const patterns = findBlockingMcpExcludedPatterns(
-              serverName,
-              scope === SettingScope.User || scope === SettingScope.Workspace
-                ? excluded.filter((pattern) => pattern !== serverName)
-                : excluded,
-              { hasNonFirstPartyDefinition },
-            );
-            if (patterns.length > 0) scopes.push(scope);
-            for (const pattern of patterns) blocking.add(pattern);
+          if (!(config.isSafeMode?.() || config.getBareMode?.())) {
+            const effectiveExcluded = configsToCheck.some(
+              (candidate) =>
+                typeof candidate.config.getExcludedMcpServers === 'function',
+            )
+              ? new Set(
+                  configsToCheck.flatMap(
+                    (candidate) =>
+                      candidate.config.getExcludedMcpServers?.() ?? [],
+                  ),
+                )
+              : undefined;
+            for (const scope of [
+              SettingScope.SystemDefaults,
+              SettingScope.System,
+              SettingScope.User,
+              SettingScope.Workspace,
+            ]) {
+              let excluded =
+                settings.forScope(scope).settings.mcp?.excluded ?? [];
+              if (effectiveExcluded) {
+                excluded = excluded.filter((pattern) =>
+                  effectiveExcluded.has(pattern),
+                );
+              }
+              const patterns = findBlockingMcpExcludedPatterns(
+                serverName,
+                scope === SettingScope.User || scope === SettingScope.Workspace
+                  ? excluded.filter((pattern) => pattern !== serverName)
+                  : excluded,
+                { hasNonFirstPartyDefinition },
+              );
+              if (patterns.length > 0) scopes.push(scope);
+              for (const pattern of patterns) blocking.add(pattern);
+            }
           }
           const runtimePatterns = configsToCheck.flatMap((candidate) =>
             findBlockingMcpExcludedPatterns(
@@ -12848,7 +12880,7 @@ class QwenAgent implements Agent {
           }
           let runtimeChanged = false;
           for (const liveConfig of this.getLiveMcpConfigs(serverName)) {
-            const currentExcluded = liveConfig.getExcludedMcpServers() || [];
+            const currentExcluded = liveConfig.getExcludedMcpServers?.() ?? [];
             const runtimeFiltered = currentExcluded.filter(
               (pattern: string) => pattern !== serverName,
             );
@@ -12874,29 +12906,18 @@ class QwenAgent implements Agent {
             this.config.getTargetDir(),
             config.getTargetDir(),
           );
-          const userSettings = settings.forScope(SettingScope.User).settings;
-          const workspaceSettings = settings.forScope(
-            SettingScope.Workspace,
-          ).settings;
-          let targetScope = SettingScope.User;
           if (server.extensionName) {
             throw RequestError.invalidParams(
               undefined,
               `Cannot disable extension MCP server: ${serverName}`,
             );
           }
-          if (
-            server.scope === 'project' ||
-            server.scope === 'workspace' ||
-            workspaceSettings.mcpServers?.[serverName] ||
-            (isWildcardExemptFirstPartyMcpServer(serverName) &&
-              (Boolean(config.getRuntimeMcpServers?.()?.[serverName]) ||
-                !userSettings.mcpServers?.[serverName]))
-          ) {
-            targetScope = SettingScope.Workspace;
-          } else if (userSettings.mcpServers?.[serverName]) {
-            targetScope = SettingScope.User;
-          }
+          const targetScope = resolveMcpDisableSettingScope(
+            settings,
+            config,
+            serverName,
+            server.scope,
+          );
           const scopeSettings = settings.forScope(targetScope).settings;
           const currentExcluded = scopeSettings.mcp?.excluded || [];
           let settingsChanged = false;

@@ -72,7 +72,10 @@ import type {
   MCPServerConfig,
   ResolvedModelId,
 } from '@qwen-code/qwen-code-core';
-import { SettingScope } from '../../config/settings.js';
+import {
+  resolveMcpDisableSettingScope,
+  SettingScope,
+} from '../../config/settings.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
 import { getDisplayMcpServerConfig } from '../../config/mcpServers.js';
@@ -1197,11 +1200,12 @@ export async function applyMcpServerAction(
           removeMCPServerStatus(server.name);
           return { message: `Disabled '${server.name}'.`, changed: true };
         }
-        // Scope by config location (ink parity): project → workspace.
-        const targetScope =
-          server.source === 'project'
-            ? SettingScope.Workspace
-            : SettingScope.User;
+        const targetScope = resolveMcpDisableSettingScope(
+          settings,
+          config,
+          server.name,
+          config.getMcpServers?.()?.[server.name]?.scope ?? server.source,
+        );
         const scopeSettings = settings.forScope(targetScope).settings;
         const currentExcluded = scopeSettings.mcp?.excluded ?? [];
         if (!isMcpServerExcluded(server.name, currentExcluded)) {

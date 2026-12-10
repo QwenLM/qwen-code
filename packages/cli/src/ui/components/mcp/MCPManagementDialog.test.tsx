@@ -58,15 +58,42 @@ describe('MCPManagementDialog', () => {
   });
 
   it.each([
-    { scope: 'user', targetScope: SettingScope.User },
-    { scope: 'project', targetScope: SettingScope.Workspace },
+    {
+      scope: 'user',
+      runtime: false,
+      userDefinition: false,
+      targetScope: SettingScope.Workspace,
+    },
+    {
+      scope: 'user',
+      runtime: true,
+      userDefinition: true,
+      targetScope: SettingScope.Workspace,
+    },
+    {
+      scope: 'user',
+      runtime: false,
+      userDefinition: true,
+      targetScope: SettingScope.User,
+    },
+    {
+      scope: 'project',
+      runtime: false,
+      userDefinition: false,
+      targetScope: SettingScope.Workspace,
+    },
   ] as const)(
-    'adds an exact exclusion when disabling a $scope channel_loop under a wildcard',
-    async ({ scope, targetScope }) => {
+    'adds an exact exclusion when disabling a $scope channel_loop under a wildcard (runtime: $runtime, user definition: $userDefinition)',
+    async ({ scope, runtime, userDefinition, targetScope }) => {
       const setValue = vi.fn();
-      const forScope = vi.fn().mockReturnValue({
-        settings: { mcp: { excluded: ['*'] } },
-      });
+      const forScope = vi.fn((settingScope: SettingScope) => ({
+        settings: {
+          mcp: { excluded: ['*'] },
+          ...(userDefinition && settingScope === SettingScope.User
+            ? { mcpServers: { channel_loop: { command: 'node' } } }
+            : {}),
+        },
+      }));
       vi.mocked(loadSettings).mockReturnValue({
         forScope,
         setValue,
@@ -77,6 +104,8 @@ describe('MCPManagementDialog', () => {
       const disableMcpServer = vi.fn().mockResolvedValue(undefined);
       const config = Object.assign(createConfig(), {
         getMcpServers: () => ({ channel_loop: { type: 'sdk', scope } }),
+        getRuntimeMcpServers: () =>
+          runtime ? { channel_loop: { type: 'sdk' } } : {},
         getToolRegistry: () => ({ getAllTools: () => [], disableMcpServer }),
       });
       const { lastFrame, unmount } = renderWithProviders(

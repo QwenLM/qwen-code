@@ -685,6 +685,61 @@ describe('AcpBridge', () => {
     }
   });
 
+  it.each(['register', 'prompt', 'close'])(
+    'retries a failed channel loop rollback on %s',
+    async (action) => {
+      const extMethod = vi
+        .fn()
+        .mockResolvedValue({})
+        .mockResolvedValueOnce({ shadowedSettings: true })
+        .mockRejectedValueOnce(new Error('rollback unavailable'));
+      const bridge = new AcpBridge({
+        cliEntryPath: '/tmp/qwen',
+        cwd: '/tmp',
+      }) as unknown as TestableAcpBridge;
+      bridge.child = { killed: false, exitCode: null };
+      bridge.connection = {
+        extMethod,
+        newSession: vi.fn().mockResolvedValue({ sessionId: 's-1' }),
+        prompt: vi.fn().mockResolvedValue({ stopReason: 'end_turn' }),
+      };
+      bridge.channelLoopMcpServer = {};
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        await bridge.newSession('/tmp');
+        expect(stderr).toHaveBeenCalledWith(
+          expect.stringContaining('rollback unavailable'),
+        );
+
+        if (action === 'register') {
+          bridge.registerChannelLoopToolHandler({
+            create: vi.fn(),
+            list: vi.fn(),
+            cancel: vi.fn(),
+          });
+        } else if (action === 'prompt') {
+          await bridge.prompt('s-1', 'hello');
+        } else {
+          await bridge.discardSession('s-1');
+        }
+        await bridge.channelLoopMcpBindings.get('s-1');
+
+        const methods = extMethod.mock.calls.map(([method]) => method);
+        expect(
+          methods.filter((method) => method === SESSION_MCP_RUNTIME_ADD_METHOD),
+        ).toHaveLength(1);
+        expect(
+          methods.filter(
+            (method) => method === SESSION_MCP_RUNTIME_REMOVE_METHOD,
+          ),
+        ).toHaveLength(2);
+        expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(false);
+      } finally {
+        stderr.mockRestore();
+      }
+    },
+  );
+
   it.each([false, true])(
     'keeps a terminal bind conflict notice scoped to its session (second session: %s)',
     async (secondSession) => {

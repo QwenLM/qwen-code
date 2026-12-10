@@ -598,7 +598,14 @@ export class McpClient {
     this.lastTransportError = undefined;
     this.updateStatus(MCPServerStatus.CONNECTING);
     try {
-      this.transport = await this.createTransport();
+      const transport = await this.createTransport();
+      if (this.isDisconnecting) {
+        await transport.close().catch(() => {});
+        throw new Error(
+          `MCP server '${this.serverName}' disconnected before transport connected`,
+        );
+      }
+      this.transport = transport;
 
       this.client.onerror = (error) => {
         // Legacy Streamable HTTP can wrap a JSON-RPC -32601 response in a
@@ -642,16 +649,23 @@ export class McpClient {
         };
       });
 
-      await this.client.connect(this.transport, {
+      await this.client.connect(transport, {
         timeout: this.serverConfig.timeout,
       });
+      if (this.isDisconnecting) {
+        await transport.close().catch(() => {});
+        throw new Error(
+          `MCP server '${this.serverName}' disconnected before transport connected`,
+        );
+      }
       this.instructions = this.client.getInstructions();
-      bindInvocationContextPolicy(this.client, this.transport);
+      bindInvocationContextPolicy(this.client, transport);
 
       this.updateStatus(MCPServerStatus.CONNECTED);
     } catch (error) {
       this.instructions = undefined;
       if (
+        !this.isDisconnecting &&
         hasNetworkTransport(this.serverConfig) &&
         supportsMcpOAuth(this.serverConfig)
       ) {

@@ -482,7 +482,7 @@ describe('DaemonChannelBridge', () => {
       await internals.reconcileChannelLoopMcpForSession('session-a');
       expect(stderr).toHaveBeenCalledTimes(3);
       expect(stderr).toHaveBeenLastCalledWith(
-        expect.stringContaining(JSON.stringify(timedOut)),
+        expect.stringMatching(/failed: timed out\n$/),
       );
 
       rejection = reason;
@@ -505,7 +505,7 @@ describe('DaemonChannelBridge', () => {
       const output = stderr.mock.calls.flat().join('');
       expect(stderr).toHaveBeenCalledTimes(4);
       expect(stderr).toHaveBeenLastCalledWith(
-        expect.stringContaining(JSON.stringify(reason)),
+        expect.stringMatching(/failed: excluded\n$/),
       );
       expect(output).not.toContain('[object Object]');
     } finally {
@@ -515,6 +515,72 @@ describe('DaemonChannelBridge', () => {
       bridge.stop();
     }
   });
+
+  it.each([false, true])(
+    'ignores a channel loop reconcile rejection after discarding the session (recreated: %s)',
+    async (recreate) => {
+      const events = new EventQueue();
+      const replacementEvents = new EventQueue();
+      const registration = Promise.withResolvers<void>();
+      const replacementRegistration = Promise.withResolvers<void>();
+      const register = vi
+        .fn()
+        .mockReturnValueOnce(registration.promise)
+        .mockReturnValue(replacementRegistration.promise);
+      const bridge = new DaemonChannelBridge({
+        cwd: '/repo',
+        sessionFactory: vi
+          .fn()
+          .mockResolvedValueOnce(createFakeSession(events, 's-1'))
+          .mockResolvedValueOnce(createFakeSession(replacementEvents, 's-1')),
+        channelLoopMcpHost: { register, unregister: vi.fn() },
+      });
+      const internals = bridge as unknown as {
+        pendingChannelLoopMcpNoticeBySession: Map<string, string>;
+        channelLoopMcpWarnedReasonBySession: Map<string, Set<string>>;
+      };
+      bridge.registerChannelLoopToolHandler({
+        create: vi.fn(),
+        list: vi.fn(),
+        cancel: vi.fn(),
+      });
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let replacement: Promise<string> | undefined;
+      try {
+        await bridge.start();
+        const creating = bridge.newSession('/repo');
+        await waitFor(() => expect(register).toHaveBeenCalledOnce());
+        await bridge.discardSession('s-1');
+        expect(bridge.listSessions()).toEqual([]);
+        if (recreate) {
+          replacement = bridge.newSession('/repo');
+          await waitFor(() =>
+            expect(bridge.listSessions()).toEqual([
+              expect.objectContaining({ sessionId: 's-1' }),
+            ]),
+          );
+        }
+        registration.reject(new Error('late registration failure'));
+        await creating;
+
+        expect.soft(stderr).not.toHaveBeenCalled();
+        expect
+          .soft(internals.pendingChannelLoopMcpNoticeBySession.has('s-1'))
+          .toBe(false);
+        expect(internals.channelLoopMcpWarnedReasonBySession.has('s-1')).toBe(
+          false,
+        );
+      } finally {
+        registration.resolve();
+        replacementRegistration.resolve();
+        await replacement;
+        stderr.mockRestore();
+        events.close();
+        replacementEvents.close();
+        bridge.stop();
+      }
+    },
+  );
 
   it('warns again for a reused session ID after discarding the session', async () => {
     const firstEvents = new EventQueue();

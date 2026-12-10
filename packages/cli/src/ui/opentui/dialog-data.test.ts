@@ -1867,7 +1867,8 @@ describe('applyMcpServerAction (real server actions)', () => {
       })) as unknown as Config['getToolRegistry'],
     } as Partial<Config>);
     const { settings, written } = createFakeSettings({
-      user: { mcp: { excluded: ['*'] } } as Settings,
+      user: { mcp: { excluded: ['*'] } },
+      workspace: { mcp: { excluded: ['*'] } },
     });
 
     await applyMcpServerAction(
@@ -1877,11 +1878,13 @@ describe('applyMcpServerAction (real server actions)', () => {
       'toggle-disable',
     );
 
-    expect(written).toContainEqual({
-      scope: SettingScope.User,
-      key: 'mcp.excluded',
-      value: ['*', 'channel_loop'],
-    });
+    expect(written).toEqual([
+      {
+        scope: SettingScope.Workspace,
+        key: 'mcp.excluded',
+        value: ['*', 'channel_loop'],
+      },
+    ]);
   });
 
   it('project-scoped servers disable into the workspace scope', async () => {
