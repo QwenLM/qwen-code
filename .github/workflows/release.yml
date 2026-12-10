@@ -983,6 +983,7 @@ jobs:
         env:
           GITHUB_TOKEN: '${{ github.token }}'
           PREVIOUS_RELEASE_TAG: '${{ needs.prepare.outputs.previous_release_tag }}'
+          LABEL_RELEASE_PRS_CONCURRENCY: "${{ vars.LABEL_RELEASE_PRS_CONCURRENCY || '8' }}"
         run: '.release-workflow/.github/scripts/run-release-step.sh label-release-prs'
 
       - name: 'Create GitHub Release and Tag'
@@ -1133,9 +1134,13 @@ jobs:
 
     steps:
       - *restore_release_workspace
-      - *checkout_release_workflow_scripts
+      - name: 'Checkout release workflow scripts'
+        if: "${{ always() }}"
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with: *checkout_release_workflow_scripts_with
 
       - name: 'Close the issue an earlier attempt filed'
+        if: "${{ always() }}"
         continue-on-error: true
         env:
           GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'

@@ -403,6 +403,7 @@ case "${step}" in
       exit 1
     }
     concurrency="${LABEL_RELEASE_PRS_CONCURRENCY:-8}"
+    [[ "${concurrency}" =~ ^[1-9][0-9]*$ ]] || concurrency=8
     pr_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/release-prs.XXXXXX")"
     trap 'rm -rf -- "${pr_dir}"' EXIT
     idx=0

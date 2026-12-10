@@ -537,13 +537,20 @@ describe('release workflow', () => {
     // on an instance with headroom. Jobs without a checkout are exempt: the
     // gate rides a checkout, and the only such pool-routed job (quality) is
     // a workspace-free three-second aggregation with nothing heavy to lose.
+    // reconcile_failure also stays exempt: it checks out only the release
+    // scripts and does no post-checkout disk work, so it carries no disk
+    // floor gate step of its own.
+    const GATE_EXEMPT = new Set(['reconcile_failure']);
     const isPoolRouted = (job) =>
       /ecs-qwen-(?:hk4-host|release-host)/.test(String(job['runs-on'] ?? ''));
     const gated = [];
     for (const [id, job] of Object.entries(releaseYaml.jobs)) {
       if (!isPoolRouted(job)) continue;
+      if (GATE_EXEMPT.has(id)) continue;
       if (
-        !(job.steps ?? []).some((step) => step.name === 'Install Dependencies')
+        !(job.steps ?? []).some((step) =>
+          String(step.uses ?? '').includes('actions/checkout'),
+        )
       ) {
         continue;
       }
@@ -1885,6 +1892,14 @@ describe('release workflow', () => {
     );
     // A reconciliation failure must never turn a shipped release red.
     expect(step['continue-on-error']).toBe(true);
+    // The preflight can fail on a saturated pool instance; the close step
+    // (and the script checkout it depends on) must still run so a stale
+    // release-failure issue is not stranded (#15705).
+    expect(step.if).toBe('${{ always() }}');
+    const checkoutStep = job.steps.find(
+      (entry) => entry.name === 'Checkout release workflow scripts',
+    );
+    expect(checkoutStep.if).toBe('${{ always() }}');
   });
 
   it.skipIf(process.platform === 'win32')(
@@ -2107,6 +2122,115 @@ describe('release workflow', () => {
     },
   );
 
+  it.skipIf(process.platform === 'win32')(
+    'clamps a malformed label-release-prs concurrency knob instead of disabling the throttle',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'release-label-prs-'));
+      const bin = join(directory, 'bin');
+      const ghLog = join(directory, 'gh-calls');
+      const ghLock = join(directory, 'gh-lock');
+      const ghInFlight = join(directory, 'gh-inflight');
+      const ghMax = join(directory, 'gh-max');
+      const classify = join(
+        directory,
+        '.release-workflow',
+        '.github',
+        'scripts',
+        'classify-release-notes.mjs',
+      );
+      mkdirSync(bin);
+      mkdirSync(dirname(classify), { recursive: true });
+      writeFileSync(ghInFlight, '0');
+      writeFileSync(ghMax, '0');
+      writeFileSync(
+        classify,
+        'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));\n',
+      );
+      writeFileSync(
+        join(bin, 'gh'),
+        '#!/bin/sh\n' +
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"\n' +
+          'if [ "$1" = label ] && [ "$2" = create ]; then exit 0; fi\n' +
+          'while ! mkdir "$GH_LOCK" 2>/dev/null; do :; done\n' +
+          'cur=$(cat "$GH_INFLIGHT"); cur=$((cur + 1)); printf "%s\\n" "$cur" > "$GH_INFLIGHT"\n' +
+          'max=$(cat "$GH_MAX"); [ "$cur" -gt "$max" ] && printf "%s\\n" "$cur" > "$GH_MAX"\n' +
+          'rmdir "$GH_LOCK"\n' +
+          'sleep 0.05\n' +
+          'while ! mkdir "$GH_LOCK" 2>/dev/null; do :; done\n' +
+          'cur=$(cat "$GH_INFLIGHT"); cur=$((cur - 1)); printf "%s\\n" "$cur" > "$GH_INFLIGHT"\n' +
+          'rmdir "$GH_LOCK"\n' +
+          'exit 0\n',
+        { mode: 0o755 },
+      );
+      // Enough real commits for the loop to attempt fan-out past the default.
+      spawnSync('git', ['init', '-q'], { cwd: directory });
+      spawnSync(
+        'git',
+        [
+          '-c',
+          'user.email=a@b.c',
+          '-c',
+          'user.name=t',
+          'commit',
+          '--allow-empty',
+          '-q',
+          '-m',
+          'seed',
+        ],
+        { cwd: directory },
+      );
+      spawnSync('git', ['tag', 'PREVIOUS_RELEASE_TAG'], { cwd: directory });
+      for (let i = 0; i < 20; i++) {
+        spawnSync(
+          'git',
+          [
+            '-c',
+            'user.email=a@b.c',
+            '-c',
+            'user.name=t',
+            'commit',
+            '--allow-empty',
+            '-q',
+            '-m',
+            `c${i}`,
+          ],
+          { cwd: directory },
+        );
+      }
+      try {
+        const result = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'label-release-prs'],
+          {
+            cwd: directory,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              PATH: `${bin}:${process.env.PATH}`,
+              GH_CALL_LOG: ghLog,
+              GH_LOCK: ghLock,
+              GH_INFLIGHT: ghInFlight,
+              GH_MAX: ghMax,
+              GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+              RUNNER_TEMP: directory,
+              PREVIOUS_RELEASE_TAG: 'PREVIOUS_RELEASE_TAG',
+              LABEL_RELEASE_PRS_CONCURRENCY: '08',
+            },
+          },
+        );
+        expect(result.status, result.stderr).toBe(0);
+        const calls = readFileSync(ghLog, 'utf8');
+        expect(calls).toContain('label create');
+        // 20 commits each spawn a pulls lookup; the malformed octal must
+        // clamp back to 8 rather than erroring the arithmetic and skipping
+        // every wait, which would let all 20 run in flight at once.
+        expect(Number(readFileSync(ghMax, 'utf8'))).toBeLessThanOrEqual(8);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('pins validation and publishing to the commit resolved by prepare', () => {
     expect(releaseYaml.jobs.prepare.outputs.release_sha).toBe(
       '${{ steps.source.outputs.release_sha }}',
@@ -2169,6 +2293,8 @@ describe('release workflow', () => {
       'quality_typecheck',
       'workspace_tests',
       'quality_scripts',
+      'integration_none',
+      'integration_docker',
     ]) {
       const steps = releaseYaml.jobs[id].steps;
       // The download only waits for the upload when the needs edge
