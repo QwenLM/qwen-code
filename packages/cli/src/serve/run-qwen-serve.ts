@@ -76,7 +76,7 @@ import type {
 } from '@qwen-code/acp-bridge/ndJsonStream';
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
 import { getDeviceFlowRegistry } from './auth/device-flow.js';
-import { getEnvironmentBeforeLoad } from '../config/environment-snapshot.js';
+import { getEnvironmentBeforeLoad } from '@qwen-code/settings/config/environment-snapshot.js';
 import {
   consumeServeFastPathRejectedLoaderKeys,
   loadServeFastPathSettings,
