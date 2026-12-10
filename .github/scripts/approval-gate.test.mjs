@@ -1117,6 +1117,23 @@ describe('workflow wiring', () => {
       stepEnv.SIGNAL_TITLE,
       "'${{ github.event.workflow_run.display_title }}'",
     );
+
+    // This job now runs on the persistent ecs-qwen pool, so its gh call must
+    // not read the pool's shared, writable ~/.config/gh: a planted
+    // `http_unix_socket` there would receive PERMISSION_TOKEN and could forge
+    // the collaborator permission this gate counts approvals with. Same
+    // preamble as qwen-code-pr-review.yml's authorize gate.
+    const postRun = extractFoldedScalar(gateYml, /^ {8}run:\s*\|\-\s*$/);
+    assert.match(postRun, /export GH_HOST=github\.com/);
+    assert.match(postRun, /if ! GH_CONFIG_DIR="\$\(mktemp -d/);
+    assert.match(postRun, /could not create gh config dir/);
+    assert.match(postRun, /export GH_CONFIG_DIR/);
+    assert.match(postRun, /trap 'rm -rf "\$GH_CONFIG_DIR"' EXIT/);
+    assert.ok(
+      postRun.indexOf('export GH_HOST=github.com') <
+        postRun.indexOf('node .github/scripts/approval-gate.mjs'),
+      'gh has to be hardened before the gate script runs',
+    );
   });
 
   it('registers approval-gate.test.mjs in both HELPER_TESTS lists in ci.yml', () => {

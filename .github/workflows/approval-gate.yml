@@ -88,4 +88,24 @@ jobs:
           EVENT_WORKFLOW_RUN_PR: '${{ github.event.workflow_run.pull_requests[0].number }}'
           DISPATCH_PR: '${{ github.event.inputs.pr }}'
           SIGNAL_TITLE: '${{ github.event.workflow_run.display_title }}'
-        run: 'node .github/scripts/approval-gate.mjs "${GITHUB_REPOSITORY}"'
+        run: |-
+          set -euo pipefail
+          # Harden gh against the pool's shared, writable HOME config. This job
+          # runs on the persistent ecs-qwen pool; a planted ~/.config/gh
+          # (http_unix_socket) would otherwise receive the credentials below —
+          # PERMISSION_TOKEN in particular — and could forge the collaborator
+          # permission this gate counts approvals with.
+          export GH_HOST=github.com
+          # `export VAR="$(...)"` reports export's status, not the
+          # substitution's: a failing mktemp must abort the step (the gate
+          # fails closed), not continue with an empty GH_CONFIG_DIR that gh
+          # treats as unset — falling back to the shared config.
+          if ! GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/approval-gate-gh-config.XXXXXX")"; then
+            echo "::error::could not create gh config dir; refusing to run gh without reroute hardening"
+            exit 1
+          fi
+          export GH_CONFIG_DIR
+          # RUNNER_TEMP survives between jobs on the persistent pool; do not
+          # leave the minted config dir behind.
+          trap 'rm -rf "$GH_CONFIG_DIR"' EXIT
+          node .github/scripts/approval-gate.mjs "${GITHUB_REPOSITORY}"
