@@ -8,10 +8,7 @@ import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import { z } from 'zod';
-import {
-  atomicWriteFile,
-  atomicWriteFileSync,
-} from '../utils/atomicFileWrite.js';
+import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { PREFIX_CHUNK_SIZE } from './session-transcript-prefix-hash.js';
 
 const isoTimestampSchema = z.string().datetime({ offset: true });
@@ -546,24 +543,6 @@ export function isSameOrRicherPromptTimeSidecar(
     }
   }
   return true;
-}
-
-export function writeSessionPromptTimeSidecar(
-  filePath: string,
-  data: Omit<SessionPromptTimeSidecar, 'version'>,
-): boolean {
-  const payload = buildSessionPromptTimeSidecarPayload(data);
-  if (!payload) return false;
-  try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    atomicWriteFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, {
-      mode: 0o600,
-      flush: false,
-    });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export async function writeSessionPromptTimeSidecarIfFreshAsync(

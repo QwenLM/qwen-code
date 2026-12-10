@@ -54,7 +54,7 @@ const debugLogger = createDebugLogger('SESSION_PROMPT_TIME_SCANNER');
 
 export const RUST_PROMPT_TIME_SCAN_DEFAULT_MIN_BYTES = 1024 * 1024;
 export const RUST_PROMPT_TIME_SCAN_DEFAULT_MIN_FILES = 8;
-export const PROMPT_TIME_CHUNK_DIGEST_DEFAULT_MIN_BYTES = PREFIX_CHUNK_SIZE;
+const PROMPT_TIME_CHUNK_DIGEST_DEFAULT_MIN_BYTES = PREFIX_CHUNK_SIZE;
 
 const WARM_PROMPT_PREFIX_MAX_ENTRIES = 256;
 const WARM_PROMPT_PREFIX_MAX_BYTES = 8 * 1024 * 1024;
@@ -126,19 +126,20 @@ export function resolvePromptChunkDigestFromIndexState(params: {
       chunkState,
     });
   }
-  if (
-    prefixSha256 !== undefined &&
-    !shouldEmitPromptChunkDigest(snapshotSize)
-  ) {
-    return undefined;
-  }
+  // Only a chunk-only index may publish a digest here. A full JS index build
+  // finalizes through TranscriptDeltaHasher's legacy branch and carries no
+  // chunkState, while the Rust single-pass build does; emitting a digest
+  // whenever one exists would make the sidecar depend on which track built the
+  // index and break Rust/JS sidecar parity. Linear-digest sidecars acquire their
+  // chunk digest from the cold scan, the writer, or the first append instead.
+  if (prefixSha256 !== undefined) return undefined;
   return encodeSerializedPrefixChunkDigest(
     chunkState ?? chunkDigest,
     snapshotSize,
   );
 }
 
-export function getPromptTimeChunkDigestMinBytes(): number {
+function getPromptTimeChunkDigestMinBytes(): number {
   return (
     promptTimeChunkDigestMinBytesForTesting ??
     PROMPT_TIME_CHUNK_DIGEST_DEFAULT_MIN_BYTES
@@ -194,7 +195,7 @@ export function rememberWarmPromptPrefixState(
   }
 }
 
-export function deleteWarmPromptPrefixState(filePath: string): void {
+function deleteWarmPromptPrefixState(filePath: string): void {
   const prev = warmPromptPrefixCache.get(filePath);
   if (!prev) return;
   warmPromptPrefixCacheBytes -= prev.bytes;

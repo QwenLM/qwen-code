@@ -20,7 +20,6 @@ import {
   readSessionPromptTimeSidecarAsync,
   removeSessionPromptTimeSidecar,
   sessionPromptTimeSidecarPath,
-  writeSessionPromptTimeSidecar,
   writeSessionPromptTimeSidecarAsync,
   writeSessionPromptTimeSidecarIfFreshAsync,
 } from './session-prompt-time-sidecar.js';
@@ -40,7 +39,7 @@ describe('session-prompt-time-sidecar', () => {
     const p1 = sessionPromptTimeSidecarPath(tmpDir, 'sess-1');
     const windowsIno = Number.MAX_SAFE_INTEGER + 1024;
     expect(
-      writeSessionPromptTimeSidecar(p1, {
+      await writeSessionPromptTimeSidecarAsync(p1, {
         fileIdentity: { dev: 12, ino: windowsIno },
         snapshotSize: 4096,
         lastUpdated: '2026-06-01T12:00:00.000Z',
@@ -63,7 +62,7 @@ describe('session-prompt-time-sidecar', () => {
     const bloom = buildPromptUuidBloom(['u1', 'a1', 'u2'], 3);
     expect(bloom).toBeDefined();
     expect(
-      writeSessionPromptTimeSidecar(p2, {
+      await writeSessionPromptTimeSidecarAsync(p2, {
         fileIdentity: { dev: 1, ino: 2 },
         snapshotSize: 128,
         lastUpdated: '2026-06-01T12:00:00.000Z',
@@ -364,7 +363,7 @@ describe('session-prompt-time-sidecar', () => {
     }
 
     expect(
-      writeSessionPromptTimeSidecar(
+      await writeSessionPromptTimeSidecarAsync(
         sessionPromptTimeSidecarPath(tmpDir, 'bad-write'),
         {
           fileIdentity: { dev: 1, ino: 1 },
@@ -377,11 +376,11 @@ describe('session-prompt-time-sidecar', () => {
       ),
     ).toBe(false);
 
-    // I/O failure path (parent path is a regular file -> mkdirSync ENOTDIR) must return false, never throw.
+    // I/O failure path (parent path is a regular file -> mkdir ENOTDIR) must return false, never throw.
     const blockerFile = path.join(tmpDir, 'not-a-dir');
     fs.writeFileSync(blockerFile, 'x', 'utf8');
     expect(
-      writeSessionPromptTimeSidecar(
+      await writeSessionPromptTimeSidecarAsync(
         sessionPromptTimeSidecarPath(blockerFile, 'enotdir'),
         {
           fileIdentity: { dev: 1, ino: 1 },
@@ -395,7 +394,7 @@ describe('session-prompt-time-sidecar', () => {
     ).toBe(false);
   });
 
-  it('moves and removes sidecars cleanly', () => {
+  it('moves and removes sidecars cleanly', async () => {
     const archiveDir = path.join(tmpDir, 'archive');
     fs.mkdirSync(archiveDir, { recursive: true });
     const src = sessionPromptTimeSidecarPath(tmpDir, 'sess-move');
@@ -404,7 +403,7 @@ describe('session-prompt-time-sidecar', () => {
     moveSessionPromptTimeSidecar(src, dst);
     expect(fs.existsSync(dst)).toBe(false);
 
-    writeSessionPromptTimeSidecar(src, {
+    await writeSessionPromptTimeSidecarAsync(src, {
       fileIdentity: { dev: 1, ino: 2 },
       snapshotSize: 50,
       lastUpdated: '2026-06-01T12:00:00.000Z',

@@ -206,6 +206,7 @@ import {
   stableSessionArtifactId,
 } from './session-artifact-persistence.js';
 import {
+  setPersistedTranscriptIndexCacheMinBytesForTest,
   setPersistedTranscriptIndexLookupEntryHookForTest,
   setPersistedTranscriptIndexReleaseReadHookForTest,
 } from './session-transcript-index-cache.js';
@@ -13420,7 +13421,7 @@ describe('Rust transcript index dual-track parity and fallback', () => {
   );
 
   it.runIf(hasScanner)(
-    'emits prefixChunkDigest from index_cache and JS cold scan, skips identical sidecar rewrites, and catches up ChatRecordingService from chunk-only sidecars via Mode A (#19751)',
+    'keeps index_cache sidecars identical across Rust/JS index tracks, emits prefixChunkDigest from the JS cold scan, skips identical sidecar rewrites, and catches up ChatRecordingService from chunk-only sidecars via Mode A (#19751)',
     async () => {
       const sid = '19751000-3333-4444-8555-666666666666';
       const reader = new SessionTranscriptReader(
@@ -13501,9 +13502,10 @@ describe('Rust transcript index dual-track parity and fallback', () => {
         expect(modes1).toEqual(['index_cache']);
         const icSidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
         expect(icSidecar.prefixSha256).toMatch(/^[0-9a-f]{64}$/);
-        expect(icSidecar.prefixChunkDigest?.chunkRoot).toMatch(
-          /^[0-9a-f]{64}$/,
-        );
+        // A linear-digest index must NOT publish a chunk digest here: the JS
+        // index track carries no chunkState, so emitting one only when present
+        // would make the sidecar depend on the build track (Rust/JS parity).
+        expect(icSidecar.prefixChunkDigest).toBeUndefined();
 
         // Re-hitting index_cache (which sets shouldPersistSidecar: true) for the
         // exact same snapshot must skip rewriting the sidecar on disk (inode unchanged).
@@ -13522,7 +13524,86 @@ describe('Rust transcript index dual-track parity and fallback', () => {
         expect(modesRehit).toEqual(['index_cache']);
         expect((await fs.stat(sidecarPath)).ino).toBe(inoBeforeIndexCacheRehit);
 
-        // 2) JS cold scan (when Rust prompt-time scan is disabled) also emits prefixChunkDigest.
+        // 1b) The index_cache branch seeds the warm prefix state (linear
+        //     midstate + chunk state), so the very next append already verifies
+        //     through parallel Mode A even though the sidecar itself only
+        //     carries the linear SHA at this point.
+        const sizeBeforeWarmAppend = (await fs.stat(filePath)).size;
+        await fs.appendFile(
+          filePath,
+          `${JSON.stringify({
+            uuid: 'ic-a-warm',
+            parentUuid: 'ic-a1',
+            sessionId: sid,
+            timestamp: '2026-12-10T02:00:02.000Z',
+            type: 'assistant',
+            cwd: workspaceCwd,
+            message: { role: 'model', parts: [{ text: 'warm tail' }] },
+          })}\n`,
+          'utf8',
+        );
+        reader.invalidateLastUserPromptAt(sid);
+        verifyCalls.length = 0;
+        const modesWarm: string[] = [];
+        setSessionTranscriptPromptTimeScanModeHookForTest((e) =>
+          modesWarm.push(e.mode),
+        );
+        expect(
+          await reader.getLastUserPromptAt(sid, 'active', {
+            allowSidecarWrite: true,
+          }),
+        ).toBe(t1);
+        setSessionTranscriptPromptTimeScanModeHookForTest(undefined);
+        expect(modesWarm).toEqual(['sidecar_tail']);
+        expect(verifyCalls).toHaveLength(1);
+        expect(verifyCalls[0]).toContain('--expected-chunk-root');
+        // Restore the pre-append transcript so the track-parity legs below
+        // compare the same snapshot the Rust index was built for.
+        await fs.truncate(filePath, sizeBeforeWarmAppend);
+        await fs.rm(sidecarPath, { force: true });
+        resetSessionTranscriptIndexCacheForTest();
+        setPromptTimeChunkDigestMinBytesForTesting(0);
+        await reader.readPage(sid, { limit: 10 });
+        expect(
+          await reader.getLastUserPromptAt(sid, 'active', {
+            allowSidecarWrite: true,
+          }),
+        ).toBe(t1);
+
+        // 2) Both index tracks must produce the SAME sidecar for the same
+        //    snapshot. Build the index with the Rust index pass disabled so the
+        //    full JS build (TranscriptDeltaHasher legacy branch, no chunkState)
+        //    supplies the incremental state, then compare byte-for-byte.
+        await fs.rm(sidecarPath, { force: true });
+        resetSessionTranscriptIndexCacheForTest();
+        setPromptTimeChunkDigestMinBytesForTesting(0);
+        const prevIndexDisabled =
+          process.env['QWEN_DISABLE_RUST_TRANSCRIPT_INDEX'];
+        process.env['QWEN_DISABLE_RUST_TRANSCRIPT_INDEX'] = '1';
+        const jsIndexReader = new SessionTranscriptReader(
+          workspaceCwd,
+          undefined,
+          runtimeBaseDir,
+        );
+        await jsIndexReader.readPage(sid, { limit: 10 });
+        expect(
+          await jsIndexReader.getLastUserPromptAt(sid, 'active', {
+            allowSidecarWrite: true,
+          }),
+        ).toBe(t1);
+        if (prevIndexDisabled === undefined) {
+          delete process.env['QWEN_DISABLE_RUST_TRANSCRIPT_INDEX'];
+        } else {
+          process.env['QWEN_DISABLE_RUST_TRANSCRIPT_INDEX'] = prevIndexDisabled;
+        }
+        const jsIndexSidecar = JSON.parse(
+          await fs.readFile(sidecarPath, 'utf8'),
+        );
+        expect(jsIndexSidecar.prefixSha256).toBe(icSidecar.prefixSha256);
+        expect(jsIndexSidecar.prefixChunkDigest).toBeUndefined();
+
+        // 2b) The JS cold prompt-time scan (no cached index) DOES emit a chunk
+        //     digest alongside the linear one, and both agree on the linear SHA.
         await fs.rm(sidecarPath, { force: true });
         resetSessionTranscriptIndexCacheForTest();
         setPromptTimeChunkDigestMinBytesForTesting(0);
@@ -13536,8 +13617,8 @@ describe('Rust transcript index dual-track parity and fallback', () => {
         ).toBe(t1);
         const jsSidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
         expect(jsSidecar.prefixSha256).toBe(icSidecar.prefixSha256);
-        expect(jsSidecar.prefixChunkDigest).toEqual(
-          icSidecar.prefixChunkDigest,
+        expect(jsSidecar.prefixChunkDigest?.chunkRoot).toMatch(
+          /^[0-9a-f]{64}$/,
         );
         delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
 
@@ -13674,6 +13755,181 @@ describe('Rust transcript index dual-track parity and fallback', () => {
           delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
         } else {
           process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = prevDisablePrompt;
+        }
+      }
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'does not hydrate the persisted index for prompt-time, and a fresh reader cold scan still lands later appends on parallel Mode A (#19751)',
+    async () => {
+      const sid = '19751000-4444-4555-8666-777777777777';
+      const readerA = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = readerA.getSessionFilePath(sid, 'active');
+      const sidecarPath = sessionPromptTimeSidecarPath(
+        path.dirname(filePath),
+        sid,
+      );
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const t1 = '2026-12-10T03:00:00.000Z';
+      const pad = 'z'.repeat(4096);
+      await fs.writeFile(
+        filePath,
+        `${[
+          JSON.stringify({
+            uuid: 'hz-u1',
+            parentUuid: null,
+            sessionId: sid,
+            timestamp: t1,
+            type: 'user',
+            cwd: workspaceCwd,
+            message: { role: 'user', parts: [{ text: `seed ${pad}` }] },
+          }),
+          JSON.stringify({
+            uuid: 'hz-a1',
+            parentUuid: 'hz-u1',
+            sessionId: sid,
+            timestamp: '2026-12-10T03:00:01.000Z',
+            type: 'assistant',
+            cwd: workspaceCwd,
+            message: { role: 'model', parts: [{ text: `reply ${pad}` }] },
+          }),
+        ].join('\n')}\n`,
+        'utf8',
+      );
+
+      const verifyCalls: string[][] = [];
+      const realChildProcess = await import('node:child_process');
+      setSessionScannerExecFileForTesting(((bin, args, opts, cb) => {
+        if (Array.isArray(args) && args[0] === 'verify-prefix') {
+          verifyCalls.push([...args]);
+        }
+        return realChildProcess.execFile(
+          bin,
+          args as string[],
+          opts as Parameters<typeof realChildProcess.execFile>[2],
+          cb as Parameters<typeof realChildProcess.execFile>[3],
+        );
+      }) as SessionScannerExecFile);
+
+      const prevPromptMin = process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+      process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+      const modes: string[] = [];
+      try {
+        setPersistedTranscriptIndexCacheMinBytesForTest(0);
+        setPromptTimeChunkDigestMinBytesForTesting(0);
+        await readerA.readPage(sid, { limit: 10 });
+
+        // Fresh process: in-memory index AND warm prefix state are gone. The
+        // prompt-time path reads only the in-memory index map, so it does NOT
+        // hydrate the persisted on-disk index; with no sidecar it must do one
+        // full scan. That scan publishes a chunk digest alongside the linear
+        // SHA so later appends never pay a full re-hash again.
+        await fs.rm(sidecarPath, { force: true });
+        resetSessionTranscriptIndexCacheForTest();
+        setPersistedTranscriptIndexCacheMinBytesForTest(0);
+        setPromptTimeChunkDigestMinBytesForTesting(0);
+        const prevDisablePrompt =
+          process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+        process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = '1';
+        const readerB = new SessionTranscriptReader(
+          workspaceCwd,
+          undefined,
+          runtimeBaseDir,
+        );
+        setSessionTranscriptPromptTimeScanModeHookForTest((e) =>
+          modes.push(e.mode),
+        );
+        expect(
+          await readerB.getLastUserPromptAt(sid, 'active', {
+            allowSidecarWrite: true,
+          }),
+        ).toBe(t1);
+        expect(modes).toEqual(['lightweight_scan']);
+        if (prevDisablePrompt === undefined) {
+          delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+        } else {
+          process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = prevDisablePrompt;
+        }
+        const coldScanSidecar = JSON.parse(
+          await fs.readFile(sidecarPath, 'utf8'),
+        );
+        expect(coldScanSidecar.prefixSha256).toMatch(/^[0-9a-f]{64}$/);
+        expect(coldScanSidecar.prefixChunkDigest?.chunkRoot).toMatch(
+          /^[0-9a-f]{64}$/,
+        );
+
+        // First append after the cold restart already reuses the persisted
+        // chunk digest via parallel Mode A — no linear upgrade pass needed.
+        await fs.appendFile(
+          filePath,
+          `${JSON.stringify({
+            uuid: 'hz-a2',
+            parentUuid: 'hz-a1',
+            sessionId: sid,
+            timestamp: '2026-12-10T03:00:05.000Z',
+            type: 'assistant',
+            cwd: workspaceCwd,
+            message: { role: 'model', parts: [{ text: 'post-restart tail' }] },
+          })}\n`,
+          'utf8',
+        );
+        readerB.invalidateLastUserPromptAt(sid);
+        modes.length = 0;
+        verifyCalls.length = 0;
+        expect(
+          await readerB.getLastUserPromptAt(sid, 'active', {
+            allowSidecarWrite: true,
+          }),
+        ).toBe(t1);
+        expect(modes).toEqual(['sidecar_tail']);
+        expect(verifyCalls).toHaveLength(1);
+        expect(verifyCalls[0]).toContain('--expected-chunk-root');
+        expect(verifyCalls[0]).not.toContain('--expected-sha256');
+        const upgraded = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+        expect(upgraded.prefixChunkDigest?.chunkRoot).toMatch(/^[0-9a-f]{64}$/);
+        expect(upgraded.prefixChunkDigest.chunkRoot).not.toBe(
+          coldScanSidecar.prefixChunkDigest.chunkRoot,
+        );
+
+        // Second append keeps reusing the chunk digest via parallel Mode A.
+        await fs.appendFile(
+          filePath,
+          `${JSON.stringify({
+            uuid: 'hz-a3',
+            parentUuid: 'hz-a2',
+            sessionId: sid,
+            timestamp: '2026-12-10T03:00:09.000Z',
+            type: 'assistant',
+            cwd: workspaceCwd,
+            message: { role: 'model', parts: [{ text: 'second tail' }] },
+          })}\n`,
+          'utf8',
+        );
+        readerB.invalidateLastUserPromptAt(sid);
+        modes.length = 0;
+        verifyCalls.length = 0;
+        expect(
+          await readerB.getLastUserPromptAt(sid, 'active', {
+            allowSidecarWrite: true,
+          }),
+        ).toBe(t1);
+        expect(modes).toEqual(['sidecar_tail']);
+        expect(verifyCalls).toHaveLength(1);
+        expect(verifyCalls[0]).toContain('--expected-chunk-root');
+        expect(verifyCalls[0]).not.toContain('--expected-sha256');
+      } finally {
+        setSessionScannerExecFileForTesting(undefined);
+        setSessionTranscriptPromptTimeScanModeHookForTest(undefined);
+        setPersistedTranscriptIndexCacheMinBytesForTest(undefined);
+        if (prevPromptMin === undefined) {
+          delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+        } else {
+          process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = prevPromptMin;
         }
       }
     },
