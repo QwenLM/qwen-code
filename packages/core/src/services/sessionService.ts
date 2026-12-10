@@ -5,6 +5,12 @@
  */
 
 import {
+  initializeSessionRecency,
+  readSessionRecency,
+  sessionRecencyPath,
+} from './session-recency.js';
+
+import {
   createBorrowedHandleReadStream,
   openRegularTranscriptFileWithStat,
 } from './session-transcript-prefix-hash.js';
@@ -24,14 +30,15 @@ import {
   setArtifactLibraryRetainedRecordsHookForTest,
   type PrefetchedArtifactScanIdentity,
 } from './session-artifact-scanner.js';
+import type {
+  PrefetchedPromptTimeIdentity,
+  PromptTimeScanLimits,
+} from './session-prompt-time-scanner.js';
 import {
   restoreSessionSources,
   type SessionSourcesRestoreState,
 } from './session-sources.js';
-import {
-  restoreGeneratedUiStates,
-  type GeneratedUiStateRestore,
-} from './generated-ui-state.js';
+import type { GeneratedUiStateRestore } from './generated-ui-state.js';
 import {
   SessionArtifactLibraryError,
   SessionIdCaseConflictError,
@@ -136,6 +143,7 @@ import {
 } from '../utils/message-group-deletion.js';
 import {
   acquireSessionArchiveWriteLock,
+  withSessionArchiveWriteLockSync,
   advanceSessionArchiveGeneration,
   assertSessionArchiveReadIdentity,
   readSessionArchiveReadIdentity,
@@ -234,6 +242,17 @@ export {
   markApiHistoryPrompt,
   type BuildApiHistoryOptions,
 } from './session-api-history.js';
+import {
+  runStreamSessionForExport,
+  type ProjectedExportHeader,
+  type StreamSessionForExportOptions,
+  type StreamSessionForExportOutcome,
+} from './session-export-scanner.js';
+export type {
+  ProjectedExportHeader,
+  StreamSessionForExportOptions,
+  StreamSessionForExportOutcome,
+};
 import {
   getResumeTokenCounts,
   type ResumeTokenCounts,
@@ -2045,6 +2064,14 @@ export class SessionService {
     }
   }
 
+  private removeSessionRecencySidecars(sessionId: string): void {
+    for (const state of ['active', 'archived'] as const) {
+      removeSessionBranchSidecar(
+        sessionRecencyPath(this.getChatsDirForState(state), sessionId),
+      );
+    }
+  }
+
   private removeSessionBranchSidecars(sessionId: string): void {
     for (const state of ['active', 'archived'] as const) {
       removeSessionBranchSidecar(
@@ -2247,6 +2274,10 @@ export class SessionService {
     keptState: SessionArchiveState,
     droppedState: SessionArchiveState,
   ): void {
+    // Recency belongs to the surviving transcript, not the discarded lineage.
+    removeSessionBranchSidecar(
+      sessionRecencyPath(this.getChatsDirForState(droppedState), sessionId),
+    );
     const kept = this.getSessionBranchSidecarPathForState(sessionId, keptState);
     const dropped = this.getSessionBranchSidecarPathForState(
       sessionId,
@@ -2363,6 +2394,18 @@ export class SessionService {
       assertCleanupOwned?.();
       this.warn(
         `${action}Sessions: failed to move title sidecar for ${sessionId}: ${error}`,
+      );
+    }
+    try {
+      assertCleanupOwned?.();
+      moveSessionBranchSidecar(
+        sessionRecencyPath(from.getChatsDirForState(sourceState), sessionId),
+        sessionRecencyPath(to.getChatsDirForState(destinationState), sessionId),
+      );
+    } catch (error) {
+      assertCleanupOwned?.();
+      this.warn(
+        `${action}Sessions: failed to move recency for ${sessionId}: ${error}`,
       );
     }
     try {
@@ -3653,6 +3696,95 @@ export class SessionService {
     };
   }
 
+  initializeSessionRecencyAt(
+    sessionId: string,
+    timestamp: string,
+    state: SessionArchiveState = 'active',
+  ): string | undefined {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
+    try {
+      return withSessionArchiveWriteLockSync(
+        this.getSessionFilePath(sessionId, 'active'),
+        () => {
+          const transcript = fs.lstatSync(
+            this.getSessionFilePath(sessionId, state),
+            {
+              throwIfNoEntry: false,
+            },
+          );
+          // Memory-only sessions have nothing to own or clean up on disk yet.
+          if (!transcript?.isFile() || transcript.size === 0) return undefined;
+          return initializeSessionRecency(
+            sessionRecencyPath(this.getChatsDirForState(state), sessionId),
+            timestamp,
+          );
+        },
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  readSessionRecencyAt(
+    sessionId: string,
+    state: SessionArchiveState = 'active',
+  ): string | undefined {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
+    return readSessionRecency(
+      sessionRecencyPath(this.getChatsDirForState(state), sessionId),
+    );
+  }
+
+  async getSessionRecencyAt(
+    sessionId: string,
+    archiveState: SessionArchiveState = 'active',
+    options: { signal?: AbortSignal; allowSidecarWrite?: boolean } = {},
+  ): Promise<string | undefined> {
+    options.signal?.throwIfAborted();
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
+    const existing = this.readSessionRecencyAt(sessionId, archiveState);
+    if (existing !== undefined) return existing;
+    const item = await this.getSessionListItem(sessionId, archiveState);
+    options.signal?.throwIfAborted();
+    if (!item) return undefined;
+    const prompt = await this.getLastUserPromptAt(
+      sessionId,
+      archiveState,
+      options,
+    );
+    options.signal?.throwIfAborted();
+    const created = Date.parse(item.startTime);
+    const lastPrompt = Date.parse(prompt ?? '');
+    const time = Math.max(
+      Number.isFinite(created) ? created : 0,
+      Number.isFinite(lastPrompt) ? lastPrompt : 0,
+    );
+    if (time <= 0) return undefined;
+    const fallback = new Date(time).toISOString();
+    if (options.allowSidecarWrite === false) return fallback;
+    return (
+      this.initializeSessionRecencyAt(sessionId, fallback, archiveState) ??
+      fallback
+    );
+  }
+
+  getPromptTimeScanLimits(): PromptTimeScanLimits {
+    return this.transcriptReader.getPromptTimeScanLimits();
+  }
+
+  async resolveColdPromptTimeScanCandidate(
+    sessionId: string,
+    archiveState: SessionArchiveState = 'active',
+    options: { preferCache?: boolean; signal?: AbortSignal } = {},
+  ): Promise<PrefetchedPromptTimeIdentity | undefined> {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
+    return this.transcriptReader.resolveColdPromptTimeScanCandidate(
+      sessionId,
+      archiveState,
+      options,
+    );
+  }
+
   async getLastUserPromptAt(
     sessionId: string,
     archiveState: SessionArchiveState = 'active',
@@ -4313,25 +4445,9 @@ export class SessionService {
   ): Promise<SessionSourcesRestoreState> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`))
       throw new Error('Invalid source session ID');
-    const filePath = this.getSessionFilePath(sessionId, 'active');
-    try {
-      await fs.promises.stat(filePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-      return { sourcesUnavailable: true };
-    }
-    const { records, complete } =
-      await jsonl.readLinesWithIntegrity<ChatRecord>(filePath, Infinity);
-    if (!complete) return { sourcesUnavailable: true };
-    if (
-      records[0] &&
-      !(await this.sessionBelongsToCurrentProject(
-        records[0].sessionId,
-        records[0].cwd,
-      ))
-    )
-      throw new Error('Source session workspace does not match');
-    return restoreSessionSources(records, sessionId);
+    return this.transcriptReader.readSessionSources(sessionId, (record) =>
+      this.sessionBelongsToCurrentProject(record.sessionId, record.cwd),
+    );
   }
 
   /** The latest saved view state per Generated UI card on the active branch. */
@@ -4340,40 +4456,9 @@ export class SessionService {
   ): Promise<GeneratedUiStateRestore> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`))
       throw new Error('Invalid session ID');
-    const filePath = this.getSessionFilePath(sessionId, 'active');
-    try {
-      await fs.promises.stat(filePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-        return { states: new Map(), maxRevision: 0 };
-      return { unavailable: true };
-    }
-    const { records, complete } =
-      await jsonl.readLinesWithIntegrity<ChatRecord>(filePath, Infinity);
-    if (!complete) return { unavailable: true };
-    if (
-      records[0] &&
-      !(await this.sessionBelongsToCurrentProject(
-        records[0].sessionId,
-        records[0].cwd,
-      ))
-    )
-      throw new Error('Session workspace does not match');
-    const prepared = prepareTranscriptRecords(records);
-    const activeUuids = prepared.records.map((record) => record.uuid);
-    if (
-      prepared.diagnostics.some(
-        ({ code, recordId }) =>
-          code === 'history_gap' ||
-          code === 'parent_cycle' ||
-          (code === 'conflicting_parent_uuid' &&
-            recordId !== undefined &&
-            activeUuids.includes(recordId)),
-      )
-    ) {
-      return { unavailable: true };
-    }
-    return restoreGeneratedUiStates(records, activeUuids);
+    return this.transcriptReader.readGeneratedUiStates(sessionId, (record) =>
+      this.sessionBelongsToCurrentProject(record.sessionId, record.cwd),
+    );
   }
 
   async readRestoreProjection(
@@ -4628,6 +4713,29 @@ export class SessionService {
       return undefined;
     }
     return this.loadSessionFromState(sessionId, 'archived', options, stats);
+  }
+
+  /**
+   * Streams active-branch records for export through the native projection
+   * helper without materializing the raw transcript in V8 heap. Returns
+   * `{ status: 'fallback' }` whenever the caller should fall back to
+   * {@link loadSession} / {@link loadArchivedSession}.
+   */
+  async streamSessionForExport(
+    sessionId: string,
+    options: StreamSessionForExportOptions,
+  ): Promise<StreamSessionForExportOutcome> {
+    const filePath = this.getSessionFilePath(sessionId, options.archiveState);
+    return runStreamSessionForExport({
+      sessionId,
+      filePath,
+      options,
+      readArchiveIdentity: (p) => readSessionArchiveReadIdentity(p, false),
+      verifyArchiveIdentity: (p, id) =>
+        assertSessionArchiveReadIdentity(p, id, false),
+      belongsToCurrentProject: (sid, cwd, signal) =>
+        this.sessionBelongsToCurrentProject(sid, cwd, signal),
+    });
   }
 
   private async loadSessionFromState(
@@ -5203,6 +5311,7 @@ export class SessionService {
     this.removeSessionTitleSidecars(sessionId);
     assertCleanupOwned?.();
     this.removeSessionBranchSidecars(sessionId);
+    this.removeSessionRecencySidecars(sessionId);
     assertCleanupOwned?.();
     this.removeArtifactSummarySidecars(sessionId);
     assertCleanupOwned?.();
@@ -6458,6 +6567,10 @@ export class SessionService {
         await fs.promises.rename(stagedTranscriptPath, targetPath);
       }
       committed = true;
+      initializeSessionRecency(
+        sessionRecencyPath(chatsDir, newSessionId),
+        new Date().toISOString(),
+      );
       if (options.title !== undefined) {
         if (
           !writeSessionTitleSidecar(

@@ -46,7 +46,7 @@ import {
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,
 } from '../../utils/modelConfigUtils.js';
-import { sanitizeProviderBaseUrl } from '../../utils/acpModelUtils.js';
+import { sanitizeProviderBaseUrl } from '@qwen-code/serve/support/utils/acpModelUtils.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import {
   isActiveModelSelection,
