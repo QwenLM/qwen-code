@@ -1190,6 +1190,33 @@ describe('listWorkflowSnapshotsInDirDetailed failure logging', () => {
     }
   });
 
+  it('forwards a real ELOOP from a self-linked directory to the observer', async () => {
+    if (process.platform === 'win32') return;
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    const root = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qws-eloop-observer-'),
+    );
+    const dir = path.join(root, 'loop');
+    await fs.symlink(dir, dir, 'dir');
+    const observer = vi.fn();
+    try {
+      expect(await listWorkflowSnapshotsInDirDetailed(dir, observer)).toEqual({
+        snapshots: [],
+        readErrors: 1,
+        invalid: 0,
+      });
+      expect(observer).toHaveBeenCalledOnce();
+      expect(observer.mock.calls[0][0]).toMatchObject({
+        code: 'ELOOP',
+        path: dir,
+      });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('passes the raw directory error to an optional observer', async () => {
     const { listWorkflowSnapshotsInDirDetailed } = await import(
       './workflow-snapshot.js'
