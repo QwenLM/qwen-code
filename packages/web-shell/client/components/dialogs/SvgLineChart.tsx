@@ -1,5 +1,7 @@
-import { useMemo, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import styles from './SvgLineChart.module.css';
+
+export type ChartInteractionMode = 'hover' | 'pin';
 
 export interface ChartSeries {
   /** Legend label. */
@@ -14,11 +16,11 @@ export interface ChartSeries {
 interface SvgLineChartProps {
   series: ChartSeries[];
   /** Epoch-ms timestamp per data point, aligned with `values`; drives the
-   *  hover tooltip's time line. */
+   *  hover tooltip's time line and the bottom x-axis time ticks. */
   timestamps?: number[];
   /** Format a y value for the peak label, per-series current value, and hover. */
   format?: (value: number) => string;
-  /** Format a bucket timestamp for the hover tooltip header. */
+  /** Format a bucket timestamp for the hover tooltip header and x-axis ticks. */
   formatTime?: (t: number) => string;
   /** Start the y-axis at 0 (default) so magnitudes read honestly, vs. auto-min
    *  which exaggerates small wiggles. */
@@ -27,6 +29,21 @@ interface SvgLineChartProps {
   ariaLabel?: string;
   /** Localized prefix for the peak-value label (default `'peak'`). */
   peakLabel?: string;
+  /** Externally synchronized active bucket index. Omit to let this chart
+   *  manage its own local active state independently. */
+  syncedIndex?: number | null;
+  /** Whether `syncedIndex` is currently touch-pinned so re-tapping the same
+   *  point on the active source chart unlocks it. */
+  syncedPinned?: boolean;
+  /** Whether to render the floating tooltip when an index is active
+   *  (default `true`). Synchronized multi-chart grids pass `true` only for
+   *  the chart currently being interacted with. */
+  showTooltip?: boolean;
+  /** Invoked when mouse hover/leave or touch tap changes the active index. */
+  onActiveIndexChange?: (
+    index: number | null,
+    mode?: ChartInteractionMode,
+  ) => void;
 }
 
 // A wide, short viewBox stretched to the card width. `preserveAspectRatio:none`
@@ -38,14 +55,105 @@ const PAD = 3;
 const INNER_W = VIEW_W - PAD * 2;
 const INNER_H = VIEW_H - PAD * 2;
 
+// Max pointer travel between touch pointerdown and pointerup that still counts
+// as a tap rather than a scroll or drag gesture.
+const TAP_MOVE_SLOP_PX = 10;
+
+/**
+ * Dismisses a touch-pinned readout on Escape or on a genuine tap/click outside
+ * `isInside`, while ignoring vertical scroll drags so users can scroll across
+ * charts without losing their pinned timestamp.
+ */
+export function useOutsideTapDismiss(
+  enabled: boolean,
+  isInside: (target: EventTarget | null) => boolean,
+  onDismiss: () => void,
+): void {
+  const isInsideRef = useRef(isInside);
+  isInsideRef.current = isInside;
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+
+  useEffect(() => {
+    if (!enabled) return;
+    let outsideStart: { pointerId: number; x: number; y: number } | null = null;
+    let suppressNextClick = false;
+    const onDocPointerDown = (e: globalThis.PointerEvent) => {
+      if (isInsideRef.current(e.target)) {
+        outsideStart = null;
+        suppressNextClick = true;
+        return;
+      }
+      suppressNextClick = false;
+      outsideStart = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+    };
+    const onDocPointerMove = (e: globalThis.PointerEvent) => {
+      if (!outsideStart || outsideStart.pointerId !== e.pointerId) return;
+      if (
+        Math.hypot(e.clientX - outsideStart.x, e.clientY - outsideStart.y) >
+        TAP_MOVE_SLOP_PX
+      ) {
+        outsideStart = null;
+        suppressNextClick = true;
+      }
+    };
+    const onDocPointerCancel = (e: globalThis.PointerEvent) => {
+      if (outsideStart?.pointerId === e.pointerId) {
+        outsideStart = null;
+        suppressNextClick = true;
+      }
+    };
+    const onDocPointerUp = (e: globalThis.PointerEvent) => {
+      if (!outsideStart || outsideStart.pointerId !== e.pointerId) return;
+      const moved = Math.hypot(
+        e.clientX - outsideStart.x,
+        e.clientY - outsideStart.y,
+      );
+      outsideStart = null;
+      if (moved <= TAP_MOVE_SLOP_PX && !isInsideRef.current(e.target)) {
+        suppressNextClick = true;
+        onDismissRef.current();
+      }
+    };
+    const onDocClick = (e: MouseEvent) => {
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        return;
+      }
+      if (!isInsideRef.current(e.target)) {
+        onDismissRef.current();
+      }
+    };
+    const onDocKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onDismissRef.current();
+      }
+    };
+    document.addEventListener('pointerdown', onDocPointerDown, true);
+    document.addEventListener('pointermove', onDocPointerMove, true);
+    document.addEventListener('pointercancel', onDocPointerCancel, true);
+    document.addEventListener('pointerup', onDocPointerUp, true);
+    document.addEventListener('click', onDocClick, true);
+    document.addEventListener('keydown', onDocKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onDocPointerDown, true);
+      document.removeEventListener('pointermove', onDocPointerMove, true);
+      document.removeEventListener('pointercancel', onDocPointerCancel, true);
+      document.removeEventListener('pointerup', onDocPointerUp, true);
+      document.removeEventListener('click', onDocClick, true);
+      document.removeEventListener('keydown', onDocKeyDown);
+    };
+  }, [enabled]);
+}
+
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
-// Approx. tooltip height (time header + a few series rows + padding). When the
-// plot sits within this many px of its scroll container's top edge, the upward
-// tooltip would clip, so we flip it below the cursor instead.
-const TOOLTIP_CLEARANCE_PX = 84;
+// Approx. tooltip height (time header + a few series rows + padding) plus room
+// for a sticky timeline bar above the grid. When the plot sits within this many
+// px of its scroll container's top edge, flip the tooltip below the cursor.
+const TOOLTIP_CLEARANCE_PX = 96;
 
 /** Nearest scrollable ancestor — its top edge is what clips an upward tooltip
  *  (e.g. DialogShell's `overflow-y: auto` body). Null when none is found. */
@@ -63,12 +171,35 @@ function defaultFormatTime(t: number): string {
   return new Date(t).toLocaleTimeString();
 }
 
+/** Compact window-span label for the x-axis (e.g. `45s`, `15m`, `2h 10m`, `7d`). */
+export function formatTimeSpan(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const totalSeconds = Math.round(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  const remSeconds = totalSeconds % 60;
+  if (totalMinutes < 60) {
+    return remSeconds > 0 && totalMinutes < 10
+      ? `${totalMinutes}m ${remSeconds}s`
+      : `${totalMinutes}m`;
+  }
+  const totalHours = Math.floor(totalMinutes / 60);
+  const remMinutes = totalMinutes % 60;
+  if (totalHours < 24) {
+    return remMinutes > 0 ? `${totalHours}h ${remMinutes}m` : `${totalHours}h`;
+  }
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return remHours > 0 && days < 3 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
 /**
  * Dependency-free inline-SVG line chart for the Daemon Status dashboard. Draws
  * one or more equal-length series on a shared, zero-based y-axis, with a hover
- * cursor that reads out each series' value and the bucket time at that point.
- * Kept deliberately small rather than pulling a charting lib into the
- * self-contained, CSP-strict `serve --web` bundle.
+ * / touch-tap cursor that reads out each series' value and the bucket time at
+ * that point. Kept deliberately small rather than pulling a charting lib into
+ * the self-contained, CSP-strict `serve --web` bundle.
  */
 export function SvgLineChart({
   series,
@@ -78,14 +209,29 @@ export function SvgLineChart({
   zeroBased = true,
   ariaLabel,
   peakLabel = 'peak',
+  syncedIndex,
+  syncedPinned = false,
+  showTooltip = true,
+  onActiveIndexChange,
 }: SvgLineChartProps) {
+  const chartRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [localSelection, setLocalSelection] = useState<{
+    index: number;
+    mode: ChartInteractionMode;
+  } | null>(null);
   // Flip the tooltip below the cursor near a scroll container's top edge.
   const [tooltipBelow, setTooltipBelow] = useState(false);
-  // Nearest scroll container, resolved once on first hover (undefined = not yet
-  // looked up; null = none found).
+  // Nearest scroll container, resolved once on first interaction (undefined =
+  // not yet looked up; null = none found).
   const scrollParentRef = useRef<Element | null | undefined>(undefined);
+  const touchStartRef = useRef<{
+    pointerId: number;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const isControlled = syncedIndex !== undefined;
 
   const { paths, maxV, maxLen, min, span } = useMemo(() => {
     const len = series.reduce((m, s) => Math.max(m, s.values.length), 0);
@@ -124,47 +270,174 @@ export function SvgLineChart({
   }, [series, zeroBased]);
 
   const hasData = maxLen > 0;
+  const rawActive = isControlled
+    ? syncedIndex
+    : (localSelection?.index ?? null);
+  const active =
+    rawActive != null && rawActive >= 0 && rawActive < maxLen
+      ? rawActive
+      : null;
+  const isPinned = isControlled
+    ? Boolean(syncedPinned && active != null)
+    : localSelection?.mode === 'pin' && active != null;
 
-  // Recomputed on hover only; cheap and keeps the memo above dependency-light.
+  // Standalone (uncontrolled) touch pin dismissal: an outside tap/click or
+  // Escape clears the locked point, while scrolling the page keeps it locked.
+  useOutsideTapDismiss(
+    !isControlled && isPinned,
+    (target) =>
+      target instanceof Node && Boolean(chartRef.current?.contains(target)),
+    () => setLocalSelection(null),
+  );
+
+  // Recomputed on hover/pin only; cheap and keeps the memo above dependency-light.
   const xAt = (i: number): number =>
     maxLen <= 1 ? PAD + INNER_W / 2 : PAD + (i / (maxLen - 1)) * INNER_W;
   const yAt = (v: number): number =>
     PAD + INNER_H - ((finiteOr(v, min) - min) / span) * INNER_H;
 
-  const handleMove = (e: PointerEvent<SVGSVGElement>): void => {
-    const svg = svgRef.current;
-    if (!svg || maxLen === 0) return;
-    const rect = svg.getBoundingClientRect();
-    if (rect.width === 0) return;
-    const rel = (e.clientX - rect.left) / rect.width;
-    const idx = Math.max(
-      0,
-      Math.min(maxLen - 1, Math.round(rel * (maxLen - 1))),
-    );
-    setHoverIdx(idx);
+  const updateTooltipPlacement = (svg: SVGSVGElement, rect: DOMRect): void => {
     // Flip the tooltip below the cursor when the plot is too close to the top
-    // of its scroll container for the default upward tooltip to clear the clip
-    // boundary — otherwise the topmost chart's readout truncates inside
-    // DialogShell's overflow-y:auto body.
+    // of its scroll container (or a sticky timeline bar inside it) for the
+    // default upward tooltip to clear without overlapping or clipping.
     if (scrollParentRef.current === undefined) {
       scrollParentRef.current = findScrollParent(svg);
     }
     const scroller = scrollParentRef.current;
-    const clipTop = scroller ? scroller.getBoundingClientRect().top : 0;
+    let clipTop = scroller ? scroller.getBoundingClientRect().top : 0;
+    const stickyHeader = (scroller ?? document).querySelector(
+      '[data-chart-sticky-header]',
+    );
+    if (stickyHeader) {
+      clipTop = Math.max(clipTop, stickyHeader.getBoundingClientRect().bottom);
+    }
     setTooltipBelow(rect.top - clipTop < TOOLTIP_CLEARANCE_PX);
   };
-  const handleLeave = (): void => setHoverIdx(null);
 
-  const active =
-    hoverIdx != null && hoverIdx >= 0 && hoverIdx < maxLen ? hoverIdx : null;
+  const resolveBucketIndex = (
+    clientX: number,
+  ): { idx: number; svg: SVGSVGElement; rect: DOMRect } | null => {
+    const svg = svgRef.current;
+    if (!svg || maxLen === 0) return null;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width === 0) return null;
+    const rel = (clientX - rect.left) / rect.width;
+    const idx = Math.max(
+      0,
+      Math.min(maxLen - 1, Math.round(rel * (maxLen - 1))),
+    );
+    return { idx, svg, rect };
+  };
+
+  const handlePointerDown = (e: PointerEvent<SVGSVGElement>): void => {
+    if (e.pointerType !== 'touch') return;
+    touchStartRef.current = {
+      pointerId: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+    };
+  };
+
+  const handlePointerMove = (e: PointerEvent<SVGSVGElement>): void => {
+    if (e.pointerType === 'touch') {
+      // Let touch-action: pan-y drive native vertical scrolling cleanly without
+      // flashing hover readouts or pinning a point on scroll release.
+      const start = touchStartRef.current;
+      if (
+        start &&
+        start.pointerId === e.pointerId &&
+        Math.hypot(e.clientX - start.x, e.clientY - start.y) > TAP_MOVE_SLOP_PX
+      ) {
+        touchStartRef.current = null;
+      }
+      return;
+    }
+    const resolved = resolveBucketIndex(e.clientX);
+    if (!resolved) return;
+    updateTooltipPlacement(resolved.svg, resolved.rect);
+    if (!isControlled) {
+      setLocalSelection({ index: resolved.idx, mode: 'hover' });
+    }
+    onActiveIndexChange?.(resolved.idx, 'hover');
+  };
+
+  const handlePointerCancel = (e: PointerEvent<SVGSVGElement>): void => {
+    if (e.pointerType === 'touch') {
+      touchStartRef.current = null;
+    }
+  };
+
+  const handlePointerUp = (e: PointerEvent<SVGSVGElement>): void => {
+    if (e.pointerType !== 'touch') return;
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || start.pointerId !== e.pointerId) return;
+    if (
+      Math.hypot(e.clientX - start.x, e.clientY - start.y) > TAP_MOVE_SLOP_PX
+    ) {
+      return;
+    }
+    const resolved = resolveBucketIndex(e.clientX);
+    if (!resolved) return;
+    updateTooltipPlacement(resolved.svg, resolved.rect);
+    if (isPinned && showTooltip && active === resolved.idx) {
+      if (!isControlled) setLocalSelection(null);
+      onActiveIndexChange?.(null, 'pin');
+      return;
+    }
+    if (!isControlled) {
+      setLocalSelection({ index: resolved.idx, mode: 'pin' });
+    }
+    onActiveIndexChange?.(resolved.idx, 'pin');
+  };
+
+  const handlePointerLeave = (e: PointerEvent<SVGSVGElement>): void => {
+    // Touch lift dispatches pointerleave right after pointerup; never dismiss
+    // a touch-pinned readout on leave.
+    if (e.pointerType === 'touch' || isPinned) return;
+    if (!isControlled) {
+      setLocalSelection(null);
+    }
+    onActiveIndexChange?.(null, 'hover');
+  };
+
   const cursorX = active != null ? xAt(active) : 0;
-  // Position the tooltip horizontally as a percentage of the plot so it tracks
-  // the cursor across the responsive-width SVG.
+  // Position the tooltip horizontally as a percentage of the plot and shift by
+  // the same percentage so it stays flush inside the plot at both edges.
   const tooltipLeftPct =
     active != null && maxLen > 1 ? (active / (maxLen - 1)) * 100 : 50;
 
+  const timeRange = useMemo(() => {
+    if (!hasData || !timestamps || timestamps.length === 0) return null;
+    const lastIdx = Math.min(timestamps.length, maxLen) - 1;
+    const startTs = timestamps[0];
+    const endTs = timestamps[lastIdx];
+    if (
+      startTs === undefined ||
+      endTs === undefined ||
+      !Number.isFinite(startTs) ||
+      !Number.isFinite(endTs)
+    ) {
+      return null;
+    }
+    if (lastIdx === 0 || maxLen <= 1) {
+      return { single: true as const, startLabel: formatTime(startTs) };
+    }
+    return {
+      single: false as const,
+      startLabel: formatTime(startTs),
+      endLabel: formatTime(endTs),
+      spanLabel: formatTimeSpan(endTs - startTs),
+    };
+  }, [hasData, timestamps, maxLen, formatTime]);
+
   return (
-    <div className={styles.chart}>
+    <div
+      ref={chartRef}
+      className={styles.chart}
+      data-chart-active-index={active != null ? String(active) : undefined}
+      data-chart-pinned={isPinned ? 'true' : undefined}
+    >
       <div className={styles.plot}>
         <svg
           ref={svgRef}
@@ -173,8 +446,12 @@ export function SvgLineChart({
           role="img"
           aria-label={ariaLabel}
           className={styles.svg}
-          onPointerMove={handleMove}
-          onPointerLeave={handleLeave}
+          data-chart-interactive=""
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onPointerLeave={handlePointerLeave}
         >
           <line
             x1={PAD}
@@ -196,9 +473,9 @@ export function SvgLineChart({
               vectorEffect="non-scaling-stroke"
             />
           ))}
-          {/* Hover cursor: a vertical time line plus a dot on each series at the
-              hovered bucket. Rendered before the last-point dots so those stay
-              on top at rest. */}
+          {/* Active cursor: a vertical time line plus a highlighted dot on each
+              series at the active bucket. Rendered when hovered, pinned, or
+              externally synchronized. */}
           {active != null && (
             <>
               <line
@@ -207,6 +484,7 @@ export function SvgLineChart({
                 x2={cursorX}
                 y2={VIEW_H - PAD}
                 className={styles.cursor}
+                data-chart-cursor=""
                 vectorEffect="non-scaling-stroke"
               />
               {series.map((s) =>
@@ -217,6 +495,7 @@ export function SvgLineChart({
                     cy={yAt(s.values[active])}
                     r={2.5}
                     fill={s.color}
+                    data-chart-active-dot=""
                     vectorEffect="non-scaling-stroke"
                   />
                 ) : null,
@@ -237,12 +516,16 @@ export function SvgLineChart({
               ) : null,
             )}
         </svg>
-        {active != null && (
+        {active != null && showTooltip && (
           <div
             className={`${styles.tooltip} ${
               tooltipBelow ? styles.tooltipBelow : ''
             }`}
-            style={{ left: `${tooltipLeftPct}%` }}
+            style={{
+              left: `${tooltipLeftPct}%`,
+              transform: `translateX(-${tooltipLeftPct}%)`,
+            }}
+            data-tooltip-below={tooltipBelow ? 'true' : 'false'}
             role="tooltip"
           >
             {timestamps && timestamps[active] != null && (
@@ -270,11 +553,34 @@ export function SvgLineChart({
           </div>
         )}
       </div>
+      {timeRange && (
+        <div
+          className={`${styles.timeAxis} ${
+            timeRange.single ? styles.timeAxisSingle : ''
+          }`}
+          data-chart-time-axis=""
+        >
+          <span className={styles.timeTick}>{timeRange.startLabel}</span>
+          {!timeRange.single && (
+            <>
+              {timeRange.spanLabel && (
+                <span className={styles.timeSpan}>{timeRange.spanLabel}</span>
+              )}
+              <span className={styles.timeTick}>{timeRange.endLabel}</span>
+            </>
+          )}
+        </div>
+      )}
       <div className={styles.legend}>
         {series.map((s) => {
-          const last = s.values.length
-            ? s.values[s.values.length - 1]
-            : undefined;
+          const displayed =
+            active != null
+              ? active < s.values.length
+                ? s.values[active]
+                : undefined
+              : s.values.length
+                ? s.values[s.values.length - 1]
+                : undefined;
           return (
             <span key={s.label} className={styles.legendItem}>
               <svg
@@ -285,8 +591,15 @@ export function SvgLineChart({
                 <rect width="8" height="8" rx="1.5" fill={s.color} />
               </svg>
               <span className={styles.legendLabel}>{s.label}</span>
-              {last !== undefined && (
-                <span className={styles.legendValue}>{format(last)}</span>
+              {displayed !== undefined && (
+                <span
+                  className={`${styles.legendValue} ${
+                    active != null ? styles.legendValueActive : ''
+                  }`}
+                  data-chart-value-mode={active != null ? 'active' : 'latest'}
+                >
+                  {format(displayed)}
+                </span>
               )}
             </span>
           );

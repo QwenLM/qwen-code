@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useRef,
   useState,
   type KeyboardEvent,
@@ -46,7 +47,14 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { MachineText } from '../ui/machine-text';
-import { SvgLineChart, type ChartSeries } from './SvgLineChart';
+import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
+import {
+  SvgLineChart,
+  formatTimeSpan,
+  useOutsideTapDismiss,
+  type ChartInteractionMode,
+  type ChartSeries,
+} from './SvgLineChart';
 import { UsageDashboardTab } from './UsageDashboardTab';
 import {
   formatOverloadDiagnosticsText,
@@ -241,22 +249,124 @@ function Row({ label, value }: { label: string; value: ReactNode }) {
   );
 }
 
-// Self-documenting metric: an ⓘ affordance next to a chart title whose hover /
-// focus reveals a plain-language explanation (what it measures, its unit, and
-// what's normal). The button's `aria-label` carries the text to assistive tech,
-// so the visual bubble is `aria-hidden` to avoid a double read. Purpose: cut the
-// "what does this mean / why two 'errors'?" support questions the dense metrics
-// tab otherwise generates.
+const INFO_HINT_CLOSE_DELAY_MS = 120;
+
+// Self-documenting metric: an ⓘ affordance next to a chart title whose click /
+// tap toggles a portaled explanation bubble (and desktop mouse hover previews
+// it). Portal positioning via `PopoverContent` (`useWebShellPortalRoot()` +
+// Floating UI collision shift) prevents right-edge clipping on narrow mobile
+// viewports, while keeping the trigger button a sibling of `<h3>` so the
+// heading's accessible name stays clean.
 function InfoHint({ text }: { text: string }) {
+  const [clickOpen, setClickOpen] = useState(false);
+  const [hoverOpen, setHoverOpen] = useState(false);
+  const open = clickOpen || hoverOpen;
+  const contentId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+
+  const cancelHoverClose = useCallback(() => {
+    if (closeTimerRef.current !== undefined) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = undefined;
+    }
+  }, []);
+
+  const scheduleHoverClose = useCallback(() => {
+    cancelHoverClose();
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = undefined;
+      setHoverOpen(false);
+    }, INFO_HINT_CLOSE_DELAY_MS);
+  }, [cancelHoverClose]);
+
+  useEffect(() => cancelHoverClose, [cancelHoverClose]);
+
+  const closeAll = useCallback(() => {
+    cancelHoverClose();
+    setClickOpen(false);
+    setHoverOpen(false);
+  }, [cancelHoverClose]);
+
   return (
-    <span className={styles.infoHint}>
-      <button type="button" className={styles.infoHintButton} aria-label={text}>
-        <span aria-hidden="true">ⓘ</span>
-      </button>
-      <span aria-hidden="true" className={styles.infoHintTip}>
-        {text}
+    <Popover
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) closeAll();
+      }}
+    >
+      <span
+        className={styles.infoHint}
+        onPointerEnter={(e) => {
+          if (e.pointerType === 'touch') return;
+          cancelHoverClose();
+          setHoverOpen(true);
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === 'touch') return;
+          scheduleHoverClose();
+        }}
+      >
+        <PopoverAnchor asChild>
+          <button
+            ref={triggerRef}
+            type="button"
+            className={styles.infoHintButton}
+            aria-label={text}
+            aria-expanded={open}
+            aria-controls={open ? contentId : undefined}
+            data-info-hint-trigger=""
+            onClick={() => {
+              cancelHoverClose();
+              setClickOpen((prev) => !prev);
+              setHoverOpen(false);
+            }}
+          >
+            <span aria-hidden="true">ⓘ</span>
+          </button>
+        </PopoverAnchor>
       </span>
-    </span>
+      <PopoverContent
+        id={contentId}
+        side="bottom"
+        align="start"
+        sideOffset={6}
+        collisionPadding={8}
+        className={styles.infoHintPopover}
+        data-info-hint-popover=""
+        onOpenAutoFocus={(e) => e.preventDefault()}
+        onCloseAutoFocus={(e) => e.preventDefault()}
+        onPointerDownOutside={(e) => {
+          // Let the trigger button's own onClick handle toggling closed.
+          if (
+            e.target instanceof Node &&
+            triggerRef.current?.contains(e.target)
+          ) {
+            e.preventDefault();
+          }
+        }}
+        onFocusOutside={(e) => {
+          if (
+            e.target instanceof Node &&
+            triggerRef.current?.contains(e.target)
+          ) {
+            e.preventDefault();
+          }
+        }}
+        onPointerEnter={(e) => {
+          if (e.pointerType === 'touch') return;
+          cancelHoverClose();
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === 'touch') return;
+          scheduleHoverClose();
+        }}
+      >
+        {text}
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -412,6 +522,13 @@ function FullDetail({ report }: { report: DaemonStatusReport }) {
   );
 }
 
+interface MetricsChartSelection {
+  index: number;
+  sourceId: string;
+  mode: ChartInteractionMode;
+  timestamp?: number;
+}
+
 // Bottleneck-analysis dashboard: the daemon samples load, throughput, latency,
 // resource pressure, and token burn into one time-bucketed series, so these
 // charts share an x-axis. Lining up "N tasks running at once" (concurrency)
@@ -419,6 +536,43 @@ function FullDetail({ report }: { report: DaemonStatusReport }) {
 // busy daemon is actually stalling.
 function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
   const { t } = useI18n();
+  const [selection, setSelection] = useState<MetricsChartSelection | null>(
+    null,
+  );
+
+  const resolvedIndex = (() => {
+    if (!selection || series.length === 0) return null;
+    if (selection.mode === 'pin' && selection.timestamp !== undefined) {
+      if (
+        selection.index < series.length &&
+        series[selection.index]?.t === selection.timestamp
+      ) {
+        return selection.index;
+      }
+      const matched = series.findIndex((b) => b.t === selection.timestamp);
+      return matched >= 0 ? matched : null;
+    }
+    return Math.min(selection.index, series.length - 1);
+  })();
+  const isPinned = selection?.mode === 'pin' && resolvedIndex !== null;
+
+  useEffect(() => {
+    if (selection?.mode === 'pin' && resolvedIndex === null) {
+      setSelection(null);
+    }
+  }, [selection, resolvedIndex]);
+
+  // Dismiss a touch-pinned crosshair on an outside tap/click or Escape, while
+  // letting the user scroll vertically through all 12 charts without losing the
+  // locked timestamp.
+  useOutsideTapDismiss(
+    isPinned,
+    (target) =>
+      target instanceof Element &&
+      Boolean(target.closest('[data-chart-interactive]')),
+    () => setSelection(null),
+  );
+
   if (series.length === 0) {
     return (
       <Card title={t('daemon.charts.title')}>
@@ -428,8 +582,43 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
   }
   const col = (pick: (b: DaemonMetricsSeriesBucket) => number): number[] =>
     series.map(pick);
-  // Bucket timestamps drive the hover tooltip's time header.
+  // Bucket timestamps drive the hover tooltip, x-axis ticks, and sync bar.
   const times = series.map((b) => b.t);
+  const firstTime = times[0];
+  const lastTime = times[times.length - 1];
+  const windowSpan =
+    times.length > 1 && firstTime !== undefined && lastTime !== undefined
+      ? formatTimeSpan(lastTime - firstTime)
+      : '';
+  const activeTimestamp =
+    resolvedIndex !== null ? series[resolvedIndex]?.t : undefined;
+
+  const handleChartActiveChange = (
+    chartId: string,
+    index: number | null,
+    mode: ChartInteractionMode = 'hover',
+  ) => {
+    if (index === null) {
+      setSelection((prev) => {
+        if (!prev) return null;
+        if (
+          mode === 'hover' &&
+          (prev.mode === 'pin' || prev.sourceId !== chartId)
+        ) {
+          return prev;
+        }
+        return null;
+      });
+      return;
+    }
+    setSelection({
+      index,
+      sourceId: chartId,
+      mode,
+      timestamp: series[index]?.t,
+    });
+  };
+
   const chart = (
     titleKey: string,
     format: (v: number) => string,
@@ -443,234 +632,295 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
         format={format}
         ariaLabel={t(titleKey)}
         peakLabel={t('daemon.charts.peak')}
+        syncedIndex={resolvedIndex}
+        syncedPinned={isPinned}
+        showTooltip={selection?.sourceId === titleKey}
+        onActiveIndexChange={(idx, mode) =>
+          handleChartActiveChange(titleKey, idx, mode)
+        }
       />
     </Card>
   );
   return (
-    <div className={`${styles.grid} ${styles.chartsGrid}`}>
-      {chart(
-        'daemon.charts.concurrency',
-        formatCount,
-        [
-          {
-            label: t('daemon.charts.activePrompts'),
-            values: col((b) => b.activePrompts),
-            color: 'var(--primary)',
-          },
-          {
-            label: t('daemon.charts.queuedPrompts'),
-            values: col((b) => b.queuedPrompts),
-            color: 'var(--warning-color)',
-          },
-          {
-            label: t('daemon.charts.activeSessions'),
-            values: col((b) => b.activeSessions),
-            color: 'var(--muted-foreground)',
-          },
-        ],
-        'daemon.charts.concurrency.help',
-      )}
-      {chart(
-        'daemon.charts.requests',
-        formatCount,
-        [
-          {
-            label: t('daemon.charts.reqTotal'),
-            values: col((b) => b.requests),
-            color: 'var(--success-color)',
-          },
-          {
-            label: t('daemon.charts.reqErrors'),
-            values: col((b) => b.errors),
-            color: 'var(--error-color)',
-          },
-          {
-            label: t('daemon.charts.reqRejected'),
-            values: col((b) => b.rateLimitRejected),
-            color: 'var(--warning-color)',
-          },
-        ],
-        'daemon.charts.requests.help',
-      )}
-      {chart(
-        'daemon.charts.apiLatency',
-        formatDurationMs,
-        [
-          {
-            label: 'p50',
-            values: col((b) => b.latencyP50Ms),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: 'p95',
-            values: col((b) => b.latencyP95Ms),
-            color: 'var(--warning-color)',
-          },
-        ],
-        'daemon.charts.apiLatency.help',
-      )}
-      {chart(
-        'daemon.charts.llmLatency',
-        formatDurationMs,
-        [
-          {
-            label: 'p50',
-            values: col((b) => b.llmApiP50Ms),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: 'p95',
-            values: col((b) => b.llmApiP95Ms),
-            color: 'var(--primary)',
-          },
-        ],
-        'daemon.charts.llmLatency.help',
-      )}
-      {/* Model API health: provider-side errors vs. the automatic retries that
+    <div className={styles.metricsChartsWrap}>
+      <div
+        className={`${styles.metricsSyncBar} ${
+          resolvedIndex !== null ? styles.metricsSyncBarActive : ''
+        }`}
+        role="region"
+        aria-label={t('daemon.charts.syncBarLabel')}
+        data-metrics-sync-bar=""
+        data-chart-sticky-header=""
+        data-sync-mode={
+          isPinned ? 'pinned' : resolvedIndex !== null ? 'comparing' : 'live'
+        }
+      >
+        {resolvedIndex !== null && activeTimestamp !== undefined ? (
+          <>
+            <span className={styles.metricsSyncBadge}>
+              {isPinned
+                ? t('daemon.charts.syncPinned')
+                : t('daemon.charts.syncComparing')}
+            </span>
+            <span className={styles.metricsSyncTime}>
+              {new Date(activeTimestamp).toLocaleTimeString()}
+            </span>
+            {isPinned && (
+              <button
+                type="button"
+                className={styles.metricsSyncClear}
+                data-metrics-sync-clear=""
+                onClick={() => setSelection(null)}
+              >
+                {t('daemon.charts.syncClear')}
+              </button>
+            )}
+          </>
+        ) : (
+          <>
+            <span className={styles.metricsSyncLiveBadge}>
+              {t('daemon.charts.syncLive')}
+            </span>
+            {firstTime !== undefined && lastTime !== undefined && (
+              <span className={styles.metricsSyncRange}>
+                {times.length > 1
+                  ? `${new Date(firstTime).toLocaleTimeString()} – ${new Date(
+                      lastTime,
+                    ).toLocaleTimeString()}${windowSpan ? ` (${windowSpan})` : ''}`
+                  : new Date(firstTime).toLocaleTimeString()}
+              </span>
+            )}
+            <span className={styles.metricsSyncHint}>
+              {t('daemon.charts.syncHint')}
+            </span>
+          </>
+        )}
+      </div>
+      <div className={`${styles.grid} ${styles.chartsGrid}`}>
+        {chart(
+          'daemon.charts.concurrency',
+          formatCount,
+          [
+            {
+              label: t('daemon.charts.activePrompts'),
+              values: col((b) => b.activePrompts),
+              color: 'var(--primary)',
+            },
+            {
+              label: t('daemon.charts.queuedPrompts'),
+              values: col((b) => b.queuedPrompts),
+              color: 'var(--warning-color)',
+            },
+            {
+              label: t('daemon.charts.activeSessions'),
+              values: col((b) => b.activeSessions),
+              color: 'var(--muted-foreground)',
+            },
+          ],
+          'daemon.charts.concurrency.help',
+        )}
+        {chart(
+          'daemon.charts.requests',
+          formatCount,
+          [
+            {
+              label: t('daemon.charts.reqTotal'),
+              values: col((b) => b.requests),
+              color: 'var(--success-color)',
+            },
+            {
+              label: t('daemon.charts.reqErrors'),
+              values: col((b) => b.errors),
+              color: 'var(--error-color)',
+            },
+            {
+              label: t('daemon.charts.reqRejected'),
+              values: col((b) => b.rateLimitRejected),
+              color: 'var(--warning-color)',
+            },
+          ],
+          'daemon.charts.requests.help',
+        )}
+        {chart(
+          'daemon.charts.apiLatency',
+          formatDurationMs,
+          [
+            {
+              label: 'p50',
+              values: col((b) => b.latencyP50Ms),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: 'p95',
+              values: col((b) => b.latencyP95Ms),
+              color: 'var(--warning-color)',
+            },
+          ],
+          'daemon.charts.apiLatency.help',
+        )}
+        {chart(
+          'daemon.charts.llmLatency',
+          formatDurationMs,
+          [
+            {
+              label: 'p50',
+              values: col((b) => b.llmApiP50Ms),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: 'p95',
+              values: col((b) => b.llmApiP95Ms),
+              color: 'var(--primary)',
+            },
+          ],
+          'daemon.charts.llmLatency.help',
+        )}
+        {/* Model API health: provider-side errors vs. the automatic retries that
           absorb them. `?? 0` guards a report from a daemon predating these
           fields (older daemon, newer web shell) so the chart reads clean zero
           rather than gapping. */}
-      {chart(
-        'daemon.charts.apiHealth',
-        formatCount,
-        [
-          {
-            label: t('daemon.charts.apiErrors'),
-            values: col((b) => b.llmApiErrors ?? 0),
-            color: 'var(--error-color)',
-          },
-          {
-            label: t('daemon.charts.apiRetries'),
-            values: col((b) => b.llmApiRetries ?? 0),
-            color: 'var(--warning-color)',
-          },
-        ],
-        'daemon.charts.apiHealth.help',
-      )}
-      {chart(
-        'daemon.charts.promptLatency',
-        formatDurationMs,
-        [
-          {
-            label: t('daemon.charts.queueWait'),
-            values: col((b) => b.promptQueueWaitP95Ms),
-            color: 'var(--warning-color)',
-          },
-          {
-            label: t('daemon.charts.promptDuration'),
-            values: col((b) => b.promptDurationP95Ms),
-            color: 'var(--primary)',
-          },
-        ],
-        'daemon.charts.promptLatency.help',
-      )}
-      {chart(
-        'daemon.charts.eventLoop',
-        formatDurationMs,
-        [
-          {
-            label: t('daemon.charts.eventLoopLag'),
-            values: col((b) => b.eventLoopLagP99Ms),
-            color: 'var(--error-color)',
-          },
-        ],
-        'daemon.charts.eventLoop.help',
-      )}
-      {chart(
-        'daemon.charts.cpu',
-        formatPercent,
-        [
-          {
-            label: t('daemon.charts.cpuDaemon'),
-            values: col((b) => b.cpuPercent),
-            color: 'var(--muted-foreground)',
-          },
-          {
-            label: t('daemon.charts.cpuChild'),
-            values: col((b) => b.childCpuPercent),
-            color: 'var(--primary)',
-          },
-        ],
-        'daemon.charts.cpu.help',
-      )}
-      {chart(
-        'daemon.charts.memory',
-        formatBytes,
-        [
-          {
-            label: t('daemon.charts.rssDaemon'),
-            values: col((b) => b.rssBytes),
-            color: 'var(--muted-foreground)',
-          },
-          {
-            label: t('daemon.charts.heap'),
-            values: col((b) => b.heapUsedBytes),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: t('daemon.charts.rssChild'),
-            values: col((b) => b.childRssBytes),
-            color: 'var(--primary)',
-          },
-        ],
-        'daemon.charts.memory.help',
-      )}
-      {chart(
-        'daemon.charts.pipe',
-        formatBytes,
-        [
-          {
-            label: t('daemon.charts.pipeIn'),
-            values: col((b) => b.pipeInBytes),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: t('daemon.charts.pipeOut'),
-            values: col((b) => b.pipeOutBytes),
-            color: 'var(--success-color)',
-          },
-        ],
-        'daemon.charts.pipe.help',
-      )}
-      {chart(
-        'daemon.charts.connections',
-        formatCount,
-        [
-          {
-            label: 'SSE',
-            values: col((b) => b.sseConnections),
-            color: 'var(--primary)',
-          },
-          {
-            label: 'WS',
-            values: col((b) => b.wsConnections),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: 'ACP',
-            values: col((b) => b.acpConnections),
-            color: 'var(--muted-foreground)',
-          },
-        ],
-        'daemon.charts.connections.help',
-      )}
-      {chart(
-        'daemon.charts.tokens',
-        formatCount,
-        [
-          {
-            label: t('daemon.charts.tokensIn'),
-            values: col((b) => b.tokensIn),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: t('daemon.charts.tokensOut'),
-            values: col((b) => b.tokensOut),
-            color: 'var(--success-color)',
-          },
-        ],
-        'daemon.charts.tokens.help',
-      )}
+        {chart(
+          'daemon.charts.apiHealth',
+          formatCount,
+          [
+            {
+              label: t('daemon.charts.apiErrors'),
+              values: col((b) => b.llmApiErrors ?? 0),
+              color: 'var(--error-color)',
+            },
+            {
+              label: t('daemon.charts.apiRetries'),
+              values: col((b) => b.llmApiRetries ?? 0),
+              color: 'var(--warning-color)',
+            },
+          ],
+          'daemon.charts.apiHealth.help',
+        )}
+        {chart(
+          'daemon.charts.promptLatency',
+          formatDurationMs,
+          [
+            {
+              label: t('daemon.charts.queueWait'),
+              values: col((b) => b.promptQueueWaitP95Ms),
+              color: 'var(--warning-color)',
+            },
+            {
+              label: t('daemon.charts.promptDuration'),
+              values: col((b) => b.promptDurationP95Ms),
+              color: 'var(--primary)',
+            },
+          ],
+          'daemon.charts.promptLatency.help',
+        )}
+        {chart(
+          'daemon.charts.eventLoop',
+          formatDurationMs,
+          [
+            {
+              label: t('daemon.charts.eventLoopLag'),
+              values: col((b) => b.eventLoopLagP99Ms),
+              color: 'var(--error-color)',
+            },
+          ],
+          'daemon.charts.eventLoop.help',
+        )}
+        {chart(
+          'daemon.charts.cpu',
+          formatPercent,
+          [
+            {
+              label: t('daemon.charts.cpuDaemon'),
+              values: col((b) => b.cpuPercent),
+              color: 'var(--muted-foreground)',
+            },
+            {
+              label: t('daemon.charts.cpuChild'),
+              values: col((b) => b.childCpuPercent),
+              color: 'var(--primary)',
+            },
+          ],
+          'daemon.charts.cpu.help',
+        )}
+        {chart(
+          'daemon.charts.memory',
+          formatBytes,
+          [
+            {
+              label: t('daemon.charts.rssDaemon'),
+              values: col((b) => b.rssBytes),
+              color: 'var(--muted-foreground)',
+            },
+            {
+              label: t('daemon.charts.heap'),
+              values: col((b) => b.heapUsedBytes),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: t('daemon.charts.rssChild'),
+              values: col((b) => b.childRssBytes),
+              color: 'var(--primary)',
+            },
+          ],
+          'daemon.charts.memory.help',
+        )}
+        {chart(
+          'daemon.charts.pipe',
+          formatBytes,
+          [
+            {
+              label: t('daemon.charts.pipeIn'),
+              values: col((b) => b.pipeInBytes),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: t('daemon.charts.pipeOut'),
+              values: col((b) => b.pipeOutBytes),
+              color: 'var(--success-color)',
+            },
+          ],
+          'daemon.charts.pipe.help',
+        )}
+        {chart(
+          'daemon.charts.connections',
+          formatCount,
+          [
+            {
+              label: 'SSE',
+              values: col((b) => b.sseConnections),
+              color: 'var(--primary)',
+            },
+            {
+              label: 'WS',
+              values: col((b) => b.wsConnections),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: 'ACP',
+              values: col((b) => b.acpConnections),
+              color: 'var(--muted-foreground)',
+            },
+          ],
+          'daemon.charts.connections.help',
+        )}
+        {chart(
+          'daemon.charts.tokens',
+          formatCount,
+          [
+            {
+              label: t('daemon.charts.tokensIn'),
+              values: col((b) => b.tokensIn),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: t('daemon.charts.tokensOut'),
+              values: col((b) => b.tokensOut),
+              color: 'var(--success-color)',
+            },
+          ],
+          'daemon.charts.tokens.help',
+        )}
+      </div>
     </div>
   );
 }

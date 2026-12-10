@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import postcss from 'postcss';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { SvgLineChart } from './SvgLineChart';
+import { formatTimeSpan, SvgLineChart } from './SvgLineChart';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -17,11 +20,68 @@ function render(ui: React.ReactElement) {
   return container;
 }
 
+function mockSvgRect(svg: SVGSVGElement, width = 300, top = 120) {
+  svg.getBoundingClientRect = () =>
+    ({
+      left: 0,
+      top,
+      right: width,
+      bottom: top + 140,
+      width,
+      height: 140,
+      x: 0,
+      y: top,
+      toJSON: () => ({}),
+    }) as DOMRect;
+}
+
+function pointerEvent(
+  type: string,
+  opts: {
+    pointerType?: string;
+    pointerId?: number;
+    clientX?: number;
+    clientY?: number;
+  } = {},
+): Event {
+  const {
+    pointerType = 'mouse',
+    pointerId = 1,
+    clientX = 0,
+    clientY = 0,
+  } = opts;
+  const ev = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX,
+    clientY,
+  });
+  Object.defineProperty(ev, 'pointerType', { value: pointerType });
+  Object.defineProperty(ev, 'pointerId', { value: pointerId });
+  return ev;
+}
+
 afterEach(() => {
   act(() => root?.unmount());
   container?.remove();
   container = null;
   root = null;
+});
+
+describe('formatTimeSpan', () => {
+  it('formats compact durations across ms, seconds, minutes, hours, and days', () => {
+    expect(formatTimeSpan(0)).toBe('');
+    expect(formatTimeSpan(-100)).toBe('');
+    expect(formatTimeSpan(Number.NaN)).toBe('');
+    expect(formatTimeSpan(500)).toBe('500ms');
+    expect(formatTimeSpan(45_000)).toBe('45s');
+    expect(formatTimeSpan(90_000)).toBe('1m 30s');
+    expect(formatTimeSpan(15 * 60_000)).toBe('15m');
+    expect(formatTimeSpan(2 * 3_600_000)).toBe('2h');
+    expect(formatTimeSpan(2 * 3_600_000 + 15 * 60_000)).toBe('2h 15m');
+    expect(formatTimeSpan(30 * 3_600_000)).toBe('1d 6h');
+    expect(formatTimeSpan(7 * 86_400_000)).toBe('7d');
+  });
 });
 
 describe('SvgLineChart', () => {
@@ -44,6 +104,8 @@ describe('SvgLineChart', () => {
     expect(el.textContent).toContain('peak 30mb');
     // one current-value dot on the last point
     expect(el.querySelectorAll('circle').length).toBe(1);
+    // no x-axis ticks when timestamps are omitted
+    expect(el.querySelector('[data-chart-time-axis]')).toBeNull();
   });
 
   it('draws multiple series sharing one axis', () => {
@@ -68,6 +130,7 @@ describe('SvgLineChart', () => {
     expect(el.querySelector('path')?.getAttribute('d')).toBe('');
     expect(el.querySelectorAll('circle').length).toBe(0);
     expect(el.textContent).not.toContain('peak');
+    expect(el.querySelector('[data-chart-time-axis]')).toBeNull();
   });
 
   it('places a single-point series mid-width so its dot still renders', () => {
@@ -81,5 +144,359 @@ describe('SvgLineChart', () => {
     expect(d.startsWith('M')).toBe(true);
     expect(d).not.toContain('L');
     expect(el.querySelectorAll('circle').length).toBe(1);
+  });
+
+  it('renders start/end x-axis time ticks with span for multi-point series and avoids duplication on a single point', () => {
+    const t0 = Date.UTC(2026, 11, 10, 10, 0, 0);
+    const fmt = (ms: number) => new Date(ms).toISOString().slice(11, 19); // HH:MM:SS UTC
+    const el = render(
+      <SvgLineChart
+        series={[{ label: 'req', values: [1, 5, 9], color: 'var(--a)' }]}
+        timestamps={[t0, t0 + 7 * 60_000, t0 + 15 * 60_000]}
+        formatTime={fmt}
+      />,
+    );
+    const axis = el.querySelector('[data-chart-time-axis]')!;
+    expect(axis).not.toBeNull();
+    expect(axis.textContent).toContain('10:00:00');
+    expect(axis.textContent).toContain('15m');
+    expect(axis.textContent).toContain('10:15:00');
+
+    // Single-point chart shows the timestamp once with no redundant end tick or span.
+    act(() => {
+      root!.render(
+        <SvgLineChart
+          series={[{ label: 'req', values: [5], color: 'var(--a)' }]}
+          timestamps={[t0]}
+          formatTime={fmt}
+        />,
+      );
+    });
+    const singleAxis = el.querySelector('[data-chart-time-axis]')!;
+    expect(singleAxis.querySelectorAll('span')).toHaveLength(1);
+    expect(singleAxis.textContent).toBe('10:00:00');
+  });
+
+  it('tracks mouse pointermove and clears on mouse pointerleave in standalone mode', () => {
+    const t0 = Date.UTC(2026, 11, 10, 10, 0, 0);
+    const el = render(
+      <SvgLineChart
+        series={[{ label: 'RSS', values: [10, 25, 40], color: 'var(--a)' }]}
+        timestamps={[t0, t0 + 30_000, t0 + 60_000]}
+        format={(v) => `${v}mb`}
+      />,
+    );
+    const svg = el.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    mockSvgRect(svg, 300);
+
+    // At rest: latest value (40mb), no cursor line or tooltip.
+    expect(
+      el.querySelector('[data-chart-value-mode="latest"]')?.textContent,
+    ).toBe('40mb');
+    expect(el.querySelector('[role="tooltip"]')).toBeNull();
+    expect(el.querySelector('[data-chart-cursor]')).toBeNull();
+
+    // Hover midpoint (index 1 -> 25mb).
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointermove', { pointerType: 'mouse', clientX: 150 }),
+      );
+    });
+    expect(el.querySelector('[data-chart-cursor]')).not.toBeNull();
+    expect(el.querySelector('[role="tooltip"]')?.textContent).toContain('25mb');
+    expect(
+      el.querySelector('[data-chart-value-mode="active"]')?.textContent,
+    ).toBe('25mb');
+
+    // Leaving with mouse clears the readout back to latest (40mb). React
+    // synthesizes `onPointerLeave` from bubbling `pointerout`.
+    act(() => {
+      svg.dispatchEvent(pointerEvent('pointerout', { pointerType: 'mouse' }));
+    });
+    expect(el.querySelector('[role="tooltip"]')).toBeNull();
+    expect(el.querySelector('[data-chart-cursor]')).toBeNull();
+    expect(
+      el.querySelector('[data-chart-value-mode="latest"]')?.textContent,
+    ).toBe('40mb');
+  });
+
+  it('pins on touch tap, ignores touch pointerleave and scroll drags, and unlocks on re-tap, outside tap, or Escape', () => {
+    const t0 = Date.UTC(2026, 11, 10, 10, 0, 0);
+    const el = render(
+      <div>
+        <button type="button" data-outside="">
+          Outside
+        </button>
+        <SvgLineChart
+          series={[{ label: 'CPU', values: [10, 80, 30], color: 'var(--a)' }]}
+          timestamps={[t0, t0 + 20_000, t0 + 40_000]}
+          format={(v) => `${v}%`}
+        />
+      </div>,
+    );
+    const svg = el.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    const outside = el.querySelector<HTMLButtonElement>('[data-outside]')!;
+    mockSvgRect(svg, 300);
+
+    // A vertical touch scroll gesture must NOT pin a point.
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 2,
+          clientX: 150,
+          clientY: 160,
+        }),
+      );
+      svg.dispatchEvent(
+        pointerEvent('pointermove', {
+          pointerType: 'touch',
+          pointerId: 2,
+          clientX: 152,
+          clientY: 205,
+        }),
+      );
+      svg.dispatchEvent(
+        pointerEvent('pointerup', {
+          pointerType: 'touch',
+          pointerId: 2,
+          clientX: 152,
+          clientY: 205,
+        }),
+      );
+    });
+    expect(el.querySelector('[role="tooltip"]')).toBeNull();
+    expect(el.querySelector('[data-chart-pinned="true"]')).toBeNull();
+
+    // A touch tap pins bucket 1 (80%) and survives the lift pointerout/leave.
+    const tapAt = (clientX: number, pointerId: number) => {
+      act(() => {
+        svg.dispatchEvent(
+          pointerEvent('pointerdown', {
+            pointerType: 'touch',
+            pointerId,
+            clientX,
+            clientY: 160,
+          }),
+        );
+        svg.dispatchEvent(
+          pointerEvent('pointerup', {
+            pointerType: 'touch',
+            pointerId,
+            clientX,
+            clientY: 161,
+          }),
+        );
+        svg.dispatchEvent(
+          pointerEvent('pointerout', { pointerType: 'touch', pointerId }),
+        );
+      });
+    };
+
+    tapAt(150, 3);
+    expect(el.querySelector('[data-chart-pinned="true"]')).not.toBeNull();
+    expect(el.querySelector('[role="tooltip"]')?.textContent).toContain('80%');
+    expect(
+      el.querySelector('[data-chart-value-mode="active"]')?.textContent,
+    ).toBe('80%');
+
+    // A stray mouse pointerout while touch-pinned does not clear the lock,
+    // whereas an active mouse hover takes over and mouse leave then clears.
+    act(() => {
+      svg.dispatchEvent(pointerEvent('pointerout', { pointerType: 'mouse' }));
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).not.toBeNull();
+
+    // Re-tapping the same bucket unlocks it.
+    tapAt(150, 4);
+    expect(el.querySelector('[role="tooltip"]')).toBeNull();
+    expect(el.querySelector('[data-chart-pinned="true"]')).toBeNull();
+
+    // Pin again, then verify mouse hover seamlessly takes over and leaves cleanly.
+    tapAt(150, 41);
+    expect(el.querySelector('[data-chart-pinned="true"]')).not.toBeNull();
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointermove', { pointerType: 'mouse', clientX: 0 }),
+      );
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).toBeNull();
+    expect(el.querySelector('[role="tooltip"]')?.textContent).toContain('10%');
+    act(() => {
+      svg.dispatchEvent(pointerEvent('pointerout', { pointerType: 'mouse' }));
+    });
+    expect(el.querySelector('[role="tooltip"]')).toBeNull();
+
+    // Pin again, then verify a drag starting inside the chart that ends with a
+    // stray outside click does NOT unlock, nor does an outside vertical scroll;
+    // an intentional outside tap DOES unlock.
+    tapAt(0, 5);
+    expect(el.querySelector('[role="tooltip"]')?.textContent).toContain('10%');
+
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 51,
+          clientX: 40,
+          clientY: 160,
+        }),
+      );
+      outside.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).not.toBeNull();
+
+    act(() => {
+      outside.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 6,
+          clientX: 20,
+          clientY: 20,
+        }),
+      );
+      outside.dispatchEvent(
+        pointerEvent('pointermove', {
+          pointerType: 'touch',
+          pointerId: 6,
+          clientX: 20,
+          clientY: 65,
+        }),
+      );
+      outside.dispatchEvent(
+        pointerEvent('pointerup', {
+          pointerType: 'touch',
+          pointerId: 6,
+          clientX: 20,
+          clientY: 65,
+        }),
+      );
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).not.toBeNull();
+
+    act(() => {
+      outside.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 7,
+          clientX: 20,
+          clientY: 20,
+        }),
+      );
+      outside.dispatchEvent(
+        pointerEvent('pointerup', {
+          pointerType: 'touch',
+          pointerId: 7,
+          clientX: 20,
+          clientY: 21,
+        }),
+      );
+    });
+    expect(el.querySelector('[role="tooltip"]')).toBeNull();
+
+    // Pin again, then unlock via Escape.
+    tapAt(300, 8);
+    expect(el.querySelector('[role="tooltip"]')?.textContent).toContain('30%');
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(el.querySelector('[role="tooltip"]')).toBeNull();
+  });
+
+  it('supports controlled syncedIndex with suppressed tooltip for peer charts', () => {
+    const onChange = vi.fn();
+    const el = render(
+      <SvgLineChart
+        series={[{ label: 'Lag', values: [5, 220, 12], color: 'var(--a)' }]}
+        format={(v) => `${v}ms`}
+        syncedIndex={1}
+        showTooltip={false}
+        onActiveIndexChange={onChange}
+      />,
+    );
+    // Peer chart renders vertical cursor, highlighted dot, and active legend
+    // value, without popping up a competing floating tooltip.
+    expect(el.querySelector('[data-chart-cursor]')).not.toBeNull();
+    expect(el.querySelectorAll('[data-chart-active-dot]')).toHaveLength(1);
+    expect(
+      el.querySelector('[data-chart-value-mode="active"]')?.textContent,
+    ).toBe('220ms');
+    expect(el.querySelector('[role="tooltip"]')).toBeNull();
+
+    const svg = el.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    mockSvgRect(svg, 300);
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointermove', { pointerType: 'mouse', clientX: 0 }),
+      );
+    });
+    expect(onChange).toHaveBeenCalledWith(0, 'hover');
+  });
+
+  it('flips tooltip below the plot when a sticky header sits directly above it', () => {
+    const el = render(
+      <div>
+        <div data-chart-sticky-header="" />
+        <SvgLineChart
+          series={[{ label: 'RSS', values: [10, 30], color: 'var(--a)' }]}
+          format={(v) => `${v}mb`}
+        />
+      </div>,
+    );
+    const sticky = el.querySelector<HTMLDivElement>(
+      '[data-chart-sticky-header]',
+    )!;
+    const svg = el.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    sticky.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 60,
+        right: 300,
+        bottom: 100,
+        width: 300,
+        height: 40,
+        x: 0,
+        y: 60,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    // Plot sits 40px below the sticky bar (< 96px clearance) -> flips below.
+    mockSvgRect(svg, 300, 140);
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointermove', { pointerType: 'mouse', clientX: 150 }),
+      );
+    });
+    expect(
+      el.querySelector('[role="tooltip"]')?.getAttribute('data-tooltip-below'),
+    ).toBe('true');
+
+    // Plot sits 240px below the sticky bar (>= 96px clearance) -> opens upward.
+    mockSvgRect(svg, 300, 340);
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointermove', { pointerType: 'mouse', clientX: 150 }),
+      );
+    });
+    expect(
+      el.querySelector('[role="tooltip"]')?.getAttribute('data-tooltip-below'),
+    ).toBe('false');
+  });
+
+  it('pins touch-action: pan-y on the SVG stylesheet so vertical touch scrolling is never blocked', () => {
+    const css = readFileSync(
+      resolve(__dirname, './SvgLineChart.module.css'),
+      'utf8',
+    );
+    const touchActions: string[] = [];
+    postcss.parse(css).walkRules((rule) => {
+      if (!rule.selectors.some((s) => s.trim() === '.svg')) return;
+      rule.walkDecls('touch-action', (decl) =>
+        touchActions.push(decl.value.trim()),
+      );
+    });
+    expect(touchActions).toContain('pan-y');
+    expect(touchActions).not.toContain('none');
   });
 });

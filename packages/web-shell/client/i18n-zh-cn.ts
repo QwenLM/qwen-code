@@ -1872,6 +1872,12 @@ export const ZH: Messages = {
   'daemon.charts.tokensIn': '输入',
   'daemon.charts.tokensOut': '输出',
   'daemon.charts.peak': '峰值',
+  'daemon.charts.syncBarLabel': '联动时间线',
+  'daemon.charts.syncLive': '实时',
+  'daemon.charts.syncComparing': '对比时刻',
+  'daemon.charts.syncPinned': '已锁定',
+  'daemon.charts.syncHint': '悬停或轻点任意图表以对齐全部时间线',
+  'daemon.charts.syncClear': '清除',
   'daemon.charts.concurrency.help':
     '每次采样的实时负载:正在执行的 prompt、排队中(已接受未派发)、活跃会话数。排队数超过执行数即出现背压。',
   'daemon.charts.requests.help':

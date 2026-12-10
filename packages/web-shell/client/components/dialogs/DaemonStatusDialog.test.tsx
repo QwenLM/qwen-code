@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import postcss from 'postcss';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DaemonMetricsSeriesBucket } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
 import { getDaemonToken, persistDaemonToken } from '../../config/daemon';
 
 import { DaemonAvailabilityContext } from '../../daemon/availability-context.js';
@@ -1134,7 +1138,7 @@ describe('DaemonStatusDialog', () => {
     expect(text).toContain('7');
   });
 
-  it('gives every metrics chart a hover help affordance with self-explaining copy', () => {
+  it('gives every metrics chart a toggleable help affordance with self-explaining copy', () => {
     summaryState = {
       report: summaryWithSeries(2),
       loading: false,
@@ -1149,7 +1153,7 @@ describe('DaemonStatusDialog', () => {
     // explanation to assistive tech (filter to the long help sentences so the
     // toolbar/tab buttons don't count).
     const helpButtons = Array.from(
-      container!.querySelectorAll('button[aria-label]'),
+      container!.querySelectorAll<HTMLButtonElement>('button[aria-label]'),
     ).filter((b) => (b.getAttribute('aria-label') ?? '').length > 20);
     expect(helpButtons.length).toBeGreaterThanOrEqual(12);
     // The ⓘ must be a SIBLING of the heading, not a child: a nested button's
@@ -1158,17 +1162,40 @@ describe('DaemonStatusDialog', () => {
     for (const h of container!.querySelectorAll('h3')) {
       expect(h.querySelector('button')).toBeNull();
     }
-    // The two highest-value disambiguations render in the DOM: the model-health
-    // errors-vs-retries explanation, and that the HTTP "Requests" chart is NOT
-    // model calls (resolving the "two errors charts" confusion).
-    const text = container!.textContent ?? '';
-    expect(text).toContain('Each failed attempt = 1 error');
-    expect(text).toContain('NOT model calls');
+    // The two highest-value disambiguations are carried on the triggers'
+    // aria-labels AND open into portaled popovers when toggled.
+    const apiHealthBtn = container!.querySelector<HTMLButtonElement>(
+      'button[aria-label*="Provider-side LLM failures"]',
+    );
+    const requestsBtn = container!.querySelector<HTMLButtonElement>(
+      'button[aria-label*="NOT model calls"]',
+    );
+    expect(apiHealthBtn).not.toBeNull();
+    expect(requestsBtn).not.toBeNull();
+    expect(apiHealthBtn!.getAttribute('aria-expanded')).toBe('false');
+
+    act(() => {
+      apiHealthBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(apiHealthBtn!.getAttribute('aria-expanded')).toBe('true');
     expect(
-      container!.querySelector(
-        'button[aria-label*="Provider-side LLM failures"]',
-      ),
-    ).not.toBeNull();
+      document.querySelector('[data-info-hint-popover]')?.textContent,
+    ).toContain('Each failed attempt = 1 error');
+
+    // Toggling the same button closes its popover; opening Requests shows its copy.
+    act(() => {
+      apiHealthBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(apiHealthBtn!.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('[data-info-hint-popover]')).toBeNull();
+
+    act(() => {
+      requestsBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(requestsBtn!.getAttribute('aria-expanded')).toBe('true');
+    expect(
+      document.querySelector('[data-info-hint-popover]')?.textContent,
+    ).toContain('NOT model calls');
   });
 
   it('tolerates a metrics bucket from a daemon predating the API-health fields', () => {
@@ -3781,5 +3808,415 @@ describe('DaemonStatusDialog', () => {
     renderDialog(4);
     expect(container.textContent).toContain('GET /full-only');
     expect(container.textContent).not.toContain('GET /poll-fresh');
+  });
+
+  it('synchronizes crosshair across all 12 metrics charts on mouse hover with a single tooltip on the source chart', () => {
+    const baseTs = Date.UTC(2026, 11, 10, 10, 0, 0);
+    const buckets: DaemonMetricsSeriesBucket[] = [0, 1, 2, 3].map((i) => ({
+      ...makeBucket(baseTs + i * 60_000),
+      activePrompts: i === 1 ? 9 : 1,
+      eventLoopLagP99Ms: i === 1 ? 345 : 11,
+      tokensIn: i === 1 ? 8888 : 100,
+    }));
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: { ...summaryReport.runtime, metrics: { series: buckets } },
+      },
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    const metricsTab = container!.querySelector('#daemon-tab-metrics')!;
+    act(() => {
+      metricsTab.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+
+    const svgs = Array.from(
+      container!.querySelectorAll<SVGSVGElement>('svg[role="img"]'),
+    );
+    expect(svgs.length).toBe(12);
+    for (const svg of svgs) {
+      svg.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          top: 120,
+          right: 300,
+          bottom: 260,
+          width: 300,
+          height: 140,
+          x: 0,
+          y: 120,
+          toJSON: () => ({}),
+        }) as DOMRect;
+    }
+
+    const mkPtr = (
+      type: string,
+      opts: {
+        pointerType?: string;
+        pointerId?: number;
+        clientX?: number;
+        clientY?: number;
+      } = {},
+    ) => {
+      const ev = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: opts.clientX ?? 0,
+        clientY: opts.clientY ?? 0,
+      });
+      Object.defineProperty(ev, 'pointerType', {
+        value: opts.pointerType ?? 'mouse',
+      });
+      Object.defineProperty(ev, 'pointerId', { value: opts.pointerId ?? 1 });
+      return ev;
+    };
+
+    // Rest state: sync bar shows Live, zero cursors/tooltips, legend shows
+    // latest bucket values (11ms / 100) rather than bucket 1's spike values.
+    const syncBar = container!.querySelector('[data-metrics-sync-bar]')!;
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('live');
+    expect(container!.querySelectorAll('[data-chart-cursor]')).toHaveLength(0);
+    expect(container!.querySelectorAll('[role="tooltip"]')).toHaveLength(0);
+    const latestValues = Array.from(
+      container!.querySelectorAll('[data-chart-value-mode="latest"]'),
+    ).map((n) => n.textContent);
+    expect(latestValues).toContain('11ms');
+    expect(latestValues).not.toContain('345ms');
+    expect(latestValues).not.toContain('8,888');
+
+    // Hover bucket 1 (clientX = 100 on width 300 with 4 buckets -> round(1/3 * 3) = 1)
+    // on the first chart (Concurrency).
+    act(() => {
+      svgs[0]!.dispatchEvent(
+        mkPtr('pointermove', { pointerType: 'mouse', clientX: 100 }),
+      );
+    });
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('comparing');
+    expect(syncBar.textContent).toContain('Comparing');
+    // All 12 charts show a synced vertical crosshair and active legend values.
+    expect(container!.querySelectorAll('[data-chart-cursor]')).toHaveLength(12);
+    expect(
+      container!.querySelectorAll('[data-chart-active-index="1"]'),
+    ).toHaveLength(12);
+    const activeValues = Array.from(
+      container!.querySelectorAll('[data-chart-value-mode="active"]'),
+    ).map((n) => n.textContent);
+    expect(activeValues).toContain('345ms');
+    expect(activeValues).toContain('8,888');
+    // Only the directly interacted chart pops up a floating tooltip.
+    expect(container!.querySelectorAll('[role="tooltip"]')).toHaveLength(1);
+    expect(
+      svgs[0]!.parentElement?.querySelector('[role="tooltip"]'),
+    ).not.toBeNull();
+    expect(
+      svgs[1]!.parentElement?.querySelector('[role="tooltip"]'),
+    ).toBeNull();
+
+    // Moving onto chart 2 followed by a late pointerout/leave on chart 1 keeps
+    // chart 2 active without flickering off.
+    act(() => {
+      svgs[1]!.dispatchEvent(
+        mkPtr('pointermove', { pointerType: 'mouse', clientX: 200 }),
+      );
+      svgs[0]!.dispatchEvent(mkPtr('pointerout', { pointerType: 'mouse' }));
+    });
+    expect(
+      container!.querySelectorAll('[data-chart-active-index="2"]'),
+    ).toHaveLength(12);
+    expect(container!.querySelectorAll('[role="tooltip"]')).toHaveLength(1);
+    expect(
+      svgs[1]!.parentElement?.querySelector('[role="tooltip"]'),
+    ).not.toBeNull();
+
+    // Leaving chart 2 returns all 12 charts to Live.
+    act(() => {
+      svgs[1]!.dispatchEvent(mkPtr('pointerout', { pointerType: 'mouse' }));
+    });
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('live');
+    expect(container!.querySelectorAll('[data-chart-cursor]')).toHaveLength(0);
+    expect(container!.querySelectorAll('[role="tooltip"]')).toHaveLength(0);
+  });
+
+  it('pins all 12 charts on touch tap, tracks the locked timestamp across rolling polls, and clears via re-tap, button, outside tap, or Escape', () => {
+    const baseTs = Date.UTC(2026, 11, 10, 10, 0, 0);
+    const makeSeries = (startIndex: number): DaemonMetricsSeriesBucket[] =>
+      [0, 1, 2, 3].map((offset) => {
+        const k = startIndex + offset;
+        return {
+          ...makeBucket(baseTs + k * 60_000),
+          eventLoopLagP99Ms: k === 1 ? 456 : 10 + k,
+        };
+      });
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: {
+          ...summaryReport.runtime,
+          metrics: { series: makeSeries(0) },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    const rerenderDialog = () => {
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="metrics" tabRequestKey={1} />
+          </I18nProvider>,
+        );
+      });
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    rerenderDialog();
+
+    const svgs = Array.from(
+      container.querySelectorAll<SVGSVGElement>('svg[role="img"]'),
+    );
+    expect(svgs.length).toBe(12);
+    for (const svg of svgs) {
+      svg.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          top: 120,
+          right: 300,
+          bottom: 260,
+          width: 300,
+          height: 140,
+          x: 0,
+          y: 120,
+          toJSON: () => ({}),
+        }) as DOMRect;
+    }
+
+    const mkTouch = (
+      type: string,
+      pointerId: number,
+      clientX: number,
+      clientY = 160,
+    ) => {
+      const ev = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX,
+        clientY,
+      });
+      Object.defineProperty(ev, 'pointerType', { value: 'touch' });
+      Object.defineProperty(ev, 'pointerId', { value: pointerId });
+      return ev;
+    };
+
+    const tapSvg = (svg: SVGSVGElement, clientX: number, id: number) => {
+      act(() => {
+        svg.dispatchEvent(mkTouch('pointerdown', id, clientX));
+        svg.dispatchEvent(mkTouch('pointerup', id, clientX));
+        svg.dispatchEvent(mkTouch('pointerout', id, clientX));
+      });
+    };
+
+    // Tap bucket 1 (t = baseTs + 60s, lag = 456ms) on chart 0.
+    tapSvg(svgs[0]!, 100, 10);
+    const syncBar = container.querySelector('[data-metrics-sync-bar]')!;
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
+    expect(syncBar.textContent).toContain('Pinned');
+    expect(
+      container.querySelectorAll('[data-chart-pinned="true"]'),
+    ).toHaveLength(12);
+    expect(container.querySelectorAll('[role="tooltip"]')).toHaveLength(1);
+    expect(
+      Array.from(
+        container.querySelectorAll('[data-chart-value-mode="active"]'),
+      ).map((n) => n.textContent),
+    ).toContain('456ms');
+
+    // Rolling poll drops bucket 0 and appends bucket 4: the pinned timestamp
+    // shifts from index 1 to index 0 without drifting to the wrong bucket.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: {
+          ...summaryReport.runtime,
+          metrics: { series: makeSeries(1) },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    rerenderDialog();
+    expect(
+      container.querySelectorAll('[data-chart-active-index="0"]'),
+    ).toHaveLength(12);
+    expect(
+      Array.from(
+        container.querySelectorAll('[data-chart-value-mode="active"]'),
+      ).map((n) => n.textContent),
+    ).toContain('456ms');
+
+    // Tapping a different chart at the same bucket moves the tooltip there
+    // instead of unpinning.
+    tapSvg(svgs[2]!, 0, 11);
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
+    expect(container.querySelectorAll('[role="tooltip"]')).toHaveLength(1);
+    expect(
+      svgs[2]!.parentElement?.querySelector('[role="tooltip"]'),
+    ).not.toBeNull();
+
+    // Re-tapping the same bucket on the active source chart unlocks it.
+    tapSvg(svgs[2]!, 0, 12);
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('live');
+    expect(container.querySelectorAll('[data-chart-cursor]')).toHaveLength(0);
+
+    // Pin again, verify Clear button unlocks it.
+    tapSvg(svgs[0]!, 0, 13);
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
+    const clearBtn = container.querySelector<HTMLButtonElement>(
+      '[data-metrics-sync-clear]',
+    )!;
+    act(() => {
+      clearBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('live');
+
+    // Pin again, verify vertical touch scrolling outside a chart preserves the
+    // pin while an outside tap unlocks it.
+    tapSvg(svgs[0]!, 0, 14);
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
+    const heading = container.querySelector('h3')!;
+    act(() => {
+      heading.dispatchEvent(mkTouch('pointerdown', 15, 40, 40));
+      heading.dispatchEvent(mkTouch('pointermove', 15, 40, 90));
+      heading.dispatchEvent(mkTouch('pointerup', 15, 40, 90));
+    });
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
+
+    act(() => {
+      heading.dispatchEvent(mkTouch('pointerdown', 16, 40, 40));
+      heading.dispatchEvent(mkTouch('pointerup', 16, 40, 41));
+    });
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('live');
+
+    // Pin again, then unlock with Escape.
+    tapSvg(svgs[0]!, 0, 17);
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('live');
+  });
+
+  it('portals InfoHint into WebShellPortalRootContext and closes on Escape, re-click, or outside click', async () => {
+    summaryState = {
+      report: summaryWithSeries(2),
+      loading: false,
+      error: undefined,
+    };
+    const portalRoot = document.createElement('div');
+    document.body.appendChild(portalRoot);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    try {
+      act(() => {
+        root!.render(
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <I18nProvider language="en">
+              <DaemonStatusDialog initialTab="metrics" tabRequestKey={1} />
+            </I18nProvider>
+          </WebShellPortalRootContext.Provider>,
+        );
+      });
+
+      const trigger = container.querySelector<HTMLButtonElement>(
+        '[data-info-hint-trigger]',
+      )!;
+      expect(trigger).not.toBeNull();
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      expect(portalRoot.querySelector('[data-info-hint-popover]')).toBeNull();
+
+      // Click opens the popover inside the dedicated portal root.
+      act(() => {
+        trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      expect(
+        portalRoot.querySelector('[data-info-hint-popover]'),
+      ).not.toBeNull();
+
+      // Escape closes the popover and resets aria-expanded.
+      act(() => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      expect(portalRoot.querySelector('[data-info-hint-popover]')).toBeNull();
+
+      // Re-open, then click trigger again to toggle off cleanly.
+      act(() => {
+        trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      act(() => {
+        trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      expect(portalRoot.querySelector('[data-info-hint-popover]')).toBeNull();
+
+      // Re-open, let Radix DismissableLayer attach its deferred document
+      // listener, then verify outside touch tap (pointerdown + click) closes it.
+      act(() => {
+        trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      await act(async () => {
+        await new Promise((resolveTimer) => setTimeout(resolveTimer, 0));
+      });
+      act(() => {
+        const outsideDown = new MouseEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+        });
+        Object.defineProperty(outsideDown, 'pointerType', { value: 'touch' });
+        document.body.dispatchEvent(outsideDown);
+        document.body.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      expect(portalRoot.querySelector('[data-info-hint-popover]')).toBeNull();
+    } finally {
+      portalRoot.remove();
+    }
+  });
+
+  it('pins narrow-viewport horizontal scrolling on the daemon tab strip without shrinking or wrapping tabs', () => {
+    const css = readFileSync(
+      resolve(__dirname, './DaemonStatusDialog.module.css'),
+      'utf8',
+    );
+    const rootCss = postcss.parse(css);
+    const declsFor = (selector: string): Record<string, string> => {
+      const out: Record<string, string> = {};
+      rootCss.walkRules((rule) => {
+        if (!rule.selectors.some((s) => s.trim() === selector)) return;
+        rule.walkDecls((d) => {
+          out[d.prop] = d.value.trim();
+        });
+      });
+      return out;
+    };
+    const tabs = declsFor('.tabs');
+    const tab = declsFor('.tab');
+    expect(tabs['overflow-x']).toBe('auto');
+    expect(tabs['scrollbar-width']).toBe('none');
+    expect(tabs['flex']).toBe('0 0 auto');
+    expect(tab['white-space']).toBe('nowrap');
+    expect(tab['flex-shrink']).toBe('0');
   });
 });
