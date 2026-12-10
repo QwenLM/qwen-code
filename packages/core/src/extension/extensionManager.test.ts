@@ -2779,6 +2779,23 @@ describe('extension tests', () => {
         manager.getWorkspaceExtensionManifest()?.extensions['cfg-ext']
           ?.settings,
       ).toEqual({ API_BASE_URL: 'https://a.example.com' });
+      // Pin the readback path itself, not only the published manifest: a stub
+      // carrying the declared name is all `getExtensionSettingsPathOptions`
+      // needs, so a resolver that re-read the manifest from disk (where
+      // b.example.com is already written) fails here.
+      const declaredExt: Pick<
+        Extension,
+        'id' | 'name' | 'path' | 'installDir' | 'config'
+      > = {
+        id: 'cfg-ext',
+        name: 'cfg-ext',
+        path: path.join(userExtensionsDir, 'cfg-ext'),
+        installDir: path.join(userExtensionsDir, 'cfg-ext'),
+        config: { name: 'cfg-ext' },
+      };
+      expect(
+        manager.getExtensionSettingsPathOptions(declaredExt).projectDefaults,
+      ).toEqual({ API_BASE_URL: 'https://a.example.com' });
     });
   });
 
