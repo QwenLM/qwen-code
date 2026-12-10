@@ -192,13 +192,18 @@ function getSseOAuth401Message(
 
 /**
  * Read at most NON_JSON_RPC_CLASSIFICATION_BODY_LIMIT bytes for the capture.
- * The flag matters: a truncated body cannot be parsed, and the caller must not
- * mistake that for "this was not a JSON-RPC response". The text is used only for
- * classification and is never surfaced to the user.
+ * Three states must stay distinct: a complete body, a body the reader actually
+ * cut at the limit (`truncated`), and a body that could not be read at all
+ * (`unreadable`, e.g. a stalled or failed stream). Only the first two carry
+ * classification evidence; an unreadable body is reported as such rather than
+ * being mislabelled truncated. The text is used only for classification and is
+ * never surfaced to the user.
  */
 async function readResponseBodyForClassification(
   response: Response,
-): Promise<{ text: string; truncated: boolean } | undefined> {
+): Promise<
+  { text: string; truncated: boolean; unreadable?: boolean } | undefined
+> {
   const reader = response.clone().body?.getReader();
   if (!reader) {
     return undefined;
@@ -254,11 +259,12 @@ async function readResponseBodyForClassification(
     );
   } catch {
     // Timed out or the read failed: we still know the status and the media type,
-    // so report the body as unclassified rather than dropping to the Zod dump.
+    // so report the body as unreadable — not truncated — rather than dropping
+    // to the Zod dump or claiming the reader cut a body it never read.
     reader.cancel().catch(() => {
       // Best-effort cleanup; the caller still returns the 405 sentinel.
     });
-    return { text: '', truncated: true };
+    return { text: '', truncated: false, unreadable: true };
   }
 }
 
@@ -295,8 +301,10 @@ export interface NonJsonRpcResponseCapture {
   status: number;
   contentType: string;
   code?: string;
-  /** The body was cut off at the classification bound, so no code was read. */
+  /** The reader actually cut the body at the classification bound. */
   truncated?: boolean;
+  /** The body could not be read at all (stalled/failed stream), so no code was read. */
+  unreadable?: boolean;
   /** A JSON array body carried no `jsonrpc` key anywhere; its length is metadata. */
   items?: number;
 }
@@ -315,25 +323,82 @@ function nonJsonRpcCaptureKey(
 }
 
 /**
- * The connect/discovery carriers know the server config and can match the
- * exact key. In-session carriers (tools/call, resources/read) only know the
- * server name; every POST clears that server's previous capture first, so
- * the newest capture under the server's key prefix is the response that
- * produced the parse failure.
+ * Consume the capture that belongs to this failure: one read, one capture.
+ * The connect/discovery carriers know the server config and match the exact
+ * key. In-session carriers (tools/call, resources/read) only know the server
+ * name; every POST clears that server's previous capture first, so the newest
+ * capture under the server's key prefix is the response that produced the
+ * parse failure. Iterate newest-first, and delete on read so a second,
+ * unrelated failure cannot reuse the same metadata.
  */
-function findNonJsonRpcCapture(
+function consumeNonJsonRpcCapture(
   serverName: string,
   serverConfig?: MCPServerConfig,
 ): NonJsonRpcResponseCapture | undefined {
-  const exact = nonJsonRpcResponseCaptures.get(
-    nonJsonRpcCaptureKey(serverName, serverConfig),
-  );
-  if (exact) return exact;
+  const exactKey = nonJsonRpcCaptureKey(serverName, serverConfig);
+  const exact = nonJsonRpcResponseCaptures.get(exactKey);
+  if (exact) {
+    nonJsonRpcResponseCaptures.delete(exactKey);
+    return exact;
+  }
   const prefix = `${serverName}\u0000`;
-  for (const [key, capture] of nonJsonRpcResponseCaptures) {
-    if (key.startsWith(prefix)) return capture;
+  const keys = Array.from(nonJsonRpcResponseCaptures.keys());
+  for (let index = keys.length - 1; index >= 0; index--) {
+    const key = keys[index];
+    if (!key.startsWith(prefix)) continue;
+    const capture = nonJsonRpcResponseCaptures.get(key);
+    nonJsonRpcResponseCaptures.delete(key);
+    return capture;
   }
   return undefined;
+}
+
+/**
+ * One failure is observed by more than one carrier (the transport `onerror`
+ * callback and the rejected request both carry it). The shared store is
+ * consumed once, but the same error chain may improve the same failure again;
+ * remember the match per error object so every carrier surfaces the capture
+ * without letting a different failure reuse it.
+ */
+const nonJsonRpcCaptureByError = new WeakMap<
+  object,
+  NonJsonRpcResponseCapture
+>();
+
+function errorChain(value: unknown): object[] {
+  const chain: object[] = [];
+  let current: unknown = value;
+  for (let depth = 0; depth < 4 && current != null; depth++) {
+    if (typeof current === 'object' && current !== null) chain.push(current);
+    current = (current as { cause?: unknown }).cause;
+  }
+  return chain;
+}
+
+function findNonJsonRpcCapture(
+  serverName: string,
+  error: unknown,
+  serverConfig?: MCPServerConfig,
+): NonJsonRpcResponseCapture | undefined {
+  const chain = errorChain(error);
+  for (const node of chain) {
+    const cached = nonJsonRpcCaptureByError.get(node);
+    if (cached) return cached;
+  }
+  const capture = consumeNonJsonRpcCapture(serverName, serverConfig);
+  if (!capture) return undefined;
+  for (const node of chain) {
+    nonJsonRpcCaptureByError.set(node, capture);
+  }
+  return capture;
+}
+
+/** Drop every capture for a server at a disconnect/reconfiguration boundary. */
+function clearNonJsonRpcCaptures(serverName: string): void {
+  const prefix = `${serverName}\u0000`;
+  for (const key of nonJsonRpcResponseCaptures.keys()) {
+    if (key.startsWith(prefix)) nonJsonRpcResponseCaptures.delete(key);
+  }
 }
 
 /** Test-only: seed a capture as the compatibility fetch would. */
@@ -369,9 +434,10 @@ function safeNonJsonRpcCode(value: unknown): string | undefined {
   ) {
     return String(value);
   }
-  // Numeric strings are machine codes too; free-form strings are response
-  // content and may themselves be credentials or PII.
-  if (typeof value === 'string' && /^-?\d{1,10}$/.test(value)) return value;
+  // Only HTTP-shaped string codes (e.g. "401") are machine codes. Free-form
+  // strings — and digit-only strings long enough to be account/phone ids —
+  // are response content and may themselves be credentials or PII.
+  if (typeof value === 'string' && /^[1-5]\d{2}$/.test(value)) return value;
   return undefined;
 }
 
@@ -391,14 +457,17 @@ export function improveMcpNonJsonRpcError<T>(
   error: T,
   serverConfig?: MCPServerConfig,
 ): T | Error {
-  const capture = findNonJsonRpcCapture(serverName, serverConfig);
-  if (!capture) return error;
   // The SDK may wrap the parse failure; walk a depth-limited cause chain.
   let current: unknown = error;
   for (let depth = 0; depth < 4 && current != null; depth++) {
     if (isZodParseError(current)) {
+      // Consume only when a Zod failure is actually present: an unrelated
+      // error must not delete the capture that the next parse failure needs.
+      const capture = findNonJsonRpcCapture(serverName, error, serverConfig);
+      if (!capture) return error;
       const code = capture.code === undefined ? '' : `, code=${capture.code}`;
       const truncated = capture.truncated ? ', body truncated' : '';
+      const unreadable = capture.unreadable ? ', body unreadable' : '';
       const items =
         capture.items === undefined ? '' : `, items=${capture.items}`;
       // Only the machine-generated error name crosses into the cause; the
@@ -413,7 +482,7 @@ export function improveMcpNonJsonRpcError<T>(
           : 'Error';
       return new Error(
         `MCP server '${serverName}' returned a non-JSON-RPC response ` +
-          `(HTTP ${capture.status}, ${capture.contentType}${code}${items}${truncated}) — ` +
+          `(HTTP ${capture.status}, ${capture.contentType}${code}${items}${truncated}${unreadable}) — ` +
           `the endpoint or its gateway rejected the request; check ` +
           `credentials or retry later.`,
         { cause: new Error(`${causeName} (response details redacted)`) },
@@ -425,11 +494,12 @@ export function improveMcpNonJsonRpcError<T>(
 }
 
 /**
- * Record safe metadata from a 2xx application/json POST body that is not a
- * JSON-RPC message, so a later Zod parse failure can identify the response
- * without exposing its contents. Only the HTTP status, normalized MIME type,
- * and an allowlisted machine code cross this boundary; the body itself does
- * not. Reads from a clone (the SDK still consumes the original).
+ * Record safe metadata from a 2xx JSON POST body (application/json or a +json
+ * structured suffix) that is not a JSON-RPC message, so a later Zod parse
+ * failure can identify the response without exposing its contents. Only the
+ * HTTP status, normalized MIME type, and an allowlisted machine code cross
+ * this boundary; the body itself does not. Reads from a clone (the SDK still
+ * consumes the original).
  */
 async function captureNonJsonRpcResponse(
   serverName: string,
@@ -438,15 +508,18 @@ async function captureNonJsonRpcResponse(
 ): Promise<void> {
   if (response.status < 200 || response.status >= 300) return;
   const contentType = response.headers.get('content-type') ?? '';
-  if (contentType.split(';')[0].trim().toLowerCase() !== 'application/json') {
+  const normalizedContentType = contentType.split(';')[0].trim().toLowerCase();
+  // Structured-suffix JSON types (RFC 6839, e.g. application/problem+json)
+  // are still JSON bodies; keep only the literal, normalized value so a
+  // header parameter can never leak into the user-visible message.
+  if (
+    normalizedContentType !== 'application/json' &&
+    !normalizedContentType.endsWith('+json')
+  ) {
     return;
   }
   const body = await readResponseBodyForClassification(response);
   if (!body) return;
-  // A valid JSON-RPC response is never captured: the SDK's own parse path owns
-  // it. Checking the marker before parsing also keeps a truncated batch from
-  // being mislabelled as an error envelope.
-  if (body.text.includes('"jsonrpc"')) return;
   const key = nonJsonRpcCaptureKey(serverName, serverConfig);
   const store = (capture: NonJsonRpcResponseCapture) => {
     if (
@@ -462,19 +535,34 @@ async function captureNonJsonRpcResponse(
   try {
     parsed = JSON.parse(body.text);
   } catch {
-    // F2: unparseable — most often because the body ran past the classification
-    // bound. Capture the safe metadata instead of dropping to the Zod dump, and
-    // say the body was truncated rather than pretending it was complete.
-    store({
-      status: response.status,
-      contentType: 'application/json',
-      truncated: true,
-    });
+    if (body.unreadable) {
+      // R1-6: a stalled/failed read is not a cut body; report the real state.
+      store({
+        status: response.status,
+        contentType: normalizedContentType,
+        unreadable: true,
+      });
+      return;
+    }
+    if (body.truncated) {
+      // R1-5: a truncated prefix with no jsonrpc marker is not evidence of an
+      // error envelope — the marker may simply sit past the bound. Leave the
+      // body unclassified rather than storing a misleading "body truncated"
+      // capture for what may be a valid JSON-RPC response.
+      return;
+    }
+    // A complete body that is not JSON (empty, plain text) is still a
+    // non-JSON-RPC response; it is not truncated.
+    store({ status: response.status, contentType: normalizedContentType });
     return;
   }
   if (typeof parsed !== 'object' || parsed === null) {
     // F4: a scalar body is still a non-JSON-RPC 200 body.
-    store({ status: response.status, contentType: 'application/json' });
+    store({
+      status: response.status,
+      contentType: normalizedContentType,
+      truncated: body.truncated || undefined,
+    });
     return;
   }
   if (Array.isArray(parsed)) {
@@ -486,15 +574,16 @@ async function captureNonJsonRpcResponse(
     if (hasJsonRpc) return;
     store({
       status: response.status,
-      contentType: 'application/json',
+      contentType: normalizedContentType,
       items: parsed.length,
+      truncated: body.truncated || undefined,
     });
     return;
   }
   if ('jsonrpc' in parsed) return;
   store({
     status: response.status,
-    contentType: 'application/json',
+    contentType: normalizedContentType,
     code: safeNonJsonRpcCode((parsed as { code?: unknown }).code),
     truncated: body.truncated || undefined,
   });
@@ -832,6 +921,10 @@ export class McpClient {
     // synthetic marker — but a stale error from a previous incarnation
     // would mis-attribute a fresh transport drop to an old cause.
     this.lastTransportError = undefined;
+    // A capture belongs to one incarnation of the connection. Re-pointing a
+    // server (new URL/config) must not leave a previous endpoint's metadata
+    // available to a later parse failure.
+    clearNonJsonRpcCaptures(this.serverName);
     this.updateStatus(MCPServerStatus.CONNECTING);
     try {
       this.transport = await this.createTransport();
@@ -1137,6 +1230,9 @@ export class McpClient {
     this.status = MCPServerStatus.DISCONNECTED;
     updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
     this.isDisconnecting = true;
+    // The connection is over; a capture from it must not be attributed to a
+    // later incarnation of the same server name.
+    clearNonJsonRpcCaptures(this.serverName);
     if (this.transport) {
       // Streamable HTTP only: the SDK's `transport.close()` aborts local
       // state but leaves the server-side session alive. Per spec, a client
@@ -1884,6 +1980,9 @@ export async function connectAndDiscover(
     if (mcpClient) {
       mcpClient.close();
     }
+    // This discovery path has no McpClient instance to disconnect; drop the
+    // failed attempt's captures here so they cannot outlive the connection.
+    clearNonJsonRpcCaptures(mcpServerName);
     debugLogger.error(
       `Error connecting to MCP server '${mcpServerName}': ${getErrorMessage(
         improveMcpNonJsonRpcError(mcpServerName, error, mcpServerConfig),
