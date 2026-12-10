@@ -412,3 +412,62 @@ test('ranks frequent prompts, syncs pin/delete across devices, and supports one-
     await mobileContext.close().catch(() => {});
   }
 });
+
+test('keeps usage counts for a prompt named __proto__ across a real page reload @smoke', async ({
+  browser,
+  baseURL,
+}) => {
+  const client = await DaemonSessionClient.createOrAttach(
+    new DaemonClient({ baseUrl: daemon.base, token }),
+    { workspaceCwd: workspace },
+    'desktop-sdk-proto-key',
+  );
+  const params = new URLSearchParams({
+    daemon: daemon.base,
+    token,
+    sessionId: client.sessionId,
+    clientId: 'browser-proto-key',
+    cwd: workspace,
+  });
+  const url = `${baseURL}/e2e/live-input-history-harness.html?${params}`;
+
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(url);
+    await expect(editor(page)).toBeEditable();
+
+    // `__proto__` is a legal prompt whose text becomes the metadata key.
+    await submit(page, '__proto__');
+    await submit(page, '__proto__');
+
+    // A real reload with the history endpoint unreachable forces the counts to
+    // come back through localStorage parsing alone: with a reachable daemon the
+    // authoritative `items` snapshot would mask any local metadata loss.
+    await page.route('**/workspace/input-history*', (route) =>
+      route.request().method() === 'GET'
+        ? route.fulfill({ status: 304, body: '' })
+        : route.continue(),
+    );
+    await page.reload();
+    await expect(editor(page)).toBeEditable();
+    await submit(page, 'unrelated later prompt');
+
+    await editor(page).click();
+    await page.keyboard.press('Control+r');
+    const panel = page.locator('[data-web-shell-composer-history-panel]');
+    await expect(panel).toBeVisible();
+
+    const protoRow = panel
+      .locator('[data-web-shell-history-row]')
+      .filter({ hasText: '__proto__' });
+    await expect(protoRow).toHaveCount(1);
+    await expect(protoRow.locator('[data-web-shell-history-count]')).toHaveText(
+      '×2',
+    );
+  } finally {
+    await context.close().catch(() => {});
+  }
+});
