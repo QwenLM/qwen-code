@@ -3086,6 +3086,7 @@ describe('WorkspaceBindingCreator', () => {
     expect(editorMocks.props).toEqual(
       expect.objectContaining({
         contextChipPlacement: 'below',
+        mobileControlsRow: true,
         visibleToolbarActions: ['model', 'workspace'],
         workspaceSelectorAlwaysVisible: true,
         shellModeEnabled: false,

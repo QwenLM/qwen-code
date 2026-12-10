@@ -3,6 +3,7 @@
 [English](daemon-oversized-acp-pipe-frames.md) | [简体中文](daemon-oversized-acp-pipe-frames.zh-CN.md)
 
 - **Issue:** [#19599](https://github.com/QwenLM/qwen-code/issues/19599)
+- **PR:** [#19622](https://github.com/QwenLM/qwen-code/pull/19622) (merged)
 - **Status:** Implemented
 - **Date:** 2026-12-09
 
@@ -136,7 +137,8 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   (10 s). On expiry the manager gives up staging for the rest of its life, so
   a wedged `TMPDIR` is not memoized in `pending` and re-stalled on every later
   channel startup; a directory that materialises afterwards is still removed.
-  A transient failure short of the bound still allows a fresh attempt.
+  A transient failure short of the bound still allows a fresh attempt, and
+  the expiry timer is cleared in both race arms.
 
 ### 2. Same-Host Daemon-Local Transcript Refresh & `flushOnly` Barrier
 
@@ -183,7 +185,7 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
 - Add optional `readLocalWorkflowHistory` to `AcpBridgeOptions` (wired only for
   local, non-SSH `qwen serve` runtimes). The daemon reads persisted
   `wf_*.json` snapshots directly from `Storage(anchorCwd, runtimeBaseDir)` via
-  a shared `listWorkflowSnapshotsInDir` helper with a lightweight
+  the shared `listWorkflowSnapshotsInDirDetailed` helper with a lightweight
   directory-entry `(name, ino, mtimeNs, size)` cache, serializes them with the
   shared `serializeWorkflowSnapshot` helper in `packages/acp-bridge/src/workflow-history.ts`,
   filters child-reported `deletedWorkflowRunIds` tombstones, deduplicates
@@ -193,10 +195,21 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   matching the bound the channel RPC it replaces had; expiry rejects with
   `workflow_history_timeout` instead of pinning the ~4 s tasks poll and the
   HTTP request behind it on a hung mount.
-- A listing that skipped an unreadable `wf_*.json` is never cached: the
-  per-file read failure is swallowed downstream, and a permission flip need
-  not move `ino`/`mtimeNs`/`size`, so caching the partial list would hide that
-  run until the file is rewritten. The next poll retries instead.
+  The `listWorkflowSnapshotsInDir` wrapper retains the existing array-shaped
+  contract for other callers.
+- A listing that skipped a stat/read failure on an otherwise eligible regular
+  file is never cached: a permission flip need not move
+  `ino`/`mtimeNs`/`size`, so caching that short list would hide the run until
+  the file is rewritten. Permanent skips — a non-file entry (including a
+  symlink or directory), bad JSON, or a schema-invalid snapshot — are counted
+  separately (`listWorkflowSnapshotsInDirDetailed` returns `readErrors` and
+  `invalid`) and do **not** bypass the cache, so a persistently invalid entry
+  cannot force a full directory re-parse on every poll. Entry type is checked
+  with `lstat` before reading, rather than inferring permanence from `ENOENT`
+  or `EISDIR`; deletion of a regular file during a read remains retryable.
+- The daemon samples the session entry **after** the `sessionTasks` round
+  trip, so if `session/cd` changes the session cwd while that RPC is in flight,
+  the local history read for this poll uses the updated cwd.
 - The child ships at most `MAX_REPORTED_WORKFLOW_TOMBSTONES` (64) deletion
   tombstones per poll — the most recent ones, ordered by deletion sequence
   rather than Map insertion order (re-deleting a re-run id keeps its Map
