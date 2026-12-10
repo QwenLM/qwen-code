@@ -1465,6 +1465,7 @@ describe('App session callbacks', () => {
     });
     await flush();
     expect(testState.latestChatEditorProps?.contextChipPlacement).toBe('below');
+    expect(testState.latestChatEditorProps?.mobileControlsRow).toBe(true);
     expect(
       container.querySelector('[data-testid="chat-header-workspace"]'),
     ).toBeNull();
@@ -1475,6 +1476,7 @@ describe('App session callbacks', () => {
     expect(testState.latestChatEditorProps?.contextChipPlacement).toBe(
       'header',
     );
+    expect(testState.latestChatEditorProps?.mobileControlsRow).toBe(false);
     expect(
       container
         .querySelector('[data-testid="chat-header-workspace"]')
