@@ -402,12 +402,42 @@ case "${step}" in
       echo "::error::Cannot enumerate commits since ${PREVIOUS_RELEASE_TAG}; skipping auto-labeling."
       exit 1
     }
-    while read -r commit; do
+    concurrency="${LABEL_RELEASE_PRS_CONCURRENCY:-8}"
+    [[ "${concurrency}" =~ ^[1-9][0-9]*$ ]] || concurrency=8
+    pr_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/release-prs.XXXXXX")"
+    trap 'rm -rf -- "${pr_dir}"' EXIT
+    idx=0
+    active=0
+    while IFS= read -r commit; do
       [[ -z "${commit}" ]] && continue
-      gh api "repos/${GITHUB_REPOSITORY}/commits/${commit}/pulls" \
-        --jq '.[] | select(.merged_at != null) | {number, title, labels}' \
-        || echo "::warning::Failed to fetch PRs for commit ${commit}; skipping." >&2
-    done <<< "${commits}" | jq -s 'unique_by(.number)' | \
+      idx=$((idx + 1))
+      out_file="${pr_dir}/${idx}.json"
+      (
+        gh api "repos/${GITHUB_REPOSITORY}/commits/${commit}/pulls" \
+          --jq '.[] | select(.merged_at != null) | {number, title, labels}' \
+          > "${out_file}" \
+          || {
+            rm -f "${out_file}"
+            echo "::warning::Failed to fetch PRs for commit ${commit}; skipping." >&2
+          }
+      ) &
+      active=$((active + 1))
+      if (( active >= concurrency )); then
+        if wait -n 2>/dev/null; then
+          active=$((active - 1))
+        else
+          wait || true
+          active=0
+        fi
+      fi
+    done <<< "${commits}"
+    wait
+    shopt -s nullglob
+    pr_files=("${pr_dir}"/*.json)
+    shopt -u nullglob
+    if (( ${#pr_files[@]} > 0 )); then
+      cat "${pr_files[@]}"
+    fi | jq -s 'unique_by(.number)' | \
       node .release-workflow/.github/scripts/classify-release-notes.mjs
     ;;
 

@@ -35,6 +35,18 @@ export interface CatalogDirFileStamp {
   ctimeMs: number;
 }
 
+export function catalogDirFileStampsEqual(
+  a: CatalogDirFileStamp,
+  b: CatalogDirFileStamp,
+): boolean {
+  return (
+    a.ino === b.ino &&
+    a.size === b.size &&
+    a.mtimeMs === b.mtimeMs &&
+    a.ctimeMs === b.ctimeMs
+  );
+}
+
 export interface CatalogDirFingerprint extends CatalogDirIdentity {
   dirMtimeMs: number;
   dirCtimeMs: number;
@@ -66,13 +78,7 @@ export function diffCatalogFingerprints(
   const changed = new Set<string>();
   for (const [name, stampA] of a.relevantFiles) {
     const stampB = b.relevantFiles.get(name);
-    if (
-      !stampB ||
-      stampA.ino !== stampB.ino ||
-      stampA.size !== stampB.size ||
-      stampA.mtimeMs !== stampB.mtimeMs ||
-      stampA.ctimeMs !== stampB.ctimeMs
-    ) {
+    if (!stampB || !catalogDirFileStampsEqual(stampA, stampB)) {
       changed.add(name);
       if (changed.size > maxDiffs) return undefined;
     }
@@ -209,13 +215,7 @@ export function fingerprintsMatch(
   if (a.relevantFiles.size !== b.relevantFiles.size) return false;
   for (const [name, stampA] of a.relevantFiles) {
     const stampB = b.relevantFiles.get(name);
-    if (
-      !stampB ||
-      stampA.ino !== stampB.ino ||
-      stampA.size !== stampB.size ||
-      stampA.mtimeMs !== stampB.mtimeMs ||
-      stampA.ctimeMs !== stampB.ctimeMs
-    ) {
+    if (!stampB || !catalogDirFileStampsEqual(stampA, stampB)) {
       return false;
     }
   }
@@ -304,12 +304,7 @@ export async function verifyCatalogDirFreshAsync(
     async ([name, prev]) => {
       try {
         const st = await fsPromises.lstat(path.join(dir, name));
-        if (
-          st.ino !== prev.ino ||
-          st.size !== prev.size ||
-          st.mtimeMs !== prev.mtimeMs ||
-          st.ctimeMs !== prev.ctimeMs
-        ) {
+        if (!catalogDirFileStampsEqual(st, prev)) {
           changed = true;
         }
       } catch {
