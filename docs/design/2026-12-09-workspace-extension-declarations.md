@@ -67,7 +67,7 @@ Schema rules:
 - `source`: Strict non-secret allowlist covering `npm`, `github-release`, `git`, `archive-url`, `local`, and `link`. URLs with credentials, query strings or fragments, `snapshot` installs, and `credentialPersistence: "stored"` installs are rejected and stay host-local in `state.json`. The conventional password-free SSH `git` username is permitted. Relative `link` and `local` paths resolve against the workspace root.
 - `versionKey`: Exact deterministic locator produced by `computeVersionKey()`, except a workspace-relative link records `link:./relative/path`. The link key is materialized against the current checkout before `getExtensionId()` locates the exact cached artifact in `<QWEN_HOME>/extension-versions/`.
 - `enabled`: Optional boolean (default `true`). `false` force-disables the declared extension for this workspace (no fallback to global primary). When omitted or `true`, the selected version slot is active: the manifest is the per-workspace authority and overrides the store's host-local workspace override and user/global default activation for the declared name.
-- `settings` (optional defaults follow-up): String values for non-sensitive settings declared by the extension. Sensitive keys are ignored. Effective precedence is user extension settings, then declared defaults, then host-local workspace overrides. Defaults apply on the first resource load and are preserved when reinstalling the extension.
+- `settings` (optional): String values for non-sensitive settings declared by the extension. Sensitive keys are ignored. Effective precedence is user extension settings, then declared defaults, then host-local workspace overrides. Defaults apply on the first resource load and are preserved when reinstalling the extension.
 
 ### Selection Precedence and Security Boundaries
 
@@ -97,7 +97,7 @@ Schema rules:
 2. **PR 2 — Declaration Lifecycle, Serve Readback & Turn-Boundary Refresh (`packages/core` + `packages/cli`)**:
    - Route CLI workspace writes to `.qwen/extensions.json`, support explicit sync and diagnostics, protect declaration-owned slots from pruning, and make Serve readback and turn-boundary refresh respect the manifest.
 
-Follow-ups: a versioned Serve install endpoint and any changes to the shared artifact write lease need separate DataAgent acceptance, covering both cached bindings and new artifact writes while another workspace is in a turn. Optional non-sensitive project setting defaults are delivered here; surfacing declared defaults in the settings display surfaces is deferred as a follow-up.
+Follow-ups: a versioned Serve install endpoint and any changes to the shared artifact write lease need separate DataAgent acceptance, covering both cached bindings and new artifact writes while another workspace is in a turn. Optional non-sensitive project setting defaults are delivered here and surfaced in the existing CLI settings list and ACP settings readback, which resolve with the same precedence (user settings, then declared defaults, then host-local workspace overrides).
 
 ## Constraints and Risks
 

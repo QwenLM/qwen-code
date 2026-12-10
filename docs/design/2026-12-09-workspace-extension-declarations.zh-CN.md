@@ -67,7 +67,7 @@ Schema 规则：
 - `source`：严格非敏感白名单，仅允许 `npm`、`github-release`、`git`、`archive-url`、`local` 与 `link`。含凭据、查询字符串或片段的 URL、`snapshot` 安装以及 `credentialPersistence: "stored"` 安装拒绝写入声明，继续保留在本机 `state.json`。允许常规无密码的 SSH `git` 用户名。相对 `link` 和 `local` 路径以工作区根目录解析。
 - `versionKey`：采用 `computeVersionKey()` 产出的确定性版本键，但工作区相对链接声明记录 `link:./relative/path`。先基于当前 checkout 解析链接键，再通过 `getExtensionId()` 在 `<QWEN_HOME>/extension-versions/` 中精确定位产物。
 - `enabled`：可选布尔值（默认 `true`）。`false` 时在该工作区强制禁用该扩展，且不回退到全局主安装。省略或为 `true` 时，选中的版本槽处于激活状态：manifest 是工作区级权威，会覆盖 store 对本机工作区与用户/全局默认激活的设置。
-- `settings`（可选，默认值后续工作）：扩展声明的非敏感设置，值为字符串。敏感项会被忽略。由低到高依次为用户级扩展设置、声明默认值、本机工作区覆盖。默认值在首次加载资源时生效，重装扩展时保留。
+- `settings`（可选）：扩展声明的非敏感设置，值为字符串。敏感项会被忽略。由低到高依次为用户级扩展设置、声明默认值、本机工作区覆盖。默认值在首次加载资源时生效，重装扩展时保留。
 
 ### 选择优先级与安全边界
 
@@ -97,7 +97,7 @@ Schema 规则：
 2. **PR 2 — 声明生命周期、Serve 回读与 Turn 边界刷新（`packages/core` + `packages/cli`）**：
    - 将 CLI 工作区写入接入 `.qwen/extensions.json`，提供显式同步与诊断，防止声明持有槽被回收，并让 Serve 回读和 Turn 边界刷新遵循声明。
 
-后续工作：Serve 版本化安装入口和共享产物写入租约变更需单独做 DataAgent 验收，分别覆盖另一个工作区的 Turn 进行中时绑定已缓存版本和写入新产物。可选的非敏感项目默认值已在本 PR 交付；在设置展示界面呈现声明默认值仍作为后续工作。
+后续工作：Serve 版本化安装入口和共享产物写入租约变更需单独做 DataAgent 验收，分别覆盖另一个工作区的 Turn 进行中时绑定已缓存版本和写入新产物。可选的非敏感项目默认值已在本 PR 交付，并在现有 CLI 设置列表与 ACP 设置回读中按相同优先级（用户设置、声明默认值、本机工作区覆盖）呈现。
 
 ## 约束与风险
 
