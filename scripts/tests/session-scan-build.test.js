@@ -33,9 +33,9 @@ const repoRoot = path.resolve(
   '../..',
 );
 const buildScriptPath = path.join(repoRoot, 'scripts/build_session_scan.mjs');
-const workflowPath = path.join(
+const parityScriptPath = path.join(
   repoRoot,
-  '.github/workflows/verify-session-scan-helper.yml',
+  '.github/scripts/verify-session-scan-helper-parity.cjs',
 );
 
 const tempDirs = [];
@@ -102,17 +102,17 @@ function writeCargoStub(dir, { payload = 'elf', ambientTarget = false } = {}) {
   return stub;
 }
 
-function extractWorkflowDigestEvaluator() {
-  const yml = readFileSync(workflowPath, 'utf8');
-  const startMarker = 'const crateDir = "packages/core/vendor/session-scan";';
-  const endMarker = 'const expectedSha = shaHash.digest("hex");';
-  const startIdx = yml.indexOf(startMarker);
+function extractParityScriptDigestEvaluator() {
+  const src = readFileSync(parityScriptPath, 'utf8');
+  const startMarker = "const crateDir = 'packages/core/vendor/session-scan';";
+  const endMarker = "const expectedSha = shaHash.digest('hex');";
+  const startIdx = src.indexOf(startMarker);
   expect(startIdx).toBeGreaterThan(-1);
-  expect(yml.indexOf(startMarker, startIdx + startMarker.length)).toBe(-1);
-  const endIdx = yml.indexOf(endMarker, startIdx);
+  expect(src.indexOf(startMarker, startIdx + startMarker.length)).toBe(-1);
+  const endIdx = src.indexOf(endMarker, startIdx);
   expect(endIdx).toBeGreaterThan(startIdx);
-  expect(yml.indexOf(endMarker, endIdx + endMarker.length)).toBe(-1);
-  const block = yml
+  expect(src.indexOf(endMarker, endIdx + endMarker.length)).toBe(-1);
+  const block = src
     .slice(startIdx + startMarker.length, endIdx + endMarker.length)
     .trim();
   return new Function(
@@ -345,13 +345,13 @@ describe('session-scan Cargo source tree digest', () => {
     }
   });
 
-  it('keeps verify-session-scan-helper.yml inline digest and guards in parity with build_session_scan.mjs', () => {
-    const evalWorkflowDigest = extractWorkflowDigestEvaluator();
-    const runWorkflow = (dir) =>
-      evalWorkflowDigest(dir, fs, path, crypto, assert);
+  it('keeps the parity script digest and guards in parity with build_session_scan.mjs', () => {
+    const evalParityDigest = extractParityScriptDigestEvaluator();
+    const runParityScript = (dir) =>
+      evalParityDigest(dir, fs, path, crypto, assert);
 
     // 1. Committed crate parity
-    expect(runWorkflow(DEFAULT_SESSION_SCAN_CRATE_DIR)).toBe(
+    expect(runParityScript(DEFAULT_SESSION_SCAN_CRATE_DIR)).toBe(
       computeSessionScanSourceSha256(DEFAULT_SESSION_SCAN_CRATE_DIR),
     );
 
@@ -363,17 +363,21 @@ describe('session-scan Cargo source tree digest', () => {
       'src/sub/mod.rs': 'pub fn y() {}\n',
       'src/notes.txt': 'ignored\n',
     });
-    expect(runWorkflow(nested)).toBe(computeSessionScanSourceSha256(nested));
+    expect(runParityScript(nested)).toBe(
+      computeSessionScanSourceSha256(nested),
+    );
 
     // 3. A crate collapsed back to a single src/main.rs must still digest, but the
-    // workflow's modularity guard has to reject it (R2-3).
+    // parity script's modularity guard has to reject it (R2-3).
     const single = createTempCrate({
       'Cargo.toml': 'm',
       'Cargo.lock': 'l',
       'src/main.rs': 'fn main() {}\n',
     });
     expect(computeSessionScanSourceSha256(single)).toMatch(/^[0-9a-f]{64}$/);
-    expect(() => runWorkflow(single)).toThrow(/expected modular Rust sources/);
+    expect(() => runParityScript(single)).toThrow(
+      /expected modular Rust sources/,
+    );
 
     // 4. Fail-closed parity on missing src/main.rs and non-regular manifest
     const noMain = createTempCrate({
@@ -382,7 +386,7 @@ describe('session-scan Cargo source tree digest', () => {
       'src/a.rs': 'pub fn a() {}\n',
       'src/b.rs': 'pub fn b() {}\n',
     });
-    expect(() => runWorkflow(noMain)).toThrow(/missing src\/main\.rs/);
+    expect(() => runParityScript(noMain)).toThrow(/missing src\/main\.rs/);
     expect(() => computeSessionScanSourceSha256(noMain)).toThrow(
       /Missing src\/main\.rs/,
     );
@@ -393,7 +397,7 @@ describe('session-scan Cargo source tree digest', () => {
       'src/a.rs': 'pub fn a() {}\n',
     });
     mkdirSync(path.join(dirManifest, 'Cargo.toml'));
-    expect(() => runWorkflow(dirManifest)).toThrow(/non-regular manifest/);
+    expect(() => runParityScript(dirManifest)).toThrow(/non-regular manifest/);
     expect(() => computeSessionScanSourceSha256(dirManifest)).toThrow(
       /non-regular session-scan source input/,
     );
@@ -410,7 +414,9 @@ describe('session-scan Cargo source tree digest', () => {
         path.join(symManifest, 'src/main.rs'),
         path.join(symManifest, 'Cargo.toml'),
       );
-      expect(() => runWorkflow(symManifest)).toThrow(/non-regular manifest/);
+      expect(() => runParityScript(symManifest)).toThrow(
+        /non-regular manifest/,
+      );
       expect(() => computeSessionScanSourceSha256(symManifest)).toThrow(
         /non-regular session-scan source input/,
       );
@@ -422,7 +428,7 @@ describe('session-scan Cargo source tree digest', () => {
         'real-src/a.rs': 'pub fn a() {}\n',
       });
       symlinkSync(path.join(symSrc, 'real-src'), path.join(symSrc, 'src'));
-      expect(() => runWorkflow(symSrc)).toThrow(
+      expect(() => runParityScript(symSrc)).toThrow(
         /src\/ must be a regular directory/,
       );
       expect(() => computeSessionScanSourceSha256(symSrc)).toThrow(
@@ -439,7 +445,7 @@ describe('session-scan Cargo source tree digest', () => {
         path.join(symEntry, 'Cargo.toml'),
         path.join(symEntry, 'src/escape.rs'),
       );
-      expect(() => runWorkflow(symEntry)).toThrow(/symlink not allowed/);
+      expect(() => runParityScript(symEntry)).toThrow(/symlink not allowed/);
       expect(() => computeSessionScanSourceSha256(symEntry)).toThrow(
         /Refusing symlinked/,
       );
