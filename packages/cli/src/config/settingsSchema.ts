@@ -194,6 +194,10 @@ export type CustomAsciiArtSetting =
   | AsciiArtSource
   | { small?: AsciiArtSource; large?: AsciiArtSource };
 
+function hookStringProperty(description: string) {
+  return { type: 'string', description } satisfies SettingItemDefinition;
+}
+
 /**
  * Common items schema for hook definitions.
  * Used by all hook event types in the hooks configuration.
@@ -229,11 +233,9 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
             enum: ['command', 'http', 'prompt'],
             required: true,
           },
-          command: {
-            type: 'string',
-            description:
-              'The command to execute when the hook is triggered. Required for "command" type. With "args", the executable to run.',
-          },
+          command: hookStringProperty(
+            'The command to execute when the hook is triggered. Required for "command" type. With "args", the executable to run.',
+          ),
           args: {
             type: 'array',
             description:
@@ -245,11 +247,9 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
             description:
               'The URL to send the POST request to. Required for "http" type.',
           },
-          prompt: {
-            type: 'string',
-            description:
-              'The prompt to send to the model. Required for "prompt" type.',
-          },
+          prompt: hookStringProperty(
+            'The prompt to send to the model. Required for "prompt" type.',
+          ),
           model: {
             type: 'string',
             description: 'The optional model to use for a "prompt" hook.',
@@ -266,10 +266,7 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
               'List of environment variables allowed for interpolation in headers and URL.',
             items: { type: 'string' },
           },
-          name: {
-            type: 'string',
-            description: 'An optional name for the hook.',
-          },
+          name: hookStringProperty('An optional name for the hook.'),
           description: {
             type: 'string',
             description: 'An optional description of what the hook does.',
@@ -310,11 +307,9 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
               'For synchronous command and HTTP hooks, "block" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default "continue" behavior.',
             enum: ['continue', 'block'],
           },
-          if: {
-            type: 'string',
-            description:
-              'A permission rule such as "Bash(git *)" or "Edit(src/**)". The hook runs only for tool calls that a deny rule with the same text would deny. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with "if" never runs.',
-          },
+          if: hookStringProperty(
+            'A permission rule such as "Bash(git *)" or "Edit(src/**)". The hook runs only for tool calls that a deny rule with the same text would deny. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with "if" never runs.',
+          ),
         },
       },
     },
