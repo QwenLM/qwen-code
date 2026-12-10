@@ -6168,7 +6168,9 @@ describe('release artifact handoff', () => {
     {
       name: 'failed tests',
       quality: 'failure',
-      expectedBuild: false,
+      // build_release runs in parallel with validation once audio prebuilds
+      // are ready; publish still blocks on failed tests.
+      expectedBuild: true,
       expectedPublish: false,
     },
     {
@@ -6237,6 +6239,10 @@ describe('release artifact handoff', () => {
   });
 
   it('skips hosted builds only after importing a successful same-run handoff', () => {
+    expect(releaseYaml.jobs.build_release.needs).toEqual([
+      'prepare',
+      'audio_capture_prebuilds',
+    ]);
     const publish = releaseYaml.jobs.publish;
     expect(publish.needs).toContain('build_release');
     expect(

@@ -3083,8 +3083,10 @@ describe('package scripts', () => {
 
     for (const jobName of ['integration_none', 'integration_docker']) {
       const integrationJob = getWorkflowJob(workflow, jobName);
+      expect(integrationJob).toContain('- *download_release_build');
+      expect(integrationJob).toContain('- *unpack_release_build');
       const buildStep = getWorkflowStep(integrationJob, 'Build Bundle');
-      expect(buildStep).toContain('npm run build && npm run bundle');
+      expect(buildStep).toContain('npm run bundle');
     }
 
     const publishJob = getWorkflowJob(workflow, 'publish');

@@ -640,17 +640,12 @@ jobs:
 
   build_release:
     name: 'Build Release Artifacts'
-    # Reserve release-labelled runner slots before enabling this lane.
+    # Reserve release-labelled runner slots before enabling this lane. Runs in
+    # parallel with validation once audio prebuilds are ready; publish still
+    # gates on all validation jobs before pushing or publishing anything.
     runs-on: ['self-hosted', 'linux', 'ecs-qwen-release-host']
     timeout-minutes: 90
-    needs:
-      [
-        'prepare',
-        'quality',
-        'integration_none',
-        'integration_docker',
-        'audio_capture_prebuilds',
-      ]
+    needs: ['prepare', 'audio_capture_prebuilds']
     if: |-
       ${{
         always() &&
@@ -660,14 +655,6 @@ jobs:
         (
           needs.audio_capture_prebuilds.result == 'success' ||
           (needs.audio_capture_prebuilds.result == 'skipped' && needs.prepare.outputs.audio_artifact_id != '')
-        ) &&
-        (
-          github.event.inputs.force_skip_tests == 'true' ||
-          (
-            needs.quality.result == 'success' &&
-            needs.integration_none.result == 'success' &&
-            needs.integration_docker.result == 'success'
-          )
         )
       }}
     permissions:
