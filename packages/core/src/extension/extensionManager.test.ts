@@ -2791,7 +2791,7 @@ describe('extension tests', () => {
         name: 'cfg-ext',
         path: path.join(userExtensionsDir, 'cfg-ext'),
         installDir: path.join(userExtensionsDir, 'cfg-ext'),
-        config: { name: 'cfg-ext' },
+        config: { name: 'cfg-ext', version: '1.0.0' },
       };
       expect(
         manager.getExtensionSettingsPathOptions(declaredExt).projectDefaults,
