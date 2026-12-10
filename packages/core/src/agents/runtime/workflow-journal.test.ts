@@ -5,9 +5,16 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { promises as fs } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { constants as fsConstants, promises as fs } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Storage } from '../../config/storage.js';
+import {
+  resetDebugLoggingState,
+  runWithDebugLogSession,
+} from '../../utils/debugLogger.js';
 import {
   canonicalizeAgentOpts,
   deriveAgentKey,
@@ -303,11 +310,19 @@ describe('WorkflowJournal', () => {
   it('does not interpret disappearance after stat as an empty replay', async () => {
     const journalPath = path.join(dir, 'journal.jsonl');
     await fs.writeFile(journalPath, '');
+    // The old path read and the guarded open must observe the same disappearance.
     vi.spyOn(fs, 'readFile').mockRejectedValueOnce(
+      Object.assign(new Error('gone'), { code: 'ENOENT' }),
+    );
+    vi.spyOn(fs, 'open').mockRejectedValueOnce(
       Object.assign(new Error('gone'), { code: 'ENOENT' }),
     );
     expect((await new WorkflowJournal(journalPath, dir).load()).kind).toBe(
       'unreadable',
+    );
+    expect(fs.open).toHaveBeenCalledExactlyOnceWith(
+      journalPath,
+      expect.any(Number),
     );
   });
 
@@ -635,6 +650,213 @@ describe('WorkflowJournal', () => {
     await journal.remove();
 
     await expect(fs.access(path.dirname(journalPath))).rejects.toThrow();
+  });
+
+  it('refuses a journal FIFO carrying valid replay data', async () => {
+    if (process.platform === 'win32') return;
+    const journalPath = path.join(dir, 'wf_0123abcd', 'journal.jsonl');
+    await fs.mkdir(path.dirname(journalPath));
+    const payload = `${JSON.stringify({ type: 'result', key: 'k', agentId: '1', result: 'FIFO_WITH_WRITER' })}\n`;
+    await fs.writeFile(journalPath, payload);
+    expect(
+      (await loadedReplay(new WorkflowJournal(journalPath, dir))).results.get(
+        'k',
+      )?.result,
+    ).toBe('FIFO_WITH_WRITER');
+    await fs.unlink(journalPath);
+    execFileSync('mkfifo', [journalPath]);
+    const originalOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open');
+    try {
+      openSpy.mockImplementationOnce(async (...args) => {
+        const reading = originalOpen(...args);
+        const writer = await originalOpen(journalPath, fsConstants.O_WRONLY);
+        await writer.writeFile(payload);
+        await writer.close();
+        // Keep the reader pending until the writer finishes. This supplies a
+        // complete payload and EOF even without a regular-file check, while
+        // allowing a missing O_NONBLOCK option to be asserted without a hang.
+        return reading;
+      });
+      const loaded = await new WorkflowJournal(journalPath, dir).load();
+      if (loaded.kind === 'loaded') {
+        expect(loaded.replay.results.get('k')?.result).not.toBe(
+          'FIFO_WITH_WRITER',
+        );
+      }
+      expect(loaded.kind).toBe('unreadable');
+      expect(openSpy).toHaveBeenCalledOnce();
+      expect(openSpy.mock.calls[0][0]).toBe(journalPath);
+      const flags = openSpy.mock.calls[0][1];
+      expect(typeof flags).toBe('number');
+      expect((flags as number) & fsConstants.O_NOFOLLOW).toBe(
+        fsConstants.O_NOFOLLOW,
+      );
+      expect((flags as number) & fsConstants.O_NONBLOCK).toBe(
+        fsConstants.O_NONBLOCK,
+      );
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('refuses a foreign journal swapped in before the actual read', async () => {
+    if (process.platform === 'win32') return;
+    const journalPath = path.join(dir, 'wf_0123abcd', 'journal.jsonl');
+    await fs.mkdir(path.dirname(journalPath));
+    const localLine = `${JSON.stringify({ type: 'result', key: 'k', agentId: '1', result: 'LOCAL' })}\n`;
+    await fs.writeFile(journalPath, localLine);
+    expect(
+      (await loadedReplay(new WorkflowJournal(journalPath, dir))).results.get(
+        'k',
+      )?.result,
+    ).toBe('LOCAL');
+
+    const foreignRoot = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'wf-foreign-journal-'),
+    );
+    const foreign = path.join(foreignRoot, 'journal.jsonl');
+    await fs.writeFile(
+      foreign,
+      `${JSON.stringify({ type: 'result', key: 'k', agentId: '1', result: 'FOREIGN' })}\n`,
+    );
+    const originalOpen = fs.open.bind(fs);
+    const originalReadFile = fs.readFile.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open');
+    const readFileSpy = vi.spyOn(fs, 'readFile');
+    let refusal: string | undefined;
+    let swapped = false;
+    const swap = async () => {
+      if (swapped) return;
+      swapped = true;
+      await fs.rename(journalPath, path.join(dir, 'original.jsonl'));
+      await fs.symlink(foreign, journalPath);
+    };
+    try {
+      // Plant the same swap on both the old path read and the new guarded open.
+      readFileSpy.mockImplementationOnce(async (...args) => {
+        expect((await fs.lstat(journalPath)).isSymbolicLink()).toBe(false);
+        await swap();
+        return originalReadFile(...args);
+      });
+      openSpy.mockImplementationOnce(async (...args) => {
+        await swap();
+        try {
+          return await originalOpen(...args);
+        } catch (error) {
+          refusal = (error as NodeJS.ErrnoException).code;
+          throw error;
+        }
+      });
+      expect((await new WorkflowJournal(journalPath, dir).load()).kind).toBe(
+        'unreadable',
+      );
+      expect(openSpy).toHaveBeenCalledOnce();
+      expect(openSpy.mock.calls[0][0]).toBe(journalPath);
+      const flags = openSpy.mock.calls[0][1];
+      expect(typeof flags).toBe('number');
+      expect((flags as number) & fsConstants.O_NOFOLLOW).toBe(
+        fsConstants.O_NOFOLLOW,
+      );
+      expect(refusal).toBe('ELOOP');
+      expect(await fs.readlink(journalPath)).toBe(foreign);
+    } finally {
+      readFileSpy.mockRestore();
+      openSpy.mockRestore();
+      await fs.rm(foreignRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('reads replay from the opened handle when the named journal is swapped', async () => {
+    if (process.platform === 'win32') return;
+    const journalPath = path.join(dir, 'wf_0123abcd', 'journal.jsonl');
+    await fs.mkdir(path.dirname(journalPath));
+    await fs.writeFile(
+      journalPath,
+      `${JSON.stringify({ type: 'result', key: 'k', agentId: '1', result: 'LOCAL' })}\n`,
+    );
+    const foreign = path.join(dir, 'foreign.jsonl');
+    await fs.writeFile(
+      foreign,
+      `${JSON.stringify({ type: 'result', key: 'k', agentId: '1', result: 'FOREIGN' })}\n`,
+    );
+    const originalOpen = fs.open.bind(fs);
+    let openedHandle: FileHandle | undefined;
+    const openSpy = vi
+      .spyOn(fs, 'open')
+      .mockImplementationOnce(async (...args) => {
+        const handle = await originalOpen(...args);
+        vi.spyOn(handle, 'readFile');
+        openedHandle = handle;
+        await fs.rename(journalPath, path.join(dir, 'original.jsonl'));
+        await fs.symlink(foreign, journalPath);
+        return handle;
+      });
+    try {
+      const loaded = await new WorkflowJournal(journalPath, dir).load();
+      expect(loaded.kind).toBe('loaded');
+      if (loaded.kind !== 'loaded') throw new Error('expected loaded replay');
+      expect(loaded.replay.results.get('k')?.result).toBe('LOCAL');
+      expect(openedHandle?.readFile).toHaveBeenCalledOnce();
+      expect(await fs.readlink(journalPath)).toBe(foreign);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('keeps a loaded replay when an actual handle close rejects', async () => {
+    const journalPath = path.join(dir, 'journal.jsonl');
+    await fs.writeFile(
+      journalPath,
+      `${JSON.stringify({ type: 'result', key: 'k', agentId: '1', result: 'LOCAL' })}\n`,
+    );
+    const originalOpen = fs.open.bind(fs);
+    let closeCalls = 0;
+    const openSpy = vi
+      .spyOn(fs, 'open')
+      .mockImplementationOnce(async (...args) => {
+        const handle = await originalOpen(...args);
+        const originalClose = handle.close.bind(handle);
+        vi.spyOn(handle, 'close').mockImplementation(async () => {
+          closeCalls += 1;
+          await originalClose();
+          throw Object.assign(new Error('simulated journal close rejection'), {
+            code: 'EIO',
+          });
+        });
+        return handle;
+      });
+    const previousRuntimeBaseDir = Storage.getRuntimeBaseDir();
+    const previousDebugLogFile = process.env['QWEN_DEBUG_LOG_FILE'];
+    Storage.setRuntimeBaseDir(dir);
+    process.env['QWEN_DEBUG_LOG_FILE'] = '1';
+    resetDebugLoggingState();
+    const diagSessionId = '22222222-2222-4222-8222-222222222222';
+    try {
+      const replay = await runWithDebugLogSession(
+        { getSessionId: () => diagSessionId },
+        () => loadedReplay(new WorkflowJournal(journalPath, dir)),
+      );
+      expect(replay.results.get('k')?.result).toBe('LOCAL');
+      expect(closeCalls).toBe(1);
+      const logPath = Storage.getDebugLogPath(diagSessionId);
+      await vi.waitFor(async () => {
+        const logged = await fs.readFile(logPath, 'utf8');
+        expect(logged).toContain('[WARN] [WORKFLOW_JOURNAL]');
+        expect(logged).toContain(
+          `closing workflow journal ${journalPath} failed: Error: simulated journal close rejection`,
+        );
+      });
+    } finally {
+      resetDebugLoggingState();
+      Storage.setRuntimeBaseDir(previousRuntimeBaseDir);
+      if (previousDebugLogFile === undefined) {
+        delete process.env['QWEN_DEBUG_LOG_FILE'];
+      } else {
+        process.env['QWEN_DEBUG_LOG_FILE'] = previousDebugLogFile;
+      }
+      openSpy.mockRestore();
+    }
   });
 });
 

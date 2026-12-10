@@ -199,6 +199,12 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   checkpoint 不能为后续重启提供脚本。文件系统无法验证身份时，读取和 claim
   一律 fail-closed，不信任该数据；这与没有 checkpoint 时的尽力可见性限制
   相同，不声称所有文件系统都支持身份安全重启。
+- 恢复用 journal 的 JSONL 读取保留原先 root/runDir 守卫、missing/unreadable
+  区分、replay 构造和容错恢复，但内容改为通过非阻塞 no-follow 打开，在
+  同一句柄上验证常规文件并读取。open 前发生换链会被拒绝；open 后替换同
+  名目录项不能把已持有句柄重定向到外部缓存结果或 replay 计数。close 拒绝
+  仅记录而不覆盖已加载 replay；不可读 journal 也不会因尽力恢复而被解释成
+  空 replay。
 - workflow 目录的 `readdir` 失败在 Daemon 决策点报告，目录与 errno 写入
   其既有日志。`listWorkflowSnapshotsInDirDetailed` 的可选原始错误回调会把
   实际列表读取失败与签名扫描失败接入同一个逐 poll 的 reporter。每个桥接

@@ -248,6 +248,14 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   interrupted checkpoint fail closed rather than trusting that data; this is
   the same best-effort visibility limit as storing no checkpoint, not a
   promise that every filesystem supports identity-safe resumption.
+- Recovery journal JSONL loading retains the existing root/run-directory
+  guards, missing/unreadable distinction, replay construction, and tolerant
+  recovery, but obtains its content through the same non-blocking no-follow,
+  regular-file-checked, same-handle read. A link swapped before open is
+  refused. Replacing the named entry after open cannot redirect the held
+  descriptor to foreign cached results or replay counters. A close rejection
+  is logged without replacing the loaded replay, and an unreadable journal is
+  never reinterpreted as an empty replay merely because recovery is best effort.
 - Workflow directory `readdir` failures are reported at the daemon decision
   point, with the directory and errno in its existing log. The optional
   raw-error callback of `listWorkflowSnapshotsInDirDetailed` forwards the

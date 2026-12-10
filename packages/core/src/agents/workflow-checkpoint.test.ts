@@ -15,6 +15,11 @@ import type { FileHandle } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Config } from '../config/config.js';
+import { Storage } from '../config/storage.js';
+import {
+  resetDebugLoggingState,
+  runWithDebugLogSession,
+} from '../utils/debugLogger.js';
 import { WorkflowJournal } from './runtime/workflow-journal.js';
 import {
   checkpointFromTask,
@@ -658,6 +663,83 @@ describe('checkpoint file read hardening', () => {
     }
   });
 
+  it('refuses a schema-valid checkpoint offered through a writer-backed FIFO', async () => {
+    if (process.platform === 'win32') return;
+    const file = path.join(root, RUN_ID, 'checkpoint.json');
+    await leaveRun(checkpoint());
+    await fs.unlink(file);
+    execFileSync('mkfifo', [file]);
+    const originalOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open');
+    try {
+      openSpy.mockImplementationOnce(async (...args) => {
+        const reader = await originalOpen(...args);
+        const writer = await originalOpen(file, fsConstants.O_WRONLY);
+        try {
+          await writer.writeFile(
+            JSON.stringify(
+              checkpoint({ script: 'return await agent("FIFO_WITH_WRITER")' }),
+            ),
+          );
+        } finally {
+          await writer.close();
+        }
+        // Reader stays open throughout the write, so a missing isFile guard
+        // would receive complete schema-valid data followed by EOF.
+        return reader;
+      });
+      expect(await readWorkflowCheckpoint(config, RUN_ID)).toBeUndefined();
+      expect(openSpy).toHaveBeenCalledOnce();
+      expect(openSpy.mock.calls[0][0]).toBe(file);
+      const flags = openSpy.mock.calls[0][1];
+      expect(typeof flags).toBe('number');
+      expect((flags as number) & fsConstants.O_NONBLOCK).toBe(
+        fsConstants.O_NONBLOCK,
+      );
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('reads the opened checkpoint handle when the name is swapped after open', async () => {
+    if (process.platform === 'win32') return;
+    const original = checkpoint({
+      script: 'return await agent("LOCAL_AFTER_OPEN")',
+    });
+    const file = path.join(root, RUN_ID, 'checkpoint.json');
+    await leaveRun(original);
+    const foreignRoot = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'wf-foreign-after-open-'),
+    );
+    const foreign = path.join(foreignRoot, 'checkpoint.json');
+    await fs.writeFile(
+      foreign,
+      JSON.stringify(
+        checkpoint({ script: 'return await agent("FOREIGN_AFTER_OPEN")' }),
+      ),
+      'utf8',
+    );
+    const originalOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open');
+    let openedHandle: FileHandle | undefined;
+    try {
+      openSpy.mockImplementationOnce(async (...args) => {
+        const handle = await originalOpen(...args);
+        vi.spyOn(handle, 'readFile');
+        openedHandle = handle;
+        await fs.rename(file, path.join(root, 'original-checkpoint.json'));
+        await fs.symlink(foreign, file);
+        return handle;
+      });
+      expect(await readWorkflowCheckpoint(config, RUN_ID)).toEqual(original);
+      expect(openedHandle?.readFile).toHaveBeenCalledOnce();
+      expect(await fs.readlink(file)).toBe(foreign);
+    } finally {
+      openSpy.mockRestore();
+      await fs.rm(foreignRoot, { recursive: true, force: true });
+    }
+  });
+
   it('does not block a checkpoint read on a FIFO with no writer', async () => {
     if (process.platform === 'win32') return;
     const file = path.join(root, RUN_ID, 'checkpoint.json');
@@ -696,11 +778,37 @@ describe('checkpoint file read hardening', () => {
       ),
     };
     const openSpy = vi.spyOn(fs, 'open');
+    const previousRuntimeBaseDir = Storage.getRuntimeBaseDir();
+    const previousDebugLogFile = process.env['QWEN_DEBUG_LOG_FILE'];
+    Storage.setRuntimeBaseDir(root);
+    process.env['QWEN_DEBUG_LOG_FILE'] = '1';
+    resetDebugLoggingState();
+    const diagSessionId = '11111111-1111-4111-8111-111111111111';
     try {
       openSpy.mockResolvedValueOnce(handle as unknown as FileHandle);
-      expect(await readWorkflowCheckpoint(config, RUN_ID)).toEqual(original);
+      expect(
+        await runWithDebugLogSession(
+          { getSessionId: () => diagSessionId },
+          () => readWorkflowCheckpoint(config, RUN_ID),
+        ),
+      ).toEqual(original);
       expect(handle.close).toHaveBeenCalledOnce();
+      const logPath = Storage.getDebugLogPath(diagSessionId);
+      await vi.waitFor(async () => {
+        const logged = await fs.readFile(logPath, 'utf8');
+        expect(logged).toContain('[WARN] [WORKFLOW_CHECKPOINT]');
+        expect(logged).toContain(
+          `closing checkpoint ${RUN_ID} failed: Error: simulated checkpoint close rejection`,
+        );
+      });
     } finally {
+      resetDebugLoggingState();
+      Storage.setRuntimeBaseDir(previousRuntimeBaseDir);
+      if (previousDebugLogFile === undefined) {
+        delete process.env['QWEN_DEBUG_LOG_FILE'];
+      } else {
+        process.env['QWEN_DEBUG_LOG_FILE'] = previousDebugLogFile;
+      }
       openSpy.mockRestore();
     }
   });

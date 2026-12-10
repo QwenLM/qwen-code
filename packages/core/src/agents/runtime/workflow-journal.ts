@@ -54,6 +54,7 @@ import {
   writeLine,
 } from '../../utils/jsonl-utils.js';
 import { renameWithRetry } from '../../utils/atomicFileWrite.js';
+import { openNoFollow } from '../../utils/no-follow-open.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { isSymlinkedRoot } from './workflow-saved.js';
 import type { WorkflowAgentOpts } from './workflow-sandbox.js';
@@ -320,7 +321,22 @@ export class WorkflowJournalWriteError extends Error {
 }
 
 async function readEntries(journalPath: string): Promise<JournalEntry[]> {
-  const contents = await fs.readFile(journalPath, 'utf8');
+  const handle = await openNoFollow(journalPath, { nonBlocking: true });
+  let contents: string;
+  try {
+    if (!(await handle.stat()).isFile()) {
+      throw new Error(`Workflow journal is not a regular file: ${journalPath}`);
+    }
+    contents = await handle.readFile('utf8');
+  } finally {
+    try {
+      await handle.close();
+    } catch (closeError) {
+      debugLogger.warn(
+        `closing workflow journal ${journalPath} failed: ${closeError}`,
+      );
+    }
+  }
   const entries: JournalEntry[] = [];
   for (const line of contents.split('\n')) {
     if (!line.trim()) continue;
