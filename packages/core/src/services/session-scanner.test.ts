@@ -310,46 +310,19 @@ describe('session-scanner helper resolution', () => {
         path.dirname(fileURLToPath(import.meta.url)),
         '../../vendor/session-scan',
       );
-      const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-      const files: string[] = ['Cargo.toml', 'Cargo.lock'];
-      for (const manifest of files) {
-        const mst = fs.lstatSync(path.join(crateDir, manifest));
-        expect(mst.isSymbolicLink()).toBe(false);
-        expect(mst.isFile()).toBe(true);
-      }
-      const srcRoot = path.join(crateDir, 'src');
-      const srcRootSt = fs.lstatSync(srcRoot);
-      expect(srcRootSt.isSymbolicLink()).toBe(false);
-      expect(srcRootSt.isDirectory()).toBe(true);
-      const walk = (absDir: string, relDir: string) => {
-        for (const entry of fs.readdirSync(absDir).sort(cmp)) {
-          const absPath = path.join(absDir, entry);
-          const relPath = `${relDir}/${entry}`;
-          const st = fs.lstatSync(absPath);
-          expect(st.isSymbolicLink()).toBe(false);
-          if (st.isDirectory()) {
-            walk(absPath, relPath);
-          } else if (st.isFile() && entry.endsWith('.rs')) {
-            files.push(relPath);
-          }
-        }
-      };
-      walk(srcRoot, 'src');
-      files.sort(cmp);
-      expect(files).toContain('src/main.rs');
-      expect(files.filter((f) => f.endsWith('.rs')).length).toBeGreaterThan(1);
-
-      const hash = createHash('sha256');
-      for (const relPath of files) {
-        const content = fs.readFileSync(path.join(crateDir, relPath));
-        hash.update(relPath, 'utf8');
-        hash.update('\0');
-        hash.update(String(content.byteLength), 'utf8');
-        hash.update('\0');
-        hash.update(content);
-        hash.update('\0');
-      }
-      const expectedSha = hash.digest('hex');
+      // Ask the build script rather than re-deriving the recipe here: it owns
+      // the framing and the exclusion of trailing test modules, and a second
+      // copy is exactly how the two would drift apart.
+      const repoRoot = path.resolve(crateDir, '../../../..');
+      const expectedSha = execFileSync(
+        process.execPath,
+        [
+          path.join(repoRoot, 'scripts/build_session_scan.mjs'),
+          '--print-source-sha256',
+        ],
+        { cwd: repoRoot, encoding: 'utf8' },
+      ).trim();
+      expect(expectedSha).toMatch(/^[0-9a-f]{64}$/);
       const stampedSha = execFileSync(binary, ['--source-sha256'], {
         encoding: 'utf8',
       }).trim();

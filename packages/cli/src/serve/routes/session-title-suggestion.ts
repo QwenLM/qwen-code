@@ -27,15 +27,17 @@ import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParamAsync,
   sendGenerationClosedError,
-  sendUntrustedWorkspaceResponse,
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
 import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
-import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
-import { requirePrimarySessionRuntime } from './session-runtime.js';
+import {
+  sendAmbiguousSessionOwnerResponse,
+  sendSessionWorkspaceConflictResponse,
+} from './session-routing-errors.js';
+import { requireSessionRuntime } from './session-runtime.js';
 
 export interface SessionTitleSuggestionRouteDeps {
   workspaceRegistry: WorkspaceRegistry;
@@ -49,64 +51,6 @@ function sendInvalidSessionId(res: Response): void {
   res.status(400).json({
     error: '`sessionId` must be a valid session id',
     code: 'invalid_session_id',
-  });
-}
-
-function sendAmbiguousOwner(
-  res: Response,
-  route: string,
-  sessionId: string,
-  runtimes: readonly WorkspaceRuntime[],
-  daemonLog?: DaemonLogger,
-): void {
-  const workspaceIds = runtimes.map((runtime) => runtime.workspaceId);
-  daemonLog?.warn('session routing failed', {
-    route,
-    resolutionKind: 'ambiguous',
-    sessionId,
-    workspaceIds,
-  });
-  res.status(500).json({
-    error: `Session owner is ambiguous for "${sessionId}"`,
-    code: 'ambiguous_session_owner',
-    sessionId,
-    route,
-    ...(runtimes.every((runtime) => !isInternalWorkspaceRuntime(runtime))
-      ? { workspaceIds }
-      : {}),
-  });
-}
-
-function sendWorkspaceConflict(
-  res: Response,
-  route: string,
-  sessionId: string,
-  runtime: WorkspaceRuntime,
-  liveRuntime: WorkspaceRuntime,
-  daemonLog?: DaemonLogger,
-): void {
-  daemonLog?.warn('session routing failed', {
-    route,
-    resolutionKind: 'workspace_conflict',
-    sessionId,
-    workspaceId: runtime.workspaceId,
-    workspaceCwd: runtime.workspaceCwd,
-    liveWorkspaceId: liveRuntime.workspaceId,
-    liveWorkspaceCwd: liveRuntime.workspaceCwd,
-  });
-  res.status(409).json({
-    error: `Session "${sessionId}" is already live or restoring in another workspace runtime.`,
-    code: 'session_workspace_conflict',
-    sessionId,
-    ...(!isInternalWorkspaceRuntime(runtime) &&
-    !isInternalWorkspaceRuntime(liveRuntime)
-      ? {
-          workspaceId: runtime.workspaceId,
-          workspaceCwd: runtime.workspaceCwd,
-          liveWorkspaceId: liveRuntime.workspaceId,
-          liveWorkspaceCwd: liveRuntime.workspaceCwd,
-        }
-      : {}),
   });
 }
 
@@ -243,41 +187,14 @@ export function registerSessionTitleSuggestionRoutes(
       const clientId = parseClientIdHeader(req, res);
       if (clientId === null) return;
 
-      let runtime: WorkspaceRuntime | undefined;
-      if (workspaceRegistry.listAllEntries().length === 1) {
-        runtime = requirePrimarySessionRuntime(workspaceRegistry, res);
-      } else {
-        const resolution = workspaceRegistry.resolveLiveSessionOwner(sessionId);
-        if (resolution.kind === 'unavailable') {
-          sendWorkspaceRuntimeUnavailable(res);
-          return;
-        }
-        if (resolution.kind === 'ambiguous') {
-          sendAmbiguousOwner(
-            res,
-            route,
-            sessionId,
-            resolution.runtimes,
-            daemonLog,
-          );
-          return;
-        }
-        if (resolution.kind === 'found') {
-          const owner = resolution.runtime;
-          setDaemonTelemetryWorkspace(res, owner.workspaceCwd);
-          if (!owner.primary && !owner.trusted) {
-            sendUntrustedWorkspaceResponse(res, {
-              sessionId,
-              workspaceCwd: owner.workspaceCwd,
-              workspaceId: owner.workspaceId,
-            });
-            return;
-          }
-          runtime = owner;
-        } else {
-          runtime = requirePrimarySessionRuntime(workspaceRegistry, res);
-        }
-      }
+      const runtime = requireSessionRuntime({
+        sessionId,
+        route,
+        res,
+        workspaceRegistry,
+        daemonLog,
+        allowPersistedPrimaryFallback: true,
+      });
       if (!runtime) return;
 
       await executeSuggestion(runtime, sessionId, clientId, res, route);
@@ -306,7 +223,7 @@ export function registerSessionTitleSuggestionRoutes(
         return;
       }
       if (liveOwner.kind === 'ambiguous') {
-        sendAmbiguousOwner(
+        sendAmbiguousSessionOwnerResponse(
           res,
           route,
           sessionId,
@@ -319,7 +236,7 @@ export function registerSessionTitleSuggestionRoutes(
         liveOwner.kind === 'found' &&
         liveOwner.runtime.workspaceId !== runtime.workspaceId
       ) {
-        sendWorkspaceConflict(
+        sendSessionWorkspaceConflictResponse(
           res,
           route,
           sessionId,

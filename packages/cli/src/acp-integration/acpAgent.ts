@@ -374,7 +374,10 @@ import {
 import { Session, registerCreateSubSessionTool } from './session/Session.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
 import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
-import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import {
+  copyModelPreferences,
+  getModelPreferenceKey,
+} from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { applyRestoredSessionApprovalMode } from './session-approval-mode-persistence.js';
 import { HistoryReplayer } from './session/history-replayer.js';
 import { renderPreparedGoalUpdate } from './session/recovered-goal-update.js';
@@ -4191,6 +4194,10 @@ class QwenAgent implements Agent {
     string,
     AbortController
   >();
+  private readonly sessionTitleSuggestionControllers = new Map<
+    string,
+    AbortController
+  >();
   private readonly transcriptReplayConfigCache = new Map<
     string,
     TranscriptReplayConfigCacheEntry
@@ -4418,6 +4425,10 @@ class QwenAgent implements Agent {
       controller.abort();
     }
     this.workspaceGenerationControllers.clear();
+    for (const controller of this.sessionTitleSuggestionControllers.values()) {
+      controller.abort();
+    }
+    this.sessionTitleSuggestionControllers.clear();
 
     const configs = new Set<Config>([this.config, ...this.initializingConfigs]);
     for (const session of this.sessions.values()) {
@@ -5711,6 +5722,10 @@ class QwenAgent implements Agent {
       controller.abort();
     }
     this.workspaceGenerationControllers.clear();
+    for (const controller of this.sessionTitleSuggestionControllers.values()) {
+      controller.abort();
+    }
+    this.sessionTitleSuggestionControllers.clear();
     // After the aborts, so a slow inbox drain cannot keep a running turn
     // executing tools after the client is gone; ahead of the record
     // teardown below, because the close's address clear is a patch the
@@ -9298,12 +9313,21 @@ class QwenAgent implements Agent {
 
   private buildWorkspaceProvidersStatus(
     config: Config,
+    workspaceModelPreferences: boolean,
   ): ServeWorkspaceProvidersStatus {
     try {
       const workspaceCwd = liveWorkspaceCwd(config);
       // Sole caller passes the daemon-level config, so both coordinates would
       // be the same directory: the guard could never take its foreign branch.
       const settings = loadSettingsCached(workspaceCwd);
+      const preferences =
+        workspaceModelPreferences &&
+        settings.isTrusted &&
+        this.isTrustedManagedParent() &&
+        !this.conversationsRuntimeProvenance &&
+        this.hostExecutionEngine !== 'managed'
+          ? settings.merged.model?.preferences
+          : undefined;
       const currentAuthType = config.getAuthType?.();
       const activeRuntimeSnapshot = config.getActiveRuntimeModelSnapshot?.();
       const currentModelId = activeRuntimeSnapshot
@@ -9382,6 +9406,16 @@ class QwenAgent implements Agent {
           reasoningSnapshot,
           reasoningRouteBaseUrl: model.registryBaseUrl ?? null,
         };
+        const savedReasoning =
+          model.authType === AuthType.QWEN_SUBSCRIPTION && !model.visionOnly
+            ? preferences?.[
+                getModelPreferenceKey(
+                  authType,
+                  model.id,
+                  QWEN_SUBSCRIPTION_BASE_URL,
+                )
+              ]?.reasoning
+            : undefined;
         const configOptions = model.isRuntimeModel
           ? undefined
           : buildModelReasoningRoutePreview(
@@ -9389,7 +9423,7 @@ class QwenAgent implements Agent {
               resolveReasoningForModel(undefined, generation),
               settings.merged.model?.reasoningEffort,
               modelId.startsWith(ACP_ROUTE_ID_PREFIX),
-              undefined,
+              savedReasoning,
               model.thinkingStrength,
             );
         const providerModel: ServeWorkspaceProviderModel = {
@@ -11235,6 +11269,7 @@ class QwenAgent implements Agent {
       case SERVE_STATUS_EXT_METHODS.workspaceProviders:
         return this.buildWorkspaceProvidersStatus(
           this.config,
+          params['workspaceModelPreferences'] === true,
         ) as unknown as Record<string, unknown>;
       case SERVE_STATUS_EXT_METHODS.workspacePreflight:
         return (await this.buildAcpPreflightCells(
@@ -14510,7 +14545,7 @@ class QwenAgent implements Agent {
           {
             workspaceConfig: this.config,
             hostExecutionEngine: this.hostExecutionEngine,
-            controllers: this.workspaceGenerationControllers,
+            controllers: this.sessionTitleSuggestionControllers,
             getLiveSession: (id) => this.sessions.get(id),
             runWithPinnedRuntimeBaseDir: (targetCwd, fn) =>
               this.runWithPinnedRuntimeBaseDirForRequest(targetCwd, fn),
@@ -14520,7 +14555,7 @@ class QwenAgent implements Agent {
       }
       case SERVE_CONTROL_EXT_METHODS.sessionTitleSuggestCancel: {
         return cancelSessionTitleSuggestion(
-          this.workspaceGenerationControllers,
+          this.sessionTitleSuggestionControllers,
           params,
         );
       }

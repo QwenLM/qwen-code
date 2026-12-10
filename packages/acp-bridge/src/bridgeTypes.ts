@@ -2842,7 +2842,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * Returns `idle()` when no child is running. Used by DaemonWorkspaceService
    * to forward status methods without coupling to their concrete shapes.
    */
-  queryWorkspaceStatus<T>(method: string, idle: () => T): Promise<T>;
+  queryWorkspaceStatus<T>(
+    method: string,
+    idle: () => T,
+    params?: Record<string, unknown>,
+  ): Promise<T>;
 
   /**
    * Generic workspace command invocation delegated through the live ACP

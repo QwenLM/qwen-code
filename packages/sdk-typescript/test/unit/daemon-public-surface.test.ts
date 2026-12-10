@@ -161,6 +161,9 @@ import type {
   DaemonStatusReportLevel,
   DaemonStatusReportSection,
   DaemonStatusReportSession,
+  DaemonDiskSpaceLevel,
+  DaemonDiskSpaceMountSnapshot,
+  DaemonDiskSpaceSnapshot,
   DaemonStreamErrorData,
   DaemonStreamErrorEvent,
   DaemonStreamLifecycleEvent,
@@ -1138,6 +1141,18 @@ it('mirrors runtime.loadAdmission and runtime.metrics.slowRoutes as additive opt
         lastSeenAtMs: number;
       }>
     | undefined
+  >();
+});
+
+it('mirrors runtime.diskSpace as an additive optional member', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['diskSpace']>().toEqualTypeOf<
+    DaemonDiskSpaceSnapshot | undefined
+  >();
+  expectTypeOf<
+    DaemonDiskSpaceSnapshot['level']
+  >().toEqualTypeOf<DaemonDiskSpaceLevel>();
+  expectTypeOf<DaemonDiskSpaceSnapshot['mounts']>().toEqualTypeOf<
+    readonly DaemonDiskSpaceMountSnapshot[]
   >();
 });
 

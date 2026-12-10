@@ -22,7 +22,6 @@ export async function postDaemonJsonNoTimeout<T>(
   path: string,
   label: string,
   opts?: DaemonSessionTitleSuggestionOptions,
-  body: unknown = {},
 ): Promise<T> {
   const res = await ctx.fetch(`${ctx.baseUrl}${path}`, {
     method: 'POST',
@@ -30,7 +29,7 @@ export async function postDaemonJsonNoTimeout<T>(
       { 'Content-Type': 'application/json' },
       opts?.clientId,
     ),
-    body: JSON.stringify(body),
+    body: '{}',
     ...(opts?.signal ? { signal: opts.signal } : {}),
   });
   if (!res.ok) throw await ctx.failOnError(res, label);

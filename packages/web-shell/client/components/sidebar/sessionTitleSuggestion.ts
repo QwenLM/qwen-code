@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useCallback } from 'react';
 import type {
   DaemonCapabilities,
   DaemonClient,
@@ -69,4 +70,25 @@ export function createSidebarSessionTitleSuggester(
           .workspaceByCwd(workspaceCwd!)
           .suggestSessionTitle(session.sessionId, { signal })
       : client.suggestSessionTitle(session.sessionId, { signal });
+}
+
+export function useSidebarSessionTitleSuggester(
+  client: Pick<
+    DaemonClient,
+    'suggestSessionTitle' | 'suggestStandaloneSessionTitle' | 'workspaceByCwd'
+  >,
+  capabilities: Pick<DaemonCapabilities, 'features'> | null | undefined,
+  getSessionWorkspaceCwd: (session: DaemonSessionSummary) => string | undefined,
+) {
+  return useCallback(
+    (target: DaemonSessionSummary, isStandalone?: boolean) =>
+      createSidebarSessionTitleSuggester(
+        client,
+        capabilities,
+        target,
+        getSessionWorkspaceCwd(target),
+        isStandalone,
+      ),
+    [client, capabilities, getSessionWorkspaceCwd],
+  );
 }

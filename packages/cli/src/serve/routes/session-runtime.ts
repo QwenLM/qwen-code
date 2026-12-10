@@ -4,19 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Application, Response } from 'express';
+import type { Response } from 'express';
 import type { DaemonLogger } from '../daemon-logger.js';
-import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
-import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import {
   sendUntrustedWorkspaceResponse,
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
 import { setDaemonTelemetryWorkspace } from '../server/telemetry.js';
+import { sendAmbiguousSessionOwnerResponse } from './session-routing-errors.js';
 
 export function requirePrimarySessionRuntime(
   workspaceRegistry: WorkspaceRegistry,
@@ -39,6 +38,12 @@ export function requireSessionRuntime(opts: {
   workspaceRegistry: WorkspaceRegistry;
   daemonLog?: DaemonLogger;
   details?: Record<string, unknown>;
+  /**
+   * When the session is not live in any workspace, fall back to the primary
+   * runtime so the caller can inspect persisted active/archived storage.
+   * Defaults to false (strict live lookup returns 404).
+   */
+  allowPersistedPrimaryFallback?: boolean;
 }): WorkspaceRuntime | undefined {
   const {
     sessionId,
@@ -47,6 +52,7 @@ export function requireSessionRuntime(opts: {
     workspaceRegistry,
     daemonLog,
     details = {},
+    allowPersistedPrimaryFallback = false,
   } = opts;
   if (workspaceRegistry.listAllEntries().length === 1) {
     return requirePrimarySessionRuntime(workspaceRegistry, res);
@@ -87,6 +93,7 @@ export function requireSessionRuntime(opts: {
 
   if (resolution.kind === 'not_found') {
     if (
+      allowPersistedPrimaryFallback ||
       workspaceRegistry.primaryEntry.state !== 'active' ||
       !workspaceRegistry.primaryEntry.current
     ) {
@@ -106,50 +113,12 @@ export function requireSessionRuntime(opts: {
     return undefined;
   }
 
-  const workspaceIds = resolution.runtimes.map(
-    (runtime) => runtime.workspaceId,
+  sendAmbiguousSessionOwnerResponse(
+    res,
+    route,
+    sessionId,
+    resolution.runtimes,
+    daemonLog,
   );
-  daemonLog?.warn('session routing failed', {
-    route,
-    resolutionKind: 'ambiguous',
-    sessionId,
-    workspaceIds,
-    ...details,
-  });
-  res.status(500).json({
-    error: `Session owner is ambiguous for "${sessionId}"`,
-    code: 'ambiguous_session_owner',
-    sessionId,
-    route,
-    ...(resolution.runtimes.every(
-      (runtime) => !isInternalWorkspaceRuntime(runtime),
-    )
-      ? { workspaceIds }
-      : {}),
-  });
   return undefined;
-}
-
-export function attachSessionRouteLocals(
-  app: Application,
-  requestedSessionIdAdmission: RequestedSessionIdAdmission,
-  liveConversationWorkspace?: {
-    materializeConversationDirectory(sessionId: string): Promise<string>;
-  },
-): void {
-  const locals = app.locals as {
-    requestedSessionIdAdmission?: RequestedSessionIdAdmission;
-    materializeLiveConversationDirectory?: (
-      sessionId: string,
-    ) => Promise<string>;
-  };
-  // The PR watch's in-process wake shares this instance with the routes: a
-  // second tracker would not see these reservations and could restore over one.
-  locals.requestedSessionIdAdmission = requestedSessionIdAdmission;
-  // Same reason: a live-conversation restore throws without this, so the wake
-  // would report every session in such a workspace unavailable.
-  if (liveConversationWorkspace) {
-    locals.materializeLiveConversationDirectory = (sessionId: string) =>
-      liveConversationWorkspace.materializeConversationDirectory(sessionId);
-  }
 }

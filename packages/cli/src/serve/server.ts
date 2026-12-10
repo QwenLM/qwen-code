@@ -178,7 +178,6 @@ import {
 } from './server/worktree-root.js';
 import { registerSessionCatalogRoutes } from './routes/session-catalog.js';
 import { registerSessionTitleSuggestionRoutes } from './routes/session-title-suggestion.js';
-import { attachSessionRouteLocals } from './routes/session-runtime.js';
 import { registerSessionPrBackfillRoutes } from './routes/session-pr-backfill.js';
 import { registerSessionPrBindingsRoutes } from './routes/session-pr-bindings.js';
 import { registerSessionPostedCommentsRoutes } from './routes/session-posted-comments.js';
@@ -186,6 +185,7 @@ import { registerStandaloneSessionRoutes } from './routes/standalone-sessions.js
 import {
   createRequestedSessionIdAdmission,
   requestedSessionIdPersistenceExists,
+  type RequestedSessionIdAdmission,
 } from './session-id-admission.js';
 import { sessionAttachmentsRoots } from './session-attachments-root.js';
 import {
@@ -305,11 +305,9 @@ import {
   type TotalSessionAdmissionSnapshot,
 } from './total-session-admission.js';
 import {
-  createLoadAdmissionMonitor,
-  DISABLED_LOAD_ADMISSION_SNAPSHOT,
-  type LoadAdmissionMonitor,
-  type LoadAdmissionSnapshot,
-} from './load-admission.js';
+  createServeHealthMonitors,
+  type ServeHealthMonitorDeps,
+} from './server/health-monitors.js';
 import {
   sendBridgeError as sendBridgeErrorResponse,
   sendPermissionVoteError as sendPermissionVoteErrorResponse,
@@ -624,16 +622,11 @@ function getRuntimeEffectiveEnv(
   return metadata.effectiveEnv ?? {};
 }
 
-export interface ServeAppDeps {
+export interface ServeAppDeps extends ServeHealthMonitorDeps {
   managedLocalWeb?: ManagedLocalWebOptions;
   restartForUpdate?: (launcher: string) => Promise<void>;
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
   bridge?: AcpSessionBridge;
-  /**
-   * Load-monitor factory; tests inject a stub so constructing an app does
-   * not leak a real host sampler (histogram + interval) per test app.
-   */
-  createLoadAdmissionMonitor?: () => LoadAdmissionMonitor;
   /**
    * Enables resident management of scheduled-task-owned sessions: a periodic
    * keepalive (so their schedulers aren't idle-reaped) and a boot-time
@@ -760,7 +753,6 @@ export interface ServeAppDeps {
   /** Top recent slow HTTP routes for overload diagnostics. */
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
-  getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   managedChildProcesses?: {
     registry: ProcessRegistry;
@@ -1543,18 +1535,21 @@ export function createServeApp(
   const managedLocalJava = deps.managedLocalWeb
     ? parseManagedLocalJavaUrl(deps.managedLocalWeb.javaUrl)
     : undefined;
-  const loadAdmissionMonitor =
-    !deps.bridge && !injectedWorkspaceRegistry && opts.loadAdmission !== false
-      ? (deps.createLoadAdmissionMonitor ?? createLoadAdmissionMonitor)()
-      : undefined;
+  const healthMonitors = createServeHealthMonitors(
+    !deps.bridge && !injectedWorkspaceRegistry,
+    opts.loadAdmission !== false,
+    deps,
+    app.locals,
+    boundWorkspace,
+  );
   const totalSessionAdmission =
     !deps.bridge && !injectedWorkspaceRegistry
       ? createTotalSessionAdmissionController({
           maxTotalSessions: opts.maxTotalSessions,
           getBridges: () =>
             defaultBridgeForAdmission ? [defaultBridgeForAdmission] : [],
-          ...(loadAdmissionMonitor
-            ? { loadAdmission: loadAdmissionMonitor }
+          ...(healthMonitors.loadAdmission
+            ? { loadAdmission: healthMonitors.loadAdmission }
             : {}),
         })
       : undefined;
@@ -1682,7 +1677,7 @@ export function createServeApp(
         clientMcpSender: clientMcpSenderRegistry.lookup,
       });
   } catch (error) {
-    loadAdmissionMonitor?.dispose();
+    healthMonitors.dispose();
     throw error;
   }
   if (!injectedWorkspaceRegistry && !deps.bridge) {
@@ -3103,10 +3098,8 @@ export function createServeApp(
     getSlowRoutes: deps.getSlowRoutes,
     getTotalSessionAdmissionSnapshot:
       deps.getTotalSessionAdmissionSnapshot ?? totalSessionAdmission?.snapshot,
-    getLoadAdmissionSnapshot:
-      deps.getLoadAdmissionSnapshot ??
-      (() =>
-        loadAdmissionMonitor?.snapshot() ?? DISABLED_LOAD_ADMISSION_SNAPSHOT),
+    getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+    getDiskSpaceSnapshot: healthMonitors.getDiskSpaceSnapshot,
     getChildHeapPolicySnapshot: deps.managedChildProcesses
       ? () => deps.managedChildProcesses!.policy.snapshot()
       : deps.getChildHeapPolicySnapshot,
@@ -3968,10 +3961,7 @@ export function createServeApp(
     },
     mutate,
     sendBridgeError,
-    getLoadAdmissionSnapshot:
-      deps.getLoadAdmissionSnapshot ??
-      (() =>
-        loadAdmissionMonitor?.snapshot() ?? DISABLED_LOAD_ADMISSION_SNAPSHOT),
+    getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
     daemonLog,
     sseAdmissionCaps,
     channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,
@@ -3994,11 +3984,27 @@ export function createServeApp(
         }
       : {}),
   });
-  attachSessionRouteLocals(
-    app,
-    requestedSessionIdAdmission,
-    liveConversationWorkspaceForRoutes,
-  );
+  // The PR watch's in-process wake shares this instance with the routes: a
+  // second tracker would not see these reservations and could restore over one.
+  (
+    app.locals as {
+      requestedSessionIdAdmission?: RequestedSessionIdAdmission;
+    }
+  ).requestedSessionIdAdmission = requestedSessionIdAdmission;
+  // Same reason: a live-conversation restore throws without this, so the wake
+  // would report every session in such a workspace unavailable.
+  if (liveConversationWorkspaceForRoutes) {
+    (
+      app.locals as {
+        materializeLiveConversationDirectory?: (
+          sessionId: string,
+        ) => Promise<string>;
+      }
+    ).materializeLiveConversationDirectory = (sessionId: string) =>
+      liveConversationWorkspaceForRoutes.materializeConversationDirectory(
+        sessionId,
+      );
+  }
   registerSessionTitleSuggestionRoutes(app, {
     workspaceRegistry,
     archiveCoordinator,
@@ -4883,10 +4889,9 @@ export function createServeApp(
     ]);
   };
   serveAppLifecycle.addAppDrain(disposeSkillsConfigStatus);
-  if (loadAdmissionMonitor) {
-    const monitor = loadAdmissionMonitor;
+  if (healthMonitors.loadAdmission || healthMonitors.diskSpace) {
     serveAppLifecycle.addAppDrain(async () => {
-      monitor.dispose();
+      healthMonitors.dispose();
     });
   }
   if (drainHostedHarness) {
