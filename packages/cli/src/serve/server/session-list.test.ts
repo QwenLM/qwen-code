@@ -4,11 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawn as nodeSpawn } from 'node:child_process';
+import * as crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  hasRustPromptTimeScanHelper,
+  resetSessionPromptTimeScannerCacheForTesting,
+  setSessionPromptTimeScanSpawnForTesting,
+  type SessionPromptTimeScanSpawn,
+} from '@qwen-code/qwen-code-core/services/session-prompt-time-scanner.js';
+import { buildPromptUuidBloom } from '@qwen-code/qwen-code-core/services/session-prompt-time-sidecar.js';
+import { resolveSessionScanner } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import {
   SessionOrganizationService,
   GROUP_COLOR_OPTIONS,
@@ -300,6 +312,176 @@ describe('merged session catalog pagination', () => {
     },
   );
 
+  it.each([undefined, 'organized'] as const)(
+    'sorts and pages by persisted recency independently of activity (%s)',
+    async (view) => {
+      for (let index = 0; index < 4; index++) await persist(summary(index));
+      const times = [4, 1, 3, 2];
+      const read = vi
+        .spyOn(SessionService.prototype, 'getSessionRecencyAt')
+        .mockImplementation(
+          async (id) => summary(times[Number(id.slice(-1))]!).createdAt,
+        );
+      const { bridge } = bridgeFor([
+        { ...summary(1), updatedAt: summary(20).createdAt },
+      ]);
+      const options = {
+        size: 2,
+        sortBy: 'recencyAt' as const,
+        ...(view ? { view } : {}),
+      };
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        options,
+        { runtimeBaseDir, paginateMerged: true },
+      );
+      expect(first.sessions.map((row) => row.sessionId)).toEqual([
+        summary(0).sessionId,
+        summary(2).sessionId,
+      ]);
+      expect(read).toHaveBeenCalledTimes(4);
+      const second = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { ...options, cursor: first.nextCursor },
+        { runtimeBaseDir, paginateMerged: true },
+      );
+      expect(second.sessions.map((row) => row.sessionId)).toEqual([
+        summary(3).sessionId,
+        summary(1).sessionId,
+      ]);
+      await expect(
+        listWorkspaceSessionsForResponse(
+          bridge,
+          workspaceCwd,
+          { ...options, sortBy: 'updatedAt', cursor: first.nextCursor },
+          { runtimeBaseDir, paginateMerged: true },
+        ),
+      ).rejects.toThrow();
+      const defaultPage = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { size: 4 },
+        { runtimeBaseDir, paginateMerged: true },
+      );
+      expect(defaultPage.sessions[0]?.sessionId).toBe(summary(1).sessionId);
+    },
+  );
+
+  it.each([undefined, 'organized'] as const)(
+    'does not repeat a recency-promoted row after its live instance closes (%s)',
+    async (view) => {
+      for (let index = 0; index < 4; index++) await persist(summary(index));
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionRecencyAt',
+      ).mockImplementation(
+        async (id) => summary(Number(id.slice(-1))).createdAt,
+      );
+      const { bridge, list } = bridgeFor([
+        { ...summary(0), recencyAt: summary(10).createdAt },
+      ]);
+      const options = {
+        size: 2,
+        sortBy: 'recencyAt' as const,
+        ...(view ? { view } : {}),
+      };
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        options,
+        { runtimeBaseDir, paginateMerged: true },
+      );
+      expect(first.sessions.map((row) => row.sessionId)).toEqual(
+        [0, 3].map((index) => summary(index).sessionId),
+      );
+      list.mockReturnValue([]);
+      const second = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { ...options, cursor: first.nextCursor },
+        { runtimeBaseDir, paginateMerged: true },
+      );
+      expect(second.sessions.map((row) => row.sessionId)).toEqual(
+        [2, 1].map((index) => summary(index).sessionId),
+      );
+      expect(second.nextCursor).toBeUndefined();
+    },
+  );
+
+  it('keeps recency across internal transcript writes and a cold catalog reload', async () => {
+    const session = summary(1);
+    await persist(session);
+    const { bridge } = bridgeFor([]);
+    const options = { size: 10, sortBy: 'recencyAt' as const };
+    const first = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      options,
+      { runtimeBaseDir },
+    );
+    const file = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+      `${session.sessionId}.jsonl`,
+    );
+    await fs.appendFile(
+      file,
+      JSON.stringify({
+        type: 'system',
+        subtype: 'turn_attempt',
+        sessionId: session.sessionId,
+        timestamp: summary(30).createdAt,
+      }) + '\n',
+    );
+    await fs.utimes(
+      file,
+      new Date(summary(30).createdAt),
+      new Date(summary(30).createdAt),
+    );
+    clearPersistedSessionListCacheForTest();
+    const second = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      options,
+      { runtimeBaseDir },
+    );
+    expect(first.sessions[0]?.recencyAt).toBe(session.createdAt);
+    expect(second.sessions[0]?.recencyAt).toBe(session.createdAt);
+    expect(second.sessions[0]?.updatedAt).not.toBe(
+      first.sessions[0]?.updatedAt,
+    );
+  });
+
+  it('uses live recency for ordering and forbids writes on read-only runtimes', async () => {
+    const rows = [summary(1), summary(2)];
+    await Promise.all(rows.map((row) => persist(row)));
+    const read = vi
+      .spyOn(SessionService.prototype, 'getSessionRecencyAt')
+      .mockImplementation(
+        async (id) => rows.find((row) => row.sessionId === id)?.createdAt,
+      );
+    const { bridge } = bridgeFor([
+      { ...rows[0]!, recencyAt: summary(10).createdAt },
+    ]);
+    const page = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { sortBy: 'recencyAt' },
+      { runtimeBaseDir, allowSidecarWrite: false },
+    );
+    expect(page.sessions[0]?.sessionId).toBe(rows[0]!.sessionId);
+    expect(page.sessions[0]?.recencyAt).toBe(summary(10).createdAt);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(
+      read.mock.calls.every(
+        ([, state, options]) =>
+          state === 'active' && options?.allowSidecarWrite === false,
+      ),
+    ).toBe(true);
+  });
+
   it('keeps prompt-time reads O(1) above the legacy 256 MiB limit', async () => {
     const session = summary(0);
     await persist(session);
@@ -404,7 +586,10 @@ describe('merged session catalog pagination', () => {
     expect(page.sessions[0]?.sessionId).toBe(summary(0).sessionId);
     expect(page.sessions[0]?.lastUserPromptAt).toBe(summary(0).createdAt);
     expect(page.sessions[0]?.updatedAt).toBe(summary(10).createdAt);
-    expect(read.mock.calls).toEqual([[summary(0).sessionId, 'active']]);
+    expect(read.mock.calls).toEqual([
+      [summary(0).sessionId, 'active'],
+      [summary(0).sessionId, 'active', { allowSidecarWrite: true }],
+    ]);
   });
 
   it('rejects a cross-sort cursor before reading any transcript', async () => {
@@ -2437,7 +2622,15 @@ describe('worktree sidecar enrichment (R3-1)', () => {
         { runtimeBaseDir },
       );
       expect(first.sessions.map((s) => s.sessionId)).toEqual([idB, idA]);
-      expect(promptSpy).toHaveBeenCalledTimes(2);
+      expect(promptSpy).toHaveBeenCalledTimes(4);
+      for (const id of [idA, idB]) {
+        expect(promptSpy).toHaveBeenCalledWith(id, 'active', {
+          preferCache: true,
+        });
+        expect(promptSpy).toHaveBeenCalledWith(id, 'active', {
+          allowSidecarWrite: true,
+        });
+      }
 
       // Warm repeat must not call getLastUserPromptAt again for cold sessions.
       promptSpy.mockClear();
@@ -3703,4 +3896,331 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       abortHarness.abortOnRead = 2;
     }
   });
+  it('batches cold sortBy=lastUserPromptAt enrichment into a single Rust helper spawn and matches JS order', async () => {
+    const hasHelper = Boolean(resolveSessionScanner());
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    const fixtures = [
+      {
+        sid: '00000000-0000-4000-8000-000000000961',
+        ts: '2026-06-01T01:00:00.000Z',
+        mtime: new Date('2026-06-01T05:00:00.000Z'),
+      },
+      {
+        sid: '00000000-0000-4000-8000-000000000962',
+        ts: '2026-06-01T03:00:00.000Z',
+        mtime: new Date('2026-06-01T04:00:00.000Z'),
+      },
+      {
+        sid: '00000000-0000-4000-8000-000000000963',
+        ts: '2026-06-01T02:00:00.000Z',
+        mtime: new Date('2026-06-01T06:00:00.000Z'),
+      },
+    ];
+    for (const f of fixtures) {
+      const fp = path.join(chats, `${f.sid}.jsonl`);
+      await fs.writeFile(
+        fp,
+        `${JSON.stringify({
+          uuid: `u-${f.sid}`,
+          parentUuid: null,
+          sessionId: f.sid,
+          timestamp: f.ts,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `Prompt ${f.sid}` }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      await fs.utimes(fp, f.mtime, f.mtime);
+    }
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+
+    const prevMinFiles = process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'];
+    const prevMinBytes = process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+    const prevDisable = process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+    let spawnCount = 0;
+    const nativeOkKeys = new Set<string>();
+    try {
+      // JS baseline (without persisting sidecars so the Rust arm runs cold)
+      process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = '1';
+      const jsRes = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { sortBy: 'lastUserPromptAt', size: 20 },
+        { runtimeBaseDir, allowSidecarWrite: false },
+      );
+
+      // Rust batched fast track (single spawn for all 3 cold sessions)
+      delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+      process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = '2';
+      process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+      resetSessionTranscriptIndexCacheForTest();
+      clearPersistedSessionListCacheForTest();
+      resetSessionPromptTimeScannerCacheForTesting();
+      setSessionPromptTimeScanSpawnForTesting(((
+        ...args: Parameters<typeof nodeSpawn>
+      ) => {
+        spawnCount += 1;
+        const child = nodeSpawn(...args);
+        let stdoutBuf = '';
+        child.stdout?.on('data', (chunk: Buffer) => {
+          stdoutBuf += chunk.toString('utf8');
+          const lines = stdoutBuf.split('\n');
+          stdoutBuf = lines.pop() ?? '';
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            try {
+              const ev = JSON.parse(line) as {
+                type?: string;
+                status?: string;
+                key?: string;
+              };
+              if (ev.type === 'result' && ev.status === 'ok' && ev.key) {
+                nativeOkKeys.add(ev.key);
+              }
+            } catch {
+              // Ignore non-JSON lines if any.
+            }
+          }
+        });
+        return child;
+      }) as SessionPromptTimeScanSpawn);
+
+      const rustRes = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { sortBy: 'lastUserPromptAt', size: 20 },
+        { runtimeBaseDir },
+      );
+
+      expect(rustRes.sessions.map((s) => s.sessionId)).toEqual([
+        fixtures[1]!.sid,
+        fixtures[2]!.sid,
+        fixtures[0]!.sid,
+      ]);
+      expect(
+        rustRes.sessions.map((s) => ({
+          id: s.sessionId,
+          ts: s.lastUserPromptAt,
+        })),
+      ).toEqual(
+        jsRes.sessions.map((s) => ({
+          id: s.sessionId,
+          ts: s.lastUserPromptAt,
+        })),
+      );
+      if (hasHelper) {
+        expect(spawnCount).toBe(1);
+        expect(nativeOkKeys.size).toBe(3);
+      }
+
+      // Repeat call after sidecars are written must NOT spawn Rust again.
+      resetSessionTranscriptIndexCacheForTest();
+      clearPersistedSessionListCacheForTest();
+      const repeatRes = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { sortBy: 'lastUserPromptAt', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(repeatRes.sessions.map((s) => s.sessionId)).toEqual(
+        rustRes.sessions.map((s) => s.sessionId),
+      );
+      if (hasHelper) {
+        expect(spawnCount).toBe(1);
+      }
+    } finally {
+      resetSessionPromptTimeScannerCacheForTesting();
+      if (prevMinFiles === undefined) {
+        delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'];
+      } else {
+        process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = prevMinFiles;
+      }
+      if (prevMinBytes === undefined) {
+        delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+      } else {
+        process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = prevMinBytes;
+      }
+      if (prevDisable === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = prevDisable;
+      }
+    }
+  });
+
+  it.each(['exit-1-mid-stream', 'malformed-frame-mid-stream'] as const)(
+    'falls back to JS and preserves page order when native batch fails mid-page (%s)',
+    async (failureMode) => {
+      if (!resolveSessionScanner()) return;
+      const chats = path.join(
+        new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+        'chats',
+      );
+      await fs.mkdir(chats, { recursive: true });
+      const fixtures = [
+        {
+          sid: '00000000-0000-4000-8000-000000000971',
+          ts: '2026-06-02T01:00:00.000Z',
+          mtime: new Date('2026-06-02T05:00:00.000Z'),
+        },
+        {
+          sid: '00000000-0000-4000-8000-000000000972',
+          ts: '2026-06-02T03:00:00.000Z',
+          mtime: new Date('2026-06-02T04:00:00.000Z'),
+        },
+        {
+          sid: '00000000-0000-4000-8000-000000000973',
+          ts: '2026-06-02T02:00:00.000Z',
+          mtime: new Date('2026-06-02T06:00:00.000Z'),
+        },
+      ];
+      const fileContents = new Map<string, string>();
+      for (const f of fixtures) {
+        const fp = path.join(chats, `${f.sid}.jsonl`);
+        const content = `${JSON.stringify({
+          uuid: `u-${f.sid}`,
+          parentUuid: null,
+          sessionId: f.sid,
+          timestamp: f.ts,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `Prompt ${f.sid}` }] },
+          cwd: workspaceCwd,
+        })}\n`;
+        fileContents.set(fp, content);
+        await fs.writeFile(fp, content);
+        await fs.utimes(fp, f.mtime, f.mtime);
+      }
+
+      const bridge = {
+        listWorkspaceSessions: vi.fn(() => []),
+      } as unknown as AcpSessionBridge;
+
+      const prevMinFiles = process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'];
+      const prevMinBytes = process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+      const prevDisable = process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+      let spawnCount = 0;
+      let killedMidStream = false;
+      try {
+        delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+        process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = '2';
+        process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+        resetSessionTranscriptIndexCacheForTest();
+        clearPersistedSessionListCacheForTest();
+        resetSessionPromptTimeScannerCacheForTesting();
+
+        setSessionPromptTimeScanSpawnForTesting((() => {
+          spawnCount += 1;
+          const child = new EventEmitter() as EventEmitter & {
+            stdin: PassThrough;
+            stdout: PassThrough;
+            kill: ReturnType<typeof vi.fn>;
+          };
+          child.stdin = new PassThrough();
+          child.stdout = new PassThrough();
+          child.kill = vi.fn(() => {
+            killedMidStream = true;
+            return true;
+          });
+          let stdinText = '';
+          child.stdin.on('data', (chunk: Buffer) => {
+            stdinText += chunk.toString('utf8');
+          });
+          child.stdin.on('end', () => {
+            const firstReqLine = stdinText
+              .split('\n')
+              .map((l) => l.trim())
+              .find((l) => l.length > 0);
+            const firstReq = JSON.parse(firstReqLine!) as {
+              key: string;
+              expectedSessionId: string;
+            };
+            const firstContent = fileContents.get(firstReq.key)!;
+            const firstFixture = fixtures.find(
+              (f) => f.sid === firstReq.expectedSessionId,
+            )!;
+            child.stdout.write('{"version":1,"type":"header"}\n');
+            child.stdout.write(
+              `${JSON.stringify({
+                type: 'result',
+                key: firstReq.key,
+                status: 'ok',
+                lastUserPromptAt: firstFixture.ts,
+                leafUuid: `u-${firstFixture.sid}`,
+                firstRecordOwner: {
+                  sessionId: firstFixture.sid,
+                  cwd: workspaceCwd,
+                },
+                prefixSha256: crypto
+                  .createHash('sha256')
+                  .update(firstContent)
+                  .digest('hex'),
+                prefixUuidBloom: buildPromptUuidBloom(
+                  [`u-${firstFixture.sid}`],
+                  1,
+                ),
+                estimatedBytes: 1024,
+              })}\n`,
+            );
+            if (failureMode === 'malformed-frame-mid-stream') {
+              child.stdout.end('{malformed-json\n');
+              queueMicrotask(() => child.emit('close', 0, null));
+            } else {
+              child.stdout.end();
+              queueMicrotask(() => child.emit('close', 1, null));
+            }
+          });
+          return child;
+        }) as unknown as SessionPromptTimeScanSpawn);
+
+        const res = await listWorkspaceSessionsForResponse(
+          bridge,
+          workspaceCwd,
+          { sortBy: 'lastUserPromptAt', size: 20 },
+          { runtimeBaseDir, allowSidecarWrite: false },
+        );
+
+        expect(res.sessions.map((s) => s.sessionId)).toEqual([
+          fixtures[1]!.sid,
+          fixtures[2]!.sid,
+          fixtures[0]!.sid,
+        ]);
+        expect(res.sessions.map((s) => s.lastUserPromptAt)).toEqual([
+          fixtures[1]!.ts,
+          fixtures[2]!.ts,
+          fixtures[0]!.ts,
+        ]);
+        // Failed batched sessions must fall back straight to JS via wasIncluded
+        // without spawning replacement single-file helpers or retiring the binary.
+        expect(spawnCount).toBe(1);
+        expect(killedMidStream).toBe(
+          failureMode === 'malformed-frame-mid-stream',
+        );
+        expect(hasRustPromptTimeScanHelper()).toBe(true);
+      } finally {
+        resetSessionPromptTimeScannerCacheForTesting();
+        if (prevMinFiles === undefined) {
+          delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'];
+        } else {
+          process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = prevMinFiles;
+        }
+        if (prevMinBytes === undefined) {
+          delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+        } else {
+          process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = prevMinBytes;
+        }
+        if (prevDisable === undefined) {
+          delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+        } else {
+          process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = prevDisable;
+        }
+      }
+    },
+  );
 });

@@ -6184,6 +6184,7 @@ describe('createAcpSessionBridge', () => {
           sessionId: 'session-1',
           direction: 'backward',
           limit: 1,
+          flushOnly: true,
         },
       },
     ]);

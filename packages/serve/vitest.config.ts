@@ -21,8 +21,19 @@ export default defineConfig({
         ),
       },
       {
+        find: '@qwen-code/qwen-code-core/atomicFileWrite',
+        replacement: path.resolve(
+          __dirname,
+          '../core/src/utils/atomicFileWrite.ts',
+        ),
+      },
+      {
         find: /^@qwen-code\/qwen-code-core\/(.*)$/,
         replacement: `${path.resolve(__dirname, '../core/src')}/$1`,
+      },
+      {
+        find: '@qwen-code/network-policy',
+        replacement: path.resolve(__dirname, '../network-policy/src/index.ts'),
       },
       {
         find: '@qwen-code/acp-bridge/bridgeOptions',
@@ -43,6 +54,13 @@ export default defineConfig({
         replacement: path.resolve(
           __dirname,
           '../acp-bridge/src/session-source.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/acp-bridge/ndJsonStream',
+        replacement: path.resolve(
+          __dirname,
+          '../acp-bridge/src/ndJsonStream.ts',
         ),
       },
     ],

@@ -111,6 +111,8 @@ export interface AddMenuProps {
     onToggleShell: () => void;
     shellMode: boolean;
     onLiveVoice?: () => void;
+    /** Runs synchronously inside the tap gesture before the drawer closes. */
+    onPrepareLiveVoice?: () => void;
   };
   commandsOnly?: boolean;
   simpleMode?: boolean;
@@ -851,9 +853,10 @@ export function AddMenu({
                         <Button
                           variant="ghost"
                           className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
-                          onClick={() =>
-                            closeAndRun(mobileActions.onLiveVoice!)
-                          }
+                          onClick={() => {
+                            mobileActions.onPrepareLiveVoice?.();
+                            closeAndRun(mobileActions.onLiveVoice!);
+                          }}
                         >
                           <ActionContent
                             icon={<AudioLinesIcon />}
