@@ -143,6 +143,7 @@ async function readBatchedWorkspacePages(
   onBatchUnsupported: () => void,
   readSingleWorkspace: (cwd: string) => Promise<RecentSessionEntry[]>,
   isDisposed: () => boolean,
+  signal: AbortSignal,
 ): Promise<{ entries: RecentSessionEntry[]; failed: boolean }> {
   const states: BatchWorkspaceState[] = cwds.map((cwd) => ({
     cwd,
@@ -191,13 +192,16 @@ async function readBatchedWorkspacePages(
           DaemonSessionCatalogPage | DaemonSessionCatalogError
         >;
         try {
-          const result = await client.listSessionsCatalog({
-            workspaces: chunk.map((state) => ({
-              workspace: state.cwd,
-              ...(state.cursor ? { cursor: state.cursor } : {}),
-            })),
-            options: workspaceOptions,
-          });
+          const result = await client.listSessionsCatalog(
+            {
+              workspaces: chunk.map((state) => ({
+                workspace: state.cwd,
+                ...(state.cursor ? { cursor: state.cursor } : {}),
+              })),
+              options: workspaceOptions,
+            },
+            { signal },
+          );
           if (isDisposed()) return;
           if (!result || !Array.isArray(result.workspaces)) {
             for (const state of chunk) {
@@ -309,6 +313,13 @@ interface RecentSessionsProps {
   liveStateWorkspaceCwds?: readonly string[];
   currentSessionId?: string;
   refreshKey: number;
+  /**
+   * Live-state wake counter. Deliberately kept out of `refreshKey`: summing it
+   * in would make every volatile tick a dependency change of the load effect,
+   * tearing down and restarting a full reload. When a reload outlasts the wake
+   * interval that starves `setEntries` for the whole turn.
+   */
+  liveStateChangeToken?: number;
   refreshPaused?: boolean;
   onNewSession: () => void;
   newSessionDisabled: boolean;
@@ -328,6 +339,7 @@ export function RecentSessions({
   liveStateWorkspaceCwds = NO_LIVE_STATE_WORKSPACES,
   currentSessionId,
   refreshKey,
+  liveStateChangeToken = 0,
   refreshPaused = false,
   renderSession,
   onVisibleRowsChange,
@@ -347,6 +359,8 @@ export function RecentSessions({
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const batchUnsupportedClientRef = useRef<DaemonClient | undefined>(undefined);
+  const reloadRequestRef = useRef<(() => void) | undefined>(undefined);
+  const lastLiveStateTokenRef = useRef(liveStateChangeToken);
   if (!batchCatalogEnabled && batchUnsupportedClientRef.current === client) {
     batchUnsupportedClientRef.current = undefined;
   }
@@ -385,11 +399,12 @@ export function RecentSessions({
   useEffect(() => {
     if (!expanded || refreshPaused || !daemonAvailable) return;
     let disposed = false;
+    const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let scheduledIntervalMs: number | undefined;
     let lastLoadCompletedAt: number | undefined;
     let inFlight = false;
-    let pendingVisibleReload = false;
+    let pendingReload = false;
     const cwds: string[] = JSON.parse(workspaceKey);
     const catalogStore = getSessionCatalogStore(client);
     const isLiveStateHealthy = () =>
@@ -439,9 +454,9 @@ export function RecentSessions({
       : [];
     const load = async () => {
       clearTimer();
-      // Consume a visibility-requested refresh at the start of the new load,
+      // Consume the outstanding refresh request at the start of the new load,
       // so its completion cannot mistake that same request for another one.
-      pendingVisibleReload = false;
+      pendingReload = false;
       inFlight = true;
       try {
         const workspaceOptions = {
@@ -499,6 +514,7 @@ export function RecentSessions({
               },
               readSingleWorkspace,
               () => disposed,
+              controller.signal,
             ),
             includeStandalone
               ? readStandalone().then(
@@ -532,8 +548,8 @@ export function RecentSessions({
         inFlight = false;
         lastLoadCompletedAt = Date.now();
         if (!disposed) {
-          if (pendingVisibleReload && !isHidden()) {
-            pendingVisibleReload = false;
+          if (pendingReload && !isHidden()) {
+            pendingReload = false;
             void load();
           } else {
             scheduleNextPoll();
@@ -541,17 +557,25 @@ export function RecentSessions({
         }
       }
     };
+    // Coalesce every out-of-band wake (visibility return, live-state activity)
+    // into at most one follow-up reload, so an in-flight load still commits its
+    // rows instead of being discarded by an effect restart.
+    const requestReload = () => {
+      if (disposed || isHidden()) return;
+      if (inFlight) {
+        pendingReload = true;
+        return;
+      }
+      void load();
+    };
+    reloadRequestRef.current = requestReload;
     const onVisibilityChange = () => {
       if (disposed) return;
       if (isHidden()) {
         clearTimer();
         return;
       }
-      if (inFlight) {
-        pendingVisibleReload = true;
-        return;
-      }
-      void load();
+      requestReload();
     };
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange);
@@ -561,7 +585,11 @@ export function RecentSessions({
     }
     return () => {
       disposed = true;
+      controller.abort();
       clearTimer();
+      if (reloadRequestRef.current === requestReload) {
+        reloadRequestRef.current = undefined;
+      }
       for (const unsubscribe of unsubscribes) unsubscribe();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -583,6 +611,12 @@ export function RecentSessions({
     refreshKey,
     retry,
   ]);
+
+  useEffect(() => {
+    if (lastLiveStateTokenRef.current === liveStateChangeToken) return;
+    lastLiveStateTokenRef.current = liveStateChangeToken;
+    reloadRequestRef.current?.();
+  }, [liveStateChangeToken]);
 
   const workspaceCwds = new Set(JSON.parse(workspaceKey) as string[]);
   const scopedEntries = entries.filter((entry) =>

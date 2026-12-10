@@ -11946,9 +11946,9 @@ export function WebShellSidebar({
                     refreshKey={
                       standaloneRefreshKey +
                       standaloneSessionsReloadToken +
-                      workspaceSessionsReloadToken +
-                      catalogChangeToken
+                      workspaceSessionsReloadToken
                     }
+                    liveStateChangeToken={catalogChangeToken}
                     renderSession={(entry) => {
                       const isStandalone = entry.workspaceCwd === undefined;
                       const session = isStandalone
