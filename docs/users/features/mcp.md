@@ -459,7 +459,7 @@ Example:
 
 ## Troubleshooting
 
-- **Server shows “Disconnected” in `qwen mcp list`**: verify the URL/command is correct, then increase `timeout`.
+- **Server shows “Disconnected” in `qwen mcp list`**: verify the URL or command. The standalone probe has a fixed 10-second connection deadline, regardless of `timeout` or `discoveryTimeoutMs`. If the server takes longer to start, preinstall its dependencies or check its status with `/mcp` in a running session. If session discovery also times out, increase [`discoveryTimeoutMs`](#per-server-discoverytimeoutms).
 - **Stdio server fails to start**: use an absolute `command` path, and double-check `cwd`/`env`.
 - **Environment variables in JSON don’t resolve**: ensure they exist in the environment where Qwen Code runs (shell vs GUI app environments can differ).
 
@@ -581,7 +581,7 @@ qwen mcp add [options] <name> <commandOrUrl> [args...]
 | `-t`, `--transport`         | Transport type (`stdio`, `sse`, `http`).                            | `stdio`                                | `-t sse`                                                           |
 | `-e`, `--env`               | Set environment variables.                                          | —                                      | `-e KEY=value`                                                     |
 | `-H`, `--header`            | Set HTTP headers for SSE and HTTP transports.                       | —                                      | `-H "X-Api-Key: abc123"`                                           |
-| `--timeout`                 | Set connection timeout in milliseconds.                             | —                                      | `--timeout 30000`                                                  |
+| `--timeout`                 | Set the timeout for requests to this server in a session (ms).      | —                                      | `--timeout 30000`                                                  |
 | `--trust`                   | Trust the server; skip confirmations in trusted workspaces.         | — (`false`)                            | `--trust`                                                          |
 | `--description`             | Set the description for the server.                                 | —                                      | `--description "Local tools"`                                      |
 | `--include-tools`           | A comma-separated list of tools to include.                         | all tools included                     | `--include-tools mytool,othertool`                                 |
