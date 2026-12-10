@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import {
   BYPASS_LABEL,
   HARD_LIMIT_LINES,
@@ -298,12 +307,178 @@ test('measure fetches merge base with partial clone, cleans up filter, and evalu
   );
 });
 
+test('measure retries diff with promisor flags when mergeBase commit exists without base blobs', async () => {
+  const mergeBase = 'cafebabe'.repeat(5);
+  const gitCalls = [];
+
+  const { result } = await measure({
+    fetchJson: async () => ({ merge_base_commit: { sha: mergeBase } }),
+    runGit: async (...args) => {
+      gitCalls.push(args.join(' '));
+      if (args[0] === 'cat-file') return '';
+      if (args.includes('--name-status')) {
+        return 'M\tscripts/tests/ci-platform-lanes.test.js\nM\tAGENTS.md\n';
+      }
+      if (args.includes('--numstat')) {
+        if (!args.includes('extensions.partialClone=origin')) {
+          throw new Error('fatal: unable to read missing-blob');
+        }
+        assert.ok(args.includes('--'));
+        assert.ok(args.includes('scripts/tests/ci-platform-lanes.test.js'));
+        assert.ok(!args.includes('AGENTS.md'));
+        return '5\t1\tscripts/tests/ci-platform-lanes.test.js\n';
+      }
+      return '';
+    },
+    readLines: () => 2600,
+    repo: 'QwenLM/qwen-code',
+    baseSha: 'base',
+    headSha: 'head',
+  });
+
+  assert.equal(result.red.length, 0);
+  assert.equal(result.green.length, 1);
+  assert.equal(gitCalls.filter((call) => call.includes('--numstat')).length, 2);
+  assert.equal(
+    gitCalls.at(-1),
+    'config --unset remote.origin.partialclonefilter',
+  );
+});
+
+test('measure skips numstat when no tracked test files changed', async () => {
+  const mergeBase = '12345678'.repeat(5);
+  const gitCalls = [];
+
+  const { result } = await measure({
+    fetchJson: async () => ({ merge_base_commit: { sha: mergeBase } }),
+    runGit: async (...args) => {
+      gitCalls.push(args.join(' '));
+      if (args[0] === 'cat-file') return '';
+      if (args.includes('--name-status')) {
+        return 'M\tAGENTS.md\nD\tpackages/cli/src/removed.test.ts\n';
+      }
+      throw new Error(`unexpected git call: ${args.join(' ')}`);
+    },
+    readLines: () => {
+      throw new Error('should not read lines');
+    },
+    repo: 'QwenLM/qwen-code',
+    baseSha: 'base',
+    headSha: 'head',
+  });
+
+  assert.deepEqual(result, { red: [], yellow: [], green: [] });
+  assert.equal(
+    gitCalls.some((call) => call.includes('--numstat')),
+    false,
+  );
+});
+
+test('measure succeeds on real git repo left in blobless state by prior step', async () => {
+  const execFileAsync = promisify(execFile);
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-partial-'));
+  const gitSync = (cwd, ...args) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const gitIn =
+    (cwd) =>
+    async (...args) => {
+      const { stdout } = await execFileAsync('git', args, { cwd });
+      return stdout;
+    };
+
+  try {
+    const remote = join(dir, 'remote.git');
+    const work = join(dir, 'work');
+    const shallow = join(dir, 'shallow');
+    mkdirSync(remote);
+    mkdirSync(work);
+
+    gitSync(remote, 'init', '--bare', '--initial-branch=main');
+    gitSync(remote, 'config', 'uploadpack.allowFilter', 'true');
+    gitSync(remote, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+
+    gitSync(work, 'init', '--initial-branch=main');
+    gitSync(work, 'config', 'user.email', 'test@example.com');
+    gitSync(work, 'config', 'user.name', 'Test');
+    mkdirSync(join(work, 'scripts/tests'), { recursive: true });
+    writeFileSync(
+      join(work, 'scripts/tests/example.test.js'),
+      'line\n'.repeat(10),
+    );
+    writeFileSync(join(work, 'AGENTS.md'), 'doc\n');
+    gitSync(work, 'add', '.');
+    gitSync(work, 'commit', '-m', 'base');
+    const baseSha = gitSync(work, 'rev-parse', 'HEAD');
+
+    writeFileSync(
+      join(work, 'scripts/tests/example.test.js'),
+      'line\n'.repeat(14),
+    );
+    writeFileSync(join(work, 'AGENTS.md'), 'doc\nupdated\n');
+    gitSync(work, 'commit', '-am', 'head');
+    const headSha = gitSync(work, 'rev-parse', 'HEAD');
+
+    gitSync(work, 'remote', 'add', 'origin', remote);
+    gitSync(work, 'push', 'origin', 'HEAD:refs/heads/main');
+
+    // Mirror lint_and_static after Report test growth: depth-1 checkout,
+    // blobless depth-1 fetch of mergeBase, then partialclonefilter unset.
+    gitSync(
+      dir,
+      'clone',
+      '--depth=1',
+      '-b',
+      'main',
+      pathToFileURL(remote).href,
+      shallow,
+    );
+    gitSync(
+      shallow,
+      '-c',
+      'extensions.partialClone=origin',
+      '-c',
+      'remote.origin.promisor=true',
+      'fetch',
+      '--no-tags',
+      '--depth=1',
+      '--filter=blob:none',
+      'origin',
+      baseSha,
+    );
+    gitSync(shallow, 'config', '--unset', 'remote.origin.partialclonefilter');
+
+    const { result } = await measure({
+      fetchJson: async () => ({ merge_base_commit: { sha: baseSha } }),
+      runGit: gitIn(shallow),
+      readLines: (filePath) =>
+        countLogicalLines(readFileSync(join(shallow, filePath), 'utf8')),
+      repo: 'QwenLM/qwen-code',
+      baseSha,
+      headSha,
+    });
+
+    assert.equal(result.red.length, 0);
+    assert.equal(result.yellow.length, 0);
+    assert.equal(result.green.length, 1);
+    assert.equal(result.green[0].path, 'scripts/tests/example.test.js');
+    assert.equal(result.green[0].baseLines, 10);
+    assert.equal(result.green[0].headLines, 14);
+    assert.equal(result.green[0].netDelta, 4);
+
+    assert.throws(() =>
+      gitSync(shallow, 'config', '--get', 'remote.origin.partialclonefilter'),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('hasBypassLabel checks live PR labels for large-test-approved', async () => {
   assert.equal(
     await hasBypassLabel({
       fetchJson: async (path) => {
-        assert.equal(path, '/repos/o/r/issues/42/labels?per_page=100');
-        return [{ name: 'ci' }, { name: BYPASS_LABEL }];
+        assert.equal(path, '/repos/o/r/pulls/42');
+        return { labels: [{ name: 'ci' }, { name: BYPASS_LABEL }] };
       },
       repo: 'o/r',
       prNumber: '42',
@@ -312,7 +487,7 @@ test('hasBypassLabel checks live PR labels for large-test-approved', async () =>
   );
   assert.equal(
     await hasBypassLabel({
-      fetchJson: async () => [{ name: 'ci' }],
+      fetchJson: async () => ({ labels: [{ name: 'ci' }] }),
       repo: 'o/r',
       prNumber: '42',
     }),

@@ -211,11 +211,9 @@ export function renderSummary(result, { bypassed = false } = {}) {
 
 export async function hasBypassLabel({ fetchJson, repo, prNumber }) {
   if (!prNumber) return false;
-  const labels = await fetchJson(
-    `/repos/${repo}/issues/${prNumber}/labels?per_page=100`,
-  );
-  if (!Array.isArray(labels)) return false;
-  return labels.some((label) => label?.name === BYPASS_LABEL);
+  const pr = await fetchJson(`/repos/${repo}/pulls/${prNumber}`);
+  if (!Array.isArray(pr?.labels)) return false;
+  return pr.labels.some((label) => label?.name === BYPASS_LABEL);
 }
 
 async function git(...args) {
@@ -265,26 +263,43 @@ export async function measure({
     }
   }
 
+  const runDiff = async (...diffArgs) => {
+    if (partial) return runGit(...PARTIAL, 'diff', ...diffArgs);
+    try {
+      return await runGit('diff', ...diffArgs);
+    } catch {
+      // A prior step (e.g. Report test growth) may have fetched mergeBase with
+      // --filter=blob:none and unset remote.origin.partialclonefilter, leaving
+      // the commit and trees locally without base blobs.
+      partial = true;
+      return runGit(...PARTIAL, 'diff', ...diffArgs);
+    }
+  };
+
   try {
-    const prefix = partial ? PARTIAL : [];
-    const nameStatusText = await runGit(
-      ...prefix,
-      'diff',
+    const nameStatusText = await runDiff(
       '--name-status',
       '--no-renames',
       mergeBase,
       headSha,
     );
-    const numstatText = await runGit(
-      ...prefix,
-      'diff',
+    const statuses = parseNameStatus(nameStatusText);
+    const candidatePaths = [...statuses.entries()]
+      .filter(([path, status]) => status !== 'D' && isTrackedTestFile(path))
+      .map(([path]) => path);
+    if (candidatePaths.length === 0) {
+      return { mergeBase, result: evaluateTestFileSizes([]) };
+    }
+
+    const numstatText = await runDiff(
       '--numstat',
       '--no-renames',
       mergeBase,
       headSha,
+      '--',
+      ...candidatePaths,
     );
 
-    const statuses = parseNameStatus(nameStatusText);
     const records = [];
     for (const entry of parseNumstat(numstatText)) {
       const status = statuses.get(entry.path) ?? 'M';
