@@ -197,7 +197,7 @@ describe('workspace-input-history', () => {
     }
   });
 
-  it('extracts submittedPrompt first and falls back to text blocks', () => {
+  it('extracts submittedPrompt first and falls back to a leading text block', () => {
     expect(
       extractPromptHistoryText(
         [{ type: 'text', text: 'expanded file contents' }],
@@ -211,10 +211,38 @@ describe('workspace-input-history', () => {
         { type: 'text', text: 'line one' },
         { type: 'text', text: 'line two' },
       ]),
-    ).toBe('line one\nline two');
+    ).toBeUndefined();
 
     expect(extractPromptHistoryText([{ type: 'image', data: 'abc' }])).toBe(
       undefined,
     );
+  });
+
+  it('ignores later @-imported text blocks when submittedPrompt is absent', () => {
+    expect(
+      extractPromptHistoryText([
+        { type: 'text', text: 'check @src/app.ts' },
+        {
+          type: 'text',
+          text: 'src/app.ts:\n  1 export const app = () => {};',
+        },
+      ]),
+    ).toBe('check @src/app.ts');
+
+    expect(
+      extractPromptHistoryText([
+        { type: 'text', text: '   ' },
+        { type: 'text', text: 'imported file contents' },
+      ]),
+    ).toBeUndefined();
+
+    // A non-text lead-in means there is no user-typed text to record, even
+    // when a later text block holds imported content.
+    expect(
+      extractPromptHistoryText([
+        { type: 'image', data: 'abc' },
+        { type: 'text', text: 'src/app.ts:\n  1 export const app = ...' },
+      ]),
+    ).toBeUndefined();
   });
 });
