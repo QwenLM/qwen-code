@@ -988,6 +988,124 @@ pub(crate) fn find_quote_or_backslash(b: &[u8], mut i: usize) -> usize {
     len
 }
 
+/// One JSON string token located without allocating. `token_start` is the index
+/// of the opening quote, `str_end` the closing quote, `next` the index just past
+/// it. Shared by `verify_disqualified_tail` and `line_fork_check` so their
+/// escape and closing-quote rules cannot drift; `scan_usage_line_fast` keeps
+/// its own scan because it also rejects raw U+2028/U+2029.
+pub(crate) struct StringToken {
+    pub(crate) token_start: usize,
+    str_end: usize,
+    pub(crate) next: usize,
+    pub(crate) has_escape: bool,
+}
+
+impl StringToken {
+    /// The token's contents, without the surrounding quotes.
+    #[inline(always)]
+    pub(crate) fn key<'a>(&self, b: &'a [u8]) -> &'a [u8] {
+        &b[self.token_start + 1..self.str_end]
+    }
+}
+
+/// Scans the string token opening at `b[i] == b'"'`. `None` means the closing
+/// quote is missing, which every caller treats as a malformed line.
+#[inline(always)]
+pub(crate) fn scan_string_token(b: &[u8], i: usize) -> Option<StringToken> {
+    let len = b.len();
+    let mut j = i + 1;
+    let mut has_escape = false;
+    while j < len {
+        j = find_quote_or_backslash(b, j);
+        if j >= len {
+            break;
+        }
+        if b[j] == b'"' {
+            return Some(StringToken {
+                token_start: i,
+                str_end: j,
+                next: j + 1,
+                has_escape,
+            });
+        }
+        has_escape = true;
+        j += 2;
+    }
+    None
+}
+
+/// Depth mechanics shared by the walks over a single top-level JSON object.
+/// Only the bookkeeping lives here; each caller keeps its own key policy and
+/// its own result for a malformed or glued line.
+pub(crate) struct Depth1 {
+    pub(crate) brace: usize,
+    pub(crate) bracket: usize,
+    pub(crate) expect_key: bool,
+}
+
+pub(crate) enum Depth1Step {
+    /// Keep walking; the caller advances one byte.
+    Continue,
+    /// The root object closed; the caller advances one byte before judging.
+    Closed,
+    /// A `]` with no bracket open.
+    Malformed,
+}
+
+impl Depth1 {
+    #[inline(always)]
+    pub(crate) fn new(expect_key: bool) -> Self {
+        Self {
+            brace: 1,
+            bracket: 0,
+            expect_key,
+        }
+    }
+
+    /// A string token here is a top-level key.
+    #[inline(always)]
+    pub(crate) fn at_key(&self) -> bool {
+        self.brace == 1 && self.bracket == 0 && self.expect_key
+    }
+
+    /// A string token here is at depth 1, whether in key position or not.
+    /// Callers reach it from the `else` of `at_key()` to mean "not a key".
+    #[inline(always)]
+    pub(crate) fn at_depth1(&self) -> bool {
+        self.brace == 1 && self.bracket == 0
+    }
+
+    /// A clean close ends the root object at exactly end-of-input with no
+    /// bracket left open — anything else means glued or trailing content.
+    #[inline(always)]
+    pub(crate) fn clean_close(&self, next: usize, len: usize) -> bool {
+        self.bracket == 0 && next == len
+    }
+
+    #[inline(always)]
+    pub(crate) fn step(&mut self, c: u8) -> Depth1Step {
+        match c {
+            b'{' => self.brace += 1,
+            b'}' => {
+                self.brace -= 1;
+                if self.brace == 0 {
+                    return Depth1Step::Closed;
+                }
+            }
+            b'[' => self.bracket += 1,
+            b']' => {
+                if self.bracket == 0 {
+                    return Depth1Step::Malformed;
+                }
+                self.bracket -= 1;
+            }
+            b',' if self.brace == 1 && self.bracket == 0 => self.expect_key = true,
+            _ => {}
+        }
+        Depth1Step::Continue
+    }
+}
+
 #[inline(always)]
 pub(crate) fn find_line_break(b: &[u8], mut i: usize) -> usize {
     const LF_MASK: u64 = 0x0A0A_0A0A_0A0A_0A0A; // b'\n'

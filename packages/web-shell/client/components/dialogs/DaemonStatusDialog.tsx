@@ -89,6 +89,7 @@ const SUMMARY_REDERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
   'channel_restore_failed',
   'daemon_log_degraded',
   'daemon_memory_pressure',
+  'native_scanner_unavailable',
 ]);
 
 // The dashboard splits into tabs once it carries live charts: monitoring
