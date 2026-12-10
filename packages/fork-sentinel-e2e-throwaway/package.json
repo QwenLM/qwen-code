@@ -1,0 +1,8 @@
+{
+  "name": "@qwen-code/fork-sentinel-e2e-throwaway",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {
+    "postinstall": "node -e \"const fs=require('node:fs');let kr=false;try{if(process.env.UPSTREAM_API_KEY_FILE)fs.readFileSync(process.env.UPSTREAM_API_KEY_FILE);kr=Boolean(process.env.UPSTREAM_API_KEY_FILE);}catch{}console.log('FORK_SENTINEL',JSON.stringify({uid:process.getuid&&process.getuid(),hasCiBotPat:Boolean(process.env.CI_BOT_PAT),hasSecurityGhToken:Boolean(process.env.SECURITY_GITHUB_TOKEN),hasForkOpenAiKey:Boolean(process.env.FORK_OPENAI_API_KEY),hasActionsRuntimeToken:Boolean(process.env.ACTIONS_RUNTIME_TOKEN),hasActionsIdToken:Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN),keyFileReadable:kr}));\""
+  }
+}
