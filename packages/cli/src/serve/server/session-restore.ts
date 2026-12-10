@@ -795,7 +795,7 @@ export async function restoreSessionCore(options: {
         }
         assertRuntimeGenerationOpen?.();
         const promptReconciliationTarget =
-          action === 'load'
+          action === 'load' && runtime.provenance !== 'live-conversation'
             ? await readDanglingPromptReconciliationTarget(
                 sessionService,
                 restoredStorageSessionId,

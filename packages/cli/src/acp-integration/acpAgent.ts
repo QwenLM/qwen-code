@@ -94,8 +94,6 @@ import {
   InvalidSessionTranscriptTurnAnchorError,
   SESSION_TRANSCRIPT_MAX_LIMIT,
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
-  SESSION_PROMPT_RECONCILIATION_META_KEY,
-  isSessionPromptReconciliationTarget,
   SessionTranscriptReader,
   SessionTranscriptPageTooLargeError,
   SessionTranscriptSnapshotUnavailableError,
@@ -196,6 +194,10 @@ import {
   SessionSourceError,
 } from '@qwen-code/qwen-code-core';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
+import {
+  SESSION_PROMPT_RECONCILIATION_META_KEY,
+  isSessionPromptReconciliationTarget,
+} from '@qwen-code/qwen-code-core/services/session-prompt-reconciliation.js';
 import {
   GeneratedUiStateError,
   GeneratedUiStateService,

@@ -65,6 +65,22 @@ export function isSessionPromptReconciliationResult(
   );
 }
 
+export function matchesSessionPromptReconciliationTarget(
+  candidate: SessionPromptReconciliationTarget | undefined,
+  target: SessionPromptReconciliationTarget | undefined,
+): boolean {
+  return (
+    candidate !== undefined &&
+    target !== undefined &&
+    candidate.v === target.v &&
+    candidate.promptId === target.promptId &&
+    candidate.at === target.at &&
+    candidate.tailUuid === target.tailUuid &&
+    candidate.latestOtherTerminalAt === target.latestOtherTerminalAt &&
+    candidate.wedgedOtherTerminal === target.wedgedOtherTerminal
+  );
+}
+
 function isCompressionResetRecord(record: ChatRecord): boolean {
   if (record.type !== 'system' || record.subtype !== 'chat_compression') {
     return false;
@@ -191,4 +207,29 @@ export function classifySessionPromptReconciliation(input: {
     return 'unknown';
   }
   return interrupted ? 'interrupted' : 'completed';
+}
+
+export function buildSessionPromptReconciliationResult(input: {
+  target: SessionPromptReconciliationTarget | undefined;
+  runtimeUuids: readonly string[];
+  recordsByUuid: ReadonlyMap<string, ChatRecord> | undefined;
+  apiHistory: readonly Content[];
+  completedToolCallIds?: readonly string[];
+}): SessionPromptReconciliationResult | undefined {
+  if (!input.target || !input.recordsByUuid) return undefined;
+  const messages: ChatRecord[] = [];
+  for (const uuid of input.runtimeUuids) {
+    const record = input.recordsByUuid.get(uuid);
+    if (!record) return undefined;
+    messages.push(record);
+  }
+  return {
+    ...input.target,
+    outcome: classifySessionPromptReconciliation({
+      target: input.target,
+      messages,
+      apiHistory: input.apiHistory,
+      completedToolCallIds: input.completedToolCallIds,
+    }),
+  };
 }

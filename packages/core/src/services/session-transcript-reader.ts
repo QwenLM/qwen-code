@@ -148,7 +148,7 @@ import {
   type SessionExecutionEngineState,
 } from './session-execution-engine.js';
 import {
-  classifySessionPromptReconciliation,
+  buildSessionPromptReconciliationResult,
   type SessionPromptReconciliationResult,
   type SessionPromptReconciliationTarget,
 } from './session-prompt-reconciliation.js';
@@ -6131,7 +6131,9 @@ export class SessionTranscriptReader {
       GoalStateRecordPayloadV2 | undefined
     >();
     const replayRecordsByUuid = new Map<string, ChatRecord>();
-    const reconciliationRecords = new Map<string, ChatRecord>();
+    const reconciliationRecords = options.promptReconciliation
+      ? new Map<string, ChatRecord>()
+      : undefined;
     let attributionSnapshot: AttributionSnapshot | undefined;
     let parentSessionId: string | undefined;
     let sourceType: string | undefined;
@@ -6143,9 +6145,7 @@ export class SessionTranscriptReader {
     let firstRecordSeen = false;
     const deferredPreReadRecords = new Map<string, ChatRecord>();
     const dispatchRecord = (record: ChatRecord): void => {
-      if (options.promptReconciliation) {
-        reconciliationRecords.set(record.uuid, record);
-      }
+      reconciliationRecords?.set(record.uuid, record);
       if (modelSet.has(record.uuid)) apiHistory.add(record);
       if (record.uuid === tokenUuid) resumeTokenCounts.add(record);
       if (uiTelemetrySet.has(record.uuid)) {
@@ -6228,9 +6228,7 @@ export class SessionTranscriptReader {
             index,
             preReadUuids,
             async (record) => {
-              if (options.promptReconciliation) {
-                reconciliationRecords.set(record.uuid, record);
-              }
+              reconciliationRecords?.set(record.uuid, record);
               if (record.uuid === index.firstRecordUuid) {
                 if (
                   readOptions.validateFirstRecord &&
@@ -6457,23 +6455,13 @@ export class SessionTranscriptReader {
       pendingBackgroundNotificationTaskIds:
         apiHistory.getPendingBackgroundNotificationTaskIds(),
     };
-
-    const promptReconciliationTarget = options.promptReconciliation;
-    const promptReconciliationMessages = promptReconciliationTarget
-      ? index.runtimeUuids
-          .map((uuid) => reconciliationRecords.get(uuid))
-          .filter((record): record is ChatRecord => record !== undefined)
-      : [];
-    const promptReconciliationOutcome =
-      promptReconciliationTarget &&
-      promptReconciliationMessages.length === index.runtimeUuids.length
-        ? classifySessionPromptReconciliation({
-            target: promptReconciliationTarget,
-            messages: promptReconciliationMessages,
-            apiHistory: runtime.apiHistory,
-            completedToolCallIds,
-          })
-        : undefined;
+    const promptReconciliation = buildSessionPromptReconciliationResult({
+      target: options.promptReconciliation,
+      runtimeUuids: index.runtimeUuids,
+      recordsByUuid: reconciliationRecords,
+      apiHistory: runtime.apiHistory,
+      completedToolCallIds,
+    });
 
     await assertIndexSnapshotUnchanged(index, sessionId);
     return {
@@ -6484,14 +6472,7 @@ export class SessionTranscriptReader {
       runtime,
       executionEngine: index.executionEngine,
       ...(replay ? { replay } : {}),
-      ...(promptReconciliationTarget && promptReconciliationOutcome
-        ? {
-            promptReconciliation: {
-              ...promptReconciliationTarget,
-              outcome: promptReconciliationOutcome,
-            },
-          }
-        : {}),
+      ...(promptReconciliation ? { promptReconciliation } : {}),
     };
   }
 

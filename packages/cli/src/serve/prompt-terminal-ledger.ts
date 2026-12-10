@@ -9,6 +9,7 @@ import type { ResumedSessionData } from '@qwen-code/qwen-code-core';
 import { buildSessionHistoryFromConversation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
   classifySessionPromptReconciliation,
+  matchesSessionPromptReconciliationTarget,
   type SessionPromptReconciliationResult,
   type SessionPromptReconciliationTarget,
 } from '@qwen-code/qwen-code-core/services/session-prompt-reconciliation.js';
@@ -259,14 +260,11 @@ export async function reconcileDanglingPromptTerminals(
   }
   const reconciliationTarget = danglingPromptReconciliationTarget(records);
   if (
-    reconciliationTarget !== undefined &&
-    projectedReconciliation?.at === reconciliationTarget.at &&
-    projectedReconciliation.tailUuid === reconciliationTarget.tailUuid &&
-    projectedReconciliation.latestOtherTerminalAt ===
-      reconciliationTarget.latestOtherTerminalAt &&
-    projectedReconciliation.wedgedOtherTerminal ===
-      reconciliationTarget.wedgedOtherTerminal &&
-    projectedReconciliation.promptId === target
+    projectedReconciliation !== undefined &&
+    matchesSessionPromptReconciliationTarget(
+      projectedReconciliation,
+      reconciliationTarget,
+    )
   ) {
     if (projectedReconciliation.outcome === 'unknown') return;
     await appendReconciledTerminal(

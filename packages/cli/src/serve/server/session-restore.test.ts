@@ -191,10 +191,16 @@ describe('restoreSessionCore', () => {
       outcome: 'completed' as const,
     };
     const bridge = fakeBridge({
-      loadSession: vi.fn(async () => ({
-        ...restoredSession(),
-        promptTerminalReconciliation: verdict,
-      })),
+      loadSession: vi.fn(async () =>
+        Object.defineProperty(
+          restoredSession(),
+          'promptTerminalReconciliation',
+          {
+            value: verdict,
+            enumerable: false,
+          },
+        ),
+      ),
       fireDeferredRestoreAskUserQuestionPrompt: vi.fn(async () => false),
       discardDeferredRestoreAskUserQuestionPrompt: vi.fn(async () => {}),
     });

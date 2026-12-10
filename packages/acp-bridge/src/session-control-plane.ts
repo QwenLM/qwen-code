@@ -64,8 +64,6 @@ import {
   SESSION_PR_LIST_LIMIT,
   SESSION_PR_URL_MAX_LENGTH,
   SESSION_TRANSCRIPT_MAX_LIMIT,
-  SESSION_PROMPT_RECONCILIATION_META_KEY,
-  isSessionPromptReconciliationResult,
   TURN_RESULT_CODE_TEXT_TRUNCATED,
   TURN_RESULT_TEXT_MAX_CHARS,
   TrustGateError,
@@ -101,6 +99,13 @@ import {
   type JournalGrowthSessionLimit,
 } from './compactionEngine.js';
 import { buildSessionEventBus } from './session-event-bus.js';
+import {
+  attachPromptTerminalReconciliation,
+  createPromptSettledCloseController,
+  orderDetachedRetainedSessions,
+  promptReconciliationRequestMeta,
+  takePromptReconciliationResult,
+} from './session-detached-retention.js';
 import { createJournalGrowthPolicy } from './journalGrowthPolicy.js';
 import { summarizeReplay } from './replay-summary.js';
 import {
@@ -2552,7 +2557,6 @@ const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 30 * 60_000;
  * (original behavior). Poll-based CLI callers opt in via BridgeOptions or the
  * `qwen serve --session-prompt-settled-close-grace-ms` flag. */
 const DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS = 0;
-const MAX_DETACHED_RETAINED_SESSIONS = 4;
 
 /** Goal and workflow actions that start work rather than stop or record it. */
 const GOAL_ACTIONS_STARTING_WORK: ReadonlySet<string> = new Set([
@@ -3304,13 +3308,7 @@ export function createSessionControlPlane(
     // DAEMON-005: hold the session open during the prompt-settled grace
     // window so a poll-based client can reconnect without forcing a
     // session-rebuild epoch_reset resync.
-    if (
-      opts?.ignoreCloseGrace !== true &&
-      !resetPendingSessions.has(entry.sessionId) &&
-      entry.promptSettledAt !== null &&
-      sessionPromptSettledCloseGraceMs > 0 &&
-      Date.now() - entry.promptSettledAt < sessionPromptSettledCloseGraceMs
-    ) {
+    if (promptSettledClose.isWithinGrace(entry, opts?.ignoreCloseGrace)) {
       return false;
     }
     return !childReportsHeldWork(entry);
@@ -3328,94 +3326,21 @@ export function createSessionControlPlane(
     return entry.closing || entry.activeWorkCloseInFlight;
   }
 
-  /**
-   * DAEMON-005: schedule (or immediately fire) the prompt-settled auto-close.
-   *
-   * Called from `result.finally` when a prompt settles with no subscriber.
-   * When `sessionPromptSettledCloseGraceMs > 0`, stamps `promptSettledAt` and
-   * schedules a deferred `maybeCloseIdleSession` so a reconnecting poll-based
-   * client has time to cancel the timer via `subscribeEvents` →
-   * `clearPromptSettledClose`. When grace is 0, fires immediately (original
-   * behavior).
-   */
-  function schedulePromptSettledClose(entry: SessionEntry): void {
-    if (entry.promptSettledCloseTimer !== undefined) {
-      clearTimeout(entry.promptSettledCloseTimer);
-      entry.promptSettledCloseTimer = undefined;
-    }
-    entry.promptSettledAt = Date.now();
-    if (sessionPromptSettledCloseGraceMs <= 0) {
-      entry.promptSettledAt = null;
+  const promptSettledClose = createPromptSettledCloseController<SessionEntry>({
+    graceMs: sessionPromptSettledCloseGraceMs,
+    isResetPending: (sessionId) => resetPendingSessions.has(sessionId),
+    isShuttingDown: () => shuttingDown,
+    isClosingOrAuthorizingClose,
+    onExpire: (entry) => {
       void maybeCloseIdleSession(entry, 'prompt_settled');
-      return;
-    }
-    entry.promptSettledCloseTimer = setTimeout(() => {
-      entry.promptSettledCloseTimer = undefined;
-      entry.promptSettledAt = null;
-      void maybeCloseIdleSession(entry, 'prompt_settled');
-    }, sessionPromptSettledCloseGraceMs);
-    // Node timer must not prevent process exit.
-    entry.promptSettledCloseTimer.unref?.();
-  }
-
-  /**
-   * DAEMON-005: cancel any pending prompt-settled deferred close and clear the
-   * stamp. Called when the session is explicitly closed or killed so the stale
-   * timer never fires.
-   */
-  function clearPromptSettledClose(entry: SessionEntry): void {
-    if (entry.promptSettledCloseTimer !== undefined) {
-      clearTimeout(entry.promptSettledCloseTimer);
-      entry.promptSettledCloseTimer = undefined;
-    }
-    entry.promptSettledAt = null;
-  }
-
-  /**
-   * DAEMON-005: cancel the pending timer but keep `promptSettledAt` set.
-   *
-   * Called from `subscribeEvents` when a poll-based client reconnects. Stopping
-   * the timer prevents a double-fire when the client is actively draining, but
-   * leaving the stamp in place means `entryIsAutoCloseCandidate` continues to
-   * hold the session open through the subscriber's churn (subscribe → drain →
-   * detach). `rearmPromptSettledClose` reschedules the close for the remaining
-   * grace time once the last subscriber detaches.
-   */
-  function cancelPromptSettledTimer(entry: SessionEntry): void {
-    if (entry.promptSettledCloseTimer !== undefined) {
-      clearTimeout(entry.promptSettledCloseTimer);
-      entry.promptSettledCloseTimer = undefined;
-    }
-  }
-
-  /**
-   * DAEMON-005: re-arm the grace timer after a subscriber detaches, using the
-   * time remaining from the original `promptSettledAt` stamp.
-   *
-   * Called from `detachClient` when `promptSettledAt` is still set but no timer
-   * is running — i.e. after a poll-based client subscribed (cancelling the
-   * timer via `cancelPromptSettledTimer`) and then disconnected. If the full
-   * grace window has already elapsed the session is closed immediately.
-   */
-  function rearmPromptSettledClose(entry: SessionEntry): void {
-    if (resetPendingSessions.has(entry.sessionId)) return;
-    if (shuttingDown || isClosingOrAuthorizingClose(entry)) return;
-    if (entry.promptSettledAt === null) return;
-    if (entry.promptSettledCloseTimer !== undefined) return;
-    const elapsed = Date.now() - entry.promptSettledAt;
-    const remaining = sessionPromptSettledCloseGraceMs - elapsed;
-    if (remaining <= 0) {
-      entry.promptSettledAt = null;
-      void maybeCloseIdleSession(entry, 'prompt_settled');
-      return;
-    }
-    entry.promptSettledCloseTimer = setTimeout(() => {
-      entry.promptSettledCloseTimer = undefined;
-      entry.promptSettledAt = null;
-      void maybeCloseIdleSession(entry, 'prompt_settled');
-    }, remaining);
-    entry.promptSettledCloseTimer.unref?.();
-  }
+    },
+  });
+  const {
+    schedule: schedulePromptSettledClose,
+    clear: clearPromptSettledClose,
+    cancelTimer: cancelPromptSettledTimer,
+    rearm: rearmPromptSettledClose,
+  } = promptSettledClose;
 
   /**
    * Single decision point for "this Session is detached and has nothing left
@@ -4969,10 +4894,7 @@ export function createSessionControlPlane(
     entry: SessionEntry,
     requestedClientId?: string,
   ): string => {
-    if (entry.detachedRetention) {
-      clearPromptSettledClose(entry);
-      entry.detachedRetention = undefined;
-    }
+    promptSettledClose.clearDetachedOnAttach(entry);
     if (requestedClientId && entry.clientIds.has(requestedClientId)) {
       entry.clientIds.set(
         requestedClientId,
@@ -9586,12 +9508,9 @@ export function createSessionControlPlane(
                           : {}),
                       }
                     : {}),
-                  ...(req.promptReconciliationTarget
-                    ? {
-                        [SESSION_PROMPT_RECONCILIATION_META_KEY]:
-                          req.promptReconciliationTarget,
-                      }
-                    : {}),
+                  ...promptReconciliationRequestMeta(
+                    req.promptReconciliationTarget,
+                  ),
                   ...(hideInheritedHistory
                     ? { [LOAD_REPLAY_HIDE_INHERITED_META_KEY]: true }
                     : {}),
@@ -9744,24 +9663,12 @@ export function createSessionControlPlane(
           replayHasMore = extracted.hasMore === true ? true : undefined;
           replayAnchorRecordId = extracted.anchorRecordId;
         }
-        const stateMetadata = (state as { _meta?: Record<string, unknown> })
-          ._meta;
-        const reconciliationCandidate: unknown =
-          stateMetadata?.[SESSION_PROMPT_RECONCILIATION_META_KEY];
-        if (
-          stateMetadata?.[SESSION_PROMPT_RECONCILIATION_META_KEY] !== undefined
-        ) {
-          const publicMetadata = { ...stateMetadata };
-          delete publicMetadata[SESSION_PROMPT_RECONCILIATION_META_KEY];
-          state = { ...state, _meta: publicMetadata };
-        }
-        if (
-          isSessionPromptReconciliationResult(reconciliationCandidate) &&
-          reconciliationCandidate.promptId ===
-            req.promptReconciliationTarget?.promptId
-        ) {
-          promptTerminalReconciliation = reconciliationCandidate;
-        }
+        const extractedReconciliation = takePromptReconciliationResult(
+          state,
+          req.promptReconciliationTarget,
+        );
+        state = extractedReconciliation.state;
+        promptTerminalReconciliation = extractedReconciliation.result;
         const restoreHint = takeRestoreAskUserQuestionHint(state);
         restoreAskUserQuestionHint = restoreHint.hint;
         state = restoreHint.state;
@@ -10129,13 +10036,10 @@ export function createSessionControlPlane(
           : {}),
         ...replayFieldsFor(entry, action, liveReplayMode),
       };
-      if (promptTerminalReconciliation) {
-        Object.defineProperty(restored, 'promptTerminalReconciliation', {
-          value: promptTerminalReconciliation,
-          enumerable: false,
-        });
-      }
-      return restored;
+      return attachPromptTerminalReconciliation(
+        restored,
+        promptTerminalReconciliation,
+      );
     })().finally(async () => {
       if (restoreLifecycle.phase === 'abandoned') return;
       releaseAdmissionOnce();
@@ -18229,14 +18133,7 @@ export function createSessionControlPlane(
     },
 
     async releaseDetachedRetainedSessions() {
-      const entries = [...byId.values()]
-        .filter((entry) => entry.detachedRetention === true)
-        .sort(
-          (left, right) =>
-            (left.promptSettledAt ?? Number.MAX_SAFE_INTEGER) -
-            (right.promptSettledAt ?? Number.MAX_SAFE_INTEGER),
-        );
-      for (const entry of entries) {
+      for (const entry of orderDetachedRetainedSessions(byId.values())) {
         if (
           entry.detachedRetention !== true ||
           entry.clientIds.size > 0 ||
@@ -18285,27 +18182,15 @@ export function createSessionControlPlane(
         entry.events.closeClientSubscribers(clientId);
       }
       const lastDetached = entry.clientIds.size === 0;
-      let retainDetached = false;
-      if (
-        lastDetached &&
-        sessionPromptSettledCloseGraceMs > 0 &&
-        !resetPendingSessions.has(sessionId) &&
-        entryIsAutoCloseCandidate(entry, { ignoreCloseGrace: true })
-      ) {
-        const retainedCount = [...byId.values()].filter(
-          (candidate) =>
-            candidate !== entry && candidate.detachedRetention === true,
-        ).length;
-        retainDetached =
-          byId.size < maxSessions &&
-          (entry.detachedRetention === true ||
-            retainedCount < MAX_DETACHED_RETAINED_SESSIONS);
-        if (retainDetached && entry.detachedRetention !== true) {
-          cancelPromptSettledTimer(entry);
-          entry.promptSettledAt = Date.now();
-          entry.detachedRetention = true;
-        }
-      }
+      const retainDetached = promptSettledClose.claimDetachedRetention({
+        entry,
+        entries: byId.values(),
+        sessionCount: byId.size,
+        maxSessions,
+        lastDetached,
+        isAutoCloseCandidate: (candidate) =>
+          entryIsAutoCloseCandidate(candidate, { ignoreCloseGrace: true }),
+      });
       await maybeCloseIdleSession(
         entry,
         'last_client_detached',

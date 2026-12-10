@@ -303,6 +303,12 @@ describe('detached session retention', () => {
       const expectedMeta = { _meta: { keep: 'public' } };
       expect(restored.state).toEqual(expectedMeta);
       expect(restored.promptTerminalReconciliation).toBeDefined();
+      expect(Object.keys(restored)).not.toContain(
+        'promptTerminalReconciliation',
+      );
+      expect(JSON.stringify(restored)).not.toContain(
+        'promptTerminalReconciliation',
+      );
       expect(restored.historyAnchorRecordId).toBe('ReplayId');
       expect(restored.historyHasMore).toBe(true);
       expect(restored.compactedReplay).toHaveLength(1);
@@ -319,6 +325,141 @@ describe('detached session retention', () => {
       expect(warm.promptTerminalReconciliation).toBeUndefined();
     } finally {
       await bridge.shutdown();
+    }
+  });
+
+  it('strips private reconciliation metadata and rejects mismatched target fields', async () => {
+    const handle = makeChannel({
+      loadSessionImpl: () => ({
+        _meta: {
+          keep: 'public',
+          [SESSION_PROMPT_RECONCILIATION_META_KEY]: {
+            v: 1,
+            promptId: 'dangling',
+            at: 2,
+            latestOtherTerminalAt: 0,
+            wedgedOtherTerminal: false,
+            outcome: 'completed',
+          },
+        },
+      }),
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 60_000,
+    });
+    try {
+      const mismatched = await bridge.loadSession({
+        sessionId: 'mismatched-target',
+        workspaceCwd: WS_A,
+        promptReconciliationTarget: {
+          v: 1,
+          promptId: 'dangling',
+          at: 1,
+          latestOtherTerminalAt: 0,
+          wedgedOtherTerminal: false,
+        },
+      });
+      expect(mismatched.state).toEqual({ _meta: { keep: 'public' } });
+      expect(mismatched.promptTerminalReconciliation).toBeUndefined();
+      expect(
+        Object.prototype.hasOwnProperty.call(
+          mismatched,
+          'promptTerminalReconciliation',
+        ),
+      ).toBe(false);
+
+      const unsolicited = await bridge.loadSession({
+        sessionId: 'unsolicited-reconciliation',
+        workspaceCwd: WS_A,
+      });
+      expect(unsolicited.state).toEqual({ _meta: { keep: 'public' } });
+      expect(unsolicited.promptTerminalReconciliation).toBeUndefined();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('enforces the four-entry detached cap synchronously across concurrent detaches', async () => {
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 60_000,
+    });
+    try {
+      const sessions = await Promise.all(
+        Array.from({ length: 6 }, (_, index) =>
+          bridge.spawnOrAttach({
+            workspaceCwd: WS_A,
+            sessionId: `40000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+          }),
+        ),
+      );
+      await Promise.all(
+        sessions.map((session) =>
+          bridge.detachClient(session.sessionId, session.clientId),
+        ),
+      );
+      expect(bridge.sessionCount).toBe(4);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('frees the detached-retention cap slot if grace expiry close is refused by a child hold', async () => {
+    vi.useFakeTimers();
+    let refuseFirstExpiry = true;
+    const handle = makeChannel({
+      initializeImpl: () => ({
+        protocolVersion: PROTOCOL_VERSION,
+        agentInfo: { name: 'active-work-agent', version: '0' },
+        authMethods: [],
+        agentCapabilities: {},
+        _meta: {
+          [ACTIVE_WORK_HEARTBEAT_META_KEY]: {
+            v: ACTIVE_WORK_HEARTBEAT_VERSION,
+            intervalMs: 60_000,
+            categories: [...ACTIVE_WORK_HOLD_CATEGORIES],
+          },
+        },
+      }),
+      extMethodImpl: async (method, params) => {
+        if (method !== SERVE_CONTROL_EXT_METHODS.sessionClose) return {};
+        if (
+          params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true &&
+          refuseFirstExpiry
+        ) {
+          refuseFirstExpiry = false;
+          return { closed: false, holds: ['background_shells'] };
+        }
+        return { closed: true, holds: [] };
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 1_000,
+    });
+    try {
+      const held = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionId: '50000000-0000-4000-8000-000000000000',
+      });
+      await bridge.detachClient(held.sessionId, held.clientId);
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(bridge.sessionCount).toBe(1);
+
+      for (let index = 1; index <= 4; index++) {
+        const session = await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          sessionId: `50000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+        });
+        await bridge.detachClient(session.sessionId, session.clientId);
+      }
+      // The expired held entry must not occupy one of the 4 detached-retention slots.
+      expect(bridge.sessionCount).toBe(5);
+    } finally {
+      await bridge.shutdown();
+      vi.useRealTimers();
     }
   });
 });
