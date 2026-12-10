@@ -441,7 +441,9 @@ export async function activate(context: vscode.ExtensionContext) {
             // are Electron-based, so running a Node.js script through the IDE's
             // own binary needs ELECTRON_RUN_AS_NODE=1. On Linux a system Node
             // is preferred instead (#19263), and then that variable is noise.
-            const nodeExecutable = getCliNodeExecutable();
+            const nodeExecutable = getCliNodeExecutable(
+              selectedFolder.uri.fsPath,
+            );
             // Single quotes stop $, backtick and backslash expansion that
             // double quotes leave active; a Node under a space-containing
             // path (common with nvm) would otherwise word-split.

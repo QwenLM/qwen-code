@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.workspace.runtime;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -33,6 +34,47 @@ public final class WorkspaceTerminalRelayService {
         requireEnabled();
         sessions.admitTerminalSession(tenantId, actorId, sessionId);
         return terminalBinding(tenantId, sessionId);
+    }
+
+    /**
+     * Admits a user-initiated {@code !cmd} shell command on either a local
+     * terminal-capable worker (when {@code web-terminal} is enabled) or an
+     * external shell worker (when {@code external-user-shell} is explicitly
+     * enabled). Never weakens interactive WebSocket terminal admission.
+     */
+    public RuntimeBindingRecord admitUserShell(String tenantId, String actorId,
+            String sessionId) {
+        boolean webTerminal = settings.getRuntimeBroker().isWebTerminal();
+        boolean externalUserShell = settings.getRuntimeBroker().isExternalUserShell();
+        if (!webTerminal && !externalUserShell) {
+            throw new ManagedAgentException(409, "workspace_unavailable",
+                    "Managed user shell commands are not enabled.");
+        }
+        sessions.admitTerminalSession(tenantId, actorId, sessionId);
+        RuntimeBindingRecord binding =
+                broker.findLatestBindingByHarnessSession(tenantId, sessionId);
+        if (binding == null
+                || binding.getState() != RuntimeBindingRecord.State.READY
+                || binding.isDrainRequested()
+                || binding.getLease() == null
+                || binding.getRequest() == null
+                || binding.getRequest().getScope() == null) {
+            throw new ManagedAgentException(409, "workspace_unavailable",
+                    "The Session runtime does not admit user shell commands.");
+        }
+        String digest = binding.getRequest().getScope().getCapabilityDigest();
+        boolean allowed = (webTerminal && WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(digest))
+                || (externalUserShell && isExternalUserShellDigest(digest));
+        if (!allowed) {
+            throw new ManagedAgentException(409, "workspace_unavailable",
+                    "The Session runtime does not admit user shell commands.");
+        }
+        return binding;
+    }
+
+    static boolean isExternalUserShellDigest(String digest) {
+        return WorkspaceExecutionProfile.isExternalShell(digest)
+                || ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(digest);
     }
 
     /** The Session's current terminal-capable binding. The upgrade re-reads

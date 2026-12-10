@@ -40,7 +40,7 @@ import {
   setupRipgrepBinaries,
   setupSessionScanBinary,
 } from '../../packages/core/scripts/postinstall.js';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 
 import { getWorkflowJob, getWorkflowStep } from './workflow-helpers.js';
 
@@ -1388,7 +1388,7 @@ describe('package scripts', () => {
       "QWEN_CI_SKIP_STANDALONE_RUNTIMES: \"${{ matrix.shard != 1 && '1' || '' }}\"",
     );
     // The step hands the shard and the retry to the lane script, which
-    // passes them to all three of its Vitest runs: the CLI and core suites in the main lane, and
+    // passes them to all three of its Vitest runs: the CLI, serve, and core suites in the main lane, and
     // the other workspaces and scripts/tests in the side lane.
     expect(step).toContain(
       '.github/scripts/ci/run-unit-test-lanes.sh "${retry_arg[@]}"',
@@ -1419,7 +1419,7 @@ describe('package scripts', () => {
 
   it('prints the side lane of a test step killed before its replay', () => {
     // The lane script replays the side lane only after the main lane ends,
-    // so a timeout or a cancel would lose every suite but the CLI and core
+    // so a timeout or a cancel would lose every suite but the CLI, serve, and core
     // ones. The step names the log outside the TMPDIR it removes, and the
     // next step prints whatever is left of it.
     const job = getWorkflowJob(
@@ -1486,12 +1486,14 @@ describe('package scripts', () => {
 
   // `tail --pid` is GNU; the script runs only in the Linux test job.
   it.runIf(process.platform === 'linux')(
-    'runs every other suite beside the CLI and core suites',
+    'runs every other suite beside the CLI, serve, and core suites',
     () => {
-      // The CLI and core suites keep their workers busy for most of the
-      // step, while the other suites are small or wait on a few files and the
-      // standalone regression starts one runtime at a time, so the lane
-      // script runs all of those beside the CLI and core suites. Run it
+      // The CLI and core suites keep their workers busy for most of the step;
+      // serve is in the main lane because its runtime tests came here from the
+      // CLI suite and the rest of its suite is arriving. The other suites are
+      // small or wait on a few files and the standalone regression starts one
+      // runtime at a time, so the lane script runs all of those beside the CLI,
+      // serve, and core suites. Run it
       // against a stub npm: each lane runs what it should, beside the other,
       // every failure reaches the exit code, and the side lane's log comes
       // out whole after the main lane's.
@@ -1564,6 +1566,7 @@ describe('package scripts', () => {
         const allWorkspaces = {
           '@qwen-code/acp-bridge': 'vitest run',
           '@qwen-code/qwen-code': 'vitest run',
+          '@qwen-code/serve': 'vitest run',
           '@qwen-code/qwen-code-core': 'vitest run',
           '@qwen-code/web-shell': 'vitest run --config vitest.config.ts',
           '@qwen-code/web-templates': {},
@@ -1653,7 +1656,7 @@ describe('package scripts', () => {
               : [],
           };
         };
-        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} workers=4/6`;
+        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/serve --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} workers=4/6`;
         const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} workers=2/3`;
         const standalone =
           'npm run test:standalone:runtimes:ci heap= workers=4/6';
@@ -1762,19 +1765,20 @@ describe('package scripts', () => {
           );
         }
 
-        // With nothing left beside the CLI and core suites, the step fails
+        // With nothing left beside the CLI, serve, and core suites, the step fails
         // rather than fall back to the root's test:ci, which reruns every
         // suite.
         const nothingElse = run('nothing-else', {
           workspaces: {
             '@qwen-code/qwen-code': 'vitest run',
+            '@qwen-code/serve': 'vitest run',
             '@qwen-code/qwen-code-core': 'vitest run',
             '@qwen-code/web-templates': {},
           },
         });
         expect(nothingElse.rc).toBe('1');
         expect(nothingElse.stdout).toContain(
-          '::error::Found no workspaces to test beside the CLI and core suites.',
+          '::error::Found no workspaces to test beside the CLI, serve, and core suites.',
         );
         expect(nothingElse.calls).toEqual([]);
 
@@ -1894,29 +1898,29 @@ describe('package scripts', () => {
 
   it('keeps every copy of the permission-bit probe identical', () => {
     // The probe is copied, not shared: each package that uses it keeps its
-    // own copy, and cli, core and browser-use also keep its tests (wecom
+    // own copy, and serve, core and browser-use also keep its tests (wecom
     // inlines a smaller probe for its one case). A fix to one copy has to
     // reach the others, or the packages measure differently.
     const copies = {
       'permission-bits.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
         'packages/sdk-typescript/test/test-utils',
         'integrations/test-failure-explorer/src/test-utils',
       ],
       'permission-bits.test.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
       ],
       'permission-bits.mocked-fs.test.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
       ],
       'permission-bits.mocked-path.test.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
       ],
@@ -1943,6 +1947,7 @@ describe('package scripts', () => {
     const allWorkspaces = {
       '@qwen-code/acp-bridge': 'vitest run',
       '@qwen-code/qwen-code': 'vitest run',
+      '@qwen-code/serve': 'vitest run',
       '@qwen-code/qwen-code-core': 'vitest run',
       '@qwen-code/web-shell': 'vitest run --config vitest.config.ts',
       '@qwen-code/web-templates': {},
@@ -2576,12 +2581,12 @@ describe('package scripts', () => {
 
   it('keeps both copies of the slow-test-host predicate identical', () => {
     // The predicate is copied, not shared, and each copy's header says to keep
-    // them in sync. The files are not byte-identical (only the cli copy also
+    // them in sync. The files are not byte-identical (only the serve copy also
     // exports slowHostBudgetMs), so compare the shared function itself. A
     // threshold tweak that reaches one copy and not the other silently splits
     // the suites the two packages put on the raised budgets.
     const copies = [
-      'packages/cli/src/test-utils/slow-test-host.ts',
+      'packages/serve/src/support/test-utils/slow-test-host.ts',
       'packages/core/src/test-utils/slow-test-host.ts',
     ];
     const bodies = copies.map((file) => {
@@ -2606,7 +2611,7 @@ describe('package scripts', () => {
       'test',
     );
     const step = getWorkflowStep(job, 'Run tests and generate reports');
-    expect(step).toContain('timeout-minutes: 45');
+    expect(step).toContain('timeout-minutes: 55');
     // The step cap is the one that must fire: it fails the step and leaves
     // the job alive for the diagnostic steps below it, while a job timeout
     // cancels the job and skips them.
@@ -3007,9 +3012,19 @@ describe('package scripts', () => {
     );
 
     expect(buildJob).toContain("name: 'Check Serve Fast Path Bundle'");
-    expect(buildJob).toContain('npm run check:serve-fast-path-bundle');
+    expect(buildJob).not.toContain('npm run check:serve-fast-path-bundle');
+    expect(serveFastPathStep).toContain("DEV: 'true'");
+    expect(serveFastPathStep).toContain('npm run bundle');
+    expect(serveFastPathStep).not.toContain('npm run build');
+    expect(serveFastPathStep).not.toContain('scripts/build.js');
+    expect(serveFastPathStep).toContain(
+      'node scripts/check-serve-fast-path-bundle.js',
+    );
+    expect(buildJob.indexOf(buildStep)).toBeLessThan(
+      buildJob.indexOf(serveFastPathStep),
+    );
     expect(buildJob.indexOf(serveFastPathStep)).toBeLessThan(
-      buildJob.indexOf(buildStep),
+      buildJob.indexOf(packStep),
     );
     expect(buildJob.indexOf(uploadStep)).toBeGreaterThan(
       buildJob.indexOf(packStep),

@@ -16,7 +16,7 @@ import {
 import {
   appendShellHistoryFile,
   readShellHistoryFile,
-} from '../utils/shell-history-file.js';
+} from '@qwen-code/serve/support/utils/shell-history-file.js';
 
 export type WorkspaceInputHistoryKind = 'prompt' | 'shell';
 

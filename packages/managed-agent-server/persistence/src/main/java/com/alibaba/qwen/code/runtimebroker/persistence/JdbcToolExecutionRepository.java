@@ -789,6 +789,41 @@ public final class JdbcToolExecutionRepository
     }
 
     @Override
+    public ToolExecutionRecord findSharedSlotBlocker(String bindingId,
+            long runtimeGeneration, String excludingExecutionCallId,
+            boolean sharedRead) {
+        String id = BrokerValues.requireBindingId(bindingId, "bindingId");
+        String excluded = BrokerValues.requireId(
+                excludingExecutionCallId, "excludingExecutionCallId");
+        if (runtimeGeneration <= 0) {
+            throw new IllegalArgumentException(
+                    "runtimeGeneration must be positive");
+        }
+        return JdbcRepositorySupport.read(dataSource, connection -> {
+            String sql = "SELECT " + EXECUTION_COLUMNS
+                    + " FROM ma_tool_execution"
+                    + " WHERE binding_id = ? AND runtime_generation = ?"
+                    + " AND execution_call_id <> ?"
+                    + " AND execution_state NOT IN ('PREPARED', 'SETTLED', 'ABANDONED')"
+                    + (sharedRead
+                            ? " AND (shared_dispatch_class IS NULL"
+                                    + " OR shared_dispatch_class <> 'READ'"
+                                    + " OR execution_state = 'UNKNOWN')"
+                            : "")
+                    + " ORDER BY CASE WHEN execution_state = 'UNKNOWN' THEN 0 ELSE 1 END,"
+                    + " execution_call_id LIMIT 1";
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                JdbcRepositorySupport.setIdentity(statement, 1, id);
+                statement.setLong(2, runtimeGeneration);
+                JdbcRepositorySupport.setIdentity(statement, 3, excluded);
+                try (ResultSet result = statement.executeQuery()) {
+                    return result.next() ? mapExecution(result) : null;
+                }
+            }
+        });
+    }
+
+    @Override
     public boolean hasActiveByRuntimeSession(String runtimeSessionId) {
         String id = BrokerValues.requireRuntimeSessionId(runtimeSessionId,
                 "runtimeSessionId");

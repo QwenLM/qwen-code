@@ -631,31 +631,44 @@ describe('loadOutputStyleCatalog', () => {
     ).toBe(true);
   });
 
-  // The guard covers the second confine root only. `Storage` resolves the
-  // styles directory first and reads `os.homedir()` unguarded, and a tilde
-  // spelling expands through that same unreadable home -- so no guard on this
-  // root can recover it. Pinned so the degradation claim stays scoped to an
-  // absolute `QWEN_HOME` instead of reading as catalog-wide.
-  it('still throws for a tilde-relative QWEN_HOME when os.homedir() throws', async () => {
+  // `Storage` resolves the styles directory first and reads `os.homedir()`
+  // unguarded, and a tilde spelling expands through that same unreadable home.
+  // `resolveUserStyleLevel()` catches it, so the level is skipped rather than
+  // the catalog rejecting: the built-ins still load.
+  it('skips the user level for a tilde-relative QWEN_HOME when os.homedir() throws', async () => {
     vi.stubEnv('QWEN_HOME', '~/relocated');
     homeDirThrows = true;
 
-    await expect(loadOutputStyleCatalog({ projectRoot })).rejects.toThrow(
-      'uv_os_homedir returned ENOBUFS',
+    styleDebugLogger.warn.mockClear();
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+
+    expect(labels(catalog)).toEqual(
+      BUILT_IN_OUTPUT_STYLES.map((s) => `${s.name}:built-in`),
+    );
+    expect(styleDebugLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Skipping user output styles: cannot resolve the home directory',
+      ),
     );
   });
 
   // The other half of the same sentence: with `QWEN_HOME` unset the throw
-  // surfaces even earlier, from `Storage.getGlobalQwenDir()`. Pinned so the
-  // documented scope cannot silently become false if a follow-up guards that
-  // read -- and note a guard there alone is masked by the second unguarded
-  // read in `getUserOutputStylesRoot()`, so this must not assume one site.
-  it('still throws when QWEN_HOME is unset and os.homedir() throws', async () => {
+  // surfaces even earlier, from `Storage.getGlobalQwenDir()`, and is caught by
+  // the same guard.
+  it('skips the user level when QWEN_HOME is unset and os.homedir() throws', async () => {
     vi.stubEnv('QWEN_HOME', '');
     homeDirThrows = true;
 
-    await expect(loadOutputStyleCatalog({ projectRoot })).rejects.toThrow(
-      'uv_os_homedir returned ENOBUFS',
+    styleDebugLogger.warn.mockClear();
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+
+    expect(labels(catalog)).toEqual(
+      BUILT_IN_OUTPUT_STYLES.map((s) => `${s.name}:built-in`),
+    );
+    expect(styleDebugLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Skipping user output styles: cannot resolve the home directory',
+      ),
     );
   });
 
@@ -779,11 +792,16 @@ describe('loadOutputStyleCatalog', () => {
     const catalog = await loadOutputStyleCatalog({ projectRoot });
     expect(catalog.some((s) => s.name === 'notes')).toBe(false);
     expect(labels(catalog)).toContain('ok:user');
-    // The refusal names the root it escaped, not a missing-path error.
+    // The refusal names BOTH roots it escaped, not a missing-path error. The
+    // list is asserted exactly: `toContain(realpath(relocated))` cannot fail on
+    // a plain mkdtemp root, because the printed file path already carries that
+    // string -- so dropping the second canonical root would go unnoticed.
     const refusal = styleDebugLogger.warn.mock.calls
       .map((call) => String(call[0]))
       .find((m) => m.includes('notes.md'));
-    expect(refusal).toContain(await fs.realpath(relocated));
+    expect(refusal?.split('resolves outside ')[1]).toBe(
+      `${await fs.realpath(relocated)} and ${await fs.realpath(fakeHome)}`,
+    );
     expect(refusal).not.toContain('ENOENT');
   });
 
@@ -823,7 +841,11 @@ describe('loadOutputStyleCatalog', () => {
       .map((call) => String(call[0]))
       .find((m) => m.includes('notes.md'));
     expect(refusal).toContain('resolves outside');
-    expect(refusal).toContain(await fs.realpath(relocated));
+    // Exact, not substring: the message echoes the refused file path, which
+    // already carries the relocated root, so `toContain` survives losing it.
+    expect(refusal?.split('resolves outside ')[1]).toBe(
+      await fs.realpath(relocated),
+    );
     expect(refusal).not.toContain('ENOENT');
   });
 
@@ -891,6 +913,32 @@ describe('loadOutputStyleCatalog', () => {
       source: 'project',
       keepCodingInstructions: false,
     });
+  });
+
+  // An oversized `$HOME` makes `os.homedir()` throw -- `uv_os_homedir` fails
+  // with `ENOBUFS` -- instead of returning ''. Without a QWEN_HOME the styles
+  // directory itself resolves through the home directory, so there is no user
+  // level left to read. That is still bad input like any other: the catalog
+  // skips what it cannot resolve and keeps the rest rather than throwing.
+  it('keeps the built-ins and the project level when the home directory throws', async () => {
+    vi.stubEnv('QWEN_HOME', '');
+    homeDirThrows = true;
+    await writeFiles(userDir, { 'mine.md': 'Mine' });
+    await writeFiles(projectDir, { 'team.md': 'Team' });
+
+    styleDebugLogger.warn.mockClear();
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+    expect(labels(catalog)).toEqual([
+      ...BUILT_IN_OUTPUT_STYLES.map((s) => `${s.name}:built-in`),
+      'team:project',
+    ]);
+    // The reason is pinned, not just the prefix: a constant message would
+    // hide why the home was unusable.
+    expect(styleDebugLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Skipping user output styles: cannot resolve the home directory (A system error occurred: uv_os_homedir returned ENOBUFS',
+      ),
+    );
   });
 
   it('returns only built-ins when there are no style files', async () => {

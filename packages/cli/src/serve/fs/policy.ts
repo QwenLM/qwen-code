@@ -7,6 +7,7 @@
 import * as path from 'node:path';
 import type { Ignore } from '@qwen-code/qwen-code-core';
 import { isBinaryFile } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
+import { isContainedRelative } from '../../utils/path-containment.js';
 import { FsError } from './errors.js';
 import type { Intent, ResolvedPath } from './paths.js';
 
@@ -117,7 +118,7 @@ export function shouldIgnore(
   kind: 'file' | 'directory' = 'file',
 ): IgnoreVerdict {
   const rel = path.relative(boundWorkspace, absolute as string);
-  if (rel === '' || rel.startsWith('..')) return { ignored: false };
+  if (rel === '' || !isContainedRelative(rel)) return { ignored: false };
   const fileFilter = ignore.getFileFilter();
   const dirFilter = ignore.getDirectoryFilter();
   if (kind === 'directory') {
