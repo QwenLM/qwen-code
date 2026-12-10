@@ -20,6 +20,7 @@ import java.util.Set;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.invalid;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isProtocolV3;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isV3Family;
 
 /**
  * The dispatch payload a placement admits, split out of the Broker facade along
@@ -113,7 +114,7 @@ final class RuntimeDispatchPayloadAdmission {
             Map<String, Object> refusal = new LinkedHashMap<>();
             refusal.put("executionStatus", "not_started");
             refusal.put("responseParts", List.of());
-            if (v3 || isProtocolV3(record.getReference())) {
+            if (isV3Family(record.getReference())) {
                 refusal.put("capture", null);
             }
             refusal.put("error", Map.of("type", "workspace_tool_unsupported",
