@@ -1630,6 +1630,8 @@ export interface DaemonSessionPrActivity {
   checks?: 'none' | 'passing' | 'failing' | 'pending';
   failingChecks?: string[];
   failingChecksTotal?: number;
+  pendingChecks?: string[];
+  pendingChecksTotal?: number;
   reviewDecision?: DaemonSessionPrReviewDecision;
   latestComment?: DaemonSessionPrCommentActivity;
   unresolvedReviewThreads?: number;
