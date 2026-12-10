@@ -32,7 +32,7 @@ import timelineStyles from './MessageList.module.css';
 
 const MARK_GAP = 8;
 const ROW_HEIGHT = 2 + MARK_GAP;
-const CHAPTER_ROW_HEIGHT = 9 + MARK_GAP;
+const CHAPTER_ROW_HEIGHT = 10 + MARK_GAP;
 const MAX_RAIL_HEIGHT = 360;
 const OVERSCAN = 4;
 

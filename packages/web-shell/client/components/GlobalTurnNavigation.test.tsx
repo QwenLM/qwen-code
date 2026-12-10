@@ -427,10 +427,10 @@ it('renders collapsed chapters as 3-bar stacks with 8px edge spacing and interac
     );
     expect(chapterRows.length).toBe(12);
     expect(chapterRows[0]?.style.top).toBe('0px');
-    expect(chapterRows[0]?.style.height).toBe('17px');
-    expect(chapterRows[1]?.style.top).toBe('17px');
-    expect(chapterRows[1]?.style.height).toBe('17px');
-    expect(chapterRows[2]?.style.top).toBe('34px');
+    expect(chapterRows[0]?.style.height).toBe('18px');
+    expect(chapterRows[1]?.style.top).toBe('18px');
+    expect(chapterRows[1]?.style.height).toBe('18px');
+    expect(chapterRows[2]?.style.top).toBe('36px');
     expect(chapterRows[2]?.style.height).toBe('10px');
 
     const firstChapterBtn = container.querySelector<HTMLButtonElement>(
