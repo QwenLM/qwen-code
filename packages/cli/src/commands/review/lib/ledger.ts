@@ -650,6 +650,49 @@ export const LEDGER_MAX_BYTES = 8192;
 const OPEN = '<!-- qwen-review-ledger ';
 const CLOSE = ' -->';
 
+function formatLedgerMarker(payload: Ledger): string {
+  return `${OPEN}${JSON.stringify(payload).replace(/--/g, '-\\u002d')}${CLOSE}`;
+}
+
+/** Update an emitted marker by the original posting-set IDs, without re-minting. */
+export function updateLedgerAfterAnchorRecovery(
+  marker: string,
+  {
+    posted,
+    discarded,
+    relocated,
+  }: {
+    posted: number;
+    discarded: ReadonlySet<string>;
+    relocated: ReadonlySet<string>;
+  },
+): string {
+  const payload = JSON.parse(
+    marker.slice(OPEN.length, -CLOSE.length),
+  ) as Ledger;
+  let omittedDiscarded = discarded.size;
+  payload.findings = payload.findings.flatMap((finding) => {
+    if (discarded.has(finding.id)) {
+      omittedDiscarded--;
+      return [];
+    }
+    return relocated.has(finding.id)
+      ? [{ ...finding, file: LEDGER_BODY_FILE, line: undefined, k: undefined }]
+      : [finding];
+  });
+  // Removing an omitted Suggestion reduces the known loss. An already
+  // withheld range certificate and other omitted findings stay withheld.
+  if (payload.dropped !== undefined) {
+    payload.dropped =
+      Math.max(0, payload.dropped - omittedDiscarded) || undefined;
+  }
+  if (payload.posted !== undefined) {
+    payload.posted = posted;
+    payload.fresh = undefined;
+  }
+  return formatLedgerMarker(payload);
+}
+
 /**
  * Serialize for embedding, capped and comment-safe.
  *
@@ -795,7 +838,7 @@ export function serializeLedger(ledger: Ledger): string {
     if (Number.isInteger(ledger.src0) && (ledger.src0 as number) > 0) {
       payload.src0 = ledger.src0;
     }
-    return `${OPEN}${JSON.stringify(payload).replace(/--/g, '-\\u002d')}${CLOSE}`;
+    return formatLedgerMarker(payload);
   };
   // Drop from the END until the whole marker fits. Trailing entries are the
   // highest-numbered, which within a round is the order they were written; a

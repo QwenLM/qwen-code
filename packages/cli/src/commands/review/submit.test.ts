@@ -12,6 +12,7 @@
 import {
   FIXED_RULING_MARKER,
   carriesCommentMarker,
+  stripReviewFooter,
 } from './lib/review-footer.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
@@ -32,12 +33,14 @@ import {
 } from './lib/authorization.js';
 import { join } from 'node:path';
 import { promptRecordDir, briefPath } from './lib/prompt-record.js';
-import { parseLedger } from './lib/ledger.js';
+import { parseLedger, stripLedgerMarker } from './lib/ledger.js';
 import { carriedFindingOf } from './lib/thread-lifecycle.js';
 
 const ghMock = vi.hoisted(() =>
   vi.fn((_payload: string, ..._rest: string[]) => ''),
 );
+const ghApiMock = vi.hoisted(() => vi.fn((_path: string): unknown => null));
+const ghRawMock = vi.hoisted(() => vi.fn((..._args: string[]) => ''));
 const ghViewMock = vi.hoisted(() => vi.fn((..._args: string[]) => ''));
 // The thread lifecycle matches threads by the reviewing account; pin who
 // that is — the real currentUser() would spawn `gh api user` under vitest.
@@ -50,7 +53,9 @@ vi.mock('./lib/gh.js', async (importOriginal) => {
   return {
     ...actual,
     ghWithInput: ghMock,
+    ghApi: ghApiMock,
     gh: ghViewMock,
+    ghRaw: ghRawMock,
     currentUser: currentUserMock,
     setGhHost: vi.fn(),
   };
@@ -253,6 +258,8 @@ beforeEach(() => {
   savedCwd = process.cwd();
   process.chdir(dir);
   ghMock.mockClear();
+  ghRawMock.mockReset();
+  ghApiMock.mockReset();
   ghViewMock.mockClear();
   aoneSubmitMock.mockClear();
   aoneSubmitMock.mockReturnValue({
@@ -3456,6 +3463,17 @@ describe('payload consistency — refuse before GitHub sees it', () => {
 });
 
 describe('trusted CI COMMENT-only publication', () => {
+  const reviewedCommit = 'a'.repeat(40);
+  const baseCommit = 'b'.repeat(40);
+  const snapshot = {
+    state: 'open',
+    head: { sha: reviewedCommit },
+    base: { sha: baseCommit },
+    changed_files: 1,
+    additions: 1,
+    deletions: 1,
+  };
+
   /**
    * The fork agent's draft contract (Run review's FORK_DRAFT_PROMPT): the
    * fetched commit_id, the drafted comments and the compose input as state —
@@ -3518,6 +3536,8 @@ describe('trusted CI COMMENT-only publication', () => {
     });
     expect(process.exitCode).toBeUndefined();
     expect(ghMock).toHaveBeenCalledOnce();
+    expect(ghApiMock).not.toHaveBeenCalled();
+    expect(ghRawMock).not.toHaveBeenCalled();
     const sent = JSON.parse(ghMock.mock.calls[0][0] as string);
     expect(sent.event).toBe('COMMENT');
     expect(sent.body.length).toBeGreaterThan(0);
@@ -3591,6 +3611,637 @@ describe('trusted CI COMMENT-only publication', () => {
       'COMMENT-only publication re-posts 1 carried finding(s) as new threads; the earlier threads stay open.',
     );
   });
+
+  it('keeps valid inline comments and folds moved anchors into the submitted review', () => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    const diff = [
+      'diff --git a/a.ts b/a.ts',
+      '--- a/a.ts',
+      '+++ b/a.ts',
+      '@@ -30,2 +40,2 @@',
+      '-old',
+      '+replacement',
+      ' context',
+    ].join('\n');
+    ghApiMock.mockReturnValueOnce(snapshot).mockReturnValueOnce(snapshot);
+    ghRawMock.mockReturnValueOnce(diff);
+    const rejected = Object.assign(
+      new Error('gh: Unprocessable Entity (HTTP 422)'),
+      { stderr: 'gh: Unprocessable Entity (HTTP 422)\n' },
+    );
+    const receiveReview = (payload: string) => {
+      const request = JSON.parse(payload) as {
+        comments: Array<{ line: number; side?: string }>;
+      };
+      if (
+        request.comments.some(({ line, side }) =>
+          side === 'LEFT' ? line !== 30 : line !== 40 && line !== 41,
+        )
+      ) {
+        throw rejected;
+      }
+      return JSON.stringify({ id: 234 });
+    };
+    ghMock
+      .mockImplementationOnce(receiveReview)
+      .mockImplementationOnce(receiveReview);
+    const prevReviews = file(
+      `prev-reviews-${seq++}.json`,
+      JSON.stringify([
+        {
+          id: 101,
+          submitted_at: '2026-12-01T00:00:00Z',
+          body: 'Round 1.\n\n<!-- qwen-review-ledger {"v":1,"round":1,"findings":[{"id":"R1-1","sev":"S","file":"a.ts","line":12,"title":"Drops the error."}]} -->',
+        },
+      ]),
+    );
+    runSubmit({
+      ...args({ userAuthorized: true, commentOnly: true, prevReviews }),
+      review: file(
+        `review-${seq++}.json`,
+        JSON.stringify(
+          forkDraft({
+            commit_id: reviewedCommit,
+            comments: [
+              {
+                path: 'a.ts',
+                line: 12,
+                body: '**[Suggestion]** R1-1: Drops the error.\n\nKeep the cause.',
+              },
+              {
+                path: 'a.ts',
+                line: 14,
+                body: '**[Critical]** Corrupts the result.',
+              },
+              {
+                path: 'a.ts',
+                line: 30,
+                side: 'LEFT',
+                body: '**[Suggestion]** Keep this old branch.',
+              },
+              {
+                path: 'a.ts',
+                line: 41,
+                start_line: 40,
+                side: 'RIGHT',
+                start_side: 'RIGHT',
+                body: '**[Suggestion]** Explain the replacement.',
+              },
+            ],
+          }),
+        ),
+      ),
+      host: 'github.com',
+      skillArgs: undefined,
+    });
+
+    expect(ghRawMock).toHaveBeenCalledWith(
+      'api',
+      '-H',
+      'Accept: application/vnd.github.diff',
+      `repos/${args().repo}/compare/${baseCommit}...${reviewedCommit}`,
+    );
+    expect(ghApiMock).toHaveBeenCalledTimes(2);
+    expect(ghMock).toHaveBeenCalledTimes(2);
+    const first = JSON.parse(ghMock.mock.calls[0][0]);
+    const sent = JSON.parse(ghMock.mock.calls[1][0]);
+    expect(sent).toMatchObject({
+      commit_id: first.commit_id,
+      event: 'COMMENT',
+    });
+    expect(sent.comments).toEqual(first.comments.slice(2));
+    expect(sent.body).not.toContain('Drops the error.');
+    expect(sent.body).not.toContain('Keep the cause.');
+    expect(sent.body).toContain(
+      'During publication recovery, 1 Suggestion-level finding(s)',
+    );
+    expect(sent.body).toMatch(/^\*\*\[Critical\]\*\*/);
+    expect(sent.body).toContain('**[Critical]** R2-1: Corrupts the result.');
+    expect(sent.body).toContain('Suggestions are inline.');
+    expect(writeStderrSpy.mock.calls.flat().join('\n')).not.toContain(
+      're-posts 1 carried finding',
+    );
+    const originalLedger = parseLedger(first.body);
+    const postedLedger = parseLedger(sent.body);
+    expect(originalLedger).toMatchObject({ posted: 4, fresh: 3 });
+    expect(postedLedger).toEqual({
+      ...originalLedger,
+      posted: 2,
+      fresh: undefined,
+      findings: originalLedger?.findings
+        .slice(1)
+        .map((finding) =>
+          finding.id === 'R2-1'
+            ? { ...finding, file: '(body)', line: undefined }
+            : finding,
+        ),
+    });
+    expect(postedLedger).not.toHaveProperty('fresh');
+    expect(
+      JSON.parse(String(writeStdoutSpy.mock.calls.at(-1)?.[0])),
+    ).toMatchObject({
+      posted: true,
+      inlineComments: 2,
+    });
+  });
+
+  describe('retry body integrity', () => {
+    const rejected = Object.assign(new Error('moved anchor'), {
+      stderr: 'gh: Unprocessable Entity (HTTP 422)\n',
+    });
+
+    function submitWithMovedAnchor(
+      comments: Array<Record<string, unknown>>,
+      commentOnly = true,
+      retryError?: Error,
+    ) {
+      vi.stubEnv('GITHUB_ACTIONS', 'true');
+      ghApiMock.mockReturnValue(snapshot);
+      ghRawMock.mockReturnValueOnce(
+        [
+          'diff --git a/a.ts b/a.ts',
+          '--- a/a.ts',
+          '+++ b/a.ts',
+          '@@ -40 +40 @@',
+          '-old',
+          '+replacement',
+        ].join('\n'),
+      );
+      ghMock.mockImplementationOnce(() => {
+        throw rejected;
+      });
+      if (retryError !== undefined) {
+        ghMock.mockImplementationOnce(() => {
+          throw retryError;
+        });
+      }
+      runSubmit({
+        ...args({ userAuthorized: true, commentOnly }),
+        review: file(
+          `review-${seq++}.json`,
+          JSON.stringify(forkDraft({ commit_id: reviewedCommit, comments })),
+        ),
+        host: 'github.com',
+        skillArgs: undefined,
+      });
+    }
+
+    it('drops only Suggestions from a count-capped ledger without minting new IDs', () => {
+      submitWithMovedAnchor(
+        Array.from({ length: 52 }, (_, index) => ({
+          path: 'a.ts',
+          line: index + 100,
+          body: `**[Suggestion]** Explain item ${index}.`,
+        })),
+      );
+
+      expect(ghMock).toHaveBeenCalledTimes(2);
+      const first = JSON.parse(ghMock.mock.calls[0][0]);
+      const retry = JSON.parse(ghMock.mock.calls[1][0]);
+      const ledger = parseLedger(first.body);
+      expect(ledger).toMatchObject({ dropped: 2, posted: 52 });
+      expect(ledger?.findings).toHaveLength(50);
+      expect(parseLedger(retry.body)).toEqual({
+        ...ledger,
+        posted: 0,
+        fresh: undefined,
+        dropped: undefined,
+        findings: [],
+      });
+      expect(parseLedger(retry.body)).not.toHaveProperty('sha');
+      expect(retry.comments).toEqual([]);
+      expect(first.body).toContain('Suggestions are inline.');
+      expect(retry.body).not.toContain('Suggestions are inline.');
+      expect(retry.body).toContain('52 Suggestion-level finding(s)');
+      expect(retry.body).not.toContain('Explain item');
+    });
+
+    it('keeps quoted marker text and a moved LEFT location separate from body metadata', () => {
+      submitWithMovedAnchor([
+        {
+          path: 'a <!-- qwen-review-ledger fixture.ts',
+          line: 39,
+          side: 'LEFT',
+          body: [
+            '**[Critical]** Keep this branch.',
+            '',
+            'Keep `example',
+            '<span>` literal.',
+            '',
+            '<details>Example',
+            '<!-- qwen-review-ledger example',
+            'Last visible line.',
+          ].join('\r\n'),
+        },
+        {
+          path: 'a.ts',
+          line: 40,
+          body: '**[Suggestion]** Explain the replacement.',
+        },
+      ]);
+
+      expect(ghMock).toHaveBeenCalledTimes(2);
+      const retry = JSON.parse(ghMock.mock.calls[1][0]);
+      expect(retry.comments).toHaveLength(1);
+      expect(retry.body.match(/<!--/g)).toHaveLength(1);
+      expect(parseLedger(retry.body)?.posted).toBe(1);
+      const prose = stripLedgerMarker(retry.body);
+      expect(prose).toContain('line 39 (old side)');
+      expect(prose).toContain('&lt;details>Example');
+      expect(prose).toContain('`example <span>` literal.');
+      expect(prose).toContain('Last visible line.');
+    });
+
+    it('treats a null single-line side as omitted during recovery', () => {
+      submitWithMovedAnchor([
+        { path: 'a.ts', line: 12, body: '**[Suggestion]** Explain item one.' },
+        {
+          path: 'a.ts',
+          line: 40,
+          side: null,
+          body: '**[Suggestion]** Explain item two.',
+        },
+      ]);
+      expect(ghMock).toHaveBeenCalledTimes(2);
+      const retry = JSON.parse(ghMock.mock.calls[1][0]);
+      expect(retry.comments).toHaveLength(1);
+      expect(retry.comments[0].line).toBe(40);
+      expect(retry.comments[0]).not.toHaveProperty('side');
+    });
+
+    it('preserves the original 422 when the complete retry body would exceed the limit', () => {
+      expect(() =>
+        submitWithMovedAnchor([
+          {
+            path: 'a.ts',
+            line: 12,
+            body: `**[Critical]** Explain the failure.\n\n${'text '.repeat(13_080)}`,
+          },
+        ]),
+      ).toThrow(rejected);
+      expect(ghMock).toHaveBeenCalledOnce();
+      expect(ghApiMock).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(ghMock.mock.calls[0][0]).body.length).toBeLessThan(
+        65_536,
+      );
+      expect(writeStderrSpy.mock.calls.flat().join('\n')).toContain(
+        '65,536-character review limit',
+      );
+    });
+
+    it('keeps the second error and reports no successful relocation on failure', () => {
+      const unavailable = Object.assign(
+        new Error('retry service unavailable'),
+        {
+          stderr: 'gh: Service Unavailable (HTTP 503)\n',
+        },
+      );
+      expect(() =>
+        submitWithMovedAnchor(
+          [
+            {
+              path: 'a.ts',
+              line: 12,
+              body: '**[Critical]** Explain the issue.',
+            },
+          ],
+          true,
+          unavailable,
+        ),
+      ).toThrow(unavailable);
+      expect(ghMock).toHaveBeenCalledTimes(2);
+      const log = writeStderrSpy.mock.calls.flat().join('\n');
+      expect(log).toContain('after the original HTTP 422');
+      expect(log).not.toContain('relocated');
+      expect(log).not.toContain('publication moves');
+    });
+
+    it('does not read recovery metadata in the ordinary publishing lane', () => {
+      expect(() =>
+        submitWithMovedAnchor(
+          [{ path: 'a.ts', line: 12, body: '**[Suggestion]** Explain this.' }],
+          false,
+        ),
+      ).toThrow(rejected);
+      expect(ghMock).toHaveBeenCalledOnce();
+      expect(ghApiMock).not.toHaveBeenCalled();
+      expect(ghRawMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it('does not recover a malformed single-line side as a moved anchor', () => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    ghApiMock.mockReturnValue(snapshot);
+    ghRawMock.mockReturnValueOnce(
+      [
+        'diff --git a/a.ts b/a.ts',
+        '--- a/a.ts',
+        '+++ b/a.ts',
+        '@@ -40 +40 @@',
+        '-old',
+        '+replacement',
+      ].join('\n'),
+    );
+    const rejected = Object.assign(new Error('invalid side'), {
+      stderr: 'gh: Unprocessable Entity (HTTP 422)\n',
+    });
+    ghMock.mockImplementationOnce(() => {
+      throw rejected;
+    });
+
+    const submit = () =>
+      runSubmit({
+        ...args({ userAuthorized: true, commentOnly: true }),
+        review: file(
+          `review-${seq++}.json`,
+          JSON.stringify(
+            forkDraft({
+              commit_id: reviewedCommit,
+              comments: [
+                {
+                  path: 'a.ts',
+                  line: 12,
+                  side: 'UP',
+                  body: '**[Suggestion]** Explain the change.',
+                },
+              ],
+            }),
+          ),
+        ),
+        host: 'github.com',
+        skillArgs: undefined,
+      });
+
+    expect(submit).toThrow(rejected);
+    expect(ghMock).toHaveBeenCalledOnce();
+    expect(ghApiMock).not.toHaveBeenCalled();
+    expect(ghRawMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a missing line before posting a COMMENT-only review', () => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    runSubmit({
+      ...args({ userAuthorized: true, commentOnly: true }),
+      review: file(
+        `review-${seq++}.json`,
+        JSON.stringify(
+          forkDraft({
+            commit_id: reviewedCommit,
+            comments: [
+              { path: 'a.ts', body: '**[Suggestion]** Explain the change.' },
+            ],
+          }),
+        ),
+      ),
+      host: 'github.com',
+      skillArgs: undefined,
+    });
+    expect(process.exitCode).toBe(3);
+    expect(writeStderrSpy.mock.calls.flat().join('\n')).toContain(
+      'has no usable `line`',
+    );
+    expect(ghMock).not.toHaveBeenCalled();
+    expect(ghApiMock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'keeps the summary and historical findings intact with attribution %s',
+    (attribution) => {
+      vi.stubEnv('GITHUB_ACTIONS', 'true');
+      const oldFooter = '_— legacy-model via Qwen Code /review (v0.18.0)_';
+      const priorBody =
+        `Round 1.\n\n${oldFooter}\n\n` +
+        '<!-- qwen-review-ledger {"v":1,"round":1,"findings":[{"id":"R1-1","sev":"C","file":"a.ts","line":12,"title":"Drops the error."}]} -->';
+      const prevReviews = file(
+        `prev-reviews-${seq++}.json`,
+        JSON.stringify([
+          { id: 101, submitted_at: '2026-12-01T00:00:00Z', body: priorBody },
+        ]),
+      );
+      ghApiMock.mockReturnValue(snapshot);
+      ghRawMock.mockReturnValueOnce(
+        [
+          'diff --git a/a.ts b/a.ts',
+          '--- a/a.ts',
+          '+++ b/a.ts',
+          '@@ -40 +40 @@',
+          '-old',
+          '+replacement',
+        ].join('\n'),
+      );
+      ghMock.mockImplementationOnce(() => {
+        throw Object.assign(new Error('moved anchor'), {
+          stderr: 'gh: Unprocessable Entity (HTTP 422)\n',
+        });
+      });
+      runSubmit(
+        {
+          ...args({ userAuthorized: true, commentOnly: true, prevReviews }),
+          review: file(
+            `review-${seq++}.json`,
+            JSON.stringify(
+              forkDraft({
+                commit_id: reviewedCommit,
+                comments: [
+                  {
+                    path: 'a.ts',
+                    line: 12,
+                    body: `**[Critical]** R1-1: Drops the error.\n\nKeep the original cause.\n\n${oldFooter}`,
+                  },
+                  {
+                    path: 'a.ts',
+                    line: 40,
+                    body: '**[Suggestion]** Explain the replacement.',
+                  },
+                ],
+              }),
+            ),
+          ),
+          host: 'github.com',
+          skillArgs: undefined,
+        },
+        '0.29.6',
+        { attribution },
+      );
+
+      expect(ghMock).toHaveBeenCalledTimes(2);
+      const first = JSON.parse(ghMock.mock.calls[0][0]);
+      const retried = JSON.parse(ghMock.mock.calls[1][0]);
+      const summary = (body: string) =>
+        body.split('\n\n<!-- qwen-review-ledger ')[0];
+      const firstSummary = summary(first.body);
+      const retrySummary = summary(retried.body);
+      const firstText = stripReviewFooter(firstSummary);
+      const retryText = stripReviewFooter(retrySummary);
+
+      expect(retried.comments).toEqual(first.comments.slice(1));
+      expect(retryText).toContain(firstText);
+      expect(/^\*\*\[Critical\]\*\*/.test(retryText)).toBe(attribution);
+      expect(retrySummary.slice(retryText.length)).toBe(
+        firstSummary.slice(firstText.length),
+      );
+      expect(retrySummary.length > retryText.length).toBe(attribution);
+      expect(retried.body).not.toContain(oldFooter);
+      expect(retried.body).toContain('R1-1: Drops the error.');
+      expect(retried.body).toContain('Keep the original cause.');
+      expect(parseLedger(retried.body)?.findings).toEqual(
+        parseLedger(first.body)?.findings.map((finding) =>
+          finding.id === 'R1-1'
+            ? { ...finding, file: '(body)', line: undefined }
+            : finding,
+        ),
+      );
+      expect(parseLedger(retried.body)?.posted).toBe(1);
+    },
+  );
+
+  it.each([
+    { name: 'missing file', first: { ...snapshot, changed_files: 2 } },
+    {
+      name: 'missing hunk',
+      first: { ...snapshot, additions: 2, deletions: 2 },
+    },
+    { name: 'missing context', header: '@@ -40,2 +40,2 @@' },
+    {
+      name: 'different reviewed head',
+      first: {
+        ...snapshot,
+        head: { sha: 'c'.repeat(40) },
+      },
+    },
+    {
+      name: 'head moves during recovery',
+      last: {
+        ...snapshot,
+        head: { sha: 'c'.repeat(40) },
+      },
+    },
+    {
+      name: 'base moves during recovery',
+      last: {
+        ...snapshot,
+        base: { sha: 'c'.repeat(40) },
+      },
+    },
+    {
+      name: 'statistics change during recovery',
+      last: {
+        ...snapshot,
+        deletions: 2,
+      },
+    },
+    {
+      name: 'PR closes during recovery',
+      last: {
+        ...snapshot,
+        state: 'closed',
+      },
+    },
+    { name: 'unavailable metadata', first: null },
+  ])(
+    'keeps the original 422 when verification fails ($name)',
+    ({ first = snapshot, last = first, header = '@@ -40 +40 @@' }) => {
+      vi.stubEnv('GITHUB_ACTIONS', 'true');
+      const diff = [
+        'diff --git a/a.ts b/a.ts',
+        '--- a/a.ts',
+        '+++ b/a.ts',
+        header,
+        '-old',
+        '+replacement',
+      ].join('\n');
+      ghApiMock.mockReturnValueOnce(first).mockReturnValueOnce(last);
+      ghRawMock.mockReturnValueOnce(diff);
+      const original = Object.assign(new Error('initial rejection'), {
+        stderr: 'gh: Unprocessable Entity (HTTP 422)\n',
+      });
+      ghMock.mockImplementationOnce(() => {
+        throw original;
+      });
+      const run = () =>
+        runSubmit({
+          ...args({ userAuthorized: true, commentOnly: true }),
+          review: file(
+            `review-${seq++}.json`,
+            JSON.stringify(
+              forkDraft({
+                commit_id: reviewedCommit,
+              }),
+            ),
+          ),
+          host: 'github.com',
+          skillArgs: undefined,
+        });
+      expect(run).toThrow(original);
+      expect(ghMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('returns the original 422 when the pinned comparison is unavailable', () => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    ghApiMock.mockReturnValueOnce(snapshot);
+    ghRawMock.mockImplementationOnce(() => {
+      throw new Error('HTTP 406');
+    });
+    const original = Object.assign(new Error('initial rejection'), {
+      stderr: 'gh: Unprocessable Entity (HTTP 422)\n',
+    });
+    ghMock.mockImplementationOnce(() => {
+      throw original;
+    });
+    const run = () =>
+      runSubmit({
+        ...args({ userAuthorized: true, commentOnly: true }),
+        review: file(
+          `review-${seq++}.json`,
+          JSON.stringify(
+            forkDraft({
+              commit_id: reviewedCommit,
+            }),
+          ),
+        ),
+        host: 'github.com',
+        skillArgs: undefined,
+      });
+    expect(run).toThrow(original);
+    expect(ghMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([422, 503])(
+    'does not retry an HTTP %s with a valid inline location',
+    (status) => {
+      vi.stubEnv('GITHUB_ACTIONS', 'true');
+      const diff = [
+        'diff --git a/a.ts b/a.ts',
+        '--- a/a.ts',
+        '+++ b/a.ts',
+        '@@ -12 +12 @@',
+        '-old',
+        '+replacement',
+      ].join('\n');
+      const stderr = `gh: Create Review rejected (HTTP ${status})\n`;
+      const rejected = Object.assign(new Error(stderr), { stderr });
+      ghApiMock.mockReturnValueOnce(snapshot).mockReturnValueOnce(snapshot);
+      ghRawMock.mockReturnValueOnce(diff);
+      ghMock.mockImplementationOnce(() => {
+        throw rejected;
+      });
+      const submit = () =>
+        runSubmit({
+          ...args({ userAuthorized: true, commentOnly: true }),
+          review: file(
+            `review-${seq++}.json`,
+            JSON.stringify(forkDraft({ commit_id: reviewedCommit })),
+          ),
+          host: 'github.com',
+          skillArgs: undefined,
+        });
+
+      expect(submit).toThrow(rejected);
+      expect(ghMock).toHaveBeenCalledTimes(1);
+      expect(ghRawMock).toHaveBeenCalledTimes(status === 422 ? 1 : 0);
+    },
+  );
 
   it('still refuses a hand-typed verdict under COMMENT-only', () => {
     // The one thing the evidence guards: a draft stating its own event is

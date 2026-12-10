@@ -11,6 +11,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   serializeLedger,
+  updateLedgerAfterAnchorRecovery,
   parseLedger,
   stripLedgerMarker,
   LEDGER_ID_READBACK,
@@ -45,6 +46,65 @@ const LEDGER: Ledger = {
 };
 
 describe('ledger marker', () => {
+  it('updates a composed marker without dropping its publication metadata', () => {
+    const marker = serializeLedger({
+      ...LEDGER,
+      posted: 2,
+      fresh: 2,
+      rec: ['review--batch'],
+    });
+    const retry = updateLedgerAfterAnchorRecovery(marker, {
+      posted: 1,
+      discarded: new Set(),
+      relocated: new Set(),
+    });
+    expect(parseLedger(retry)).toEqual({
+      ...parseLedger(marker),
+      posted: 1,
+      fresh: undefined,
+    });
+    expect(retry).toContain('"rec":["review-\\u002dbatch"]');
+    expect(retry).not.toContain('"fresh"');
+    expect(
+      updateLedgerAfterAnchorRecovery(serializeLedger(LEDGER), {
+        posted: 0,
+        discarded: new Set(),
+        relocated: new Set(),
+      }),
+    ).toBe(serializeLedger(LEDGER));
+  });
+
+  it('keeps a partial marker when a missing Critical still cannot fit', () => {
+    const findings: LedgerFinding[] = Array.from(
+      { length: 53 },
+      (_, index) => ({
+        id: `R2-${index + 1}`,
+        sev: index === 52 ? 'C' : 'S',
+        file: 'src/a.ts',
+        line: index + 1,
+        title: 'A finding',
+      }),
+    );
+    const marker = serializeLedger({
+      ...LEDGER,
+      sha: 'a'.repeat(40),
+      findings,
+      posted: 53,
+    });
+    expect(parseLedger(marker)?.dropped).toBe(3);
+    const retry = updateLedgerAfterAnchorRecovery(marker, {
+      posted: 49,
+      discarded: new Set(['R2-1', 'R2-51', 'R2-52']),
+      relocated: new Set(['R2-53']),
+    });
+    expect(parseLedger(retry)).toMatchObject({
+      dropped: 1,
+      posted: 49,
+      findings: findings.slice(1, 50),
+    });
+    expect(parseLedger(retry)).not.toHaveProperty('sha');
+  });
+
   it('caps the WHOLE marker, not just each field, and says what it dropped', () => {
     // The per-field caps leave the total unbounded: fifty findings at full
     // width serialize to ~17,000 characters, four times the largest review

@@ -46,6 +46,7 @@
 import type { CommandModule } from 'yargs';
 import { roundModelIdFrom } from './lib/round-model.js';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
+import { isValidGitSha } from '@qwen-code/qwen-code-core/utils/gitDirect.js';
 import { readFileSync } from 'node:fs';
 import {
   writeStdoutLine,
@@ -56,6 +57,8 @@ import { getCliVersion } from '../../utils/version.js';
 import { operatorReviewSettings } from './lib/review-settings.js';
 import {
   currentUser,
+  ghApi,
+  ghRaw,
   ghWithInput,
   HOSTNAME_RE,
   isOwnerRepo,
@@ -69,8 +72,11 @@ import {
   parseReceiptObject,
 } from './lib/receipt.js';
 import {
+  BODY_MAX_CHARS,
   ENTRY_FENCE_DELIMITER_RE,
   composeReview,
+  collapseToLine,
+  discardedSuggestionsNotice,
   normalizeSeverityFloor,
   tryIngestBodyCriticals,
   tryToCount,
@@ -80,6 +86,8 @@ import {
   type DeferredEntry,
   type FixedFinding,
   escapeTagOpeners,
+  markCommentWithBodyCriticals,
+  renderBodyCriticalLine,
 } from './compose-review.js';
 import {
   carriedFindingOf,
@@ -113,10 +121,19 @@ import {
   carriedClaimLine,
   countInlineFindings,
   readClaimHead,
+  markerStrippedBody,
   severityOf,
 } from './lib/inline-counts.js';
-import { validateNewSideAnchors } from './lib/anchors.js';
-import { parseLedger, type Ledger } from './lib/ledger.js';
+import {
+  validateGitHubAnchors,
+  validateNewSideAnchors,
+} from './lib/anchors.js';
+import {
+  parseLedger,
+  updateLedgerAfterAnchorRecovery,
+  type Ledger,
+} from './lib/ledger.js';
+import { mdField } from './lib/md-field.js';
 import {
   commentMarker,
   footerVersion,
@@ -334,7 +351,7 @@ interface ReviewComment {
   path?: string;
   line?: number;
   start_line?: number;
-  side?: string;
+  side?: string | null;
   start_side?: string;
   body?: string;
 }
@@ -752,6 +769,141 @@ function commentShapeProblems(
     }
   }
   return problems;
+}
+
+interface GitHubReviewSnapshot {
+  state: string;
+  base: { sha: string };
+  head: { sha: string };
+  changed_files: number;
+  additions: number;
+  deletions: number;
+}
+
+function readVerifiedGitHubAnchors(
+  repo: string,
+  pr: number,
+  reviewedCommit: string | undefined,
+  comments: ReviewComment[],
+): boolean[] | undefined {
+  const target = `repos/${repo}/pulls/${pr}`;
+  const before = ghApi(target) as GitHubReviewSnapshot | null;
+  const base = before?.base?.sha;
+  if (
+    typeof base !== 'string' ||
+    !isValidGitSha(base) ||
+    typeof reviewedCommit !== 'string' ||
+    !isValidGitSha(reviewedCommit) ||
+    before?.state !== 'open' ||
+    before.head?.sha !== reviewedCommit
+  ) {
+    return undefined;
+  }
+
+  // The comparison addresses immutable commits, not the PR's live refs.
+  const diff = Buffer.from(
+    ghRaw(
+      'api',
+      '-H',
+      'Accept: application/vnd.github.diff',
+      `repos/${repo}/compare/${base}...${reviewedCommit}`,
+    ),
+    'latin1',
+  ).toString('utf8');
+  const valid = validateGitHubAnchors(
+    diff,
+    comments.map((comment) => ({
+      path: comment.path ?? '',
+      line: comment.line ?? 0,
+      startLine: comment.start_line,
+      side: comment.side,
+    })),
+    before,
+  );
+  if (!valid) return undefined;
+
+  const after = ghApi(target) as GitHubReviewSnapshot | null;
+  return after?.state === 'open' &&
+    after.base?.sha === base &&
+    after.head?.sha === reviewedCommit &&
+    after.changed_files === before.changed_files &&
+    after.additions === before.additions &&
+    after.deletions === before.deletions
+    ? valid
+    : undefined;
+}
+
+function renderAnchorRecoveryBody(
+  body: string,
+  unavailable: Array<{ comment: ReviewComment; id: string | undefined }>,
+  inlineCount: number,
+  attribution: boolean,
+): { body: string; criticals: number; suggestions: number } {
+  const separator = '\n\n';
+  const marker = body.lastIndexOf(`${separator}<!-- qwen-review-ledger `);
+  const visible = marker === -1 ? body : body.slice(0, marker);
+  const text = stripReviewFooter(visible);
+
+  const relocated = new Set<string>();
+  const discarded = new Set<string>();
+  const criticals: string[] = [];
+  let suggestions = 0;
+  for (const { comment, id } of unavailable) {
+    if (severityOf(comment) === 'suggestion') {
+      suggestions++;
+      if (id !== undefined) discarded.add(id);
+      continue;
+    }
+    if (id !== undefined) relocated.add(id);
+    const claim = readClaimHead(
+      collapseToLine(
+        markerStrippedBody(stripReviewFooter(comment.body ?? '')) ?? '',
+      ),
+    );
+    const findingId = id ?? claim.id;
+    const heading = renderBodyCriticalLine(
+      findingId === undefined ? claim.claim : `${findingId}: ${claim.claim}`,
+      attribution,
+    );
+    const { path, line, start_line, side } = comment;
+    const range = start_line === undefined ? line : `${start_line}–${line}`;
+    const oldSide = side === 'LEFT' ? ' (old side)' : '';
+    criticals.push(
+      `${heading}\n\nOriginal location: ${mdField(path ?? '')}, line ${range}${oldSide}.`,
+    );
+  }
+
+  const ledger =
+    marker === -1
+      ? ''
+      : separator +
+        updateLedgerAfterAnchorRecovery(body.slice(marker + separator.length), {
+          posted: inlineCount,
+          discarded,
+          relocated,
+        });
+  const recovery = [
+    ...criticals,
+    ...(suggestions === 0
+      ? []
+      : [
+          `During publication recovery, ${discardedSuggestionsNotice(suggestions).en}`,
+        ]),
+  ];
+  const rendered =
+    text +
+    separator +
+    recovery.join(separator) +
+    visible.slice(text.length) +
+    ledger;
+  return {
+    body:
+      criticals.length > 0
+        ? markCommentWithBodyCriticals(rendered, attribution)
+        : rendered,
+    criticals: criticals.length,
+    suggestions,
+  };
 }
 
 function inconsistencies(
@@ -1887,13 +2039,10 @@ function submit(
               `historical thread(s) unchanged; resolve them separately.`,
       );
     }
-    if (carried.length > 0) {
+    if (aoneWrite && carried.length > 0) {
       writeStderrLine(
-        aoneWrite
-          ? `Note: ${carried.length} carried finding(s) re-post as new ` +
-              `discussion(s); Aone's thread lifecycle stays as posted.`
-          : `COMMENT-only publication re-posts ${carried.length} carried ` +
-              `finding(s) as new threads; the earlier threads stay open.`,
+        `Note: ${carried.length} carried finding(s) re-post as new ` +
+          `discussion(s); Aone's thread lifecycle stays as posted.`,
       );
     }
   } else {
@@ -2326,13 +2475,87 @@ function submit(
   // GitHub would receive a payload that never passed the gate. `--input -` posts
   // exactly the object we parsed and checked. (Still `--input`, never `-f body=`,
   // so the body's newlines reach GitHub as newlines.)
-  const response = ghWithInput(
-    JSON.stringify(post),
-    'api',
-    target,
-    '--input',
-    '-',
-  );
+  const postReview = () =>
+    ghWithInput(JSON.stringify(post), 'api', target, '--input', '-');
+  let response: string;
+  let inlineCarried = carried.length;
+  try {
+    response = postReview();
+  } catch (err) {
+    // Create Review is atomic on 422. Only recover moved anchors, not
+    // malformed sides. A successful first POST needs no comparison.
+    if (
+      !commentOnly ||
+      post.comments.length === 0 ||
+      !(err instanceof Error) ||
+      !('stderr' in err) ||
+      typeof err.stderr !== 'string' ||
+      !/^gh: .*\(HTTP 422\)\s*$/m.test(err.stderr) ||
+      post.comments.some(
+        ({ side }) => side != null && side !== 'LEFT' && side !== 'RIGHT',
+      )
+    ) {
+      throw err;
+    }
+    let valid: boolean[] | undefined;
+    try {
+      valid = readVerifiedGitHubAnchors(
+        args.repo,
+        args.pr,
+        post.commit_id,
+        post.comments,
+      );
+    } catch {
+      throw err;
+    }
+    if (!valid) throw err;
+    const marked = payload.comments ?? [];
+    const unavailable = marked.flatMap((comment, index) =>
+      valid[index] ? [] : [{ comment, id: draftedIds?.[index] }],
+    );
+    if (unavailable.length === 0) throw err;
+
+    const remaining = post.comments.filter((_, index) => valid[index]);
+    const stillInline = marked.filter((_, index) => valid[index]);
+    const recovery = renderAnchorRecoveryBody(
+      countInlineFindings(stillInline).suggestionsInline === 0
+        ? (bodyWithoutInlineClause ?? post.body)
+        : post.body,
+      unavailable,
+      remaining.length,
+      attribution,
+    );
+    if (recovery.body.length > BODY_MAX_CHARS) {
+      writeStderrLine(
+        'COMMENT-only publication cannot move all unavailable findings into ' +
+          `the ${BODY_MAX_CHARS.toLocaleString('en-US')}-character review limit.`,
+      );
+      throw err;
+    }
+    post.body = recovery.body;
+    post.comments = remaining.map((comment) =>
+      comment.side === null ? { ...comment, side: undefined } : comment,
+    );
+    try {
+      response = postReview();
+    } catch (retryError) {
+      writeStderrLineSafe(
+        'COMMENT-only publication retry failed after the original HTTP 422.',
+      );
+      throw retryError;
+    }
+    inlineCarried = carried.filter(({ index }) => valid[index]).length;
+    writeStderrLineSafe(
+      `COMMENT-only publication relocated ${recovery.criticals} Critical finding(s) ` +
+        `into the review body and dropped ${recovery.suggestions} unanchorable Suggestion(s).`,
+    );
+  }
+  if (commentOnly && inlineCarried > 0) {
+    writeStderrLineSafe(
+      `COMMENT-only publication re-posts ${inlineCarried} carried ` +
+        `finding(s) as new threads; the earlier threads stay open.`,
+    );
+  }
   // GitHub's answer, read best-effort: `id` feeds the bypass-audit receipt
   // below; `html_url` is the deep link to the review just created, surfaced in
   // both output channels so the summary the user reads can carry it — without
