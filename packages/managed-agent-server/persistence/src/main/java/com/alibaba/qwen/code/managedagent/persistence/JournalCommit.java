@@ -85,7 +85,7 @@ final class JournalCommit {
         // read, so lifecycle and placement cannot change it mid-commit. Cleanup
         // commits already hold placement; lifecycle authority holds both guards
         // (design 2026-11-03-managed-journal-commit-tenant-guard).
-        JdbcHarnessPlacementStore.SessionRoot root = fencing.lockCommitRoot(tenantId, sessionId);
+        JdbcHarnessPlacementStore.SessionRoot root = fencing.lockRegisteredRoot(tenantId, sessionId);
         JdbcHarnessPlacementStore.Placement placement = fencing.requirePlacement(root, tenantId, request.workspaceId(),
                 sessionId, writerToken, request.writerId());
         boolean activityDiagnostics = ManagedModelDiagnosticProjection.hasActivityDiagnostics(records, validated.resources());
@@ -111,7 +111,7 @@ final class JournalCommit {
         } else {
             fencing.requireSessionStorageOpen(tenantId, request.workspaceId(), sessionId);
         }
-        JournalStoreRows.HeadRow head = fencing.requireCommitHead(root, tenantId, sessionId);
+        JournalStoreRows.HeadRow head = fencing.requireHeadUnderRoot(root, tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
         if (head.activityDiagnostics()) {
             JsonNode activity = extensionRecords.findActivityStatistics(tenantId, sessionId);

@@ -34,6 +34,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 import { MAX_RETAINED_SNAPSHOTS } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
 import { LOAD_REPLAY_META_KEY } from './bridgeTypes.js';
+import { resolveSessionTasksStatus } from './workflow-history.js';
 import {
   SAME_HOST_STAGING_CAPABILITY_META_KEY,
   SAME_HOST_STAGING_THRESHOLD_BYTES,
@@ -498,6 +499,58 @@ describe('same-host staging shutdown with a hung creation', () => {
     }
   });
 
+  it('clears the creation expiry timer once creation wins the race', async () => {
+    const manager = createSameHostStagingManager(true);
+    vi.useFakeTimers();
+    try {
+      const cap = await manager.getCapability();
+      expect(cap).toBeDefined();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await manager.cleanup();
+    }
+  });
+
+  it('clears the creation expiry timer when creation fails', async () => {
+    mkdtempGate.mode = 'fail';
+    const manager = createSameHostStagingManager(true);
+    vi.useFakeTimers();
+    try {
+      expect(await manager.getCapability()).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await manager.cleanup();
+    }
+  });
+
+  it('removes a directory that materialises after the 10s give-up', async () => {
+    // The detached creation.then arm is the only remover once the manager
+    // has abandoned staging; the disposed arm cannot fire here.
+    mkdtempGate.mode = 'hang';
+    const manager = createSameHostStagingManager(true);
+    vi.useFakeTimers();
+    let release!: (dir: string) => void;
+    try {
+      const first = manager.getCapability();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await first).toBeUndefined();
+      release = mkdtempGate.release!;
+      expect(release).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+    mkdtempGate.mode = 'pass';
+    const lateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-giveup-'));
+    release(lateDir);
+    await vi.waitFor(async () => {
+      await expect(fs.stat(lateDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+    await manager.cleanup();
+    expect(manager.getDir()).toBeUndefined();
+  });
+
   it('still removes the directory when an abandoned creation completes after cleanup', async () => {
     mkdtempGate.mode = 'hang';
     const manager = createSameHostStagingManager(true);
@@ -516,5 +569,88 @@ describe('same-host staging shutdown with a hung creation', () => {
       await expect(fs.stat(lateDir)).rejects.toMatchObject({ code: 'ENOENT' });
     });
     expect(manager.getDir()).toBeUndefined();
+  });
+});
+
+describe('session tasks cwd sampling', () => {
+  it('anchors the daemon-local history read to the cwd registered during the round trip', async () => {
+    let entry: { workspaceCwd?: string; effectiveCwd?: string } | undefined;
+    const seen: Array<{ workspaceCwd: string; effectiveCwd: string }> = [];
+    const status = await resolveSessionTasksStatus({
+      includeWorkflows: true,
+      request: async () => {
+        // Drive the helper's late-arriving entry independently of bridge
+        // lifecycle guarantees; the real bridge discriminates by cd.
+        entry = { workspaceCwd: '/late/ws', effectiveCwd: '/late/eff' };
+        return {
+          v: 1,
+          sessionId: 's-late',
+          now: 1,
+          tasks: [],
+          workflowHistoryAnchor: 'workspace',
+        } as never;
+      },
+      readLocalWorkflowHistory: async (p: {
+        workspaceCwd: string;
+        effectiveCwd: string;
+      }) => {
+        seen.push({
+          workspaceCwd: p.workspaceCwd,
+          effectiveCwd: p.effectiveCwd,
+        });
+        return [];
+      },
+      lookupEntry: () => entry,
+      fallbackCwd: '/bound',
+    });
+    expect(status.tasks).toEqual([]);
+    expect(seen).toEqual([
+      { workspaceCwd: '/late/ws', effectiveCwd: '/late/eff' },
+    ]);
+  });
+
+  it('falls back per field when the entry is absent or incomplete', async () => {
+    const entries: Array<
+      | {
+          workspaceCwd?: string;
+          effectiveCwd?: string;
+        }
+      | undefined
+    > = [
+      undefined,
+      { workspaceCwd: '/workspace' },
+      { effectiveCwd: '/effective' },
+    ];
+    const seen: Array<{ workspaceCwd: string; effectiveCwd: string }> = [];
+    for (const [index, entry] of entries.entries()) {
+      await resolveSessionTasksStatus({
+        includeWorkflows: true,
+        request: async () =>
+          ({
+            v: 1,
+            sessionId: `s-fallback-${index}`,
+            now: 1,
+            tasks: [],
+            workflowHistoryAnchor: 'workspace',
+          }) as never,
+        readLocalWorkflowHistory: async (p: {
+          workspaceCwd: string;
+          effectiveCwd: string;
+        }) => {
+          seen.push({
+            workspaceCwd: p.workspaceCwd,
+            effectiveCwd: p.effectiveCwd,
+          });
+          return [];
+        },
+        lookupEntry: () => entry,
+        fallbackCwd: '/bound',
+      });
+    }
+    expect(seen).toEqual([
+      { workspaceCwd: '/bound', effectiveCwd: '/bound' },
+      { workspaceCwd: '/workspace', effectiveCwd: '/bound' },
+      { workspaceCwd: '/bound', effectiveCwd: '/effective' },
+    ]);
   });
 });
