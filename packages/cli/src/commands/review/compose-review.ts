@@ -35,6 +35,10 @@ import {
   TranscriptsUnavailableError,
 } from './lib/coverage.js';
 import {
+  buildCoverageOpener,
+  missingPlanCoverageEntry,
+} from './lib/coverage-disclosure.js';
+import {
   compressSummary,
   BASELINES,
   DIRECTIONS,
@@ -1495,14 +1499,7 @@ export interface ComposeReviewInput {
    * JSON by CLI callers.
    */
   prevLedger?: Partial<Ledger>;
-  /**
-   * Trusted-caller marker indicating an isolated fork COMMENT-only publication
-   * where untrusted container plan/transcript paths were stripped across the
-   * trust boundary. Keeps coverage and incremental `sha` anchors fail-closed
-   * while replacing the generic missing-plan warning with an accurate
-   * isolation disclosure and suppressing the false `anchorChainBroken` alarm.
-   * Stripped from untrusted state JSON by CLI callers.
-   */
+  /** Trusted-caller marker for isolated fork COMMENT-only publication; stripped from untrusted state JSON. */
   isolatedForkPublication?: boolean;
   /**
    * The cumulative reverse-audit findings file at loop end — the same file
@@ -5834,27 +5831,7 @@ function composeReviewBody(
     criticalsUnverified = criticalsNeedingVerify >= 1;
   } else if (!input.planPath) {
     coverageEntries.push(
-      input.isolatedForkPublication === true
-        ? {
-            subject: 'coverage',
-            reason:
-              'isolated fork publication omits untrusted container plan and ' +
-              'transcript artifacts, so diff coverage, plan-backed ' +
-              'deterministic gates, and incremental review anchors are ' +
-              'intentionally not certified',
-            subjectZh: '覆盖情况',
-            reasonZh:
-              '隔离 fork 发布不读取不可信容器内的 plan 与转录产物，因此有意不' +
-              '认证 diff 覆盖范围、依赖 plan 的确定性门禁及增量评审锚点',
-          }
-        : {
-            subject: 'coverage',
-            reason:
-              'no plan was given, so this run cannot show that any of the diff ' +
-              'was read',
-            subjectZh: '覆盖情况',
-            reasonZh: '未提供 plan，本次运行无法证明 diff 的任何部分被读过',
-          },
+      missingPlanCoverageEntry(input.isolatedForkPublication),
     );
     criticalsUnverified = criticalsNeedingVerify >= 1;
   } else {
@@ -7682,25 +7659,11 @@ function composeReviewBody(
     missingReceipts.length > 0 ||
     uncoverable.length > 0 ||
     unplannedDeclared.length > 0;
-  const coverageOpener: Bi | undefined = nothingCertified
-    ? input.isolatedForkPublication === true
-      ? {
-          keep: 1,
-          en: 'Isolated fork review — published as comment-only; coverage receipts and incremental anchors are intentionally withheld across the fork isolation boundary.',
-          zh: '隔离 fork 评审 —— 仅以评论发布；跨 fork 隔离边界有意不采信覆盖凭证与增量锚点。',
-        }
-      : {
-          keep: 1,
-          en: '⚠️ This run could not certify that any of this diff was reviewed.',
-          zh: '⚠️ 本次运行无法证明这个 diff 的任何部分经过了审查。',
-        }
-    : hasCoverageGaps
-      ? {
-          keep: 1,
-          en: 'Partially reviewed — gaps disclosed.',
-          zh: '仅完成部分审查，审查缺口已披露。',
-        }
-      : undefined;
+  const coverageOpener: Bi | undefined = buildCoverageOpener(
+    nothingCertified,
+    hasCoverageGaps,
+    input.isolatedForkPublication,
+  );
 
   // The round-kind disclosure, on its own line — never inside the lint
   // gate's "Not fully linted" wrapper: a decided-stop re-rule is not a tool

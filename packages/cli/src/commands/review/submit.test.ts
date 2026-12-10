@@ -3591,6 +3591,7 @@ describe('trusted CI COMMENT-only publication', () => {
     expect(sent.body).toContain('"round":2');
     expect(sent.body).not.toContain('"round":100');
     expect(sent.body).not.toContain('"sha":');
+    expect(sent.body).not.toContain('Mechanism health:');
     expect(sent.body).not.toContain('re-reads the whole diff');
     expect(sent.comments).toHaveLength(2);
     expect(String(sent.comments[0].body)).toMatch(
