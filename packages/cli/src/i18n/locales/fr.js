@@ -1864,6 +1864,7 @@ export default {
   Cancel: 'Annuler',
   'Your answers:': 'Vos réponses :',
   '(not answered)': '(sans réponse)',
+  'toolDisplayName.AskUserQuestion': 'Interroger l’utilisateur',
   '(Recommended)': '(Recommandé)',
   'Ready to submit your answers?': 'Prêt à soumettre vos réponses ?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':

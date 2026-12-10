@@ -241,9 +241,10 @@ describe('must-translate locale coverage', () => {
   );
 
   it.each(NON_ENGLISH_LANGUAGES)(
-    'translates all AskUserQuestion recommended and shortcut hint keys in %s',
+    'translates the AskUserQuestion tool name, recommendation and shortcut hints in %s',
     async (language) => {
       const askUserKeys = [
+        'toolDisplayName.AskUserQuestion',
         '(Recommended)',
         '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select',
         '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel',
