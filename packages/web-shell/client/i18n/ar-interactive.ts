@@ -496,7 +496,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تجاهل جميع التغييرات غير المودَعة (بما في ذلك الملفات غير المتتبّعة)؟ لا يمكن التراجع عن هذا.',
   'branchPicker.pullDiscardGo': 'تجاهل وتحديث',
   'branchPicker.pullStashConflict': (v) =>
-    `تم التحديث، ولكن فشلت استعادة تغييراتك المخبّأة. ما زالت محفوظة في مدخل stash ${String(v?.['sha'] ?? '').slice(0, 12) || '(راجع git stash list)'} — عالج علامات التعارض، ثم استعدها يدويًا.`,
+    `تم التحديث، ولكن فشلت استعادة تغييراتك المخبّأة. ما زالت محفوظة في مدخل stash ${String(v?.['sha'] ?? '').slice(0, 12) || '(راجع git stash list)'}. استعد تغييراتك يدويًا. إذا كانت هناك علامات تعارض، فحلّ التعارضات أولًا.`,
   'branchPicker.cancel': 'إلغاء',
   'branchPicker.hint.upToDate': 'مُحدّث',
   'branchPicker.hint.noUpstream': 'لا يوجد فرع منبع',
