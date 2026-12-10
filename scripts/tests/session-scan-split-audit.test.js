@@ -5,7 +5,14 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { audit, validateAllow } from '../session-scan-split-audit.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  audit,
+  loadAllow,
+  validateAllow,
+} from '../session-scan-split-audit.mjs';
 
 // A minimal monolith and its faithful two-module split. The foundation module
 // carries the shared helpers; the capability module carries two subcommands so
@@ -270,6 +277,7 @@ describe('session-scan split audit', () => {
       {
         kind: 'item',
         key: 'fn parse_ts',
+        file: 'json.rs',
         stack: '/// Rewritten contract.|#[inline]',
         reason: 'the same deliberate rewrite',
       },
@@ -307,5 +315,80 @@ describe('session-scan split audit', () => {
         allow: [{ kind: 'order', key: 'x', reason: 'y' }],
       }),
     ).toThrow(/unknown allow kind/);
+  });
+
+  it('scopes an item exemption to its module, not to every same-named item', () => {
+    // Item names are crate-wide: two modules can both define `fn dup`.
+    const mono = ['/// doc', '#[inline]', 'fn dup() {}'].join('\n');
+    const good = ['/// doc', '#[inline]', 'pub(crate) fn dup() {}'].join('\n');
+    const rewritten = good.replace('/// doc', '/// rewritten');
+    // The other module carries the *identical* rewritten stack, so only the
+    // exemption's `file` can tell the two apart.
+    const leaked = rewritten;
+    const allow = [
+      {
+        kind: 'item',
+        key: 'fn dup',
+        file: 'json.rs',
+        stack: '/// rewritten|#[inline]',
+        reason: 'deliberate rewrite in json.rs only',
+      },
+      { kind: 'line', key: '/// doc', reason: 'same rewrite' },
+    ];
+    const map = (sha) =>
+      new Map([
+        ['json.rs', rewritten.split('\n')],
+        ['sha256.rs', sha.split('\n')],
+      ]);
+    // The exempted module's rewrite is accepted...
+    expect(
+      audit({ monolithLines: mono.split('\n'), moduleMap: map(good), allow }),
+    ).toEqual([]);
+    // ...but the identical stack drift in the OTHER module is still reported.
+    const findings = audit({
+      monolithLines: mono.split('\n'),
+      moduleMap: map(leaked),
+      allow,
+    });
+    expect(
+      findings.some((f) => f.startsWith('attribute-stack: fn dup @ sha256.rs')),
+    ).toBe(true);
+    expect(() =>
+      validateAllow([{ kind: 'item', key: 'fn dup', stack: 's', reason: 'r' }]),
+    ).toThrow(/needs a file/);
+  });
+
+  it('loads the shipped allow file and reports entries that match nothing', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'split-audit-allow-'));
+    try {
+      expect(loadAllow(root)).toEqual([]);
+      const dir = path.join(root, 'scripts');
+      fs.mkdirSync(dir);
+      const entry = { kind: 'line', key: 'x', reason: 'r' };
+      fs.writeFileSync(
+        path.join(dir, 'session-scan-split-audit.allow.json'),
+        JSON.stringify([entry]),
+      );
+      expect(loadAllow(root)).toEqual([entry]);
+      fs.writeFileSync(
+        path.join(dir, 'session-scan-split-audit.allow.json'),
+        JSON.stringify([{ kind: 'fn-body', key: 'x', reason: 'r' }]),
+      );
+      expect(() => loadAllow(root)).toThrow(/unknown allow kind/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+
+    // An entry that matches nothing must be surfaced, not counted as applied.
+    const stats = {};
+    audit({
+      monolithLines: MONOLITH.split('\n'),
+      moduleMap: modules(),
+      allow: [{ kind: 'line', key: '/// nothing matches this', reason: 'r' }],
+      stats,
+    });
+    expect(stats.used).toEqual([]);
+    expect(stats.unused).toHaveLength(1);
+    expect(stats.records).toEqual([]);
   });
 });

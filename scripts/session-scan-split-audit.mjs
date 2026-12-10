@@ -36,6 +36,7 @@ function parseArgs(argv) {
     if (a === '--monolith') out.rev = argv[++i];
     else if (a === '--crate-dir') out.crateDir = path.resolve(argv[++i]);
     else if (a === '--monolith-path') out.monolithPath = argv[++i];
+    else if (a === '--json') out.json = true;
     else throw new Error(`unknown argument: ${a}`);
   }
   if (!out.rev) throw new Error('--monolith <git-rev> is required');
@@ -165,6 +166,14 @@ function tally(lines) {
 // and then be silently ignored.
 const ALLOW_KINDS = new Set(['line', 'item']);
 
+// The shipped allow file's only consumer is main(); exporting the loader keeps
+// it reachable from the suite so a rename or repoRoot change cannot go silent.
+export function loadAllow(root = repoRoot) {
+  const p = path.join(root, 'scripts/session-scan-split-audit.allow.json');
+  if (!fs.existsSync(p)) return [];
+  return validateAllow(JSON.parse(fs.readFileSync(p, 'utf8')));
+}
+
 export function validateAllow(allow) {
   for (const a of allow) {
     if (!a.kind || !a.key || !a.reason)
@@ -177,22 +186,36 @@ export function validateAllow(allow) {
     // would waive every future attribute/doc drift on that item.
     if (a.kind === 'item' && typeof a.stack !== 'string')
       throw new Error(`item allow entry needs a stack: ${JSON.stringify(a)}`);
+    // Item names are crate-wide (fn new appears in several modules), so an
+    // exemption without a file would waive same-named items everywhere.
+    if (a.kind === 'item' && typeof a.file !== 'string')
+      throw new Error(`item allow entry needs a file: ${JSON.stringify(a)}`);
   }
   return allow;
 }
 
-export function audit({ monolithLines, moduleMap, allow = [] }) {
+export function audit({ monolithLines, moduleMap, allow = [], stats }) {
   validateAllow(allow);
   // Deliberate post-migration corrections are exempted by an explicit, reasoned
   // entry; everything else still has to match the monolith byte for byte.
-  const allowed = (kind, key, stack) =>
-    allow.some(
-      (a) =>
-        a.kind === kind &&
-        a.key === key &&
-        (kind !== 'item' || a.stack === stack),
-    );
+  const used = new Set();
+  const allowed = (kind, key, stack, file) => {
+    for (const [i, a] of allow.entries()) {
+      if (a.kind !== kind || a.key !== key) continue;
+      if (kind === 'item' && (a.stack !== stack || a.file !== file)) continue;
+      used.add(i);
+      return true;
+    }
+    return false;
+  };
   const findings = [];
+  // Structured records carry no line numbers, so two trees can be compared
+  // exactly even when a deletion shifts every later line.
+  const records = [];
+  const add = (kind, key, file, msg) => {
+    findings.push(msg);
+    records.push({ kind, key, file: file ?? null });
+  };
   const up = tally(monolithLines);
   const ourLines = [...moduleMap.values()].flat();
   const our = tally(ourLines);
@@ -200,7 +223,12 @@ export function audit({ monolithLines, moduleMap, allow = [] }) {
     const have = our.get(k) ?? 0;
     // Import statements are redistributed across modules by design.
     if (have < n && !/^use (std|core)::/.test(k) && !allowed('line', k))
-      findings.push(`line-multiset: missing ${n - have}x "${k.slice(0, 90)}"`);
+      add(
+        'line-multiset',
+        k,
+        null,
+        `line-multiset: missing ${n - have}x "${k}"`,
+      );
   }
 
   const upItems = items(monolithLines);
@@ -215,14 +243,19 @@ export function audit({ monolithLines, moduleMap, allow = [] }) {
   for (const [key, entries] of upItems) {
     const mine = ourItems.get(key);
     if (!mine) {
-      findings.push(`attribute-stack: item ${key} absent`);
+      add('attribute-stack', key, null, `attribute-stack: item ${key} absent`);
       continue;
     }
     const upStacks = entries.map((e) => e.attrs.join('|'));
     for (const e of mine) {
       const stack = e.attrs.join('|');
-      if (!upStacks.includes(stack) && !allowed('item', key, stack))
-        findings.push(`attribute-stack: ${key} @ ${e.file}:${e.line} differs`);
+      if (!upStacks.includes(stack) && !allowed('item', key, stack, e.file))
+        add(
+          'attribute-stack',
+          key,
+          e.file,
+          `attribute-stack: ${key} @ ${e.file}:${e.line} differs`,
+        );
     }
   }
 
@@ -238,12 +271,17 @@ export function audit({ monolithLines, moduleMap, allow = [] }) {
   for (const [name, entries] of upFns) {
     const mine = ourFns.get(name);
     if (!mine) {
-      findings.push(`fn-body: ${name} absent`);
+      add('fn-body', name, null, `fn-body: ${name} absent`);
       continue;
     }
     for (const e of mine) {
       if (!entries.some((u) => u.body.join('\n') === e.body.join('\n')))
-        findings.push(`fn-body: ${name} @ ${e.file}:${e.line} differs`);
+        add(
+          'fn-body',
+          name,
+          e.file,
+          `fn-body: ${name} @ ${e.file}:${e.line} differs`,
+        );
     }
   }
 
@@ -252,7 +290,8 @@ export function audit({ monolithLines, moduleMap, allow = [] }) {
   for (const lines of moduleMap.values())
     for (const n of stdNames(lines)) ourNames.add(n);
   for (const n of upNames)
-    if (!ourNames.has(n)) findings.push(`import-name: ${n} not imported`);
+    if (!ourNames.has(n))
+      add('import-name', n, null, `import-name: ${n} not imported`);
 
   for (const [file, lines] of moduleMap) {
     const mod = path.basename(file, '.rs');
@@ -268,13 +307,16 @@ export function audit({ monolithLines, moduleMap, allow = [] }) {
         }
       }
       if (found < 0) {
-        findings.push(
-          `order: ${file} line "${l.slice(0, 80)}" out of sequence`,
-        );
+        add('order', l, file, `order: ${file} line "${l}" out of sequence`);
         break;
       }
       cursor = found + 1;
     }
+  }
+  if (stats) {
+    stats.records = records;
+    stats.used = allow.filter((_, i) => used.has(i));
+    stats.unused = allow.filter((_, i) => !used.has(i));
   }
   return findings;
 }
@@ -297,24 +339,33 @@ function main() {
     .filter((f) => f.endsWith('.rs'))
     .sort())
     moduleMap.set(f, fs.readFileSync(path.join(srcDir, f), 'utf8').split('\n'));
-  const allowPath = path.join(
-    repoRoot,
-    'scripts/session-scan-split-audit.allow.json',
-  );
-  const allow = validateAllow(
-    fs.existsSync(allowPath)
-      ? JSON.parse(fs.readFileSync(allowPath, 'utf8'))
-      : [],
-  );
-  const findings = audit({ monolithLines: monolith, moduleMap, allow });
+  const allow = loadAllow();
+  const stats = {};
+  const findings = audit({ monolithLines: monolith, moduleMap, allow, stats });
+  if (args.json) {
+    // Line-free records so two trees compare exactly despite line shifts.
+    console.log(
+      JSON.stringify(
+        { findings: stats.records, used: stats.used, unused: stats.unused },
+        null,
+        2,
+      ),
+    );
+    if (findings.length) process.exitCode = 1;
+    return;
+  }
   if (findings.length) {
     console.error(`session-scan split audit: ${findings.length} difference(s)`);
-    for (const f of findings.slice(0, 40)) console.error(`  ${f}`);
+    for (const f of findings) console.error(`  ${f}`);
+    for (const u of stats.unused)
+      console.error(`  unused allow entry: ${JSON.stringify(u)}`);
     process.exitCode = 1;
     return;
   }
+  for (const u of stats.unused)
+    console.error(`unused allow entry: ${JSON.stringify(u)}`);
   console.log(
-    `session-scan split audit: clean (${moduleMap.size} modules vs ${args.rev}, ${allow.length} reasoned exemption(s))`,
+    `session-scan split audit: clean (${moduleMap.size} modules vs ${args.rev}, ${stats.used.length} reasoned exemption(s) applied${stats.unused.length ? `, ${stats.unused.length} unused` : ''})`,
   );
 }
 
