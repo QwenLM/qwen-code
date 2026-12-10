@@ -32,9 +32,9 @@ const repoRoot = path.resolve(
   '../..',
 );
 const buildScriptPath = path.join(repoRoot, 'scripts/build_session_scan.mjs');
-const workflowPath = path.join(
+const parityScriptPath = path.join(
   repoRoot,
-  '.github/workflows/verify-session-scan-helper.yml',
+  '.github/scripts/verify-session-scan-helper-parity.cjs',
 );
 
 const tempDirs = [];
@@ -59,16 +59,14 @@ function createTempCrate(files) {
   return dir;
 }
 
-function expectWorkflowDelegatesDigest() {
-  const yml = readFileSync(workflowPath, 'utf8');
-  // The workflow must ask the build script for the digest, never re-derive it:
-  // two copies of the recipe are how the test-module exclusion would drift.
-  expect(yml).toContain(
-    'node scripts/build_session_scan.mjs --print-source-sha256',
-  );
-  expect(yml).toContain('const expectedSha = process.env.EXPECTED_SHA;');
-  expect(yml).not.toContain('shaHash');
-  expect(yml).not.toContain('walkSrc');
+function expectParityScriptDelegatesDigest() {
+  const src = readFileSync(parityScriptPath, 'utf8');
+  // The parity script must ask the build script for the digest, never re-derive
+  // it: two copies of the recipe are how the test-module exclusion would drift.
+  expect(src).toContain("'--print-source-sha256'");
+  expect(src).toContain('scripts/build_session_scan.mjs');
+  expect(src).not.toContain('shaHash');
+  expect(src).not.toContain('walkSrc');
 }
 
 afterEach(() => {
@@ -291,10 +289,9 @@ describe('session-scan Cargo source tree digest', () => {
     }
   });
 
-  it('makes the workflow delegate the digest and keeps every fail-closed guard in the build script', () => {
-    expectWorkflowDelegatesDigest();
+  it('makes the parity script delegate the digest and keeps every fail-closed guard in the build script', () => {
+    expectParityScriptDelegatesDigest();
 
-    // The guards the workflow used to duplicate now live in one place.
     const single = createTempCrate({
       'Cargo.toml': 'm',
       'Cargo.lock': 'l',

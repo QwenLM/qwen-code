@@ -242,6 +242,63 @@ function isDirClockSettled(
   );
 }
 
+/** The four fields that decide whether a cached ledger fact still describes the file. */
+interface LedgerIdentity {
+  readonly ino: number;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly ctimeMs: number;
+}
+
+function hasDueRetry(
+  deadlines: ReadonlyMap<string, number>,
+  now: number,
+): boolean {
+  for (const deadline of deadlines.values()) {
+    if (deadline <= now) return true;
+  }
+  return false;
+}
+
+function hasSameLedgerIdentity(a: LedgerIdentity, b: LedgerIdentity): boolean {
+  return (
+    a.ino === b.ino &&
+    a.size === b.size &&
+    a.mtimeMs === b.mtimeMs &&
+    a.ctimeMs === b.ctimeMs
+  );
+}
+
+/**
+ * Keep an armed backoff across an expiry reinstall for every unchanged ledger,
+ * including ones this scan did not read because they fall outside its window;
+ * a newly discovered failure retries on the next request.
+ */
+function carryRetryDeadlines(
+  previous: PopulatedDirSlot | undefined,
+  ledgersById: ReadonlyMap<string, CachedLedgerEntry>,
+  retrySessionIds: ReadonlySet<string>,
+): Map<string, number> {
+  const deadlines = new Map<string, number>();
+  if (previous) {
+    for (const [sessionId, deadline] of previous.retryDeadlines) {
+      const before = previous.ledgersById.get(sessionId);
+      const after = ledgersById.get(sessionId);
+      if (
+        before !== undefined &&
+        after !== undefined &&
+        hasSameLedgerIdentity(before, after)
+      ) {
+        deadlines.set(sessionId, deadline);
+      }
+    }
+  }
+  for (const sessionId of retrySessionIds) {
+    if (!deadlines.has(sessionId)) deadlines.set(sessionId, 0);
+  }
+  return deadlines;
+}
+
 function canReusePreviousLedgerState(
   prev: CachedLedgerEntry | undefined,
   stat: fs.Stats,
@@ -253,10 +310,7 @@ function canReusePreviousLedgerState(
     prev.isFile &&
     prev.state !== undefined &&
     prev.ino !== 0 &&
-    prev.ino === stat.ino &&
-    prev.size === stat.size &&
-    prev.mtimeMs === stat.mtimeMs &&
-    prev.ctimeMs === stat.ctimeMs &&
+    hasSameLedgerIdentity(prev, stat) &&
     isDirClockSettled(
       scanStartedAt,
       stat.mtimeMs,
@@ -334,10 +388,7 @@ async function inspectLedgerEntry(
     armedRetryDeadline > startedAt &&
     prevEntry !== undefined &&
     prevEntry.isFile &&
-    prevEntry.ino === stat.ino &&
-    prevEntry.size === stat.size &&
-    prevEntry.mtimeMs === stat.mtimeMs &&
-    prevEntry.ctimeMs === stat.ctimeMs
+    hasSameLedgerIdentity(prevEntry, stat)
   ) {
     return { kind: 'entry', hot, retry: true, entry: prevEntry };
   }
@@ -583,9 +634,7 @@ export class RestartRecoveryCache {
             const needsEntryRefresh =
               slot.dirtySessionIds.size > 0 ||
               slot.hotSessionIds.size > 0 ||
-              [...slot.retryDeadlines.values()].some(
-                (deadline) => deadline <= checkNow,
-              );
+              hasDueRetry(slot.retryDeadlines, checkNow);
             const needsWindowWiden = sinceMs < slot.cachedSinceMs;
 
             if (!needsDirReconcile && !needsEntryRefresh && !needsWindowWiden) {
@@ -1081,29 +1130,10 @@ export class RestartRecoveryCache {
             sessionIdsByMtimeDesc: [],
             mtimeIndexDirty: true,
             dirtySessionIds: new Set(load.dirtySessionIds),
-            retryDeadlines: new Map(
-              [...retrySessionIds].map((sessionId) => {
-                const previousDeadline =
-                  prevSlotForReuse?.retryDeadlines.get(sessionId);
-                const previousEntry =
-                  prevSlotForReuse?.ledgersById.get(sessionId);
-                const entry = ledgersById.get(sessionId);
-                const unchanged =
-                  previousEntry !== undefined &&
-                  entry !== undefined &&
-                  previousEntry.ino === entry.ino &&
-                  previousEntry.size === entry.size &&
-                  previousEntry.mtimeMs === entry.mtimeMs &&
-                  previousEntry.ctimeMs === entry.ctimeMs;
-                // A newly discovered failure retries on the next request; an
-                // unchanged ledger keeps the backoff it already armed.
-                return [
-                  sessionId,
-                  unchanged && previousDeadline !== undefined
-                    ? previousDeadline
-                    : 0,
-                ];
-              }),
+            retryDeadlines: carryRetryDeadlines(
+              prevSlotForReuse,
+              ledgersById,
+              retrySessionIds,
             ),
             fullRescanRequired: false,
             watcher: watcherHealthy ? watcher : undefined,
@@ -1290,6 +1320,10 @@ export class RestartRecoveryCache {
               if (!entry) continue;
               if (entry.mtimeMs < sinceMs) break;
               if (!entry.isFile || entry.state !== undefined) continue;
+              const deadline = slot.retryDeadlines.get(entry.sessionId);
+              if (deadline !== undefined && deadline > refreshStartedAt) {
+                continue;
+              }
               toInspect.push(entry);
             }
             if (toInspect.length > 0) {

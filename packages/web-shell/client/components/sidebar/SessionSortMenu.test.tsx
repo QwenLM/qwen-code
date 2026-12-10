@@ -8,6 +8,7 @@ import {
   SessionSortMenu,
   readSessionGroupBy,
   readSessionSort,
+  resolveSessionSort,
   readWorkspaceFilter,
   writeSessionGroupBy,
   writeSessionSort,
@@ -76,6 +77,7 @@ async function renderMenu({
   onWorkspaceChange = vi.fn(),
   onGroupChange = vi.fn(),
   sortEnabled = true,
+  recencyEnabled = false,
   groupEnabled = true,
 }: {
   value?: SessionSort;
@@ -85,6 +87,7 @@ async function renderMenu({
   onWorkspaceChange?: (value: WorkspaceFilter) => void;
   onGroupChange?: (value: SessionGroupBy) => void;
   sortEnabled?: boolean;
+  recencyEnabled?: boolean;
   groupEnabled?: boolean;
 } = {}) {
   await act(async () =>
@@ -100,6 +103,7 @@ async function renderMenu({
           groupEnabled={groupEnabled}
           workspaces={workspaces}
           sortEnabled={sortEnabled}
+          recencyEnabled={recencyEnabled}
         />
       </I18nProvider>,
     ),
@@ -283,24 +287,52 @@ describe('SessionSortMenu', () => {
     expect(onGroupChange).toHaveBeenCalledWith('workspace');
   });
 
-  it('restores the default workspace filter, grouping, and session sort', async () => {
-    const onChange = vi.fn();
-    const onWorkspaceChange = vi.fn();
-    const onGroupChange = vi.fn();
-    await renderMenu({
-      value: 'lastUserPromptAt',
-      workspaceValue: 'standalone',
-      groupValue: 'activityDate',
-      onChange,
-      onWorkspaceChange,
-      onGroupChange,
-    });
-    await openMenu();
-    const restore = menuItem('Restore defaults');
-    expect(restore).toBeDefined();
-    await act(async () => click(restore!));
-    expect(onWorkspaceChange).toHaveBeenCalledWith('all');
-    expect(onChange).toHaveBeenCalledWith('updatedAt');
-    expect(onGroupChange).toHaveBeenCalledWith('workspace');
+  it.each([false, true])(
+    'restores defaults for recency capability %s',
+    async (recencyEnabled) => {
+      const onChange = vi.fn();
+      const onWorkspaceChange = vi.fn();
+      const onGroupChange = vi.fn();
+      await renderMenu({
+        value: 'lastUserPromptAt',
+        recencyEnabled,
+        workspaceValue: 'standalone',
+        groupValue: 'activityDate',
+        onChange,
+        onWorkspaceChange,
+        onGroupChange,
+      });
+      await openMenu();
+      const restore = menuItem('Restore defaults');
+      expect(restore).toBeDefined();
+      await act(async () => click(restore!));
+      expect(onWorkspaceChange).toHaveBeenCalledWith('all');
+      expect(onChange).toHaveBeenCalledWith(
+        recencyEnabled ? 'recencyAt' : 'updatedAt',
+      );
+      expect(onGroupChange).toHaveBeenCalledWith('workspace');
+    },
+  );
+});
+
+describe('recency sorting compatibility', () => {
+  it('defaults capable hosts to recency and leaves older hosts on updatedAt', () => {
+    expect(resolveSessionSort('new', ['session_recency_sort'])).toBe(
+      'recencyAt',
+    );
+    expect(resolveSessionSort('old', [])).toBe('updatedAt');
+    writeSessionSort('new', 'updatedAt');
+    expect(resolveSessionSort('new', ['session_recency_sort'])).toBe(
+      'updatedAt',
+    );
+    writeSessionSort('new', 'lastUserPromptAt');
+    expect(
+      resolveSessionSort('new', [
+        'session_recency_sort',
+        'session_last_user_prompt_sort',
+      ]),
+    ).toBe('lastUserPromptAt');
+    writeSessionSort('old', 'recencyAt');
+    expect(resolveSessionSort('old', [])).toBe('updatedAt');
   });
 });
