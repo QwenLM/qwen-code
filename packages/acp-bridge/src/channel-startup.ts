@@ -30,6 +30,7 @@ import {
   createChannelInitializeRequest,
   negotiateChannelCapabilities,
 } from './channel-handshake.js';
+import type { SameHostStagingCapability } from './same-host-staging.js';
 import {
   terminateChannel,
   raceChannelUnavailable,
@@ -71,6 +72,7 @@ export interface ChannelStartupOptions {
   initialRuntimeEpoch: number;
   runtimeEpochSource: BridgeRuntimeEpochSource;
   delegateReadTextFileToClient: boolean;
+  getSameHostStaging?: () => Promise<SameHostStagingCapability | undefined>;
   isExternalToolGuardRequired(): boolean;
   isShuttingDown(): boolean;
   constructHarnessChannel(
@@ -135,6 +137,7 @@ export function createChannelStartup({
   initialRuntimeEpoch,
   runtimeEpochSource,
   delegateReadTextFileToClient,
+  getSameHostStaging,
   isExternalToolGuardRequired,
   isShuttingDown,
   constructHarnessChannel,
@@ -305,6 +308,21 @@ export function createChannelStartup({
           'qwen-code.daemon.acp_channel.id': acpChannelId,
         },
         async () => {
+          const remainingBeforeStagingMs = Math.max(
+            1,
+            initTimeoutMs - (Date.now() - startupStartedAt),
+          );
+          const sameHostStaging = getSameHostStaging
+            ? await withTimeout(
+                raceChannelUnavailable(
+                  channel,
+                  getSameHostStaging(),
+                  'during initialize',
+                ),
+                remainingBeforeStagingMs,
+                'initialize',
+              )
+            : undefined;
           const remainingStartupMs = Math.max(
             1,
             initTimeoutMs - (Date.now() - startupStartedAt),
@@ -316,6 +334,7 @@ export function createChannelStartup({
                 createChannelInitializeRequest(
                   privateParentCapability,
                   delegateReadTextFileToClient,
+                  sameHostStaging,
                 ),
               ),
               'during initialize',
@@ -327,6 +346,7 @@ export function createChannelStartup({
             response,
             isExternalToolGuardRequired(),
           );
+          info.retirementReceipts = capabilities.retirementReceipts;
           if (capabilities.activeWork) {
             info.activeWork = { ...capabilities.activeWork, seq: 0 };
           }

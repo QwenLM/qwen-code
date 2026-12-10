@@ -28,7 +28,7 @@ import {
 import { getInstallationInfo } from '../utils/installationInfo.js';
 
 const mockFetch = vi.hoisted(() => vi.fn());
-vi.mock('../utils/load-undici.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/load-undici.js', () => ({
   loadUndici: async () => ({ fetch: mockFetch }),
 }));
 

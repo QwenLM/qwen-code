@@ -86,7 +86,7 @@ jq -cn --arg sha "$HEAD_SHA" '{action:"review",event:"APPROVE",commit_id:$sha,bo
 
 **Approve once per commit — and only your OWN approval counts as already done.** Re-running triage three times must not stack three approvals, so check before drafting. But "already approved" means **this bot's** `APPROVED` review on **this exact** `HEAD_SHA`, and nothing else:
 
-- **Another account's approval is not yours.** `main` requires two approving reviews, so a maintainer's approval is a _different_ vote — the whole reason the bot's is still needed. Never read it as "already approved".
+- **Another account's approval is not yours.** A maintainer's approval is a separate review and never satisfies the bot's own triage verdict — never read it as "already approved".
 - **A `DISMISSED` review is not an approval.** Branch protection runs with `dismiss_stale_reviews: true`, so every push dismisses the bot's prior approval. That is precisely when a fresh one is required.
 - **An approval on an earlier commit does not carry over**, for the same reason.
 
@@ -101,7 +101,7 @@ MINE=$(gh api "repos/$REPO/pulls/$PR_NUMBER/reviews" --method GET --paginate -F 
 # re-checks this idempotence (and head staleness) at publish time.
 ```
 
-This rule exists because a maintainer approved a PR three minutes before re-triggering `/triage`; the run read that human approval as "existing approval from prior run still valid, head SHA unchanged", skipped its own approve, and reported ✅ Approved (5/5) — leaving the PR at 1 of 2 required approvals with nothing in the run log marked wrong.
+This rule exists because a maintainer approved a PR three minutes before re-triggering `/triage`; the run read that human approval as "existing approval from prior run still valid, head SHA unchanged", skipped its own approve, and reported ✅ Approved (5/5) — leaving the PR without a triage verdict (and at 1 of 2 required approvals under the prior ruleset) with nothing in the run log marked wrong.
 
 Only approve when you're genuinely confident.
 
@@ -136,6 +136,12 @@ Then **stop**. This is a wall, not a guideline.
 **Large PR advisory (non-blocking).** If production logic changes (excluding test and generated/schema files matched above) reach 1000+ lines on any PR type, mention in the Stage 1 comment that the PR is large and suggest the author consider splitting if feasible. This is informational only — do not block or request changes based on size alone.
 
 **Why two tiers:** A one-line bugfix in `packages/core/src/providers/install.ts` with a clear reproduction is different from a 75-file refactor of the provider system. The gate can handle the former; the latter requires maintainer architectural context. But for any core change, **when in doubt, escalate. Better to wrongly escalate than to wrongly approve.**
+
+**Provider listings in official docs.** If the diff adds a named third-party
+provider setup guide, endpoint example, or signup link recommending a provider,
+escalate for maintainer review under the provider listing policy in the base
+branch's `CONTRIBUTING.md`. Apply the Stage 0 escalation path even for docs-only
+PRs. Generic protocol documentation can proceed through normal triage.
 
 ### Stage 1: Gate (Template + Direction + Solution Review)
 
@@ -800,6 +806,14 @@ so the maintainer can trust and reproduce it.
 
 Draft a single Stage 2 comment (body → `$DRAFT_DIR/bodies/stage-2.md`, then append the `upsert-comment` action with marker `stage=2`; the body must include `<!-- qwen-triage stage=2 -->` at the top), in this order: code review findings → optional sequence diagram (2a-bis) → optional changed-files overview (2a-bis) → CI test evidence (2b) → the sandboxed-lane line when the central claim is behavioural and 2b cannot settle it (2b-bis) → real-scenario testing result when one was driven locally (2c) → the bilingual `<details>` Chinese summary → signature + footer last (the same tail order as the Stage 1 template). Include the two enrichments only when 2a-bis says they earn their place; a small, focused PR is just findings + testing. The 2b-bis line is not an enrichment — on the CI path it is the only thing in the comment that can close a behavioural gap, so omit it only under the two conditions 2b-bis names.
 
+Open `$DRAFT_DIR/bodies/stage-2.md` with the exact stage marker on line 1:
+
+```markdown
+<!-- qwen-triage stage=2 -->
+
+## Code review
+```
+
 **⛔ BEFORE POSTING: verify the testing section carries real evidence.** Read back through your draft. In CI: does it quote actual check names and conclusions (and the failing job's log excerpt when red), and is the CI table wrapped in the `qwen-triage-ci` region markers so the finalize workflow can update it? On a local run: does it have a fenced code block with the actual terminal capture (or the `N/A` substitution for docs/types/refactor PRs with nothing user-visible)? Does the evidence depth match the PR type per “Scale the evidence” above — screenshots for UI changes, measurements for performance claims, clean-state numbers for build/test claims? If not, fix that now — and never paper over a gap with the author's self-reported results. The maintainer cannot approve without seeing what actually happened.
 
 ````markdown
@@ -841,7 +855,13 @@ If your independent proposal was materially simpler — say so. Not as a blocker
 
 **Step 1: Draft the reflection comment** (body → `$DRAFT_DIR/bodies/stage-3.md`, then append the `upsert-comment` action with marker `stage=3`; the body must include `<!-- qwen-triage stage=3 -->` at the top).
 
-Open it with a one-line confidence score — `**Confidence: N/5** — <one honest line>` — as the human-readable summary of everything above. It is your read, not a rubric dump, and it must stay consistent with the verdict you're about to act on in Step 2:
+Open `$DRAFT_DIR/bodies/stage-3.md` with the exact stage marker on line 1, followed by a one-line confidence score — `**Confidence: N/5** — <one honest line>` — as the human-readable summary of everything above. It is your read, not a rubric dump, and it must stay consistent with the verdict you're about to act on in Step 2:
+
+```markdown
+<!-- qwen-triage stage=3 -->
+
+**Confidence: N/5** — <one honest line>
+```
 
 | Score | Meaning                                                         | Verdict         |
 | ----- | --------------------------------------------------------------- | --------------- |

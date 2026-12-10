@@ -112,7 +112,7 @@ async function observeRuntime(page: Page, holdInit = false) {
   });
   await page.addInitScript(
     ({ holdInit }) => {
-      const target = window as ProbeWindow;
+      const target = window as unknown as ProbeWindow;
       target.__pr03Realm = {
         id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),
         inits: 0,
@@ -172,7 +172,7 @@ async function observeRuntime(page: Page, holdInit = false) {
       const postMessage = Worker.prototype.postMessage;
       Worker.prototype.postMessage = function (
         this: Worker,
-        ...args: Parameters<Worker['postMessage']>
+        ...args: unknown[]
       ) {
         const message = args[0] as { type?: unknown } | null;
         if (message && typeof message === 'object' && message.type === 'init') {
@@ -182,7 +182,7 @@ async function observeRuntime(page: Page, holdInit = false) {
             .catch(() => {});
         }
         return Reflect.apply(postMessage, this, args);
-      };
+      } as typeof Worker.prototype.postMessage;
     },
     { holdInit },
   );
@@ -223,7 +223,7 @@ async function observeRuntime(page: Page, holdInit = false) {
     liveWorkerNonces,
     async snapshot(app: FrameLocator | Frame) {
       const realm = await app.locator('body').evaluate(() => {
-        const target = window as ProbeWindow;
+        const target = window as unknown as ProbeWindow;
         return target.__pr03Realm;
       });
       return {
@@ -593,10 +593,13 @@ async function appRpc(
 }
 
 async function openNavigationPage(page: Page, name: string) {
-  await page
-    .locator('[data-web-shell-navigation-rail]')
-    .getByRole('button', { name: 'More', exact: true })
-    .click();
+  const rail = page.locator('[data-web-shell-navigation-rail]');
+  const direct = rail.getByRole('button', { name, exact: true });
+  if ((await direct.count()) > 0) {
+    await direct.click();
+    return;
+  }
+  await rail.getByRole('button', { name: 'More', exact: true }).click();
   await page
     .locator('[data-web-shell-sidebar-more]')
     .getByRole('button', { name, exact: true })
@@ -632,11 +635,12 @@ test('retains the actual App and Worker across virtual row unmounts @smoke', asy
       }),
   ).toBe(false);
   await view.locator('#rate').fill('7');
-  await view.getByRole('button', { name: 'Apply', exact: true }).click();
+  // The virtual row can move its nested iframe during pointer dispatch.
+  // Activate the controls by keyboard while exercising their real click handlers.
+  const apply = view.getByRole('button', { name: 'Apply', exact: true });
+  await apply.press('Enter');
   await expect(view.locator('#answer')).toHaveText('1:7');
-  await view.getByRole('button', { name: 'Insert controls' }).click();
-  // Nested iframe layout can move during pointer dispatch; this case tests
-  // retained input state, so select through the radio's keyboard interaction.
+  await view.getByRole('button', { name: 'Insert controls' }).press('Enter');
   await view.locator('#two').focus();
   await view.locator('#two').press('Space');
   await expect(view.locator('#two')).toBeChecked();
@@ -657,7 +661,7 @@ test('retains the actual App and Worker across virtual row unmounts @smoke', asy
   await expect(view.locator('#one')).not.toBeChecked();
   await expect(view.locator('#choice')).toHaveValue('b');
   await expect(app().locator('#continue-analysis')).toBeDisabled();
-  await view.getByRole('button', { name: 'Apply', exact: true }).click();
+  await apply.press('Enter');
   await expect(view.locator('#answer')).toHaveText('2:9');
   await expect(app().locator('#continue-analysis')).toBeEnabled();
   await testInfo.attach('retained-runtime-identities', {
@@ -705,7 +709,7 @@ for (const { status, stopped } of [
     }
     const before = await probe.snapshot(app());
     const mainRealm = await page.evaluate(
-      () => (window as ProbeWindow).__pr03Realm.id,
+      () => (window as unknown as ProbeWindow).__pr03Realm.id,
     );
 
     await page.route('**/session/previous-session/load', (route) =>
@@ -814,7 +818,9 @@ for (const { status, stopped } of [
       expect((await probe.snapshot(app())).realm.id).not.toBe(before.realm.id);
     }
     expect(
-      await page.evaluate(() => (window as ProbeWindow).__pr03Realm.id),
+      await page.evaluate(
+        () => (window as unknown as ProbeWindow).__pr03Realm.id,
+      ),
     ).toBe(mainRealm);
     expect(daemon.promptRequests()).toHaveLength(0);
   });
@@ -984,7 +990,9 @@ test('the reply gate automatically releases before the event watchdog', async ({
   const before = await probe.snapshot(app());
   await app()
     .locator('body')
-    .evaluate(() => (window as ProbeWindow).__pr03ReplyGate.holdFor());
+    .evaluate(() =>
+      (window as unknown as ProbeWindow).__pr03ReplyGate.holdFor(),
+    );
   await app()
     .frameLocator('#view')
     .getByRole('button', { name: 'Apply', exact: true })
@@ -994,7 +1002,7 @@ test('the reply gate automatically releases before the event watchdog', async ({
       app()
         .locator('body')
         .evaluate(() => {
-          const gate = (window as ProbeWindow).__pr03ReplyGate;
+          const gate = (window as unknown as ProbeWindow).__pr03ReplyGate;
           return {
             hold: gate.hold,
             waiting: gate.waiting,
@@ -1007,7 +1015,9 @@ test('the reply gate automatically releases before the event watchdog', async ({
   expect(
     await app()
       .locator('body')
-      .evaluate(() => (window as ProbeWindow).__pr03ReplyGate.expired),
+      .evaluate(
+        () => (window as unknown as ProbeWindow).__pr03ReplyGate.expired,
+      ),
   ).toBe(true);
   expect(await probe.snapshot(app())).toEqual(before);
 });
@@ -1056,7 +1066,9 @@ test('a real initialization reply can finish while its frame is parked', async (
     .poll(() =>
       app()
         .locator('body')
-        .evaluate(() => (window as ProbeWindow).__pr03ReplyGate.waiting),
+        .evaluate(
+          () => (window as unknown as ProbeWindow).__pr03ReplyGate.waiting,
+        ),
     )
     .toBe(1);
   const before = await probe.snapshot(app());
@@ -1066,7 +1078,7 @@ test('a real initialization reply can finish while its frame is parked', async (
   const heldAtParking = await app()
     .locator('body')
     .evaluate(() => {
-      const gate = (window as ProbeWindow).__pr03ReplyGate;
+      const gate = (window as unknown as ProbeWindow).__pr03ReplyGate;
       const result = { waiting: gate.waiting, expired: gate.expired };
       gate.release();
       return result;
@@ -1099,7 +1111,9 @@ test('parking with a full queue preserves admitted work and rejected-event count
   await app()
     .locator('body')
     .evaluate(() => {
-      const target = window as Window & { __pr03ApplyClicks: number };
+      const target = window as unknown as Window & {
+        __pr03ApplyClicks: number;
+      };
       target.__pr03ApplyClicks = 0;
       // Register from the fixed App: #view deliberately disallows scripts.
       const body =
@@ -1141,7 +1155,7 @@ test('parking with a full queue preserves admitted work and rejected-event count
   await app()
     .locator('body')
     .evaluate(() => {
-      const target = window as ProbeWindow;
+      const target = window as unknown as ProbeWindow;
       target.__pr03QueueParking = new Promise((resolve) => {
         const parked = (event: MessageEvent) => {
           if (
@@ -1174,7 +1188,7 @@ test('parking with a full queue preserves admitted work and rejected-event count
     .click({ clickCount: 20 });
   const heldAtParking = await app()
     .locator('body')
-    .evaluate(() => (window as ProbeWindow).__pr03QueueParking!);
+    .evaluate(() => (window as unknown as ProbeWindow).__pr03QueueParking!);
   expect(heldAtParking.status).toBe('running');
   expect(heldAtParking.notice).toContain('queue was full');
   expect(
@@ -1186,7 +1200,7 @@ test('parking with a full queue preserves admitted work and rejected-event count
   const deliveredClicks = await app()
     .locator('body')
     .evaluate(() => {
-      return (window as Window & { __pr03ApplyClicks: number })
+      return (window as unknown as Window & { __pr03ApplyClicks: number })
         .__pr03ApplyClicks;
     });
   await testInfo.attach('native-click-admission', {
@@ -1830,7 +1844,7 @@ for (const shadowPortals of [false, true]) {
     const before = await fixture.probe.snapshot(app);
     const frame = await card.elementHandle();
     const mainRealm = await page.evaluate(
-      () => (window as ProbeWindow).__pr03Realm.id,
+      () => (window as unknown as ProbeWindow).__pr03Realm.id,
     );
     await panel
       .getByRole('button', { name: 'Toggle right panel', exact: true })
@@ -1859,7 +1873,9 @@ for (const shadowPortals of [false, true]) {
     await expect(view.locator('#rate')).toHaveValue('9');
     await expect(view.locator('#answer')).toHaveText('1:7');
     expect(
-      await page.evaluate(() => (window as ProbeWindow).__pr03Realm.id),
+      await page.evaluate(
+        () => (window as unknown as ProbeWindow).__pr03Realm.id,
+      ),
     ).toBe(mainRealm);
     expect(fixture.daemon.promptRequests()).toHaveLength(0);
     await testInfo.attach('subagent-portal-retention', {

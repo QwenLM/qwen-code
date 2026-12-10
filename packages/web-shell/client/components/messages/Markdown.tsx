@@ -44,7 +44,7 @@ import { ErrorBoundary } from '../ErrorBoundary';
 import { EnhancedMarkdownTable } from './EnhancedMarkdownTable';
 import { FootnoteSection, FootnoteSup } from './FootnoteCard';
 import { rehypeFootnoteCards } from './rehype-footnote-cards';
-import { openSessionLink } from './session-link';
+import { isSessionHref, useSessionLinkOpener } from './session-link';
 import {
   DEFAULT_WEB_SHELL_MARKDOWN_CHART,
   WebShellMarkdownChartProvider,
@@ -604,6 +604,10 @@ function CodeBlock({
   const documentMode = useTranscriptRenderMode() === 'document';
   const [html, setHtml] = useState<string | null>(null);
   const [copied, flashCopied] = useCopiedFlash();
+  const [highlightTarget, setHighlightTarget] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const [readyTarget, setReadyTarget] = useState<HTMLDivElement | null>(null);
 
   const { label, lang, resolvedLang } = resolveFenceLanguage(
     extractRawFenceLanguage(className),
@@ -612,15 +616,46 @@ function CodeBlock({
   const shikiTheme =
     appTheme === 'light' ? 'github-light-default' : 'github-dark-default';
 
+  const canHighlight =
+    !documentMode &&
+    !isStreaming &&
+    lang !== 'mermaid' &&
+    resolvedLang !== 'text';
+
   useEffect(() => {
-    // Stream code as plain text. Highlighting a growing fence on every chunk
-    // repeatedly tokenizes its entire contents and can dominate rendering for
-    // long responses; the settled render below highlights the final text once.
+    if (!canHighlight || !highlightTarget || readyTarget === highlightTarget) {
+      return;
+    }
+    const root = highlightTarget.closest('[data-web-shell-message-list]');
+    // Outside the scrollable transcript (e.g. a standalone Markdown surface),
+    // keep eager highlighting. An explicit root expands the chat viewport,
+    // rather than expanding the page viewport around a clipped chat.
+    if (!root || typeof IntersectionObserver !== 'function') {
+      setReadyTarget(highlightTarget);
+      return;
+    }
+    let active = true;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (active && entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          setReadyTarget(highlightTarget);
+        }
+      },
+      { root, rootMargin: '200px 0px' },
+    );
+    observer.observe(highlightTarget);
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [canHighlight, highlightTarget, readyTarget]);
+
+  useEffect(() => {
     if (
-      documentMode ||
-      isStreaming ||
-      lang === 'mermaid' ||
-      resolvedLang === 'text' ||
+      !canHighlight ||
+      !highlightTarget ||
+      readyTarget !== highlightTarget ||
       isTooLargeToHighlight(code)
     ) {
       setHtml(null);
@@ -668,7 +703,14 @@ function CodeBlock({
     return () => {
       cancelled = true;
     };
-  }, [code, documentMode, lang, resolvedLang, shikiTheme, isStreaming]);
+  }, [
+    canHighlight,
+    code,
+    highlightTarget,
+    readyTarget,
+    resolvedLang,
+    shikiTheme,
+  ]);
 
   const handleCopy = () => {
     void writeClipboardText(code)
@@ -687,7 +729,11 @@ function CodeBlock({
   }
 
   return (
-    <div className={styles.codeBlock} data-selection-code-language={lang}>
+    <div
+      className={styles.codeBlock}
+      data-selection-code-language={lang}
+      ref={canHighlight ? setHighlightTarget : undefined}
+    >
       <div className={styles.codeBlockHeader} data-selection-copy-ignore>
         <span className={styles.codeBlockLang}>{label}</span>
         <button className={styles.codeBlockCopy} onClick={handleCopy}>
@@ -870,21 +916,17 @@ function MarkdownPre({ children }: { children?: ReactNode }) {
   return <>{children}</>;
 }
 
-/** `qwen-session://<id>` links are intercepted and dispatched as a DOM event
- * (`qwen:open-session`) so the app shell can navigate to the session without
- * the markdown renderer needing to know about session management. */
-const QWEN_SESSION_SCHEME = /^qwen-session:\/\//i;
-
 /**
  * react-markdown sanitizes every href through `defaultUrlTransform`, which
  * allows only `http(s)`, `irc(s)`, `mailto` and `xmpp` and rewrites everything
- * else to `''`. Without this, `qwen-session://<id>` never reaches
- * {@link MarkdownLink} with its scheme intact, the interception below is dead
- * code, and the link renders as an inert anchor.
+ * else to `''`. Without this, `qwen-session://<id>` and
+ * `qwen-remote-session://` links never reach {@link MarkdownLink} with their
+ * scheme intact, the interception below is dead code, and the link renders as
+ * an inert anchor.
  *
- * Letting the scheme through is safe: `MarkdownLink` never puts it in the DOM.
- * It renders `href="#"` and dispatches the id as an event, so nothing navigates
- * to a `qwen-session:` URL — and an unknown scheme is inert in a browser anyway.
+ * Letting the schemes through is safe: `MarkdownLink` never puts them in the
+ * DOM. It renders `href="#"` and opens the session through the app shell, so
+ * nothing navigates to such a URL — and an unknown scheme is inert anyway.
  * Every other href keeps the default sanitizer.
  */
 export function markdownUrlTransform(
@@ -894,7 +936,7 @@ export function markdownUrlTransform(
   if (documentMode && SAFE_DOCUMENT_IMAGE_DATA_URI.test(url.trim())) {
     return url;
   }
-  return QWEN_SESSION_SCHEME.test(url.trim()) ? url : defaultUrlTransform(url);
+  return isSessionHref(url) ? url : defaultUrlTransform(url);
 }
 
 function MarkdownLink({
@@ -907,6 +949,7 @@ function MarkdownLink({
 }: ComponentProps<'a'> & ExtraProps) {
   const renderMode = useTranscriptRenderMode();
   const openExternalLink = useExternalLinkOpener();
+  const openSessionHref = useSessionLinkOpener();
   const footnote =
     node?.properties.dataFootnoteRef !== undefined ||
     node?.properties.dataFootnoteBackref !== undefined;
@@ -941,11 +984,11 @@ function MarkdownLink({
       </a>
     );
   }
-  if (href && QWEN_SESSION_SCHEME.test(href.trim())) {
+  // Session links open through the app shell, never as a URL.
+  if (href && isSessionHref(href)) {
     if (renderMode !== 'interactive') {
       return <span className={styles.link}>{children}</span>;
     }
-    const target = href.trim().replace(QWEN_SESSION_SCHEME, '');
     return (
       <a
         href="#"
@@ -954,7 +997,7 @@ function MarkdownLink({
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          openSessionLink(target);
+          openSessionHref(href);
         }}
       >
         {children}
@@ -1118,6 +1161,10 @@ function useThrottledValue(
   return throttled;
 }
 
+// The HTML export always renders basic tables. Its final bundle can drop
+// enhanced tables even though the public transcript entry also supports them.
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 // `code`/`pre`/`a`/`img` are stable references; only `table` is created per
 // call (it closes over tableMode/tableResetKey). Recreating the components
 // object for a table reset therefore never changes the `code` element type, so
@@ -1134,7 +1181,10 @@ function createComponents(
     sup: FootnoteSup,
     section: FootnoteSection,
     table({ children }: { children?: ReactNode }) {
-      if (tableMode === 'advanced') {
+      if (
+        typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+        tableMode === 'advanced'
+      ) {
         const fallback = <PlainMarkdownTable>{children}</PlainMarkdownTable>;
         return (
           <ErrorBoundary

@@ -17,6 +17,12 @@ import {
   nonEmptyManagedPermissionRules,
   type ManagedPermissionRules,
 } from './managed-permission-rules.js';
+import {
+  parseManagedSessionSkillGrantAuthorization,
+  type ManagedSessionSkillGrantAuthorization,
+} from './managed-skill-activation.js';
+import type { ManagedExtensionPin } from './managed-extension-package.js';
+import { getInternalTracePropagationHeaders } from '../telemetry/trace-context.js';
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isIPv4 } from 'node:net';
@@ -34,13 +40,19 @@ import {
   assertManagedSessionKey,
   assertManagedSessionDurableRef,
   assertManagedSessionStableId,
+  createManagedSessionEventInterner,
   managedSessionEventRefs,
+  managedSessionEventsDigest,
   managedSessionKeysEqual,
   parseManagedSessionCommitMarker,
   parseManagedSessionEvent,
   parseManagedSessionHeader,
   parseManagedSessionRecordJson,
+  type ManagedSessionCommitMarker,
   type ManagedSessionDurableRef,
+  type ManagedSessionEvent,
+  type ManagedSessionEventInterner,
+  type ManagedSessionHeader,
   type ManagedSessionKey,
 } from './managed-session-records.js';
 import type { ManagedSessionJsonValue } from './managed-session-inbox.js';
@@ -73,6 +85,9 @@ import {
 } from './managed-tool-result.js';
 import {
   MANAGED_MESSAGE_CHUNKS_KIND,
+  MANAGED_MESSAGE_INLINE_BYTES,
+  MANAGED_MESSAGE_KIND,
+  MANAGED_MESSAGE_READ_BATCH_SIZE,
   managedMessageChunkParts,
 } from './managed-message-chunks.js';
 import {
@@ -81,10 +96,15 @@ import {
 } from './resource-tool-result-store.js';
 import {
   ManagedSessionCommitRejectedError,
+  ManagedSessionIdempotencyConflictError,
+  decodeManagedSessionJournalLine,
   scanManagedSessionJournal,
+  scanManagedSessionJournalLines,
   type ManagedSessionActivationLease,
   type ManagedSessionCommitProof,
+  type ManagedSessionCommittedTransaction,
   type ManagedSessionJournalHandle,
+  type ManagedSessionJournalLine,
   type ManagedSessionJournalScan,
   type ManagedSessionJournalStore,
   type ManagedSessionResourceStore,
@@ -104,6 +124,8 @@ export const HTTP_MANAGED_SESSION_STORE_CONTRACT = {
 
 const MAX_ATTACHMENT_INPUT_BYTES = 8 * 1024 * 1024;
 const MAX_NATIVE_SNAPSHOT_PAGE_BYTES = 16 * 1024 * 1024;
+// A restore reads its pages one after another; the store also cuts each at 8 MiB.
+const RESTORE_PAGE_LIMIT = 1_000;
 
 export function managedSessionInlineResourceBytes(kind: string): number {
   if (kind === 'managed-checkpoint')
@@ -187,11 +209,41 @@ export interface ManagedMemoryQuery {
   readonly expectedContent?: string;
 }
 
+/**
+ * Committed event envelopes of one Harness-owned Turn, in journal order,
+ * covering `(afterSequence, throughSequence]`.
+ */
+export interface ManagedEventIngestRequest {
+  readonly eventEpoch: string;
+  readonly turnId: string;
+  readonly promptId: string;
+  readonly afterSequence: number;
+  readonly throughSequence: number;
+  readonly events: readonly unknown[];
+  readonly end?: 'parked' | 'recovery_blocked';
+}
+
+export interface ManagedEventIngestReceipt {
+  readonly cursor: number;
+  readonly leaseRenewAfterMillis: number;
+  /** The request recorded the Turn's terminal event. */
+  readonly terminal: boolean;
+}
+
 export interface HttpManagedSessionStores {
   supportsModelDiagnostics(): boolean;
   supportsExecutionDiagnostics(): boolean;
   /** Whether the control plane delivers a suspended Session's wake inputs. */
   supportsWakeDispatch(): boolean;
+  /** Whether this control plane lets a background Session suspend behind the pull. */
+  supportsRuntimeObservation(): boolean;
+  supportsActionParking(): boolean;
+  /** Whether a park certificate may share its seal with a background hold. */
+  supportsBackgroundActionParking(): boolean;
+  /** Whether a wake-started Turn's approval wait may park. */
+  supportsWakeActionParking(): boolean;
+  /** Whether a clean wake-sealed suspension may release its placement. */
+  supportsSuspensionPlacementRelease(): boolean;
   readonly journalStore: ManagedSessionJournalStore;
   readonly resourceStore: ManagedSessionResourceStore;
   readonly publication: HttpToolPublicationOwner;
@@ -218,6 +270,14 @@ export interface HttpManagedSessionStores {
   releaseOwnership(
     request: HostedHarnessReleaseRequest,
   ): Promise<HostedHarnessReleaseReceipt>;
+  /**
+   * Pushes a Turn's committed envelopes. After a clean seal only the park
+   * marker may follow, on the sealed incarnation and before the placement
+   * release.
+   */
+  ingestEvents(
+    request: ManagedEventIngestRequest,
+  ): Promise<ManagedEventIngestReceipt>;
   close(): Promise<void>;
   setLifecycleAuthority(authority?: ManagedSessionLifecycleAuthority): void;
   authorizeLifecycle(kind?: 'close' | 'delete'): Promise<void>;
@@ -225,6 +285,9 @@ export interface HttpManagedSessionStores {
     kind?: 'legacy-close' | `configuration:${string}`,
   ): Promise<void>;
   approvalSelection(): Promise<ManagedSessionApprovalSelection | undefined>;
+  skillGrants(
+    pins?: readonly ManagedExtensionPin[],
+  ): Promise<ManagedSessionSkillGrantAuthorization | undefined>;
   modelConfig(expectedDigest: string, kind?: 'legacy-close'): Promise<unknown>;
   memory(query: ManagedMemoryQuery): Promise<unknown>;
   automationsCreate(
@@ -436,6 +499,13 @@ export function createHttpManagedSessionStores(
     supportsModelDiagnostics: () => client.supportsModelDiagnostics(),
     supportsExecutionDiagnostics: () => client.supportsExecutionDiagnostics(),
     supportsWakeDispatch: () => client.supportsWakeDispatch(),
+    supportsRuntimeObservation: () => client.supportsRuntimeObservation(),
+    supportsActionParking: () => client.supportsActionParking(),
+    supportsBackgroundActionParking: () =>
+      client.supportsBackgroundActionParking(),
+    supportsWakeActionParking: () => client.supportsWakeActionParking(),
+    supportsSuspensionPlacementRelease: () =>
+      client.supportsSuspensionPlacementRelease(),
     journalStore: new HttpManagedSessionJournalStore(client),
     resourceStore: resources,
     publication: {
@@ -461,12 +531,14 @@ export function createHttpManagedSessionStores(
     stopWriterRenewal: () => client.stopWriterRenewal(),
     quiesceOwnership: (placement) => client.quiesceOwnership(placement),
     releaseOwnership: (request) => client.releaseOwnership(request),
+    ingestEvents: (request) => client.ingestEvents(request),
     close: () => client.seal(),
     setLifecycleAuthority: (authority) =>
       client.setLifecycleAuthority(authority),
     authorizeLifecycle: (kind) => client.authorizeLifecycle(kind),
     authorizeOrdinary: (kind) => client.authorizeOrdinary(kind),
     approvalSelection: () => client.approvalSelection(),
+    skillGrants: (pins) => client.skillGrants(pins),
     modelConfig: (expectedDigest, kind) =>
       client.modelConfig(expectedDigest, kind),
     memory: (query) => client.memory(query),
@@ -741,6 +813,22 @@ class HttpManagedSessionJournalHandle implements ManagedSessionJournalHandle {
     return this.client.readJournal(options.maxBytes);
   }
 
+  readCommittedEvents(
+    options: {
+      readonly afterSequence?: number;
+      readonly limit?: number;
+    } = {},
+  ): Promise<readonly ManagedSessionEvent[]> {
+    return this.client.readCommittedEvents(options);
+  }
+
+  lookupTransaction(
+    operation: string,
+    commandId: string,
+  ): Promise<ManagedSessionCommittedTransaction | undefined> {
+    return this.client.lookupTransaction(operation, commandId);
+  }
+
   async appendTransaction(records: readonly unknown[]): Promise<void> {
     try {
       await this.client.appendTransaction(records);
@@ -812,6 +900,8 @@ const EXTENSION_RECORD_KINDS = new Set(
   ),
 );
 
+const KNOWN_RESOURCE_LIMIT = 32;
+
 // Resources a pre-closure-edge snapshot may name without having staged them:
 // extension contribution children, plus the children a pre-fix config_install
 // record named. The inspection, native-page and commit walks degrade an absent
@@ -829,7 +919,21 @@ const LEGACY_EXTENSION_CLOSURE_KINDS = new Set([
 class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
   private readonly staged = new Map<
     string,
-    { ref: ManagedSessionDurableRef; bytes: Buffer; external?: boolean }
+    {
+      ref: ManagedSessionDurableRef;
+      bytes: Buffer;
+      external?: boolean;
+      nested?: ManagedSessionDurableRef[];
+    }
+  >();
+  // The references of resources the store already holds, so a commit that
+  // closes over one again needs neither its read of up to 32 MiB nor a parse:
+  // a Hosted model request is committed again by its attempt's terminal event,
+  // and every model round's commits reach the Session's definition. Resources
+  // never change, so an entry stays true; the bound keeps the recent ones.
+  private readonly known = new Map<
+    string,
+    { ref: ManagedSessionDurableRef; nested: ManagedSessionDurableRef[] }
   >();
   private client: ManagedSessionStoreHttpClient | undefined;
 
@@ -840,12 +944,20 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
   async publish(
     kind: string,
     source: Buffer,
+    resourceId?: string,
+    nestedRefs?: readonly ManagedSessionDurableRef[],
   ): Promise<ManagedSessionDurableRef> {
     const safeKind = assertManagedSessionStableId(kind, 'resource kind');
+    const nested = nestedRefs?.map((nestedRef) =>
+      assertManagedSessionDurableRef(
+        nestedRef as unknown as ManagedSessionJsonValue,
+        'nested resource',
+      ),
+    );
     const maxBytes = managedSessionInlineResourceBytes(safeKind);
     const bytes = Buffer.from(source);
     const ref: ManagedSessionDurableRef = {
-      resourceId: randomUUID(),
+      resourceId: resourceId ?? randomUUID(),
       kind: safeKind,
       schemaVersion: 1,
       byteLength: bytes.byteLength,
@@ -858,10 +970,10 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
         );
       }
       await this.client.externalizeResource(ref, bytes);
-      this.staged.set(ref.resourceId, { ref, bytes, external: true });
+      this.staged.set(ref.resourceId, { ref, bytes, external: true, nested });
       return ref;
     }
-    this.staged.set(ref.resourceId, { ref, bytes });
+    this.staged.set(ref.resourceId, { ref, bytes, nested });
     return ref;
   }
 
@@ -881,6 +993,35 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
       );
     }
     return this.client.readResource(validated);
+  }
+
+  async readMessageBodies(
+    refs: readonly ManagedSessionDurableRef[],
+  ): Promise<Buffer[]> {
+    const validated = refs.map((ref) =>
+      assertManagedSessionDurableRef(
+        ref as unknown as ManagedSessionJsonValue,
+        'resource',
+      ),
+    );
+    if (
+      this.client &&
+      validated.length > 1 &&
+      validated.length <= MANAGED_MESSAGE_READ_BATCH_SIZE &&
+      validated.every(
+        (ref) =>
+          ref.kind === MANAGED_MESSAGE_KIND &&
+          ref.byteLength <= MANAGED_MESSAGE_INLINE_BYTES &&
+          !this.staged.has(ref.resourceId),
+      ) &&
+      new Set(validated.map((ref) => ref.resourceId)).size === validated.length
+    ) {
+      const bodies = await this.client.readMessageBatch(validated);
+      if (bodies) return bodies;
+    }
+    const bodies: Buffer[] = [];
+    for (const ref of validated) bodies.push(await this.read(ref));
+    return bodies;
   }
 
   // Existence probe for the commit-side closure walk: a staged resource is
@@ -922,7 +1063,10 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
       const staged = this.staged.get(ref.resourceId);
       if (staged !== undefined) {
         requireSameRef(staged.ref, ref);
-        const nested = collectNestedResourceRefs(ref, staged.bytes);
+        // Declared references come from the publisher's own bytes, so they are
+        // not parsed here; the store still validates the resource at commit.
+        const nested =
+          staged.nested ?? collectNestedResourceRefs(ref, staged.bytes);
         const children =
           ref.kind === CHECKPOINT_HISTORY_KIND
             ? nested.filter((child) => this.staged.has(child.resourceId))
@@ -941,10 +1085,12 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
         ref.kind !== CHECKPOINT_HISTORY_KIND &&
         isReferenceContainer(ref.kind)
       ) {
-        for (const nested of collectNestedResourceRefs(
-          ref,
-          await this.read(ref),
-        )) {
+        const known = this.known.get(ref.resourceId);
+        if (known !== undefined) requireSameRef(known.ref, ref);
+        const children =
+          known?.nested ?? collectNestedResourceRefs(ref, await this.read(ref));
+        this.remember(ref, children);
+        for (const nested of children) {
           // A legacy bundle may name a contributions child (or part) that was
           // never staged — the commit-side counterpart of the read-side
           // tolerance (R6-1 / R7-1). Drop only an absent one from the closure;
@@ -975,17 +1121,38 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
   }
 
   releaseCommitted(refs: readonly ManagedSessionDurableRef[]): void {
-    for (const ref of refs) this.staged.delete(ref.resourceId);
+    for (const ref of refs) {
+      const staged = this.staged.get(ref.resourceId);
+      if (staged?.nested !== undefined)
+        this.remember(staged.ref, staged.nested);
+      this.staged.delete(ref.resourceId);
+    }
   }
 
   clear(): void {
     this.staged.clear();
+    this.known.clear();
+  }
+
+  private remember(
+    ref: ManagedSessionDurableRef,
+    nested: ManagedSessionDurableRef[],
+  ): void {
+    this.known.delete(ref.resourceId);
+    this.known.set(ref.resourceId, { ref, nested });
+    if (this.known.size > KNOWN_RESOURCE_LIMIT)
+      this.known.delete(this.known.keys().next().value!);
   }
 }
 
 interface WriterGrant {
   readonly activationLeaseRenewal: boolean;
   readonly wakeDispatch: boolean;
+  readonly runtimeObservation: boolean;
+  readonly actionParking: boolean;
+  readonly backgroundActionParking: boolean;
+  readonly wakeActionParking: boolean;
+  readonly suspensionPlacementRelease: boolean;
   readonly activationLease?: ManagedSessionActivationLease;
   readonly writerGeneration: number;
   readonly leaseUntil: number;
@@ -1055,6 +1222,27 @@ class ManagedSessionStoreHttpClient {
   supportsWakeDispatch(): boolean {
     return this.grant?.wakeDispatch === true;
   }
+
+  supportsRuntimeObservation(): boolean {
+    return this.grant?.runtimeObservation === true;
+  }
+
+  supportsActionParking(): boolean {
+    return this.grant?.actionParking === true;
+  }
+
+  supportsBackgroundActionParking(): boolean {
+    return this.grant?.backgroundActionParking === true;
+  }
+
+  supportsWakeActionParking(): boolean {
+    return this.grant?.wakeActionParking === true;
+  }
+
+  supportsSuspensionPlacementRelease(): boolean {
+    return this.grant?.suspensionPlacementRelease === true;
+  }
+
   readonly sessionKey: ManagedSessionKey;
   private readonly baseUrl: string;
   private readonly writerId: string;
@@ -1080,6 +1268,7 @@ class ManagedSessionStoreHttpClient {
   private renewalStopped = false;
   private retirementJoin?: Promise<void>;
   private readonly writerRenewalFailures: unknown[] = [];
+  private messageBatchUnavailable = false;
   private preparedRetirement?: {
     recordDigest: string;
     commitBodyBase64: string;
@@ -1135,13 +1324,14 @@ class ManagedSessionStoreHttpClient {
     promptId: string,
     initialOnly?: boolean,
   ): Promise<ManagedQueuedUserMessage[]> {
-    await this.assertWritable();
+    // The claim itself checks the writer and its lease under the head lock.
+    await this.ensureWriter();
     let value: unknown;
     try {
       value = await this.json('/user-messages:claim', 'POST', {
         workspaceId: this.sessionKey.workspaceId,
         writerId: this.writerId,
-        writerGeneration: this.grant!.writerGeneration,
+        writerGeneration: this.requireGrant().writerGeneration,
         promptId,
         initialOnly: initialOnly ?? false,
       });
@@ -1431,6 +1621,38 @@ class ManagedSessionStoreHttpClient {
     };
   }
 
+  async skillGrants(
+    pins?: readonly ManagedExtensionPin[],
+  ): Promise<ManagedSessionSkillGrantAuthorization | undefined> {
+    await this.assertWritable();
+    let value: unknown;
+    try {
+      value = await this.json('/skill-grants:query', 'POST', {
+        workspaceId: this.sessionKey.workspaceId,
+        writerId: this.writerId,
+        writerGeneration: this.grant!.writerGeneration,
+        ...(pins ? { pins } : {}),
+        includeMcpTrust: true,
+        includeSubagents: true,
+      });
+    } catch (error) {
+      if (
+        error instanceof ManagedSessionStoreHttpError &&
+        error.status === 404 &&
+        error.remoteCode === 'not_found'
+      ) {
+        return undefined;
+      }
+      throw error;
+    }
+    if (value === null) return undefined;
+    try {
+      return parseManagedSessionSkillGrantAuthorization(value);
+    } catch {
+      throw corrupt('skill grant authorization is invalid.');
+    }
+  }
+
   async authorizeLifecycle(kind?: 'close' | 'delete'): Promise<void> {
     if (kind) await this.assertWritable();
     const grant = this.grant;
@@ -1446,6 +1668,44 @@ class ManagedSessionStoreHttpClient {
     });
   }
   private readonly publicationAdmissions = new Map<string, string>();
+  private readonly revisionAnchors: Array<{
+    readonly firstSequence: number;
+    readonly journalRevision: number;
+  }> = [];
+
+  private recordRevisionAnchor(
+    firstSequence: number,
+    journalRevision: number,
+  ): void {
+    if (firstSequence < 1 || journalRevision < 1) return;
+    const last = this.revisionAnchors.at(-1);
+    if (
+      last !== undefined &&
+      (journalRevision <= last.journalRevision ||
+        firstSequence <= last.firstSequence ||
+        journalRevision - last.journalRevision < 64)
+    ) {
+      return;
+    }
+    this.revisionAnchors.push({ firstSequence, journalRevision });
+  }
+
+  private anchorAfterRevisionForSequence(targetSequence: number): number {
+    let lo = 0;
+    let hi = this.revisionAnchors.length - 1;
+    let best = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const anchor = this.revisionAnchors[mid]!;
+      if (anchor.firstSequence <= targetSequence) {
+        best = anchor.journalRevision - 1;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return best;
+  }
 
   constructor(
     options: HttpManagedSessionStoreOptions,
@@ -1553,11 +1813,14 @@ class ManagedSessionStoreHttpClient {
       `Managed Session Store restore head matches grant: session=${this.sessionKey.sessionId} writerId=${this.writerId} acquiredWriterGeneration=${this.requireGrant().writerGeneration} headGeneration=${head.writerGeneration} journalRevision=${head.journalRevision} committedSequence=${head.committedSequence} state=${head.state}`,
     );
     const chunks: Buffer[] = [];
+    const lines: ManagedSessionJournalLine[] = [];
+    this.revisionAnchors.length = 0;
     let afterRevision = 0;
     let activationEpoch = 0;
     let committedSequence = 0;
     let lastCommitDigest: string | null = null;
     let latestCheckpointResourceId: string | null = null;
+    const intern = createManagedSessionEventInterner(this.sessionKey);
     const append = (value: unknown): TransactionDescriptor => {
       const transaction = parseStoredTransaction(value);
       if (
@@ -1576,8 +1839,9 @@ class ManagedSessionStoreHttpClient {
       ) {
         throw corrupt('transaction bytes do not match their metadata.');
       }
-      const descriptor = describeTransaction(
-        decodeRecords(bytes),
+      const decoded = decodeLines(bytes, intern);
+      const descriptor = describeDecodedTransaction(
+        decoded,
         bytes,
         activationEpoch,
         this.sessionKey,
@@ -1600,7 +1864,12 @@ class ManagedSessionStoreHttpClient {
       latestCheckpointResourceId =
         descriptor.latestCheckpointResourceId ?? latestCheckpointResourceId;
       chunks.push(bytes);
+      for (const line of decoded) lines.push(line);
       afterRevision = transaction.journalRevision;
+      this.recordRevisionAnchor(
+        transaction.firstSequence,
+        transaction.journalRevision,
+      );
       return descriptor;
     };
     if (usesSnapshot) {
@@ -1622,8 +1891,8 @@ class ManagedSessionStoreHttpClient {
     while (afterRevision < head.journalRevision) {
       await this.ensureWriter();
       const limit = usesSnapshot
-        ? Math.min(100, head.journalRevision - afterRevision)
-        : 100;
+        ? Math.min(RESTORE_PAGE_LIMIT, head.journalRevision - afterRevision)
+        : RESTORE_PAGE_LIMIT;
       const page = asRecord(
         await this.json(
           `/transactions?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}&afterRevision=${afterRevision}&limit=${limit}`,
@@ -1647,12 +1916,14 @@ class ManagedSessionStoreHttpClient {
         throw corrupt('transaction page ended before the journal head.');
       }
     }
-    const bytes = Buffer.concat(chunks);
-    const scan = scanManagedSessionJournal(
-      bytes,
-      this.sessionKey,
-      usesSnapshot ? undefined : maxBytes,
-    );
+    const scan =
+      usesSnapshot || maxBytes === undefined
+        ? scanManagedSessionJournalLines(lines, this.sessionKey)
+        : scanManagedSessionJournal(
+            Buffer.concat(chunks),
+            this.sessionKey,
+            maxBytes,
+          );
     if (
       (usesSnapshot || maxBytes === undefined) &&
       (scan.committed !== head.committedSequence ||
@@ -1690,11 +1961,235 @@ class ManagedSessionStoreHttpClient {
     };
     const result =
       usesSnapshot && maxBytes !== undefined
-        ? scanManagedSessionJournal(bytes, this.sessionKey, maxBytes)
+        ? scanManagedSessionJournal(
+            Buffer.concat(chunks),
+            this.sessionKey,
+            maxBytes,
+          )
         : scan;
     return maxBytes === undefined
       ? applyActivationLease(result, head.activationLease)
       : result;
+  }
+
+  async readCommittedEvents(
+    options: {
+      readonly afterSequence?: number;
+      readonly limit?: number;
+    } = {},
+  ): Promise<readonly ManagedSessionEvent[]> {
+    const after = Math.max(0, Math.floor(options.afterSequence ?? 0) || 0);
+    const limit = Math.min(
+      options.limit ?? MANAGED_SESSION_LIMITS.defaultReadEvents,
+      MANAGED_SESSION_LIMITS.maxReadEvents,
+    );
+    if (limit < 1) {
+      throw new ManagedSessionRecordError('readEvents limit must be positive.');
+    }
+    await this.ensureWriter();
+    const maxRevision = this.grant?.journalRevision;
+    let afterRevision = this.anchorAfterRevisionForSequence(after + 1);
+    const intern = createManagedSessionEventInterner(this.sessionKey);
+    const out: ManagedSessionEvent[] = [];
+    let expectedNextSequence = after + 1;
+    while (out.length < limit) {
+      if (maxRevision !== undefined && afterRevision >= maxRevision) break;
+      await this.ensureWriter();
+      const pageLimit =
+        maxRevision !== undefined
+          ? Math.min(100, maxRevision - afterRevision)
+          : 100;
+      const page = asRecord(
+        await this.json(
+          `/transactions?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}&afterRevision=${afterRevision}&limit=${pageLimit}`,
+          'GET',
+        ),
+        'transaction page',
+      );
+      const transactions = asArray(page['transactions'], 'transactions');
+      if (transactions.length === 0) break;
+      for (const value of transactions) {
+        const transaction = parseStoredTransaction(value);
+        if (transaction.journalRevision !== afterRevision + 1) {
+          throw corrupt('transaction revisions are not contiguous.');
+        }
+        afterRevision = transaction.journalRevision;
+        this.recordRevisionAnchor(
+          transaction.firstSequence,
+          transaction.journalRevision,
+        );
+        if (transaction.eventCount === 0 || transaction.lastSequence <= after) {
+          continue;
+        }
+        const bytes = decodeBase64(
+          transaction.recordBytesBase64,
+          'recordBytesBase64',
+        );
+        if (
+          bytes.byteLength !== transaction.byteLength ||
+          sha256(bytes) !== transaction.recordDigest
+        ) {
+          throw corrupt('transaction bytes do not match their metadata.');
+        }
+        const decoded = decodeRecords(bytes);
+        const txEvents: ManagedSessionEvent[] = [];
+        for (const item of decoded) {
+          const record = asRecord(item, 'journal record');
+          if (record['subtype'] !== MANAGED_SESSION_EVENT_SUBTYPE) continue;
+          const event = parseManagedSessionEvent(
+            record['managedSession'],
+            intern,
+          );
+          if (!managedSessionKeysEqual(event.sessionKey, this.sessionKey)) {
+            throw corrupt('transaction event belongs to a different session.');
+          }
+          txEvents.push(event);
+        }
+        if (
+          txEvents.length !== transaction.eventCount ||
+          txEvents[0]?.sequence !== transaction.firstSequence ||
+          txEvents.at(-1)?.sequence !== transaction.lastSequence ||
+          managedSessionEventsDigest(txEvents) !== transaction.eventsDigest
+        ) {
+          throw corrupt('transaction events do not match their metadata.');
+        }
+        for (const event of txEvents) {
+          if (event.sequence <= after) continue;
+          if (event.sequence !== expectedNextSequence) {
+            throw corrupt('transaction event sequences are not contiguous.');
+          }
+          out.push(event);
+          expectedNextSequence++;
+          if (out.length === limit) break;
+        }
+        if (out.length === limit) break;
+      }
+      if (out.length === limit) break;
+      const nextRevision = safeCounter(page['nextRevision'], 'nextRevision');
+      const hasMore = boolean(page['hasMore'], 'hasMore');
+      if (nextRevision !== afterRevision) {
+        throw corrupt('transaction page nextRevision is inconsistent.');
+      }
+      if (
+        !hasMore ||
+        (maxRevision !== undefined && afterRevision >= maxRevision)
+      ) {
+        break;
+      }
+    }
+    return out;
+  }
+
+  async lookupTransaction(
+    operation: string,
+    commandId: string,
+  ): Promise<ManagedSessionCommittedTransaction | undefined> {
+    await this.ensureWriter();
+    const throughQuery =
+      this.grant !== undefined
+        ? `&throughRevision=${this.grant.journalRevision}`
+        : '';
+    const response = asRecord(
+      await this.json(
+        `/transactions:lookup?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}&operation=${encodeURIComponent(operation)}&commandId=${encodeURIComponent(commandId)}${throughQuery}`,
+        'GET',
+      ),
+      'transaction lookup',
+    );
+    if (response['transaction'] == null) return undefined;
+    const transaction = parseStoredTransaction(response['transaction']);
+    if (
+      transaction.operation !== operation ||
+      transaction.commandId !== commandId
+    ) {
+      throw corrupt('transaction lookup identity does not match request.');
+    }
+    const bytes = decodeBase64(
+      transaction.recordBytesBase64,
+      'recordBytesBase64',
+    );
+    if (
+      bytes.byteLength !== transaction.byteLength ||
+      sha256(bytes) !== transaction.recordDigest
+    ) {
+      throw corrupt('transaction lookup bytes do not match their metadata.');
+    }
+    const decoded = decodeRecords(bytes);
+    if (decoded.length === 0) {
+      throw corrupt('transaction lookup record body is empty.');
+    }
+    const lastRecord = asRecord(decoded.at(-1), 'commit record');
+    if (lastRecord['sessionId'] !== this.sessionKey.sessionId) {
+      throw corrupt(
+        'transaction lookup record belongs to a different session.',
+      );
+    }
+    if (lastRecord['subtype'] === MANAGED_SESSION_COMMIT_SUBTYPE) {
+      const marker = parseManagedSessionCommitMarker(
+        lastRecord['managedSession'],
+      );
+      if (
+        marker.transactionId !== transaction.transactionId ||
+        marker.operation !== transaction.operation ||
+        marker.commandId !== transaction.commandId ||
+        marker.contentDigest !== transaction.contentDigest ||
+        marker.firstSequence !== transaction.firstSequence ||
+        marker.lastSequence !== transaction.lastSequence ||
+        marker.eventCount !== transaction.eventCount
+      ) {
+        throw corrupt(
+          'transaction lookup commit marker does not match its metadata.',
+        );
+      }
+      if (transaction.eventCount > 0) {
+        if (decoded.length !== transaction.eventCount + 1) {
+          throw corrupt(
+            'transaction lookup record count does not match its metadata.',
+          );
+        }
+        const firstRecord = asRecord(decoded[0], 'event record');
+        if (firstRecord['subtype'] !== MANAGED_SESSION_EVENT_SUBTYPE) {
+          throw corrupt(
+            'transaction lookup event record has an unexpected subtype.',
+          );
+        }
+        const firstEvent = parseManagedSessionEvent(
+          firstRecord['managedSession'],
+        );
+        if (!managedSessionKeysEqual(firstEvent.sessionKey, this.sessionKey)) {
+          throw corrupt(
+            'transaction lookup event belongs to a different session.',
+          );
+        }
+      }
+    } else if (
+      transaction.operation === 'session.create' &&
+      lastRecord['subtype'] === MANAGED_SESSION_HEADER_SUBTYPE
+    ) {
+      const header = parseManagedSessionHeader(lastRecord['managedSession']);
+      if (!managedSessionKeysEqual(header.sessionKey, this.sessionKey)) {
+        throw corrupt(
+          'transaction lookup header belongs to a different session.',
+        );
+      }
+    } else {
+      throw corrupt(
+        'transaction lookup record body does not end with a commit marker.',
+      );
+    }
+    return {
+      contentDigest: transaction.contentDigest,
+      receipt: {
+        transactionId: transaction.transactionId,
+        commandId: transaction.commandId,
+        operation: transaction.operation,
+        firstSequence: transaction.firstSequence,
+        lastSequence: transaction.lastSequence,
+        committedSequence:
+          this.grant?.committedSequence ?? transaction.lastSequence,
+        replayed: false,
+      },
+    };
   }
 
   async renewActivation(
@@ -2019,6 +2514,14 @@ class ManagedSessionStoreHttpClient {
               );
         break;
       } catch (error) {
+        if (
+          publicationId === undefined &&
+          error instanceof ManagedSessionStoreHttpError &&
+          error.status === 409 &&
+          error.remoteCode === 'managed_session_idempotency_conflict'
+        ) {
+          throw new ManagedSessionIdempotencyConflictError(error);
+        }
         await this.annotateWriterRefusal(error);
         // The store replays committed commands before evaluating these atomic guards.
         if (
@@ -2167,6 +2670,7 @@ class ManagedSessionStoreHttpClient {
       lastCommitDigest: descriptor.commitDigest,
       activationEpoch: descriptor.activationEpoch,
     };
+    this.recordRevisionAnchor(descriptor.firstSequence, revision);
     this.resources.releaseCommitted(commitResources);
     for (const ref of descriptor.refs)
       this.publicationAdmissions.delete(ref.resourceId);
@@ -2231,6 +2735,10 @@ class ManagedSessionStoreHttpClient {
         this.resources.releaseCommitted(pending.commitResources ?? []);
         for (const ref of pending.descriptor.refs)
           this.publicationAdmissions.delete(ref.resourceId);
+        this.recordRevisionAnchor(
+          pending.descriptor.firstSequence,
+          head.journalRevision,
+        );
         this.pendingAppend = undefined;
         this.adoptHead(head);
         return 'landed';
@@ -2601,6 +3109,7 @@ class ManagedSessionStoreHttpClient {
             'X-Qwen-Managed-Writer-Generation': String(
               this.requireGrant().writerGeneration,
             ),
+            ...getInternalTracePropagationHeaders(),
             ...(token ? { 'X-Qwen-Tool-Publication-Token': token } : {}),
           },
           ...(readOnly ? {} : { body: JSON.stringify(body) }),
@@ -2625,7 +3134,7 @@ class ManagedSessionStoreHttpClient {
           throw corrupt(
             'Publication response is missing Cache-Control: no-store.',
           );
-        return readBoundedPublicationJson(response);
+        return readBoundedStoreJson(response, 'Publication');
       },
       contentionDeadline,
     );
@@ -2728,6 +3237,78 @@ class ManagedSessionStoreHttpClient {
       }
       return bytes;
     });
+  }
+
+  async readMessageBatch(
+    refs: readonly ManagedSessionDurableRef[],
+  ): Promise<Buffer[] | undefined> {
+    if (this.messageBatchUnavailable) return undefined;
+    await this.ensureWriter();
+    const path = '/resources:read-batch';
+    try {
+      return await this.withRetry(true, 'POST', path, async (timeoutMs) => {
+        const response = await this.request(
+          path,
+          'POST',
+          {
+            workspaceId: this.sessionKey.workspaceId,
+            resourceIds: refs.map((ref) => ref.resourceId),
+          },
+          timeoutMs,
+        );
+        const value = await readBoundedStoreJson(
+          response,
+          'Message batch',
+        ).catch((error: unknown) => {
+          if (error instanceof TypeError || error instanceof DOMException) {
+            throw new ManagedSessionStoreTransportError(
+              `Managed Session Store response failed: ${error.message}.`,
+            );
+          }
+          if (error instanceof SyntaxError)
+            throw corrupt('Invalid message batch response.');
+          throw error;
+        });
+        if (!Array.isArray(value) || value.length !== refs.length)
+          throw corrupt('Invalid message batch response.');
+        return refs.map((ref, index) => {
+          const row = asRecord(value[index], 'message batch resource');
+          const bytes = decodeBase64(string(row['bytes'], 'bytes'), 'bytes');
+          if (
+            row['resourceId'] !== ref.resourceId ||
+            row['kind'] !== ref.kind ||
+            row['schemaVersion'] !== ref.schemaVersion ||
+            row['byteLength'] !== ref.byteLength ||
+            row['digest'] !== ref.digest ||
+            bytes.byteLength !== ref.byteLength ||
+            sha256(bytes) !== ref.digest
+          ) {
+            throw corrupt(
+              `resource ${ref.resourceId} failed batch integrity verification.`,
+            );
+          }
+          return bytes;
+        });
+      });
+    } catch (error) {
+      if (error instanceof ManagedSessionStoreHttpError) {
+        if (
+          (error.status === 404 && error.remoteCode === 'not_found') ||
+          (error.status === 405 && error.remoteCode === 'method_not_allowed') ||
+          ((error.status === 404 || error.status === 405) &&
+            error.remoteCode === 'managed_session_store_http_error')
+        ) {
+          this.messageBatchUnavailable = true;
+          return undefined;
+        }
+        if (
+          error.status === 409 &&
+          error.remoteCode === 'managed_session_message_read_batch_unsupported'
+        )
+          return undefined;
+      }
+      throw error;
+    }
   }
 
   async assertWritable(): Promise<void> {
@@ -2876,6 +3457,44 @@ class ManagedSessionStoreHttpClient {
     await this.acquirePromise?.catch(() => undefined);
   }
 
+  async ingestEvents(
+    request: ManagedEventIngestRequest,
+  ): Promise<ManagedEventIngestReceipt> {
+    let grant: WriterGrant;
+    if (this.sealed) {
+      if (
+        request.end !== 'parked' ||
+        this.grant === undefined ||
+        this.locallyStopped ||
+        this.ownershipRelease
+      )
+        throw new ManagedSessionRecordError(
+          'the HTTP Managed Session writer is not active.',
+        );
+      grant = this.grant;
+    } else {
+      await this.ensureWriter();
+      grant = this.requireGrant();
+    }
+    const receipt = asRecord(
+      await this.json('/events:ingest', 'POST', {
+        workspaceId: this.sessionKey.workspaceId,
+        writerId: this.writerId,
+        writerGeneration: grant.writerGeneration,
+        ...request,
+      }),
+      'event ingest receipt',
+    );
+    return {
+      cursor: safeCounter(receipt['cursor'], 'cursor'),
+      leaseRenewAfterMillis: safeCounter(
+        receipt['leaseRenewAfterMillis'],
+        'leaseRenewAfterMillis',
+      ),
+      terminal: boolean(receipt['terminal'], 'terminal'),
+    };
+  }
+
   async releaseOwnership(
     request: HostedHarnessReleaseRequest,
   ): Promise<HostedHarnessReleaseReceipt> {
@@ -2888,7 +3507,12 @@ class ManagedSessionStoreHttpClient {
     )
       throw corrupt('ownership release does not match the writer.');
     if (!this.ownershipRelease) {
-      const grant = this.requireGrant();
+      const grant = this.grant;
+      if (grant === undefined || this.locallyStopped) {
+        throw new ManagedSessionRecordError(
+          'the HTTP Managed Session writer is not active.',
+        );
+      }
       if (
         request.commitProof.lastCommitSequence !== grant.committedSequence ||
         request.commitProof.committedPrefixHash !== grant.lastCommitDigest
@@ -3129,6 +3753,11 @@ class ManagedSessionStoreHttpClient {
         ...this.requireGrant(),
         leaseUntil: renewed.leaseUntil,
         wakeDispatch: renewed.wakeDispatch,
+        runtimeObservation: renewed.runtimeObservation,
+        actionParking: renewed.actionParking,
+        backgroundActionParking: renewed.backgroundActionParking,
+        wakeActionParking: renewed.wakeActionParking,
+        suspensionPlacementRelease: renewed.suspensionPlacementRelease,
       };
       this.scheduleRenewal();
     })();
@@ -3452,6 +4081,7 @@ class ManagedSessionStoreHttpClient {
               }
             : {}),
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          ...getInternalTracePropagationHeaders(),
           ...(extraHeaders ?? {}),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -3489,24 +4119,90 @@ class ManagedSessionStoreHttpClient {
   }
 }
 
+/** How the transaction check reads its records' envelopes and bodies. */
+interface TransactionRecords<T> {
+  envelope(record: T, label: string): Record<string, unknown>;
+  header(record: T, envelope: Record<string, unknown>): ManagedSessionHeader;
+  event(record: T, envelope: Record<string, unknown>): ManagedSessionEvent;
+  marker(
+    record: T,
+    envelope: Record<string, unknown>,
+  ): ManagedSessionCommitMarker;
+  commitDigest(record: T, marker: ManagedSessionCommitMarker): string;
+}
+
+// Caller objects, which may not be plain JSON: each is copied through JSON
+// and its body parsed here.
+const RAW_TRANSACTION_RECORDS: TransactionRecords<unknown> = {
+  envelope,
+  header: (_, record) => parseManagedSessionHeader(record['managedSession']),
+  event: (_, record) => parseManagedSessionEvent(record['managedSession']),
+  marker: (_, record) =>
+    parseManagedSessionCommitMarker(record['managedSession']),
+  commitDigest: (_, marker) =>
+    managedToolDigest(marker, MANAGED_SESSION_LIMITS.maxCommitMarkerBytes),
+};
+
+// Lines the journal reader decoded once: their bodies are already parsed.
+const DECODED_TRANSACTION_RECORDS: TransactionRecords<ManagedSessionJournalLine> =
+  {
+    envelope: (line, label) => asRecord(line.record, label),
+    header: (line) => line.header!,
+    event: (line) => line.event!,
+    marker: (line) => line.marker!,
+    commitDigest: (line) => line.commitDigest!,
+  };
+
 export function describeTransaction(
   records: readonly unknown[],
   bytes: Buffer,
   currentActivationEpoch: number,
   expectedSessionKey: ManagedSessionKey,
 ): TransactionDescriptor {
+  return describeRecords(
+    records,
+    RAW_TRANSACTION_RECORDS,
+    bytes,
+    currentActivationEpoch,
+    expectedSessionKey,
+  );
+}
+
+/** `describeTransaction` over lines the journal reader decoded. */
+export function describeDecodedTransaction(
+  lines: readonly ManagedSessionJournalLine[],
+  bytes: Buffer,
+  currentActivationEpoch: number,
+  expectedSessionKey: ManagedSessionKey,
+): TransactionDescriptor {
+  return describeRecords(
+    lines,
+    DECODED_TRANSACTION_RECORDS,
+    bytes,
+    currentActivationEpoch,
+    expectedSessionKey,
+  );
+}
+
+function describeRecords<T>(
+  records: readonly T[],
+  read: TransactionRecords<T>,
+  bytes: Buffer,
+  currentActivationEpoch: number,
+  expectedSessionKey: ManagedSessionKey,
+): TransactionDescriptor {
   const possibleHeader =
     records.length === 2
-      ? envelope(records[1], 'possible genesis header record')
+      ? read.envelope(records[1], 'possible genesis header record')
       : undefined;
   if (possibleHeader?.['subtype'] === MANAGED_SESSION_HEADER_SUBTYPE) {
-    const first = envelope(records[0], 'genesis engine record');
+    const first = read.envelope(records[0], 'genesis engine record');
     if (first['subtype'] !== 'session_execution_engine') {
       throw new ManagedSessionRecordError(
         'the genesis transaction must contain the engine and Managed header.',
       );
     }
-    const header = parseManagedSessionHeader(possibleHeader['managedSession']);
+    const header = read.header(records[1], possibleHeader);
     if (
       !managedSessionKeysEqual(header.sessionKey, expectedSessionKey) ||
       first['sessionId'] !== expectedSessionKey.sessionId ||
@@ -3545,13 +4241,13 @@ export function describeTransaction(
     );
   }
   const eventRecords = records.slice(0, -1).map((record, index) => {
-    const parsed = envelope(record, `event record ${index + 1}`);
+    const parsed = read.envelope(record, `event record ${index + 1}`);
     if (parsed['subtype'] !== MANAGED_SESSION_EVENT_SUBTYPE) {
       throw new ManagedSessionRecordError(
         'a Managed Session transaction contains a non-event record.',
       );
     }
-    const event = parseManagedSessionEvent(parsed['managedSession']);
+    const event = read.event(record, parsed);
     if (
       !managedSessionKeysEqual(event.sessionKey, expectedSessionKey) ||
       parsed['sessionId'] !== expectedSessionKey.sessionId
@@ -3562,7 +4258,8 @@ export function describeTransaction(
     }
     return event;
   });
-  const markerRecord = envelope(records[records.length - 1], 'commit record');
+  const last = records[records.length - 1];
+  const markerRecord = read.envelope(last, 'commit record');
   if (markerRecord['subtype'] !== MANAGED_SESSION_COMMIT_SUBTYPE) {
     throw new ManagedSessionRecordError(
       'a Managed Session transaction must end with a commit marker.',
@@ -3573,9 +4270,7 @@ export function describeTransaction(
       'the commit marker belongs to a different session.',
     );
   }
-  const marker = parseManagedSessionCommitMarker(
-    markerRecord['managedSession'],
-  );
+  const marker = read.marker(last, markerRecord);
   let activationEpoch = currentActivationEpoch;
   let latestCheckpointResourceId: string | null = null;
   for (const event of eventRecords) {
@@ -3602,10 +4297,7 @@ export function describeTransaction(
     eventCount: marker.eventCount,
     eventsDigest: marker.eventsDigest,
     previousCommitDigest: marker.previousCommitDigest,
-    commitDigest: managedToolDigest(
-      marker,
-      MANAGED_SESSION_LIMITS.maxCommitMarkerBytes,
-    ),
+    commitDigest: read.commitDigest(last, marker),
     activationEpoch,
     latestCheckpointResourceId,
     refs: dedupeRefs(
@@ -3677,22 +4369,48 @@ function encodeRecords(records: readonly unknown[]): Buffer {
 }
 
 function decodeRecords(bytes: Buffer): unknown[] {
+  return transactionLines(bytes).map((line) =>
+    parseManagedSessionRecordJson(line, MANAGED_SESSION_LIMITS.maxEventBytes),
+  );
+}
+
+function decodeLines(
+  bytes: Buffer,
+  intern: ManagedSessionEventInterner,
+): ManagedSessionJournalLine[] {
+  return transactionLines(bytes).map((line) =>
+    decodeManagedSessionJournalLine(line, intern),
+  );
+}
+
+function transactionLines(bytes: Buffer): string[] {
   const text = bytes.toString('utf8');
   if (!text.endsWith('\n')) throw corrupt('transaction is not complete JSONL.');
-  return text
-    .slice(0, -1)
-    .split('\n')
-    .map((line) =>
-      parseManagedSessionRecordJson(line, MANAGED_SESSION_LIMITS.maxEventBytes),
-    );
+  return text.slice(0, -1).split('\n');
 }
 
 function envelope(value: unknown, label: string): Record<string, unknown> {
-  const parsed = parseManagedSessionRecordJson(
-    JSON.stringify(value),
-    MANAGED_SESSION_LIMITS.maxEventBytes,
-  );
+  const text = JSON.stringify(value);
+  if (Buffer.byteLength(text, 'utf8') > MANAGED_SESSION_LIMITS.maxEventBytes) {
+    throw new ManagedSessionRecordError(
+      `record exceeds ${MANAGED_SESSION_LIMITS.maxEventBytes} UTF-8 bytes.`,
+    );
+  }
+  const parsed: unknown = JSON.parse(text);
+  // JSON.stringify writes no duplicate keys and JSON.parse returns only plain
+  // JSON values, so depth is the one record rule this copy can still break.
+  assertRecordDepth(parsed);
   return asRecord(parsed, label);
+}
+
+function assertRecordDepth(value: unknown, depth = 1): void {
+  if (value === null || typeof value !== 'object') return;
+  if (depth > MANAGED_SESSION_LIMITS.maxJsonDepth) {
+    throw new ManagedSessionRecordError(
+      `record exceeds the maximum JSON depth of ${MANAGED_SESSION_LIMITS.maxJsonDepth}.`,
+    );
+  }
+  for (const child of Object.values(value)) assertRecordDepth(child, depth + 1);
 }
 
 export interface StoredTransaction {
@@ -3772,6 +4490,11 @@ function parseWriterGrant(value: unknown): WriterGrant {
   return {
     activationLeaseRenewal: record['activationLeaseRenewal'] === true,
     wakeDispatch: record['wakeDispatch'] === true,
+    runtimeObservation: record['runtimeObservation'] === true,
+    actionParking: record['actionParking'] === true,
+    backgroundActionParking: record['backgroundActionParking'] === true,
+    wakeActionParking: record['wakeActionParking'] === true,
+    suspensionPlacementRelease: record['suspensionPlacementRelease'] === true,
     ...(record['activationLease'] == null
       ? {}
       : { activationLease: parseActivationLease(record['activationLease']) }),
@@ -3959,7 +4682,8 @@ export function collectNestedResourceRefs(
     ref.kind === 'managed-definition' ||
     ref.kind === 'managed-action-options' ||
     ref.kind === 'managed-hook-plan' ||
-    ref.kind === 'managed-hook-message-chunks'
+    ref.kind === 'managed-hook-message-chunks' ||
+    ref.kind === 'managed-hook-input-chunks'
   ) {
     // A config_install record names its own bundle, root snapshot and the
     // stage/enable acknowledgements (managed-session-resource-references.ts),
@@ -3972,8 +4696,14 @@ export function collectNestedResourceRefs(
       MANAGED_SESSION_LIMITS.maxEventBytes,
     );
     if (ref.kind === 'managed-hook-plan')
-      return collectRefs([(record as { messagesRef?: unknown }).messagesRef]);
-    if (ref.kind === 'managed-hook-message-chunks')
+      return collectRefs([
+        (record as { messagesRef?: unknown }).messagesRef,
+        (record as { inputRef?: unknown }).inputRef,
+      ]);
+    if (
+      ref.kind === 'managed-hook-message-chunks' ||
+      ref.kind === 'managed-hook-input-chunks'
+    )
       return collectRefs((record as { parts: unknown[] }).parts);
     if (ref.kind === 'managed-config_install') {
       // Exclude previousRecordRef: it belongs to the predecessor's own
@@ -4034,8 +4764,13 @@ function isReferenceContainer(kind: string): boolean {
       'managed-action-options',
       'managed-hook-plan',
       'managed-hook-message-chunks',
+      'managed-hook-input-chunks',
       MANAGED_MESSAGE_CHUNKS_KIND,
       'managed-tool-outcome-chunks',
+      // Phase 3b: a draining Harness commits a manifest it never staged in
+      // memory, so the closure must walk its pages server-side exactly like
+      // the resident staged arm does, or the pages stay unreferenced.
+      MANAGED_TOOL_RESULT_KINDS.manifest,
     ].includes(kind)
   );
 }
@@ -4088,11 +4823,12 @@ async function readHttpError(response: Response): Promise<{
   }
 }
 
-async function readBoundedPublicationJson(
+async function readBoundedStoreJson(
   response: Response,
+  label: string,
 ): Promise<unknown> {
   const reader = response.body?.getReader();
-  if (!reader) throw corrupt('Publication response has no body.');
+  if (!reader) throw corrupt(`${label} response has no body.`);
   const chunks: Uint8Array[] = [];
   let length = 0;
   try {
@@ -4100,8 +4836,9 @@ async function readBoundedPublicationJson(
       const item = await reader.read();
       if (item.done) break;
       length += item.value.byteLength;
-      if (length > 4 * 1024 * 1024)
-        throw corrupt('Publication response exceeds its byte limit.');
+      if (length > 4 * 1024 * 1024) {
+        throw corrupt(`${label} response exceeds its byte limit.`);
+      }
       chunks.push(item.value);
     }
   } finally {

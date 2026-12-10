@@ -54,7 +54,7 @@ import type {
   AcpSessionBridge,
   BridgeClientRequestContext,
 } from '../../acp-session-bridge.js';
-import { AGENT_SESSION_SOURCE_TYPE } from '../../../runtime/agent-session-source.js';
+import { AGENT_SESSION_SOURCE_TYPE } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 
 /** Idle time after which a hidden agent session is closed. */
 export const QWEN_AGENT_SESSION_IDLE_CLOSE_MS = 10 * 60_000;
@@ -99,6 +99,8 @@ export interface QwenAcpAdapterOptions {
   cancelSettleMs?: number;
   /** See the file header. Absent means the session gets no `session_send`. */
   sessionSend?: QwenSessionSendBinding;
+  /** Optional lazy resolver for the workspace's `worktree.root` setting (or fail-closed sentinel). */
+  getWorktreeRoot?: () => string | undefined;
   /** Test seam. */
   sessionExists?: (sessionId: string) => Promise<boolean>;
 }
@@ -236,10 +238,14 @@ export function createQwenAcpAdapter(
   const { bridge, workspaceCwd, agentId } = options;
   const idleCloseMs = options.idleCloseMs ?? QWEN_AGENT_SESSION_IDLE_CLOSE_MS;
   const cancelSettleMs = options.cancelSettleMs ?? QWEN_AGENT_CANCEL_SETTLE_MS;
-  const sessions = new SessionService(workspaceCwd);
   const sessionExists =
     options.sessionExists ??
-    ((sessionId: string) => sessions.sessionExists(sessionId));
+    ((sessionId: string) => {
+      const worktreeRoot = options.getWorktreeRoot?.();
+      return new SessionService(workspaceCwd, {
+        ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+      }).sessionExists(sessionId);
+    });
 
   const findSession = (sessionId: string) =>
     bridge
@@ -356,7 +362,10 @@ export function createQwenAcpAdapter(
             sessionId,
             requestId,
             { outcome: { outcome: 'cancelled' } },
-            options.permissionVoteContext?.(requestId),
+            {
+              ...options.permissionVoteContext?.(requestId),
+              abandonedPermission: true,
+            },
           );
         } catch {
           // Already resolved, or the session is gone.

@@ -1,16 +1,18 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
-import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -18,7 +20,6 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -66,6 +67,12 @@ public class JdbcAutomationLedgerStore
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate commands;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value;
+    }
 
     public JdbcAutomationLedgerStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
         this.jdbc = jdbc;
@@ -95,30 +102,26 @@ public class JdbcAutomationLedgerStore
         for (int start = 0; start < identities.size(); start += RUN_READ_BATCH_SIZE) {
             int end = Math.min(start + RUN_READ_BATCH_SIZE, identities.size());
             StringBuilder sql = new StringBuilder(
-                    "SELECT record_key,"
+                    "SELECT session_id, record_id,"
                             + " CASE WHEN task_kind IS NOT NULL THEN task_state END AS task_state FROM"
                             + " ma_session_record WHERE ");
             List<Object> args = new ArrayList<>((end - start) * 3);
-            Map<String, RunIdentity> runByRecordKey = new HashMap<>();
             for (int index = start; index < end; index += 1) {
                 if (index > start) {
                     sql.append(" OR ");
                 }
-                sql.append("(tenant_id = ? AND session_id = ? AND record_key = ?)");
-                String recordKey = ManagedExtensionProjection.recordKey(
-                        identities.get(index).sessionId(), "automation_run",
-                        identities.get(index).runId());
+                sql.append("(tenant_id = ? AND session_id = ? AND domain = 'automation_run' AND record_id = ?)");
                 args.add(tenantId);
                 args.add(identities.get(index).sessionId());
-                args.add(recordKey);
-                runByRecordKey.put(recordKey, identities.get(index));
+                args.add(identities.get(index).runId());
             }
-            for (String[] pair : jdbc.query(sql.toString(),
+            for (String[] triple : jdbc.query(sql.toString(),
                     (result, row) -> new String[] {
-                            result.getString("record_key"),
+                            result.getString("session_id"),
+                            result.getString("record_id"),
                             result.getString("task_state") },
                     args.toArray())) {
-                byIdentity.put(runByRecordKey.get(pair[0]), pair[1]);
+                byIdentity.put(new RunIdentity(triple[0], triple[1]), triple[2]);
             }
         }
         return byIdentity;
@@ -144,8 +147,8 @@ public class JdbcAutomationLedgerStore
         String actorId = jdbc.query("SELECT creator_actor_key FROM ma_session"
                         + " WHERE tenant_id = ? AND session_id = ?",
                 (result, row) -> {
-                    byte[] actor = result.getBytes("creator_actor_key");
-                    return actor == null ? "" : new String(actor, StandardCharsets.UTF_8);
+                    String actor = result.getString("creator_actor_key");
+                    return actor == null ? "" : actor;
                 }, tenantId, sessionId).stream().findFirst().orElse("");
         JsonNode limit = record.required("catchUpLimit");
         JsonNode gate = record.required("gate");
@@ -403,19 +406,18 @@ public class JdbcAutomationLedgerStore
         return commands.execute(status -> {
             ToolPublicationRetentionStore.lockSessionRoot(jdbc, row.tenantId(), row.sessionId());
             boolean terminal = readRunTerminal(row.tenantId(), row.sessionId(), row.runId());
+            var trace = tracer.currentContext().orElse(null);
             jdbc.update("INSERT IGNORE INTO ma_schedule_occurrence"
-                            + " (tenant_id, schedule_id, occurrence_key, run_id,"
-                            + " session_id, slot, trigger_kind, outcome, reason,"
-                            + " definition_revision, fence, attempts,"
-                            + " next_retry_at, last_error, gmt_create, gmt_modified, is_run_terminal)"
-                            + " SELECT s.tenant_id, s.schedule_id, ?, ?, ?, ?, ?,"
-                            + " ?, ?, ?, s.fence, 0, 0, NULL, ?, ?, ?"
-                            + " FROM ma_schedule s"
-                            + " WHERE s.tenant_id = ? AND s.schedule_id = ?"
+                            + " (tenant_id, schedule_id, occurrence_key, run_id, session_id, slot, trigger_kind,"
+                            + " outcome, reason, definition_revision, fence, attempts, next_retry_at, last_error,"
+                            + " gmt_create, gmt_modified, is_run_terminal, traceparent, tracestate)"
+                            + " SELECT s.tenant_id, s.schedule_id, ?, ?, ?, ?, ?, ?, ?, ?, s.fence, 0, 0, NULL,"
+                            + " ?, ?, ?, ?, ? FROM ma_schedule s WHERE s.tenant_id = ? AND s.schedule_id = ?"
                             + " AND s.lease_owner = ? AND s.fence = ?",
                     row.occurrenceKey(), row.runId(), row.sessionId(), row.slot(),
                     row.trigger(), row.outcome(), row.reason(),
                     row.definitionRevision(), row.createdAt(), row.updatedAt(), terminal ? 1 : 0,
+                    trace == null ? null : trace.traceparent(), trace == null ? null : trace.tracestate(),
                     row.tenantId(), row.scheduleId(), owner, row.fence());
             return jdbc.query(AutomationLedgerRows.OCCURRENCE_SELECT + " AND o.occurrence_key = ? FOR UPDATE",
                     AutomationLedgerRows.OCCURRENCE, row.tenantId(), row.scheduleId(), row.occurrenceKey())
@@ -491,11 +493,10 @@ public class JdbcAutomationLedgerStore
 
     private boolean readRunTerminal(String tenantId, String sessionId, String runId) {
         return jdbc.query("SELECT task_state FROM ma_session_record"
-                        + " WHERE tenant_id = ? AND session_id = ? AND record_key = ?"
+                        + " WHERE tenant_id = ? AND session_id = ? AND domain = 'automation_run' AND record_id = ?"
                         + " AND task_kind IS NOT NULL FOR UPDATE",
                 (result, row) -> result.getString("task_state"),
-                tenantId, sessionId,
-                ManagedExtensionProjection.recordKey(sessionId, "automation_run", runId))
+                tenantId, sessionId, runId)
                 .stream().anyMatch(state -> state != null && TERMINAL_MIRROR_STATES.contains(state));
     }
 
@@ -731,12 +732,11 @@ public class JdbcAutomationLedgerStore
 
     private int insertCommand(CommandRow command, long now, String result) {
         return jdbc.update(
-                "INSERT IGNORE INTO ma_request_receipt (receipt_key, namespace, tenant_key, tenant_id, scope_kind, scope_key, scope_id, idempotency_key, idempotency_digest, actor_id, request_digest, schedule_id, state, result_json, gmt_create, gmt_modified) VALUES (?, 'AUTOMATION', ?, ?, 'TENANT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT IGNORE INTO ma_request_receipt (receipt_key, namespace, tenant_id, scope_kind, scope_ref, scope_id, idempotency_key, idempotency_digest, actor_id, request_digest, schedule_id, state, result_json, gmt_create, gmt_modified) VALUES (?, 'AUTOMATION', ?, 'TENANT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 receiptKey(command.tenantId(), command.idempotencyKey()),
-                ManagedSchemaKeys.key(command.tenantId()),
                 command.tenantId(),
-                ManagedSchemaKeys.key("TENANT", command.tenantId()),
-                command.tenantId(),
+                ManagedSchemaKeys.identity(ManagedIdentityRefs.receiptScopeRef(command.tenantId(), command.tenantId())),
+                ManagedSchemaKeys.identity(command.tenantId()),
                 command.idempotencyKey(),
                 ManagedSchemaKeys.key(command.idempotencyKey()),
                 command.actorId(),

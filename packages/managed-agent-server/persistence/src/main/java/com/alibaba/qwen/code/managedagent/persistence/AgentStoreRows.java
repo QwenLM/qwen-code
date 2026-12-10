@@ -1,14 +1,20 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -18,6 +24,9 @@ import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -28,10 +37,33 @@ final class AgentStoreRows {
     private final HarnessRules harnessRules;
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
+    private final ManagedTracer tracer;
+
+    String traceparent() {
+        return tracer.currentContext().map(TraceContext::traceparent).orElse(null);
+    }
+
+    String tracestate() {
+        return tracer.currentContext().map(TraceContext::tracestate).orElse(null);
+    }
+
+    static TraceContext readTraceContext(ResultSet result) throws SQLException {
+        return TraceContext.parse(
+                additiveString(result, "traceparent"),
+                additiveString(result, "tracestate"));
+    }
 
     AgentStoreRows(HarnessRules harnessRules,
             JdbcTemplate jdbc,
             ObjectMapper objectMapper) {
+        this(harnessRules, jdbc, objectMapper, null);
+    }
+
+    AgentStoreRows(HarnessRules harnessRules,
+            JdbcTemplate jdbc,
+            ObjectMapper objectMapper,
+            ManagedTracer tracer) {
+        this.tracer = tracer == null ? ManagedTracer.NOOP : tracer;
         this.harnessRules = harnessRules;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
@@ -79,7 +111,8 @@ final class AgentStoreRows {
                         result.getLong("gmt_create"),
                         result.getLong("gmt_modified"),
                         nullableLong(result, "completed_at"),
-                        result.getLong("version"));
+                        result.getLong("version"),
+                        readTraceContext(result));
     }
 
     static final Logger LOG = LoggerFactory.getLogger(
@@ -97,13 +130,13 @@ final class AgentStoreRows {
             "ACCEPTED", "RUNNING", "CANCELLING");
 
     static final String SESSION_WITH_STREAM =
-            "SELECT " + ManagedSchemaProjection.SESSION.columns("ma_session") + ", es.last_sequence AS list_last_sequence, es.replay_floor_sequence AS list_floor_sequence, es.gmt_modified AS list_last_activity FROM ma_session LEFT JOIN ma_event_stream es ON es.tenant_id = ma_session.tenant_id AND es.session_id = ma_session.session_id AND es.stream_kind = 'SESSION' AND es.stream_id = X''";
+            "SELECT " + ManagedSchemaProjection.SESSION.columns("ma_session") + ", es.last_sequence AS list_last_sequence, es.replay_floor_sequence AS list_floor_sequence, es.gmt_modified AS list_last_activity FROM ma_session LEFT JOIN ma_event_stream es ON es.tenant_id = ma_session.tenant_id AND es.session_id = ma_session.session_id AND es.stream_kind = 'SESSION' AND es.stream_id = ''";
 
     final RowMapper<SessionRecord> sessionMapper;
 
     final RowMapper<SessionRecord> sessionListMapper;
 
-    SessionRecord readSession(java.sql.ResultSet result, StreamCounters counters) throws java.sql.SQLException {
+    SessionRecord readSession(ResultSet result, StreamCounters counters) throws SQLException {
         return new SessionRecord(
                 result.getString("tenant_id"),
                 result.getString("session_id"),
@@ -128,9 +161,9 @@ final class AgentStoreRows {
                 result.getString("preview"), counters.lastActivity());
     }
 
-    private static Long optionalLong(java.sql.ResultSet result, String column)
-            throws java.sql.SQLException {
-        java.sql.ResultSetMetaData meta = result.getMetaData();
+    private static Long optionalLong(ResultSet result, String column)
+            throws SQLException {
+        ResultSetMetaData meta = result.getMetaData();
         for (int index = 1; index <= meta.getColumnCount(); index++) {
             if (meta.getColumnLabel(index).equalsIgnoreCase(column)) {
                 return nullableLong(result, column);
@@ -147,13 +180,12 @@ final class AgentStoreRows {
             "('CLOSE', 'ARCHIVE', 'DELETE', 'ACTION_RESPONSE', 'CWD_CHANGE', 'TASK_CANCEL', 'CONTEXT_COMPRESSION')";
 
     static String sessionOperationTarget(String sessionId) {
-        return com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(sessionId);
+        return sessionId;
     }
 
     static String sessionOperationKey(String tenantId, String sessionId, OperationKind kind, String operationId) {
-        return com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.operationKey(
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.OperationKind.valueOf(kind.name()),
-                ManagedSessionStore.sessionScopeKey(tenantId, sessionId), sessionOperationTarget(sessionId), operationId);
+        return ManagedIdentityRefs.operationRef(
+                kind.name(), tenantId, "SESSION", sessionId, sessionId, operationId);
     }
 
     long lifecycleDatabaseTime() {
@@ -162,6 +194,11 @@ final class AgentStoreRows {
                 (row, index) ->
                         Math.addExact(
                                 Math.multiplyExact(row.getLong(1), 1000), row.getLong(2) / 1000));
+    }
+
+    boolean holdsTurnLease(TurnRecord turn, String owner) {
+        return owner.equals(turn.dispatchOwner()) && turn.dispatchLeaseUntil() != null
+                && turn.dispatchLeaseUntil() >= lifecycleDatabaseTime();
     }
 
     Optional<SessionRecord> findSession(String tenantId,
@@ -185,6 +222,14 @@ final class AgentStoreRows {
         return rows.stream().findFirst();
     }
 
+    Optional<LeasedTurn> findLeasedTurn(String tenantId, String sessionId, String turnId) {
+        return jdbc.query("SELECT " + ManagedSchemaProjection.TURN.columns() + ", dispatch_lease_until >= "
+                        + ManagedSchemaTime.SQL_NOW + " AS lease_live FROM ma_turn"
+                        + " WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
+                (result, row) -> new LeasedTurn(turnMapper.mapRow(result, row), result.getBoolean("lease_live")),
+                tenantId, sessionId, turnId).stream().findFirst();
+    }
+
     Map<String, List<String>> readPermissionRules(String json) {
         return json == null ? null : harnessRules.nonEmptyPermissionRules(harnessRules.permissionRules(readMap(json)));
     }
@@ -196,6 +241,14 @@ final class AgentStoreRows {
     }
 
     SessionRecord requireSessionForUpdate(String tenantId, String sessionId) {
+        return requireSessionForUpdate(tenantId, sessionId, false);
+    }
+
+    SessionRecord requireSessionWithStreamForUpdate(String tenantId, String sessionId) {
+        return requireSessionForUpdate(tenantId, sessionId, true);
+    }
+
+    private SessionRecord requireSessionForUpdate(String tenantId, String sessionId, boolean lockStream) {
         try {
             return jdbc.queryForObject(
                     "SELECT " + ManagedSchemaProjection.SESSION.columns("ma_session")
@@ -207,7 +260,8 @@ final class AgentStoreRows {
                         List<StreamCounters> streams = jdbc.query(
                                 "SELECT last_sequence, replay_floor_sequence, gmt_modified FROM ma_event_stream"
                                         + " WHERE tenant_id = ? AND session_id = ? AND stream_kind ="
-                                        + " 'SESSION' AND stream_id = X'' FOR UPDATE",
+                                        + " 'SESSION' AND stream_id = ''"
+                                        + JdbcLockClauses.clause(jdbc, lockStream ? LockMode.UPDATE : LockMode.NONE),
                                 (stream, index) -> new StreamCounters(stream.getLong("last_sequence"),
                                         stream.getLong("replay_floor_sequence"),
                                         nullableLong(stream, "gmt_modified")),
@@ -225,11 +279,46 @@ final class AgentStoreRows {
         }
     }
 
+    record ProjectionStream(long coveredSequence, boolean retired) {
+    }
+
+    // Locks only the Session's stream row so message projection stays off the
+    // ma_session hot lock; the subsequent plain read checks existence and
+    // skips permanently retired Sessions without locking ma_session.
+    ProjectionStream lockSessionStreamForProjection(String tenantId, String sessionId) {
+        List<Long> covered = jdbc.query(
+                "SELECT covered_sequence FROM ma_event_stream"
+                        + " WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION'"
+                        + " AND stream_id = '' FOR UPDATE",
+                (row, index) -> row.getLong("covered_sequence"),
+                tenantId,
+                sessionId);
+        List<Boolean> retired = jdbc.query(
+                "SELECT retired_at FROM ma_session"
+                        + " WHERE session_kind = 'PUBLIC' AND tenant_id = ? AND session_id = ?",
+                (row, index) -> row.getObject("retired_at") != null,
+                tenantId,
+                sessionId);
+        if (retired.isEmpty()) {
+            throw new ManagedAgentException(404,
+                    "session_not_found", "The Session was not found.");
+        }
+        if (covered.isEmpty()) {
+            throw new IllegalStateException("Session stream is unavailable.");
+        }
+        return new ProjectionStream(covered.getFirst(), retired.getFirst());
+    }
+
     record LockedSessionTurn(SessionRecord session, TurnRecord turn) {
     }
 
     LockedSessionTurn requireSessionTurnForUpdate(String tenantId, String sessionId, String turnId) {
-        return new LockedSessionTurn(requireSessionForUpdate(tenantId, sessionId),
+        return requireSessionTurnForUpdate(tenantId, sessionId, turnId, false);
+    }
+
+    LockedSessionTurn requireSessionTurnForUpdate(String tenantId, String sessionId,
+            String turnId, boolean lockStream) {
+        return new LockedSessionTurn(requireSessionForUpdate(tenantId, sessionId, lockStream),
                 requireTurnForUpdate(tenantId, sessionId, turnId));
     }
 
@@ -278,8 +367,8 @@ final class AgentStoreRows {
         }
     }
 
-    static ContextBinding readBinding(java.sql.ResultSet result)
-            throws java.sql.SQLException {
+    static ContextBinding readBinding(ResultSet result)
+            throws SQLException {
         String workspaceId = result.getString("workspace_id");
         if (workspaceId == null) {
             return null;
@@ -301,8 +390,8 @@ final class AgentStoreRows {
                 result.getLong("context_revision"));
     }
 
-    static Long nullableLong(java.sql.ResultSet result, String name)
-            throws java.sql.SQLException {
+    static Long nullableLong(ResultSet result, String name)
+            throws SQLException {
         long value = result.getLong(name);
         return result.wasNull() ? null : value;
     }
@@ -310,23 +399,23 @@ final class AgentStoreRows {
     // The cwd columns arrive with V46; an operation read against an
     // additive-upgrade schema that predates them must treat the columns as
     // absent instead of erroring the whole query.
-    static String additiveString(java.sql.ResultSet result,
-            String name) throws java.sql.SQLException {
+    static String additiveString(ResultSet result,
+            String name) throws SQLException {
         return hasColumn(result, name) ? result.getString(name) : null;
     }
 
-    static Long additiveLong(java.sql.ResultSet result, String name)
-            throws java.sql.SQLException {
+    static Long additiveLong(ResultSet result, String name)
+            throws SQLException {
         return hasColumn(result, name) ? nullableLong(result, name) : null;
     }
 
-    static int additiveInt(java.sql.ResultSet result, String name)
-            throws java.sql.SQLException {
+    static int additiveInt(ResultSet result, String name)
+            throws SQLException {
         return hasColumn(result, name) ? result.getInt(name) : 0;
     }
 
-    static boolean hasColumn(java.sql.ResultSet result, String name)
-            throws java.sql.SQLException {
+    static boolean hasColumn(ResultSet result, String name)
+            throws SQLException {
         var meta = result.getMetaData();
         for (int column = 1; column <= meta.getColumnCount(); column++) {
             if (name.equalsIgnoreCase(meta.getColumnLabel(column))) {

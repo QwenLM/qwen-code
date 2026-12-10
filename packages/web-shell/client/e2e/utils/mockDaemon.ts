@@ -15,6 +15,7 @@ import {
   type DaemonSessionGroup,
   type DaemonSessionGroupCatalog,
   type DaemonSessionCatalogVersion,
+  type DaemonSessionPrInfo,
   type DaemonSessionState,
   type DaemonSessionSummary,
   type DaemonRestoredStandaloneSession,
@@ -52,6 +53,14 @@ export interface MockTranscriptPage {
   hasMore?: boolean;
   nextCursor?: string;
 }
+
+/** PR binding roles supported by the session metadata route. */
+export type SessionPrRole = 'review' | 'verify' | 'fix';
+
+/** Session PR entry widened with the route's closed-vocabulary `role` field. */
+export type SessionPrWithRole = DaemonSessionPrInfo & {
+  role?: SessionPrRole;
+};
 
 /** Cursors whose one-off failure has already been served, per scenario. */
 const failedTranscriptReads = new WeakMap<object, Set<string>>();
@@ -110,6 +119,7 @@ export interface WebShellDaemonScenario {
   sessionCatalogVersion: DaemonSessionCatalogVersion;
   events: DaemonEvent[];
   state: DaemonSessionState;
+  savedReasoningDefault?: string;
   contextDelayMs?: number;
   providersDelayMs?: number;
   /** Artifact list returned by `GET /session/:id/artifacts`. */
@@ -893,10 +903,12 @@ function matchWorkspaceSessionsRoute(
 function isDaemonPath(path: string): boolean {
   return (
     path === '/health' ||
+    path === '/daemon/status' ||
     path === '/capabilities' ||
     path === '/workspace-order' ||
     path === '/brand' ||
     path === '/auth/subscription' ||
+    path === '/workspace/models' ||
     path === '/workspace/settings' ||
     path === '/workspace/hooks' ||
     path === '/workspace/providers' ||
@@ -974,11 +986,16 @@ function isDaemonRoute(method: string, path: string): boolean {
     return true;
   if (
     method === 'GET' &&
-    (path === '/health' || path === '/capabilities' || path === '/brand')
+    (path === '/health' ||
+      path === '/daemon/status' ||
+      path === '/capabilities' ||
+      path === '/brand')
   ) {
     return true;
   }
   if (method === 'GET' && path === '/auth/subscription') return true;
+  if (method === 'GET' && path === '/workspace/models') return true;
+  if (method === 'DELETE' && path === '/workspace/models') return true;
   if (method === 'GET' && path === '/workspace-path-suggestions') return true;
   if (method === 'GET' && path === '/remote-workspace-path-suggestions') {
     return true;
@@ -1365,6 +1382,61 @@ async function handleDaemonRoute(
     await json(route, { status: 'ok' });
     return;
   }
+  if (method === 'GET' && path === '/daemon/status') {
+    // The overload pause hook polls GET /daemon/status?detail=summary at boot
+    // and every 5 s. Serve a minimal healthy summary (omitting loadAdmission,
+    // matching older daemons so no overload strip triggers unless a spec
+    // overrides **/daemon/status* via Playwright's LIFO page.route). Without
+    // this default, every spec falls through to Vite's proxy and logs 502s.
+    await json(route, {
+      v: 1,
+      detail: searchParams.get('detail') === 'full' ? 'full' : 'summary',
+      generatedAt: new Date().toISOString(),
+      status: 'ok',
+      issues: [],
+      daemon: {
+        pid: 1,
+        uptimeMs: 1000,
+        mode: 'http-bridge',
+        workspaceCwd: scenario.workspaceCwd,
+        qwenCodeVersion: '0.0.0-e2e',
+      },
+      security: {
+        tokenConfigured: false,
+        requireAuth: false,
+        loopbackBind: true,
+        allowOriginConfigured: false,
+        allowOriginMode: 'loopback',
+        sessionShellCommandEnabled: true,
+      },
+      limits: {
+        maxSessions: null,
+        maxPendingPromptsPerSession: 5,
+        eventRingSize: 8000,
+        eventRingMaxBytes: 8 * 1024 * 1024,
+        compactedReplayMaxBytes: 4 * 1024 * 1024,
+        maxJournalEvents: 10000,
+        maxJournalBytes: 8 * 1024 * 1024,
+        channelIdleTimeoutMs: 0,
+        sessionIdleTimeoutMs: 1800000,
+        sessionPromptSettledCloseGraceMs: 0,
+        maxTotalSessions: null,
+      },
+      runtime: {
+        sessions: { active: 0 },
+        permissions: { pending: 0, policy: 'first-responder' },
+        channel: { live: true },
+        process: {
+          rss: 0,
+          heapTotal: 0,
+          heapUsed: 0,
+          external: 0,
+          arrayBuffers: 0,
+        },
+      },
+    });
+    return;
+  }
   if (method === 'GET' && path === '/capabilities') {
     await json(route, scenario.capabilities);
     return;
@@ -1540,6 +1612,10 @@ async function handleDaemonRoute(
       value: getRecordValue(body, 'value'),
       requiresRestart: false,
     });
+    return;
+  }
+  if (method === 'GET' && path === '/workspace/models') {
+    await json(route, { models: [] });
     return;
   }
   if (method === 'DELETE' && path === '/workspace/models') {
@@ -2425,18 +2501,20 @@ async function handleDaemonRoute(
       // The route matches on the canonical URL; the fixture uses exact equality
       // because the bind URLs here are already canonical. A different URL is a
       // different PR and carries nothing across (no known entry matches).
-      const known = prs.find((p) => p.number === number && p.url === url);
+      const known = prs.find((p) => p.number === number && p.url === url) as
+        | SessionPrWithRole
+        | undefined;
       const mergedState =
         state === 'open' || state === 'merged' || state === 'closed'
           ? state
           : known?.state;
-      const mergedRole =
+      const mergedRole: SessionPrRole | undefined =
         role === undefined
           ? known?.role
           : role === 'review' || role === 'verify' || role === 'fix'
             ? role
             : undefined;
-      const entry = {
+      const entry: SessionPrWithRole = {
         number,
         url,
         ...(mergedState ? { state: mergedState } : {}),
@@ -2909,6 +2987,7 @@ async function handleDaemonRoute(
       const configId = readStringField(body, 'configId');
       const value = readStringField(body, 'value');
       const persist = getRecordValue(body, 'persist');
+      const persistIfUnset = getRecordValue(body, 'persistIfUnset');
       if (configId === 'workflow_mode') {
         const currentConfigOptions = Array.isArray(scenario.state.configOptions)
           ? scenario.state.configOptions
@@ -2922,7 +3001,8 @@ async function handleDaemonRoute(
         );
         if (
           (value !== 'on' && value !== 'off') ||
-          (isRecord(body) && 'persist' in body) ||
+          persist !== undefined ||
+          persistIfUnset !== undefined ||
           !isRecord(metadata) ||
           typeof metadata['available'] !== 'boolean' ||
           (value === 'on' && !metadata['available'])
@@ -2952,7 +3032,9 @@ async function handleDaemonRoute(
       if (
         configId !== 'reasoning_effort' ||
         !value ||
-        (persist !== undefined && typeof persist !== 'boolean')
+        (persist !== undefined && typeof persist !== 'boolean') ||
+        (persistIfUnset !== undefined && typeof persistIfUnset !== 'boolean') ||
+        (persistIfUnset === true && persist !== undefined)
       ) {
         await badRequest(route, 'Invalid config-option request.');
         return;
@@ -2996,7 +3078,17 @@ async function handleDaemonRoute(
           : option,
       );
       scenario.state.configOptions = configOptions;
-      await json(route, { configOptions, persisted: persist === true });
+      const persisted =
+        persist === true ||
+        (persistIfUnset === true &&
+          scenario.savedReasoningDefault === undefined &&
+          value !== 'none' &&
+          value !== 'default');
+      if (persisted) {
+        scenario.savedReasoningDefault =
+          value === 'default' ? undefined : value;
+      }
+      await json(route, { configOptions, persisted });
       return;
     }
     if (action === 'approval-mode') {
@@ -3153,7 +3245,7 @@ function maxEventId(events: readonly DaemonEvent[]): number {
   return events.reduce((max, event) => Math.max(max, event.id ?? max), 0);
 }
 
-function promptIdFor(body: PromptRequest): string {
+export function promptIdFor(body: PromptRequest): string {
   const meta = body?._meta;
   if (meta && typeof meta['promptId'] === 'string') return meta['promptId'];
   return 'prompt-e2e';

@@ -5,12 +5,17 @@
  */
 
 import type React from 'react';
+import { useDialogSize } from '../contexts/DialogSizeContext.js';
 import { Box, Text } from 'ink';
 import { useState, useEffect, useCallback } from 'react';
 import { theme } from '../semantic-colors.js';
 import { useKeypress } from '../hooks/useKeypress.js';
 import { loadStatsData, type StatsData } from '../utils/statsDataService.js';
-import { metricsToUsageRecord } from '@qwen-code/qwen-code-core/services/usageHistoryService.js';
+import {
+  hasRunActivity,
+  metricsToRunUsageRecord,
+} from '@qwen-code/qwen-code-core/services/usageHistoryService.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import type { TimeRange } from '@qwen-code/qwen-code-core/services/usageHistoryService.js';
 import { useSessionStats } from '../contexts/SessionContext.js';
 import { useConfig } from '../contexts/ConfigContext.js';
@@ -89,21 +94,19 @@ const RangeIndicator: React.FC<{ range: TimeRange }> = ({ range }) => (
   </Box>
 );
 
-function buildCurrentSessionRecord(
+export function buildCurrentSessionRecord(
   sessionId: string,
   startTime: Date,
   project: string,
   metrics: import('@qwen-code/qwen-code-core').SessionMetrics,
 ) {
-  const hasActivity = Object.values(metrics.models).some(
-    (m) => m.api.totalRequests > 0,
-  );
-  if (!hasActivity) return undefined;
-  return metricsToUsageRecord(
+  if (!hasRunActivity(metrics)) return undefined;
+  const startMs = startTime.getTime();
+  return metricsToRunUsageRecord(
     sessionId,
     project,
-    startTime.getTime(),
-    Date.now(),
+    startMs,
+    Math.max(startMs, Date.now()),
     metrics,
   );
 }
@@ -128,8 +131,11 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
   onClose,
   width,
   isFocused = true,
-  availableHeight,
+  availableHeight: requestedHeight,
 }) => {
+  const bounds = useDialogSize();
+  const availableHeight =
+    requestedHeight ?? (bounds.isDialog ? bounds.rows : undefined);
   const [activeTab, setActiveTab] = useState<StatsTab>('session');
   const [rangeIndex, setRangeIndex] = useState(0);
   const [chartMonthOffset, setChartMonthOffset] = useState(0);
@@ -140,7 +146,9 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
   const config = useConfig();
 
   const range = RANGE_CYCLE[rangeIndex]!;
-  const safeWidth = Math.max(72, width ?? 100);
+  const safeWidth = bounds.isDialog
+    ? Math.max(6, Math.min(bounds.columns, width ?? bounds.columns))
+    : Math.max(72, width ?? 100);
   const bodyWidth = safeWidth - 6;
 
   useEffect(() => {
@@ -148,11 +156,11 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
     setLoading(true);
     const liveRecord = buildCurrentSessionRecord(
       stats.sessionId,
-      stats.sessionStartTime,
+      uiTelemetryService.getRunStartTime(),
       config.getProjectRoot(),
-      stats.metrics,
+      uiTelemetryService.getLiveMetrics(),
     );
-    loadStatsData(range, liveRecord)
+    loadStatsData(range, liveRecord, stats.sessionId, config.getProjectRoot())
       .then((d) => {
         if (!stale) {
           setData(d);

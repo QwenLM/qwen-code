@@ -1,5 +1,7 @@
 # ACP Channel Initialize Profiling
 
+[English](acp-channel-initialize-profiling.md) | [简体中文](acp-channel-initialize-profiling.zh-CN.md)
+
 ## Summary
 
 The daemon's `channel.initialize` span starts after the ACP child is spawned and
@@ -47,12 +49,17 @@ The profile divides the child startup into non-overlapping top-level phases:
 - initialize handler execution;
 - unattributed time between the fixed phases.
 
-Bootstrap Config initialization is split into initial extension refresh,
-hooks, skills, final extension refresh, hierarchical memory, tool registry,
-tool warmup, and residual time. The ripgrep probe is reported as a child of
-tool registry time and is not subtracted again when calculating residual time.
-Top-level unattributed time also includes the wait between transport setup and
-the initialize request reaching the child handler.
+Bootstrap Config initialization measures the extension load before hooks and
+skills, followed by hierarchical memory, tool registry, tool warmup, and
+residual time. The single early load supplies the extension cache to startup
+consumers. Its duration is reported in `extensionsInitialMs`. The CLI emits
+`extensionsFinalMs: 0` for the retired second refresh because V1 bridges
+require the field for a complete profile.
+
+The ripgrep probe is reported as a child of tool registry time. Residual time
+subtracts tool registry time once, including the probe. Top-level
+unattributed time also includes the wait between transport setup and the
+initialize request reaching the child handler.
 
 All durations use `performance.now()` and are rounded to two decimal places.
 The response-build epoch uses `performance.timeOrigin` plus the response mark

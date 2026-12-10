@@ -17,7 +17,7 @@ import * as tar from 'tar';
 import type { ReadEntry } from 'tar';
 import semver from 'semver';
 import type { JsRuntime } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { extractZipArchive } from '@qwen-code/qwen-code-core/extension/zip-extraction.js';
 import {
   hasStandaloneArchiveLayout,
@@ -348,16 +348,13 @@ function isAlreadyExistsError(err: unknown): boolean {
   );
 }
 
-function validateExtractedPaths(
-  resolvedDest: string,
-  options: { symlinksOnly?: boolean } = {},
-): void {
+function validateExtractedPaths(resolvedDest: string): void {
   const entries = fs.readdirSync(resolvedDest, {
     recursive: true,
     withFileTypes: true,
   });
   for (const entry of entries) {
-    if (options.symlinksOnly && !entry.isSymbolicLink()) {
+    if (!entry.isSymbolicLink()) {
       continue;
     }
     const fullPath = path.join(
@@ -412,7 +409,7 @@ async function extractArchive(
     });
     // isSafeTarEntry already vets regular paths and rejects hardlinks, so
     // only symlinks need the post-extraction scan.
-    validateExtractedPaths(fs.realpathSync(destDir), { symlinksOnly: true });
+    validateExtractedPaths(fs.realpathSync(destDir));
   }
 }
 

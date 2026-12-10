@@ -60,7 +60,12 @@ class AgentLockContractTest extends RecoverySettlementStoreTest {
         var locks = trace.successful(TENANT, sessionId).stream()
                 .filter(event -> event.sql().contains("for update"))
                 .map(event -> event.root() ? "root" : event.turn() ? "turn" : "stream").toList();
-        assertThat(locks.subList(0, 3)).containsExactly("root", "stream", "turn");
+        boolean locksStream = List.of("continuation", "retract", "events").contains(route);
+        assertThat(locks.subList(0, locksStream ? 3 : 2))
+                .containsExactlyElementsOf(locksStream ? List.of("root", "stream", "turn") : List.of("root", "turn"));
+        if (!locksStream) {
+            assertThat(locks).doesNotContain("stream");
+        }
         assertThat(trace.events()).anyMatch(event -> event.phase() == StoreLockTrace.Phase.COMMIT);
     }
 
@@ -89,6 +94,23 @@ class AgentLockContractTest extends RecoverySettlementStoreTest {
                     List.of(terminal("turn.completed", "COMPLETED")));
             default -> throw new IllegalArgumentException(route);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void adoptionTakesTheSessionBeforeTheTurnInOneTransaction(boolean leaseLapsed) {
+        jdbc.update("UPDATE ma_session SET harness_boot_id = 'boot' WHERE tenant_id = ? AND session_id = ?",
+                TENANT, sessionId);
+        jdbc.update("UPDATE ma_turn SET status = 'ACCEPTED', harness_event_epoch = NULL"
+                + (leaseLapsed ? ", dispatch_owner = NULL, dispatch_lease_until = NULL" : "")
+                + " WHERE tenant_id = ? AND session_id = ? AND turn_id = ?", TENANT, sessionId, turnId);
+        String promptId = turn().promptId();
+        trace.clear();
+
+        assertThat(proxy.adoptIngestAdmission(TENANT, sessionId, turnId, promptId, "boot", "epoch-adopted", 1,
+                Duration.ofMinutes(1))).isEqualTo(leaseLapsed);
+        trace.assertSessionBeforeTurn(TENANT, sessionId);
+        trace.assertOneTransaction(TENANT, sessionId);
     }
 
     @Test
