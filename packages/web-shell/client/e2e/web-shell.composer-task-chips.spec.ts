@@ -19,6 +19,24 @@ import {
 
 test.use({ viewport: { width: 1280, height: 820 } });
 
+function shellTask(
+  overrides: Partial<DaemonSessionShellTaskStatus> = {},
+): DaemonSessionShellTaskStatus {
+  const command = overrides.command ?? 'npm run dev';
+  return {
+    kind: 'shell',
+    id: 'shell-task',
+    label: command,
+    description: command,
+    status: 'running',
+    startTime: Date.now() - 20_000,
+    runtimeMs: 20_000,
+    command,
+    cwd: '/workspace',
+    ...overrides,
+  };
+}
+
 function workflowTask(
   overrides: Partial<DaemonSessionWorkflowTaskStatus> = {},
 ): DaemonSessionWorkflowTaskStatus {
@@ -485,17 +503,7 @@ test('keyboard focus leaving during a pointer press closes the task list', async
 test('clicking an expanded single-task shell chip again collapses its detail panel', async ({
   page,
 }, testInfo) => {
-  const shellTask: DaemonSessionShellTaskStatus = {
-    kind: 'shell',
-    id: 'shell-collapse',
-    label: 'npm run dev',
-    description: 'npm run dev',
-    status: 'running',
-    startTime: Date.now() - 20_000,
-    runtimeMs: 20_000,
-    command: 'npm run dev',
-    cwd: '/workspace',
-  };
+  const shell = shellTask({ id: 'shell-collapse' });
   const events: DaemonEvent[] = [
     userTextEvent('Run the dev server in the background.', { id: 1 }),
     toolCallEvent(
@@ -507,7 +515,7 @@ test('clicking an expanded single-task shell chip again collapses its detail pan
     turnCompleteEvent('shell-collapse', { id: 3 }),
   ];
   const scenario = createWebShellDaemonScenario({
-    workflowTasks: [shellTask],
+    workflowTasks: [shell],
     events,
   });
   const daemon = await installMockDaemon(page, scenario, {
@@ -540,17 +548,10 @@ test('clicking an expanded single-task shell chip again collapses its detail pan
 test('mouse presses on a task-row button preserve list focus until selection', async ({
   page,
 }, testInfo) => {
-  const firstShell: DaemonSessionShellTaskStatus = {
-    kind: 'shell',
+  const firstShell = shellTask({
     id: 'shell-first',
     command: 'First command',
-    label: 'First command',
-    description: 'First command',
-    status: 'running',
-    startTime: Date.now() - 20_000,
-    runtimeMs: 20_000,
-    cwd: '/workspace',
-  };
+  });
   await openSession(page, testInfo, [
     firstShell,
     {
@@ -776,17 +777,7 @@ test('the row highlight is the open click target and the "?" keeps the chip focu
 test('the shell detail panel offers "?" and mirrors the explanation in place', async ({
   page,
 }, testInfo) => {
-  const shellTask: DaemonSessionShellTaskStatus = {
-    kind: 'shell',
-    id: 'shell-panel',
-    label: 'npm run dev',
-    description: 'npm run dev',
-    status: 'running',
-    startTime: Date.now() - 20_000,
-    runtimeMs: 20_000,
-    command: 'npm run dev',
-    cwd: '/workspace',
-  };
+  const shell = shellTask({ id: 'shell-panel' });
   const events: DaemonEvent[] = [
     userTextEvent('Run the dev server in the background.', { id: 1 }),
     toolCallEvent(
@@ -798,7 +789,7 @@ test('the shell detail panel offers "?" and mirrors the explanation in place', a
     turnCompleteEvent('shell-panel', { id: 3 }),
   ];
   const scenario = createWebShellDaemonScenario({
-    workflowTasks: [shellTask],
+    workflowTasks: [shell],
     events,
   });
   const daemon = await installMockDaemon(page, scenario, {
@@ -1199,14 +1190,23 @@ function createStreamingArmer(
   return {
     nextId: () => nextEventId++,
     armAndSnapshot: async (text: string) => {
-      await daemon.sendEvent(
-        assistantTextEvent(text, {
-          id: nextEventId++,
-          sessionId,
-        }),
+      // Settling can outlast the streaming silence window, so a snapshot is
+      // only accepted while the status line is still mounted; otherwise re-arm
+      // and sample again rather than measuring a turn that already lapsed.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await daemon.sendEvent(
+          assistantTextEvent(text, {
+            id: nextEventId++,
+            sessionId,
+          }),
+        );
+        await expect(streaming).toBeVisible();
+        const geometry = await settledRowGeometry(page);
+        if (geometry.stream) return geometry;
+      }
+      throw new Error(
+        'streaming status lapsed before settled geometry could be sampled',
       );
-      await expect(streaming).toBeVisible();
-      return settledRowGeometry(page);
     },
   };
 }
@@ -1214,17 +1214,12 @@ function createStreamingArmer(
 test('streaming status and background shell chips share a single row on wide viewports and wrap cleanly on narrow viewports @smoke', async ({
   page,
 }, testInfo) => {
-  const firstShell: DaemonSessionShellTaskStatus = {
-    kind: 'shell',
+  const firstShell = shellTask({
     id: 'shell-row-1',
-    label: 'npm test',
-    description: 'npm test',
-    status: 'running',
+    command: 'npm test',
     startTime: Date.now() - 8_000,
     runtimeMs: 8_000,
-    command: 'npm test',
-    cwd: '/workspace',
-  };
+  });
   const secondShell: DaemonSessionShellTaskStatus = {
     ...firstShell,
     id: 'shell-row-2',
@@ -1338,17 +1333,12 @@ test('streaming status and background shell chips share a single row on wide vie
 test('expanding a multi-task shell list spans full width above the shared row and clamps list descendants @smoke', async ({
   page,
 }, testInfo) => {
-  const firstShell: DaemonSessionShellTaskStatus = {
-    kind: 'shell',
+  const firstShell = shellTask({
     id: 'shell-list-1',
-    label: 'npm test',
-    description: 'npm test',
-    status: 'running',
+    command: 'npm test',
     startTime: Date.now() - 8_000,
     runtimeMs: 8_000,
-    command: 'npm test',
-    cwd: '/workspace',
-  };
+  });
   const secondShell: DaemonSessionShellTaskStatus = {
     ...firstShell,
     id: 'shell-list-2',
@@ -1432,36 +1422,38 @@ test('expanding a multi-task shell list spans full width above the shared row an
   await expect(page.getByTestId('composer-task-list')).toHaveCount(0);
 });
 
-test('the shared composer status row clamps and anchors chips to the inline-end edge in RTL @smoke', async ({
-  page,
-}, testInfo) => {
-  const firstShell: DaemonSessionShellTaskStatus = {
-    kind: 'shell',
-    id: 'shell-rtl-1',
-    label: 'npm test',
-    description: 'npm test',
-    status: 'running',
+interface RtlFixture {
+  daemon: Awaited<ReturnType<typeof installMockDaemon>>;
+  scenario: Awaited<ReturnType<typeof openSession>>['scenario'];
+  armer: ReturnType<typeof createStreamingArmer>;
+}
+
+/** Boot a two-shell + one-workflow session and flip the app root to RTL. */
+async function openRtlSession(
+  page: Page,
+  testInfo: TestInfo,
+  idPrefix: string,
+): Promise<RtlFixture> {
+  const firstShell = shellTask({
+    id: `${idPrefix}-1`,
+    command: 'npm test',
     startTime: Date.now() - 8_000,
     runtimeMs: 8_000,
-    command: 'npm test',
-    cwd: '/workspace',
-  };
-  const secondShell: DaemonSessionShellTaskStatus = {
+  });
+  const secondShell = shellTask({
     ...firstShell,
-    id: 'shell-rtl-2',
-    label: 'npm run build',
-    description: 'npm run build',
+    id: `${idPrefix}-2`,
     command: 'npm run build',
-  };
+  });
   const events: DaemonEvent[] = [
     userTextEvent('Run background tasks in RTL.', { id: 1 }),
     toolCallEvent(
-      'shell-rtl-call',
+      `${idPrefix}-call`,
       'run_shell_command',
       { command: 'npm test', is_background: true },
       { id: 2 },
     ),
-    turnCompleteEvent('shell-rtl-setup', { id: 3 }),
+    turnCompleteEvent(`${idPrefix}-setup`, { id: 3 }),
   ];
   const { daemon, scenario } = await openSession(
     page,
@@ -1470,62 +1462,64 @@ test('the shared composer status row clamps and anchors chips to the inline-end 
     events,
   );
   const chips = page.getByTestId('composer-task-chips');
-  await expect(chips.getByRole('button', { name: '2 shells' })).toBeVisible();
+  // A cold dev server can spend most of the default budget compiling the app
+  // before the first /tasks poll lands, so allow the boot cost explicitly.
+  await expect(chips.getByRole('button', { name: '2 shells' })).toBeVisible({
+    timeout: 40_000,
+  });
   await expect(chips.getByRole('button', { name: '1 workflow' })).toBeVisible();
-
   await page.evaluate(() => {
     document.querySelector('[data-web-shell-root]')?.setAttribute('dir', 'rtl');
   });
-  try {
-    const armer = createStreamingArmer(page, daemon, scenario.sessionId, 4);
+  await settledRowGeometry(page);
+  return {
+    daemon,
+    scenario,
+    armer: createStreamingArmer(page, daemon, scenario.sessionId, 4),
+  };
+}
 
-    // Wide RTL: streaming sits on physical right (inline-start) and chips sit
-    // anchored to physical left (inline-end) on the same horizontal row.
-    await settledRowGeometry(page);
-    const rtlWide = await armer.armAndSnapshot(' RTL wide check.');
-    expect(rtlWide.direction).toBe('rtl');
-    expect(rtlWide.stream).not.toBeNull();
-    expect(rtlWide.chips).not.toBeNull();
-    expect(Math.abs(rtlWide.stream!.y - rtlWide.chips!.y)).toBeLessThanOrEqual(
-      4,
-    );
-    expect(rtlWide.chips!.x + rtlWide.chips!.width).toBeLessThan(
-      rtlWide.stream!.x,
-    );
-    expectChipsAnchoredInlineEnd(rtlWide);
-    expectWithinComposer(rtlWide.childOverhang);
-    expectWithinComposer(rtlWide.controlOverhang);
+test('the shared composer status row anchors chips to the inline-end edge in RTL @smoke', async ({
+  page,
+}, testInfo) => {
+  const { armer } = await openRtlSession(page, testInfo, 'shell-rtl-wide');
+  // Wide RTL: streaming sits on physical right (inline-start) and chips sit
+  // anchored to physical left (inline-end) on the same horizontal row.
+  const rtlWide = await armer.armAndSnapshot(' RTL wide check.');
+  expect(rtlWide.direction).toBe('rtl');
+  expect(rtlWide.stream).not.toBeNull();
+  expect(rtlWide.chips).not.toBeNull();
+  expect(Math.abs(rtlWide.stream!.y - rtlWide.chips!.y)).toBeLessThanOrEqual(4);
+  expect(rtlWide.chips!.x + rtlWide.chips!.width).toBeLessThan(
+    rtlWide.stream!.x,
+  );
+  expectChipsAnchoredInlineEnd(rtlWide);
+  expectWithinComposer(rtlWide.childOverhang);
+  expectWithinComposer(rtlWide.controlOverhang);
+});
 
-    // Narrow RTL: the two-chip row exceeds the 180px composer if `max-width:
-    // 100%` is removed, overflowing toward physical left (`left > 0`).
-    await resizeAndSettle(page, { width: 220, height: 800 });
-    const rtlNarrow = await armer.armAndSnapshot(' RTL narrow check.');
-    expect(rtlNarrow.direction).toBe('rtl');
-    expectWithinComposer(rtlNarrow.childOverhang);
-    expectWithinComposer(rtlNarrow.controlOverhang);
-  } finally {
-    await page.evaluate(() => {
-      document
-        .querySelector('[data-web-shell-root]')
-        ?.setAttribute('dir', 'ltr');
-    });
-  }
+test('the shared composer status row clamps the chip row inside a narrow RTL composer @smoke', async ({
+  page,
+}, testInfo) => {
+  const { armer } = await openRtlSession(page, testInfo, 'shell-rtl-narrow');
+  // The two-chip row exceeds the 180px composer if `max-width: 100%` is
+  // removed, overflowing toward physical left (`left > 0`).
+  await resizeAndSettle(page, { width: 220, height: 800 });
+  const rtlNarrow = await armer.armAndSnapshot(' RTL narrow check.');
+  expect(rtlNarrow.direction).toBe('rtl');
+  expectWithinComposer(rtlNarrow.childOverhang);
+  expectWithinComposer(rtlNarrow.controlOverhang);
 });
 
 test('the shared status row collapses when empty and only tightens the streaming line when chips share it @smoke', async ({
   page,
 }, testInfo) => {
-  const shell: DaemonSessionShellTaskStatus = {
-    kind: 'shell',
+  const shell = shellTask({
     id: 'shell-empty-row',
-    label: 'npm test',
-    description: 'npm test',
-    status: 'running',
+    command: 'npm test',
     startTime: Date.now() - 5_000,
     runtimeMs: 5_000,
-    command: 'npm test',
-    cwd: '/workspace',
-  };
+  });
   // The background tool call is what makes the client poll /tasks; the task
   // list starts empty so the row is genuinely childless at first.
   const events: DaemonEvent[] = [
@@ -1681,4 +1675,39 @@ test('the Esc-clear hint wraps inside the composer on a narrow viewport in a lon
   expectWithinComposer(measured!.childOverhang);
   expect(measured!.buttonOverhang).toBeNull();
   expect(measured!.childHeight).toBeGreaterThan(30);
+});
+
+test('settledRowGeometry rejects when the composer row never stops moving @smoke', async ({
+  page,
+}, testInfo) => {
+  const shell = shellTask({ id: 'shell-never-settles' });
+  const events: DaemonEvent[] = [
+    userTextEvent('Run a background job.', { id: 1 }),
+    toolCallEvent(
+      'never-settles-call',
+      'run_shell_command',
+      { command: 'npm run dev', is_background: true },
+      { id: 2 },
+    ),
+    turnCompleteEvent('never-settles-setup', { id: 3 }),
+  ];
+  await openSession(page, testInfo, [shell], events);
+  await expect(page.getByTestId('composer-task-chips')).toBeVisible();
+
+  // Keep the row's own box moving so no two consecutive samples can agree;
+  // without the exhaustion throw the helper would hand back a sample its own
+  // convergence predicate just rejected.
+  await page.addStyleTag({
+    content: `@keyframes composer-row-never-settles {
+        from { margin-inline-start: 0px; }
+        to { margin-inline-start: 60px; }
+      }
+      [data-web-shell-composer-status-row] {
+        animation: composer-row-never-settles 1s linear infinite alternate;
+      }`,
+  });
+
+  await expect(settledRowGeometry(page, 2)).rejects.toThrow(
+    /composer geometry did not settle within 2 samples/,
+  );
 });
