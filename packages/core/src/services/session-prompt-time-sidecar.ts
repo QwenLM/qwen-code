@@ -8,7 +8,8 @@ import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import { z } from 'zod';
-import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
+import { atomicWriteFile } from '../utils/atomicFileWrite.js';
+import { PREFIX_CHUNK_SIZE } from './session-transcript-prefix-hash.js';
 
 const isoTimestampSchema = z.string().datetime({ offset: true });
 const FAST_ISO_OFFSET_RE =
@@ -198,8 +199,6 @@ export function buildPromptUuidBloom(
   return encodePromptUuidBloom(state);
 }
 
-const CANONICAL_SIDECAR_CHUNK_SIZE = 1024 * 1024;
-
 function parsePromptChunkDigest(
   raw: unknown,
   snapshotSize: number,
@@ -212,7 +211,7 @@ function parsePromptChunkDigest(
   const chunkRoot = obj['chunkRoot'];
   const fullChunkHashes = obj['fullChunkHashes'];
   if (
-    chunkSize !== CANONICAL_SIDECAR_CHUNK_SIZE ||
+    chunkSize !== PREFIX_CHUNK_SIZE ||
     typeof chunkRoot !== 'string' ||
     !sha256HexSchema.test(chunkRoot) ||
     typeof fullChunkHashes !== 'string'
@@ -438,10 +437,9 @@ export async function readSessionPromptTimeSidecarAsync(
   return parseSessionPromptTimeSidecar(raw);
 }
 
-export function writeSessionPromptTimeSidecar(
-  filePath: string,
+function buildSessionPromptTimeSidecarPayload(
   data: Omit<SessionPromptTimeSidecar, 'version'>,
-): boolean {
+): SessionPromptTimeSidecar | undefined {
   if (
     !isNonNegativeFileId(data.fileIdentity.dev) ||
     !isNonNegativeFileId(data.fileIdentity.ino) ||
@@ -464,9 +462,9 @@ export function writeSessionPromptTimeSidecar(
     (data.prefixUuidBloom !== undefined &&
       !parsePromptUuidBloom(data.prefixUuidBloom))
   ) {
-    return false;
+    return undefined;
   }
-  const payload: SessionPromptTimeSidecar = {
+  return {
     version: 1,
     fileIdentity: {
       dev: data.fileIdentity.dev,
@@ -494,10 +492,99 @@ export function writeSessionPromptTimeSidecar(
       : {}),
     ...(data.managed !== undefined ? { managed: data.managed } : {}),
   };
+}
+
+export function isSameOrRicherPromptTimeSidecar(
+  existing: SessionPromptTimeSidecar,
+  pending: Omit<SessionPromptTimeSidecar, 'version'>,
+): boolean {
+  if (
+    existing.fileIdentity.dev !== pending.fileIdentity.dev ||
+    existing.fileIdentity.ino !== pending.fileIdentity.ino ||
+    existing.snapshotSize !== pending.snapshotSize ||
+    existing.lastUpdated !== pending.lastUpdated ||
+    existing.lastUserPromptAt !== pending.lastUserPromptAt ||
+    existing.leafUuid !== pending.leafUuid ||
+    existing.anchorLeafUuid !== pending.anchorLeafUuid ||
+    Boolean(existing.managed) !== Boolean(pending.managed) ||
+    existing.firstRecordOwner.sessionId !==
+      pending.firstRecordOwner.sessionId ||
+    existing.firstRecordOwner.cwd !== pending.firstRecordOwner.cwd
+  ) {
+    return false;
+  }
+  if (
+    pending.prefixSha256 !== undefined &&
+    existing.prefixSha256 !== pending.prefixSha256
+  ) {
+    return false;
+  }
+  if (pending.prefixChunkDigest !== undefined) {
+    if (
+      !existing.prefixChunkDigest ||
+      existing.prefixChunkDigest.chunkSize !==
+        pending.prefixChunkDigest.chunkSize ||
+      existing.prefixChunkDigest.chunkRoot !==
+        pending.prefixChunkDigest.chunkRoot ||
+      existing.prefixChunkDigest.fullChunkHashes !==
+        pending.prefixChunkDigest.fullChunkHashes
+    ) {
+      return false;
+    }
+  }
+  if (pending.prefixUuidBloom !== undefined) {
+    if (
+      !existing.prefixUuidBloom ||
+      existing.prefixUuidBloom.hashes !== pending.prefixUuidBloom.hashes ||
+      existing.prefixUuidBloom.count !== pending.prefixUuidBloom.count ||
+      existing.prefixUuidBloom.bits !== pending.prefixUuidBloom.bits
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export async function writeSessionPromptTimeSidecarIfFreshAsync(
+  sidecarPath: string,
+  currentStats: { dev: number; ino: number; size: number } | undefined,
+  existing: SessionPromptTimeSidecar | undefined,
+  pending: Omit<SessionPromptTimeSidecar, 'version'>,
+): Promise<'written' | 'skipped' | 'failed'> {
+  if (
+    !currentStats ||
+    currentStats.dev !== pending.fileIdentity.dev ||
+    currentStats.ino !== pending.fileIdentity.ino ||
+    currentStats.size < pending.snapshotSize
+  ) {
+    return 'skipped';
+  }
+  if (
+    existing &&
+    ((existing.fileIdentity.dev === pending.fileIdentity.dev &&
+      existing.fileIdentity.ino === pending.fileIdentity.ino &&
+      existing.snapshotSize > pending.snapshotSize &&
+      currentStats.size >= existing.snapshotSize) ||
+      isSameOrRicherPromptTimeSidecar(existing, pending))
+  ) {
+    return 'skipped';
+  }
+  return (await writeSessionPromptTimeSidecarAsync(sidecarPath, pending))
+    ? 'written'
+    : 'failed';
+}
+
+export async function writeSessionPromptTimeSidecarAsync(
+  filePath: string,
+  data: Omit<SessionPromptTimeSidecar, 'version'>,
+): Promise<boolean> {
+  const payload = buildSessionPromptTimeSidecarPayload(data);
+  if (!payload) return false;
   try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    atomicWriteFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, {
+    await fsPromises.mkdir(path.dirname(filePath), { recursive: true });
+    await atomicWriteFile(filePath, `${JSON.stringify(payload, null, 2)}\n`, {
       mode: 0o600,
+      flush: false,
     });
     return true;
   } catch {

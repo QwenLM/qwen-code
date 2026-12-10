@@ -815,7 +815,11 @@ export function registerWorkspaceExtensionRoutes(
   const desiredWorkspaceState = (
     runtime: WorkspaceRuntime,
     storeGeneration: number,
-  ): { desiredGeneration: number; desiredManifestRevision: string | null } => {
+  ): {
+    desiredGeneration: number;
+    desiredManifestRevision: string | null;
+    storeGeneration: number;
+  } => {
     const revision = getWorkspaceManifestRevision(
       runtime.workspaceCwd,
       runtime.trusted,
@@ -838,6 +842,7 @@ export function registerWorkspaceExtensionRoutes(
     return {
       desiredGeneration: storeGeneration + bump,
       desiredManifestRevision: revision,
+      storeGeneration,
     };
   };
   const onRuntimeReconciled = (
@@ -2027,25 +2032,36 @@ export function registerWorkspaceExtensionRoutes(
           runtime,
           desiredGeneration,
           desiredManifestRevision,
+          storeGeneration,
         ) => {
           const applied = appliedGenerationByWorkspaceId.get(
             runtime.workspaceId,
           );
-          // A skill refresh cannot certify an earlier failed full refresh.
+          // A skill refresh cannot certify an earlier failed full refresh; it
+          // may only certify its own single store-generation advance over a
+          // fully applied runtime, or a runtime already at the desired
+          // generation.
           if (
             options.skillsOnly &&
             applied !== desiredGeneration - 1 &&
             applied !== desiredGeneration
           )
             return;
+          const appliedRevision =
+            appliedManifestRevisionByWorkspaceId.get(runtime.workspaceId) ??
+            null;
+          // A skills-only refresh applies the store generation but not the
+          // manifest revision. Do not fold a pending manifest bump into the
+          // applied generation, or desired/applied generations become equal
+          // while the declaration is still unapplied.
+          const certifiedGeneration =
+            options.skillsOnly && appliedRevision !== desiredManifestRevision
+              ? storeGeneration
+              : desiredGeneration;
           onRuntimeReconciled(
             runtime,
-            desiredGeneration,
-            options.skillsOnly
-              ? (appliedManifestRevisionByWorkspaceId.get(
-                  runtime.workspaceId,
-                ) ?? null)
-              : desiredManifestRevision,
+            certifiedGeneration,
+            options.skillsOnly ? appliedRevision : desiredManifestRevision,
           );
         },
         captureDesiredState: desiredWorkspaceState,

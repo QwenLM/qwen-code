@@ -1392,6 +1392,39 @@ describe('extension tests', () => {
       expect(events).toEqual(lifecycle('installExtension'));
     });
 
+    it('reports the post-adoption store generation for a workspace declaration install', async () => {
+      mockDownloadFromNpmRegistry.mockImplementation(
+        writesTo(extracted('declared-extension', '1.0.0'), {
+          version: '1.0.0',
+          type: 'npm',
+        }),
+      );
+      const { manager } = await ready();
+
+      const prepared = await prepare(
+        manager,
+        { type: 'npm', source: 'declared-extension' },
+        {
+          initialActivation: {
+            scope: 'workspace',
+            workspacePath: tempWorkspaceDir,
+            versioned: true,
+            declarationOwned: true,
+          },
+        },
+      );
+      const committed = await manager.commitPreparedExtension(prepared);
+
+      const authoritative = await manager.getExtensionStoreSnapshot();
+      const policy = authoritative.extensions[committed.identity.id];
+      expect(committed.generation).toBe(authoritative.generation);
+      expect(policy?.declarationOwned).toBe(true);
+      expect(
+        policy?.workspaceOverrides[fs.realpathSync.native(tempWorkspaceDir)],
+      ).toBeUndefined();
+      await manager.disposePreparedExtension(prepared);
+    });
+
     it('reads an uploaded archive from a local path without persisting that path', async () => {
       const archivePath = archive('uploaded.zip', 'uploaded-extension');
       const manager = createExtensionManager();
