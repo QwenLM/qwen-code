@@ -233,14 +233,10 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
           }
         })
         .catch((error: unknown) => {
-          if (current && requestGenerationRef.current === generation) {
-            setVoiceGate({
-              queryKey,
-              enabled: false,
-              mode: 'hold',
-              settled: true,
-            });
-          }
+          // Keep `settled: false` on transient probe errors so a one-off
+          // transport blip hides the trigger (fail-closed) without wiping an
+          // unreviewed collapsed transcript; only a definitive `enabled: false`
+          // settlement clears `pendingTranscript`.
           console.warn('[web-shell] Voice status probe failed:', error);
         });
 
