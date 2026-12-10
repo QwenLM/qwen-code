@@ -2047,4 +2047,122 @@ describe('RestartRecoveryCache', () => {
     // 6 s of requests: the cold read plus at most one retry per 5 s backoff.
     expect(openSpy.mock.calls.length).toBeLessThanOrEqual(3);
   });
+
+  it('serves every new session after an over-budget escalation once the coarse tick settles', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    let virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const mtime = realNow - 60_000;
+    ws.seedLedger(randomUUID(), settled('p1', mtime), mtime);
+    utimesSync(ws.chatsDir, new Date(mtime), new Date(mtime));
+
+    const { watchDirectory } = createFakeWatcherRegistry();
+    const cache = makeCache({ watchDirectory, now: () => virtualNow });
+    const scan = () =>
+      cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - day,
+      });
+    expect(await scan()).toEqual([]);
+
+    const created: string[] = [];
+    for (let i = 0; i < RESTART_RECOVERY_MAX_INCREMENTAL_DIRTY + 1; i += 1) {
+      const id = randomUUID();
+      created.push(id);
+      ws.seedLedger(id, [inFlight('p1', mtime)], mtime);
+    }
+    bumpDirClock(ws.chatsDir);
+    virtualNow += 1_000;
+    expect((await scan()).map((item) => item.sessionId).sort()).toEqual(
+      [...created].sort(),
+    );
+
+    // Let real time settle the coarse window: a retained stale slot would now
+    // warm-hit and hide every new session, so the escalation must have dropped
+    // it and reinstalled a complete one.
+    virtualNow += 1_000;
+    expect((await scan()).map((item) => item.sessionId).sort()).toEqual(
+      [...created].sort(),
+    );
+  });
+
+  it('does not reopen a backed-off ledger through a widen pass after an expiry reinstall', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    let virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const mtime = realNow - 3 * day;
+    const id = randomUUID();
+    const ledgerPath = ws.sessionService.getPromptLedgerPath(id);
+    mkdirSync(ws.chatsDir, { recursive: true });
+    fs.writeFileSync(ledgerPath, '{"v":1,"promptId":"p1"\n');
+    utimesSync(ledgerPath, new Date(mtime), new Date(mtime));
+    utimesSync(ws.chatsDir, new Date(mtime), new Date(mtime));
+
+    const cache = makeCache({
+      watchDirectory: null,
+      watchedTtlMs: 30_000,
+      unwatchedTtlMs: 2_000,
+      now: () => virtualNow,
+    });
+    const scan = (windowMs: number) =>
+      cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - windowMs,
+      });
+
+    await scan(day); // torn ledger is outside this window: not read
+    await scan(7 * day); // widen reads it, fails, arms an immediate retry
+    await scan(7 * day); // due retry fails again: arms the backoff
+
+    // Cross the unwatched TTL with the narrower window: the reinstall rebuilds
+    // cachedSinceMs without reading the out-of-window ledger.
+    virtualNow += 2_500;
+    await scan(day);
+
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    await scan(7 * day); // widen again, still inside the backoff
+    expect(
+      openSpy.mock.calls.some(([target]) => String(target) === ledgerPath),
+    ).toBe(false);
+  });
+
+  it('re-reads a ledger that changed even while its retry backoff is still armed', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    let virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const mtime = realNow - 60_000;
+    const id = randomUUID();
+    const ledgerPath = ws.sessionService.getPromptLedgerPath(id);
+    mkdirSync(ws.chatsDir, { recursive: true });
+    fs.writeFileSync(ledgerPath, '{"v":1,"promptId":"p1"\n');
+    utimesSync(ledgerPath, new Date(mtime), new Date(mtime));
+    utimesSync(ws.chatsDir, new Date(mtime), new Date(mtime));
+
+    const cache = makeCache({
+      watchDirectory: null,
+      watchedTtlMs: 30_000,
+      unwatchedTtlMs: 2_000,
+      now: () => virtualNow,
+    });
+    const scan = () =>
+      cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - day,
+      });
+    await scan();
+    await scan(); // backoff armed for the unreadable ledger
+
+    // The file becomes readable: its identity changed, so the backoff must not
+    // suppress the read on the next expiry-driven full scan.
+    fs.writeFileSync(
+      ledgerPath,
+      JSON.stringify({ v: 1, promptId: 'p1', state: 'in_flight', at: mtime }) +
+        '\n',
+    );
+    virtualNow += 2_500; // past the unwatched TTL, inside the 5 s backoff
+    expect((await scan()).map((item) => item.sessionId)).toEqual([id]);
+  });
 });

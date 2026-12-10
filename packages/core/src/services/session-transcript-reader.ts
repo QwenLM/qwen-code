@@ -10,6 +10,18 @@ import {
   restoreSessionSources,
   type SessionSourcesRestoreState,
 } from './session-sources.js';
+import type { GeneratedUiStateRestore } from './generated-ui-state.js';
+import {
+  clearSideRecordUnavailableCache,
+  forEachAggregatedRecordFromSegments as forEachAggregatedRecordFromSegmentsInFile,
+  getSideRecordUnavailableCacheStatsForTest,
+  readGeneratedUiStatesFromTranscript,
+  readSegmentRecords as readSegmentRecordsFromFile,
+  readSessionSourcesFromTranscript,
+  type CachedPhysicalLine,
+  type SideRecordFirstOwner,
+  type SideRecordReaderDeps,
+} from './session-transcript-side-records.js';
 
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -648,12 +660,6 @@ interface LastUserPromptReadOptions {
 interface LastUserPromptSnapshot {
   lastUserPromptAt?: string;
   firstRecordOwner?: Pick<ChatRecord, 'sessionId' | 'cwd'>;
-}
-
-interface CachedPhysicalLine {
-  offset: number;
-  length: number;
-  records: ChatRecord[];
 }
 
 interface AggregatedRecordReadContext {
@@ -2558,109 +2564,40 @@ async function forEachLineInSnapshot(
   }
 }
 
-async function readSegmentRecords(
+function readSegmentRecords(
   handle: fsp.FileHandle,
   filePath: string,
   segment: RecordSegment,
   uuid: string,
   lineCache: { value?: CachedPhysicalLine },
 ): Promise<ChatRecord[]> {
-  if (segment.length === 0) return [];
-  let records: ChatRecord[];
-  if (
-    lineCache.value?.offset === segment.offset &&
-    lineCache.value.length === segment.length
-  ) {
-    records = lineCache.value.records;
-  } else {
-    await selectedLineReadHookForTest?.(segment.offset, segment.length);
-    const buffer = Buffer.alloc(segment.length);
-    await handle.read(buffer, 0, segment.length, segment.offset);
-    const line = buffer.toString('utf8').trim();
-    if (line.length === 0) return [];
-    records = jsonl
-      .parseLineTolerant<unknown>(line, filePath)
-      .flatMap((value): ChatRecord[] => {
-        const record = validateTranscriptRecord(value).record;
-        return record ? [record as unknown as ChatRecord] : [];
-      });
-    lineCache.value = {
-      offset: segment.offset,
-      length: segment.length,
-      records,
-    };
-  }
-  const anomalySessionId = path.basename(filePath, '.jsonl');
-  const record = records[segment.fragmentIndex];
-  if (!record) {
-    debugLogger.warn(
-      `segment read anomaly: no fragment session=${anomalySessionId} ` +
-        `uuid=${uuid} offset=${segment.offset} fragment=${segment.fragmentIndex}`,
-    );
-    // The frozen snapshot changed under us (e.g. an in-place rewrite that kept
-    // the inode and byte length): the recorded offset no longer parses to the
-    // expected record. Surface it as snapshot-unavailable (→ 409) rather than
-    // silently dropping the record and returning a short/empty transcript.
-    throw new SessionTranscriptSnapshotUnavailableError(anomalySessionId);
-  }
-  if (record.uuid !== uuid) {
-    debugLogger.warn(
-      `segment read anomaly: uuid mismatch session=${anomalySessionId} ` +
-        `expected=${uuid} actual=${record.uuid} offset=${segment.offset}`,
-    );
-    throw new SessionTranscriptSnapshotUnavailableError(anomalySessionId);
-  }
-  if (record.sessionId !== anomalySessionId) {
-    debugLogger.warn(
-      `segment read anomaly: session mismatch session=${anomalySessionId} ` +
-        `recordSession=${record.sessionId} uuid=${uuid} offset=${segment.offset}`,
-    );
-    throw new SessionTranscriptSnapshotUnavailableError(anomalySessionId);
-  }
-  return [record];
+  return readSegmentRecordsFromFile(
+    handle,
+    filePath,
+    segment,
+    uuid,
+    lineCache,
+    (sessionId) => new SessionTranscriptSnapshotUnavailableError(sessionId),
+    selectedLineReadHookForTest,
+  );
 }
 
-async function forEachAggregatedRecordFromSegments(
+function forEachAggregatedRecordFromSegments(
   filePath: string,
   items: ReadonlyArray<{ uuid: string; segments: readonly RecordSegment[] }>,
   onRecord: (record: ChatRecord) => void | Promise<void>,
   signal?: AbortSignal,
 ): Promise<void> {
-  signal?.throwIfAborted();
-  const handle = await openRegularTranscriptFile(filePath, signal);
-  if (!handle) {
-    throw new SessionTranscriptSnapshotUnavailableError(
-      path.basename(filePath, '.jsonl'),
-    );
-  }
   const scheduler = new CooperativeReadScheduler();
-  const lineCache: { value?: CachedPhysicalLine } = {};
-  try {
-    for (const item of items) {
-      signal?.throwIfAborted();
-      const physicalRecords: ChatRecord[] = [];
-      for (const segment of item.segments) {
-        physicalRecords.push(
-          ...(await readSegmentRecords(
-            handle,
-            filePath,
-            segment,
-            item.uuid,
-            lineCache,
-          )),
-        );
-      }
-      if (physicalRecords.length > 0) {
-        await onRecord(aggregateTranscriptRecordFragments(physicalRecords));
-      }
-      await scheduler.afterUnit(
-        item.segments.reduce((total, segment) => total + segment.length, 0),
-        signal,
-      );
-    }
-  } finally {
-    await handle.close().catch(() => {});
-  }
+  return forEachAggregatedRecordFromSegmentsInFile(
+    filePath,
+    items,
+    onRecord,
+    (sessionId) => new SessionTranscriptSnapshotUnavailableError(sessionId),
+    (bytes, s) => scheduler.afterUnit(bytes, s),
+    selectedLineReadHookForTest,
+    signal,
+  );
 }
 
 async function forEachAggregatedRecord(
@@ -6957,6 +6894,58 @@ export class SessionTranscriptReader {
     };
   }
 
+  private sideRecordDeps(
+    sessionId: string,
+    validateFirstRecord?: (
+      record: SideRecordFirstOwner,
+    ) => boolean | Promise<boolean>,
+  ): SideRecordReaderDeps {
+    return {
+      sessionId,
+      filePath: this.getSessionFilePath(sessionId),
+      runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+      allowPersistedIndexCache: this.allowPersistedIndexCache,
+      validateFirstRecord,
+      getCachedIndex,
+      forEachLineInSnapshot,
+      hasSnapshotSignature,
+      onSelectedLineRead: selectedLineReadHookForTest,
+      createSnapshotUnavailableError: (id) =>
+        new SessionTranscriptSnapshotUnavailableError(id),
+      isEmptyTranscriptError: (e) => e instanceof EmptySessionTranscriptError,
+      isSnapshotUnavailableError: (e) =>
+        e instanceof SessionTranscriptSnapshotUnavailableError,
+      isTooLargeError: (e) =>
+        e instanceof SessionTranscriptTooLargeError
+          ? { retryable: e.retryable === true }
+          : undefined,
+      isPageTooLargeError: (e) =>
+        e instanceof SessionTranscriptPageTooLargeError,
+    };
+  }
+
+  readSessionSources(
+    sessionId: string,
+    validateFirstRecord?: (
+      record: SideRecordFirstOwner,
+    ) => boolean | Promise<boolean>,
+  ): Promise<SessionSourcesRestoreState> {
+    return readSessionSourcesFromTranscript(
+      this.sideRecordDeps(sessionId, validateFirstRecord),
+    );
+  }
+
+  readGeneratedUiStates(
+    sessionId: string,
+    validateFirstRecord?: (
+      record: SideRecordFirstOwner,
+    ) => boolean | Promise<boolean>,
+  ): Promise<GeneratedUiStateRestore> {
+    return readGeneratedUiStatesFromTranscript(
+      this.sideRecordDeps(sessionId, validateFirstRecord),
+    );
+  }
+
   async readPage(
     sessionId: string,
     options: SessionTranscriptReadPageOptions = {},
@@ -7215,6 +7204,7 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   lastUserPromptUpdates.clear();
   indexCache.clear();
   clearTurnProjectionCache();
+  clearSideRecordUnavailableCache();
   setTurnProjectionModeHookForTest(undefined);
   cursorHmacKeys.clear();
   indexCacheMaxBytesForTest = undefined;
@@ -7239,6 +7229,7 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
 }
 
 export {
+  getSideRecordUnavailableCacheStatsForTest as getSessionTranscriptSideRecordCacheStatsForTest,
   getTurnProjectionCacheStatsForTest as getSessionTranscriptTurnProjectionCacheStatsForTest,
   persistedTranscriptIndexCacheDir as getSessionTranscriptPersistedIndexCacheDirForTest,
   persistedTranscriptIndexCachePath as getSessionTranscriptPersistedIndexCachePathForTest,

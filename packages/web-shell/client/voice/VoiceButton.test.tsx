@@ -1619,6 +1619,38 @@ describe('VoiceButton', () => {
         ?.textContent,
     ).toBe('Survives transient re-probe');
 
+    // 10b) Preserves pendingTranscript across a transient probe rejection and restores it once a later probe resolves enabled.
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      mocks.workspace.client.workspaceVoice.mockRejectedValueOnce(
+        new Error('transient network blip'),
+      );
+      renderWith({
+        collapsed: true,
+        sessionKey: 'session-3',
+        statusRevision: { user: 4, workspace: 0 },
+      });
+      await flush();
+      expect(
+        slot.querySelector('[data-web-shell-collapsed-voice-trigger]'),
+      ).toBeNull();
+      mocks.workspace.client.workspaceVoice.mockResolvedValueOnce(
+        voiceStatus(true, '/tmp/workspace', 'tap'),
+      );
+      renderWith({
+        collapsed: true,
+        sessionKey: 'session-3',
+        statusRevision: { user: 5, workspace: 0 },
+      });
+      await flush();
+      expect(
+        slot.querySelector('[data-web-shell-collapsed-voice-review-text]')
+          ?.textContent,
+      ).toBe('Survives transient re-probe');
+    } finally {
+      warnSpy.mockRestore();
+    }
+
     // 11) Switching workspace owner (ownerChanged) with the same sessionKey discards pendingTranscript without inserting or sending.
     onInsert.mockClear();
     onSendTranscript.mockClear();
@@ -1635,7 +1667,7 @@ describe('VoiceButton', () => {
       collapsed: true,
       sessionKey: 'session-3',
       target: otherWorkspaceTarget,
-      statusRevision: { user: 3, workspace: 0 },
+      statusRevision: { user: 5, workspace: 0 },
     });
     await flush();
     expect(
@@ -1665,7 +1697,7 @@ describe('VoiceButton', () => {
       collapsed: true,
       sessionKey: 'session-3',
       target: otherWorkspaceTarget,
-      statusRevision: { user: 3, workspace: 0 },
+      statusRevision: { user: 5, workspace: 0 },
     });
     expect(
       slot.querySelector('[data-web-shell-collapsed-voice-review]'),
@@ -1676,7 +1708,7 @@ describe('VoiceButton', () => {
       collapsed: true,
       sessionKey: 'session-3',
       target: otherWorkspaceTarget,
-      statusRevision: { user: 3, workspace: 0 },
+      statusRevision: { user: 5, workspace: 0 },
     });
     expect(
       slot.querySelector('[data-web-shell-collapsed-voice-review]'),
@@ -1700,14 +1732,14 @@ describe('VoiceButton', () => {
       collapsed: true,
       sessionKey: 'session-3',
       target: otherWorkspaceTarget,
-      statusRevision: { user: 3, workspace: 0 },
+      statusRevision: { user: 5, workspace: 0 },
     });
     const pendingFlush = voiceRef.current!.flush();
     renderWith({
       collapsed: true,
       sessionKey: 'session-4',
       target: otherWorkspaceTarget,
-      statusRevision: { user: 3, workspace: 0 },
+      statusRevision: { user: 5, workspace: 0 },
     });
     mocks.capture.status = 'idle';
     await act(async () => {
@@ -1718,13 +1750,58 @@ describe('VoiceButton', () => {
       slot.querySelector('[aria-label="Dismiss voice message"]'),
     ).toBeNull();
 
+    // 14) Drops a late onFinal belonging to a previous workspace owner while sessionKey stays unchanged.
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-4',
+      target: otherWorkspaceTarget,
+      statusRevision: { user: 5, workspace: 0 },
+    });
+    onInsert.mockClear();
+    click(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-trigger]',
+      )!,
+    );
+    mocks.capture.status = 'transcribing';
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-4',
+      target: otherWorkspaceTarget,
+      statusRevision: { user: 5, workspace: 0 },
+    });
+    mocks.workspace.client.workspaceVoice.mockResolvedValueOnce(
+      voiceStatus(true, '/tmp/workspace', 'tap'),
+    );
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-4',
+      target: legacyTarget,
+      statusRevision: { user: 5, workspace: 0 },
+    });
+    await flush();
+    mocks.capture.status = 'idle';
+    act(() => {
+      mocks.onFinal?.('Late final from previous workspace owner');
+    });
+    renderWith({
+      collapsed: true,
+      sessionKey: 'session-4',
+      target: legacyTarget,
+      statusRevision: { user: 5, workspace: 0 },
+    });
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-review]'),
+    ).toBeNull();
+    expect(onInsert).not.toHaveBeenCalled();
+
     act(() => root.unmount());
     mounted.pop();
     container.remove();
     slot.remove();
   });
 
-  it('hardens VoiceButton.module.css against iOS Safari long-press text selection and callouts', () => {
+  it('hardens VoiceButton.module.css against iOS Safari long-press text selection and pins unmeasured collapsed layout invariants', () => {
     const cssPath = join(
       dirname(fileURLToPath(import.meta.url)),
       'VoiceButton.module.css',
@@ -1754,5 +1831,7 @@ describe('VoiceButton', () => {
       expect(decls.get('-webkit-user-select')).toBe('none');
       expect(decls.get('-webkit-touch-callout')).toBe('none');
     }
+    expect(declsFor('.collapsedRoot').get('position')).toBe('static');
+    expect(declsFor('.reviewText').get('overflow-y')).toBe('auto');
   });
 });
