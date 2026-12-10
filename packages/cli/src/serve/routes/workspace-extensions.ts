@@ -29,6 +29,7 @@ import {
   SettingScope,
   ExtensionNotUpdatableError,
 } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { getWorkspaceManifestRevision } from '@qwen-code/qwen-code-core/extension/workspace-extension-manifest.js';
 import { isSupportedArchiveUrl } from '@qwen-code/qwen-code-core/extension/github.js';
 import {
   qualifySkillName,
@@ -806,11 +807,54 @@ export function registerWorkspaceExtensionRoutes(
     };
   };
   const appliedGenerationByWorkspaceId = new Map<string, number>();
+  const appliedManifestRevisionByWorkspaceId = new Map<string, string | null>();
+  const manifestStateByWorkspaceId = new Map<
+    string,
+    { revision: string | null; bump: number }
+  >();
+  const desiredWorkspaceState = (
+    runtime: WorkspaceRuntime,
+    storeGeneration: number,
+  ): {
+    desiredGeneration: number;
+    desiredManifestRevision: string | null;
+    storeGeneration: number;
+  } => {
+    const revision = getWorkspaceManifestRevision(
+      runtime.workspaceCwd,
+      runtime.trusted,
+    );
+    const prev = manifestStateByWorkspaceId.get(runtime.workspaceId);
+    let bump = prev?.bump ?? 0;
+    if (!prev) {
+      const initialApplied = appliedGenerationByWorkspaceId.has(
+        runtime.workspaceId,
+      )
+        ? (appliedManifestRevisionByWorkspaceId.get(runtime.workspaceId) ??
+          null)
+        : revision;
+      if (initialApplied !== revision) bump += 1;
+      manifestStateByWorkspaceId.set(runtime.workspaceId, { revision, bump });
+    } else if (prev.revision !== revision) {
+      bump += 1;
+      manifestStateByWorkspaceId.set(runtime.workspaceId, { revision, bump });
+    }
+    return {
+      desiredGeneration: storeGeneration + bump,
+      desiredManifestRevision: revision,
+      storeGeneration,
+    };
+  };
   const onRuntimeReconciled = (
     runtime: WorkspaceRuntime,
-    generation: number,
+    desiredGeneration: number,
+    desiredManifestRevision: string | null,
   ): void => {
-    appliedGenerationByWorkspaceId.set(runtime.workspaceId, generation);
+    appliedGenerationByWorkspaceId.set(runtime.workspaceId, desiredGeneration);
+    appliedManifestRevisionByWorkspaceId.set(
+      runtime.workspaceId,
+      desiredManifestRevision,
+    );
   };
   const globalReconciliationOptions = () =>
     workspaceRegistry
@@ -818,6 +862,7 @@ export function registerWorkspaceExtensionRoutes(
           refreshRuntimes: () => workspaceRegistry.listAll(),
           reserveRuntimeReconciliation,
           onRuntimeReconciled,
+          captureDesiredState: desiredWorkspaceState,
         }
       : {};
   const mutationClientBridges = (
@@ -845,10 +890,16 @@ export function registerWorkspaceExtensionRoutes(
           .generation;
         const pendingRuntimes = workspaceRegistry
           .listAll()
+          .map((runtime) => ({
+            runtime,
+            desired: desiredWorkspaceState(runtime, generation),
+          }))
           .filter(
-            (runtime) =>
+            ({ runtime, desired }) =>
               (appliedGenerationByWorkspaceId.get(runtime.workspaceId) ?? 0) !==
-              generation,
+                desired.desiredGeneration ||
+              (appliedManifestRevisionByWorkspaceId.get(runtime.workspaceId) ??
+                null) !== desired.desiredManifestRevision,
           );
         if (generation === observedGeneration && pendingRuntimes.length === 0)
           return;
@@ -858,7 +909,7 @@ export function registerWorkspaceExtensionRoutes(
           runtimeReconciliationQueue.run(
             async () =>
               await Promise.allSettled(
-                runtimes.map(async (runtime) => {
+                runtimes.map(async ({ runtime }) => {
                   runtime.workspaceService.invalidateWorkspaceSkillsStatus();
                   try {
                     const result =
@@ -878,12 +929,16 @@ export function registerWorkspaceExtensionRoutes(
           ? await deps.conversationRuntimeActivity.run(reconcile)
           : await reconcile();
         results.forEach((result, index) => {
+          const entry = runtimes[index]!;
           if (result.status === 'fulfilled') {
-            const workspaceId = runtimes[index]!.workspaceId;
-            appliedGenerationByWorkspaceId.set(workspaceId, generation);
+            onRuntimeReconciled(
+              entry.runtime,
+              entry.desired.desiredGeneration,
+              entry.desired.desiredManifestRevision,
+            );
           } else {
             writeStderrLine(
-              `qwen serve: extension generation reconciliation failed for workspace ${runtimes[index]!.workspaceId}: ${redactUrlCredentials(
+              `qwen serve: extension generation reconciliation failed for workspace ${entry.runtime.workspaceId}: ${redactUrlCredentials(
                 result.reason instanceof Error
                   ? result.reason.message
                   : String(result.reason),
@@ -1973,19 +2028,43 @@ export function registerWorkspaceExtensionRoutes(
         manager,
         waitForTurnDrainMs: Number(rawWait ?? 0),
         operationBasePath: '/extensions/operations',
-        onRuntimeReconciled: (runtime, generation) => {
+        onRuntimeReconciled: (
+          runtime,
+          desiredGeneration,
+          desiredManifestRevision,
+          storeGeneration,
+        ) => {
           const applied = appliedGenerationByWorkspaceId.get(
             runtime.workspaceId,
           );
-          // A skill refresh cannot certify an earlier failed full refresh.
+          // A skill refresh cannot certify an earlier failed full refresh; it
+          // may only certify its own single store-generation advance over a
+          // fully applied runtime, or a runtime already at the desired
+          // generation.
           if (
             options.skillsOnly &&
-            applied !== generation - 1 &&
-            applied !== generation
+            applied !== desiredGeneration - 1 &&
+            applied !== desiredGeneration
           )
             return;
-          onRuntimeReconciled(runtime, generation);
+          const appliedRevision =
+            appliedManifestRevisionByWorkspaceId.get(runtime.workspaceId) ??
+            null;
+          // A skills-only refresh applies the store generation but not the
+          // manifest revision. Do not fold a pending manifest bump into the
+          // applied generation, or desired/applied generations become equal
+          // while the declaration is still unapplied.
+          const certifiedGeneration =
+            options.skillsOnly && appliedRevision !== desiredManifestRevision
+              ? storeGeneration
+              : desiredGeneration;
+          onRuntimeReconciled(
+            runtime,
+            certifiedGeneration,
+            options.skillsOnly ? appliedRevision : desiredManifestRevision,
+          );
         },
+        captureDesiredState: desiredWorkspaceState,
         reserveRuntimeReconciliation,
         ...options,
       },
@@ -2633,14 +2712,20 @@ export function registerWorkspaceExtensionRoutes(
             activationSource: activation.source,
           };
         });
+        const { desiredGeneration, desiredManifestRevision } =
+          desiredWorkspaceState(runtime, snapshot.generation);
         res.status(200).json({
           v: 1,
           workspaceId: runtime.workspaceId,
           workspaceCwd: runtime.workspaceCwd,
           trusted: runtime.trusted,
-          desiredGeneration: snapshot.generation,
+          desiredGeneration,
           appliedGeneration:
             appliedGenerationByWorkspaceId.get(runtime.workspaceId) ?? 0,
+          desiredManifestRevision,
+          appliedManifestRevision:
+            appliedManifestRevisionByWorkspaceId.get(runtime.workspaceId) ??
+            null,
           extensions,
         });
       } catch (error) {
