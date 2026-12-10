@@ -86,8 +86,8 @@
 **改动：**
 
 - **TTL 对齐周期。** `AUTOFIX_PR_WATCHES_CACHE_TTL_MS = 300_000` —— 最慢环境周期的 5 倍，使稳态轮询落在窗口内而不是每次都过期。它仍是从写入时刻起算的硬上限（非滑动窗口），也仍然只是兜底：每次命中都会重新校验 clone 成员归属、每个 worktree 的监视状态文件名，以及每个监视文件的 stat 签名。
-- **以监视状态文件名取代目录签名。** `observeTmpWatchNames(tmpPath)` 读一次目录，返回按 `STATE_FILE_RE` 过滤后排序、以 `\0` 连接的文件名；`ENOENT`/`ENOTDIR` 读作无名字。扫描在 vouch 与读取之前为每个 worktree 捕获这些名字（与原先相同的扫描前 TOCTOU 防护），存为 `tmpWatchNames`，并直接复用它挑出值得读取的兄弟目录——取代原先单独的 `hasWatch` `readdir` 遍。命中时重读名字并比对。无关临时文件不再触发失效；任意兄弟目录中监视状态文件的新增、消失或重命名仍立即失效，软链 `.qwen/tmp` 亦然。可 `stat` 但不可列出的目录（权限 `0300`、只给 search 的 ACL、网络后端目录）同样读作无名字——这本来就是列表能从它读到的全部内容，`runStatusAsync` 对无法列出的非主根直接跳过——因此共享仓里存在这样一个兄弟不会让整个 clone 的缓存失效。只有连 `stat` 都失败的路径（例如自引用软链）才算不可观测（`null`），并拒绝把扫描结果入缓存。
-- **选中却读不到的根拒绝入缓存。** 名字校验不再看目录的 `ctime`，而目录签名原本能捕获它：某兄弟在预扫描时可列出、因而被选中读取，却在 `runStatusAsync` 运行期间瞬时不可列出，则它既不贡献 watch 也不贡献文件签名，下一次轮询会看到名字未变且无可比对项，把该 watch 隐藏到上限为止。现在 `runStatusAsync` 在交给它的非主根因 `ENOENT` 以外的任何原因列举失败时，把快照标记为不可缓存。预扫描时就不可列出的根根本不会被选中，因此不触发这一条。
+- **以监视状态文件名取代目录签名。** `observeTmpWatchNames(tmpPath)` 读一次目录，返回按 `STATE_FILE_RE` 过滤后排序、以 `\0` 连接的文件名；`ENOENT`/`ENOTDIR` 读作一个独立的 `TMP_DIR_ABSENT` 哨兵值，其它 `readdir` 错误若该路径仍能 stat 为目录则读作无名字。「不存在」与「存在但无 watch」不可塌缩：`git worktree move` 只改写 admin 条目的 `gitdir`，不改动 admin 目录自身的签名，因此 worktree 目录消失是缓存成员列表过期的唯一信号。扫描在 vouch 与读取之前为每个 worktree 捕获这些名字（与原先相同的扫描前 TOCTOU 防护），存为 `tmpWatchNames`，并直接复用它挑出值得读取的兄弟目录——取代原先单独的 `hasWatch` `readdir` 遍。命中时重读名字并比对。无关临时文件不再触发失效；任意兄弟目录中监视状态文件的新增、消失或重命名仍立即失效，软链 `.qwen/tmp` 亦然。可 `stat` 但不可列出的目录（权限 `0300`、只给 search 的 ACL、网络后端目录）同样读作无名字——这本来就是列表能从它读到的全部内容，`runStatusAsync` 对无法列出的非主根直接跳过——因此共享仓里存在这样一个兄弟不会让整个 clone 的缓存失效。只有连 `stat` 都失败的路径（例如自引用软链）才算不可观测（`null`），并拒绝把扫描结果入缓存。
+- **选中却零贡献的根拒绝入缓存。** 名字校验不再看目录的 `ctime`，而目录签名原本能捕获它：某兄弟在预扫描时可列出、因而被选中读取，却在 `runStatusAsync` 运行期间消失或变为不可列出，则它既不贡献 watch 也不贡献文件签名，下一次轮询会看到名字未变且无可比对项，把该 watch 隐藏到上限为止。每个被选中的兄弟在预扫描时都至少持有一个监视状态文件，因此成功读取必然在其 tmp 目录下记录至少一个签名；现在只要某个被选中的兄弟零签名贡献，扫描就拒绝入缓存。这同时覆盖权限与消失两形，且无需改动 `runStatusAsync`。预扫描时就不可读的根根本不会被选中，因此不触发这一条。
 - **保持不变。** 单次 `git worktree list`、`vouchedScanRootsAsync`、realpath 扇出、写入侧防护、动态时间重算，以及全部代际/信任校验都按第 3 节保留。它们现在只在真正的成员或监视变更时运行，而不是每次轮询。
 
 **改动后的开销形态。** 稳态轮询是一次缓存命中：无 `git` 子进程、无 vouch、无 realpath 扇出。校验仍是 O(worktree) —— 每个 worktree 一次 `readdir`，对数百个不含 `.qwen/tmp` 的目录以 `ENOENT` 失败——因为监视可能出现在原本没有的兄弟目录里，而只有该目录自身能揭示这一点。不读取该目录就想发现这种情形，等于用即时性保证换延迟，本改动不做这种交换。
@@ -97,7 +97,8 @@
 ## 约束与风险
 
 - **粗粒度文件系统时间戳**：同一毫秒内同 inode 且同字节长度的原地覆盖由 TTL 上限兜底。第 3 节设为 10 s（与 `git-branches-cache.ts`、`session-list-etag.ts` 一致）；第 4 节为覆盖 60 s 轮询周期放宽到 300 s，因此在时间戳粗粒度的文件系统上，这类编辑最长可能 5 分钟不可见，而不是 10 秒。纳秒时间戳的文件系统（ext4、XFS、Btrfs、APFS）实际不受影响，其它所有变更类别仍由下一次轮询的签名校验立即捕获。
-- **`git worktree move`**：若仅修改 `.git/worktrees/<name>/gitdir` 而未改变 `.git/worktrees` 目录 mtime，变更由 TTL 上限兜底。第 4 节的名字校验进一步收窄了它：持有监视的 worktree 被移走后，其旧路径上的监视随之消失，下一次轮询会看到名字集合缩小并重扫。
+- **`git worktree move`**：仅修改 `.git/worktrees/<name>/gitdir` 而不改变 `.git/worktrees` 目录 mtime 时，成员签名不变——已实测：`git worktree move` 前后 admin 目录的 `ino:size:mtimeMs:ctimeMs` 逐字节相同。第 4 节关闭了被移动 worktree 原本持有 `.qwen/tmp` 的两形：持有监视（名字集合缩小）与只持有临时文件（存在但空 → 不存在）。剩余一形是从未有过 `.qwen/tmp` 的 worktree 被移动：不存在仍是不存在，因此在新路径起的监视最长一个上限内不可见。目录签名版本对这一形同样盲；变化在于 10 s 上限低于所有轮询周期使其实际不可观测，而 300 s 上限加真实命中则不然。
+- **命中不重跑 vouching**：快照写入后，某兄弟的 `.git` 指针被改写到另一个仓库，它仍会被列出直到上限——成员签名、监视状态名字、监视文件签名都不因此变化。这是既有行为（目录签名版本命中时同样不重跑 vouching），放宽的上限使它从只在 10 s 窗口内可达变为稳态可达。
 - **TS 文件行数棘轮**：`packages/acp-bridge/src/session-control-plane.ts` 上限钉死在 18,364 行；将统计缓存实现独立放在 `packages/acp-bridge/src/session-stats-cache.ts` 将 control-plane 净增控制在 +21 行（18,307 / 18,364）。
 
 ## 验证计划与验收标准
@@ -105,7 +106,7 @@
 1. **单元测试**：
    - `packages/acp-bridge/src/session-stats-cache.test.ts`（含单元测试与真实 `createAcpSessionBridge` 集成用例）：验证 TTL 命中与过期、2 s 后卡死子进程错误暴露、单飞合并、错误不缓存、prompt/旁路请求/rewind 结束时的代际失效（不合入陈旧在途 RPC）、已关闭/退出中会话立即抛 `SessionNotFoundError`。
    - `packages/cli/src/serve/routes/workspace-git-ignored.test.ts`：验证缓存命中零 `execFile`、部分批次命中/未命中、根 `.gitignore` / 嵌套 `.gitignore` / `git add -f`（`<gitDir>/index`）/ `.git/info/exclude` / `.git/info/sparse-checkout` / `core.excludesFile` / `[include]` 目标 / worktree `config.worktree` 的即时失效、`HOME` 环境隔离、中断与截断批次不入缓存、TTL 过期重扫。
-   - `packages/cli/src/serve/routes/autofix-pr-watches.test.ts` 及 `packages/cli/src/commands/autofix-pr/status.test.ts`：验证 `runStatusAsync` 与 `runStatus` 行为一致（含 FIFO/软链拒绝与不可读条目）、daemon 路径零 `fs.*Sync` 调用、连续轮询命中缓存零 `git worktree list` 与零 `vouchedScanRootsAsync`、新建/修改/删除监视文件与 `git worktree add/remove` 及 `worktreePath` 增删时的即时失效、缓存命中时 `now`/`checkedRecently`/`fix.fresh` 动态更新、TTL 过期、以及缓存命中路径上的代际关闭拦截。第 4 节新增：兄弟 worktree `.qwen/tmp` 中的无关临时写入不击穿缓存，而同一目录中监视状态文件的出现与消失仍立即失效；可 `stat` 但不可列出的兄弟目录仍允许入缓存；被选中读取却在读取中途变为不可列出的兄弟会拒绝入缓存，并在下一次轮询被列出；两种 Web Shell 周期（15 s 与 60 s）各以固定间隔跨满一个上限窗口重放，全程只有一次冷扫描，并在绝对上限时刻（而非命中刷新后的时刻）过期。
+   - `packages/cli/src/serve/routes/autofix-pr-watches.test.ts` 及 `packages/cli/src/commands/autofix-pr/status.test.ts`：验证 `runStatusAsync` 与 `runStatus` 行为一致（含 FIFO/软链拒绝与不可读条目）、daemon 路径零 `fs.*Sync` 调用、连续轮询命中缓存零 `git worktree list` 与零 `vouchedScanRootsAsync`、新建/修改/删除监视文件与 `git worktree add/remove` 及 `worktreePath` 增删时的即时失效、缓存命中时 `now`/`checkedRecently`/`fix.fresh` 动态更新、TTL 过期、以及缓存命中路径上的代际关闭拦截。第 4 节新增：兄弟 worktree `.qwen/tmp` 中的无关临时写入不击穿缓存，而同一目录中监视状态文件的出现与消失仍立即失效；可 `stat` 但不可列出的兄弟目录仍允许入缓存；被选中读取却在读取中途变为不可列出或消失的兄弟会拒绝入缓存，并在下一次轮询被列出；对只持有临时文件的兄弟做 `git worktree move` 会失效，且新路径起的监视会被列出；两种 Web Shell 周期（15 s 与 60 s）各以固定间隔跨满一个上限窗口重放，全程只有一次冷扫描，并在绝对上限时刻（而非命中刷新后的时刻）过期。
 2. **静态门禁**：
    - `npm run build && npm run typecheck`
    - `node scripts/check-serve-boundary.mjs`
@@ -136,5 +137,5 @@
 
 - 负载较轻时重跑改动后臂：15 s 均值 8.91 ms / p50 7.61 ms，60 s 均值 16.10 ms / p50 7.58 ms，命中率与子进程数不变（100% / 83.3%，0 / 2）。60 s 的 p95 就是每个 TTL 上限周期里仍付冷扫描的那一次轮询；负载高时这一次可能超过改动前臂的 p95——这是保留硬上限而非滑动窗口的真实代价。
 - 抗无关写入的测量方式：在两次轮询之间往某兄弟 worktree 的 `.qwen/tmp` 写一个无关文件，改动前的下一次轮询拉起 `git` 并重扫（64.44 ms）；改动后仍是缓存命中、0 子进程（6.66 ms）。
-- 一致性：各臂都返回同一条 watch 且 `available: true`；合并树上 `autofix-pr-watches.test.ts` 的 36 条与 `commands/autofix-pr/status.test.ts` 的 25 条用例全绿，含既有的全部失效、TOCTOU、目录不可观测与代际关闭臂。
-- 变异见证（每条均已还原并复跑全绿）：去掉 `observeTmpWatchNames` 中的 `STATE_FILE_RE` 过滤会让抗无关写入臂失败（`parseWorktreePaths` 实际 2 次、期望 1 次）；把 `AUTOFIX_PR_WATCHES_CACHE_TTL_MS` 还原为 `10_000`、以及把上限缩到 `90_000`，都会让两条周期臂在所声明的关系上失败（分别为 `expected 10000 to be greater than or equal to 300000` 与 `expected 90000 to be greater than or equal to 300000`）；命中时刷新 `expiresAt`（滑动窗口）会让两条周期臂在绝对过期步失败（`parseWorktreePaths` 实际 1 次、期望 2 次）；把「可 stat 但不可列出」的兄弟当作不可观测，会让不可列出兄弟臂失败（`parseWorktreePaths` 实际 2 次、期望 1 次）；去掉「选中根列举失败即标记不可缓存」会让读取中途臂失败（`expected [ 7 ] to deeply equal [ 7, 42 ]`）——改动前的目录签名实现能通过该臂，因为 `chmod` 会改动 `ctime`。
+- 一致性：各臂都返回同一条 watch 且 `available: true`；合并树上 `autofix-pr-watches.test.ts` 的 38 条与 `commands/autofix-pr/status.test.ts` 的 25 条用例全绿，含既有的全部失效、TOCTOU、目录不可观测与代际关闭臂。
+- 变异见证（每条均已还原并复跑全绿）：去掉 `observeTmpWatchNames` 中的 `STATE_FILE_RE` 过滤会让抗无关写入臂失败（`parseWorktreePaths` 实际 2 次、期望 1 次）；把 `AUTOFIX_PR_WATCHES_CACHE_TTL_MS` 还原为 `10_000`、以及把上限缩到 `90_000`，都会让两条周期臂在所声明的关系上失败（分别为 `expected 10000 to be greater than or equal to 300000` 与 `expected 90000 to be greater than or equal to 300000`）；命中时刷新 `expiresAt`（滑动窗口）会让两条周期臂在绝对过期步失败（`parseWorktreePaths` 实际 1 次、期望 2 次）；把「可 stat 但不可列出」的兄弟当作不可观测，会让不可列出兄弟臂失败（`parseWorktreePaths` 实际 2 次、期望 1 次）；去掉「选中兄弟零签名贡献即拒绝入缓存」会让两条读取中途臂失败（`expected [ 7 ] to deeply equal [ 7, 42 ]`）——改动前的目录签名实现能通过该臂，因为 `chmod` 会改动 `ctime`；把 `TMP_DIR_ABSENT` 塌缩回空串会让 `git worktree move` 臂以同样方式失败。

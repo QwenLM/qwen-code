@@ -1725,6 +1725,94 @@ describe('autofix-pr watch routes', () => {
     },
   );
 
+  // `git worktree move` rewrites the admin entry's gitdir without touching the
+  // admin directory's signature, so the old path's disappearance is the only
+  // signal that the cached worktree list went stale. A directory that is gone
+  // must not read the same as one that is there and holds no watch.
+  it('invalidates when a sibling worktree is moved and a watch starts at its new path', async () => {
+    const linked = join(dirname(root), `${basename(root)}-move-src`);
+    const moved = join(dirname(root), `${basename(root)}-move-dst`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const linkedTmp = join(linked, '.qwen', 'tmp');
+    mkdirSync(linkedTmp, { recursive: true });
+    writeFileSync(join(linkedTmp, 'scratch.log'), 'daemon scratch, no watch');
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      git(root, 'worktree', 'move', linked, moved);
+      const movedTmp = join(moved, '.qwen', 'tmp');
+      mkdirSync(movedTmp, { recursive: true });
+      writeFileSync(
+        join(movedTmp, 'autofix-pr-42-state.json'),
+        JSON.stringify(
+          watchState({
+            prNumber: 42,
+            branch: autofixPrPaths(moved, 42).branch,
+            worktreePath: autofixPrPaths(moved, 42).worktreePath,
+          }),
+        ),
+      );
+
+      const second = await listAutofixPrWatches(root);
+      expect(second.watches.map((w) => w.pr)).toEqual([7, 42]);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      git(root, 'worktree', 'remove', '--force', moved);
+      rmSync(moved, { recursive: true, force: true });
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  // The ENOENT twin of the unlistable-mid-read arm: the selected sibling's
+  // directory is gone while the read runs, so it contributes no watch and no
+  // signature. Restored before the next poll, the names match again and only a
+  // refusal to cache keeps the watch from being hidden until the ceiling.
+  it('refuses to cache a scan whose selected sibling tmp directory vanished mid-read', async () => {
+    const linked = join(dirname(root), `${basename(root)}-vanish`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const linkedTmp = join(linked, '.qwen', 'tmp');
+    mkdirSync(linkedTmp, { recursive: true });
+    writeFileSync(
+      join(linkedTmp, 'autofix-pr-42-state.json'),
+      JSON.stringify(
+        watchState({
+          prNumber: 42,
+          branch: autofixPrPaths(linked, 42).branch,
+          worktreePath: autofixPrPaths(linked, 42).worktreePath,
+        }),
+      ),
+    );
+    const held = join(dirname(root), `${basename(root)}-held-tmp`);
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const origRunStatusAsync = autofixPrStatus.runStatusAsync;
+    vi.spyOn(autofixPrStatus, 'runStatusAsync').mockImplementationOnce(
+      async (args) => {
+        renameSync(linkedTmp, held);
+        try {
+          return await origRunStatusAsync(args);
+        } finally {
+          renameSync(held, linkedTmp);
+        }
+      },
+    );
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      const second = await listAutofixPrWatches(root);
+      expect(second.watches.map((w) => w.pr)).toEqual([7, 42]);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+      rmSync(held, { recursive: true, force: true });
+    }
+  });
+
   // A shared clone's siblings write unrelated scratch into their own
   // `.qwen/tmp`. Directory-mtime validation treated every such write as a
   // watch change and rescanned the whole clone; name validation must not.

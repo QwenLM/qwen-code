@@ -126,14 +126,24 @@ export function clearAutofixPrWatchesCacheForTesting(): void {
 }
 
 /**
+ * A `.qwen/tmp` that is not there, as distinct from one that is there and holds
+ * no watch. Collapsing the two hides a worktree whose directory disappeared:
+ * `git worktree move` rewrites the admin entry's `gitdir` without touching the
+ * admin directory's own signature, so the disappearance is the only signal that
+ * the cached worktree list went stale. No name join can equal this — file names
+ * are non-empty and cannot contain NUL.
+ */
+const TMP_DIR_ABSENT = '\u0000absent';
+
+/**
  * Watch-state file names under `tmpPath`, or `null` when the path cannot be
- * observed at all. A missing directory reads as no names, so a sibling that
- * never held a watch costs one failed `readdir` and nothing else.
+ * observed at all. An absent directory costs one failed `readdir` and nothing
+ * else.
  *
- * A directory that can be stat'ed but not listed reads as no names too: it
- * holds no watch this listing could read, because `runStatusAsync` skips a
- * non-primary root it cannot list. Refusing to cache over it would let one
- * such sibling on a shared clone force a full cold scan on every poll.
+ * A directory that can be stat'ed but not listed reads as no names: it holds no
+ * watch this listing could read, because `runStatusAsync` skips a non-primary
+ * root it cannot list. Refusing to cache over it would let one such sibling on a
+ * shared clone force a full cold scan on every poll.
  */
 async function observeTmpWatchNames(tmpPath: string): Promise<string | null> {
   let entries: string[];
@@ -142,7 +152,7 @@ async function observeTmpWatchNames(tmpPath: string): Promise<string | null> {
   } catch (err) {
     const code =
       err && typeof err === 'object' && 'code' in err ? err.code : undefined;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return '';
+    if (code === 'ENOENT' || code === 'ENOTDIR') return TMP_DIR_ABSENT;
     try {
       return (await stat(tmpPath)).isDirectory() ? '' : null;
     } catch {
@@ -175,7 +185,7 @@ async function scanCloneWatchesAsync(
         tmpWatchNames[idx] = { path: tmpPath, names: '' };
         return;
       }
-      namesByRoot.set(wt, names);
+      if (names !== '' && names !== TMP_DIR_ABSENT) namesByRoot.set(wt, names);
       tmpWatchNames[idx] = { path: tmpPath, names };
     },
   );
@@ -197,15 +207,25 @@ async function scanCloneWatchesAsync(
   // surfaces from `runStatusAsync` identically to the synchronous path.
   const candidateRoots = [
     primary,
-    ...scanRoots
-      .slice(1)
-      .filter((root) => (namesByRoot.get(root) ?? '') !== ''),
+    ...scanRoots.slice(1).filter((root) => namesByRoot.has(root)),
   ];
   const snapshot = await runStatusAsync({
     roots: candidateRoots,
     session: null,
     preVouched: true,
   });
+  // Every selected sibling held at least one watch state file at pre-scan, so a
+  // successful read records at least one signature under its tmp directory. A
+  // sibling that contributes none was not read — it vanished or became
+  // unlistable mid-read — and leaves nothing to invalidate against when it comes
+  // back. Refuse to cache rather than hide its watch until the ceiling.
+  for (const root of candidateRoots.slice(1)) {
+    if (!tmpNamesOk) break;
+    const prefix = join(root, '.qwen', 'tmp') + sep;
+    if (!snapshot.observedFileSigs.some((s) => s.path.startsWith(prefix))) {
+      tmpNamesOk = false;
+    }
+  }
   return {
     snapshot,
     tmpWatchNames: tmpNamesOk ? tmpWatchNames : null,
