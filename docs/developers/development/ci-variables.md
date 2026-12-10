@@ -133,7 +133,7 @@ one head, not a bound: a shard-1 side lane carrying the standalone regression
 can outlast the main lane, and the table below never recorded the side lane at
 all.
 
-Why 45 was too low — four samples from 2026-12-09, when the main lane still had
+Why 45 was too low — six samples from 2026-12-09, when the main lane still had
 **two** legs (`serve` joined it later in #19554), all on shard 2/2:
 
 | Run                       | Event        | Coverage | CLI leg | core leg | Main lane | Outcome                                        |
@@ -142,6 +142,12 @@ Why 45 was too low — four samples from 2026-12-09, when the main lane still ha
 | `fd77fae7a92`             | push         | on       | 1818s   | 649s     | 41.1 min  | passed, under 4 min spare                      |
 | `2efb2f55276`             | push         | on       | 2082s   | killed   | > 45 min  | step timeout, 0 assertion failures             |
 | `43be0fb3a4f` (attempt 1) | pull_request | off      | 2088s   | killed   | > 45 min  | step timeout; attempt 2 on another host passed |
+| `7cc8cdb7f70`             | push         | on       | 2053.8s | killed   | > 45 min  | step timeout, 0 assertion failures             |
+| `4b2730ee879`             | push         | on       | 2213.1s | killed   | > 45 min  | step timeout, 0 assertion failures             |
+
+The last two rows are runs `48267801289` and `48271296421` — the pair the
+workflow's own rationale above names as hitting the 45-minute cap, so the
+record and the comment cite the same evidence.
 
 Three things follow, and all three matter to anyone re-pricing this cap:
 
@@ -150,14 +156,15 @@ Three things follow, and all three matter to anyone re-pricing this cap:
   cap on a pull_request run, so an event split (higher on push, 45 on
   pull_request) would leave the cheaper event exposed.
 - **The measured factor belongs to the CLI leg only and does not compose.**
-  The two contended CLI samples are +14.5% (2082 vs 1818) and +26.3% (2088 vs
-  1653). Multiplying either into a whole-lane total assumes the core leg
-  contends equally, and row 4 refutes that: killed at 2700s with the CLI leg
-  at 2088s, its core leg had ≤ 612s and still had not finished, against 416s
-  healthy — **≥ +47% and unbounded**. Composing the CLI range onto the cheaper
-  event gives 34.5 × 1.145–1.263 = 39.5–43.6 min, both _below_ the 45 that row
-  4 already breached. So there is no measured whole-lane contended figure
-  here; the pull_request tail is priced from row 4's observed **> 45 min**
+  The contended CLI samples are +13.0% (2053.8 vs 1818), +14.5% (2082 vs 1818)
+  and +21.7% (2213.1 vs 1818) on push, and +26.3% (2088 vs 1653) on
+  pull*request. Multiplying any of them into a whole-lane total assumes the
+  core leg contends equally, and row 4 refutes that: killed at 2700s with the
+  CLI leg at 2088s, its core leg had ≤ 612s and still had not finished, against
+  416s healthy — **≥ +47% and unbounded**. Composing the widest CLI range onto
+  the cheaper event gives 34.5 × 1.130–1.263 = 39.0–43.6 min, both \_below* the
+  45 that row 4 already breached. So there is no measured whole-lane contended
+  figure here; the pull_request tail is priced from row 4's observed **> 45 min**
   breach, not from a composed product. 55 buys ten minutes over the cap that
   breached; because the killed runs never reported a full lane cost, that is
   headroom rather than a proven fit.
