@@ -2162,7 +2162,7 @@ describe('release workflow', () => {
   });
 
   it('downloads and unpacks the build artifact in every consumer job', () => {
-    // The build-once contract has one producer and three consumers; the
+    // The build-once contract has one producer and five consumers; the
     // upload pin alone leaves a consumer free to drop the download/unpack
     // and silently test a checkout without build outputs.
     for (const id of [

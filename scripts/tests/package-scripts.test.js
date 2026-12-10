@@ -3087,6 +3087,7 @@ describe('package scripts', () => {
       expect(integrationJob).toContain('- *unpack_release_build');
       const buildStep = getWorkflowStep(integrationJob, 'Build Bundle');
       expect(buildStep).toContain('npm run bundle');
+      expect(buildStep).not.toContain('npm run build');
     }
 
     const publishJob = getWorkflowJob(workflow, 'publish');
