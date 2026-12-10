@@ -361,7 +361,7 @@ it('gives the shared Linux test lane one ceiling on both pools', () => {
   // 17 of the 30 hosted runs that ended on their own were cancelled at 60.
   // Each shard runs half of it, beside one build of the tree. 75 is the
   // backstop for the raised test step below, not a return to the unsharded
-  // ceiling: the shard's own step cap still fires first.
+  // ceiling: on a warm entry the shard's own step cap still fires first.
   for (const runner of [ECS_RUNNER, HOSTED_RUNNER, '']) {
     expect(timeoutMinutesOn('test_build', runner)).toBe(45);
     expect(timeoutMinutesOn('test', runner)).toBe(75);
@@ -389,12 +389,15 @@ it('prices the test step above the measured lane cost on either event', () => {
   // 41.1min measured honest cost, so the cap must leave real headroom over
   // it rather than the sub-four-minute margin that timed out.
   expect(step['timeout-minutes']).toBeGreaterThanOrEqual(41 + 10);
-  // Raising the step is only safe while the job ceiling still clears it by
-  // the pre-step entry offset plus the collector window. `stepCap < jobCap`
-  // alone would let a retune to 70 under a 75-minute job stay green here and
-  // then have the job cancel first at runtime, skipping the failure-gated
-  // collectors the raised cap exists to protect. The job cap stays a numeric
-  // literal: check-ci-budget.mjs counts an expression-valued one as unbounded.
+  // The margin keeps the allowance the measured two-minute warm entry plus
+  // the collector window needs. `stepCap < jobCap` alone would let a retune
+  // to 70 under a 75-minute job stay green here with only five minutes left
+  // for everything outside the step. It does not close the cold-install
+  // path: `Install dependencies` in this same job carries its own 30-minute
+  // cap, so no constant margin can guarantee the step cap fires first — the
+  // doc records that residual as open ("The margin's derivation"). The job
+  // cap stays a numeric literal: check-ci-budget.mjs counts an
+  // expression-valued one as unbounded.
   const jobCap = ci.jobs.test['timeout-minutes'];
   expect(typeof jobCap).toBe('number');
   expect(jobCap - step['timeout-minutes']).toBeGreaterThanOrEqual(15);
