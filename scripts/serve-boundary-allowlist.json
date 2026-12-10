@@ -22,7 +22,6 @@
     "packages/cli/src/config/config.ts",
     "packages/cli/src/config/daemon-trust-policy-monitor.ts",
     "packages/cli/src/config/daemon-trust-policy.ts",
-    "packages/cli/src/config/environment-snapshot.ts",
     "packages/cli/src/config/environment.ts",
     "packages/cli/src/config/execution-sandbox-settings.ts",
     "packages/cli/src/config/hook-approvals.ts",
