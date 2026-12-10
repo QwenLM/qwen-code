@@ -8132,7 +8132,7 @@ describe('task activity key', () => {
     ).toEqual(['review:stored', expect.stringMatching(/^side-task:draft:/)]);
   });
 
-  it('drops a persisted side-task tab when its session is confirmed archived', async () => {
+  it('cleans up an archived side-task tab and keeps the task restorable', async () => {
     mockConnection.capabilities.features = [
       'session_side_task',
       'session_archive',
@@ -8145,6 +8145,22 @@ describe('task activity key', () => {
       parentSessionId: 'session-1',
       workspaceCwd: '/tmp/project',
     }));
+    const archivedSideTask = sideTasks[0];
+    let archived = true;
+    const unarchiveSessionsData = vi.fn(async () => {
+      archived = false;
+      return {
+        unarchived: [archivedSideTask.sessionId],
+        alreadyActive: [],
+        resolvedConflicts: [],
+        notFound: [],
+        errors: [],
+      };
+    });
+    mockWorkspace.client.workspaceByCwd.mockReturnValue({
+      ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+      unarchiveSessionsData,
+    });
     window.localStorage.setItem(
       'qwen-code-web-shell-right-panel-state',
       JSON.stringify({
@@ -8158,7 +8174,11 @@ describe('task activity key', () => {
     mockWorkspace.client.listWorkspaceSessionsPage = vi.fn(
       async (_cwd: string, options?: { archiveState?: string }) => ({
         sessions: sideTasks
-          .filter((tab) => tab.id === `side-task:${options?.archiveState}`)
+          .filter((tab) =>
+            options?.archiveState === 'archived'
+              ? tab === archivedSideTask && archived
+              : tab !== archivedSideTask || !archived,
+          )
           .map((tab) => ({
             sessionId: tab.sessionId,
             displayName: tab.title,
@@ -8167,7 +8187,7 @@ describe('task activity key', () => {
       }),
     );
 
-    renderApp();
+    const { container } = renderApp();
     await flush();
     await flush();
 
@@ -8186,6 +8206,54 @@ describe('task activity key', () => {
       'side-task:active',
     ]);
     expect(saved?.activeTabId).toBe('side-task:active');
+
+    const closeActiveTab = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close active side task"]',
+    );
+    expect(closeActiveTab).not.toBeNull();
+    act(() => closeActiveTab!.click());
+
+    const reopenPanel = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle right panel"]',
+    );
+    expect(reopenPanel).not.toBeNull();
+    act(() => reopenPanel!.click());
+    await flush();
+
+    const taskMenu = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="right-panel-empty-actions"] button',
+      ),
+    ).find((button) => button.textContent?.includes('Side task'));
+    expect(taskMenu).toBeDefined();
+    act(() => {
+      taskMenu!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+
+    const archivedMenu = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent === 'Archived (1)');
+    expect(archivedMenu).toBeDefined();
+    act(() => archivedMenu!.click());
+
+    const restore = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find(
+      (item) =>
+        item.textContent?.includes(archivedSideTask.title) &&
+        item.textContent.includes('Restore'),
+    );
+    expect(restore).toBeDefined();
+    await act(async () => restore!.click());
+
+    expect(unarchiveSessionsData).toHaveBeenCalledExactlyOnceWith([
+      archivedSideTask.sessionId,
+    ]);
+    expect(testState.latestArtifactPanelProps?.archivedSideTasks).toEqual([]);
+    expect(testState.latestArtifactPanelProps?.sideTasks).toContainEqual(
+      expect.objectContaining({ sessionId: archivedSideTask.sessionId }),
+    );
+    expect(testState.latestArtifactPanelProps?.tabs).toEqual([]);
   });
 
   it('shows an error when a restored attachment cannot be read', async () => {
