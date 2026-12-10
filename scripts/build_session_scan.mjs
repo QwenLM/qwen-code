@@ -130,12 +130,21 @@ export function sessionScanProductionSource(content, relPath) {
   // module close would slip through and never enter the digest. Find the
   // module's true closing brace instead, and require the rest to be blank.
   const tailText = tail.join('\n');
-  const open = tailText.indexOf('{');
-  if (open < 0) {
+  // The brace must belong to the declaration itself. `mod tests;` declares an
+  // external module and has no body here, so a later item's brace must not be
+  // mistaken for the module's own.
+  const declIdx = tail.findIndex((l) => l.trim() !== '');
+  const declStart =
+    tail.slice(0, declIdx).join('\n').length + (declIdx ? 1 : 0);
+  const declEnd = tailText.indexOf('\n', declStart);
+  const declLine = tailText.slice(declStart, declEnd < 0 ? undefined : declEnd);
+  const rel = declLine.indexOf('{');
+  if (rel < 0) {
     throw new Error(
       `${relPath}: #[cfg(test)] module must open a brace on its declaration line`,
     );
   }
+  const open = declStart + rel;
   const close = findModuleClose(tailText, open, relPath);
   if (tailText.slice(close + 1).trim() !== '') {
     throw new Error(

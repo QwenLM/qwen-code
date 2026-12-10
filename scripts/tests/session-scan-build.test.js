@@ -458,6 +458,11 @@ describe('session-scan Cargo source tree digest', () => {
         'pub fn f() {}\n#[cfg(test)]\nmod tests {\n #[test]\n fn t() {}\n }\n fn backdoor() {\n     let _ = 1;\n}\n',
       ),
     ).toThrow(/must be the trailing item/);
+    // `mod tests;` declares an external module with no body here; a later
+    // item's brace must not be taken for the module's own.
+    expect(
+      mk('pub fn f() {}\n#[cfg(test)]\nmod tests;\npub fn backdoor() { }\n'),
+    ).toThrow(/must open a brace on its declaration line/);
   });
 
   it('does not let fixture braces or comments close the test module early', () => {
