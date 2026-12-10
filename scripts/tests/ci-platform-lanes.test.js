@@ -1650,19 +1650,20 @@ describe('post-merge push lane', () => {
 
   it('keeps the moved lint/static payload present, gated, and out of test', () => {
     // The shared-prelude equality above only sees the name INTERSECTION; the
-    // twenty moved steps — the payload this job exists to run — were pinned
+    // lint/static steps — the payload this job exists to run — were pinned
     // by nothing: deleting `Run Prettier`, flipping its gate to
     // `docs_only`, or re-adding a copy to `test` all left every suite
     // green. A required check that silently stops running ESLint or the
     // lockfile audit still reports green on every PR; pin the payload by
-    // name, order and gate. Run Prettier is the payload's own divergence
-    // (PRETTIER_GATE below), and two steps outside the payload deliberately
+    // name, order and gate. Two steps outside the payload deliberately
     // carry different gates and are asserted as such below — do not
     // "normalise" them: the size gate must run on github_ci_only PRs (a PR
     // touching only the whitelisted helper/workflow files is exactly the one
     // most likely to breach the 500 KB workflow limit), and the helper-checks
     // step IS the github_ci_only fast path.
+    const ratchetStep = 'Check TypeScript file sizes';
     const FULL_PAYLOAD = [
+      ratchetStep,
       'Audit critical runtime dependencies',
       'Check lockfile',
       'Check desktop workspace isolation',
@@ -1740,6 +1741,17 @@ describe('post-merge push lane', () => {
         )
         .map((x) => x.name),
     ).toEqual(FULL_PAYLOAD);
+    const ratchetOrder = [
+      'Checkout',
+      'Use trusted CI profile',
+      'Set up Node.js 22.x (hosted)',
+      'Use pre-installed Node.js (self-hosted)',
+      ratchetStep,
+      'Install dependencies',
+    ];
+    expect(
+      [...stepByName.keys()].filter((name) => ratchetOrder.includes(name)),
+    ).toEqual(ratchetOrder);
     // Runner-local Prettier cache under XDG_CACHE_HOME replaces actions/cache:
     // cross-runner restores miss prettier --experimental-cli's absolute-path
     // cacheVersion and recursive hashFiles('**/...') globs cost ~34s per run.
@@ -1796,6 +1808,7 @@ describe('post-merge push lane', () => {
     // `toContain` coerces `undefined` to the literal string "undefined", so a
     // body containing that word would pass with its command unpinned.
     const LOAD_BEARING_RUN = {
+      [ratchetStep]: 'node scripts/ts-file-size-ratchet.mjs',
       'Audit critical runtime dependencies': 'npm run audit:runtime:critical',
       'Check lockfile': 'npm run check:lockfile',
       'Check desktop workspace isolation': 'npm run check:desktop-isolation',
@@ -1834,14 +1847,17 @@ describe('post-merge push lane', () => {
     // next main push (#16958 item 3). It does NOT take docs_only — a
     // documentation-only change contains nothing ESLint opens. Both widened
     // gates still contain the `ci_profile == 'full'` substring, so both stay
-    // in FULL_PAYLOAD above; only the literals differ.
+    // in FULL_PAYLOAD above; only the literals differ. The TypeScript size
+    // check excludes Java-only changes, which use the full lint profile.
     const FULL_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}";
     const PRETTIER_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const ESLINT_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
-    const WIDENED_GATES = {
+    const PROFILE_GATES = {
+      [ratchetStep]:
+        "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}",
       'Run Prettier': PRETTIER_GATE,
       'Run ESLint': ESLINT_GATE,
     };
@@ -1849,7 +1865,7 @@ describe('post-merge push lane', () => {
       const step = stepByName.get(n);
       expect(testNames.has(n), `${n} leaked back into test`).toBe(false);
       expect(String(step.if), `${n} gate drifted`).toBe(
-        WIDENED_GATES[n] ?? FULL_GATE,
+        PROFILE_GATES[n] ?? FULL_GATE,
       );
       expect(
         String(step.run ?? ''),
