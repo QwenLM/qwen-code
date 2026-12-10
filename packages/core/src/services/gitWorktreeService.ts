@@ -32,6 +32,21 @@ import {
   parseWorktreeRoot,
   type ParsedWorktreeRoot,
 } from '../utils/worktree-root.js';
+import {
+  DISPOSABLE_IGNORED_ROOTS,
+  DISPOSABLE_IGNORED_SUBPATHS,
+  disposableSubpathsUnderIgnoredDir,
+  isCollapsedIgnoredDirOnlyDisposable,
+  isDisposableIgnoredEntry,
+} from './worktree-disposable-paths.js';
+
+export {
+  DISPOSABLE_IGNORED_ROOTS,
+  DISPOSABLE_IGNORED_SUBPATHS,
+  disposableSubpathsUnderIgnoredDir,
+  isCollapsedIgnoredDirOnlyDisposable,
+  isDisposableIgnoredEntry,
+};
 
 const debugLogger = createDebugLogger('GIT_WORKTREE_SERVICE');
 
@@ -140,23 +155,6 @@ export class WorktreeDirtyCarryConflictError extends Error {
     this.restoreFailed = options?.restoreFailed ?? false;
   }
 }
-
-/**
- * Ignored directories whose contents are regenerable build or
- * dependency output. They are exempt from the ignored-content check in
- * {@link worktreeHasWork} so a checkout where an agent ran `npm install`
- * or a build stays cleanable; every other ignored entry (agent artifacts
- * like `.qwen/pr-drafts/`) still counts as work. An entry matches when
- * its first path segment is in the set (root output, `node_modules/…`)
- * or when it is an ignored directory whose last segment is in the set
- * (a monorepo's `packages/app/node_modules/`); a nested ignored file
- * outside those trees still counts as work.
- */
-export const DISPOSABLE_IGNORED_ROOTS: ReadonlySet<string> = new Set([
-  'node_modules',
-  'dist',
-  'coverage',
-]);
 
 /**
  * One path of the dirty overlay a creation carried, with the content
@@ -800,7 +798,9 @@ export async function worktreeHasPopulatedGitlink(
 export async function worktreeHasWork(
   worktreePath: string,
   context?: readonly CarriedEntry[] | 'agent-completion',
+  options?: { worktreeRoot?: string },
 ): Promise<boolean> {
+  const worktreeRoot = options?.worktreeRoot;
   // A hidden index bit (assume-unchanged / skip-worktree) hides a path's
   // worktree changes from `git status`, so a session edit under such a bit
   // would read clean and be deleted bare. Refuse on any hidden bit before
@@ -825,6 +825,7 @@ export async function worktreeHasWork(
     return hasNonCarriedWork(
       worktreePath,
       new Map(context.map((e) => [e.path, e])),
+      worktreeRoot,
     );
   }
   try {
@@ -862,6 +863,7 @@ export async function worktreeHasWork(
         status,
         entry,
         completion ? 'agent-completion' : 'reaper',
+        worktreeRoot,
       );
       if (waived === null) {
         debugLogger.debug(
@@ -935,6 +937,7 @@ function carriedEntryMatches(
 async function hasNonCarriedWork(
   worktreePath: string,
   carried: ReadonlyMap<string, CarriedEntry>,
+  worktreeRoot?: string,
 ): Promise<boolean> {
   try {
     await fs.access(path.join(worktreePath, '.git'));
@@ -1014,6 +1017,7 @@ async function hasNonCarriedWork(
           status,
           entry,
           'reaper',
+          worktreeRoot,
         );
       }
       if (waived === null) return true;
@@ -1030,33 +1034,12 @@ async function hasNonCarriedWork(
   }
 }
 
-/**
- * Disposable build output at the root (`node_modules/`) or as a workspace
- * package's own ignored directory (`packages/app/node_modules/`). That nested
- * rendering depends on how the ignore rule is spelled rather than holding for
- * every monorepo: git collapses the entry to `!! <dir>/` only when a rule
- * matches the *directory* itself (`node_modules/`, or a bare `node_modules`).
- * A rule matching the directory's *contents* instead (a package-local
- * `node_modules/**`) makes git list them individually
- * (`!! packages/app/node_modules/x/`), whose last segment is not in the set,
- * so such a tree still counts as work (the reaper snapshots it before
- * deleting). The snapshot's exclusion matcher reads the same listing, so it
- * archives exactly this content rather than dropping it (R6-1).
- */
-export function isDisposableIgnoredEntry(entry: string): boolean {
-  const segments = entry.replace(/\/$/, '').split('/');
-  if (DISPOSABLE_IGNORED_ROOTS.has(segments[0] ?? '')) return true;
-  return (
-    entry.endsWith('/') &&
-    DISPOSABLE_IGNORED_ROOTS.has(segments[segments.length - 1] ?? '')
-  );
-}
-
 async function worktreeEntryWaiver(
   worktreePath: string,
   status: string,
   entry: string,
   cleanup: 'reaper' | 'agent-completion',
+  worktreeRoot?: string,
 ): Promise<string | null> {
   // A replacement character may stand for bytes that were lost in decoding.
   if (entry.includes('\uFFFD')) return null;
@@ -1069,12 +1052,20 @@ async function worktreeEntryWaiver(
   ) {
     return 'session-marker';
   }
-  if (status === '!!' && isDisposableIgnoredEntry(entry)) {
+  const completion = cleanup === 'agent-completion';
+  if (
+    status === '!!' &&
+    (isDisposableIgnoredEntry(entry, worktreeRoot) ||
+      (await isCollapsedIgnoredDirOnlyDisposable(
+        worktreePath,
+        entry,
+        (rel) => isSymlinkEntry(worktreePath, rel, completion),
+        worktreeRoot,
+      )))
+  ) {
     return 'disposable-output';
   }
-  if (
-    await isSymlinkEntry(worktreePath, entry, cleanup === 'agent-completion')
-  ) {
+  if (await isSymlinkEntry(worktreePath, entry, completion)) {
     return 'symlink';
   }
   return null;
