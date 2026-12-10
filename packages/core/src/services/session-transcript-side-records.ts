@@ -153,12 +153,16 @@ export function getSideRecordUnavailableCacheStatsForTest(): {
   };
 }
 
-function makeSnapshotKey(
+export function makeTranscriptSnapshotCacheKey(
   filePath: string,
   fileIdentity: PersistedTranscriptFileIdentity,
   snapshotSize: number,
   lastUpdated: string,
 ): string {
+  // `lastUpdated` (file mtime) is part of the key so an in-place rewrite that
+  // preserves the inode AND byte length (e.g. `rsync --inplace`, a redaction
+  // pass) still invalidates the cached index instead of serving a stale one
+  // whose byte offsets now point at different records.
   return `${filePath}:${fileIdentity.dev}:${fileIdentity.ino}:${snapshotSize}:${lastUpdated}`;
 }
 
@@ -405,7 +409,17 @@ async function readFirstRecordOwnerFromHead(
         return false;
       },
     );
-  } catch {
+  } catch (error) {
+    if (
+      !isFileNotFoundError(error) &&
+      !deps.isSnapshotUnavailableError(error) &&
+      !deps.isPageTooLargeError(error)
+    ) {
+      debugLogger.warn(
+        `unexpected error reading first record owner session=${deps.sessionId} path=${deps.filePath}:`,
+        error,
+      );
+    }
     return undefined;
   }
   return owner;
@@ -436,7 +450,16 @@ async function readTargetedSegments(
   let handle: fsp.FileHandle | undefined;
   try {
     handle = await openRegularTranscriptFile(deps.filePath);
-  } catch {
+  } catch (error) {
+    if (
+      !isFileNotFoundError(error) &&
+      !deps.isSnapshotUnavailableError(error)
+    ) {
+      debugLogger.warn(
+        `unexpected error opening transcript for side-record read session=${deps.sessionId} path=${deps.filePath}:`,
+        error,
+      );
+    }
     return 'retry';
   }
   if (!handle) return 'retry';
@@ -457,11 +480,92 @@ async function readTargetedSegments(
       results.push(records[0]!);
     }
     return results;
-  } catch {
+  } catch (error) {
+    if (
+      !isFileNotFoundError(error) &&
+      !deps.isSnapshotUnavailableError(error)
+    ) {
+      debugLogger.warn(
+        `unexpected error reading targeted side-record segment session=${deps.sessionId} path=${deps.filePath}:`,
+        error,
+      );
+    }
     return 'retry';
   } finally {
     await handle.close().catch(() => {});
   }
+}
+
+type IndexedReadOutcome =
+  | { readonly status: 'retry' }
+  | { readonly status: 'unavailable' }
+  | {
+      readonly status: 'ok';
+      readonly firstRecordOwner?: SideRecordFirstOwner;
+      readonly records: readonly ChatRecord[];
+    };
+
+async function readIndexedSideRecords(
+  deps: SideRecordReaderDeps,
+  index: SideRecordIndexView,
+  extraTargets: ReadonlyArray<{
+    readonly uuid: string;
+    readonly segment: PersistedRecordSegment;
+  }>,
+  isExact: () => Promise<boolean>,
+  workspaceMismatchMessage: string,
+): Promise<IndexedReadOutcome> {
+  const targets: Array<{ uuid: string; segment: PersistedRecordSegment }> = [];
+  let firstTargetIdx = -1;
+  const extraIndices: number[] = [];
+
+  if (deps.validateFirstRecord) {
+    const firstSeg =
+      findPhysicalSegment(index, index.firstRecordUuid, 0) ??
+      index.byUuid.get(index.firstRecordUuid)?.segments[0];
+    if (!firstSeg) return { status: 'unavailable' };
+    firstTargetIdx = targets.length;
+    targets.push({ uuid: index.firstRecordUuid, segment: firstSeg });
+  }
+
+  for (const target of extraTargets) {
+    if (
+      firstTargetIdx >= 0 &&
+      targets[firstTargetIdx]!.uuid === target.uuid &&
+      targets[firstTargetIdx]!.segment === target.segment
+    ) {
+      extraIndices.push(firstTargetIdx);
+    } else {
+      extraIndices.push(targets.length);
+      targets.push({ uuid: target.uuid, segment: target.segment });
+    }
+  }
+
+  const readRecords = await readTargetedSegments(deps, targets);
+  if (readRecords === 'retry') {
+    return (await isExact()) ? { status: 'unavailable' } : { status: 'retry' };
+  }
+  if (!(await isExact())) return { status: 'retry' };
+
+  const firstRecord =
+    firstTargetIdx >= 0 ? readRecords[firstTargetIdx] : undefined;
+  if (
+    deps.validateFirstRecord &&
+    (!firstRecord || typeof firstRecord.cwd !== 'string')
+  ) {
+    return { status: 'unavailable' };
+  }
+  const firstRecordOwner: SideRecordFirstOwner | undefined =
+    firstRecord && typeof firstRecord.cwd === 'string'
+      ? { sessionId: firstRecord.sessionId, cwd: firstRecord.cwd }
+      : undefined;
+  await assertWorkspaceOwner(deps, firstRecordOwner, workspaceMismatchMessage);
+
+  return {
+    status: 'ok',
+    firstRecordOwner,
+    records: extraIndices.map((idx) => readRecords[idx]!),
+  };
 }
 
 type SnapshotStepResult<T> =
@@ -505,7 +609,7 @@ async function readSideRecordSnapshot<T>(
       ino: stats.ino,
     };
     const lastUpdated = new Date(stats.mtimeMs).toISOString();
-    const cacheKey = makeSnapshotKey(
+    const cacheKey = makeTranscriptSnapshotCacheKey(
       deps.filePath,
       fileIdentity,
       stats.size,
@@ -574,6 +678,10 @@ async function readSideRecordSnapshot<T>(
           );
           return callbacks.unavailableResult();
         }
+        debugLogger.warn(
+          `unexpected error indexing transcript for side-record read session=${deps.sessionId} path=${deps.filePath}:`,
+          error,
+        );
         return callbacks.unavailableResult();
       }
     }
@@ -678,11 +786,21 @@ async function streamMetadataOnlyLines(
       },
     );
   } catch (error) {
-    if (deps.isSnapshotUnavailableError(error) && !(await isExact())) {
-      return { status: 'retry' };
+    if (deps.isSnapshotUnavailableError(error)) {
+      if (!(await isExact())) return { status: 'retry' };
+      return { status: 'unavailable' };
     }
-    if (deps.isPageTooLargeError(error) && (await isExact())) {
-      setUnavailableCacheEntry(kind, cacheKey, false);
+    if (deps.isPageTooLargeError(error)) {
+      if (await isExact()) {
+        setUnavailableCacheEntry(kind, cacheKey, false);
+      }
+      return { status: 'unavailable' };
+    }
+    if (!isFileNotFoundError(error)) {
+      debugLogger.warn(
+        `unexpected error streaming metadata-only transcript session=${deps.sessionId} path=${deps.filePath}:`,
+        error,
+      );
     }
     return { status: 'unavailable' };
   }
@@ -764,89 +882,48 @@ export function readSessionSourcesFromTranscript(
       return { kind: 'done', value: restored };
     },
     readFromIndex: async ({ index, cacheKey, isExact }) => {
-      let lastSourcesSeq = -1;
-      let lastSourcesUuid: string | undefined;
+      const extraTargets: Array<{
+        uuid: string;
+        segment: PersistedRecordSegment;
+      }> = [];
       for (let i = index.physicalRecords.length - 1; i >= 0; i--) {
         const rec = index.physicalRecords[i]!;
         if (
           rec.type === 'system' &&
           rec.subtype === 'session_sources_snapshot'
         ) {
-          lastSourcesSeq = i;
-          lastSourcesUuid = rec.uuid;
+          const sourcesSeg = findPhysicalSegment(index, rec.uuid, i);
+          if (!sourcesSeg) {
+            return { kind: 'done', value: { sourcesUnavailable: true } };
+          }
+          extraTargets.push({ uuid: rec.uuid, segment: sourcesSeg });
           break;
         }
       }
 
-      const targets: Array<{ uuid: string; segment: PersistedRecordSegment }> =
-        [];
-      let firstTargetIdx = -1;
-      let sourcesTargetIdx = -1;
-
-      if (deps.validateFirstRecord) {
-        const firstSeg =
-          findPhysicalSegment(index, index.firstRecordUuid, 0) ??
-          index.byUuid.get(index.firstRecordUuid)?.segments[0];
-        if (!firstSeg) {
-          return { kind: 'done', value: { sourcesUnavailable: true } };
-        }
-        firstTargetIdx = targets.length;
-        targets.push({ uuid: index.firstRecordUuid, segment: firstSeg });
-      }
-      if (lastSourcesSeq >= 0 && lastSourcesUuid !== undefined) {
-        const sourcesSeg = findPhysicalSegment(
-          index,
-          lastSourcesUuid,
-          lastSourcesSeq,
-        );
-        if (!sourcesSeg) {
-          return { kind: 'done', value: { sourcesUnavailable: true } };
-        }
-        if (
-          firstTargetIdx >= 0 &&
-          targets[firstTargetIdx]!.uuid === lastSourcesUuid &&
-          targets[firstTargetIdx]!.segment === sourcesSeg
-        ) {
-          sourcesTargetIdx = firstTargetIdx;
-        } else {
-          sourcesTargetIdx = targets.length;
-          targets.push({ uuid: lastSourcesUuid, segment: sourcesSeg });
-        }
-      }
-
-      const readRecords = await readTargetedSegments(deps, targets);
-      if (readRecords === 'retry') {
-        return (await isExact())
-          ? { kind: 'done', value: { sourcesUnavailable: true } }
-          : { kind: 'retry' };
-      }
-      if (!(await isExact())) return { kind: 'retry' };
-
-      const firstRecord =
-        firstTargetIdx >= 0 ? readRecords[firstTargetIdx] : undefined;
-      if (
-        deps.validateFirstRecord &&
-        (!firstRecord || typeof firstRecord.cwd !== 'string')
-      ) {
-        return { kind: 'done', value: { sourcesUnavailable: true } };
-      }
-      const firstRecordOwner: SideRecordFirstOwner | undefined =
-        firstRecord && typeof firstRecord.cwd === 'string'
-          ? { sessionId: firstRecord.sessionId, cwd: firstRecord.cwd }
-          : undefined;
-      await assertWorkspaceOwner(
+      const loaded = await readIndexedSideRecords(
         deps,
-        firstRecordOwner,
+        index,
+        extraTargets,
+        isExact,
         SOURCES_WORKSPACE_MISMATCH,
       );
-
-      if (sourcesTargetIdx < 0) return { kind: 'done', value: {} };
+      if (loaded.status === 'retry') return { kind: 'retry' };
+      if (loaded.status === 'unavailable') {
+        return { kind: 'done', value: { sourcesUnavailable: true } };
+      }
+      if (loaded.records.length === 0) return { kind: 'done', value: {} };
       const restored = restoreSessionSources(
-        [readRecords[sourcesTargetIdx]!],
+        [loaded.records[0]!],
         deps.sessionId,
       );
       if (restored.sourcesUnavailable) {
-        setUnavailableCacheEntry('sources', cacheKey, true, firstRecordOwner);
+        setUnavailableCacheEntry(
+          'sources',
+          cacheKey,
+          true,
+          loaded.firstRecordOwner,
+        );
       }
       return { kind: 'done', value: restored };
     },
@@ -909,75 +986,41 @@ export function readGeneratedUiStatesFromTranscript(
     },
     readFromIndex: async ({ index, cacheKey, isExact }) => {
       const brokenChain = hasBrokenActiveChain(index);
-      const targets: Array<{ uuid: string; segment: PersistedRecordSegment }> =
-        [];
-      let firstTargetIdx = -1;
-      const stateTargetIndices: number[] = [];
-
-      if (deps.validateFirstRecord) {
-        const firstSeg =
-          findPhysicalSegment(index, index.firstRecordUuid, 0) ??
-          index.byUuid.get(index.firstRecordUuid)?.segments[0];
-        if (!firstSeg) return { kind: 'done', value: { unavailable: true } };
-        firstTargetIdx = targets.length;
-        targets.push({ uuid: index.firstRecordUuid, segment: firstSeg });
-      }
-
+      const extraTargets: Array<{
+        uuid: string;
+        segment: PersistedRecordSegment;
+      }> = [];
       if (!brokenChain) {
         for (let seq = 0; seq < index.physicalRecords.length; seq++) {
           const rec = index.physicalRecords[seq]!;
           if (!isGeneratedUiStateRecord(rec)) continue;
           const seg = findPhysicalSegment(index, rec.uuid, seq);
           if (!seg) return { kind: 'done', value: { unavailable: true } };
-          if (
-            firstTargetIdx >= 0 &&
-            targets[firstTargetIdx]!.uuid === rec.uuid &&
-            targets[firstTargetIdx]!.segment === seg
-          ) {
-            stateTargetIndices.push(firstTargetIdx);
-          } else {
-            stateTargetIndices.push(targets.length);
-            targets.push({ uuid: rec.uuid, segment: seg });
-          }
+          extraTargets.push({ uuid: rec.uuid, segment: seg });
         }
       }
 
-      const readRecords = await readTargetedSegments(deps, targets);
-      if (readRecords === 'retry') {
-        return (await isExact())
-          ? { kind: 'done', value: { unavailable: true } }
-          : { kind: 'retry' };
-      }
-      if (!(await isExact())) return { kind: 'retry' };
-
-      const firstRecord =
-        firstTargetIdx >= 0 ? readRecords[firstTargetIdx] : undefined;
-      if (
-        deps.validateFirstRecord &&
-        (!firstRecord || typeof firstRecord.cwd !== 'string')
-      ) {
-        return { kind: 'done', value: { unavailable: true } };
-      }
-      const firstRecordOwner: SideRecordFirstOwner | undefined =
-        firstRecord && typeof firstRecord.cwd === 'string'
-          ? { sessionId: firstRecord.sessionId, cwd: firstRecord.cwd }
-          : undefined;
-      await assertWorkspaceOwner(
+      const loaded = await readIndexedSideRecords(
         deps,
-        firstRecordOwner,
+        index,
+        extraTargets,
+        isExact,
         GENERATED_UI_WORKSPACE_MISMATCH,
       );
-
+      if (loaded.status === 'retry') return { kind: 'retry' };
+      if (loaded.status === 'unavailable') {
+        return { kind: 'done', value: { unavailable: true } };
+      }
       if (brokenChain) {
         setUnavailableCacheEntry(
           'generatedUi',
           cacheKey,
           true,
-          firstRecordOwner,
+          loaded.firstRecordOwner,
         );
         return { kind: 'done', value: { unavailable: true } };
       }
-      if (stateTargetIndices.length === 0) {
+      if (loaded.records.length === 0) {
         return { kind: 'done', value: { states: new Map(), maxRevision: 0 } };
       }
 
@@ -987,11 +1030,10 @@ export function readGeneratedUiStatesFromTranscript(
           index.runtimeUuids,
         ),
       );
-      const stateRecords = stateTargetIndices.map((idx) => readRecords[idx]!);
       return {
         kind: 'done',
         value: restoreGeneratedUiStates(
-          stateRecords,
+          loaded.records,
           index.runtimeUuids,
           selectedUuids,
         ),

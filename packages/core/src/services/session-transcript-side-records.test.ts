@@ -8,13 +8,18 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
+import {
+  resetDebugLoggingState,
+  runWithDebugLogSession,
+} from '../utils/debugLogger.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import type { SessionSourcesSnapshot } from './session-sources.js';
 import { SessionService } from './sessionService.js';
 import {
   SessionTranscriptReader,
+  getSessionTranscriptIndexCacheStatsForTest,
   getSessionTranscriptSideRecordCacheStatsForTest,
   resetSessionTranscriptIndexCacheForTest,
   setSessionTranscriptAvailableHeapBudgetForTest,
@@ -736,5 +741,149 @@ describe('session transcript side records (readSessionSources & readGeneratedUiS
     expect(await service.readSessionSources(SESSION_ID)).toEqual({
       sourcesSnapshot: snap2,
     });
+  });
+
+  it('enforces workspace ownership on the metadata-only streaming fallback', async () => {
+    const snap = makeSourceSnapshot(
+      SESSION_ID,
+      1,
+      'https://example.com/meta-owner',
+    );
+    await writeLines([
+      sysRec('src-meta', null, 'session_sources_snapshot', snap),
+      sysRec('gui-meta', null, 'generated_ui_state', {
+        version: 1,
+        cardId: CARD_A,
+        revision: 4,
+        value: { view: 'meta' },
+      }),
+    ]);
+
+    // Positive control: owning workspace restores via the metadata-only
+    // streaming path without populating the conversation transcript index.
+    expect(await service.readSessionSources(SESSION_ID)).toEqual({
+      sourcesSnapshot: snap,
+    });
+    expect(await service.readGeneratedUiStates(SESSION_ID)).toEqual({
+      states: new Map(),
+      maxRevision: 4,
+    });
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+
+    // Copy the exact metadata-only file (first record cwd = projectDir) into
+    // the foreign workspace's chats dir and verify both endpoints reject.
+    const foreignChatsDir = path.join(
+      new Storage(foreignProjectDir, runtimeDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(foreignChatsDir, { recursive: true });
+    await fs.copyFile(
+      transcriptPath,
+      path.join(foreignChatsDir, `${SESSION_ID}.jsonl`),
+    );
+
+    await expect(foreignService.readSessionSources(SESSION_ID)).rejects.toThrow(
+      'Source session workspace does not match',
+    );
+    await expect(
+      foreignService.readGeneratedUiStates(SESSION_ID),
+    ).rejects.toThrow('Session workspace does not match');
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+  });
+
+  it('handles raw U+2028 and U+2029 inside metadata-only streaming fallback payloads', async () => {
+    const baseSnap = makeSourceSnapshot(
+      SESSION_ID,
+      3,
+      'https://example.com/meta-u2028',
+    );
+    const snapWithUnicodeSeparators: SessionSourcesSnapshot = {
+      ...baseSnap,
+      sources: baseSnap.sources.map((source) => ({
+        ...source,
+        title: 'Meta\u2028Line\u2029Sep',
+      })),
+    };
+    await writeLines([
+      sysRec(
+        'src-meta-u2028',
+        null,
+        'session_sources_snapshot',
+        snapWithUnicodeSeparators,
+      ),
+      sysRec('gui-meta-u2028', null, 'generated_ui_state', {
+        version: 1,
+        cardId: CARD_A,
+        revision: 6,
+        value: { text: 'a\u2028b\u2029c' },
+      }),
+    ]);
+
+    expect(await service.readSessionSources(SESSION_ID)).toEqual({
+      sourcesSnapshot: snapWithUnicodeSeparators,
+    });
+    expect(await service.readGeneratedUiStates(SESSION_ID)).toEqual({
+      states: new Map(),
+      maxRevision: 6,
+    });
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+  });
+
+  it('logs unexpected errors from targeted side-record reads without poisoning the negative cache', async () => {
+    const snap = makeSourceSnapshot(SESSION_ID, 1, 'https://example.com/io');
+    await writeLines([
+      userRec('u1', null),
+      assistantRec('a1', 'u1'),
+      sysRec('src-1', 'a1', 'session_sources_snapshot', snap),
+    ]);
+    await service.readRestoreProjection(SESSION_ID, {
+      replay: { kind: 'recent', limit: 2, hideInheritedHistory: false },
+    });
+
+    const prevDebugLogEnv = process.env['QWEN_DEBUG_LOG_FILE'];
+    const prevRuntimeBaseDir = Storage.getRuntimeBaseDir();
+    const diagSessionId = '22222222-2222-4222-8222-222222222222';
+    process.env['QWEN_DEBUG_LOG_FILE'] = '1';
+    Storage.setRuntimeBaseDir(runtimeDir);
+    resetDebugLoggingState();
+    try {
+      let shouldThrow = true;
+      setSessionTranscriptSelectedLineReadHookForTest(() => {
+        if (shouldThrow) {
+          throw new Error('simulated EIO during targeted read');
+        }
+      });
+
+      const result = await runWithDebugLogSession(
+        { getSessionId: () => diagSessionId },
+        () => service.readSessionSources(SESSION_ID),
+      );
+      expect(result).toEqual({ sourcesUnavailable: true });
+      expect(getSessionTranscriptSideRecordCacheStatsForTest()).toMatchObject({
+        sourcesSize: 0,
+      });
+
+      const logPath = Storage.getDebugLogPath(diagSessionId);
+      await vi.waitFor(async () => {
+        const content = await fs.readFile(logPath, 'utf8');
+        expect(content).toContain(
+          'unexpected error reading targeted side-record segment',
+        );
+        expect(content).toContain('simulated EIO during targeted read');
+      });
+
+      shouldThrow = false;
+      expect(await service.readSessionSources(SESSION_ID)).toEqual({
+        sourcesSnapshot: snap,
+      });
+    } finally {
+      resetDebugLoggingState();
+      Storage.setRuntimeBaseDir(prevRuntimeBaseDir);
+      if (prevDebugLogEnv === undefined) {
+        delete process.env['QWEN_DEBUG_LOG_FILE'];
+      } else {
+        process.env['QWEN_DEBUG_LOG_FILE'] = prevDebugLogEnv;
+      }
+    }
   });
 });
