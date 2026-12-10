@@ -10,6 +10,7 @@ import type {
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { useDaemonAvailability } from '../../daemon/availability-context';
 import {
   SIDEBAR_SESSION_EXPAND_STEP,
   SIDEBAR_SESSION_PREVIEW_LIMIT,
@@ -24,8 +25,8 @@ const LIMIT = 20;
 const PAGE_SIZE = 50;
 const LIVE_STATE_IDLE_POLL_INTERVAL_MS = 60_000;
 const NO_LIVE_STATE_WORKSPACES: readonly string[] = [];
-export const RECENT_POLL_INTERVAL_MS = 10_000;
-export const RECENT_CATALOG_BATCH_MAX_WORKSPACES = 20;
+const RECENT_POLL_INTERVAL_MS = 10_000;
+const RECENT_CATALOG_BATCH_MAX_WORKSPACES = 20;
 
 export interface RecentSessionEntry {
   session: DaemonSessionSummary;
@@ -80,6 +81,7 @@ async function readRecentPage(
   isDisposed?: () => boolean,
 ): Promise<RecentSessionEntry[]> {
   let cursor: string | undefined;
+  const seenCursors = new Set<string>();
   const entries: RecentSessionEntry[] = [];
   do {
     if (isDisposed?.()) return [];
@@ -89,15 +91,26 @@ async function readRecentPage(
       ...page.sessions.map((session) => ({ session, workspaceCwd })),
     );
     const nextCursor = page.nextCursor;
-    cursor = nextCursor && nextCursor !== cursor ? nextCursor : undefined;
+    if (nextCursor && !seenCursors.has(nextCursor)) {
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    } else {
+      cursor = undefined;
+    }
   } while (cursor && sortRecentSessions(entries, sortBy).length < LIMIT);
   return sortRecentSessions(entries, sortBy);
 }
 
 function isBatchCatalogUnsupportedError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
-  const record = error as { name?: unknown; status?: unknown };
-  if (record.name === 'DaemonCapabilityMissingError') return true;
+  const record = error as {
+    name?: unknown;
+    capability?: unknown;
+    status?: unknown;
+  };
+  if (record.name === 'DaemonCapabilityMissingError') {
+    return record.capability === 'session_catalog_batch';
+  }
   return (
     record.status === 404 || record.status === 405 || record.status === 501
   );
@@ -107,7 +120,8 @@ function isBatchMemberTooLargeError(
   error: DaemonSessionCatalogError['error'] | undefined,
 ): boolean {
   return (
-    error !== undefined &&
+    error !== null &&
+    typeof error === 'object' &&
     (error.status === 413 || error.code === 'catalog_response_too_large')
   );
 }
@@ -115,6 +129,7 @@ function isBatchMemberTooLargeError(
 interface BatchWorkspaceState {
   cwd: string;
   cursor?: string;
+  seenCursors: Set<string>;
   entries: RecentSessionEntry[];
   done: boolean;
   failed: boolean;
@@ -131,10 +146,29 @@ async function readBatchedWorkspacePages(
 ): Promise<{ entries: RecentSessionEntry[]; failed: boolean }> {
   const states: BatchWorkspaceState[] = cwds.map((cwd) => ({
     cwd,
+    seenCursors: new Set<string>(),
     entries: [],
     done: false,
     failed: false,
   }));
+  const rereadWorkspaces = async (
+    targets: readonly BatchWorkspaceState[],
+  ): Promise<void> => {
+    if (targets.length === 0 || isDisposed()) return;
+    await Promise.all(
+      targets.map(async (state) => {
+        state.entries = [];
+        state.cursor = undefined;
+        state.seenCursors.clear();
+        state.done = true;
+        try {
+          state.entries = await readSingleWorkspace(state.cwd);
+        } catch {
+          state.failed = true;
+        }
+      }),
+    );
+  };
   let batchUnsupported = false;
 
   while (!batchUnsupported && !isDisposed()) {
@@ -234,50 +268,27 @@ async function readBatchedWorkspacePages(
             })),
           );
           const nextCursor = member.nextCursor;
+          const sorted = sortRecentSessions(state.entries, sortBy);
           if (
             !nextCursor ||
-            nextCursor === state.cursor ||
-            sortRecentSessions(state.entries, sortBy).length >= LIMIT
+            state.seenCursors.has(nextCursor) ||
+            sorted.length >= LIMIT
           ) {
-            state.entries = sortRecentSessions(state.entries, sortBy);
+            state.entries = sorted;
             state.done = true;
           } else {
+            state.seenCursors.add(nextCursor);
             state.cursor = nextCursor;
           }
         }
 
-        if (tooLargeStates.length > 0 && !isDisposed()) {
-          await Promise.all(
-            tooLargeStates.map(async (state) => {
-              state.entries = [];
-              state.cursor = undefined;
-              state.done = true;
-              try {
-                state.entries = await readSingleWorkspace(state.cwd);
-              } catch {
-                state.failed = true;
-              }
-            }),
-          );
-        }
+        await rereadWorkspaces(tooLargeStates);
       }),
     );
   }
 
-  if (batchUnsupported && !isDisposed()) {
-    const remaining = states.filter((state) => !state.done);
-    await Promise.all(
-      remaining.map(async (state) => {
-        state.entries = [];
-        state.cursor = undefined;
-        state.done = true;
-        try {
-          state.entries = await readSingleWorkspace(state.cwd);
-        } catch {
-          state.failed = true;
-        }
-      }),
-    );
+  if (batchUnsupported) {
+    await rereadWorkspaces(states.filter((state) => !state.done));
   }
 
   return {
@@ -324,6 +335,7 @@ export function RecentSessions({
   newSessionDisabled,
 }: RecentSessionsProps) {
   const { t } = useI18n();
+  const daemonAvailable = useDaemonAvailability() === 'available';
   const [expanded, setExpanded] = useState(() =>
     readWorkspaceExpanded('recent-sessions'),
   );
@@ -371,7 +383,7 @@ export function RecentSessions({
     );
 
   useEffect(() => {
-    if (!expanded || refreshPaused) return;
+    if (!expanded || refreshPaused || !daemonAvailable) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let inFlight = false;
@@ -536,6 +548,7 @@ export function RecentSessions({
     sortBy,
     expanded,
     refreshPaused,
+    daemonAvailable,
     currentSessionId,
     refreshKey,
     retry,

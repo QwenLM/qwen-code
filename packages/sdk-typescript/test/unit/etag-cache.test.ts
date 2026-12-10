@@ -165,4 +165,209 @@ describe('DaemonEtagCache', () => {
       'If-None-Match': '"e3"',
     });
   });
+
+  it('isolates retained payloads from caller mutations on both 200 writes and 304 replays', async () => {
+    const cache = new DaemonEtagCache(4);
+    const key = 'rest:http://daemon/capabilities';
+
+    const first = await cache.handleResponse<{ items: string[] }>(
+      new Response(JSON.stringify({ items: ['a'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e1"' },
+      }),
+      cache.prepare(key),
+      failOnError,
+    );
+    // Mutating the 200-returned object must not poison the stored entry.
+    first.items.push('mutated-after-200');
+
+    const second = await cache.handleResponse<{ items: string[] }>(
+      new Response(null, { status: 304 }),
+      cache.prepare(key),
+      failOnError,
+    );
+    expect(second).toEqual({ items: ['a'] });
+
+    // Mutating the 304-returned object must not poison subsequent 304 replays.
+    second.items.push('mutated-after-304');
+    const third = await cache.handleResponse<{ items: string[] }>(
+      new Response(null, { status: 304 }),
+      cache.prepare(key),
+      failOnError,
+    );
+    expect(third).toEqual({ items: ['a'] });
+  });
+
+  it('evicts the cached validator on non-ok errors, untagged 200s, and rejects unsolicited 304 without clobbering newer entries', async () => {
+    const cache = new DaemonEtagCache(4);
+    const key = 'rest:http://daemon/capabilities';
+
+    // Unsolicited 304 with no cached entry rejects through failOnError.
+    await expect(
+      cache.handleResponse(
+        new Response(null, { status: 304 }),
+        cache.prepare(key),
+        failOnError,
+      ),
+    ).rejects.toThrow('HTTP 304');
+
+    // Prime an entry, then confirm a non-ok response clears its validator.
+    await cache.handleResponse(
+      new Response(JSON.stringify({ v: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e1"' },
+      }),
+      cache.prepare(key),
+      failOnError,
+    );
+    const preparedBeforeErr = cache.prepare(key);
+    expect(preparedBeforeErr.extraHeaders).toEqual({
+      'If-None-Match': '"e1"',
+    });
+
+    await expect(
+      cache.handleResponse(
+        new Response('unavailable', { status: 503 }),
+        preparedBeforeErr,
+        failOnError,
+      ),
+    ).rejects.toThrow('HTTP 503');
+    expect(cache.prepare(key).extraHeaders).toBeUndefined();
+
+    // A stale in-flight error must NOT evict a newer 200 entry that landed meanwhile.
+    await cache.handleResponse(
+      new Response(JSON.stringify({ v: 2 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e2"' },
+      }),
+      cache.prepare(key),
+      failOnError,
+    );
+    const stalePrepared = cache.prepare(key);
+    await cache.handleResponse(
+      new Response(JSON.stringify({ v: 3 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e3"' },
+      }),
+      cache.prepare(key),
+      failOnError,
+    );
+    await expect(
+      cache.handleResponse(
+        new Response('stale failure', { status: 500 }),
+        stalePrepared,
+        failOnError,
+      ),
+    ).rejects.toThrow('HTTP 500');
+    expect(cache.prepare(key).extraHeaders).toEqual({
+      'If-None-Match': '"e3"',
+    });
+
+    // A 200 response with no ETag clears the retained validator.
+    await cache.handleResponse(
+      new Response(JSON.stringify({ v: 4 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+      cache.prepare(key),
+      failOnError,
+    );
+    expect(cache.prepare(key).extraHeaders).toBeUndefined();
+
+    // A 200 with malformed JSON or a failing validator clears the stale validator
+    // (the server already answered 200, not 304) without clobbering newer entries.
+    await cache.handleResponse(
+      new Response(JSON.stringify({ v: 5 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e5"' },
+      }),
+      cache.prepare(key),
+      failOnError,
+    );
+    await expect(
+      cache.handleResponse(
+        new Response('<html>not json</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html', ETag: '"e-html"' },
+        }),
+        cache.prepare(key),
+        failOnError,
+      ),
+    ).rejects.toThrow();
+    expect(cache.prepare(key).extraHeaders).toBeUndefined();
+
+    await cache.handleResponse(
+      new Response(JSON.stringify({ v: 6 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e6"' },
+      }),
+      cache.prepare(key),
+      failOnError,
+    );
+    await expect(
+      cache.handleResponse(
+        new Response(JSON.stringify({ v: 7 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ETag: '"e7"' },
+        }),
+        cache.prepare(key),
+        failOnError,
+        () => {
+          throw new Error('schema mismatch');
+        },
+      ),
+    ).rejects.toThrow('schema mismatch');
+    expect(cache.prepare(key).extraHeaders).toBeUndefined();
+
+    // Concurrent protection: a stale in-flight malformed-JSON or failing-validator
+    // 200 must NOT evict a newer 200 entry that landed meanwhile.
+    await cache.handleResponse(
+      new Response(JSON.stringify({ v: 8 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e8"' },
+      }),
+      cache.prepare(key),
+      failOnError,
+    );
+    const staleParsePrepared = cache.prepare(key);
+    const staleValidatePrepared = cache.prepare(key);
+    await cache.handleResponse(
+      new Response(JSON.stringify({ v: 9 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e9"' },
+      }),
+      cache.prepare(key),
+      failOnError,
+    );
+    await expect(
+      cache.handleResponse(
+        new Response('<html>stale bad json</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+        staleParsePrepared,
+        failOnError,
+      ),
+    ).rejects.toThrow();
+    expect(cache.prepare(key).extraHeaders).toEqual({
+      'If-None-Match': '"e9"',
+    });
+
+    await expect(
+      cache.handleResponse(
+        new Response(JSON.stringify({ v: 10 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ETag: '"e10"' },
+        }),
+        staleValidatePrepared,
+        failOnError,
+        () => {
+          throw new Error('stale schema mismatch');
+        },
+      ),
+    ).rejects.toThrow('stale schema mismatch');
+    expect(cache.prepare(key).extraHeaders).toEqual({
+      'If-None-Match': '"e9"',
+    });
+  });
 });

@@ -372,14 +372,28 @@ export class DaemonAvailability implements ServiceAvailabilityController {
           retryAfterMs = retryAfterMsFrom(response);
           throw new Error('Daemon capabilities check failed');
         }
-        capabilities = (await response.json()) as DaemonCapabilities;
-        if (!Array.isArray(capabilities.features)) {
+        let parsed: unknown;
+        try {
+          parsed = await response.json();
+        } catch (parseError) {
+          if (isCurrent()) {
+            this.capabilitiesEtag = undefined;
+            this.cachedCapabilities = undefined;
+          }
+          throw parseError;
+        }
+        if (
+          !parsed ||
+          typeof parsed !== 'object' ||
+          !Array.isArray((parsed as { features?: unknown }).features)
+        ) {
           if (isCurrent()) {
             this.capabilitiesEtag = undefined;
             this.cachedCapabilities = undefined;
           }
           throw new Error('Invalid daemon capabilities');
         }
+        capabilities = parsed as DaemonCapabilities;
         if (!isCurrent()) return;
         const etag = response.headers?.get?.('etag')?.trim();
         if (etag) {

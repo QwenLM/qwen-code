@@ -69,8 +69,19 @@ export class DaemonEtagCache {
       }
       throw await failOnError(res);
     }
-    const raw: unknown = await res.json();
-    const data = validate ? validate(raw) : (raw as T);
+    let data: T;
+    try {
+      const raw: unknown = await res.json();
+      data = validate ? validate(raw) : (raw as T);
+    } catch (error) {
+      if (
+        prepared.generation === this.generation &&
+        this.entries.get(prepared.key) === prepared.entry
+      ) {
+        this.entries.delete(prepared.key);
+      }
+      throw error;
+    }
     if (prepared.generation === this.generation) {
       const etag = res.headers?.get?.('etag')?.trim();
       if (etag) {

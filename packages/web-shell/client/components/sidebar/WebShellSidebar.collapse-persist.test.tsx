@@ -3949,6 +3949,59 @@ describe('Recent sessions shared rows', () => {
       expect(
         container.querySelector('[data-testid="recent-sessions"]')?.textContent,
       ).toContain('Rev 2 session');
+      const archiveButton = () =>
+        container.querySelector<HTMLButtonElement>(
+          '[data-testid="recent-sessions"] [aria-label="Archive"]',
+        );
+      // Idle control: archive button is enabled while Rev 2 session is idle.
+      expect(archiveButton()?.disabled).toBe(false);
+
+      // Volatile live-state change on an existing session with UNCHANGED
+      // catalogVersion (e.g. a prompt starting) must also refresh RecentSessions
+      // promptly without waiting 60s so status/archive guards stay in sync.
+      let runningActive = false;
+      listSessionsCatalog.mockImplementation(async () => ({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/tmp/project',
+            cwd: '/tmp/project',
+            sessions: [
+              makeSession('rev2-session', {
+                displayName: 'Rev 2 session',
+                hasActivePrompt: runningActive,
+              }),
+            ],
+          },
+          {
+            workspace: '/tmp/other',
+            cwd: '/tmp/other',
+            sessions: [],
+          },
+        ],
+      }));
+      getWorkspaceSessionLiveState.mockImplementation(async () => ({
+        v: 1,
+        catalogVersion: { generation: 'gen-1', revision: 2 },
+        sessions: runningActive
+          ? [
+              {
+                sessionId: 'rev2-session',
+                clientCount: 1,
+                hasActivePrompt: true,
+                isWaitingForPermission: false,
+                isWaitingForUserQuestion: false,
+                updatedAt: '2026-10-20T12:00:00Z',
+              },
+            ]
+          : [],
+      }));
+      runningActive = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(3);
+      expect(archiveButton()?.disabled).toBe(true);
     } finally {
       delete (workspace.client as unknown as Record<string, unknown>)[
         'listSessionsCatalog'
