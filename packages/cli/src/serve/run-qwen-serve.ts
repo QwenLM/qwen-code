@@ -6163,10 +6163,13 @@ async function runQwenServeImpl(
     const statusProvider = runtime.createDaemonStatusProvider({
       env: runtimeEffectiveEnv,
     });
+    const workspaceModelPreferences =
+      opts.profile !== 'hosted-harness' && !opts.experimentalPairedEngines;
     const workspaceProvidersStatusProvider =
       runtime.createWorkspaceProvidersStatusProvider({
         env: runtimeEffectiveEnv,
         workspaceTrusted: trustedWorkspace,
+        workspaceModelPreferences,
       });
     const workspaceSkillsStatusProvider =
       runtime.createWorkspaceSkillsStatusProvider({
@@ -7648,6 +7651,7 @@ async function runQwenServeImpl(
           runtime.createWorkspaceProvidersStatusProvider({
             env: secondaryEnv.effectiveEnv,
             workspaceTrusted: secondaryTrusted,
+            workspaceModelPreferences,
           }),
         workspaceSkillsStatusProvider:
           runtime.createWorkspaceSkillsStatusProvider({
@@ -8735,6 +8739,8 @@ async function runQwenServeImpl(
             runtime.createWorkspaceProvidersStatusProvider({
               env: wsEnv.effectiveEnv,
               workspaceTrusted: trusted,
+              workspaceModelPreferences:
+                workspaceModelPreferences && provenance !== 'live-conversation',
             }),
           workspaceSkillsStatusProvider:
             runtime.createWorkspaceSkillsStatusProvider({
