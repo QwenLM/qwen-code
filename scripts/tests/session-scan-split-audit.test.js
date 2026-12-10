@@ -315,6 +315,14 @@ describe('session-scan split audit', () => {
     expect(() => validateAllow([{ kind: 'line', key: 'x' }])).toThrow(
       /needs kind, key and reason/,
     );
+    // The line matcher never reads these, so accepting them would let an
+    // author believe a crate-wide waiver is scoped to one module.
+    expect(() =>
+      validateAllow([{ kind: 'line', key: 'x', file: 'json.rs', reason: 'y' }]),
+    ).toThrow(/cannot name a stack or file/);
+    expect(() =>
+      validateAllow([{ kind: 'line', key: 'x', stack: 's', reason: 'y' }]),
+    ).toThrow(/cannot name a stack or file/);
     expect(() =>
       audit({
         monolithLines: MONOLITH.split('\n'),
@@ -423,8 +431,115 @@ describe('session-scan split audit', () => {
     expect(stats.used).toEqual([item]);
     expect(stats.unused).toEqual([]);
     expect(stats.records).toEqual([
-      { kind: 'line-multiset', key: doc, file: null },
+      { kind: 'line-multiset', key: doc, file: null, missing: 1 },
     ]);
+  });
+
+  it('carries the discriminating payload, not just the identity', () => {
+    // Two trees that lost different amounts of the same line, or drifted to
+    // different stacks/bodies under one name, must not compare equal.
+    const dupMono = [
+      'fn a() {',
+      '    let x = 1;',
+      '}',
+      'fn b() {',
+      '    let x = 1;',
+      '}',
+    ];
+    const deficit = (lines) => {
+      const stats = {};
+      audit({
+        monolithLines: dupMono,
+        moduleMap: new Map([['catalog.rs', lines]]),
+        stats,
+      });
+      return stats.records.filter(
+        (r) => r.kind === 'line-multiset' && r.key === 'let x = 1;',
+      );
+    };
+    const one = deficit(['fn a() {', '    let x = 1;', '}']);
+    const two = deficit(['fn a() {', '}']);
+    expect(one).toEqual([
+      { kind: 'line-multiset', key: 'let x = 1;', file: null, missing: 1 },
+    ]);
+    expect(two[0].missing).toBe(2);
+    expect(one).not.toEqual(two);
+
+    const doc =
+      '/// Parses a strict ISO-8601 timestamp; callers fall back to V8 Date.parse.';
+    const stackOf = (replacement) => {
+      const stats = {};
+      audit({
+        monolithLines: MONOLITH.split('\n'),
+        moduleMap: modules({ 'json.rs': FOUNDATION.replace(doc, replacement) }),
+        stats,
+      });
+      return stats.records.find((r) => r.kind === 'attribute-stack');
+    };
+    const a = stackOf('/// First rewrite.');
+    const b = stackOf('/// Second rewrite.');
+    expect(a.stack).toBe('/// First rewrite.|#[inline]');
+    expect(a).not.toEqual(b);
+
+    const bodyOf = (replacement) => {
+      const stats = {};
+      audit({
+        monolithLines: MONOLITH.split('\n'),
+        moduleMap: modules({
+          'catalog.rs': CAPABILITY.replace('    n + 1', replacement),
+        }),
+        stats,
+      });
+      return stats.records.find((r) => r.kind === 'fn-body');
+    };
+    const c = bodyOf('    n + 2');
+    const d = bodyOf('    n + 3');
+    expect(c.body).toMatch(/^[0-9a-f]{64}$/);
+    expect(c).not.toEqual(d);
+  });
+
+  it('reports content that exists only in the baseline crate', () => {
+    // Every comparator is one-directional, so an upstream-only function that a
+    // port drops is invisible to a monolith run. The reverse run must see it.
+    const upstreamOnly = [
+      '/// Added upstream after the split.',
+      'pub(crate) fn newer() -> usize {',
+      '    7',
+      '}',
+    ];
+    const baseline = [...FOUNDATION.split('\n'), '', ...upstreamOnly];
+    const ported = FOUNDATION.split('\n');
+    const forward = (lines) => {
+      const stats = {};
+      audit({
+        monolithLines: MONOLITH.split('\n'),
+        moduleMap: modules({ 'json.rs': lines.join('\n') }),
+        stats,
+      });
+      return stats.records;
+    };
+    // The forward arrays are identical: the loss is invisible in that direction.
+    expect(forward(baseline)).toEqual(forward(ported));
+
+    const reverse = {};
+    const findings = audit({
+      monolithLines: baseline,
+      moduleMap: new Map([['json.rs', ported]]),
+      stats: reverse,
+    });
+    expect(findings.length).toBeGreaterThan(0);
+    expect(reverse.records).toContainEqual({
+      kind: 'fn-body',
+      key: 'newer',
+      file: null,
+      body: null,
+    });
+    expect(reverse.records).toContainEqual({
+      kind: 'attribute-stack',
+      key: 'fn newer',
+      file: null,
+      stack: null,
+    });
   });
 
   // --json and the printed report exist only in main(), so they are exercised
@@ -465,12 +580,23 @@ describe('session-scan split audit', () => {
     try {
       const clean = cliCrate(lines);
       dirs.push(clean);
+      // Pin the loader against the file on disk: comparing it with itself
+      // would stay green if the default root broke and both sides returned [].
+      const shipped = JSON.parse(
+        fs.readFileSync(
+          path.join(repoRoot, 'scripts/session-scan-split-audit.allow.json'),
+          'utf8',
+        ),
+      );
+      expect(shipped.length).toBeGreaterThan(0);
+      expect(loadAllow()).toEqual(shipped);
+
       const ok = runCli(clean, ['--json']);
       expect(ok.status).toBe(0);
       expect(JSON.parse(ok.stdout)).toEqual({
         findings: [],
         used: [],
-        unused: loadAllow(),
+        unused: shipped,
       });
 
       const i = lines.findIndex((l) => l.trim().startsWith('///'));
@@ -480,16 +606,79 @@ describe('session-scan split audit', () => {
       const bad = runCli(drifted, ['--json']);
       expect(bad.status).toBe(1);
       const report = JSON.parse(bad.stdout);
-      expect(report.findings.length).toBeGreaterThan(0);
+      // One lost doc line: the multiset deficit and the item's stack drift.
+      expect(report.findings).toHaveLength(2);
+      const payload = {
+        'line-multiset': ['missing'],
+        'attribute-stack': ['stack'],
+        'fn-body': ['body'],
+        'import-name': [],
+        order: [],
+      };
       for (const r of report.findings)
-        expect(Object.keys(r).sort()).toEqual(['file', 'key', 'kind']);
+        expect(Object.keys(r).sort()).toEqual(
+          ['file', 'key', 'kind', ...payload[r.kind]].sort(),
+        );
       expect(report.findings).toContainEqual({
         kind: 'line-multiset',
         key: lines[i].trim(),
         file: null,
+        missing: 1,
       });
+      // `file` is the only module discriminator the two-checkout comparison
+      // has, so it must survive as the bare basename, not become null.
+      expect(
+        report.findings.some(
+          (r) => r.kind === 'attribute-stack' && r.file === 'json.rs',
+        ),
+      ).toBe(true);
     } finally {
       for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('reports which exemptions applied and warns about the ones that did not', () => {
+    // A baseline crate that carries exactly one shipped exemption's line, so
+    // the applied list is non-empty and the other entries must be reported.
+    const shipped = loadAllow();
+    const entry = shipped.find((e) => e.kind === 'line');
+    expect(entry).toBeDefined();
+    const lines = headJson();
+    const baseline = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-base-'),
+    );
+    const crate = cliCrate(lines);
+    try {
+      fs.writeFileSync(
+        path.join(baseline, 'json.rs'),
+        [entry.key, ...lines].join('\n'),
+      );
+      const args = [
+        path.join(repoRoot, 'scripts/session-scan-split-audit.mjs'),
+        '--monolith-dir',
+        baseline,
+        '--crate-dir',
+        crate,
+      ];
+      const opts = {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+      };
+      const json = spawnSync(process.execPath, [...args, '--json'], opts);
+      expect(json.status).toBe(0);
+      const report = JSON.parse(json.stdout);
+      expect(report.findings).toEqual([]);
+      expect(report.used).toEqual([entry]);
+      expect(report.unused).toEqual(shipped.filter((e) => e !== entry));
+
+      const human = spawnSync(process.execPath, args, opts);
+      expect(human.status).toBe(0);
+      expect(human.stdout).toContain('1 reasoned exemption(s) applied');
+      expect(human.stderr).toContain('unused allow entry');
+    } finally {
+      fs.rmSync(baseline, { recursive: true, force: true });
+      fs.rmSync(crate, { recursive: true, force: true });
     }
   });
 
@@ -509,6 +698,11 @@ describe('session-scan split audit', () => {
         (l) => l.startsWith('  ') && !l.includes('unused allow entry'),
       );
       expect(printed).toHaveLength(total);
+      // The same fixture through --json: a cap before serialization would
+      // otherwise be invisible, since the text path is a separate branch.
+      const json = runCli(dir, ['--json']);
+      expect(json.status).toBe(1);
+      expect(JSON.parse(json.stdout).findings).toHaveLength(total);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

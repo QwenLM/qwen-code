@@ -8,10 +8,17 @@
 // The monolith only exists in git history, so it is taken as a revision.
 //
 //   node scripts/session-scan-split-audit.mjs --monolith <rev> [--crate-dir <path>]
+//   node scripts/session-scan-split-audit.mjs --monolith-dir <baseline src dir>
+//
+// Every comparator is one-directional: it only reports what the baseline has
+// and the crate lacks. Content that exists only in a newer baseline crate is
+// invisible to a monolith run, so a merge forward needs a second run with
+// --monolith-dir pointing at that crate's src to cover the reverse direction.
 //
 // Exits non-zero when any of the five comparisons reports a difference.
 
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,13 +41,25 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--monolith') out.rev = argv[++i];
+    else if (a === '--monolith-dir') out.monolithDir = path.resolve(argv[++i]);
     else if (a === '--crate-dir') out.crateDir = path.resolve(argv[++i]);
     else if (a === '--monolith-path') out.monolithPath = argv[++i];
     else if (a === '--json') out.json = true;
     else throw new Error(`unknown argument: ${a}`);
   }
-  if (!out.rev) throw new Error('--monolith <git-rev> is required');
+  if (!out.rev && !out.monolithDir)
+    throw new Error('--monolith <git-rev> or --monolith-dir <dir> is required');
+  if (out.rev && out.monolithDir)
+    throw new Error('--monolith and --monolith-dir are mutually exclusive');
   return out;
+}
+
+function readSourceDir(dir) {
+  return fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith('.rs'))
+    .sort()
+    .flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n'));
 }
 
 // Top-level items with their attached attribute AND doc-comment stack. Dropping
@@ -166,6 +185,9 @@ function tally(lines) {
 // and then be silently ignored.
 const ALLOW_KINDS = new Set(['line', 'item']);
 
+const bodyDigest = (body) =>
+  crypto.createHash('sha256').update(body.join('\n')).digest('hex');
+
 // The shipped allow file's only consumer is main(); exporting the loader keeps
 // it reachable from the suite so a rename or repoRoot change cannot go silent.
 export function loadAllow(root = repoRoot) {
@@ -190,6 +212,12 @@ export function validateAllow(allow) {
     // exemption without a file would waive same-named items everywhere.
     if (a.kind === 'item' && typeof a.file !== 'string')
       throw new Error(`item allow entry needs a file: ${JSON.stringify(a)}`);
+    // The line matcher is crate-wide and never reads these, so accepting them
+    // would let an author believe a waiver is module-scoped when it is not.
+    if (a.kind === 'line' && ('stack' in a || 'file' in a))
+      throw new Error(
+        `line allow entry cannot name a stack or file: ${JSON.stringify(a)}`,
+      );
   }
   return allow;
 }
@@ -210,11 +238,14 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
   };
   const findings = [];
   // Structured records carry no line numbers, so two trees can be compared
-  // exactly even when a deletion shifts every later line.
+  // exactly even when a deletion shifts every later line. Identity alone is not
+  // enough: two trees that lost different numbers of copies of the same line,
+  // or drifted to different stacks/bodies under the same name, must not compare
+  // equal, so each record also carries the discriminating payload.
   const records = [];
-  const add = (kind, key, file, msg) => {
+  const add = (kind, key, file, msg, extra) => {
     findings.push(msg);
-    records.push({ kind, key, file: file ?? null });
+    records.push({ kind, key, file: file ?? null, ...extra });
   };
   const up = tally(monolithLines);
   const ourLines = [...moduleMap.values()].flat();
@@ -228,6 +259,7 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
         k,
         null,
         `line-multiset: missing ${n - have}x "${k}"`,
+        { missing: n - have },
       );
   }
 
@@ -243,7 +275,9 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
   for (const [key, entries] of upItems) {
     const mine = ourItems.get(key);
     if (!mine) {
-      add('attribute-stack', key, null, `attribute-stack: item ${key} absent`);
+      add('attribute-stack', key, null, `attribute-stack: item ${key} absent`, {
+        stack: null,
+      });
       continue;
     }
     const upStacks = entries.map((e) => e.attrs.join('|'));
@@ -255,6 +289,7 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
           key,
           e.file,
           `attribute-stack: ${key} @ ${e.file}:${e.line} differs`,
+          { stack },
         );
     }
   }
@@ -271,7 +306,7 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
   for (const [name, entries] of upFns) {
     const mine = ourFns.get(name);
     if (!mine) {
-      add('fn-body', name, null, `fn-body: ${name} absent`);
+      add('fn-body', name, null, `fn-body: ${name} absent`, { body: null });
       continue;
     }
     for (const e of mine) {
@@ -281,6 +316,7 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
           name,
           e.file,
           `fn-body: ${name} @ ${e.file}:${e.line} differs`,
+          { body: bodyDigest(e.body) },
         );
     }
   }
@@ -323,15 +359,14 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
-  const monolith = execFileSync(
-    'git',
-    ['show', `${args.rev}:${args.monolithPath}`],
-    {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      maxBuffer: 256 * 1024 * 1024,
-    },
-  ).split('\n');
+  const baseline = args.monolithDir ?? args.rev;
+  const monolith = args.monolithDir
+    ? readSourceDir(args.monolithDir)
+    : execFileSync('git', ['show', `${args.rev}:${args.monolithPath}`], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        maxBuffer: 256 * 1024 * 1024,
+      }).split('\n');
   const srcDir = path.join(args.crateDir, 'src');
   const moduleMap = new Map();
   for (const f of fs
@@ -365,7 +400,7 @@ function main() {
   for (const u of stats.unused)
     console.error(`unused allow entry: ${JSON.stringify(u)}`);
   console.log(
-    `session-scan split audit: clean (${moduleMap.size} modules vs ${args.rev}, ${stats.used.length} reasoned exemption(s) applied${stats.unused.length ? `, ${stats.unused.length} unused` : ''})`,
+    `session-scan split audit: clean (${moduleMap.size} modules vs ${baseline}, ${stats.used.length} reasoned exemption(s) applied${stats.unused.length ? `, ${stats.unused.length} unused` : ''})`,
   );
 }
 
