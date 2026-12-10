@@ -56,6 +56,27 @@ describe('verify-session-scan-helper triggers on its own parity battery', () => 
     ).toHaveLength(1);
   });
 
+  // Reading run text alone cannot see a step made advisory: continue-on-error
+  // or a disabling `if` leaves every text assertion green while the battery
+  // stops gating anything.
+  it('runs the battery step as a blocking, unconditional step', () => {
+    const steps = Object.values(parsed.jobs).flatMap((job) => job.steps ?? []);
+    const batterySteps = steps.filter(
+      (step) =>
+        typeof step.run === 'string' && step.run.includes(`node ${BATTERY} `),
+    );
+    expect(batterySteps).toHaveLength(1);
+    const [step] = batterySteps;
+    expect(step['continue-on-error']).not.toBe(true);
+    const condition = step.if;
+    if (condition !== undefined) {
+      expect(String(condition).trim().toLowerCase()).not.toBe('false');
+      expect(String(condition).replace(/\s/g, '').toLowerCase()).not.toBe(
+        '${{false}}',
+      );
+    }
+  });
+
   it('carries no inline node -e payload in any run step', () => {
     expect(commandLines.length).toBeGreaterThan(0);
     expect(

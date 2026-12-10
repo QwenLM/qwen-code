@@ -1985,6 +1985,23 @@ try {
     status: 'changed',
   });
   peShape('empty', '', [], { status: 'empty' });
+  // The other two `empty` write sites: pass 1 yielding no records from a
+  // non-empty file, and no conversation leaf because every record is
+  // non-conversation. Reclassifying either to `fallback` keeps both builds
+  // byte-equal, so only the frame assertion can catch it.
+  peShape('blank', '\n', [], { status: 'empty' });
+  peShape(
+    'artonly',
+    peRec({
+      uuid: 'a1',
+      parentUuid: null,
+      type: 'system',
+      subtype: 'session_artifact_event',
+      systemPayload: { op: 'add' },
+    }) + '\n',
+    [],
+    { status: 'empty' },
+  );
   peShape(
     'unknowntype',
     peRec({ uuid: 'u1', parentUuid: null, type: 'bogus_type' }) + '\n',
