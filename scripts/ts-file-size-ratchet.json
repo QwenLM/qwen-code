@@ -8,7 +8,7 @@
     "packages/channels/qqbot/src/QQChannel.ts": 7130,
     "packages/cli/src/acp-integration/acpAgent.ts": 19615,
     "packages/cli/src/acp-integration/session/Session.ts": 22021,
-    "packages/cli/src/commands/review/compose-review.ts": 10334,
+    "packages/cli/src/commands/review/compose-review.ts": 10329,
     "packages/cli/src/config/settingsSchema.ts": 5840,
     "packages/cli/src/serve/acp-http/dispatch.ts": 6755,
     "packages/cli/src/serve/hosted-workspace-tool-turn.ts": 11186,
