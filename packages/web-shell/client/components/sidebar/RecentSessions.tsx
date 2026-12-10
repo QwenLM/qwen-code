@@ -32,7 +32,7 @@ export interface RecentSessionEntry {
 
 export function sortRecentSessions(
   entries: RecentSessionEntry[],
-  sortBy?: 'updatedAt' | 'lastUserPromptAt',
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
 ) {
   const unique = new Map<string, RecentSessionEntry>();
   for (const entry of entries) {
@@ -54,10 +54,12 @@ export function sortRecentSessions(
       ? Number.isFinite(Date.parse(session.lastUserPromptAt ?? ''))
         ? Date.parse(session.lastUserPromptAt!)
         : Number.MIN_SAFE_INTEGER
-      : Math.max(
-          Date.parse(session.updatedAt ?? '') || 0,
-          Date.parse(session.createdAt ?? '') || 0,
-        );
+      : sortBy === 'recencyAt'
+        ? Date.parse(session.recencyAt ?? session.createdAt ?? '') || 0
+        : Math.max(
+            Date.parse(session.updatedAt ?? '') || 0,
+            Date.parse(session.createdAt ?? '') || 0,
+          );
   return [...unique.values()]
     .sort(
       (a, b) =>
@@ -72,7 +74,7 @@ export function sortRecentSessions(
 async function readRecentPage(
   load: (cursor?: string) => Promise<DaemonSessionListPage>,
   workspaceCwd?: string,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt',
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
   isDisposed?: () => boolean,
 ): Promise<RecentSessionEntry[]> {
   let cursor: string | undefined;
@@ -135,7 +137,7 @@ async function readBatchedWorkspacePages(
   client: DaemonClient,
   cwds: readonly string[],
   workspaceOptions: Omit<DaemonSessionListPageOptions, 'cursor' | 'liveOnly'>,
-  sortBy: 'updatedAt' | 'lastUserPromptAt' | undefined,
+  sortBy: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | undefined,
   onBatchUnsupported: () => void,
   readSingleWorkspace: (cwd: string) => Promise<RecentSessionEntry[]>,
   isDisposed: () => boolean,
@@ -298,7 +300,7 @@ async function readBatchedWorkspacePages(
 }
 
 interface RecentSessionsProps {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   client: DaemonClient;
   workspaces: DaemonWorkspaceCapability[];
   includeStandalone: boolean;
