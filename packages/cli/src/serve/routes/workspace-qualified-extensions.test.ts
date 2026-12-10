@@ -1954,6 +1954,11 @@ describe('extension management v2 REST', () => {
       expect(after.body.appliedManifestRevision).not.toBe(
         after.body.desiredManifestRevision,
       );
+      // The skills-only refresh must not advance the applied generation past
+      // the store generation while the manifest revision stays unapplied.
+      expect(after.body.appliedGeneration).not.toBe(
+        after.body.desiredGeneration,
+      );
     } finally {
       vi.useRealTimers();
       await fsp.rm(h.scratch, { recursive: true, force: true });
