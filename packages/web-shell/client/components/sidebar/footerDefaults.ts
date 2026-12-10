@@ -31,18 +31,20 @@ export const DESKTOP_DEFAULT_FOOTER_ITEMS: readonly WebShellSidebarFooterItem[] 
   );
 
 /**
- * Platform-aware default footer list, shared by the sidebar fallback and the
- * standalone shell so the deployed app and an embedded host agree. The desktop
- * shell hides both bridges; a phone hides both (no File System Access picker, no
- * macOS relay); a non-mac desktop hides only the relay, whose installer is
- * darwin-only. An explicit `footer.items` from a host bypasses this entirely.
+ * Platform-filtered footer list. The standalone shell uses the full default;
+ * embedded hosts pass their intentionally smaller fallback so normalization
+ * never opts them into entries they did not request. An explicit `footer.items`
+ * bypasses this resolver entirely.
  */
-export function resolveDefaultFooterItems(): readonly WebShellSidebarFooterItem[] {
-  if (isDesktopShell()) return DESKTOP_DEFAULT_FOOTER_ITEMS;
+export function resolveDefaultFooterItems(
+  items: readonly WebShellSidebarFooterItem[] = DEFAULT_FOOTER_ITEMS,
+): readonly WebShellSidebarFooterItem[] {
+  const desktopShell = isDesktopShell();
   const mobile = isMobilePlatform();
   const desktopMac = isDesktopMacPlatform();
-  return DEFAULT_FOOTER_ITEMS.filter(
+  return items.filter(
     (item) =>
+      !(desktopShell && (item === 'localFiles' || item === 'desktopRelay')) &&
       !(item === 'localFiles' && mobile) &&
       !(item === 'desktopRelay' && !desktopMac),
   );

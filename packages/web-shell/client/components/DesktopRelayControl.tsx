@@ -649,12 +649,15 @@ export function DesktopRelayControl({
       }),
     [capabilities, workspaces, workspaceCwd, sessionId],
   );
+  const desktopMac = useMemo(() => isDesktopMacPlatform(), []);
   // The relay installer is macOS-only, so a non-mac platform cannot host it at
   // all — more fundamental than the secure-context or daemon-feature checks.
   // Browsers only let a secure page reach a loopback address.
-  const blocker: DesktopRelayBlocker | undefined = !isDesktopMacPlatform()
+  const insecureContext =
+    typeof window !== 'undefined' && !window.isSecureContext;
+  const blocker: DesktopRelayBlocker | undefined = !desktopMac
     ? 'unsupported-platform'
-    : typeof window !== 'undefined' && !window.isSecureContext
+    : insecureContext
       ? 'insecure-context'
       : capabilities !== undefined &&
           !capabilities.features?.includes('client_mcp_over_ws')

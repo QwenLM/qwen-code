@@ -22,6 +22,23 @@ const testState = vi.hoisted(() => ({
   projectFeatures: true,
 }));
 
+const defaultFooterResolverSpy = vi.hoisted(() => vi.fn());
+vi.mock('./components/sidebar/footerDefaults', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('./components/sidebar/footerDefaults')
+    >();
+  return {
+    ...actual,
+    resolveDefaultFooterItems: (
+      items?: Parameters<typeof actual.resolveDefaultFooterItems>[0],
+    ) => {
+      defaultFooterResolverSpy(items);
+      return actual.resolveDefaultFooterItems(items);
+    },
+  };
+});
+
 const sidebarMocks = createSidebarMocks({
   connectionCapabilities: {
     qwenCodeVersion: '1.2.3',
@@ -372,6 +389,7 @@ beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  defaultFooterResolverSpy.mockClear();
 });
 
 afterEach(() => {
@@ -382,6 +400,85 @@ afterEach(() => {
   document
     .querySelectorAll('[data-web-shell-sidebar-more], [role="tooltip"]')
     .forEach((node) => node.remove());
+  vi.unstubAllGlobals();
+});
+
+describe('App embedded footer normalization', () => {
+  const IPHONE = {
+    userAgent:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+    platform: 'iPhone',
+    maxTouchPoints: 5,
+  };
+  const LINUX = {
+    userAgent:
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    platform: 'Linux x86_64',
+    maxTouchPoints: 0,
+  };
+
+  function footerButton(label: string): HTMLButtonElement | null {
+    return container.querySelector(
+      `[data-web-shell-sidebar-footer] button[aria-label="${label}"]`,
+    );
+  }
+
+  it.each([
+    ['a phone', IPHONE],
+    ['a non-mac desktop', LINUX],
+  ])(
+    'keeps the embedded collapse-only safety net on %s',
+    async (_label, nav) => {
+      vi.stubGlobal('navigator', nav);
+      renderApp({ sidebar: { enabled: true } });
+      await flushSidebar();
+
+      expect(footerButton('Collapse')).not.toBeNull();
+      expect(footerButton('Settings')).toBeNull();
+      expect(footerButton('Local files')).toBeNull();
+      expect(footerButton('Use this computer')).toBeNull();
+      expect(defaultFooterResolverSpy).toHaveBeenCalledWith(['collapse']);
+    },
+  );
+
+  it('preserves explicit bridge entries through embedded normalization on a phone', async () => {
+    vi.stubGlobal('navigator', IPHONE);
+    renderApp({
+      sidebar: {
+        enabled: true,
+        footer: {
+          items: ['settings', 'localFiles', 'desktopRelay', 'collapse'],
+        },
+      },
+    });
+    await flushSidebar();
+
+    expect(footerButton('Collapse')).not.toBeNull();
+    expect(footerButton('Settings')).not.toBeNull();
+    expect(footerButton('Local files')).not.toBeNull();
+    expect(footerButton('Use this computer')).not.toBeNull();
+    expect(defaultFooterResolverSpy).not.toHaveBeenCalled();
+  });
+
+  it('preserves an explicit empty footer without consulting the default', async () => {
+    renderApp({ sidebar: { enabled: true, footer: { items: [] } } });
+    await flushSidebar();
+
+    expect(
+      container.querySelectorAll('[data-web-shell-sidebar-footer] button'),
+    ).toHaveLength(0);
+    expect(defaultFooterResolverSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps footer=false without installing the safety fallback', async () => {
+    renderApp({ sidebar: { enabled: true, footer: false } });
+    await flushSidebar();
+
+    expect(
+      container.querySelector('[data-web-shell-sidebar-footer]'),
+    ).toBeNull();
+    expect(defaultFooterResolverSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('App custom left-sidebar entries and main-area views', () => {

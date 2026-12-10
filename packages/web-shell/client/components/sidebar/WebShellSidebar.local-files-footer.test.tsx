@@ -74,9 +74,8 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
 }));
 
 const { I18nProvider } = await import('../../i18n');
-const { WebShellSidebar, resolveDefaultFooterItems } = await import(
-  './WebShellSidebar'
-);
+const { DEFAULT_FOOTER_ITEMS, WebShellSidebar, resolveDefaultFooterItems } =
+  await import('./WebShellSidebar');
 
 installSidebarDomShims();
 
@@ -347,6 +346,7 @@ describe('platform-aware default footer', () => {
   it('keeps both bridges on a macOS desktop', () => {
     stubNavigatorPlatform(MAC_DESKTOP);
     const items = resolveDefaultFooterItems();
+    expect(items).toEqual(DEFAULT_FOOTER_ITEMS);
     expect(items).toContain('localFiles');
     expect(items).toContain('desktopRelay');
   });
@@ -354,6 +354,8 @@ describe('platform-aware default footer', () => {
   it('drops only the relay on a non-mac desktop', () => {
     stubNavigatorPlatform(LINUX_DESKTOP);
     const items = resolveDefaultFooterItems();
+    expect(items).toContain('settings');
+    expect(items).toContain('collapse');
     expect(items).toContain('localFiles');
     expect(items).not.toContain('desktopRelay');
   });
@@ -361,8 +363,22 @@ describe('platform-aware default footer', () => {
   it('drops both bridges on a phone', () => {
     stubNavigatorPlatform(IPHONE);
     const items = resolveDefaultFooterItems();
+    expect(items).toContain('settings');
+    expect(items).toContain('collapse');
     expect(items).not.toContain('localFiles');
     expect(items).not.toContain('desktopRelay');
+  });
+
+  it('filters a smaller host fallback without replacing its other entries', () => {
+    stubNavigatorPlatform(IPHONE);
+    expect(
+      resolveDefaultFooterItems([
+        'settings',
+        'localFiles',
+        'desktopRelay',
+        'collapse',
+      ]),
+    ).toEqual(['settings', 'collapse']);
   });
 
   it('drops both bridges inside the desktop shell', () => {

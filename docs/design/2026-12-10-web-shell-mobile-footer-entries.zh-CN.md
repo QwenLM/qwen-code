@@ -38,8 +38,12 @@ daemon 直接就能访问本地磁盘与桌面。同样的「不要渲染死入�
   `DESKTOP_DEFAULT_FOOTER_ITEMS`（后者过滤掉 `localFiles` 与 `desktopRelay`）。
   内部 `footerItems` memo 使用
   `footer?.items ?? (isDesktopShell() ? DESKTOP_DEFAULT_FOOTER_ITEMS : DEFAULT_FOOTER_ITEMS)`。
-- `main.tsx`（独立壳）**显式物化默认列表**并作为 `sidebar.footer.items` 传入，
-  因此部署应用走的并不是侧边栏内部兜底分支。两个调用点必须共享同一个解析器。
+- `main.tsx`（独立壳）**显式物化完整默认列表**并作为 `sidebar.footer.items`
+  传入，因此部署应用走的并不是侧边栏内部兜底分支。
+- 嵌入式 `App` 把缺失的 `footer.items` 归一化为文档约定的 `['collapse']`
+  安全网。它与独立壳的完整列表有意不同：嵌入宿主逐项开启底栏功能，部分
+  sidebar 配置不能替宿主额外开启设置、主题、状态视图或桥接。两处默认列表
+  构造点必须共享平台过滤，同时宿主显式条目保持优先。
 - `DesktopRelayControl` 由 `window.isSecureContext`、daemon 的
   `client_mcp_over_ws` 特性与工作区路由计算 `blocker`，并在弹层打开或连接存活时
   按间隔轮询 `probeDesktopRelay()`。`deriveDesktopRelayStatus` 把 blocker 映射为
@@ -73,7 +77,7 @@ daemon 直接就能访问本地磁盘与桌面。同样的「不要渲染死入�
 
 ### 4.1 平台检测（新增 `utils/platform.ts`）
 
-对 `navigator` 的两个纯读取，可注入以便测试：
+对 `navigator` 的两个小型读取，测试提供平台夹具：
 
 - `isMobilePlatform()`：iPhone/iPad/iPod UA、Android UA、
   `userAgentData.mobile === true`，或 Mac 类 `platform` 且
@@ -83,6 +87,8 @@ daemon 直接就能访问本地磁盘与桌面。同样的「不要渲染死入�
   `Macintosh`/`Mac OS X` UA）时为真。
 
 检测键于 OS/浏览器，绝不键于布局，因此桌面触摸笔记本与窄窗口不受影响。
+渲染期间需要结果的组件用 memo 捕获一次；平台变化不会在无关重渲染时静默
+改变已挂载面板，或重启中继探测。
 
 ### 4.2 单一默认底栏解析器（`footerDefaults.ts`）
 
@@ -91,20 +97,24 @@ daemon 直接就能访问本地磁盘与桌面。同样的「不要渲染死入�
 此抽取让 `WebShellSidebar.tsx` 保持在其 TS 行数棘轮上限之下（棘轮只允许上限下调，
 并要求超限文件抽取 helper）。侧边栏重新导出这三个名字，公开面不变。
 
-`resolveDefaultFooterItems()`：
+`resolveDefaultFooterItems()` 过滤传入的默认列表：独立壳与直接挂载的侧边栏
+提供完整列表，嵌入式 `App` 归一化只提供 `['collapse']`。两种形态中，桌面壳
+都移除两个桥接入口，移动端移除本地文件，非 macOS 平台移除使用这台电脑。
+过滤绝不会向较小的嵌入默认列表添加条目。
 
-- 桌面壳 → `DESKTOP_DEFAULT_FOOTER_ITEMS`（不变）；
-- 否则 `DEFAULT_FOOTER_ITEMS` 在 `isMobilePlatform()` 时去掉 `localFiles`，
-  在 `!isDesktopMacPlatform()` 时去掉 `desktopRelay`。
+宿主显式传入的 `footer.items` 绕过该解析器并继续优先，与今天完全一致。
+`footerDefaults.ts` 以纯类型导入从侧边栏取底栏条目类型，因此不存在运行时导入环。
 
-在侧边栏 `footerItems` memo 兜底与 `main.tsx` 两处都使用它。宿主显式传入的
-`footer.items` 仍然优先，与今天完全一致。`footerDefaults.ts` 以纯类型导入从侧边栏
-取底栏条目类型，因此不存在运行时导入环。
+### 4.3 Managed 本地文件保持能力门控
 
-### 4.3 Managed 本地文件（`ManagedLocalFilesControl.tsx`）
+Managed 控制面 relay 只改变传输，不改变目录授权：浏览器 hook 仍调用
+`pickDirectoryHandle`，并使用共享的 `showDirectoryPicker` 能力探测。既有
+Managed 设计同样要求用户显式选择目录，并把 Safari 缺少 File System Access
+支持列为阻断条件。
 
-在 `isMobilePlatform()` 时返回 `null`（位于既有 hooks 之后，与 `!transport`
-守卫并列）。Managed 面没有底栏覆盖，因此那里的移动端收口是无条件的。
+因此 Managed 入口不再只因 OS 分类而消失。没有目录选择器的移动浏览器中，
+共享面板按实际的 `unsupported-browser` 能力阻断展示移动端恢复文案，且不提供
+连接动作。桌面 Chromium 行为与 transport 可用性守卫保持不变。
 
 ### 4.4 桌面中继 unsupported-platform 阻断（`DesktopRelayControl.tsx`）
 
@@ -121,8 +131,10 @@ daemon 直接就能访问本地磁盘与桌面。同样的「不要渲染死入�
 当 `isMobilePlatform()` 且阻断为 `unsupported-browser` 或 `insecure-context` 时，
 渲染一个新键 `localFiles.blocker.mobileUnsupported`（「移动浏览器无法挂载本地目录；
 请在桌面电脑上使用 Chrome 或 Edge」）取代桌面指引，并隐藏 SSH 隧道复制按钮
-（手机上不可办）。其他阻断保持既有文案。该键加入 EN 与全部四个非 EN 语言；
-派生的平价测试自动覆盖它。
+（手机上不可办）。其他阻断保持既有文案。移动端状态复用现有的「未连接」
+标签，不再在建议改用桌面的正文上方显示永久的「当前环境不可用」；不新增
+会话阶段或平行标签。该键加入 EN 与全部四个非 EN 语言。平台结果与其他新增
+渲染期读取一样使用 memo。
 
 ## 5. 受影响文件
 
@@ -130,20 +142,27 @@ daemon 直接就能访问本地磁盘与桌面。同样的「不要渲染死入�
 - `packages/web-shell/client/components/sidebar/footerDefaults.ts`（新增）
 - `packages/web-shell/client/components/sidebar/WebShellSidebar.tsx`
 - `packages/web-shell/client/main.tsx`
+- `packages/web-shell/client/App.tsx`（嵌入归一化）
 - `packages/web-shell/client/components/ManagedLocalFilesControl.tsx`
 - `packages/web-shell/client/components/DesktopRelayControl.tsx`
+- `packages/web-shell/client/components/LocalFilesControl.tsx`
 - `packages/web-shell/client/components/LocalFilesPanel.tsx`
 - `packages/web-shell/client/i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、
   `i18n-ru-part3.ts`、`i18n/ar-interactive.ts`
-- 测试：`WebShellSidebar.local-files-footer.test.tsx`、
-  `DesktopRelayPanel.test.tsx`、`LocalFilesPanel.test.tsx`
+- 测试：`App.custom-sidebar.test.tsx`、
+  `WebShellSidebar.local-files-footer.test.tsx`、
+  `DesktopRelayPanel.test.tsx`、`LocalFilesControl.test.tsx`、
+  `LocalFilesPanel.test.tsx`、`ManagedLocalFilesControl.test.tsx`
 
 ## 6. 验证
 
 带桩 `navigator` 的确定性 vitest 门禁覆盖：检测、默认解析器在 mac 桌面 / 非 mac
-桌面 / 移动端 / 桌面壳 / 显式覆盖各形态、中继阻断与不探测行为、移动端本地文件文案。
-既有桌面中继控制测试桩一个 macOS 桌面，使其探测断言仍然承重。浏览器级行为由既有
-移动端 Playwright 用例覆盖；真机 iPhone 检查为手工（见 E2E 测试计划）。
+桌面 / 移动端 / 桌面壳 / 显式覆盖各形态、中继阻断与不探测行为，以及五种已发布
+语言的移动端文案。通过嵌入式 `App` 的集成测试覆盖仅收起的默认值与显式条目
+优先级，而不是只调用解析器。重复渲染夹具钉住 memo 化平台快照，Managed 控件
+覆盖其移动端能力阻断路径。既有桌面中继控制测试桩一个 macOS 桌面，使其探测
+断言仍然承重。真实浏览器验证仍需独立与嵌入 harness；真机 iPhone、macOS 与
+Windows 检查保持手工。
 
 ## 7. 待定问题
 

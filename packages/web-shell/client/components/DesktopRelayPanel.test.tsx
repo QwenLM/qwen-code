@@ -158,6 +158,7 @@ describe('deriveDesktopRelayStatus', () => {
     { blocker: 'workspace-ineligible' as const },
     { blocker: 'workspace-resolving' as const },
     { blocker: 'unsupported-daemon' as const },
+    { blocker: 'unsupported-platform' as const },
     { sessionId: undefined },
     { daemonUrl: undefined },
   ])(
@@ -473,6 +474,26 @@ it('never probes the loopback relay on a non-mac platform', async () => {
     await act(async () =>
       slot.querySelector<HTMLButtonElement>('button')!.click(),
     );
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      userAgentData: { platform: 'macOS', mobile: false },
+    });
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <DesktopRelayControl
+            triggerClassName=""
+            portalContainer={slot}
+            showWhenIdle
+          />
+        </I18nProvider>,
+      );
+    });
+    // The platform is a mount-time snapshot, not a fresh browser-global read
+    // on every render: changing it now must not restart loopback probing.
     expect(probe).not.toHaveBeenCalled();
     expect(
       document.querySelector('[data-web-shell-desktop-relay-panel]')

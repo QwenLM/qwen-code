@@ -4,9 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useId, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { FolderOpenIcon } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { isMobilePlatform } from '../utils/platform';
 import { useManagedLocalFilesBridge } from '../local-files/useManagedLocalFilesBridge';
 import type { ManagedFetch } from '../local-files/managed-client-files-bridge';
 import type { ManagedAgentProvider } from './managed/managed-agent-provider';
@@ -17,7 +18,6 @@ import {
 } from './LocalFilesPanel';
 import { requestToast } from './ToastHost';
 import { useWebShellPortalRoot } from '../portalRoot';
-import { isMobilePlatform } from '../utils/platform';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { cn } from '@/lib/utils';
 
@@ -47,6 +47,7 @@ export function ManagedLocalFilesControl({
   // Own the toast dispatch scope so the notice lands in this shell even when
   // focus sits elsewhere (or nowhere) in the host document.
   const toastScope = useWebShellPortalRoot();
+  const mobile = useMemo(() => isMobilePlatform(), []);
 
   const transport = provider.clientFiles?.transport();
   const unavailableFetch = (async () =>
@@ -57,12 +58,10 @@ export function ManagedLocalFilesControl({
     fetch: transport?.fetch ?? unavailableFetch,
   });
 
-  // Mobile browsers have no File System Access picker, so the bridge could only
-  // render a dead entry. The managed surface has no footer override to respect.
-  if (!transport || isMobilePlatform()) return null;
+  if (!transport) return null;
 
   const dotClass = getLocalFilesDotClass(status);
-  const stateDescription = getLocalFilesTooltip(status, t);
+  const stateDescription = getLocalFilesTooltip(status, t, mobile);
 
   const control = (
     <Popover open={open} onOpenChange={setOpen}>

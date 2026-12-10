@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useMemo } from 'react';
 import { useI18n } from '../i18n';
 import { isMobilePlatform } from '../utils/platform';
 import type { LocalFilesBlocker } from '../local-files/capabilities';
@@ -87,19 +88,37 @@ export function getLocalFilesDotClass(status: LocalFilesStatus): string | null {
   }
 }
 
+function isMobileLocalFilesBlocker(
+  status: LocalFilesStatus,
+  mobile: boolean,
+): boolean {
+  return (
+    mobile &&
+    (status.blocker === 'unsupported-browser' ||
+      status.blocker === 'insecure-context')
+  );
+}
+
+function localFilesStatusKey(
+  status: LocalFilesStatus,
+  mobile: boolean,
+): string {
+  if (status.blocker === 'workspace-resolving') {
+    return 'localFiles.status.resolving';
+  }
+  return isMobileLocalFilesBlocker(status, mobile)
+    ? STATUS_KEY.idle
+    : STATUS_KEY[status.phase];
+}
+
 /** Tooltip naming the state (and directory) instead of the static label. */
 export function getLocalFilesTooltip(
   status: LocalFilesStatus,
   t: (key: string) => string,
+  mobile = false,
 ): string {
   const name = status.rootName ? ` (${status.rootName})` : '';
-  // Mirror the panel's transient predicate: a resolving blip is "still
-  // resolving", not the permanent "Unavailable here" the raw phase key names.
-  const statusKey =
-    status.blocker === 'workspace-resolving'
-      ? 'localFiles.status.resolving'
-      : STATUS_KEY[status.phase];
-  return `${t('localFiles.trigger')} — ${t(statusKey)}${name}`;
+  return `${t('localFiles.trigger')} — ${t(localFilesStatusKey(status, mobile))}${name}`;
 }
 
 export interface LocalFilesPanelProps {
@@ -124,8 +143,8 @@ export interface LocalFilesPanelProps {
 }
 
 /**
- * The popover body, kept prop-driven and free of hooks/portals so the phase →
- * affordance mapping is testable without a Radix portal or a daemon provider.
+ * The popover body is prop-driven and portal-free so the phase → affordance
+ * mapping is testable without a Radix portal or a daemon provider.
  */
 export function LocalFilesPanel({
   status,
@@ -150,13 +169,11 @@ export function LocalFilesPanel({
   // The one transient blocker: pairing it with the permanent "Unavailable
   // here" header would assert impossibility next to a promise of progress.
   const resolving = status.blocker === 'workspace-resolving';
+  const mobile = useMemo(() => isMobilePlatform(), []);
   // On a phone neither desktop fix is actionable: there is no File System
   // Access picker in any mobile browser, and an SSH tunnel cannot be run from
   // the phone. Replace the desktop guidance and drop the tunnel affordance.
-  const mobileBlocked =
-    isMobilePlatform() &&
-    (status.blocker === 'unsupported-browser' ||
-      status.blocker === 'insecure-context');
+  const mobileBlocked = isMobileLocalFilesBlocker(status, mobile);
   const connectLabel =
     status.phase === 'needs-gesture'
       ? t('localFiles.reconnect')
@@ -170,9 +187,7 @@ export function LocalFilesPanel({
         {busy || resolving ? <Spinner /> : null}
         <h2 className="text-sm font-medium">{t('localFiles.title')}</h2>
         <span className="ms-auto text-xs text-muted-foreground">
-          {resolving
-            ? t('localFiles.status.resolving')
-            : t(STATUS_KEY[status.phase])}
+          {t(localFilesStatusKey(status, mobile))}
         </span>
       </div>
 

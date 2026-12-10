@@ -27,6 +27,7 @@ import {
   useWorkspaceActions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../i18n';
+import { isMobilePlatform } from '../utils/platform';
 import type { AcpWorkspaceSelector } from '../local-files/bridge-client';
 import {
   useLocalFilesBridge,
@@ -371,10 +372,11 @@ export function LocalFilesControl({
   }, []);
 
   const dotClass = getLocalFilesDotClass(status);
+  const mobile = useMemo(() => isMobilePlatform(), []);
   // The state is colour + a native tooltip, both invisible to assistive tech.
   // Expose it as a description (the accessible name stays the stable trigger
   // label so name-based queries and screen-reader naming are unchanged).
-  const stateDescription = getLocalFilesTooltip(status, t);
+  const stateDescription = getLocalFilesTooltip(status, t, mobile);
   const stateDescriptionId = useId();
 
   const control = (

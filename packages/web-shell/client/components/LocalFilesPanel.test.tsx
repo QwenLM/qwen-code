@@ -9,7 +9,12 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../i18n';
+import {
+  I18nProvider,
+  WEB_SHELL_LANGUAGES,
+  getTranslator,
+  type WebShellLanguage,
+} from '../i18n';
 import type { LocalFilesStatus } from '../local-files/useLocalFilesBridge';
 import {
   LocalFilesPanel,
@@ -568,8 +573,8 @@ describe('LocalFilesPanel mobile platform copy', () => {
   function mountWith(
     status: LocalFilesStatus,
     extra: Partial<LocalFilesPanelProps> = {},
-    language: 'en' | 'zh-CN' = 'en',
-  ): void {
+    language: WebShellLanguage = 'en',
+  ): (nextStatus: LocalFilesStatus) => void {
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -578,13 +583,17 @@ describe('LocalFilesPanel mobile platform copy', () => {
       onDisconnect: vi.fn(),
       onOpenInNewTab: vi.fn(),
     };
-    act(() => {
-      root!.render(
-        <I18nProvider language={language}>
-          <LocalFilesPanel status={status} {...handlers} {...extra} />
-        </I18nProvider>,
-      );
-    });
+    const renderPanel = (nextStatus: LocalFilesStatus) => {
+      act(() => {
+        root!.render(
+          <I18nProvider language={language}>
+            <LocalFilesPanel status={nextStatus} {...handlers} {...extra} />
+          </I18nProvider>,
+        );
+      });
+    };
+    renderPanel(status);
+    return renderPanel;
   }
 
   it('replaces the unsupported-browser guidance on a phone', () => {
@@ -603,6 +612,46 @@ describe('LocalFilesPanel mobile platform copy', () => {
       'zh-CN',
     );
     expect(text()).toContain('移动浏览器无法挂载本地目录');
+  });
+
+  it.each(WEB_SHELL_LANGUAGES)(
+    'uses the existing not-connected state and localized guidance in %s',
+    (language) => {
+      vi.stubGlobal('navigator', IPHONE);
+      const status: LocalFilesStatus = {
+        phase: 'unavailable',
+        blocker: 'unsupported-browser',
+      };
+      const guidance = getTranslator(language)(
+        'localFiles.blocker.mobileUnsupported',
+      );
+      if (language !== 'en') {
+        expect(guidance).not.toBe(
+          getTranslator('en')('localFiles.blocker.mobileUnsupported'),
+        );
+      }
+      mountWith(status, {}, language);
+      expect(text()).toContain(guidance);
+      expect(text()).toContain(
+        getTranslator(language)('localFiles.status.idle'),
+      );
+      expect(text()).not.toContain(
+        getTranslator(language)('localFiles.status.unavailable'),
+      );
+    },
+  );
+
+  it('does not reread navigator when the same panel renders again', () => {
+    vi.stubGlobal('navigator', IPHONE);
+    const status: LocalFilesStatus = {
+      phase: 'unavailable',
+      blocker: 'unsupported-browser',
+    };
+    const rerender = mountWith(status);
+    vi.stubGlobal('navigator', LINUX);
+    rerender(status);
+    expect(text()).toContain('Mobile browsers cannot mount');
+    expect(text()).not.toContain('File System Access API');
   });
 
   it('drops the SSH tunnel affordance and desktop insecure-context copy on a phone', () => {

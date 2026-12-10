@@ -608,6 +608,18 @@ describe('getLocalFilesTooltip', () => {
       ),
     ).toBe('localFiles.trigger — localFiles.status.unavailable');
   });
+  it('matches the panel state for a mobile capability blocker only on mobile', () => {
+    const status = {
+      phase: 'unavailable',
+      blocker: 'unsupported-browser',
+    } as const;
+    expect(getLocalFilesTooltip(status, t, true)).toBe(
+      'localFiles.trigger — localFiles.status.idle',
+    );
+    expect(getLocalFilesTooltip(status, t, false)).toBe(
+      'localFiles.trigger — localFiles.status.unavailable',
+    );
+  });
 });
 
 describe('deriveLocalFilesTunnelCommand (R1-3)', () => {

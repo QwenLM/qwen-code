@@ -42,9 +42,15 @@ non-macOS desktops.
   `DESKTOP_DEFAULT_FOOTER_ITEMS` (the latter filters out `localFiles` and
   `desktopRelay`). The internal `footerItems` memo uses
   `footer?.items ?? (isDesktopShell() ? DESKTOP_DEFAULT_FOOTER_ITEMS : DEFAULT_FOOTER_ITEMS)`.
-- `main.tsx` (the standalone shell) **materializes the default list explicitly**
-  and passes it as `sidebar.footer.items`, so the sidebar's internal fallback is
-  not the path the deployed app takes. Both call sites must share one resolver.
+- `main.tsx` (the standalone shell) **materializes the full default list
+  explicitly** and passes it as `sidebar.footer.items`, so the sidebar's internal
+  fallback is not the path the deployed app takes.
+- The embedded `App` normalizes a missing `footer.items` to the documented
+  `['collapse']` safety net. This intentionally differs from the standalone full
+  list: embedded hosts opt into footer entries, and a partial sidebar
+  configuration must not enable settings, themes, status views, or bridges they
+  did not request. Both default-list construction points need the same platform
+  filtering, while explicit host items retain precedence.
 - `DesktopRelayControl` computes a `blocker` from `window.isSecureContext`, the
   daemon `client_mcp_over_ws` feature, and the workspace route, then polls
   `probeDesktopRelay()` on an interval while the popover is open or a connection is
@@ -81,7 +87,7 @@ Non-goals:
 
 ### 4.1 Platform detection (`utils/platform.ts`, new)
 
-Two pure reads over `navigator`, injectable for tests:
+Two small reads over `navigator`, with tests supplying platform fixtures:
 
 - `isMobilePlatform()`: true for iPhone/iPad/iPod UA, Android UA,
   `userAgentData.mobile === true`, or a Mac-like `platform` with
@@ -91,7 +97,9 @@ Two pure reads over `navigator`, injectable for tests:
   `Macintosh`/`Mac OS X` UA).
 
 Detection keys on the OS/browser, never on layout, so desktop touch laptops and
-narrow windows are unaffected.
+narrow windows are unaffected. Components that need the result during rendering
+capture it once in a memo; platform changes do not silently alter an already
+mounted panel or restart a relay probe on an unrelated rerender.
 
 ### 4.2 One default-footer resolver (`footerDefaults.ts`)
 
@@ -102,22 +110,29 @@ ceiling (the ratchet only lets ceilings go down and tells oversized files to
 extract helpers). The sidebar re-exports all three names so its public surface is
 unchanged.
 
-`resolveDefaultFooterItems()`:
+`resolveDefaultFooterItems()` filters its supplied default list: the standalone
+shell and a directly mounted sidebar supply the full list, while embedded `App`
+normalization supplies only `['collapse']`. In either case the desktop shell
+loses both bridges, mobile loses Local files, and non-macOS platforms lose Use
+this computer. Filtering never adds entries to the smaller embedded default.
 
-- desktop shell → `DESKTOP_DEFAULT_FOOTER_ITEMS` (unchanged);
-- otherwise `DEFAULT_FOOTER_ITEMS` minus `localFiles` when `isMobilePlatform()`,
-  minus `desktopRelay` when `!isDesktopMacPlatform()`.
+An explicit `footer.items` from a host bypasses this resolver and still wins,
+exactly as today. `footerDefaults.ts` imports the footer-item type from the
+sidebar as a type-only import, so there is no runtime import cycle.
 
-Use it in both the sidebar `footerItems` memo fallback and `main.tsx`. An explicit
-`footer.items` from a host still wins, exactly as today. `footerDefaults.ts`
-imports the footer-item type from the sidebar as a type-only import, so there is
-no runtime import cycle.
+### 4.3 Managed local files keep capability gating
 
-### 4.3 Managed local files (`ManagedLocalFilesControl.tsx`)
+The Managed control plane relay changes transport, not directory authorization:
+its browser hook still calls `pickDirectoryHandle` and uses the shared
+`showDirectoryPicker` capability probe. The existing Managed design likewise
+requires an explicit directory pick and identifies Safari's missing File System
+Access support as a blocker.
 
-Return `null` on `isMobilePlatform()` (after the existing hooks, alongside the
-`!transport` guard). The managed surface has no footer override, so the mobile
-withhold is unconditional there.
+The Managed entry therefore stays present rather than disappearing solely from
+an OS classification. On a mobile browser without the picker, the shared panel
+reports the actual `unsupported-browser` capability blocker with the mobile
+recovery copy and offers no connection action. Desktop Chromium behavior and the
+transport-availability guard remain unchanged.
 
 ### 4.4 Desktop relay unsupported-platform blocker (`DesktopRelayControl.tsx`)
 
@@ -138,8 +153,11 @@ When `isMobilePlatform()` and the blocker is `unsupported-browser` or
 ("mobile browsers cannot mount a local directory; use a desktop computer with
 Chrome or Edge") instead of the desktop guidance, and suppress the SSH-tunnel copy
 button (not actionable on a phone). Other blockers keep their existing copy. The
-key is added to EN and all four non-EN locales; the derived parity test covers it
-automatically.
+mobile state reuses the existing **Not connected** label rather than presenting
+the permanent **Unavailable here** state above advice to continue on desktop; no
+new session phase or parallel label is introduced. The key is added to EN and
+all four non-EN locales. The platform result is memoized with the other new
+render-time reads.
 
 ## 5. Files affected
 
@@ -147,22 +165,30 @@ automatically.
 - `packages/web-shell/client/components/sidebar/footerDefaults.ts` (new)
 - `packages/web-shell/client/components/sidebar/WebShellSidebar.tsx`
 - `packages/web-shell/client/main.tsx`
+- `packages/web-shell/client/App.tsx` (embedded normalization)
 - `packages/web-shell/client/components/ManagedLocalFilesControl.tsx`
 - `packages/web-shell/client/components/DesktopRelayControl.tsx`
+- `packages/web-shell/client/components/LocalFilesControl.tsx`
 - `packages/web-shell/client/components/LocalFilesPanel.tsx`
 - `packages/web-shell/client/i18n.tsx`, `i18n-zh-cn.ts`, `i18n-zh-tw.ts`,
   `i18n-ru-part3.ts`, `i18n/ar-interactive.ts`
-- Tests: `WebShellSidebar.local-files-footer.test.tsx`,
-  `DesktopRelayPanel.test.tsx`, `LocalFilesPanel.test.tsx`
+- Tests: `App.custom-sidebar.test.tsx`,
+  `WebShellSidebar.local-files-footer.test.tsx`,
+  `DesktopRelayPanel.test.tsx`, `LocalFilesControl.test.tsx`,
+  `LocalFilesPanel.test.tsx`, `ManagedLocalFilesControl.test.tsx`
 
 ## 6. Verification
 
 Deterministic vitest gates with a stubbed `navigator` cover detection, the default
 resolver across mac desktop / non-mac desktop / mobile / desktop shell / explicit
-override, the relay blocker and no-probe behavior, and the mobile local-files copy.
-Existing desktop-relay control tests stub a macOS desktop so their probe assertions
-stay meaningful. Browser-level behavior is exercised by the existing mobile
-Playwright specs; a real iPhone check is manual (see the E2E test plan).
+override, the relay blocker and no-probe behavior, and mobile copy in all five
+shipped locales. An integration test through embedded `App` covers the
+collapse-only default and explicit-entry precedence rather than merely calling
+the resolver. Repeated-render fixtures pin the memoized platform snapshots, and
+the Managed control covers its mobile capability-blocker path. Existing
+desktop-relay control tests stub a macOS desktop so their probe assertions stay
+meaningful. Real-browser verification still requires the standalone and embedded
+harnesses; physical iPhone, macOS, and Windows checks remain manual.
 
 ## 7. Open questions
 
