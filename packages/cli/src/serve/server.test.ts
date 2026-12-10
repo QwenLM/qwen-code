@@ -895,6 +895,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'unstable_session_resume',
   'session_list',
   'session_last_user_prompt_sort',
+  'session_recency_sort',
   'session_catalog_batch',
   'session_info',
   'session_source_metadata',

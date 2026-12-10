@@ -312,6 +312,176 @@ describe('merged session catalog pagination', () => {
     },
   );
 
+  it.each([undefined, 'organized'] as const)(
+    'sorts and pages by persisted recency independently of activity (%s)',
+    async (view) => {
+      for (let index = 0; index < 4; index++) await persist(summary(index));
+      const times = [4, 1, 3, 2];
+      const read = vi
+        .spyOn(SessionService.prototype, 'getSessionRecencyAt')
+        .mockImplementation(
+          async (id) => summary(times[Number(id.slice(-1))]!).createdAt,
+        );
+      const { bridge } = bridgeFor([
+        { ...summary(1), updatedAt: summary(20).createdAt },
+      ]);
+      const options = {
+        size: 2,
+        sortBy: 'recencyAt' as const,
+        ...(view ? { view } : {}),
+      };
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        options,
+        { runtimeBaseDir, paginateMerged: true },
+      );
+      expect(first.sessions.map((row) => row.sessionId)).toEqual([
+        summary(0).sessionId,
+        summary(2).sessionId,
+      ]);
+      expect(read).toHaveBeenCalledTimes(4);
+      const second = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { ...options, cursor: first.nextCursor },
+        { runtimeBaseDir, paginateMerged: true },
+      );
+      expect(second.sessions.map((row) => row.sessionId)).toEqual([
+        summary(3).sessionId,
+        summary(1).sessionId,
+      ]);
+      await expect(
+        listWorkspaceSessionsForResponse(
+          bridge,
+          workspaceCwd,
+          { ...options, sortBy: 'updatedAt', cursor: first.nextCursor },
+          { runtimeBaseDir, paginateMerged: true },
+        ),
+      ).rejects.toThrow();
+      const defaultPage = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { size: 4 },
+        { runtimeBaseDir, paginateMerged: true },
+      );
+      expect(defaultPage.sessions[0]?.sessionId).toBe(summary(1).sessionId);
+    },
+  );
+
+  it.each([undefined, 'organized'] as const)(
+    'does not repeat a recency-promoted row after its live instance closes (%s)',
+    async (view) => {
+      for (let index = 0; index < 4; index++) await persist(summary(index));
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionRecencyAt',
+      ).mockImplementation(
+        async (id) => summary(Number(id.slice(-1))).createdAt,
+      );
+      const { bridge, list } = bridgeFor([
+        { ...summary(0), recencyAt: summary(10).createdAt },
+      ]);
+      const options = {
+        size: 2,
+        sortBy: 'recencyAt' as const,
+        ...(view ? { view } : {}),
+      };
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        options,
+        { runtimeBaseDir, paginateMerged: true },
+      );
+      expect(first.sessions.map((row) => row.sessionId)).toEqual(
+        [0, 3].map((index) => summary(index).sessionId),
+      );
+      list.mockReturnValue([]);
+      const second = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { ...options, cursor: first.nextCursor },
+        { runtimeBaseDir, paginateMerged: true },
+      );
+      expect(second.sessions.map((row) => row.sessionId)).toEqual(
+        [2, 1].map((index) => summary(index).sessionId),
+      );
+      expect(second.nextCursor).toBeUndefined();
+    },
+  );
+
+  it('keeps recency across internal transcript writes and a cold catalog reload', async () => {
+    const session = summary(1);
+    await persist(session);
+    const { bridge } = bridgeFor([]);
+    const options = { size: 10, sortBy: 'recencyAt' as const };
+    const first = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      options,
+      { runtimeBaseDir },
+    );
+    const file = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+      `${session.sessionId}.jsonl`,
+    );
+    await fs.appendFile(
+      file,
+      JSON.stringify({
+        type: 'system',
+        subtype: 'turn_attempt',
+        sessionId: session.sessionId,
+        timestamp: summary(30).createdAt,
+      }) + '\n',
+    );
+    await fs.utimes(
+      file,
+      new Date(summary(30).createdAt),
+      new Date(summary(30).createdAt),
+    );
+    clearPersistedSessionListCacheForTest();
+    const second = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      options,
+      { runtimeBaseDir },
+    );
+    expect(first.sessions[0]?.recencyAt).toBe(session.createdAt);
+    expect(second.sessions[0]?.recencyAt).toBe(session.createdAt);
+    expect(second.sessions[0]?.updatedAt).not.toBe(
+      first.sessions[0]?.updatedAt,
+    );
+  });
+
+  it('uses live recency for ordering and forbids writes on read-only runtimes', async () => {
+    const rows = [summary(1), summary(2)];
+    await Promise.all(rows.map((row) => persist(row)));
+    const read = vi
+      .spyOn(SessionService.prototype, 'getSessionRecencyAt')
+      .mockImplementation(
+        async (id) => rows.find((row) => row.sessionId === id)?.createdAt,
+      );
+    const { bridge } = bridgeFor([
+      { ...rows[0]!, recencyAt: summary(10).createdAt },
+    ]);
+    const page = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { sortBy: 'recencyAt' },
+      { runtimeBaseDir, allowSidecarWrite: false },
+    );
+    expect(page.sessions[0]?.sessionId).toBe(rows[0]!.sessionId);
+    expect(page.sessions[0]?.recencyAt).toBe(summary(10).createdAt);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(
+      read.mock.calls.every(
+        ([, state, options]) =>
+          state === 'active' && options?.allowSidecarWrite === false,
+      ),
+    ).toBe(true);
+  });
+
   it('keeps prompt-time reads O(1) above the legacy 256 MiB limit', async () => {
     const session = summary(0);
     await persist(session);
@@ -416,7 +586,10 @@ describe('merged session catalog pagination', () => {
     expect(page.sessions[0]?.sessionId).toBe(summary(0).sessionId);
     expect(page.sessions[0]?.lastUserPromptAt).toBe(summary(0).createdAt);
     expect(page.sessions[0]?.updatedAt).toBe(summary(10).createdAt);
-    expect(read.mock.calls).toEqual([[summary(0).sessionId, 'active']]);
+    expect(read.mock.calls).toEqual([
+      [summary(0).sessionId, 'active'],
+      [summary(0).sessionId, 'active', { allowSidecarWrite: true }],
+    ]);
   });
 
   it('rejects a cross-sort cursor before reading any transcript', async () => {
@@ -2449,7 +2622,15 @@ describe('worktree sidecar enrichment (R3-1)', () => {
         { runtimeBaseDir },
       );
       expect(first.sessions.map((s) => s.sessionId)).toEqual([idB, idA]);
-      expect(promptSpy).toHaveBeenCalledTimes(2);
+      expect(promptSpy).toHaveBeenCalledTimes(4);
+      for (const id of [idA, idB]) {
+        expect(promptSpy).toHaveBeenCalledWith(id, 'active', {
+          preferCache: true,
+        });
+        expect(promptSpy).toHaveBeenCalledWith(id, 'active', {
+          allowSidecarWrite: true,
+        });
+      }
 
       // Warm repeat must not call getLastUserPromptAt again for cold sessions.
       promptSpy.mockClear();
