@@ -1153,6 +1153,10 @@
   display: none;
 }
 
+/* `:has()` is inside the Web Shell's browser floor: the embedded library build
+   already requires native CSS `@scope` (Chrome/Edge 118+, Safari 17.4+,
+   Firefox 146+), newer than `:has()` (Chrome 105+, Safari 15.4+, Firefox 121+).
+   See docs/design/web-shell/web-shell-native-at-scope.md. */
 .composerStatusRow {
   display: flex;
   flex-wrap: wrap;
@@ -1171,6 +1175,16 @@
 }
 
 .composerStatusRow > [data-web-shell-streaming-status] {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Both idle children keep `flex-shrink: 0` for their block-level uses, so as
+   flex items their base size is max-content and they cannot wrap without this
+   clamp. Scoped to the row because `.composerActionTip` is also a block child
+   for the runtime-stopped and standalone-directory states. */
+.composerStatusRow > .composerActionTip,
+.composerStatusRow > .escClearStatus {
   min-width: 0;
   max-width: 100%;
 }

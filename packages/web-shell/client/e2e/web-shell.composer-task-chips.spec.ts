@@ -89,11 +89,13 @@ async function openSession(
     ...laterTurns,
     turnCompleteEvent('review', { id: 30 }),
   ],
+  scenarioOverrides: Parameters<typeof createWebShellDaemonScenario>[0] = {},
 ) {
   const scenario = createWebShellDaemonScenario({
     supportedCommands: { workflowsEnabled: true, savedWorkflows: [] },
     workflowTasks: tasks,
     events,
+    ...scenarioOverrides,
   });
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
@@ -103,6 +105,9 @@ async function openSession(
       `/session/${scenario.sessionId}/tasks`,
     ),
   );
+  // Callers that only need the seeded page ignore this promise; without a
+  // handler it rejects with "Test ended" and fails a test that never awaited it.
+  void tasksPolled.catch(() => {});
   await page.goto(`/session/${scenario.sessionId}?theme=dark`);
   await daemon.sse.waitForConnection(scenario.sessionId);
   await daemon.sendEvent(
@@ -1027,6 +1032,32 @@ test('a finished workflow leaves no chip behind', async ({
   await expect(page.getByTestId('composer-task-chips')).toHaveCount(0);
 });
 
+/** One-shot geometry of the shared composer status row and its children. */
+function snapshotRowGeometry(page: Page) {
+  return page.evaluate(() => {
+    const box = (selector: string) => {
+      const element = document.querySelector(selector);
+      if (!element) return null;
+      const rect = element.getBoundingClientRect();
+      return {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+      };
+    };
+    return {
+      row: box('[data-web-shell-composer-status-row]'),
+      stream: box('[data-web-shell-streaming-status]'),
+      chips: box('[data-testid="composer-task-chips"]'),
+      list: box('[data-testid="composer-task-list"]'),
+      docOverflow:
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    };
+  });
+}
+
 test('streaming status and background shell chips share a single row on wide viewports and wrap cleanly on narrow viewports', async ({
   page,
 }, testInfo) => {
@@ -1058,58 +1089,52 @@ test('streaming status and background shell chips share a single row on wide vie
     ),
     turnCompleteEvent('shell-setup', { id: 3 }),
   ];
-  const scenario = createWebShellDaemonScenario({
-    workflowTasks: [firstShell],
+  const { daemon, scenario } = await openSession(
+    page,
+    testInfo,
+    [firstShell],
     events,
-  });
-  const daemon = await installMockDaemon(page, scenario, {
-    baseURL: String(testInfo.project.use.baseURL),
-  });
-  await page.goto(`/session/${scenario.sessionId}?theme=dark`);
-  await daemon.sse.waitForConnection(scenario.sessionId);
-  await daemon.sendEvent(
-    replayCompleteEvent({
-      sessionId: scenario.sessionId,
-      replayedCount: events.length,
-    }),
   );
 
-  const statusRow = page.getByTestId('composer-status-row');
   const streaming = page.locator('[data-web-shell-streaming-status]');
   const chips = page.getByTestId('composer-task-chips');
   const shellChip = chips.getByRole('button', { name: '1 shell' });
   await expect(shellChip).toBeVisible();
   await expect(streaming).toHaveCount(0);
-  const idleBeforeStreamBox = await chips.boundingBox();
-  expect(idleBeforeStreamBox).not.toBeNull();
+  const idleBeforeStream = await snapshotRowGeometry(page);
+  expect(idleBeforeStream.chips).not.toBeNull();
 
-  // Start streaming: StreamingStatus and the shell chip share a single row and
-  // the chip stays anchored horizontally without shifting under the pointer.
+  // Streaming lapses after a few seconds of silence, so every geometry read is
+  // one evaluate right after re-arming the turn instead of a chain of locator
+  // round trips that can outlive the streaming window under parallel load.
   let nextEventId = 4;
-  const keepStreaming = (text: string) =>
-    daemon.sendEvent(
+  const armedSnapshot = async (text: string) => {
+    await daemon.sendEvent(
       assistantTextEvent(text, {
         id: nextEventId++,
         sessionId: scenario.sessionId,
       }),
     );
-  await keepStreaming('Streaming while a background shell runs...');
-  await expect(streaming).toBeVisible();
+    await expect(streaming).toBeVisible();
+    return snapshotRowGeometry(page);
+  };
 
-  const [rowBox, streamBox, chipsBox] = await Promise.all([
-    statusRow.boundingBox(),
-    streaming.boundingBox(),
-    chips.boundingBox(),
-  ]);
-  expect(rowBox).not.toBeNull();
-  expect(streamBox).not.toBeNull();
-  expect(chipsBox).not.toBeNull();
+  // Streaming status and the shell chip share a single row, and the chip stays
+  // anchored horizontally when the status line mounts beside it.
+  const wide = await armedSnapshot(
+    'Streaming while a background shell runs...',
+  );
+  expect(wide.row).not.toBeNull();
+  expect(wide.stream).not.toBeNull();
+  expect(wide.chips).not.toBeNull();
   // Both sit on the same horizontal line (single row, ~26-30px tall) instead
   // of stacking into two rows (~60px+).
-  expect(Math.abs(streamBox!.y - chipsBox!.y)).toBeLessThanOrEqual(4);
-  expect(chipsBox!.x).toBeGreaterThan(streamBox!.x + streamBox!.width);
-  expect(rowBox!.height).toBeLessThanOrEqual(36);
-  expect(Math.abs(chipsBox!.x - idleBeforeStreamBox!.x)).toBeLessThanOrEqual(2);
+  expect(Math.abs(wide.stream!.y - wide.chips!.y)).toBeLessThanOrEqual(4);
+  expect(wide.chips!.x).toBeGreaterThan(wide.stream!.x + wide.stream!.width);
+  expect(wide.row!.height).toBeLessThanOrEqual(36);
+  expect(
+    Math.abs(wide.chips!.x - idleBeforeStream.chips!.x),
+  ).toBeLessThanOrEqual(2);
   await testInfo.attach('wide-single-row', {
     body: await page.screenshot(),
     contentType: 'image/png',
@@ -1120,59 +1145,42 @@ test('streaming status and background shell chips share a single row on wide vie
   scenario.workflowTasks = [firstShell, secondShell];
   const multiShellChip = chips.getByRole('button', { name: '2 shells' });
   await expect(multiShellChip).toBeVisible();
-  await keepStreaming(' Checking both shells...');
-  await expect(streaming).toBeVisible();
-  const chipBeforeOpen = await multiShellChip.boundingBox();
-  expect(chipBeforeOpen).not.toBeNull();
+  const beforeOpen = await armedSnapshot(' Checking both shells...');
+  expect(beforeOpen.chips).not.toBeNull();
 
   await multiShellChip.click();
-  const list = page.getByTestId('composer-task-list');
-  await expect(list).toBeVisible();
-  const [listBox, streamWhileOpen, chipWhileOpen] = await Promise.all([
-    list.boundingBox(),
-    streaming.boundingBox(),
-    multiShellChip.boundingBox(),
-  ]);
-  expect(listBox).not.toBeNull();
-  expect(streamWhileOpen).not.toBeNull();
-  expect(chipWhileOpen).not.toBeNull();
-  expect(listBox!.y + listBox!.height).toBeLessThanOrEqual(
-    streamWhileOpen!.y + 1,
+  await expect(page.getByTestId('composer-task-list')).toBeVisible();
+  const opened = await armedSnapshot(' Both shells still running.');
+  expect(opened.list).not.toBeNull();
+  expect(opened.stream).not.toBeNull();
+  expect(opened.chips).not.toBeNull();
+  expect(opened.list!.y + opened.list!.height).toBeLessThanOrEqual(
+    opened.stream!.y + 1,
   );
-  expect(Math.abs(streamWhileOpen!.y - chipWhileOpen!.y)).toBeLessThanOrEqual(
-    4,
+  expect(Math.abs(opened.stream!.y - opened.chips!.y)).toBeLessThanOrEqual(4);
+  expect(Math.abs(opened.chips!.x - beforeOpen.chips!.x)).toBeLessThanOrEqual(
+    2,
   );
-  expect(Math.abs(chipWhileOpen!.x - chipBeforeOpen!.x)).toBeLessThanOrEqual(2);
   await testInfo.attach('wide-expanded-list', {
     body: await page.screenshot(),
     contentType: 'image/png',
   });
 
   await multiShellChip.click();
-  await expect(list).toHaveCount(0);
+  await expect(page.getByTestId('composer-task-list')).toHaveCount(0);
 
   // On narrow viewports where both cannot fit on one line, chips wrap onto a
   // second row cleanly without horizontal overflow.
   scenario.workflowTasks = [firstShell, secondShell, workflowTask()];
   await expect(chips.getByRole('button', { name: '1 workflow' })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
-  await keepStreaming(' Still running on narrow viewport...');
-  await expect(streaming).toBeVisible();
-  const [narrowStreamBox, narrowChipsBox] = await Promise.all([
-    streaming.boundingBox(),
-    chips.boundingBox(),
-  ]);
-  expect(narrowStreamBox).not.toBeNull();
-  expect(narrowChipsBox).not.toBeNull();
-  expect(narrowChipsBox!.y).toBeGreaterThanOrEqual(
-    narrowStreamBox!.y + narrowStreamBox!.height,
+  const narrow = await armedSnapshot(' Still running on narrow viewport...');
+  expect(narrow.stream).not.toBeNull();
+  expect(narrow.chips).not.toBeNull();
+  expect(narrow.chips!.y).toBeGreaterThanOrEqual(
+    narrow.stream!.y + narrow.stream!.height,
   );
-  const overflow = await page.evaluate(
-    () =>
-      document.documentElement.scrollWidth -
-      document.documentElement.clientWidth,
-  );
-  expect(overflow).toBeLessThanOrEqual(0);
+  expect(narrow.docOverflow).toBeLessThanOrEqual(0);
   await testInfo.attach('narrow-wrapped', {
     body: await page.screenshot(),
     contentType: 'image/png',
@@ -1181,17 +1189,12 @@ test('streaming status and background shell chips share a single row on wide vie
   // Once the turn finishes (idle), the chips keep their inline-end anchor so
   // ending a turn never shifts a chip horizontally under the user's pointer.
   await page.setViewportSize({ width: 1280, height: 820 });
-  await keepStreaming(' Wrapping up.');
-  await expect(streaming).toBeVisible();
-  const [restoredStreamBox, chipsBeforeIdle] = await Promise.all([
-    streaming.boundingBox(),
-    chips.boundingBox(),
-  ]);
-  expect(restoredStreamBox).not.toBeNull();
-  expect(chipsBeforeIdle).not.toBeNull();
-  expect(
-    Math.abs(restoredStreamBox!.y - chipsBeforeIdle!.y),
-  ).toBeLessThanOrEqual(4);
+  const restored = await armedSnapshot(' Wrapping up.');
+  expect(restored.stream).not.toBeNull();
+  expect(restored.chips).not.toBeNull();
+  expect(Math.abs(restored.stream!.y - restored.chips!.y)).toBeLessThanOrEqual(
+    4,
+  );
   await daemon.sendEvent(
     turnCompleteEvent('row-test', {
       id: nextEventId++,
@@ -1199,7 +1202,122 @@ test('streaming status and background shell chips share a single row on wide vie
     }),
   );
   await expect(streaming).toHaveCount(0);
-  const idleChipsBox = await chips.boundingBox();
-  expect(idleChipsBox).not.toBeNull();
-  expect(Math.abs(idleChipsBox!.x - chipsBeforeIdle!.x)).toBeLessThanOrEqual(2);
+  const idleAfter = await snapshotRowGeometry(page);
+  expect(idleAfter.chips).not.toBeNull();
+  expect(Math.abs(idleAfter.chips!.x - restored.chips!.x)).toBeLessThanOrEqual(
+    2,
+  );
+});
+
+interface IdleChildOverhang {
+  childOverhang: number;
+  buttonOverhang: number;
+  childHeight: number;
+  docOverflow: number;
+}
+
+/**
+ * Overhang of an idle status child past the composer's inline-end edge. The
+ * composer clips its overflow, so `documentElement.scrollWidth` stays flat and
+ * only this row-relative measurement sees a child that can no longer wrap.
+ */
+function measureIdleChildOverhang(
+  childSelector: string,
+): IdleChildOverhang | null {
+  const editor = document.querySelector('[data-web-shell-composer-editor]');
+  const composer = editor?.closest('[class*="container"]');
+  const child = document.querySelector(childSelector);
+  if (!composer || !child) return null;
+  const composerRight = composer.getBoundingClientRect().right;
+  const childBox = child.getBoundingClientRect();
+  const button = child.querySelector('button');
+  const buttonRight = button
+    ? button.getBoundingClientRect().right
+    : childBox.right;
+  return {
+    childOverhang: +(childBox.right - composerRight).toFixed(1),
+    buttonOverhang: +(buttonRight - composerRight).toFixed(1),
+    childHeight: +childBox.height.toFixed(1),
+    docOverflow:
+      document.documentElement.scrollWidth -
+      document.documentElement.clientWidth,
+  };
+}
+
+const GENERATION_FEATURES = [
+  'session_events',
+  'permission_vote',
+  'session_permission_vote',
+  'session_scope_override',
+  'session_source_metadata',
+  'session_btw_stream',
+  'session_generation',
+  'workspace_settings',
+  'workspace_voice',
+];
+
+const suggestionEvents: DaemonEvent[] = [
+  userTextEvent('Review the billing exporter and summarise the risks.', {
+    id: 1,
+  }),
+  assistantTextEvent('The exporter looks fine; two risks noted.', { id: 2 }),
+  turnCompleteEvent('suggestion-setup', { id: 3 }),
+];
+
+test('the new-session suggestion tip wraps inside the composer on a narrow viewport', async ({
+  page,
+}, testInfo) => {
+  await openSession(page, testInfo, [], suggestionEvents, {
+    generationAnswer: '{"suggestion":"new_session","confidence":0.95}',
+    capabilities: { features: GENERATION_FEATURES },
+  });
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.locator('[data-web-shell-composer-editor]').first().click();
+  await page.keyboard.type('start a new design doc for the billing export');
+  await expect(page.getByTestId('new-session-suggestion')).toBeVisible({
+    timeout: 15_000,
+  });
+
+  const measured = await page.evaluate(
+    measureIdleChildOverhang,
+    '[data-testid="new-session-suggestion"]',
+  );
+  expect(measured).not.toBeNull();
+  expect(measured!.childOverhang).toBeLessThanOrEqual(0);
+  expect(measured!.buttonOverhang).toBeLessThanOrEqual(0);
+  expect(measured!.docOverflow).toBeLessThanOrEqual(0);
+  // Wrapping (rather than clipping) is what keeps the action button reachable.
+  expect(measured!.childHeight).toBeGreaterThan(30);
+  await testInfo.attach('narrow-suggestion-tip', {
+    body: await page.screenshot(),
+    contentType: 'image/png',
+  });
+});
+
+test('the Esc-clear hint wraps inside the composer on a narrow viewport in a longer locale', async ({
+  page,
+}, testInfo) => {
+  await page.addInitScript(() => {
+    window.localStorage.setItem('qwen-code-web-shell-language', 'ru');
+  });
+  await openSession(page, testInfo, [], suggestionEvents);
+  await page.setViewportSize({ width: 280, height: 800 });
+  await page.locator('[data-web-shell-composer-editor]').first().click();
+  await page.keyboard.type('some draft text');
+  // The hint is armed for 500ms, so measure in the round trip right after Esc.
+  // A second Esc inside that window clears the draft instead, so a retry waits
+  // for the arm to reset before pressing again.
+  let measured: IdleChildOverhang | null = null;
+  for (let attempt = 0; attempt < 3 && measured === null; attempt += 1) {
+    if (attempt > 0) await page.waitForTimeout(600);
+    await page.keyboard.press('Escape');
+    measured = await page.evaluate(
+      measureIdleChildOverhang,
+      '[class*="escClearStatus"]',
+    );
+  }
+  expect(measured).not.toBeNull();
+  expect(measured!.childOverhang).toBeLessThanOrEqual(0);
+  expect(measured!.docOverflow).toBeLessThanOrEqual(0);
+  expect(measured!.childHeight).toBeGreaterThan(30);
 });

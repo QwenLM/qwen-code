@@ -58,7 +58,13 @@ export interface ComposerTaskChipsProps {
   activeScheduledCount?: number;
   /** Opens the environment panel's scheduled-tasks section. */
   onOpenScheduledTasks?: () => void;
-  /** Optional full-width slot above a shared status row for the expanded list. */
+  /**
+   * Optional full-width slot above a shared status row for the expanded list.
+   * The slot must be mounted before the chips render: while `current` is null
+   * the list falls back to rendering inside the chip root, which is also the
+   * only case where it omits `data-web-shell-composer-task-chips` (inside the
+   * root, ancestor queries already find that attribute).
+   */
   listContainerRef?: RefObject<HTMLElement | null>;
 }
 

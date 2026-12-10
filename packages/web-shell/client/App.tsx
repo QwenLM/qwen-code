@@ -30444,6 +30444,7 @@ export function App({
                         />
                         <div
                           className={styles.composerStatusRow}
+                          data-web-shell-composer-status-row=""
                           data-testid="composer-status-row"
                         >
                           {streamingState !== 'idle' ||
