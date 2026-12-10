@@ -14,8 +14,10 @@ import {
   isCommandHookArgs,
   isNonBlankHookCommand,
   onFailureNoEffectReason,
+  withIf,
   withOnFailure,
 } from './types.js';
+import { hookIfProblem } from './hook-if-condition.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { stripAnsiAndControl } from '../utils/textUtils.js';
 
@@ -49,8 +51,17 @@ export function hookRegistryIdentity(
   config: HookConfig,
   eventName?: HookEventName,
 ): string {
+  if (config.type === HookType.Command && isCommandHookArgs(config.args)) {
+    return getHookKey(config, eventName);
+  }
+  return withIf(config, hookIdentityWithoutIf(config, eventName));
+}
+
+function hookIdentityWithoutIf(
+  config: HookConfig,
+  eventName?: HookEventName,
+): string {
   if (config.type === HookType.Command) {
-    if (isCommandHookArgs(config.args)) return getHookKey(config, eventName);
     const key = config.name || config.command || 'unknown-command';
     return eventName === undefined
       ? key
@@ -540,9 +551,23 @@ export class HookRegistry {
       );
     }
 
+    const ifProblem =
+      config.type === HookType.Function
+        ? undefined
+        : hookIfProblem(raw['if'], eventName);
+    if (ifProblem === 'invalid') {
+      this.warn(
+        `${where} has an "if" that is not a permission rule such as "Bash(git *)"; ignored.`,
+      );
+    }
+    if (ifProblem === 'event') {
+      this.warn(
+        `${where} sets "if", which is only evaluated on tool events; this hook never runs.`,
+      );
+    }
+
     const ignored = Object.entries({
       asyncRewake: false,
-      if: '',
       once: false,
     })
       .filter(

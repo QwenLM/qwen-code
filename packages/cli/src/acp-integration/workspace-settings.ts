@@ -124,7 +124,7 @@ export function isDaemonOwnWorkspace(daemonRoot: string, dir: string): boolean {
   const target = canonicalWorkspacePath(dir);
   if (target === root) return true;
   const rel = path.relative(root, target);
-  if (!rel || !isContainedRelative(rel)) {
+  if (!isContainedRelative(rel)) {
     return false;
   }
   let cursor = root;
