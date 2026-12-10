@@ -302,4 +302,58 @@ describe('useDaemonOverloadPause', () => {
     expect(view.result.current.paused).toBe(false);
     expect(view.result.current.pollOverloaded).toBe(false);
   });
+
+  it('surfaces runtime.diskSpace from the same summary poll and clears it on error, disable, or disabled snapshot', async () => {
+    const diskSpace = {
+      enabled: true,
+      level: 'warning' as const,
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [],
+    };
+    loadDaemonStatus.mockResolvedValue({
+      runtime: {
+        loadAdmission: {
+          enabled: true,
+          overloaded: false,
+          reason: null,
+          loadRatio: 0.2,
+          eventLoopLagP99Ms: 10,
+          sampledAtMs: 1_000,
+        },
+        diskSpace,
+      },
+    } as unknown as DaemonStatusReport);
+
+    let enabled = true;
+    const onRefusalExpired = vi.fn();
+    const view = renderHook(() =>
+      useDaemonOverloadPause({ enabled, refusal: null, onRefusalExpired }),
+    );
+    await flush();
+    expect(view.result.current.paused).toBe(false);
+    expect(view.result.current.diskSpace).toEqual(diskSpace);
+
+    // Disabled hides stale disk alerts immediately.
+    enabled = false;
+    view.rerender();
+    expect(view.result.current.diskSpace).toBeUndefined();
+
+    // Poll error clears stale disk alerts rather than reviving cached data.
+    enabled = true;
+    loadDaemonStatus.mockRejectedValueOnce(new Error('network down'));
+    view.rerender();
+    await flush();
+    expect(view.result.current.diskSpace).toBeUndefined();
+
+    // Disabled disk snapshot from daemon is treated as inactive.
+    loadDaemonStatus.mockResolvedValueOnce({
+      runtime: {
+        diskSpace: { ...diskSpace, enabled: false },
+      },
+    } as unknown as DaemonStatusReport);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(OVERLOAD_POLL_INTERVAL_MS);
+    });
+    expect(view.result.current.diskSpace).toBeUndefined();
+  });
 });
