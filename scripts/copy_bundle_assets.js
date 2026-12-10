@@ -525,11 +525,19 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   console.log('Copying vendor directory...');
   if (existsSync(coreVendorDir)) {
     const destVendorDir = join(distDir, 'vendor');
+    const vendorHelperBuildEntries = new Set([
+      'src',
+      'target',
+      'Cargo.toml',
+      'Cargo.lock',
+      '.gitignore',
+    ]);
     copyRecursiveSync(coreVendorDir, destVendorDir, {
-      // Source trees under vendor/<helper>/src (session-scan, landlock-run)
-      // are build inputs for the committed helper binaries, not runtime assets.
+      // Source trees and Cargo manifests/build outputs under vendor/<helper>/
+      // (session-scan, landlock-run) are build inputs, not runtime assets.
       skipEntry: (entry, sourcePath) =>
-        entry === 'src' && dirname(dirname(sourcePath)) === coreVendorDir,
+        vendorHelperBuildEntries.has(entry) &&
+        dirname(dirname(sourcePath)) === coreVendorDir,
     });
     console.log('Copied vendor directory to dist/');
   } else {

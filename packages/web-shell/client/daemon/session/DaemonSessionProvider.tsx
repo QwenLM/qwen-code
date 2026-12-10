@@ -67,12 +67,11 @@ import {
   clearSessionEventStream,
   createInFlightSessionGuard,
   createSessionEventStreamControls,
-  createSessionPageHideState,
   detachDaemonSessionBestEffort,
-  useSessionPageHideRelease,
+  isReconnectSuperseded,
+  useSessionPageHideTeardown,
   waitForSessionEventStreamReconnect,
   type SessionEventStreamHandle,
-  type SessionPageHideState,
 } from './session-event-stream.js';
 import {
   advanceSessionRecoveryGeneration,
@@ -1499,12 +1498,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   // Aborts the reconnect backoff wait so a caller can force an immediate SSE
   // rebuild (e.g. a prompt submitted while the stream is down).
   const reconnectAbortRef = useRef<AbortController | undefined>(undefined);
-  const teardownRef = useRef<SessionPageHideState>(
-    createSessionPageHideState(resolvedBaseUrl, resolvedToken),
-  );
-  useSessionPageHideRelease({
+  const teardownRef = useSessionPageHideTeardown({
     sessionRef,
-    teardownRef,
     eventStreamRef,
     reconnectAbortRef,
     pendingSessionLoadRef,
@@ -5479,9 +5474,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           abort.signal,
           reconnectAbortRef,
         );
-        if (disposed || abort.signal.aborted || manualSessionClearRef.current) {
+        if (
+          disposed ||
+          abort.signal.aborted ||
+          manualSessionClearRef.current ||
+          isReconnectSuperseded(session, sessionRef.current)
+        )
           return;
-        }
       }
     };
 
@@ -5571,6 +5570,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       }
     };
   }, [
+    teardownRef,
     autoConnect,
     autoReconnect,
     generatedUiLifecycle,
@@ -6050,6 +6050,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         },
       }),
     [
+      teardownRef,
       addNotice,
       invalidateGeneratedUi,
       clientId,
