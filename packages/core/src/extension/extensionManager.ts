@@ -4367,8 +4367,8 @@ export class ExtensionManager {
             throw error;
           }
           try {
-            await this.extensionStore.markDeclarationOwned(identity);
-            await this.extensionStore.clearWorkspaceActivation(
+            snapshot = await this.extensionStore.markDeclarationOwned(identity);
+            snapshot = await this.extensionStore.clearWorkspaceActivation(
               identity,
               workspacePath,
             );
