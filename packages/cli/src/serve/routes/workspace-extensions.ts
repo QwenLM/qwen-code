@@ -2037,10 +2037,13 @@ export function registerWorkspaceExtensionRoutes(
           const applied = appliedGenerationByWorkspaceId.get(
             runtime.workspaceId,
           );
-          // A skill refresh cannot certify an earlier failed full refresh.
+          // A skill refresh cannot certify an earlier failed full refresh; it
+          // may only certify its own single store-generation advance over a
+          // fully applied runtime, or a runtime already at the desired
+          // generation.
           if (
             options.skillsOnly &&
-            applied !== storeGeneration &&
+            applied !== desiredGeneration - 1 &&
             applied !== desiredGeneration
           )
             return;

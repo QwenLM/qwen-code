@@ -1965,6 +1965,63 @@ describe('extension management v2 REST', () => {
     }
   });
 
+  it('acknowledges a skills-only refresh that advances the store generation', async () => {
+    vi.useFakeTimers();
+    const h = await makeHarness();
+    const extension = mockExtensionManager();
+    extension.skills = [
+      {
+        name: 'alpha',
+        description: 'alpha',
+        body: 'alpha',
+        level: 'extension',
+        filePath: '/extensions/demo/alpha/SKILL.md',
+      },
+    ];
+    const snapshot =
+      await ExtensionManager.prototype.getExtensionStoreSnapshot();
+    vi.spyOn(settingsModule, 'loadSettings').mockReturnValue({
+      merged: {},
+      forScope: () => ({ settings: {} }),
+    } as unknown as settingsModule.LoadedSettings);
+    // A skill-state mutation that advances the store generation by one, with
+    // no manifest edit: the skills-only refresh must acknowledge its own
+    // advance, or the runtime stays stale and the poller fires a redundant
+    // full reconciliation.
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'setExtensionSkillStates',
+    ).mockImplementation(async (_id, _workspace, _updates, committed) => {
+      snapshot.generation += 1;
+      committed?.(snapshot.generation);
+      return snapshot;
+    });
+    const base = `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`;
+    try {
+      await vi.advanceTimersByTimeAsync(30_000);
+      const before = await auth(request(h.app).get(base));
+      expect(before.body.appliedGeneration).toBe(before.body.desiredGeneration);
+
+      const state = await auth(
+        request(h.app)
+          .put(`${base}/${extensionId}/state`)
+          .send({ skills: [{ name: 'alpha', state: 'disabled' }] }),
+      );
+      await expect(
+        pollOperation(h.app, state.body.operationId),
+      ).resolves.toMatchObject({ status: 'succeeded' });
+
+      const after = await auth(request(h.app).get(base));
+      expect(after.body.desiredGeneration).toBe(
+        before.body.desiredGeneration + 1,
+      );
+      expect(after.body.appliedGeneration).toBe(after.body.desiredGeneration);
+    } finally {
+      vi.useRealTimers();
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
   it('does not certify a manifest revision edited during full reconciliation', async () => {
     const h = await makeHarness();
     mockExtensionManager();
