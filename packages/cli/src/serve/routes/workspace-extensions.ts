@@ -815,7 +815,11 @@ export function registerWorkspaceExtensionRoutes(
   const desiredWorkspaceState = (
     runtime: WorkspaceRuntime,
     storeGeneration: number,
-  ): { desiredGeneration: number; desiredManifestRevision: string | null } => {
+  ): {
+    desiredGeneration: number;
+    desiredManifestRevision: string | null;
+    storeGeneration: number;
+  } => {
     const revision = getWorkspaceManifestRevision(
       runtime.workspaceCwd,
       runtime.trusted,
@@ -838,6 +842,7 @@ export function registerWorkspaceExtensionRoutes(
     return {
       desiredGeneration: storeGeneration + bump,
       desiredManifestRevision: revision,
+      storeGeneration,
     };
   };
   const onRuntimeReconciled = (
@@ -2027,6 +2032,7 @@ export function registerWorkspaceExtensionRoutes(
           runtime,
           desiredGeneration,
           desiredManifestRevision,
+          storeGeneration,
         ) => {
           const applied = appliedGenerationByWorkspaceId.get(
             runtime.workspaceId,
@@ -2034,7 +2040,7 @@ export function registerWorkspaceExtensionRoutes(
           // A skill refresh cannot certify an earlier failed full refresh.
           if (
             options.skillsOnly &&
-            applied !== desiredGeneration - 1 &&
+            applied !== storeGeneration &&
             applied !== desiredGeneration
           )
             return;
@@ -2047,7 +2053,7 @@ export function registerWorkspaceExtensionRoutes(
           // while the declaration is still unapplied.
           const certifiedGeneration =
             options.skillsOnly && appliedRevision !== desiredManifestRevision
-              ? desiredGeneration - 1
+              ? storeGeneration
               : desiredGeneration;
           onRuntimeReconciled(
             runtime,
