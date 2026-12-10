@@ -27,6 +27,8 @@ import * as ruRemainderStub from './i18n-ru-remainder.transcript-stub';
 import * as archivedSessionsStub from './components/sidebar/archived-sessions-messages.transcript-stub';
 import * as prAttentionStub from './components/sidebar/pr-attention-messages.transcript-stub';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages';
+import * as daemonStatusStub from './components/dialogs/daemon-status-messages.transcript-stub';
+import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages';
 
 // getTranslator returns the raw key when EN has no entry. SettingsMessage
 // translateSettingText then substitutes the settingsSchema.ts description,
@@ -2008,5 +2010,57 @@ describe('background rounds catalog parity', () => {
         }
       }
     }
+  });
+});
+
+const DAEMON_STATUS_INVARIANT_KEYS = new Set(['daemon.memory.source.rss']);
+
+describe('daemon status rich diagnostics catalog parity', () => {
+  it('carries every new daemon-status key across all five locales, keeps zh-TW free of simplified glyphs, and keeps transcript stub empty', () => {
+    expect(daemonStatusStub.DAEMON_STATUS_MESSAGES_EN).toEqual({});
+    expect(daemonStatusStub.DAEMON_STATUS_MESSAGES_ZH).toEqual({});
+    expect(daemonStatusStub.DAEMON_STATUS_MESSAGES_ZH_TW).toEqual({});
+    expect(daemonStatusStub.DAEMON_STATUS_MESSAGES_RU).toEqual({});
+    expect(daemonStatusStub.DAEMON_STATUS_MESSAGES_AR).toEqual({});
+
+    const vars = {
+      count: 3,
+      active: 4,
+      sampled: 2,
+      spaces: 'new_lo_space',
+      value: 5,
+    };
+    for (const key of Object.keys(DAEMON_STATUS_MESSAGES_EN)) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        if (DAEMON_STATUS_INVARIANT_KEYS.has(key)) {
+          expect(translated).toBe(en);
+        } else {
+          expect(translated).not.toBe(en);
+        }
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+
+    // ACP channel and messaging channel worker stay clearly distinct in every locale.
+    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      const tr = getTranslator(language);
+      expect(tr('daemon.runtime.channel')).not.toBe(
+        tr('daemon.runtime.channelWorker'),
+      );
+    }
+    expect(getTranslator('en')('daemon.runtime.channel')).toBe('ACP channel');
+    expect(getTranslator('zh-CN')('daemon.runtime.channel')).toBe('ACP 通道');
+    expect(getTranslator('zh-CN')('daemon.runtime.channelWorker')).toBe(
+      '消息通道 Worker',
+    );
+    expect(getTranslator('zh-TW')('daemon.runtime.channelWorker')).toBe(
+      '訊息通道 Worker',
+    );
   });
 });

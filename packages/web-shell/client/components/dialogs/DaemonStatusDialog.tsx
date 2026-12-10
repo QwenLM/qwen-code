@@ -18,7 +18,6 @@ import {
   type DaemonSlowRouteSummary,
   type DaemonStatusReport,
   type DaemonStatusReportLevel,
-  type DaemonStatusReportSection,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   getAllowedDaemonOrigin,
@@ -56,6 +55,23 @@ import {
 } from './daemon-overload-copy';
 import { formatDiskRuntimeValue, getDaemonDiskCopy } from './daemon-disk-copy';
 import { DiskSpaceDiagnosticsCard } from './DiskSpaceDiagnosticsCard';
+import {
+  channelWorkerState,
+  formatBytes,
+  formatCount,
+  formatDurationMs,
+  formatPercent,
+  formatUptime,
+} from './daemon-status-format';
+import {
+  ChannelWorkersCard,
+  MemoryPressureCard,
+  NativeScannerRow,
+  StaticConfigCollapsibleSection,
+  StreamOccupancyBreakdown,
+  WorkspacesCard,
+} from './DaemonStatusOverviewSections';
+import { DaemonStatusDiagnosticsDetail } from './DaemonStatusDiagnosticsDetail';
 import styles from './DaemonStatusDialog.module.css';
 import { TriangleAlertIcon, XIcon } from 'lucide-react';
 
@@ -114,112 +130,6 @@ const CONNECTION_STATUS_KEYS = {
   connected: 'daemon.connection.status.connected',
   error: 'daemon.connection.status.error',
 } as const;
-
-function formatUptime(ms: number): string {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
-  const days = Math.floor(totalSeconds / 86400);
-  const hours = Math.floor((totalSeconds % 86400) / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  if (days > 0) return `${days}d ${hours}h ${minutes}m`;
-  if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`;
-  if (minutes > 0) return `${minutes}m ${seconds}s`;
-  return `${seconds}s`;
-}
-
-function formatDurationMs(ms: number): string {
-  ms = Math.max(0, ms); // clamp clock-skew negatives to a "0ms" contract
-  if (ms >= 60_000) return formatUptime(ms);
-  if (ms >= 1000) return `${(ms / 1000).toFixed(ms % 1000 === 0 ? 0 : 1)}s`;
-  return `${ms}ms`;
-}
-
-function formatBytes(bytes: number): string {
-  // Adaptive unit: sub-MB windows (idle-pipe keep-alive traffic) would read a
-  // misleading "0.0 MB", so drop to KB/B and show a nonzero value. RSS/heap are
-  // always ≥ 1 MB, so those charts stay in MB/GB unchanged.
-  const kb = bytes / 1024;
-  if (kb < 1) return `${Math.round(bytes)} B`;
-  const mb = kb / 1024;
-  if (mb < 1) return `${kb.toFixed(kb < 10 ? 1 : 0)} KB`;
-  return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
-}
-
-// Compact counts for chart peaks/current values: thousands collapse to "12.3k"
-// so token burn and request counts stay legible in the narrow legend.
-function formatCount(value: number): string {
-  const n = Math.round(value);
-  if (n >= 10_000) {
-    return `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)}k`;
-  }
-  return n.toLocaleString();
-}
-
-function formatPercent(value: number): string {
-  return `${value.toFixed(value >= 100 || value === 0 ? 0 : 1)}%`;
-}
-
-function channelWorkerState(
-  worker: DaemonStatusReport['runtime']['channelWorker'],
-): string {
-  if (worker.exitCode != null) {
-    return `${worker.state} (exit ${worker.exitCode})`;
-  }
-  if (worker.signal) return `${worker.state} (${worker.signal})`;
-  return worker.state;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-interface WorkspaceProblemCell {
-  label: string;
-  status: 'warning' | 'error';
-  message?: string;
-}
-
-// A section's status is the worst of its individual checks, but the summary
-// chips only carry counts — so a "warning preflight" reads as opaque. Pull the
-// individual warning/error entries out of the raw section data so the dashboard
-// can say *what* is wrong (e.g. "auth: No auth method configured"). Section
-// payloads differ but consistently carry status cells under these keys.
-const SECTION_CELL_KEYS = [
-  'cells',
-  'servers',
-  'errors',
-  'skills',
-  'tools',
-  'providers',
-  'hooks',
-  'extensions',
-  'budgets',
-] as const;
-
-function extractProblemCells(data: unknown): WorkspaceProblemCell[] {
-  if (!isRecord(data)) return [];
-  const problems: WorkspaceProblemCell[] = [];
-  for (const key of SECTION_CELL_KEYS) {
-    const arr = data[key];
-    if (!Array.isArray(arr)) continue;
-    for (const item of arr) {
-      if (!isRecord(item)) continue;
-      const status = item['status'];
-      if (status !== 'warning' && status !== 'error') continue;
-      const label = String(
-        item['kind'] ?? item['name'] ?? item['serverName'] ?? key,
-      );
-      const message =
-        typeof item['error'] === 'string'
-          ? item['error']
-          : typeof item['hint'] === 'string'
-            ? item['hint']
-            : undefined;
-      problems.push({ label, status, message });
-    }
-  }
-  return problems;
-}
 
 function levelClass(
   level: DaemonStatusReportLevel | 'unavailable',
@@ -291,128 +201,6 @@ function Card({
       )}
       {children}
     </section>
-  );
-}
-
-function WorkspaceSectionRow({
-  name,
-  section,
-}: {
-  name: string;
-  section: DaemonStatusReportSection;
-}) {
-  const { t } = useI18n();
-  const summaryEntries = Object.entries(section.summary ?? {});
-  const problemCells = extractProblemCells(section.data);
-  return (
-    <div className={styles.workspaceRow}>
-      <div className={styles.workspaceRowHead}>
-        <span className={`${styles.badge} ${levelClass(section.status)}`}>
-          {t(`daemon.level.${section.status}`)}
-        </span>
-        <span className={styles.workspaceName}>{name}</span>
-        <span className={styles.workspaceDuration}>
-          {formatDurationMs(section.durationMs)}
-        </span>
-      </div>
-      {section.error && (
-        <div className={styles.workspaceError}>{section.error.message}</div>
-      )}
-      {/* Name the individual checks that pushed this section to warning/error,
-          so the badge is self-explanatory. */}
-      {problemCells.map((cell, index) => (
-        <div key={`${cell.label}-${index}`} className={styles.workspaceCell}>
-          <span className={`${styles.badge} ${levelClass(cell.status)}`}>
-            {t(`daemon.level.${cell.status}`)}
-          </span>
-          <span className={styles.workspaceCellLabel}>{cell.label}</span>
-          {cell.message && (
-            <span className={styles.workspaceCellMessage}>{cell.message}</span>
-          )}
-        </div>
-      ))}
-      {summaryEntries.length > 0 && (
-        <div className={styles.workspaceSummary}>
-          {summaryEntries.map(([key, value]) => (
-            <span key={key} className={styles.summaryChip}>
-              {key}: {value === null ? t('common.na') : String(value)}
-            </span>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function FullDetail({ report }: { report: DaemonStatusReport }) {
-  const { t } = useI18n();
-  const full = report.full;
-  if (!full) return null;
-  const workspaceEntries = Object.entries(full.workspace).sort(([a], [b]) =>
-    a.localeCompare(b),
-  );
-  return (
-    <>
-      <Card title={t('daemon.full.sessions.title')}>
-        {full.sessions.length === 0 ? (
-          <div className={styles.empty}>{t('daemon.full.sessions.empty')}</div>
-        ) : (
-          full.sessions.map((session) => (
-            <div key={session.sessionId} className={styles.sessionRow}>
-              <div className={styles.sessionName}>
-                {session.displayName || session.sessionId}
-              </div>
-              <div className={styles.sessionMeta}>
-                <span>
-                  {t('common.clients', { count: session.clientCount })}
-                </span>
-                <span>
-                  {t('daemon.full.session.pendingPrompts', {
-                    count: session.pendingPromptCount,
-                  })}
-                </span>
-                <span>
-                  {t('daemon.full.session.pendingPermissions', {
-                    count: session.pendingPermissionCount,
-                  })}
-                </span>
-                {session.hasActivePrompt && (
-                  <span className={styles.activePrompt}>
-                    {t('daemon.full.session.prompting')}
-                  </span>
-                )}
-              </div>
-            </div>
-          ))
-        )}
-      </Card>
-      <Card title={t('daemon.full.workspace.title')}>
-        {workspaceEntries.length === 0 ? (
-          <div className={styles.empty}>{t('daemon.full.workspace.empty')}</div>
-        ) : (
-          workspaceEntries.map(([name, section]) => (
-            <WorkspaceSectionRow key={name} name={name} section={section} />
-          ))
-        )}
-      </Card>
-      <Card title={t('daemon.full.auth.title')}>
-        <Row
-          label={t('daemon.full.auth.providers')}
-          value={
-            full.auth.supportedDeviceFlowProviders.join(', ') ||
-            t('daemon.none')
-          }
-        />
-        <Row
-          label={t('daemon.full.auth.pending')}
-          value={full.auth.pendingDeviceFlowCount}
-        />
-        <Row
-          label={t('daemon.full.acp.title')}
-          value={full.acpConnections.length}
-        />
-      </Card>
-    </>
   );
 }
 
@@ -937,6 +725,7 @@ function DaemonStatusDialogInner({
   const [connectionToken, setConnectionToken] = useState('');
   const [connectionError, setConnectionError] = useState('');
   const [connectBusy, setConnectBusy] = useState(false);
+  const [connectionExpanded, setConnectionExpanded] = useState(false);
   const [savedConnections, setSavedConnections] = useState(
     readRemoteConnections,
   );
@@ -1118,6 +907,11 @@ function DaemonStatusDialogInner({
       ))}
     </div>
   );
+  const showConnectionControls =
+    connectionsOnly ||
+    connectionFailed ||
+    connectionExpanded ||
+    Boolean(connectionError);
   const connectionCard = (
     <Card title={t('daemon.connection.title')}>
       <Row label={t('daemon.connection.target')} value={workspace.baseUrl} />
@@ -1129,183 +923,213 @@ function DaemonStatusDialogInner({
             : t(CONNECTION_STATUS_KEYS[workspace.status])
         }
       />
-      {standalone && savedConnectionList}
-      {standalone && (
-        <form
-          className="mt-3 flex flex-col gap-2"
-          noValidate
-          onSubmit={(event) => {
-            event.preventDefault();
-            const daemonOrigin = getAllowedDaemonOrigin(
-              connectionAddress.trim(),
-            );
-            if (!daemonOrigin) {
-              setConnectionError(t('daemon.connection.invalid'));
-              return;
-            }
-            if (isDaemonMixedContent(daemonOrigin)) {
-              retireConnectionProbe();
-              setConnectionError(t('daemon.connection.mixedContent'));
-              return;
-            }
-            const token =
-              connectionToken.trim() || getDaemonToken(daemonOrigin);
-            // A changed target keeps the write-then-navigate switch
-            // (the boot gate probes there; a not-yet-allowed origin
-            // would be CSP-blocked from here anyway). On the current
-            // target the typed token would overwrite the stored
-            // credential before the page reloads, so probe it first —
-            // a non-success response must not destroy the working token.
-            if (daemonOrigin !== workspace.baseUrl) {
-              const switched = onAddConnection(daemonOrigin, token);
-              // A switch the credential cannot ride along on is refused rather
-              // than landing the shell on the new target unauthenticated.
-              setConnectionError(
-                switched === false
-                  ? t('daemon.connection.switchUnavailable')
-                  : '',
-              );
-              return;
-            }
-            setConnectBusy(true);
-            const controller = new AbortController();
-            probeControllerRef.current = controller;
-            const timeout = window.setTimeout(() => controller.abort(), 10_000);
-            probeTimerRef.current = timeout;
-            // Retiring nulls the ref synchronously, so this check runs
-            // before the microtask callbacks below can act on a submit
-            // the operator has already abandoned. The 10s self-abort
-            // leaves the ref pointing at this controller, so it still
-            // reports "the daemon did not answer".
-            const owned = (): boolean =>
-              probeControllerRef.current === controller;
-            void createDaemonRestRequest(
-              daemonOrigin,
-              token,
-              undefined,
-              true,
-            )('/capabilities', {
-              headers: token ? { Authorization: `Bearer ${token}` } : {},
-              signal: controller.signal,
-            })
-              .then((response) => {
-                if (!owned()) return;
-                if (!response.ok) {
-                  setConnectionError(
-                    response.status === 401
-                      ? t('daemon.connection.authFailed')
-                      : response.status === 403
-                        ? t('daemon.connection.policyBlocked')
-                        : t('daemon.connection.notReady'),
-                  );
-                  return;
-                }
-                rememberRemoteConnection(daemonOrigin);
-                setSavedConnections(readRemoteConnections());
-                if (connectionsOnly) {
-                  setConnectionAddress('');
-                  setConnectionToken('');
-                  setConnectionError('');
-                  return;
-                }
-                const changed = onChangeTarget(daemonOrigin, token);
-                setConnectionError(
-                  changed === false
-                    ? t('daemon.connection.reloadUnavailable')
-                    : '',
-                );
-              })
-              .catch(() => {
-                if (!owned()) return;
-                // Fetch hides CORS failures behind the same error as network
-                // failures. Preserve the credential and offer both checks.
-                setConnectionError(t('daemon.connection.unreachable'));
-              })
-              .finally(() => {
-                window.clearTimeout(timeout);
-                // Only release the ref if it still names this attempt: a
-                // newer probe may already own it.
-                if (probeTimerRef.current === timeout) {
-                  probeTimerRef.current = null;
-                }
-                if (!owned()) return;
-                probeControllerRef.current = null;
-                setConnectBusy(false);
-              });
-          }}
-        >
-          <Label
-            htmlFor="daemon-connection-address"
-            className="text-[13px] font-normal text-muted-foreground"
-          >
-            {t('daemon.connection.address')}
-          </Label>
-          <Input
-            id="daemon-connection-address"
-            type="url"
-            inputMode="url"
-            autoComplete="url"
-            aria-invalid={connectionError ? true : undefined}
-            aria-describedby={
-              connectionError ? 'daemon-connection-address-error' : undefined
-            }
-            value={connectionAddress}
-            onChange={(event) => {
-              // Editing the address abandons the submit that armed the
-              // probe: a late response must not switch to (and reload
-              // onto) a target the operator has already typed over.
-              retireConnectionProbe();
-              setConnectionAddress(event.target.value);
-              setConnectionToken('');
-              setConnectionError('');
-            }}
-          />
-          {connectionError && (
-            <p
-              id="daemon-connection-address-error"
-              role="alert"
-              className="text-xs text-destructive"
-            >
-              {connectionError}
-            </p>
-          )}
-          <Label
-            htmlFor="daemon-connection-token"
-            className="text-[13px] font-normal text-muted-foreground"
-          >
-            {t('daemon.connection.token')}
-          </Label>
-          <Input
-            id="daemon-connection-token"
-            type="password"
-            autoComplete="off"
-            value={connectionToken}
-            onChange={(event) => setConnectionToken(event.target.value)}
-          />
+      {standalone && !connectionsOnly && !connectionFailed && (
+        <div className={styles.connectionToggleRow}>
           <Button
-            type="submit"
+            type="button"
             variant="outline"
             size="sm"
-            className="mt-1 w-full"
-            disabled={connectBusy}
+            aria-expanded={showConnectionControls}
+            aria-controls="daemon-connection-controls"
+            data-daemon-connection-toggle=""
+            onClick={() => {
+              if (showConnectionControls) {
+                retireConnectionProbe();
+                setConnectionError('');
+                setConnectionExpanded(false);
+              } else {
+                setConnectionExpanded(true);
+              }
+            }}
           >
-            {connectBusy
-              ? t(
-                  connectionsOnly
-                    ? 'daemon.connection.status.adding'
-                    : 'daemon.connection.status.connecting',
-                )
-              : t(
-                  connectionsOnly
-                    ? 'daemon.connection.add'
-                    : 'daemon.connection.connect',
-                )}
+            {showConnectionControls
+              ? t('daemon.connection.hide')
+              : t('daemon.connection.change')}
           </Button>
-          <DaemonConnectionHelp
-            language={language}
-            expanded={Boolean(connectionError)}
-          />
-        </form>
+        </div>
+      )}
+      {standalone && showConnectionControls && (
+        <div id="daemon-connection-controls">
+          {savedConnectionList}
+          <form
+            className="mt-3 flex flex-col gap-2"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              const daemonOrigin = getAllowedDaemonOrigin(
+                connectionAddress.trim(),
+              );
+              if (!daemonOrigin) {
+                setConnectionError(t('daemon.connection.invalid'));
+                return;
+              }
+              if (isDaemonMixedContent(daemonOrigin)) {
+                retireConnectionProbe();
+                setConnectionError(t('daemon.connection.mixedContent'));
+                return;
+              }
+              const token =
+                connectionToken.trim() || getDaemonToken(daemonOrigin);
+              // A changed target keeps the write-then-navigate switch
+              // (the boot gate probes there; a not-yet-allowed origin
+              // would be CSP-blocked from here anyway). On the current
+              // target the typed token would overwrite the stored
+              // credential before the page reloads, so probe it first —
+              // a non-success response must not destroy the working token.
+              if (daemonOrigin !== workspace.baseUrl) {
+                const switched = onAddConnection(daemonOrigin, token);
+                // A switch the credential cannot ride along on is refused rather
+                // than landing the shell on the new target unauthenticated.
+                setConnectionError(
+                  switched === false
+                    ? t('daemon.connection.switchUnavailable')
+                    : '',
+                );
+                return;
+              }
+              setConnectBusy(true);
+              const controller = new AbortController();
+              probeControllerRef.current = controller;
+              const timeout = window.setTimeout(
+                () => controller.abort(),
+                10_000,
+              );
+              probeTimerRef.current = timeout;
+              // Retiring nulls the ref synchronously, so this check runs
+              // before the microtask callbacks below can act on a submit
+              // the operator has already abandoned. The 10s self-abort
+              // leaves the ref pointing at this controller, so it still
+              // reports "the daemon did not answer".
+              const owned = (): boolean =>
+                probeControllerRef.current === controller;
+              void createDaemonRestRequest(
+                daemonOrigin,
+                token,
+                undefined,
+                true,
+              )('/capabilities', {
+                headers: token ? { Authorization: `Bearer ${token}` } : {},
+                signal: controller.signal,
+              })
+                .then((response) => {
+                  if (!owned()) return;
+                  if (!response.ok) {
+                    setConnectionError(
+                      response.status === 401
+                        ? t('daemon.connection.authFailed')
+                        : response.status === 403
+                          ? t('daemon.connection.policyBlocked')
+                          : t('daemon.connection.notReady'),
+                    );
+                    return;
+                  }
+                  rememberRemoteConnection(daemonOrigin);
+                  setSavedConnections(readRemoteConnections());
+                  if (connectionsOnly) {
+                    setConnectionAddress('');
+                    setConnectionToken('');
+                    setConnectionError('');
+                    return;
+                  }
+                  const changed = onChangeTarget(daemonOrigin, token);
+                  setConnectionError(
+                    changed === false
+                      ? t('daemon.connection.reloadUnavailable')
+                      : '',
+                  );
+                })
+                .catch(() => {
+                  if (!owned()) return;
+                  // Fetch hides CORS failures behind the same error as network
+                  // failures. Preserve the credential and offer both checks.
+                  setConnectionError(t('daemon.connection.unreachable'));
+                })
+                .finally(() => {
+                  window.clearTimeout(timeout);
+                  // Only release the ref if it still names this attempt: a
+                  // newer probe may already own it.
+                  if (probeTimerRef.current === timeout) {
+                    probeTimerRef.current = null;
+                  }
+                  if (!owned()) return;
+                  probeControllerRef.current = null;
+                  setConnectBusy(false);
+                });
+            }}
+          >
+            <Label
+              htmlFor="daemon-connection-address"
+              className="text-[13px] font-normal text-muted-foreground"
+            >
+              {t('daemon.connection.address')}
+            </Label>
+            <Input
+              id="daemon-connection-address"
+              type="url"
+              inputMode="url"
+              autoComplete="url"
+              aria-invalid={connectionError ? true : undefined}
+              aria-describedby={
+                connectionError ? 'daemon-connection-address-error' : undefined
+              }
+              value={connectionAddress}
+              onChange={(event) => {
+                // Editing the address abandons the submit that armed the
+                // probe: a late response must not switch to (and reload
+                // onto) a target the operator has already typed over.
+                retireConnectionProbe();
+                setConnectionAddress(event.target.value);
+                setConnectionToken('');
+                setConnectionError('');
+              }}
+            />
+            {connectionError && (
+              <p
+                id="daemon-connection-address-error"
+                role="alert"
+                className="text-xs text-destructive"
+              >
+                {connectionError}
+              </p>
+            )}
+            <Label
+              htmlFor="daemon-connection-token"
+              className="text-[13px] font-normal text-muted-foreground"
+            >
+              {t('daemon.connection.token')}
+            </Label>
+            <Input
+              id="daemon-connection-token"
+              type="password"
+              autoComplete="off"
+              value={connectionToken}
+              onChange={(event) => setConnectionToken(event.target.value)}
+            />
+            <Button
+              type="submit"
+              variant="outline"
+              size="sm"
+              className="mt-1 w-full"
+              disabled={connectBusy}
+            >
+              {connectBusy
+                ? t(
+                    connectionsOnly
+                      ? 'daemon.connection.status.adding'
+                      : 'daemon.connection.status.connecting',
+                  )
+                : t(
+                    connectionsOnly
+                      ? 'daemon.connection.add'
+                      : 'daemon.connection.connect',
+                  )}
+            </Button>
+            <DaemonConnectionHelp
+              language={language}
+              expanded={Boolean(connectionError)}
+            />
+          </form>
+        </div>
       )}
     </Card>
   );
@@ -1581,281 +1405,232 @@ function DaemonStatusDialogInner({
           id="daemon-tabpanel-overview"
           aria-labelledby="daemon-tab-overview"
           tabIndex={0}
-          className={styles.grid}
+          className={styles.overviewPanel}
         >
-          {connectionCard}
-          <Card title={t('daemon.overview.title')}>
-            {daemon.qwenCodeVersion && (
-              <Row
-                label={t('daemon.overview.version')}
-                value={daemon.qwenCodeVersion}
-              />
-            )}
-            <Row label={t('daemon.overview.pid')} value={daemon.pid} />
-            <Row label={t('daemon.overview.mode')} value={daemon.mode} />
-            <Row
-              label={t('daemon.overview.uptime')}
-              value={formatUptime(daemon.uptimeMs)}
-            />
-            {/* The workspace path is long; give it its own full-width row and
-              keep it to a single line — front-truncated so the meaningful tail
-              (…/parent/workspace) stays visible, full path on hover. */}
-            <div className={styles.pathRow}>
-              <span className={styles.rowLabel}>
-                {t('daemon.overview.workspace')}
-              </span>
-              <span
-                className={styles.pathValue}
-                title={daemon.workspaceCwd}
-                // Front-truncate (ellipsis at the start) via CSS `direction:rtl`
-                // so the meaningful tail stays visible; `bdi` keeps the path's
-                // own characters in logical order despite the rtl context.
-              >
-                <bdi>{daemon.workspaceCwd}</bdi>
-              </span>
-            </div>
-          </Card>
+          <div className={styles.grid}>
+            {connectionFailed && connectionCard}
 
-          <Card title={t('daemon.runtime.title')}>
-            {/* The counters below read as plausible zeros while the daemon
-              runtime is still coming up or has failed; call that out so they
-              are not mistaken for a healthy idle daemon. */}
-            {runtime.error ? (
-              <div className={styles.workspaceError}>
-                {t('daemon.runtime.startFailed')}: {runtime.error}
-              </div>
-            ) : runtime.loading ? (
-              <div className={styles.empty}>
-                {t('daemon.runtime.startingUp')}
-              </div>
-            ) : null}
-            <Row
-              label={t('daemon.runtime.activeSessions')}
-              value={runtime.sessions.active}
-            />
-            {/* Activity counters (daemons predating this omit the sub-object). */}
-            {runtime.activity && (
-              <>
+            <Card title={t('daemon.runtime.title')}>
+              {/* The counters below read as plausible zeros while the daemon
+                runtime is still coming up or has failed; call that out so they
+                are not mistaken for a healthy idle daemon. */}
+              {runtime.error ? (
+                <div className={styles.workspaceError}>
+                  {t('daemon.runtime.startFailed')}: {runtime.error}
+                </div>
+              ) : runtime.loading ? (
+                <div className={styles.empty}>
+                  {t('daemon.runtime.startingUp')}
+                </div>
+              ) : null}
+              <Row
+                label={t('daemon.runtime.activeSessions')}
+                value={runtime.sessions.active}
+              />
+              {/* Activity counters (daemons predating this omit the sub-object). */}
+              {runtime.activity && (
+                <>
+                  <Row
+                    label={t('daemon.runtime.activePrompts')}
+                    value={runtime.activity.activePrompts}
+                  />
+                  <Row
+                    label={t('daemon.runtime.idle')}
+                    value={
+                      runtime.activity.idleSinceMs === null
+                        ? t('daemon.runtime.noActivity')
+                        : formatDurationMs(runtime.activity.idleSinceMs)
+                    }
+                  />
+                </>
+              )}
+              <Row
+                label={t('daemon.runtime.pendingPermissions')}
+                value={runtime.permissions.pending}
+              />
+              <Row
+                label={t('daemon.runtime.permissionPolicy')}
+                value={runtime.permissions.policy}
+              />
+              <Row
+                label={t('daemon.runtime.channel')}
+                value={
+                  runtime.channel.live
+                    ? t('daemon.runtime.channelLive')
+                    : t('daemon.runtime.channelDown')
+                }
+              />
+              {/* Surface why a channel worker is unhealthy instead of leaving the
+                operator with a bare "down" — these fields are already fetched.
+                When multi-workspace channelWorkers are reported, render them in
+                their own per-workspace card instead of duplicating primary only. */}
+              {!(runtime.channelWorkers && runtime.channelWorkers.length > 0) &&
+                runtime.channelWorker.enabled && (
+                  <>
+                    <Row
+                      label={t('daemon.runtime.channelWorker')}
+                      value={channelWorkerState(runtime.channelWorker)}
+                    />
+                    {runtime.channelWorker.channels.length > 0 && (
+                      <div className={styles.row}>
+                        <span className={styles.rowLabel}>
+                          {t('daemon.runtime.channelWorkerChannels')}
+                        </span>
+                        <span className={styles.wrapRowValue}>
+                          {runtime.channelWorker.channels.join(', ')}
+                        </span>
+                      </div>
+                    )}
+                    {runtime.channelWorker.error && (
+                      <div className={styles.workspaceError}>
+                        {runtime.channelWorker.error}
+                      </div>
+                    )}
+                    {(runtime.channelWorker.restartCount ?? 0) > 0 && (
+                      <Row
+                        label={t('daemon.runtime.channelWorkerRestarts')}
+                        value={runtime.channelWorker.restartCount}
+                      />
+                    )}
+                  </>
+                )}
+              <NativeScannerRow nativeScanner={runtime.nativeScanner} />
+              {runtime.memory === undefined && !limits.memory && (
                 <Row
-                  label={t('daemon.runtime.activePrompts')}
-                  value={runtime.activity.activePrompts}
+                  label={t('daemon.runtime.memory')}
+                  value={`${formatBytes(runtime.process.rss)} / ${formatBytes(
+                    runtime.process.heapUsed,
+                  )}`}
                 />
+              )}
+              {liveLoadAdmission && (
                 <Row
-                  label={t('daemon.runtime.idle')}
+                  label={overloadCopy.runtimeRowLabel}
                   value={
-                    runtime.activity.idleSinceMs === null
-                      ? t('daemon.runtime.noActivity')
-                      : formatDurationMs(runtime.activity.idleSinceMs)
+                    !liveLoadAdmission.enabled
+                      ? overloadCopy.stateDisabled
+                      : liveLoadAdmission.overloaded
+                        ? `${overloadCopy.stateOverloaded}${liveLoadAdmission.reason ? ` (${liveLoadAdmission.reason})` : ''}`
+                        : showOverloadCard
+                          ? `${overloadHintSource === 'poll' ? overloadCopy.statePaused : overloadCopy.stateRecovering} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
+                          : liveLoadAdmission.sampledAtMs === 0
+                            ? overloadCopy.stateSampling
+                            : `${overloadCopy.stateHealthy} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
                   }
                 />
-              </>
-            )}
-            <Row
-              label={t('daemon.runtime.pendingPermissions')}
-              value={runtime.permissions.pending}
-            />
-            <Row
-              label={t('daemon.runtime.permissionPolicy')}
-              value={runtime.permissions.policy}
-            />
-            <Row
-              label={t('daemon.runtime.channel')}
-              value={
-                runtime.channel.live
-                  ? t('daemon.runtime.channelLive')
-                  : t('daemon.runtime.channelDown')
-              }
-            />
-            {/* Surface why a channel worker is unhealthy instead of leaving the
-              operator with a bare "down" — these fields are already fetched. */}
-            {runtime.channelWorker.enabled && (
-              <>
+              )}
+              {liveDiskSpace && (
                 <Row
-                  label={t('daemon.runtime.channelWorker')}
-                  value={channelWorkerState(runtime.channelWorker)}
+                  label={diskCopy.runtimeLabel}
+                  value={formatDiskRuntimeValue(liveDiskSpace, language)}
                 />
-                {runtime.channelWorker.error && (
-                  <div className={styles.workspaceError}>
-                    {runtime.channelWorker.error}
-                  </div>
-                )}
-                {(runtime.channelWorker.restartCount ?? 0) > 0 && (
+              )}
+            </Card>
+
+            <MemoryPressureCard
+              processMemory={runtime.process}
+              runtimeMemory={runtime.memory}
+              memoryLimits={limits.memory}
+            />
+
+            <Card title={t('daemon.transport.title')}>
+              <Row
+                label={t('daemon.transport.restSse')}
+                value={runtime.transport.restSseActive}
+              />
+              {/* The admission cap pairs with the aggregate stream occupancy
+                  (every surface, issue #17554), not with the REST-only counter
+                  above. Daemons predating the cap omit the field entirely;
+                  daemons with the cap but no occupancy breakdown show the cap
+                  alone. */}
+              {limits.maxSseConnections !== undefined && (
+                <Row
+                  label={t('daemon.transport.sseAdmission')}
+                  value={
+                    runtime.transport.streamOccupancy
+                      ? `${runtime.transport.streamOccupancy.total} / ${limitValue(limits.maxSseConnections)}`
+                      : limitValue(limits.maxSseConnections)
+                  }
+                />
+              )}
+              <StreamOccupancyBreakdown
+                streamOccupancy={runtime.transport.streamOccupancy}
+                perListenerCaps={limits.maxSseConnectionsPerListener}
+              />
+              {acp.enabled ? (
+                <>
                   <Row
-                    label={t('daemon.runtime.channelWorkerRestarts')}
-                    value={runtime.channelWorker.restartCount}
+                    label={t('daemon.transport.acpConnections')}
+                    value={acp.connections}
                   />
-                )}
-              </>
-            )}
-            <Row
-              label={t('daemon.runtime.memory')}
-              value={`${formatBytes(runtime.process.rss)} / ${formatBytes(
-                runtime.process.heapUsed,
-              )}`}
-            />
-            {liveLoadAdmission && (
+                  <Row
+                    label={t('daemon.transport.acpStreams')}
+                    value={`${acp.sessionStreams} / ${acp.sseStreams} / ${acp.wsStreams}`}
+                  />
+                  <Row
+                    label={t('daemon.transport.pendingRequests')}
+                    value={acp.pendingClientRequests}
+                  />
+                </>
+              ) : (
+                <div className={styles.empty}>
+                  {t('daemon.transport.acpDisabled')}
+                </div>
+              )}
               <Row
-                label={overloadCopy.runtimeRowLabel}
+                label={t('daemon.transport.rateLimitRejected')}
                 value={
-                  !liveLoadAdmission.enabled
-                    ? overloadCopy.stateDisabled
-                    : liveLoadAdmission.overloaded
-                      ? `${overloadCopy.stateOverloaded}${liveLoadAdmission.reason ? ` (${liveLoadAdmission.reason})` : ''}`
-                      : showOverloadCard
-                        ? `${overloadHintSource === 'poll' ? overloadCopy.statePaused : overloadCopy.stateRecovering} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
-                        : liveLoadAdmission.sampledAtMs === 0
-                          ? overloadCopy.stateSampling
-                          : `${overloadCopy.stateHealthy} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
+                  runtime.rateLimit.enabled
+                    ? rateRejected
+                    : t('common.disabled')
                 }
               />
-            )}
-            {liveDiskSpace && (
+            </Card>
+
+            <Card title={t('daemon.overview.title')}>
+              {daemon.qwenCodeVersion && (
+                <Row
+                  label={t('daemon.overview.version')}
+                  value={daemon.qwenCodeVersion}
+                />
+              )}
+              <Row label={t('daemon.overview.pid')} value={daemon.pid} />
+              <Row label={t('daemon.overview.mode')} value={daemon.mode} />
               <Row
-                label={diskCopy.runtimeLabel}
-                value={formatDiskRuntimeValue(liveDiskSpace, language)}
+                label={t('daemon.overview.uptime')}
+                value={formatUptime(daemon.uptimeMs)}
               />
-            )}
-          </Card>
-
-          <Card title={t('daemon.transport.title')}>
-            <Row
-              label={t('daemon.transport.restSse')}
-              value={runtime.transport.restSseActive}
-            />
-            {/* The admission cap pairs with the aggregate stream occupancy
-                (every surface, issue #17554), not with the REST-only counter
-                above. Daemons predating the cap omit the field entirely;
-                daemons with the cap but no occupancy breakdown show the cap
-                alone. */}
-            {limits.maxSseConnections !== undefined && (
-              <Row
-                label={t('daemon.transport.sseAdmission')}
-                value={
-                  runtime.transport.streamOccupancy
-                    ? `${runtime.transport.streamOccupancy.total} / ${limitValue(limits.maxSseConnections)}`
-                    : limitValue(limits.maxSseConnections)
-                }
-              />
-            )}
-            {acp.enabled ? (
-              <>
-                <Row
-                  label={t('daemon.transport.acpConnections')}
-                  value={acp.connections}
-                />
-                <Row
-                  label={t('daemon.transport.acpStreams')}
-                  value={`${acp.sessionStreams} / ${acp.sseStreams} / ${acp.wsStreams}`}
-                />
-                <Row
-                  label={t('daemon.transport.pendingRequests')}
-                  value={acp.pendingClientRequests}
-                />
-              </>
-            ) : (
-              <div className={styles.empty}>
-                {t('daemon.transport.acpDisabled')}
+              {/* The workspace path is long; give it its own full-width row and
+                keep it to a single line — front-truncated so the meaningful tail
+                (…/parent/workspace) stays visible, full path on hover. */}
+              <div className={styles.pathRow}>
+                <span className={styles.rowLabel}>
+                  {t('daemon.overview.workspace')}
+                </span>
+                <span
+                  className={styles.pathValue}
+                  title={daemon.workspaceCwd}
+                  // Front-truncate (ellipsis at the start) via CSS `direction:rtl`
+                  // so the meaningful tail stays visible; `bdi` keeps the path's
+                  // own characters in logical order despite the rtl context.
+                >
+                  <bdi>{daemon.workspaceCwd}</bdi>
+                </span>
               </div>
-            )}
-            <Row
-              label={t('daemon.transport.rateLimitRejected')}
-              value={
-                runtime.rateLimit.enabled ? rateRejected : t('common.disabled')
-              }
-            />
-          </Card>
+            </Card>
 
-          <Card title={t('daemon.security.title')}>
-            <Row
-              label={t('daemon.security.token')}
-              value={
-                security.tokenConfigured
-                  ? t('daemon.security.configured')
-                  : t('daemon.security.notConfigured')
-              }
-            />
-            <Row
-              label={t('daemon.security.requireAuth')}
-              value={
-                security.requireAuth
-                  ? t('common.enabled')
-                  : t('common.disabled')
-              }
-            />
-            <Row
-              label={t('daemon.security.loopback')}
-              value={
-                security.loopbackBind
-                  ? t('common.enabled')
-                  : t('common.disabled')
-              }
-            />
-            <Row
-              label={t('daemon.security.allowOrigin')}
-              value={security.allowOriginMode}
-            />
-            <Row
-              label={t('daemon.security.shell')}
-              value={
-                security.sessionShellCommandEnabled
-                  ? t('common.enabled')
-                  : t('common.disabled')
-              }
-            />
-          </Card>
+            <WorkspacesCard workspaces={report.workspaces} />
 
-          <Card title={t('daemon.limits.title')}>
-            <Row
-              label={t('daemon.limits.maxSessions')}
-              value={limitValue(limits.maxSessions)}
-            />
-            <Row
-              label={t('daemon.limits.maxPendingPrompts')}
-              value={limitValue(limits.maxPendingPromptsPerSession)}
-            />
-            <Row
-              label={t('daemon.limits.maxConnections')}
-              value={limitValue(limits.listenerMaxConnections)}
-            />
-            <Row
-              label={t('daemon.limits.eventRing')}
-              value={limits.eventRingSize}
-            />
-            <Row
-              label={t('daemon.limits.promptDeadline')}
-              value={
-                limits.promptDeadlineMs === null
-                  ? t('daemon.limits.unlimited')
-                  : formatDurationMs(limits.promptDeadlineMs)
-              }
-            />
-            <Row
-              label={t('daemon.limits.sessionIdle')}
-              value={formatDurationMs(limits.sessionIdleTimeoutMs)}
-            />
-          </Card>
+            <ChannelWorkersCard workers={runtime.channelWorkers} />
 
-          <Card
-            title={
-              capabilities.features.length
-                ? t('daemon.capabilities.titleCount', {
-                    count: capabilities.features.length,
-                  })
-                : t('daemon.capabilities.title')
-            }
-          >
-            {capabilities.features.length === 0 ? (
-              <span className={styles.empty}>{t('daemon.none')}</span>
-            ) : (
-              <div className={styles.featureChips}>
-                {[...capabilities.features].sort().map((feature) => (
-                  <span key={feature} className={styles.featureChip}>
-                    {feature}
-                  </span>
-                ))}
-              </div>
-            )}
-          </Card>
+            {!connectionFailed && connectionCard}
+          </div>
+
+          <StaticConfigCollapsibleSection
+            security={security}
+            limits={limits}
+            capabilities={capabilities}
+          />
         </div>
       )}
 
@@ -1926,7 +1701,7 @@ function DaemonStatusDialogInner({
             }
           >
             {fullReport?.full ? (
-              <FullDetail report={fullReport} />
+              <DaemonStatusDiagnosticsDetail report={fullReport} />
             ) : full.loading ? (
               <div className={styles.empty}>{t('daemon.details.loading')}</div>
             ) : full.error ? (
