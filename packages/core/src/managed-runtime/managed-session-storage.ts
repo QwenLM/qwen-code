@@ -303,7 +303,61 @@ export function scanManagedSessionJournal(
   const lines = text.split('\n');
   const tornTail = lines[lines.length - 1] !== '' ? 1 : 0;
   lines.pop();
+  return scanJournalLines(
+    lines.length,
+    (index) => {
+      const line = lines[index]!;
+      if (line === '') {
+        throw new ManagedSessionRecordError(
+          `session log line ${index + 1} is blank.`,
+        );
+      }
+      return {
+        byteLength: Buffer.byteLength(line, 'utf8'),
+        record: parseManagedSessionRecordJson(
+          line,
+          MANAGED_SESSION_LIMITS.maxEventBytes,
+        ),
+      };
+    },
+    sessionKey,
+    Buffer.byteLength(text, 'utf8'),
+    tornTail,
+  );
+}
 
+/** One complete journal line, already parsed by `parseManagedSessionRecordJson`. */
+export interface ManagedSessionJournalLine {
+  readonly record: unknown;
+  readonly byteLength: number;
+}
+
+/**
+ * The same scan over complete lines a reader has already parsed, so a reader
+ * that checked each transaction's records does not parse them again.
+ */
+export function scanManagedSessionJournalLines(
+  lines: readonly ManagedSessionJournalLine[],
+  sessionKey: ManagedSessionKey,
+): ManagedSessionJournalScan {
+  let bytes = 0;
+  for (const line of lines) bytes += line.byteLength + 1;
+  return scanJournalLines(
+    lines.length,
+    (index) => lines[index]!,
+    sessionKey,
+    bytes,
+    0,
+  );
+}
+
+function scanJournalLines(
+  count: number,
+  lineAt: (index: number) => ManagedSessionJournalLine,
+  sessionKey: ManagedSessionKey,
+  textBytes: number,
+  tornTail: number,
+): ManagedSessionJournalScan {
   let header: ManagedSessionHeader | undefined;
   const intern = createManagedSessionEventInterner(sessionKey);
   const events: ManagedSessionEvent[] = [];
@@ -319,18 +373,9 @@ export function scanManagedSessionJournal(
   let engineRecords = 0;
   let pending: ManagedSessionEvent[] = [];
 
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    if (line === '') {
-      throw new ManagedSessionRecordError(
-        `session log line ${index + 1} is blank.`,
-      );
-    }
-    scanned += Buffer.byteLength(line, 'utf8') + 1;
-    const record = parseManagedSessionRecordJson(
-      line,
-      MANAGED_SESSION_LIMITS.maxEventBytes,
-    );
+  for (let index = 0; index < count; index++) {
+    const { record, byteLength } = lineAt(index);
+    scanned += byteLength + 1;
     if (
       record === null ||
       typeof record !== 'object' ||
@@ -370,9 +415,7 @@ export function scanManagedSessionJournal(
       // reader's own stricter header cap applies here: the value is
       // spec-pinned in managed-session-record-foundation.md, but no
       // shared contract or writer enforces it.
-      if (
-        Buffer.byteLength(line, 'utf8') > MANAGED_SESSION_LIMITS.maxHeaderBytes
-      ) {
+      if (byteLength > MANAGED_SESSION_LIMITS.maxHeaderBytes) {
         throw new ManagedSessionRecordError(
           `record exceeds ${MANAGED_SESSION_LIMITS.maxHeaderBytes} UTF-8 bytes.`,
         );
@@ -475,7 +518,7 @@ export function scanManagedSessionJournal(
     activation,
     committedBytes,
     headerBytes,
-    uncommittedBytes: Buffer.byteLength(text, 'utf8') - committedBytes,
+    uncommittedBytes: textBytes - committedBytes,
     uncommitted: pending.length + tornTail,
     foreignRecords,
     engineRecords,

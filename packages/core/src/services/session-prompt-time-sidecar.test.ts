@@ -277,6 +277,82 @@ describe('session-prompt-time-sidecar', () => {
           count: 1,
         },
       }),
+      // prefixChunkDigest rejection branches, one per check in
+      // parsePromptChunkDigest. Fixtures use the canonical 1 MiB chunk size so a
+      // 1024-byte fixture would be rejected by the size gate instead of the
+      // branch under test.
+      JSON.stringify({
+        version: 1,
+        fileIdentity: { dev: 1, ino: 1 },
+        snapshotSize: 100,
+        lastUpdated: '2026-06-01T12:00:00.000Z',
+        lastUserPromptAt: null,
+        leafUuid: 'u1',
+        firstRecordOwner: { sessionId: 's', cwd: '/r' },
+        prefixChunkDigest: {
+          chunkSize: 1024,
+          chunkRoot: 'a'.repeat(64),
+          fullChunkHashes: '',
+        },
+      }),
+      JSON.stringify({
+        version: 1,
+        fileIdentity: { dev: 1, ino: 1 },
+        snapshotSize: 2 * 1024 * 1024,
+        lastUpdated: '2026-06-01T12:00:00.000Z',
+        lastUserPromptAt: null,
+        leafUuid: 'u1',
+        firstRecordOwner: { sessionId: 's', cwd: '/r' },
+        prefixChunkDigest: {
+          chunkSize: 1024 * 1024,
+          chunkRoot: 'a'.repeat(64),
+          // Two full chunks require 64 digest bytes, not 32.
+          fullChunkHashes: Buffer.alloc(32, 0xab).toString('base64'),
+        },
+      }),
+      JSON.stringify({
+        version: 1,
+        fileIdentity: { dev: 1, ino: 1 },
+        snapshotSize: 100,
+        lastUpdated: '2026-06-01T12:00:00.000Z',
+        lastUserPromptAt: null,
+        leafUuid: 'u1',
+        firstRecordOwner: { sessionId: 's', cwd: '/r' },
+        prefixChunkDigest: {
+          chunkSize: 1024 * 1024,
+          chunkRoot: 'a'.repeat(64),
+          // Decodes to zero bytes but is not canonical base64 for them.
+          fullChunkHashes: '!',
+        },
+      }),
+      JSON.stringify({
+        version: 1,
+        fileIdentity: { dev: 1, ino: 1 },
+        snapshotSize: 100,
+        lastUpdated: '2026-06-01T12:00:00.000Z',
+        lastUserPromptAt: null,
+        leafUuid: 'u1',
+        firstRecordOwner: { sessionId: 's', cwd: '/r' },
+        prefixChunkDigest: {
+          chunkSize: 1024 * 1024,
+          chunkRoot: 'z'.repeat(64),
+          fullChunkHashes: '',
+        },
+      }),
+      JSON.stringify({
+        version: 1,
+        fileIdentity: { dev: 1, ino: 1 },
+        snapshotSize: 100,
+        lastUpdated: '2026-06-01T12:00:00.000Z',
+        lastUserPromptAt: null,
+        leafUuid: 'u1',
+        firstRecordOwner: { sessionId: 's', cwd: '/r' },
+        prefixChunkDigest: {
+          chunkSize: 1024 * 1024,
+          chunkRoot: 'a'.repeat(64),
+          fullChunkHashes: 0,
+        },
+      }),
     ];
     for (const [index, payload] of badPayloads.entries()) {
       const p = sessionPromptTimeSidecarPath(tmpDir, `bad-${index}`);
