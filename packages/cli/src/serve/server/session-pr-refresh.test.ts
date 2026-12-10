@@ -9520,6 +9520,121 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     }
   });
 
+  it('refreshNow keeps concurrent refreshes of distinct PRs and distinct sessions independent', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPathA = await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    await upsertSessionPr(prPathA, {
+      number: 43,
+      url: 'https://github.com/o/r/pull/43',
+      state: 'open',
+    });
+    const prPathB = await seedPendingBinding(trustedRuntime, SESSION_B, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-now-independent-'),
+    );
+    let tickMs = Date.parse('2026-12-10T01:00:00.000Z');
+    const now = () => {
+      tickMs += 1_000;
+      return tickMs;
+    };
+    let releaseGate!: () => void;
+    let gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    let shaChar = 'a';
+    const view = vi.fn(async (url: string) => {
+      await gate;
+      const number = url.endsWith('/43') ? 43 : 42;
+      const head =
+        number === 43
+          ? 'b'.repeat(40)
+          : (shaChar = String.fromCharCode(shaChar.charCodeAt(0) + 1)).repeat(
+              40,
+            );
+      return {
+        kind: 'ok' as const,
+        view: {
+          url,
+          title: `PR ${number}`,
+          state: 'open' as const,
+          headSha: head,
+          checks: 'passing' as const,
+          failingChecks: [],
+        },
+      };
+    });
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      now,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: view,
+        now,
+      }),
+    });
+    try {
+      // Pair 1: same session, distinct PR numbers must not coalesce while pair1A
+      // is in flight.
+      const pair1A = handle!.refreshNow(trustedRuntime, SESSION_A, 42);
+      await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+      const pair1B = handle!.refreshNow(trustedRuntime, SESSION_A, 43);
+      releaseGate();
+      const [res42, res43] = await Promise.all([pair1A, pair1B]);
+      expect(view).toHaveBeenCalledTimes(2);
+      expect(res42.kind).toBe('ok');
+      expect(res43.kind).toBe('ok');
+      if (res42.kind !== 'ok' || res43.kind !== 'ok') {
+        throw new Error('pair 1 failed');
+      }
+      expect(res42.pr.number).toBe(42);
+      expect(res43.pr.number).toBe(43);
+      expect(res43.pr.activity?.headSha).toBe('b'.repeat(40));
+      const savedA1 = await readSessionPrs(prPathA);
+      expect(savedA1?.find((entry) => entry.number === 42)?.activity).toEqual(
+        res42.pr.activity,
+      );
+      expect(savedA1?.find((entry) => entry.number === 43)?.activity).toEqual(
+        res43.pr.activity,
+      );
+
+      // Pair 2: distinct sessions bound to the same PR number must not coalesce
+      // into a single session's commit (both sidecars must receive fresh data).
+      gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      const pair2A = handle!.refreshNow(trustedRuntime, SESSION_A, 42);
+      await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(3));
+      const pair2B = handle!.refreshNow(trustedRuntime, SESSION_B, 42);
+      releaseGate();
+      const [resSessionA, resSessionB] = await Promise.all([pair2A, pair2B]);
+      expect(view).toHaveBeenCalledTimes(4);
+      expect(resSessionA.kind).toBe('ok');
+      expect(resSessionB.kind).toBe('ok');
+      if (resSessionA.kind !== 'ok' || resSessionB.kind !== 'ok') {
+        throw new Error('pair 2 failed');
+      }
+      const savedA2 = (await readSessionPrs(prPathA))?.find(
+        (entry) => entry.number === 42,
+      );
+      const savedB2 = (await readSessionPrs(prPathB))?.find(
+        (entry) => entry.number === 42,
+      );
+      expect(savedA2?.activity).toEqual(resSessionA.pr.activity);
+      expect(savedB2?.activity).toEqual(resSessionB.pr.activity);
+      expect(savedB2?.activity?.headSha).toBeDefined();
+    } finally {
+      handle?.dispose();
+      await handle?.stopWatch();
+      releaseGate();
+      await removeTempTree(watchDir);
+    }
+  });
+
   it('refreshNow waits for the in-flight periodic view before observing a PR', async () => {
     const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
     const registry = createWorkspaceRegistry([trustedRuntime]);

@@ -5132,10 +5132,7 @@ export function WebShellSidebar({
     ],
   );
   const getSessionPrRefreshAction = useSessionPrRefreshFactory({
-    workspaces,
-    workspaceCatalogAdvertised,
-    primaryWorkspaceCwd,
-    lockedWorkspaceCwd,
+    resolveScope: resolveSessionWorkspaceScope,
     features:
       connection.capabilities?.features ?? workspace.capabilities?.features,
     client: workspace.client,

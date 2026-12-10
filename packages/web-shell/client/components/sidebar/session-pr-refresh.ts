@@ -96,30 +96,38 @@ export function createSessionPrRefreshAction(
   };
 }
 
-export function createSessionPrRefreshFactory(options: {
+export function createSessionPrRefreshFactory<
+  TSession extends { sessionId: string; workspaceCwd?: string } = {
+    sessionId: string;
+    workspaceCwd?: string;
+  },
+>(options: {
   workspaces?: readonly DaemonWorkspaceCapability[];
   workspaceCatalogAdvertised?: boolean;
   primaryWorkspaceCwd?: string;
   lockedWorkspaceCwd?: string;
+  allowImplicitPrimaryFallback?: boolean;
+  resolveScope?: (session: TSession) => SessionPrWorkspaceScope;
   features?: readonly string[];
   client: Pick<DaemonClient, 'workspaceByCwd'>;
   refreshWorkspace: (cwd: string) => Promise<void> | void;
 }) {
   const sessionPrRefreshEnabled =
     options.features?.includes(SESSION_PR_REFRESH_FEATURE) === true;
-  return (
-    session: { sessionId: string; workspaceCwd?: string },
-    extra: { standalone?: boolean } = {},
-  ) =>
+  return (session: TSession, extra: { standalone?: boolean } = {}) =>
     createSessionPrRefreshAction(
       {
-        scope: resolveSessionPrWorkspaceScope({
-          sessionWorkspaceCwd: session.workspaceCwd,
-          workspaces: options.workspaces,
-          workspaceCatalogAdvertised: options.workspaceCatalogAdvertised,
-          primaryWorkspaceCwd: options.primaryWorkspaceCwd,
-          lockedWorkspaceCwd: options.lockedWorkspaceCwd,
-        }),
+        scope: options.resolveScope
+          ? options.resolveScope(session)
+          : resolveSessionPrWorkspaceScope({
+              sessionWorkspaceCwd: session.workspaceCwd,
+              workspaces: options.workspaces,
+              workspaceCatalogAdvertised: options.workspaceCatalogAdvertised,
+              primaryWorkspaceCwd: options.primaryWorkspaceCwd,
+              lockedWorkspaceCwd: options.lockedWorkspaceCwd,
+              allowImplicitPrimaryFallback:
+                options.allowImplicitPrimaryFallback,
+            }),
         client: options.client,
         sessionPrRefreshEnabled,
         standalone: Boolean(extra.standalone),
@@ -129,11 +137,18 @@ export function createSessionPrRefreshFactory(options: {
     );
 }
 
-export function useSessionPrRefreshFactory(options: {
+export function useSessionPrRefreshFactory<
+  TSession extends { sessionId: string; workspaceCwd?: string } = {
+    sessionId: string;
+    workspaceCwd?: string;
+  },
+>(options: {
   workspaces?: readonly DaemonWorkspaceCapability[];
   workspaceCatalogAdvertised?: boolean;
   primaryWorkspaceCwd?: string;
   lockedWorkspaceCwd?: string;
+  allowImplicitPrimaryFallback?: boolean;
+  resolveScope?: (session: TSession) => SessionPrWorkspaceScope;
   features?: readonly string[];
   client: Pick<DaemonClient, 'workspaceByCwd'>;
   refreshWorkspace: (cwd: string) => Promise<void> | void;
@@ -143,27 +158,33 @@ export function useSessionPrRefreshFactory(options: {
     workspaceCatalogAdvertised,
     primaryWorkspaceCwd,
     lockedWorkspaceCwd,
+    allowImplicitPrimaryFallback,
+    resolveScope,
     features,
     client,
     refreshWorkspace,
   } = options;
   return useMemo(
     () =>
-      createSessionPrRefreshFactory({
+      createSessionPrRefreshFactory<TSession>({
         workspaces,
         workspaceCatalogAdvertised,
         primaryWorkspaceCwd,
         lockedWorkspaceCwd,
+        allowImplicitPrimaryFallback,
+        resolveScope,
         features,
         client,
         refreshWorkspace,
       }),
     [
+      allowImplicitPrimaryFallback,
       client,
       features,
       lockedWorkspaceCwd,
       primaryWorkspaceCwd,
       refreshWorkspace,
+      resolveScope,
       workspaceCatalogAdvertised,
       workspaces,
     ],

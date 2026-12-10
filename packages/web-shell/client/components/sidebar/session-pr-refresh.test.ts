@@ -210,4 +210,39 @@ describe('resolveSessionPrWorkspaceScope', () => {
       }),
     ).toEqual({ kind: 'unknown', cwd: '/repo/other' });
   });
+
+  it('forwards allowImplicitPrimaryFallback and honors host-supplied resolveScope in createSessionPrRefreshFactory', () => {
+    const client = { workspaceByCwd: vi.fn() };
+    const strictFactory = createSessionPrRefreshFactory({
+      workspaces: [],
+      primaryWorkspaceCwd: '/repo/primary',
+      features: [SESSION_PR_REFRESH_FEATURE],
+      client,
+      refreshWorkspace: vi.fn(),
+    });
+    expect(strictFactory({ sessionId: 's1' })).toBeUndefined();
+
+    const fallbackFactory = createSessionPrRefreshFactory({
+      workspaces: [],
+      primaryWorkspaceCwd: '/repo/primary',
+      allowImplicitPrimaryFallback: true,
+      features: [SESSION_PR_REFRESH_FEATURE],
+      client,
+      refreshWorkspace: vi.fn(),
+    });
+    expect(fallbackFactory({ sessionId: 's1' })).toBeDefined();
+
+    const customResolveScope = vi.fn(() => ({
+      kind: 'primary' as const,
+      cwd: '/repo/from-host',
+    }));
+    const delegatedFactory = createSessionPrRefreshFactory({
+      resolveScope: customResolveScope,
+      features: [SESSION_PR_REFRESH_FEATURE],
+      client,
+      refreshWorkspace: vi.fn(),
+    });
+    expect(delegatedFactory({ sessionId: 's2' })).toBeDefined();
+    expect(customResolveScope).toHaveBeenCalledWith({ sessionId: 's2' });
+  });
 });
