@@ -23,7 +23,6 @@ import {
   MAX_DIRECTORY_ARTIFACT_DEPTH,
   MAX_DIRECTORY_ARTIFACT_FILES,
   MAX_PERSISTED_TURN_ATTRIBUTIONS,
-  promptIdContext,
   PUBLISHED_CONTENT_SHA256_METADATA_KEY,
   metadataBudgetBytes,
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
@@ -879,10 +878,12 @@ export class SessionArtifactStore {
     artifactId: string,
     options?: { clientId?: string; workspaceOwner?: boolean; turnId?: string },
   ): Promise<SessionArtifactMutationResult> {
-    const rawTurnId = options?.workspaceOwner
-      ? options.turnId
-      : (options?.turnId ?? promptIdContext.getStore());
-    const removedTurnId = normalizeString(rawTurnId, 'turnId', 200, false);
+    const removedTurnId = normalizeString(
+      options?.turnId,
+      'turnId',
+      200,
+      false,
+    );
     return this.enqueue(async () => {
       const existing = this.artifacts.get(artifactId);
       if (!existing) {
@@ -2041,10 +2042,10 @@ export class SessionArtifactStore {
       200,
       false,
     );
-    const rawTurnId = options.fromRestore
-      ? input.turnId
-      : (input.turnId ?? promptIdContext.getStore());
-    const turnId = normalizeString(rawTurnId, 'turnId', 200, false);
+    // Only explicit turnId from the ingress path stamps attribution; never fall
+    // back to ambient promptIdContext (which spans background continuations in
+    // `qwen serve` and can diverge from the session's active turn).
+    const turnId = normalizeString(input.turnId, 'turnId', 200, false);
     const revision = options.fromRestore ? input.revision : 1;
     const turnAttributions = options.fromRestore
       ? cloneTurnAttributions(input.turnAttributions)
@@ -2500,7 +2501,9 @@ function mergeBatchArtifact(
         existing.persistenceWarning ?? next.persistenceWarning,
       persistedAt: existing.persistedAt ?? next.persistedAt,
       clientRetained: existing.clientRetained || next.clientRetained,
-      turnId: next.turnId ?? existing.turnId,
+      turnId: shouldAdvanceLatestTurnId(existing, next.turnId)
+        ? next.turnId
+        : existing.turnId,
       revision: existing.revision ?? next.revision,
       turnAttributions: next.turnId
         ? mergeTurnAttributions(
@@ -2535,7 +2538,9 @@ function mergeBatchArtifact(
       refreshDisplay || isLatestWorkspaceWrite(existing, next)
         ? next.toolCallId
         : existing.toolCallId,
-    turnId: next.turnId ?? existing.turnId,
+    turnId: shouldAdvanceLatestTurnId(existing, next.turnId)
+      ? next.turnId
+      : existing.turnId,
     revision: existing.revision ?? next.revision,
     turnAttributions: next.turnId
       ? mergeTurnAttributions(
@@ -2676,7 +2681,9 @@ function mergeArtifact(
     const nextRevision = (existing.revision ?? 1) + 1;
     next.revision = nextRevision;
     if (incoming.turnId) {
-      next.turnId = incoming.turnId;
+      if (shouldAdvanceLatestTurnId(existing, incoming.turnId)) {
+        next.turnId = incoming.turnId;
+      }
       next.turnAttributions = mergeTurnAttributions(
         existing,
         incoming,
@@ -2831,6 +2838,9 @@ function turnAttributionsEqual(
 ): boolean {
   if (a === b) return true;
   if (!a || !b || a.length !== b.length) return false;
+  // Intentionally ignore `updatedAt` so an unchanged same-turn re-record later
+  // in the same turn stays an idempotent no-op without emitting a timestamp-only
+  // journal event.
   return a.every((left, index) => {
     const right = b[index];
     return (
@@ -2838,7 +2848,6 @@ function turnAttributionsEqual(
       left.turnId === right.turnId &&
       left.action === right.action &&
       left.revision === right.revision &&
-      left.updatedAt === right.updatedAt &&
       left.toolCallId === right.toolCallId &&
       left.toolName === right.toolName &&
       left.source === right.source &&
@@ -2886,6 +2895,17 @@ function hasTurnAttribution(
     return artifact.turnAttributions.some((entry) => entry.turnId === turnId);
   }
   return artifact.turnId === turnId;
+}
+
+// A delayed upsert from an earlier turn that was already attributed must not
+// regress latest `turnId` backward from a newer turn that owns the artifact.
+function shouldAdvanceLatestTurnId(
+  existing: Pick<DaemonSessionArtifact, 'turnId' | 'turnAttributions'>,
+  incomingTurnId: string | undefined,
+): incomingTurnId is string {
+  if (!incomingTurnId) return false;
+  if (!existing.turnId || existing.turnId === incomingTurnId) return true;
+  return !hasTurnAttribution(existing, incomingTurnId);
 }
 
 function mergeTurnAttributions(

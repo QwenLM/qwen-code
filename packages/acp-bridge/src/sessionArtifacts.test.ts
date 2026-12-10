@@ -9973,25 +9973,24 @@ describe('SessionArtifactStore workspace auto-record lifecycle', () => {
     ]);
   });
 
-  it('auto-stamps turnId from promptIdContext, tracks cross-turn actions without overwriting earlier turns, and filters by turnId/turnIds', async () => {
+  it('tracks explicit turnId and cross-turn actions without overwriting earlier turns, and filters by turnId/turnIds', async () => {
     const store = new SessionArtifactStore({
       sessionId: 'sess-turns',
       workspaceCwd: workspace,
     });
     await fs.writeFile(path.join(workspace, 'report.md'), 'v1\n', 'utf8');
 
-    // Turn 1: create workspace file via write_file (turnId auto-stamped from promptIdContext)
-    const turn1Create = await promptIdContext.run('turn-1', () =>
-      store.upsertMany([
-        {
-          title: 'report.md',
-          workspacePath: 'report.md',
-          source: 'tool',
-          toolName: 'write_file',
-          toolCallId: 'call-1',
-        },
-      ]),
-    );
+    // Turn 1: create workspace file via write_file with explicit turnId
+    const turn1Create = await store.upsertMany([
+      {
+        title: 'report.md',
+        workspacePath: 'report.md',
+        source: 'tool',
+        toolName: 'write_file',
+        toolCallId: 'call-1',
+        turnId: 'turn-1',
+      },
+    ]);
     expect(turn1Create.changes[0]?.artifact).toMatchObject({
       turnId: 'turn-1',
       revision: 1,
@@ -10009,17 +10008,16 @@ describe('SessionArtifactStore workspace auto-record lifecycle', () => {
     });
 
     // Turn 1: explicit record_artifact refines title within the same turn -> stays 'created', revision 2
-    const turn1Refine = await promptIdContext.run('turn-1', () =>
-      store.upsertMany([
-        {
-          title: 'Q1 Report',
-          workspacePath: 'report.md',
-          source: 'tool',
-          toolName: 'record_artifact',
-          toolCallId: 'call-2',
-        },
-      ]),
-    );
+    const turn1Refine = await store.upsertMany([
+      {
+        title: 'Q1 Report',
+        workspacePath: 'report.md',
+        source: 'tool',
+        toolName: 'record_artifact',
+        toolCallId: 'call-2',
+        turnId: 'turn-1',
+      },
+    ]);
     expect(turn1Refine.changes[0]?.artifact).toMatchObject({
       title: 'Q1 Report',
       turnId: 'turn-1',
@@ -10042,17 +10040,16 @@ describe('SessionArtifactStore workspace auto-record lifecycle', () => {
       'v2 updated\n',
       'utf8',
     );
-    const turn2Edit = await promptIdContext.run('turn-2', () =>
-      store.upsertMany([
-        {
-          title: 'report.md',
-          workspacePath: 'report.md',
-          source: 'tool',
-          toolName: 'edit',
-          toolCallId: 'call-3',
-        },
-      ]),
-    );
+    const turn2Edit = await store.upsertMany([
+      {
+        title: 'report.md',
+        workspacePath: 'report.md',
+        source: 'tool',
+        toolName: 'edit',
+        toolCallId: 'call-3',
+        turnId: 'turn-2',
+      },
+    ]);
     expect(turn2Edit.changes[0]?.artifact).toMatchObject({
       title: 'Q1 Report',
       turnId: 'turn-2',
@@ -10155,11 +10152,9 @@ describe('SessionArtifactStore workspace auto-record lifecycle', () => {
       store.list({ turnId: 'bad\u0000turn' }),
     ).rejects.toBeInstanceOf(SessionArtifactValidationError);
 
-    // Removal inside promptIdContext records 'removed' turn attribution on the emitted change
+    // Removal with explicit turnId records 'removed' turn attribution on the emitted change
     const reportId = turn1Create.changes[0]!.artifactId;
-    const removed = await promptIdContext.run('turn-4', () =>
-      store.remove(reportId),
-    );
+    const removed = await store.remove(reportId, { turnId: 'turn-4' });
     expect(removed.changes[0]?.artifact).toMatchObject({
       turnId: 'turn-4',
       revision: 4,
@@ -10173,6 +10168,126 @@ describe('SessionArtifactStore workspace auto-record lifecycle', () => {
         }),
       ]),
     });
+  });
+
+  it('never infers turnId from ambient promptIdContext and prevents delayed earlier-turn upserts from regressing latest turnId', async () => {
+    const store = new SessionArtifactStore({
+      sessionId: 'sess-turn-isolation',
+      workspaceCwd: workspace,
+    });
+    await fs.writeFile(path.join(workspace, 'summary.md'), 'v1\n', 'utf8');
+
+    // While a foreground prompt ID is bound in ambient promptIdContext, an
+    // unattributed write or remove must NOT inherit the foreground prompt ID.
+    const unattributed = await promptIdContext.run('fg-prompt-1', () =>
+      store.upsertMany([
+        {
+          title: 'Ambient Unattributed',
+          storage: 'external_url',
+          url: 'https://example.com/unattributed',
+          source: 'client',
+        },
+      ]),
+    );
+    expect(unattributed.changes[0]?.artifact?.turnId).toBeUndefined();
+    expect(unattributed.changes[0]?.artifact?.turnAttributions).toBeUndefined();
+
+    const removedUnattributed = await promptIdContext.run('fg-prompt-1', () =>
+      store.remove(unattributed.changes[0]!.artifactId),
+    );
+    expect(removedUnattributed.changes[0]?.artifact?.turnId).toBeUndefined();
+
+    // Explicit background turnId takes effect even while foreground promptIdContext is active.
+    const bgCreate = await promptIdContext.run('fg-prompt-1', () =>
+      store.upsertMany([
+        {
+          title: 'Summary',
+          workspacePath: 'summary.md',
+          source: 'tool',
+          toolName: 'write_file',
+          toolCallId: 'bg-call-1',
+          turnId: 'bg-turn-1',
+        },
+      ]),
+    );
+    expect(bgCreate.changes[0]?.artifact?.turnId).toBe('bg-turn-1');
+
+    // Turn 2 updates summary.md -> latest turnId advances to turn-2.
+    await fs.writeFile(path.join(workspace, 'summary.md'), 'v2\n', 'utf8');
+    const turn2 = await store.upsertMany([
+      {
+        title: 'Summary v2',
+        workspacePath: 'summary.md',
+        source: 'tool',
+        toolName: 'record_artifact',
+        toolCallId: 'call-t2',
+        turnId: 'turn-2',
+      },
+    ]);
+    expect(turn2.changes[0]?.artifact?.turnId).toBe('turn-2');
+
+    // A delayed upsert from already-attributed bg-turn-1 (both single and
+    // batched) must NOT regress latest turnId back from turn-2 to bg-turn-1.
+    await fs.writeFile(path.join(workspace, 'summary.md'), 'v2b\n', 'utf8');
+    const delayed = await store.upsertMany([
+      {
+        title: 'Summary delayed',
+        workspacePath: 'summary.md',
+        source: 'tool',
+        toolName: 'record_artifact',
+        toolCallId: 'bg-call-late',
+        turnId: 'bg-turn-1',
+      },
+    ]);
+    expect(delayed.changes[0]?.artifact?.turnId).toBe('turn-2');
+    expect(delayed.changes[0]?.artifact?.turnAttributions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ turnId: 'bg-turn-1', action: 'created' }),
+        expect.objectContaining({ turnId: 'turn-2', action: 'updated' }),
+      ]),
+    );
+
+    // Same-batch merge where a later item repeats an earlier turn must keep the newer turnId.
+    const batch = await store.upsertMany([
+      {
+        title: 'Batch Link',
+        storage: 'external_url',
+        url: 'https://example.com/batch-link',
+        source: 'client',
+        turnId: 'turn-a',
+      },
+      {
+        title: 'Batch Link',
+        storage: 'external_url',
+        url: 'https://example.com/batch-link',
+        source: 'client',
+        turnId: 'turn-b',
+      },
+      {
+        title: 'Batch Link',
+        storage: 'external_url',
+        url: 'https://example.com/batch-link',
+        source: 'client',
+        turnId: 'turn-a',
+      },
+    ]);
+    expect(batch.changes[0]?.artifact?.turnId).toBe('turn-b');
+
+    // Strict client validation rejects invalid turnId explicitly (never silently drops).
+    await expect(
+      store.upsertMany(
+        [
+          {
+            title: 'Invalid Turn',
+            storage: 'external_url',
+            url: 'https://example.com/invalid-turn',
+            source: 'client',
+            turnId: 'bad\u0000turn',
+          },
+        ],
+        { validationStrict: true },
+      ),
+    ).rejects.toBeInstanceOf(SessionArtifactValidationError);
   });
 
   it('preserves persisted turn attribution on restore without stamping ambient promptIdContext onto legacy snapshots', async () => {
