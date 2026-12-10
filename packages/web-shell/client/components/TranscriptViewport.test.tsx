@@ -34,6 +34,7 @@ const observed = vi.hoisted(() => ({
   optionalHistoryCalls: 0,
 }));
 vi.mock('../daemon/session/DaemonSessionProvider', () => ({
+  useDaemonConnection: () => ({ sessionId: 'session' }),
   useDaemonHistoryNavigationStore: () => {
     observed.requiredHistoryCalls += 1;
     return observed.store;

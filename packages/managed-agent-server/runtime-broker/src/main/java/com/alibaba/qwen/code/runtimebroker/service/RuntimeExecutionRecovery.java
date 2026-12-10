@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
@@ -58,6 +60,47 @@ final class RuntimeExecutionRecovery {
     void setAdoptedSessionLookup(
             BiFunction<String, String, CompletionStage<SessionContext>> lookup) {
         this.adoptedSessions = lookup;
+    }
+
+    /**
+     * Performs one bounded, cooled reconciliation attempt for an {@code UNKNOWN}
+     * execution occupying a shared Workspace dispatch slot. Checks durable
+     * finished publication or local session first, then adopts the occupant's
+     * persisted Session if this Broker process does not hold it locally.
+     */
+    CompletionStage<ToolExecutionRecord> reconcileUnknownOccupant(
+            ToolExecutionRecord unknown) {
+        requireOpen(closed);
+        String executionId = unknown.getExecutionCallId();
+        return executionReconciler.observeExecution(
+                        unknown.getHarnessSessionId(),
+                        unknown.getRuntimeSessionId(),
+                        executionId)
+                .thenApply(ExecutionReconciliation::getRecord)
+                .exceptionallyCompose(error -> {
+                    Throwable cause = RuntimeBrokerSupport.unwrap(error);
+                    if (!(cause instanceof RuntimeBrokerException problem)
+                            || !"runtime_reconciliation_required"
+                                    .equals(problem.getCode())) {
+                        return CompletableFuture.failedFuture(cause);
+                    }
+                    return adoptedSessions.apply(
+                                    unknown.getHarnessSessionId(),
+                                    unknown.getRuntimeSessionId())
+                            .thenCompose(context -> {
+                                ToolExecutionRecord current = executionRepository
+                                        .findByExecutionCallId(executionId);
+                                if (current == null
+                                        || current.getState()
+                                                != ToolExecutionRecord.State.UNKNOWN) {
+                                    return CompletableFuture.completedFuture(
+                                            current == null ? unknown : current);
+                                }
+                                return executionReconciler.reconcileInContext(
+                                                context, current, false, true)
+                                        .thenApply(ExecutionReconciliation::getRecord);
+                            });
+                });
     }
 
     /**

@@ -57,8 +57,8 @@ import {
 } from './session-archive.js';
 import { createScheduledTaskWithExistingSession } from '../routes/scheduled-tasks.js';
 import { Session } from '../../acp-integration/session/Session.js';
-import { expectWithinLatencyBudget } from '../../test-utils/latency-budget.js';
-import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
+import { expectWithinLatencyBudget } from '@qwen-code/serve/support/test-utils/latency-budget.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 import {
   makeRetainedSession,
   makeRetentionRepo,
