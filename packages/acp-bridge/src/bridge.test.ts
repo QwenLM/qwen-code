@@ -26976,14 +26976,34 @@ describe('createAcpSessionBridge', () => {
 
     it.each([
       {
-        sent: '  Use a read-only operation.  ',
+        label: 'legacy field',
+        metadata: { rejectionReason: '  Use a read-only operation.  ' },
         expected: 'Use a read-only operation.',
       },
-      { sent: undefined, expected: undefined },
-      { sent: 42, expected: undefined },
+      {
+        label: 'namespaced field',
+        metadata: {
+          'qwen-code/rejectionReason': 'Use the namespaced reason.',
+          rejectionReason: 'Ignore this legacy reason.',
+        },
+        expected: 'Use the namespaced reason.',
+      },
+      {
+        label: 'overlong Unicode reason',
+        metadata: {
+          'qwen-code/rejectionReason': `${'x'.repeat(1023)}😀 extra`,
+        },
+        expected: `${'x'.repeat(1023)}😀`,
+      },
+      { label: 'missing field', metadata: undefined, expected: undefined },
+      {
+        label: 'non-string field',
+        metadata: { rejectionReason: 42 },
+        expected: undefined,
+      },
     ])(
-      'round-trips optional rejection reasons on cancellation ($sent)',
-      async ({ sent, expected }) => {
+      'round-trips optional rejection reasons on cancellation ($label)',
+      async ({ metadata, expected }) => {
         const { bridge, session, conn } = await setupForPermission();
         const signal = new AbortController();
         try {
@@ -27001,10 +27021,10 @@ describe('createAcpSessionBridge', () => {
           expect(
             bridge.respondToSessionPermission(session.sessionId, requestId, {
               outcome: { outcome: 'cancelled' },
-              ...(sent !== undefined
+              ...(metadata !== undefined
                 ? {
                     _meta: {
-                      rejectionReason: sent,
+                      ...metadata,
                       'qwen.daemon.permissionCancelReason': 'timeout',
                     },
                   }
@@ -27015,7 +27035,9 @@ describe('createAcpSessionBridge', () => {
             outcome: { outcome: 'cancelled' },
             _meta: {
               'qwen.daemon.permissionCancelReason': 'agent_cancelled',
-              ...(expected !== undefined ? { rejectionReason: expected } : {}),
+              ...(expected !== undefined
+                ? { 'qwen-code/rejectionReason': expected }
+                : {}),
             },
           });
         } finally {

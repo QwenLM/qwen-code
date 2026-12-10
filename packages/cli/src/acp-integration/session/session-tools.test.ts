@@ -5492,6 +5492,7 @@ describe('Session', () => {
       });
       vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
         outcome: { outcome: 'cancelled' },
+        _meta: { 'qwen-code/rejectionReason': 'Leave the workspace as is.' },
       });
 
       const result = await (
@@ -5514,6 +5515,7 @@ describe('Session', () => {
         core.ToolConfirmationOutcome.Cancel,
         {
           answers: undefined,
+          cancelMessage: 'Leave the workspace as is.',
         },
       );
       expect(result.parts[0]?.functionResponse?.id).toBe('agent_call');

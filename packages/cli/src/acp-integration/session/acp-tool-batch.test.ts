@@ -5,7 +5,15 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { LlmClient, ToolCallRequestInfo } from '@qwen-code/qwen-code-core';
+import type {
+  Config,
+  LlmClient,
+  ToolCallRequestInfo,
+} from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { makeFakeConfig } from '@qwen-code/qwen-code-core/test-utils/config.js';
+import { MockTool } from '@qwen-code/qwen-code-core/test-utils/mock-tool.js';
+import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
@@ -46,6 +54,7 @@ type SchedulerOptions = {
 };
 
 const batch = vi.hoisted(() => ({
+  useRealExecutor: false,
   options: undefined as unknown as SchedulerOptions,
   run: undefined as unknown as (
     shared: SharedLoopBatch,
@@ -62,10 +71,10 @@ vi.mock(
       >();
     return {
       ...actual,
-      createSchedulerExecutor: (
-        _config: unknown,
-        options: SchedulerOptions,
-      ) => {
+      createSchedulerExecutor: (config: Config, options: SchedulerOptions) => {
+        if (batch.useRealExecutor) {
+          return actual.createSchedulerExecutor(config, options);
+        }
         batch.options = options;
         return { run: batch.execute };
       },
@@ -404,6 +413,7 @@ describe('runAcpToolBatch', () => {
   );
 
   beforeEach(() => {
+    batch.useRealExecutor = false;
     batch.execute = undefined;
     recordToolResult.mockClear();
     recordCompletedToolCall.mockClear();
@@ -1027,6 +1037,53 @@ describe('runAcpToolBatch', () => {
       ]);
     },
   );
+
+  it('preserves the rejection reason in the model result from the real scheduler', async () => {
+    batch.useRealExecutor = true;
+    const config = makeFakeConfig({
+      approvalMode: ApprovalMode.DEFAULT,
+      chatRecording: false,
+      interactive: true,
+      cwd: process.cwd(),
+      targetDir: process.cwd(),
+    });
+    const registry = new ToolRegistry(config);
+    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+    vi.spyOn(config, 'isEventBusAgentLoopEnabled').mockReturnValue(true);
+    host = { ...host, ctx: { ...host.ctx, config } };
+    const rejected = { ...write, name: 'write_probe', args: {} };
+    const remaining = { ...read, name: 'read_probe', args: {} };
+    const executeRejected = vi.fn();
+    const executeRemaining = vi.fn();
+    registry.registerTool(
+      new MockTool({
+        name: rejected.name,
+        getDefaultPermission: async () => 'ask',
+        getConfirmationDetails: async () => editDetails(),
+        execute: executeRejected,
+      }),
+    );
+    registry.registerTool(
+      new MockTool({ name: remaining.name, execute: executeRemaining }),
+    );
+    const rejectionReason = 'Use a read-only operation.';
+    requestPermission.mockResolvedValue({
+      outcome: { outcome: 'cancelled' },
+      _meta: { 'qwen-code/rejectionReason': rejectionReason },
+    });
+    const turn = new AbortController();
+    const result = await runOnKernel([rejected, remaining], turn.signal);
+
+    expect(
+      result.parts.find((part) => part.functionResponse?.id === rejected.callId)
+        ?.functionResponse?.response,
+    ).toEqual({ error: `[Operation Cancelled] Reason: ${rejectionReason}` });
+    expect(requestPermission).toHaveBeenCalledOnce();
+    expect(executeRejected).not.toHaveBeenCalled();
+    expect(executeRemaining).not.toHaveBeenCalled();
+    expect(turn.signal.aborted).toBe(false);
+    expect(result.stopAfterPermissionCancel).toBe(true);
+  });
 
   it('stops the batch at a call whose plan approval went stale before its launch', async () => {
     const exitPlan: ToolCallRequestInfo = {

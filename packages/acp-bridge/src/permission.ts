@@ -6,7 +6,8 @@
 
 import type { RequestPermissionResponse } from '@agentclientprotocol/sdk';
 
-export const PERMISSION_REJECTION_REASON_META_KEY = 'rejectionReason';
+export const PERMISSION_REJECTION_REASON_META_KEY = 'qwen-code/rejectionReason';
+const MAX_PERMISSION_REJECTION_REASON_CHARS = 1024;
 
 export function readPermissionRejectionReason(
   response: RequestPermissionResponse,
@@ -14,8 +15,23 @@ export function readPermissionRejectionReason(
   if (response.outcome.outcome !== 'cancelled') {
     return undefined;
   }
-  const reason = response._meta?.[PERMISSION_REJECTION_REASON_META_KEY];
-  return typeof reason === 'string' ? reason.trim() || undefined : undefined;
+  const reason =
+    response._meta?.[PERMISSION_REJECTION_REASON_META_KEY] ??
+    response._meta?.['rejectionReason'];
+  const trimmed = typeof reason === 'string' ? reason.trim() : '';
+  if (!trimmed) return undefined;
+  if (trimmed.length <= MAX_PERMISSION_REJECTION_REASON_CHARS) return trimmed;
+
+  let characters = 0;
+  let end = 0;
+  for (const character of trimmed) {
+    if (characters === MAX_PERMISSION_REJECTION_REASON_CHARS) {
+      return trimmed.slice(0, end).trimEnd();
+    }
+    characters++;
+    end += character.length;
+  }
+  return trimmed;
 }
 
 /**
