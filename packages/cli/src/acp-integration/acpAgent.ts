@@ -1732,6 +1732,7 @@ type QwenHookConfig = {
   env?: Record<string, string>;
   async?: boolean;
   once?: boolean;
+  if?: string;
   statusMessage?: string;
   shell?: 'bash' | 'powershell';
 };
@@ -2824,6 +2825,7 @@ function normalizeHookConfig(
     config.allowedEnvVars = normalizeStringArray(input['allowedEnvVars']);
     if (typeof input['once'] === 'boolean') config.once = input['once'];
   }
+  if (typeof input['if'] === 'string' && input['if']) config.if = input['if'];
   const timeout = normalizeOptionalNumber(input['timeout']);
   if (timeout !== undefined) config.timeout = timeout;
   for (const key of ['name', 'description', 'statusMessage'] as const) {
@@ -13921,9 +13923,10 @@ class QwenAgent implements Agent {
             );
           }
           const relativeTarget = path.relative(canonicalRoot, canonicalPath);
-          // The shared escape test is defensive symmetry here: managed
-          // conversation directories are named `conversation-<sha256 hex>`, so
-          // a `..name` child cannot occur on this path today.
+          // The shared escape test keeps this gate consistent with the other
+          // containment sites. Conversation directories are system-named
+          // `conversation-<sha256 hex>`; the escape test also covers the generic
+          // managed-relocation branch, which admits any owner-only direct child.
           if (
             !isOwnerOnlyDirectory(targetBefore) ||
             !isOwnerOnlyDirectory(targetAfter) ||

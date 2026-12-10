@@ -12,7 +12,7 @@ import { escapeAnsiCtrlCodes } from '../../ui/utils/textUtils.js';
 import {
   parseProviderUsage,
   type ProviderUsage,
-} from '../../services/provider-usage.js';
+} from '@qwen-code/serve/support/services/provider-usage.js';
 
 export type RealtimeCallEpoch = string | number;
 

@@ -1586,4 +1586,45 @@ describe('session-transcript-turn-projection', () => {
       3,
     );
   });
+
+  it('truncates navigation labels on code-point boundaries, never mid-surrogate', async () => {
+    // The label limit is 160 code points. Astral characters make UTF-16 slicing
+    // and code-point slicing disagree, so these fixtures pin the walk itself
+    // rather than the incidental ASCII case.
+    const cases: Array<{ text: string; expected: string }> = [
+      // Exactly 160 code points (161 UTF-16 units): kept whole.
+      { text: '😀' + 'a'.repeat(159), expected: '😀' + 'a'.repeat(159) },
+      // 161 code points, astral lead: first 159 code points + ellipsis.
+      {
+        text: '😀' + 'a'.repeat(160),
+        expected: '😀' + 'a'.repeat(158) + '…',
+      },
+      // 161 code points whose 160th is astral: cut before it, no lone surrogate.
+      {
+        text: 'a'.repeat(159) + '😀' + 'b',
+        expected: 'a'.repeat(159) + '…',
+      },
+    ];
+
+    for (const [index, { text, expected }] of cases.entries()) {
+      const sid = `dddddddd-dddd-4ddd-8ddd-${String(index).padStart(12, '0')}`;
+      const file = path.join(chatsDir, `${sid}.jsonl`);
+      await fs.writeFile(
+        file,
+        `${makeRecord({
+          uuid: `label-u-${index}`,
+          parentUuid: null,
+          sessionId: sid,
+          type: 'user',
+          message: { role: 'user', parts: [{ text }] },
+        })}\n`,
+        'utf8',
+      );
+      const page = await newTrustedReader().readTurnIndexPage(sid);
+      expect(page.turns[0]?.label).toBe(expected);
+      expect(page.turns[0]?.label).not.toMatch(
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/,
+      );
+    }
+  });
 });

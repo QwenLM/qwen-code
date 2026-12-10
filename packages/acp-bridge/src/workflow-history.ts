@@ -68,8 +68,12 @@ export async function resolveSessionTasksStatus(params: {
         anchor: WorkflowHistoryStorageAnchor;
       }) => Promise<ServeSessionWorkflowTaskStatus[]>)
     | undefined;
-  workspaceCwd: string;
-  effectiveCwd: string;
+  /** Sampled after the round trip so a session registered (or `cd`-ed) while
+   * the RPC was in flight still anchors this poll to its own cwd. */
+  lookupEntry: () =>
+    | { workspaceCwd?: string; effectiveCwd?: string }
+    | undefined;
+  fallbackCwd: string;
 }): Promise<ServeSessionTasksStatus> {
   const omitWorkflowHistory =
     params.includeWorkflows && params.readLocalWorkflowHistory !== undefined;
@@ -82,9 +86,10 @@ export async function resolveSessionTasksStatus(params: {
   if (!omitWorkflowHistory || !anchor || !params.readLocalWorkflowHistory) {
     return clean;
   }
+  const entry = params.lookupEntry();
   const persisted = await params.readLocalWorkflowHistory({
-    workspaceCwd: params.workspaceCwd,
-    effectiveCwd: params.effectiveCwd,
+    workspaceCwd: entry?.workspaceCwd ?? params.fallbackCwd,
+    effectiveCwd: entry?.effectiveCwd ?? params.fallbackCwd,
     anchor,
   });
   return mergeLocalWorkflowHistoryTasks(clean, persisted, deletedRunIds);

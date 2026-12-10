@@ -15,7 +15,7 @@ import type {
 } from './voice-stream-session.js';
 import { deriveWebSocketBase } from './voice-stream-session.js';
 import { escapeAnsiCtrlCodes } from '../utils/textUtils.js';
-import { parseProviderUsage } from '../../services/provider-usage.js';
+import { parseProviderUsage } from '@qwen-code/serve/support/services/provider-usage.js';
 
 export interface QwenRealtimeDeps {
   createWebSocket?: (

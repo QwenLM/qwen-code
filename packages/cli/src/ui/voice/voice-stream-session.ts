@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import WebSocket from 'ws';
 import { escapeAnsiCtrlCodes } from '../utils/textUtils.js';
-import type { ProviderUsage } from '../../services/provider-usage.js';
+import type { ProviderUsage } from '@qwen-code/serve/support/services/provider-usage.js';
 
 // Streaming ASR over the DashScope realtime "task" WebSocket protocol
 // (paraformer-realtime / fun-asr-realtime). Audio is pushed as raw binary PCM

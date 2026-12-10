@@ -22,7 +22,10 @@ import {
   resolveVoiceTransport,
 } from './voice-model.js';
 import { readVoiceLanguage } from './voice-settings.js';
-import { parseProviderUsage, type ProviderUsage } from './provider-usage.js';
+import {
+  parseProviderUsage,
+  type ProviderUsage,
+} from '@qwen-code/serve/support/services/provider-usage.js';
 import { formatAuxModelSelectorForDisplay } from '../utils/aux-model-selector.js';
 
 const DEFAULT_OPENAI_API_KEY = 'OPENAI_API_KEY';
