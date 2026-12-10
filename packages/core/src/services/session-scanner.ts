@@ -522,6 +522,8 @@ export function inspectSessionScannerHealth(
   const resolvedPath = candidate ? resolveSessionScanner(candidate) : undefined;
   const retiredReason =
     resolvedPath === undefined ? lookupRetiredReason(candidate) : undefined;
+  // An unshipped target still reports an override failure for diagnosis,
+  // without raising the shipped-helper rollup warning.
   const unavailableReason: SessionScannerUnavailableReason | undefined =
     resolvedPath !== undefined
       ? undefined
