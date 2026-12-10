@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONWriter;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRequestKeys;
@@ -89,7 +90,7 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     public List<PullableRun> findPullableRuns() {
         return jdbc.query(
                 "SELECT b.tenant_id, b.workspace_id, e.harness_session_id, e.runtime_session_id,"
-                        + " e.binding_id, e.runtime_generation, e.execution_call_id"
+                        + " e.binding_id, e.runtime_generation, e.execution_call_id, e.traceparent, e.tracestate"
                         + " FROM ma_tool_execution e"
                         + " JOIN ma_runtime_binding b ON b.binding_id = e.binding_id"
                         + " AND b.runtime_generation = e.runtime_generation"
@@ -113,7 +114,8 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                             rs.getString("runtime_session_id"),
                             rs.getString("binding_id"),
                             rs.getLong("runtime_generation"),
-                            invocationId);
+                            invocationId,
+                            TraceContext.parse(rs.getString("traceparent"), rs.getString("tracestate")));
                 }).stream().filter(item -> item != null).toList();
     }
 
