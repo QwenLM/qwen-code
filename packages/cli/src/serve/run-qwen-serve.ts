@@ -10,12 +10,7 @@ import {
   InvalidExecutionSandboxConfigError,
 } from '../config/execution-sandbox-settings.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '../config/acp-channel-fallback.js';
-import {
-  X509Certificate,
-  createHash,
-  randomUUID,
-  timingSafeEqual,
-} from 'node:crypto';
+import { X509Certificate, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import * as fs from 'node:fs';
@@ -160,6 +155,11 @@ import {
   resolveDaemonLogBaseDir,
   type DaemonLogger,
 } from './daemon-logger.js';
+import {
+  createDeferredChannelWebhookAuth,
+  isChannelWebhookRequest,
+  type ChannelWebhookConfigRuntime,
+} from './deferred-channel-webhook-auth.js';
 import {
   applyDiskSpaceToIssues,
   createManagedDiskSpaceSource,
@@ -600,10 +600,6 @@ type PersistUserSkillsActivationResult =
   import('./workspace-service/types.js').PersistUserSkillsActivationResult;
 type ServeWorkspaceSkillStatus =
   import('@qwen-code/acp-bridge/status').ServeWorkspaceSkillStatus;
-type ChannelWebhookConfigRuntime = {
-  loadChannelsConfig: typeof import('../commands/channel/runtime.js').loadChannelsConfig;
-  parseChannelWebhookConfig: typeof import('../commands/channel/config-utils.js').parseChannelWebhookConfig;
-};
 
 function isPositiveIntegerMs(value: number): boolean {
   return Number.isFinite(value) && Number.isInteger(value) && value > 0;
@@ -3268,108 +3264,6 @@ function isBootstrapServeRoute(req: Request): boolean {
       ? req.path.slice(0, -1)
       : req.path;
   return BOOTSTRAP_SERVE_PATHS.has(path);
-}
-
-function isChannelWebhookRequest(req: Request): boolean {
-  return (
-    req.method === 'POST' &&
-    /^\/channels\/[^/]+\/webhooks\/[^/]+\/?$/u.test(req.path)
-  );
-}
-
-function createDeferredChannelWebhookAuth(
-  resolveSource: (channelName: string) => ChannelWebhookConfigSource,
-  runtime: ChannelWebhookConfigRuntime,
-  daemonLog: Pick<DaemonLogger, 'warn'>,
-): RequestHandler {
-  return (req, res, next) => {
-    const match = /^\/channels\/([^/]+)\/webhooks\/([^/]+)\/?$/u.exec(req.path);
-    const channelName = decodeDeferredWebhookPathSegment(match?.[1]);
-    const source = decodeDeferredWebhookPathSegment(match?.[2]);
-    if (!channelName || !source) {
-      daemonLog.warn('deferred webhook auth failed', {
-        channelName: channelName ?? 'unknown',
-        source: source ?? 'unknown',
-        reason: 'invalid webhook path',
-      });
-      res.status(401).json({ error: 'Invalid webhook secret' });
-      return;
-    }
-
-    const configSource = resolveSource(channelName);
-    const secret = readDeferredWebhookSecret(
-      runtime,
-      configSource.workspaceCwd,
-      channelName,
-      source,
-      configSource.env,
-    );
-    if (!matchesWebhookSecret(req.get('x-qwen-webhook-secret'), secret)) {
-      daemonLog.warn('deferred webhook auth failed', {
-        channelName,
-        source,
-        reason: secret ? 'secret mismatch' : 'source not configured',
-      });
-      res.status(401).json({ error: 'Invalid webhook secret' });
-      return;
-    }
-
-    next();
-  };
-}
-
-function decodeDeferredWebhookPathSegment(
-  segment: string | undefined,
-): string | undefined {
-  if (segment === undefined) return undefined;
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return undefined;
-  }
-}
-
-function readDeferredWebhookSecret(
-  runtime: ChannelWebhookConfigRuntime,
-  workspace: string,
-  channelName: string,
-  source: string,
-  env?: Readonly<Record<string, string | undefined>>,
-): string | undefined {
-  try {
-    const rawConfig = runtime.loadChannelsConfig(workspace)[channelName];
-    if (typeof rawConfig !== 'object' || rawConfig === null) {
-      return undefined;
-    }
-    return runtime.parseChannelWebhookConfig(
-      channelName,
-      rawConfig as Record<string, unknown>,
-      env,
-    )?.sources[source]?.secret;
-  } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    writeStderrLine(
-      `[webhook-secret] failed to read deferred webhook secret for ${sanitizeLogText(channelName, 128)}/${sanitizeLogText(source, 128)}: ${sanitizeLogText(reason, 512)}`,
-    );
-    return undefined;
-  }
-}
-
-function matchesWebhookSecret(
-  candidate: string | undefined,
-  expected: string | undefined,
-): boolean {
-  if (
-    typeof candidate !== 'string' ||
-    typeof expected !== 'string' ||
-    expected.length === 0
-  ) {
-    return false;
-  }
-
-  const expectedDigest = createHash('sha256').update(expected).digest();
-  const candidateDigest = createHash('sha256').update(candidate).digest();
-  return timingSafeEqual(expectedDigest, candidateDigest);
 }
 
 function isCorsPreflightRequest(req: Request): boolean {
