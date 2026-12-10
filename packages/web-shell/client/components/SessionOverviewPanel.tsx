@@ -89,6 +89,11 @@ import {
   type BindSessionPrPayload,
 } from './dialogs/BindSessionPrDialog';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
+import {
+  SESSION_PR_REFRESH_FEATURE,
+  createSessionPrRefreshAction,
+  resolveSessionPrWorkspaceScope,
+} from './sidebar/session-pr-refresh';
 import { isAbsolutePath } from './sidebar/WorkspaceSection';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
@@ -386,6 +391,10 @@ function SessionOverviewPanelInner({
     false;
   const sessionArchiveEnabled =
     connection.capabilities?.features?.includes('session_archive') ?? false;
+  const sessionPrRefreshEnabled =
+    (
+      connection.capabilities?.features ?? workspace.capabilities?.features
+    )?.includes(SESSION_PR_REFRESH_FEATURE) ?? false;
   const workspaceQualifiedRestCoreEnabled =
     connection.capabilities?.features?.includes(
       'workspace_qualified_rest_core',
@@ -858,6 +867,7 @@ function SessionOverviewPanelInner({
   const sessionDetailsProps = useCallback(
     (card: SessionCard, click = false) => {
       const identity = getSessionIdentity(card);
+      const isStandaloneCard = Boolean(openSessionContext(card));
       return {
         openOnClick: click,
         ownerToken: sessionDetailsOwner,
@@ -883,22 +893,51 @@ function SessionOverviewPanelInner({
         // A standalone row's cwd is the daemon's internal Conversations root,
         // a routing detail that must not be shown as a project — the sidebar
         // labels the same session "No workspace".
-        workspaceLabel: openSessionContext(card)
-          ? t('sidebar.noWorkspace')
-          : undefined,
+        workspaceLabel: isStandaloneCard ? t('sidebar.noWorkspace') : undefined,
         readOnly:
-          Boolean(openSessionContext(card)) ||
+          isStandaloneCard ||
           Boolean(
             registeredWorkspaces?.some(
               (entry) => entry.cwd === card.workspaceCwd && !entry.trusted,
             ),
           ),
+        onRefreshPr: createSessionPrRefreshAction(
+          {
+            scope: resolveSessionPrWorkspaceScope({
+              sessionWorkspaceCwd: card.workspaceCwd,
+              workspaces: registeredWorkspaces,
+              primaryWorkspaceCwd: primaryCwd,
+            }),
+            client: workspace.client,
+            sessionPrRefreshEnabled,
+            standalone: isStandaloneCard,
+            refreshWorkspace: async (cwd) => {
+              sessionCatalogController.refreshWorkspace(cwd);
+              const targetReload =
+                cwd === (workspaceCwd || primaryCwd) ? reload : reloadOther;
+              await Promise.resolve(targetReload()).catch(() => undefined);
+            },
+          },
+          card.sessionId,
+        ),
         label: card.label,
         time: card.updatedAt ? formatRelativeTime(card.updatedAt, t) : '',
         completedUnread: false,
       };
     },
-    [registeredWorkspaces, sessionByIdentity, sessionDetailsOwner, t],
+    [
+      primaryCwd,
+      registeredWorkspaces,
+      reload,
+      reloadOther,
+      sessionByIdentity,
+      sessionCatalogController,
+      sessionDetailsOwner,
+      sessionPrRefreshEnabled,
+      t,
+      workspace.client,
+      workspaceCwd,
+    ],
   );
 
   const isPrimaryCard = useCallback(
