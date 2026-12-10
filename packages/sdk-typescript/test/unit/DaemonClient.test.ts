@@ -1171,6 +1171,244 @@ describe('DaemonClient', () => {
       const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
       await expect(client.capabilities()).resolves.toEqual(envelope);
     });
+
+    it('seeds feature preflight and restore timeout caches from initialCapabilities without fetching', async () => {
+      vi.useFakeTimers();
+      try {
+        let signal: AbortSignal | undefined;
+        let liveFeatures = [
+          'health',
+          'capabilities',
+          'session_source_metadata',
+        ];
+        let liveRestoreTimeoutMs = 60_000;
+        const { fetch, calls } = recordingFetch(
+          ({ url, signal: reqSignal }) => {
+            if (url.endsWith('/capabilities')) {
+              return jsonResponse(200, {
+                v: 1,
+                mode: 'http-bridge',
+                features: liveFeatures,
+                modelServices: [],
+                limits: { sessionRestoreTimeoutMs: liveRestoreTimeoutMs },
+              });
+            }
+            signal = reqSignal ?? undefined;
+            return new Promise<Response>((_resolve, reject) => {
+              const timer = setTimeout(
+                () => reject(new Error('unexpected resolution')),
+                200_000,
+              );
+              signal?.addEventListener('abort', () => {
+                clearTimeout(timer);
+                reject(signal?.reason);
+              });
+            });
+          },
+        );
+        const client = new DaemonClient({
+          baseUrl: 'http://daemon',
+          fetch,
+          initialCapabilities: {
+            v: 1,
+            mode: 'http-bridge',
+            features: [
+              'health',
+              'capabilities',
+              'session_source_metadata',
+              'session_last_user_prompt_sort',
+            ],
+            modelServices: [],
+            limits: { sessionRestoreTimeoutMs: 20_000 },
+            workspaces: [
+              {
+                id: 'primary',
+                cwd: '/work/primary',
+                primary: true,
+                trusted: true,
+              },
+            ],
+          },
+        });
+
+        await client.requireCapability('session_source_metadata');
+        await client.requireCapability('session_last_user_prompt_sort');
+        expect(calls).toHaveLength(0);
+
+        const recovery = client
+          .continueRestartRecoveries({
+            sessions: [
+              { workspace: 'workspace-a', sessionId: 'session-1' },
+              { workspace: 'workspace-a', sessionId: 'session-2' },
+            ],
+          })
+          .catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(signal?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(signal?.aborted).toBe(true);
+        expect(await recovery).toMatchObject({ name: 'TimeoutError' });
+        expect(
+          calls.filter(({ url }) => url.endsWith('/capabilities')),
+        ).toHaveLength(0);
+
+        liveFeatures = ['health', 'capabilities'];
+        liveRestoreTimeoutMs = 10_000;
+        const refreshed = await client.capabilities();
+        expect(refreshed.features).toEqual(['health', 'capabilities']);
+        expect(
+          calls.filter(({ url }) => url.endsWith('/capabilities')),
+        ).toHaveLength(1);
+        await expect(
+          client.requireCapability('session_source_metadata'),
+        ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
+        expect(
+          calls.filter(({ url }) => url.endsWith('/capabilities')),
+        ).toHaveLength(1);
+
+        client.dispose();
+        liveFeatures = ['health', 'capabilities', 'session_source_metadata'];
+        await expect(
+          client.requireCapability('session_source_metadata'),
+        ).rejects.toMatchObject({ name: 'DaemonTransportClosedError' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('ignores malformed initialCapabilities and falls back to live /capabilities fetch', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, {
+          v: 1,
+          mode: 'http-bridge',
+          features: ['session_source_metadata'],
+          modelServices: [],
+        }),
+      );
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch,
+        initialCapabilities: {
+          v: 2,
+          features: null,
+        } as unknown as DaemonCapabilities,
+      });
+
+      await client.requireCapability('session_source_metadata');
+      expect(
+        calls.filter(({ url }) => url.endsWith('/capabilities')),
+      ).toHaveLength(1);
+    });
+
+    it('checks live capabilities for missing seeded features and ignores malformed updates', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, {
+          v: 1,
+          mode: 'http-bridge',
+          features: ['health', 'capabilities', 'session_source_metadata'],
+          modelServices: [],
+        }),
+      );
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch,
+        initialCapabilities: {
+          v: 1,
+          mode: 'http-bridge',
+          features: ['health', 'capabilities'],
+          modelServices: [],
+        },
+      });
+
+      await expect(
+        client.requireCapability('session_source_metadata'),
+      ).resolves.toBeUndefined();
+      await expect(
+        client.requireCapability('session_last_user_prompt_sort'),
+      ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
+      expect(calls).toHaveLength(1);
+
+      client.seedCapabilities({
+        v: 1,
+        mode: 'http-bridge',
+        features: ['health', 'capabilities', 'session_last_user_prompt_sort'],
+        modelServices: [],
+      });
+
+      await expect(
+        client.requireCapability('session_last_user_prompt_sort'),
+      ).resolves.toBeUndefined();
+
+      client.seedCapabilities({
+        v: 2,
+        features: null,
+      } as unknown as DaemonCapabilities);
+
+      await expect(
+        client.requireCapability('session_last_user_prompt_sort'),
+      ).resolves.toBeUndefined();
+      expect(calls).toHaveLength(1);
+    });
+
+    it.each(['during', 'after'] as const)(
+      'keeps seeded capabilities and the restore budget when seeded %s request dispatch',
+      async (timing) => {
+        const snapshot: DaemonCapabilities = {
+          v: 1,
+          mode: 'http-bridge',
+          features: [
+            'session_source_metadata',
+            'session_attachment_chunk_upload',
+          ],
+          modelServices: [],
+          limits: { sessionRestoreTimeoutMs: 20_000 },
+        };
+        const olderResponse = Promise.withResolvers<Response>();
+        const { fetch, calls } = recordingFetch(() => {
+          if (timing === 'during') client.seedCapabilities(snapshot);
+          return olderResponse.promise;
+        });
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        const olderRequest = client.capabilities();
+        if (timing === 'after') client.seedCapabilities(snapshot);
+        olderResponse.resolve(
+          jsonResponse(200, {
+            ...snapshot,
+            features: [],
+            limits: { sessionRestoreTimeoutMs: 80_000 },
+          }),
+        );
+        await olderRequest;
+
+        const cache = client['capabilitiesCache'];
+        // A stranded request makes feature preflight loop indefinitely.
+        expect(cache.capabilitiesRequest).toBeUndefined();
+        expect(cache.cachedSessionRestoreTimeoutMs).toBe(20_000);
+        expect(cache.attachmentCapabilities?.chunked).toBe(true);
+        await expect(
+          client.requireCapability('session_source_metadata'),
+        ).resolves.toBeUndefined();
+        expect(calls).toHaveLength(1);
+      },
+    );
+
+    it('continues preflight when a seed supersedes a failing fetch during dispatch', async () => {
+      const { fetch, calls } = recordingFetch(() => {
+        client.seedCapabilities({
+          v: 1,
+          mode: 'http-bridge',
+          features: ['session_source_metadata'],
+          modelServices: [],
+        });
+        return jsonResponse(503, { error: 'superseded' });
+      });
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+
+      await expect(
+        client.requireCapability('session_source_metadata'),
+      ).resolves.toBeUndefined();
+      expect(calls).toHaveLength(1);
+    });
   });
 
   describe('question-time sorting', () => {
@@ -14634,18 +14872,27 @@ describe('message group deletion', () => {
       });
 
       const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-      // Prime /capabilities ETag through capabilities().
-      await client.capabilities();
-      expect(calls[0]!.headers['if-none-match']).toBeUndefined();
+      // Prime /capabilities ETag through capabilities(). Upstream's
+      // capabilities() also seeds the attachment-chunk capability cache for
+      // 60s, so advance past that TTL to force a real preflight revalidation.
+      vi.useFakeTimers();
+      try {
+        await client.capabilities();
+        expect(calls[0]!.headers['if-none-match']).toBeUndefined();
 
-      // Attachment uploads >512 KiB preflight /capabilities via REST mode and reuse the shared ETag.
-      const largeBlob = new Blob([new Uint8Array(512 * 1024 + 1)]);
-      await client.uploadSessionAttachment(
-        's1',
-        largeBlob,
-        'large.bin',
-        'application/octet-stream',
-      );
+        vi.advanceTimersByTime(61_000);
+
+        // Attachment uploads >512 KiB preflight /capabilities via REST mode and reuse the shared ETag.
+        const largeBlob = new Blob([new Uint8Array(512 * 1024 + 1)]);
+        await client.uploadSessionAttachment(
+          's1',
+          largeBlob,
+          'large.bin',
+          'application/octet-stream',
+        );
+      } finally {
+        vi.useRealTimers();
+      }
       const capabilityCalls = calls.filter(
         (call) => call.url === 'http://daemon/capabilities',
       );
