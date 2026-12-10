@@ -327,6 +327,8 @@ const EN: Messages = {
   'managed.discarded': 'Request discarded. The draft is back in the composer.',
   'managed.newRequired': 'Start a new task to send another message.',
   'managed.truncated': '[Details truncated]',
+  'managed.userShell.timedOut': 'Timed out',
+  'managed.userShell.exitCode': (v) => `Exit code: ${v?.code}`,
   'managed.actions.title': 'Pending requests',
   'managed.actions.root': 'This session',
   'managed.actions.child': (v) => `Child session · ${v?.session}`,
@@ -1184,6 +1186,10 @@ const EN: Messages = {
   'approval.goal.failed': 'Could not submit your choice. Please try again.',
   'approval.execQuestion': (v) => `Allow execution of: '${v?.tool ?? ''}'?`,
   'approval.changeQuestion': 'Apply this change?',
+  'approval.localOnly.hint':
+    'This daemon accepts approvals only on its own machine, so a choice made here may be refused.',
+  'approval.localOnly.refused':
+    'This daemon accepts approvals only on its own machine. Approve this request there; from here you can only reject it.',
   'approval.launchAgentQuestion': 'Launch this agent?',
   'approval.explain': 'Explain',
   'approval.explanation': 'Command explanation',
@@ -3217,6 +3223,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'error.loopDetected.providerDuplicateId':
     'The model service sent a tool call that had already run, so this turn was stopped instead of running it again. Your session is still open—send a new message to continue.',
   'shell.command': 'Shell Command',
+  'managed.shell.unavailable':
+    'Shell commands are unavailable for this session.',
+  'managed.shell.idle':
+    'Wait until this session is idle before running a shell command.',
+  'managed.shell.textOnly': 'Enter a command without attachments.',
   'shell.result.timedOut': 'Timed out',
   'shell.result.notices': 'Notices',
   'shell.result.truncated': 'Output preview truncated',

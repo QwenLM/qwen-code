@@ -462,6 +462,62 @@ describe('java managed agent event projector', () => {
       }),
     ]);
   });
+
+  it('projects a user_shell item so reloads keep the !cmd row', () => {
+    // Mirror UserShellAdmission.materializeUserShellCompleted: attributes
+    // keyed command/output/exitCode with exitCode a JSON number.
+    const projected = projectJavaAgentItem({
+      itemId: 'cmd-item',
+      sessionId: 's',
+      turnId: 't',
+      type: 'user_shell',
+      status: 'completed',
+      content: [],
+      attributes: { command: 'pwd', output: '/workspace\n', exitCode: 0 },
+      firstSequence: 1,
+      lastSequence: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    expect(projected).toEqual([
+      expect.objectContaining({
+        id: 1,
+        type: 'user_shell',
+        sessionId: 's',
+        turnId: 't',
+        assembledFromItem: true,
+        data: {
+          itemId: 'cmd-item',
+          command: 'pwd',
+          output: '/workspace\n',
+          exitCode: 0,
+        },
+      }),
+    ]);
+  });
+
+  it('maps a user_shell.completed event to a user_shell projection', () => {
+    expect(
+      projectJavaAgentEvent({
+        sequence: 5,
+        eventId: 'evt_5',
+        sessionId: 's',
+        turnId: 't',
+        type: 'user_shell.completed',
+        createdAt: 5,
+        terminal: true,
+        data: { command: 'pwd', output: '/workspace\n', exitCode: 0 },
+      }),
+    ).toEqual(
+      expect.objectContaining({
+        id: 5,
+        type: 'user_shell',
+        sessionId: 's',
+        turnId: 't',
+        data: { command: 'pwd', output: '/workspace\n', exitCode: 0 },
+      }),
+    );
+  });
 });
 
 it('reports cancellation consistently for live and restored result-less tools', () => {

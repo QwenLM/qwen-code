@@ -107,6 +107,7 @@ import {
   type DaemonProductSessionContext,
   type DaemonScheduledTask,
   type DaemonStreamingState,
+  type SendPromptOptions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   createDaemonTranscriptState,
@@ -265,6 +266,11 @@ import {
   type EditorHandle,
 } from './hooks/useComposerCore';
 import type { PromptFile, PromptImage } from './adapters/promptTypes';
+import {
+  discardSubmittedPastedImages,
+  markPastedImagesSubmitted,
+  usePreparePastedImage,
+} from './hooks/pasted-image-uploads';
 import type { AttachmentPreviewRequest } from './adapters/messageTypes';
 import {
   ComposerTaskChips,
@@ -379,11 +385,10 @@ import {
 import { useFanoutOrigins, useHostFanout } from './config/host-fanout';
 import { SplitView } from './components/SplitView';
 import {
-  ChevronLeftIcon,
-  GaugeIcon,
-  LayersIcon,
-  PanelBottomOpenIcon,
-} from 'lucide-react';
+  CollapsedComposerBar,
+  useCollapsedComposerVoice,
+} from './components/composer/CollapsedComposerBar';
+import { ChevronLeftIcon, GaugeIcon, LayersIcon } from 'lucide-react';
 import type { PaneHeaderActionsRenderer } from './components/ChatPane';
 import type { RemoteSessionTarget } from './components/artifacts/SessionPanel';
 import {
@@ -701,9 +706,11 @@ import {
 } from './utils/composerInputState';
 import {
   createPromptIdempotencyKey,
+  getRetryableTurnError,
   isDefinitelyRejectedPromptAdmission,
   isMcpAppPromptAdmissionRejected,
   PromptDispatchCancelledError,
+  resolvePreparedSubmit,
 } from './utils/promptAdmission';
 import { base64ToBlob } from './utils/base64';
 import type {
@@ -792,7 +799,10 @@ import {
   type WebShellSessionArtifactsChange,
 } from './customization';
 import { useAssistantTurnSettlementProjection } from './assistant-turn-settlement';
-import type { CommandDisplayCategoryOrder } from './utils/commandDisplay';
+import {
+  getCommandDisplayCategory,
+  type CommandDisplayCategoryOrder,
+} from './utils/commandDisplay';
 import { WebShellPortalRootContext } from './portalRoot';
 import {
   ArrowKeyHistoryProvider,
@@ -1011,38 +1021,6 @@ const MODE_TITLE_KEY: Record<ModelDialogMode, string> = {
 
 function normalizeHiddenCommand(command: string): string {
   return command.trim().replace(/^\/+/, '').toLowerCase();
-}
-
-function resolvePreparedSubmit(
-  prompt: string,
-  inputAnnotations: readonly DaemonInputAnnotation[],
-  prepared: void | WebShellPreparedSubmit,
-): WebShellPreparedSubmit {
-  if (!prepared || typeof prepared.prompt !== 'string') {
-    return { prompt, inputAnnotations };
-  }
-  return {
-    prompt: prepared.prompt,
-    inputAnnotations: prepared.inputAnnotations ?? inputAnnotations,
-  };
-}
-
-interface SendPromptOptionsWithRetry {
-  submittedPrompt?: string;
-  suppressInputHistory?: boolean;
-  source?: 'mcp-app';
-  optimisticUserMessage?: boolean;
-  bindBlockId?: string;
-  images?: PromptImage[];
-  files?: PromptFile[];
-  inputAnnotations?: DaemonInputAnnotation[];
-  retry?: boolean;
-  idempotencyKey?: string;
-  beforeDispatch?: (clientId: string | undefined) => void | Promise<void>;
-  onAdmissionStarted?: () => void;
-  clearComposerOnPromptStart?: boolean;
-  commitComposerAccepted?: ComposerSubmitCommit;
-  onAdmitted?: (admission: { promptId: string }) => void;
 }
 
 interface OptimisticUserMessage {
@@ -1323,23 +1301,6 @@ function getLogicalSessionKey(
   return sessionId ? `${workspaceCwd ?? ''}\0${sessionId}` : undefined;
 }
 
-function getRetryableTurnError(
-  blocks: readonly DaemonTranscriptBlock[],
-): DaemonTranscriptBlock | undefined {
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const block = blocks[i];
-    if (block?.kind === 'user') {
-      if (block.meta?.['source'] === 'background_notification') continue;
-      break;
-    }
-    if (block?.kind === 'error' && block.source === 'turn_error') {
-      return block;
-    }
-    if (block?.kind !== 'debug') break;
-  }
-  return undefined;
-}
-
 function matchesTurnErrorIdentity(
   block: DaemonTranscriptBlock | undefined,
   identity: TranscriptTurnErrorIdentity,
@@ -1476,14 +1437,6 @@ const LiveMessageList = memo(
     );
   }),
 );
-
-interface ModelSwitchSummary {
-  authType: string;
-  modelId: string;
-  baseUrl: string;
-  apiKey: string;
-  isRuntime?: boolean;
-}
 
 export interface BugReportInfo {
   title: string;
@@ -1993,25 +1946,6 @@ interface AppProps extends WebShellProps {
   historyPageSize?: number;
 }
 
-type SessionActionsWithCreate = {
-  createSession: (options?: {
-    workspaceCwd?: string;
-    getCurrentWorkspaceCwd?: () => string | undefined;
-    sessionContext?: DaemonProductSessionContext;
-    approvalMode?: string;
-    sourceType?: string;
-    worktree?: { slug?: string };
-    branch?: { name: string };
-  }) => Promise<{
-    sessionId: string;
-    worktree?: { slug: string; path: string; branch: string };
-    branch?: { name: string; baseBranch: string };
-  }>;
-  attachSession: () => Promise<void>;
-  clearSession: (options?: { dropSessionContext?: boolean }) => Promise<void>;
-  releaseSession: (sessionId: string) => Promise<void>;
-};
-
 type NewSessionIntent =
   | { kind: 'global' }
   /**
@@ -2028,13 +1962,13 @@ type NewSessionIntent =
 
 /**
  * Result of creating the session a submitted prompt owns. `detachedSession`
- * is set when the user navigated away during creation: the connection was
- * never bound, so the prompt must be dispatched through this client without
- * touching the current transcript.
+ * is set when the user navigates away before the prompt is dispatched. The
+ * original client can submit without touching the current transcript.
  */
 type PromptSessionAllocation = {
   sessionId: string;
   detachedSession?: DaemonSessionClient;
+  finishPreparation: () => void;
 };
 
 type StandaloneRecoveryResolution =
@@ -3350,46 +3284,6 @@ function toastToneFromNotice(notice: DaemonSessionNotice): ToastTone {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
-}
-
-function getModelSwitchSummary(result: unknown): ModelSwitchSummary | null {
-  if (!isRecord(result)) return null;
-  const meta = result._meta;
-  if (!isRecord(meta)) return null;
-  const summary = meta.qwenModelSwitch;
-  if (!isRecord(summary)) return null;
-  const authType = summary.authType;
-  const modelId = summary.modelId;
-  const baseUrl = summary.baseUrl;
-  const apiKey = summary.apiKey;
-  if (
-    typeof authType !== 'string' ||
-    typeof modelId !== 'string' ||
-    typeof baseUrl !== 'string' ||
-    typeof apiKey !== 'string'
-  ) {
-    return null;
-  }
-  return {
-    authType,
-    modelId,
-    baseUrl,
-    apiKey,
-    ...(typeof summary.isRuntime === 'boolean'
-      ? { isRuntime: summary.isRuntime }
-      : {}),
-  };
-}
-
-function serializeModelSwitchSummary(
-  summary: ModelSwitchSummary,
-  displayName: string,
-  t: (key: string, vars?: Record<string, string | number>) => string,
-): string {
-  return t('model.usingModel', {
-    isRuntime: summary.isRuntime ? 1 : 0,
-    modelId: displayName,
-  });
 }
 
 function isEditToolPermission(request: PermissionRequest): boolean {
@@ -11672,8 +11566,8 @@ export function App({
     waitForSubagentPanelAnimation &&
     artifactPanelOpen &&
     !artifactPanelFullscreen &&
-    (useFloatingArtifactPanel ||
-      (!prefersReducedMotion && !suppressArtifactDockOpenAnimation));
+    !prefersReducedMotion &&
+    (useFloatingArtifactPanel || !suppressArtifactDockOpenAnimation);
   useLayoutEffect(() => {
     if (waitForSubagentPanelAnimation && !deferSubagentMount) {
       setWaitForSubagentPanelAnimation(false);
@@ -14062,14 +13956,21 @@ export function App({
     );
   }, []);
   const sessionPreparationOwnersRef = useRef(
-    new WeakMap<object, { retainOnNavigation: boolean }>(),
+    new WeakMap<
+      object,
+      { retainOnNavigation: boolean; retainAttachedSession: boolean }
+    >(),
   );
   const ensureSessionForPrompt = useCallback(
     (
       notify?: (id: string) => void,
       initialTitle?: string,
-      retainOnNavigation = true,
+      options?: {
+        retainOnNavigation?: boolean;
+        retainAttachedSession?: boolean;
+      },
     ) => {
+      const retainOnNavigation = options?.retainOnNavigation ?? true;
       const currentSessionId = connectionRef.current.sessionId;
       if (createSessionPromiseRef.current) {
         if (
@@ -14082,6 +13983,9 @@ export function App({
             createSessionPromiseRef.current,
           );
           if (owner && retainOnNavigation) owner.retainOnNavigation = true;
+          if (owner && options?.retainAttachedSession) {
+            owner.retainAttachedSession = true;
+          }
           return createSessionPromiseRef.current;
         }
         if (currentSessionId) return Promise.resolve(undefined);
@@ -14102,16 +14006,18 @@ export function App({
         return Promise.resolve(undefined);
       }
       const pendingManualTitle = pendingManualTitleRef.current;
-      const preparationOwner = { retainOnNavigation };
-      const promise: Promise<
-        | {
-            sessionId: string;
-            detachedSession?: DaemonSessionClient;
-          }
-        | undefined
-      > = (async () => {
+      const preparationOwner = {
+        retainOnNavigation,
+        retainAttachedSession: options?.retainAttachedSession ?? false,
+      };
+      const finishPreparation = () => {
+        preparationOwner.retainAttachedSession = false;
+      };
+      const promise = (async () => {
         let allocatedSessionId: string | undefined;
-        let detachedSessionResult: DaemonSessionClient | undefined;
+        let preparedSession: Awaited<
+          ReturnType<typeof createAndAttachSessionForPrompt>
+        >;
         const draftSelection = subscriptionDraftModelRef.current;
         const subscriptionDraftModel =
           draftSelection?.sourceVersion === composerSourceVersionRef.current
@@ -14196,9 +14102,8 @@ export function App({
             creationSessionContext?.kind !== 'standalone'
               ? { modelServiceId: subscriptionDraftModel }
               : undefined;
-          await createAndAttachSessionForPrompt({
-            sessionActions: sessionActions as typeof sessionActions &
-              SessionActionsWithCreate,
+          preparedSession = await createAndAttachSessionForPrompt({
+            sessionActions,
             modelId: startupConfig || useWorkspaceDefault ? undefined : modelId,
             startupConfig,
             supportsSessionStartupConfig:
@@ -14226,8 +14131,7 @@ export function App({
               detachedSession,
               createdSession,
             ) => {
-              // A detached creation never bound the connection: rename
-              // through the created client, not the current-session action.
+              // The current view may belong to another session.
               const rename = (displayName: string) =>
                 detachedSession
                   ? detachedSession.updateMetadata({ displayName })
@@ -14306,6 +14210,7 @@ export function App({
             getCurrentWorkspaceCwd: getComposerWorkspaceCwd,
             sourceVersion: composerSourceVersionRef.current,
             getCurrentSourceVersion: () => composerSourceVersionRef.current,
+            retainAttachedSession: () => preparationOwner.retainAttachedSession,
           }).then((result) => {
             if (subscriptionDraftModelRef.current === draftSelection) {
               subscriptionDraftModelRef.current = undefined;
@@ -14313,7 +14218,6 @@ export function App({
             if (pendingManualTitleRef.current === pendingManualTitle) {
               pendingManualTitleRef.current = undefined;
             }
-            detachedSessionResult = result.detachedSession;
             // Worktree/branch state describes the connected session; a
             // detached creation belongs to a session the user left, so it
             // must not overwrite the current session's chips.
@@ -14335,8 +14239,10 @@ export function App({
             if (pendingSessionContextRef.current === requestedSessionContext) {
               setPendingSessionContext(undefined);
             }
+            return result;
           });
         } catch (error) {
+          finishPreparation();
           if (allocatedSessionId && catalogWorkspaceCwd) {
             sessionCatalogController.invalidateWorkspace(catalogWorkspaceCwd);
           }
@@ -14348,18 +14254,26 @@ export function App({
         if (creationSessionContext?.kind === 'workspace') {
           setSelectedWorkspaceCwd(undefined);
         }
-        if (!allocatedSessionId) return undefined;
+        if (!allocatedSessionId) {
+          finishPreparation();
+          return undefined;
+        }
         // A menu alone does not own background work after navigation. A prompt
         // sharing this preparation keeps the detached client for admission.
-        if (detachedSessionResult && !preparationOwner.retainOnNavigation) {
-          await detachedSessionResult.detach();
+        if (
+          preparedSession.detachedSession &&
+          !preparationOwner.retainOnNavigation
+        ) {
+          await preparedSession.detachedSession.detach();
+          finishPreparation();
           throw new DOMException('The composer changed', 'AbortError');
         }
         return {
           sessionId: allocatedSessionId,
-          ...(detachedSessionResult
-            ? { detachedSession: detachedSessionResult }
-            : {}),
+          get detachedSession() {
+            return preparedSession.detachedSession;
+          },
+          finishPreparation,
         };
       })();
       createSessionPromiseRef.current = promise;
@@ -14396,7 +14310,9 @@ export function App({
     if (!editor) throw new Error('The composer is not ready');
     const allocation = await editor.retainDraftDuringSessionCreation(
       (onSessionAllocated) =>
-        ensureSessionForPrompt(onSessionAllocated, undefined, false),
+        ensureSessionForPrompt(onSessionAllocated, undefined, {
+          retainOnNavigation: false,
+        }),
     );
     const sessionId = allocation?.sessionId ?? existing;
     if (
@@ -14410,6 +14326,11 @@ export function App({
       throw new DOMException('The composer changed', 'AbortError');
     return sessionId;
   };
+  const preparePastedImage = usePreparePastedImage(
+    sessionActions,
+    connectionRef,
+    ensureComposerSessionRef,
+  );
   const onSubmitBeforeRef = useRef(onSubmitBefore);
   onSubmitBeforeRef.current = onSubmitBefore;
   const prepareSubmitRef = useRef(prepareSubmit);
@@ -14943,12 +14864,14 @@ export function App({
       const existingSessionWorkspaceCwd = getComposerWorkspaceCwd();
       let allocatedSessionId: string | undefined;
       let detachedSession: DaemonSessionClient | undefined;
+      let allocation: PromptSessionAllocation | undefined;
       try {
-        const allocation = await ensureSessionForPrompt(
+        allocation = await ensureSessionForPrompt(
           opts?.onSessionAllocated,
           opts?.suppressSessionTitle
             ? undefined
-            : titleFromPrompt(preparedPrompt),
+            : titleFromPrompt(preparedPrompt, preparedInputAnnotations),
+          { retainAttachedSession: true },
         );
         allocatedSessionId = allocation?.sessionId;
         detachedSession = allocation?.detachedSession;
@@ -14960,8 +14883,13 @@ export function App({
         }
         if (!detachedSession && opts?.beforeAdmission) {
           await opts.beforeAdmission();
+          detachedSession = allocation?.detachedSession;
         }
+      } catch (error) {
+        await allocation?.detachedSession?.detach().catch(() => {});
+        throw error;
       } finally {
+        allocation?.finishPreparation();
         if (
           appMountedRef.current &&
           (shouldShowPreparing || opts?.beforeAdmission)
@@ -14970,8 +14898,7 @@ export function App({
         }
       }
       if (detachedSession && allocatedSessionId) {
-        // The user navigated away while the session was being created. The
-        // submitted prompt still owns that session: dispatch admission-only
+        // Preparation outlived the current view. Dispatch admission-only
         // through the created client. The transcript store, prompt status,
         // and composer belong to the session the user opened — never touch
         // them here. The daemon runs the turn in the background.
@@ -15144,6 +15071,9 @@ export function App({
       if (opts?.ownerRef) opts.ownerRef.current = sessionOwnerGuard.capture();
       if (!preserveComposer) {
         clearFollowup();
+        if (opts?.commitComposerAccepted || opts?.clearComposerOnPromptStart) {
+          markPastedImagesSubmitted(images);
+        }
         if (opts?.commitComposerAccepted) {
           opts.commitComposerAccepted();
         } else if (opts?.clearComposerOnPromptStart) {
@@ -15156,10 +15086,13 @@ export function App({
         store.getSnapshot().blocks,
       );
       let inFlightPrompt: InFlightPrompt | undefined;
+      const ownsAllocatedSession = () =>
+        !allocatedSessionId || admissionOwnerIsCurrent(allocatedSessionId);
       // A text prompt gets its transcript block as it is sent, one with
       // attachments only once it is admitted, so both points try.
       const trackInFlightPrompt = () => {
         if (
+          !ownsAllocatedSession() ||
           preserveComposer ||
           inFlightPrompt ||
           opts?.retry ||
@@ -15201,7 +15134,7 @@ export function App({
             }
           }
         : undefined;
-      const promptOptions: SendPromptOptionsWithRetry = {
+      const promptOptions: SendPromptOptions = {
         ...(opts?.submittedPrompt !== undefined
           ? { submittedPrompt: opts.submittedPrompt }
           : {}),
@@ -15216,6 +15149,7 @@ export function App({
         optimisticUserMessage: opts?.optimisticUserMessage,
         ...(opts?.bindBlockId ? { bindBlockId: opts.bindBlockId } : {}),
         retry: opts?.retry,
+        ...(allocatedSessionId ? { keepOnNavigation: true } : {}),
         ...(opts?.idempotencyKey
           ? { idempotencyKey: opts.idempotencyKey }
           : {}),
@@ -15260,16 +15194,15 @@ export function App({
           queued: false,
         });
       }
-      const resultPromise = (
-        sessionActions.sendPrompt as (
-          promptText: string,
-          options?: SendPromptOptionsWithRetry,
-        ) => ReturnType<typeof sessionActions.sendPrompt>
-      )(preparedPrompt, promptOptions);
+      const resultPromise = sessionActions.sendPrompt(
+        preparedPrompt,
+        promptOptions,
+      );
       trackInFlightPrompt();
       let optimisticUserMessageReported = false;
       const reportOptimisticUserMessage = () => {
         if (
+          !ownsAllocatedSession() ||
           optimisticUserMessageReported ||
           !sessionIdAfterEnsure ||
           opts?.optimisticUserMessage === false ||
@@ -15378,9 +15311,7 @@ export function App({
             );
           }
         }
-        const result = await (
-          sessionActions as typeof sessionActions & SessionActionsWithCreate
-        ).createSession({
+        const result = await sessionActions.createSession({
           workspaceCwd: cwd,
           getCurrentWorkspaceCwd: getComposerWorkspaceCwd,
         });
@@ -16067,6 +15998,7 @@ export function App({
         );
         if (result !== false) {
           clearFollowup();
+          markPastedImagesSubmitted(images);
           if (commitComposerAccepted) {
             commitComposerAccepted();
           } else {
@@ -18941,11 +18873,10 @@ export function App({
             );
           }
         }
-        const clearPromise = (
-          sessionActions as typeof sessionActions & SessionActionsWithCreate
-        ).clearSession(
-          dropSessionContextOnClear ? { dropSessionContext: true } : undefined,
-        );
+        const clearPromise = sessionActions.clearSession({
+          ...(dropSessionContextOnClear ? { dropSessionContext: true } : {}),
+          preserveFirstPrompt: true,
+        });
         focusRequest = scheduleChatFocus(() => editorRef.current?.focus());
         await clearPromise;
         if (
@@ -22751,6 +22682,8 @@ export function App({
         let admitted = false;
         let admissionStarted = false;
         const submissionIdempotencyKey = createPromptIdempotencyKey();
+        const releaseUnusedImages = () =>
+          discardSubmittedPastedImages(promptImages);
         const attempt = (
           recovering = false,
           onSessionAllocated?: (sessionId: string) => void,
@@ -22826,7 +22759,10 @@ export function App({
                 resume: () => {
                   const retry = (
                     onSessionAllocated?: (sessionId: string) => void,
-                  ) => attempt(true, onSessionAllocated);
+                  ) =>
+                    attempt(true, onSessionAllocated).finally(
+                      releaseUnusedImages,
+                    );
                   return metadata.retainDraftDuringSessionCreation
                     ? metadata.retainDraftDuringSessionCreation(retry)
                     : retry();
@@ -22890,7 +22826,9 @@ export function App({
             }
             reportError(error, errorMessage);
           });
-        void attempt();
+        if (!clearComposerOnPromptStart)
+          markPastedImagesSubmitted(promptImages);
+        void attempt().finally(releaseUnusedImages);
         return clearComposerOnPromptStart ? false : true;
       };
       if (text.startsWith('/')) {
@@ -25230,23 +25168,9 @@ export function App({
       setModelActionBusy(true);
       sessionActions
         .setModel(modelId)
-        .then((result) => {
+        .then(() => {
           if (!owner.isCurrent()) return;
-          const summary = getModelSwitchSummary(result);
           setPendingModel(modelId);
-          if (summary) {
-            const displayName = getModelDisplayName(
-              connectionRef.current.models?.find(
-                (model) => model.id === modelId,
-              )?.label || summary.modelId,
-            );
-            store.dispatch({
-              type: 'debug',
-              text: serializeModelSwitchSummary(summary, displayName, t),
-              source: 'model_switch_summary',
-              data: summary,
-            });
-          }
         })
         .catch((error: unknown) => {
           if (!owner.isCurrent()) return;
@@ -25265,7 +25189,6 @@ export function App({
       sessionOwnerGuard,
       setPendingModel,
       selectWelcomeModel,
-      store,
       t,
     ],
   );
@@ -25953,11 +25876,11 @@ export function App({
             )),
       )
       .map((command) => {
+        if (getCommandDisplayCategory(command) !== 'skill') return command;
         const skillKey = skillDescriptionKey(command.name);
         if (!skillKey) return command;
         return {
           ...command,
-          displayCategory: 'skill' as const,
           description: t(skillKey),
         };
       });
@@ -26059,6 +25982,12 @@ export function App({
     mobileComposerCollapsed &&
     !approvalOverlayActive &&
     !projectHooksApprovalActive;
+  const collapsedComposerVoice = useCollapsedComposerVoice({
+    effectiveComposerCollapsed,
+    liveVoiceSlot,
+    liveVoicePageSlot,
+    onTranscriptInserted: expandMobileComposerIfCollapsed,
+  });
   const collapsedComposerInset = effectiveComposerCollapsed
     ? COLLAPSED_COMPOSER_INSET_PX
     : 0;
@@ -30190,7 +30119,14 @@ export function App({
                             const btwPanel =
                               !showMobileWelcomeFooterMiddle &&
                               btwMessage?.role === 'btw' ? (
-                                <div className={styles.btwPanel}>
+                                <div
+                                  className={
+                                    effectiveComposerCollapsed &&
+                                    collapsedComposerVoice.hasExtras
+                                      ? `${styles.btwPanel} ${styles.btwPanelCollapsedStacked}`
+                                      : styles.btwPanel
+                                  }
+                                >
                                   <BtwMessage
                                     key={btwMessage.id}
                                     question={btwMessage.question}
@@ -30247,7 +30183,9 @@ export function App({
                             showBottomPanels
                               ? `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerWithTodos}`
                               : effectiveComposerCollapsed
-                                ? `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerCollapsed}`
+                                ? collapsedComposerVoice.hasExtras
+                                  ? `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerCollapsed} ${styles.scrollToBottomLayerCollapsedStacked}`
+                                  : `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerCollapsed}`
                                 : styles.scrollToBottomLayer
                           }
                         >
@@ -30274,38 +30212,21 @@ export function App({
                         </div>
                       )}
                       {effectiveComposerCollapsed && (
-                        <div
-                          className={styles.collapsedComposerBar}
-                          data-web-shell-collapsed-composer-fab
-                        >
-                          <button
-                            type="button"
-                            className={styles.collapsedComposerButton}
-                            aria-label={collapsedComposerExpandLabel}
-                            title={collapsedComposerExpandLabel}
-                            data-web-shell-collapsed-composer-expand
-                            onClick={expandMobileComposerIfCollapsed}
-                          >
-                            {collapsedComposerRunning && (
-                              <span
-                                className={styles.collapsedComposerRunningRing}
-                                data-web-shell-collapsed-composer-running-indicator
-                                aria-hidden="true"
-                              />
-                            )}
-                            <PanelBottomOpenIcon
-                              className={styles.collapsedComposerIcon}
-                              aria-hidden="true"
-                            />
-                            {hasComposerDraft && (
-                              <span
-                                className={styles.collapsedComposerDraftDot}
-                                data-web-shell-collapsed-composer-draft-dot
-                                aria-hidden="true"
-                              />
-                            )}
-                          </button>
-                        </div>
+                        <CollapsedComposerBar
+                          expandLabel={collapsedComposerExpandLabel}
+                          running={collapsedComposerRunning}
+                          hasDraft={hasComposerDraft}
+                          hasExtras={collapsedComposerVoice.hasExtras}
+                          voiceActive={collapsedComposerVoice.voiceActive}
+                          liveActive={collapsedComposerVoice.liveActive}
+                          onExpand={expandMobileComposerIfCollapsed}
+                          onLiveSlotChange={
+                            collapsedComposerVoice.setCollapsedLiveSlot
+                          }
+                          onVoiceSlotChange={
+                            collapsedComposerVoice.setCollapsedVoiceSlot
+                          }
+                        />
                       )}
                       {showBottomPanels && (
                         <div
@@ -30721,7 +30642,8 @@ export function App({
                         composerProps={{
                           addMenuScopeKey: composerMenuScopeKey,
                           liveVoicePortalContainer:
-                            liveVoiceSlot ?? liveVoicePageSlot,
+                            collapsedComposerVoice.liveVoicePortalContainer,
+                          collapsedVoice: collapsedComposerVoice.composerBridge,
                           compactOverlays: compactComposerOverlays,
                           onInputTextChange: handleComposerTextChange,
                           onSubmitBlockedChange: setComposerSubmitBlocked,
@@ -30731,6 +30653,10 @@ export function App({
                             Boolean(connection.sessionId) &&
                             !hiddenCommands.has('btw'),
                           onImageIngestionNotice: pushToast,
+                          preparePastedImage:
+                            canInjectMidTurnMedia && !sessionWriteBlocked
+                              ? preparePastedImage
+                              : undefined,
                           onImagePreview: openImagePanel,
                           onAttachmentPreview: openAttachmentPanel,
                           onCycleMode: handleCycleMode,
@@ -30857,6 +30783,7 @@ export function App({
                           contextChipPlacement: isChatEmptyState
                             ? 'below'
                             : 'header',
+                          mobileControlsRow: isChatEmptyState,
                           tokenCount: contextUsageAvailable
                             ? (connection.tokenCount ?? 0)
                             : 0,

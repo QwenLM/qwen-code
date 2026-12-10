@@ -50,8 +50,12 @@ export function createSessionScanInactivityWatchdog(
       logger.warn(
         `Rust ${label} stalled for ${SESSION_SCAN_INACTIVITY_TIMEOUT_MS}ms; falling back to JS.`,
       );
-      child.kill('SIGKILL');
       onTimeout();
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Child may already have exited.
+      }
     }, SESSION_SCAN_INACTIVITY_TIMEOUT_MS);
   };
   arm();
@@ -81,6 +85,8 @@ const MAX_SCAN_STDOUT_BYTES = 64 * 1024 * 1024;
 const MAX_PRUNE_STDERR_BYTES = 8 * 1024;
 const SCAN_TIMEOUT_MS = 30_000;
 const SCAN_TRANSIENT_FAILURE_THRESHOLD = 2;
+const SCAN_CONSECUTIVE_SIGKILL_RETIRE_THRESHOLD = 2;
+const SCAN_SIGKILL_STREAK_WINDOW_MS = 5 * 60_000;
 const SCAN_TRANSIENT_COOLDOWN_MS = 60_000;
 const MAX_TRANSIENT_FAILURE_ENTRIES = 256;
 const PRUNE_IDLE_TIMEOUT_MS = 30_000;
@@ -108,7 +114,14 @@ const PREBUILT_SESSION_SCAN_TARGETS = new Set([
   'arm64-darwin',
 ]);
 
-const failedBinaryPaths = new Set<string>();
+interface SigkillStreakEntry {
+  count: number;
+  lastAt: number;
+}
+
+const failedBinaryReasons = new Map<string, string>();
+const consecutiveSigkillCounts = new Map<string, SigkillStreakEntry>();
+const resolvedCandidateAliases = new Map<string, Set<string>>();
 
 // Memoizes the expensive native-package resolution per target so status polls
 // stay in-memory. Only a candidate that exists is cached: the updater can adopt
@@ -193,6 +206,101 @@ function deleteTransientStatesForBinary(binary: string): void {
   }
 }
 
+function setSigkillStreak(binary: string, entry: SigkillStreakEntry): void {
+  if (consecutiveSigkillCounts.has(binary)) {
+    consecutiveSigkillCounts.delete(binary);
+  } else if (consecutiveSigkillCounts.size >= MAX_TRANSIENT_FAILURE_ENTRIES) {
+    const now = Date.now();
+    for (const [k, v] of consecutiveSigkillCounts) {
+      if (now - v.lastAt > SCAN_SIGKILL_STREAK_WINDOW_MS) {
+        consecutiveSigkillCounts.delete(k);
+      }
+    }
+    if (consecutiveSigkillCounts.size >= MAX_TRANSIENT_FAILURE_ENTRIES) {
+      const oldestKey = consecutiveSigkillCounts.keys().next().value;
+      if (oldestKey !== undefined) {
+        consecutiveSigkillCounts.delete(oldestKey);
+      }
+    }
+  }
+  consecutiveSigkillCounts.set(binary, entry);
+}
+
+function retireSessionScannerBinary(binary: string, reason: string): void {
+  if (failedBinaryReasons.has(binary)) return;
+  failedBinaryReasons.set(binary, reason);
+  // Index pre-realpath candidates (env override, pnpm/vendor symlinks) recorded
+  // during resolution so lookupRetiredReason survives if EDR removes the target.
+  const aliases = resolvedCandidateAliases.get(binary);
+  if (aliases) {
+    for (const alias of aliases) {
+      if (!failedBinaryReasons.has(alias)) {
+        failedBinaryReasons.set(alias, reason);
+      }
+    }
+  }
+  const envOverride = process.env['QWEN_SESSION_SCAN_BIN']?.trim();
+  if (envOverride && !failedBinaryReasons.has(envOverride)) {
+    let matches = envOverride === binary;
+    if (!matches) {
+      try {
+        matches = realpathSync(envOverride) === binary;
+      } catch {
+        // Candidate already removed or unstatable; skip aliasing.
+      }
+    }
+    if (matches) {
+      failedBinaryReasons.set(envOverride, reason);
+    }
+  }
+  deleteTransientStatesForBinary(binary);
+  consecutiveSigkillCounts.delete(binary);
+  debugLogger.warn(
+    `Retiring Rust session-scan helper ${binary} (${reason}); falling back to JS for the rest of this process.`,
+  );
+}
+
+function isEmptyOutputSigkillFailure(
+  error: ExecFileException,
+  stdout: string | Buffer | undefined,
+): boolean {
+  return error.signal === 'SIGKILL' && (!stdout || stdout.length === 0);
+}
+
+function recordEmptyOutputSigkill(binary: string, subcommand: string): boolean {
+  if (failedBinaryReasons.has(binary)) {
+    return true;
+  }
+  const now = Date.now();
+  const prev = consecutiveSigkillCounts.get(binary);
+  const prevCount =
+    prev !== undefined && now - prev.lastAt <= SCAN_SIGKILL_STREAK_WINDOW_MS
+      ? prev.count
+      : 0;
+  const consecutive = prevCount + 1;
+  if (consecutive >= SCAN_CONSECUTIVE_SIGKILL_RETIRE_THRESHOLD) {
+    retireSessionScannerBinary(
+      binary,
+      `${consecutive} consecutive empty-stdout SIGKILL exits (${subcommand})`,
+    );
+    return true;
+  }
+  setSigkillStreak(binary, { count: consecutive, lastAt: now });
+  return false;
+}
+
+export function recordSessionScannerOutcome(
+  binary: string,
+  outcome: 'healthy' | 'sigkill-empty',
+  subcommand = 'session-scan',
+): boolean {
+  if (outcome === 'healthy') {
+    consecutiveSigkillCounts.delete(binary);
+    return false;
+  }
+  return recordEmptyOutputSigkill(binary, subcommand);
+}
+
 export type SessionScannerExecFile = typeof execFile;
 let execFileImpl: SessionScannerExecFile = execFile;
 
@@ -271,7 +379,9 @@ export interface RustProjectIdScanOptions {
 }
 
 export function resetSessionScannerCacheForTesting(): void {
-  failedBinaryPaths.clear();
+  failedBinaryReasons.clear();
+  consecutiveSigkillCounts.clear();
+  resolvedCandidateAliases.clear();
   transientFailureStates.clear();
   sessionScannerPathCache.clear();
   execFileImpl = execFile;
@@ -361,7 +471,7 @@ export function resolveSessionScanner(
   if (!candidate || !path.isAbsolute(candidate)) {
     return undefined;
   }
-  if (failedBinaryPaths.has(candidate) || !existsSync(candidate)) {
+  if (failedBinaryReasons.has(candidate) || !existsSync(candidate)) {
     return undefined;
   }
   let resolved: string;
@@ -370,8 +480,16 @@ export function resolveSessionScanner(
   } catch {
     return undefined;
   }
-  if (failedBinaryPaths.has(resolved)) {
+  if (failedBinaryReasons.has(resolved)) {
     return undefined;
+  }
+  if (candidate !== resolved) {
+    let aliases = resolvedCandidateAliases.get(resolved);
+    if (!aliases) {
+      aliases = new Set();
+      resolvedCandidateAliases.set(resolved, aliases);
+    }
+    aliases.add(candidate);
   }
   if (process.platform !== 'win32' && requestedPath === undefined) {
     try {
@@ -399,6 +517,22 @@ export interface SessionScannerHealth {
   expectedPackage?: string;
   expectedPath?: string;
   resolvedPath?: string;
+  retired?: true;
+  retiredReason?: string;
+}
+
+function lookupRetiredReason(
+  candidate: string | undefined,
+): string | undefined {
+  if (!candidate || !path.isAbsolute(candidate)) return undefined;
+  const direct = failedBinaryReasons.get(candidate);
+  if (direct !== undefined) return direct;
+  if (!existsSync(candidate)) return undefined;
+  try {
+    return failedBinaryReasons.get(realpathSync(candidate));
+  } catch {
+    return undefined;
+  }
 }
 
 export function inspectSessionScannerHealth(
@@ -436,12 +570,15 @@ export function inspectSessionScannerHealth(
   // chmod'ed by a status poll.
   const candidate = envOverride ?? defaultPath;
   const resolvedPath = candidate ? resolveSessionScanner(candidate) : undefined;
+  const retiredReason =
+    resolvedPath === undefined ? lookupRetiredReason(candidate) : undefined;
   return {
     available: resolvedPath !== undefined,
     disabled: false,
     ...shipped,
     ...(expectedPath ? { expectedPath } : {}),
     ...(resolvedPath ? { resolvedPath } : {}),
+    ...(retiredReason !== undefined ? { retired: true, retiredReason } : {}),
   };
 }
 
@@ -508,19 +645,40 @@ function runSessionScanner(
         },
         (error, stdout) => {
           if (signal?.aborted) {
+            if (!error) {
+              consecutiveSigkillCounts.delete(binary);
+            }
             releaseProbe();
             reject(signal.reason);
             return;
           }
           if (error) {
+            if (failedBinaryReasons.has(binary)) {
+              releaseProbe();
+              resolve(undefined);
+              return;
+            }
             const code = (error as NodeJS.ErrnoException).code as
               | string
               | number
               | undefined;
             if (isPermanentSpawnErrorCode(code)) {
-              failedBinaryPaths.add(binary);
-              deleteTransientStatesForBinary(binary);
-            } else if (isTransientScanFailure(error)) {
+              retireSessionScannerBinary(
+                binary,
+                `permanent spawn error (${String(code)})`,
+              );
+              resolve(undefined);
+              return;
+            }
+            if (isEmptyOutputSigkillFailure(error, stdout)) {
+              if (recordEmptyOutputSigkill(binary, subcommand)) {
+                resolve(undefined);
+                return;
+              }
+            } else {
+              consecutiveSigkillCounts.delete(binary);
+            }
+            if (isTransientScanFailure(error)) {
               const cur = transientFailureStates.get(stateKey);
               // Leave state ownership to a newer live probe if a stale
               // pre-probe call finishes late.
@@ -572,6 +730,7 @@ function runSessionScanner(
             resolve(undefined);
             return;
           }
+          consecutiveSigkillCounts.delete(binary);
           const cur = transientFailureStates.get(stateKey);
           if (probeToken !== undefined) {
             if (cur?.probeOwner === probeToken) {
@@ -955,21 +1114,32 @@ export async function verifyTranscriptPrefixWithRust(
         signal: options.signal,
       },
       (error, out) => {
-        if (error) {
-          if (options.signal?.aborted) {
-            reject(options.signal.reason);
-            return;
+        if (options.signal?.aborted) {
+          if (!error) {
+            consecutiveSigkillCounts.delete(binary);
           }
+          reject(options.signal.reason);
+          return;
+        }
+        if (error) {
           const code = (error as NodeJS.ErrnoException).code as
             | string
             | number
             | undefined;
           if (isPermanentSpawnErrorCode(code)) {
-            failedBinaryPaths.add(binary);
+            retireSessionScannerBinary(
+              binary,
+              `permanent spawn error (${String(code)})`,
+            );
+          } else if (isEmptyOutputSigkillFailure(error, out)) {
+            recordEmptyOutputSigkill(binary, 'verify-prefix');
+          } else {
+            consecutiveSigkillCounts.delete(binary);
           }
           resolve(undefined);
           return;
         }
+        consecutiveSigkillCounts.delete(binary);
         resolve(out);
       },
     );
@@ -1137,7 +1307,12 @@ export async function forEachPrunedTranscriptLine(
       | number
       | undefined;
     if (isPermanentSpawnErrorCode(code)) {
-      failedBinaryPaths.add(binary);
+      retireSessionScannerBinary(
+        binary,
+        `permanent spawn error (${String(code)})`,
+      );
+    } else {
+      consecutiveSigkillCounts.delete(binary);
     }
     return undefined;
   }
@@ -1246,6 +1421,7 @@ export async function forEachPrunedTranscriptLine(
   let meta: RustPrunedTranscriptMeta | undefined;
   let hashMeta: RustPrunedTranscriptHashMeta | undefined;
   let protocolError = false;
+  let sawStdout = false;
   let callbackError: unknown;
   const decoder = new StringDecoder('utf8');
   const pendingParts: string[] = [];
@@ -1313,6 +1489,7 @@ export async function forEachPrunedTranscriptLine(
 
   try {
     for await (const chunk of stdout) {
+      if (chunk.length > 0) sawStdout = true;
       armIdleTimer();
       options.signal?.throwIfAborted();
       const decoded = decoder.write(
@@ -1414,12 +1591,17 @@ export async function forEachPrunedTranscriptLine(
   }
 
   if (options.signal?.aborted) {
+    if (exitCode === 0 && exitSignal === null) {
+      consecutiveSigkillCounts.delete(binary);
+    }
     throw options.signal.reason;
   }
   if (callbackError !== undefined) {
+    consecutiveSigkillCounts.delete(binary);
     throw callbackError;
   }
   if (exitCode === EXIT_CODE_LINE_TOO_LARGE) {
+    consecutiveSigkillCounts.delete(binary);
     const measured = parseLineTooLargeStderr(stderrBuf);
     if (measured !== undefined) {
       throw new RustTranscriptLineTooLargeError(measured);
@@ -1427,6 +1609,7 @@ export async function forEachPrunedTranscriptLine(
     return undefined;
   }
   if (timedOut || protocolError) {
+    consecutiveSigkillCounts.delete(binary);
     return undefined;
   }
   if (spawnError) {
@@ -1435,16 +1618,29 @@ export async function forEachPrunedTranscriptLine(
       | number
       | undefined;
     if (isPermanentSpawnErrorCode(code)) {
-      failedBinaryPaths.add(binary);
+      retireSessionScannerBinary(
+        binary,
+        `permanent spawn error (${String(code)})`,
+      );
+    } else {
+      consecutiveSigkillCounts.delete(binary);
     }
     return undefined;
   }
   if (exitCode !== 0 || exitSignal !== null || meta === undefined) {
     if (isPermanentSpawnErrorCode(exitCode ?? undefined)) {
-      failedBinaryPaths.add(binary);
+      retireSessionScannerBinary(
+        binary,
+        `permanent exit code (${String(exitCode)})`,
+      );
+    } else if (exitSignal === 'SIGKILL' && !sawStdout) {
+      recordEmptyOutputSigkill(binary, 'prune-transcript');
+    } else {
+      consecutiveSigkillCounts.delete(binary);
     }
     return undefined;
   }
+  consecutiveSigkillCounts.delete(binary);
   if (options.emitHash && hashMeta === undefined) {
     debugLogger.debug(
       `prune-transcript protocol error: missing #hash trailer file=${filePath}`,
@@ -1491,8 +1687,8 @@ function findLastLineBreakByte(buffer: Buffer, length: number): number {
  * {@link CATALOG_HEAD_WINDOW_BUF_SIZE} bytes; throws {@link RangeError}
  * otherwise.
  *
- * Mirrors `scan_one_catalog_entry` in `qwen-session-scan.rs` so the JS and
- * Rust tracks stay identical on both metadata and fallback counts.
+ * Mirrors `scan_one_catalog_entry` in `vendor/session-scan/src/catalog.rs` so
+ * the JS and Rust tracks stay identical on both metadata and fallback counts.
  */
 export async function readCatalogHeadWindow(
   handle: FileHandle,

@@ -22,6 +22,7 @@ import {
   type ManagedSessionSkillGrantAuthorization,
 } from './managed-skill-activation.js';
 import type { ManagedExtensionPin } from './managed-extension-package.js';
+import { getInternalTracePropagationHeaders } from '../telemetry/trace-context.js';
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isIPv4 } from 'node:net';
@@ -94,10 +95,12 @@ import {
   ManagedSessionCommitRejectedError,
   ManagedSessionIdempotencyConflictError,
   scanManagedSessionJournal,
+  scanManagedSessionJournalLines,
   type ManagedSessionActivationLease,
   type ManagedSessionCommitProof,
   type ManagedSessionCommittedTransaction,
   type ManagedSessionJournalHandle,
+  type ManagedSessionJournalLine,
   type ManagedSessionJournalScan,
   type ManagedSessionJournalStore,
   type ManagedSessionResourceStore,
@@ -117,6 +120,8 @@ export const HTTP_MANAGED_SESSION_STORE_CONTRACT = {
 
 const MAX_ATTACHMENT_INPUT_BYTES = 8 * 1024 * 1024;
 const MAX_NATIVE_SNAPSHOT_PAGE_BYTES = 16 * 1024 * 1024;
+// A restore reads its pages one after another; the store also cuts each at 8 MiB.
+const RESTORE_PAGE_LIMIT = 1_000;
 
 export function managedSessionInlineResourceBytes(kind: string): number {
   if (kind === 'managed-checkpoint')
@@ -1315,13 +1320,14 @@ class ManagedSessionStoreHttpClient {
     promptId: string,
     initialOnly?: boolean,
   ): Promise<ManagedQueuedUserMessage[]> {
-    await this.assertWritable();
+    // The claim itself checks the writer and its lease under the head lock.
+    await this.ensureWriter();
     let value: unknown;
     try {
       value = await this.json('/user-messages:claim', 'POST', {
         workspaceId: this.sessionKey.workspaceId,
         writerId: this.writerId,
-        writerGeneration: this.grant!.writerGeneration,
+        writerGeneration: this.requireGrant().writerGeneration,
         promptId,
         initialOnly: initialOnly ?? false,
       });
@@ -1803,6 +1809,7 @@ class ManagedSessionStoreHttpClient {
       `Managed Session Store restore head matches grant: session=${this.sessionKey.sessionId} writerId=${this.writerId} acquiredWriterGeneration=${this.requireGrant().writerGeneration} headGeneration=${head.writerGeneration} journalRevision=${head.journalRevision} committedSequence=${head.committedSequence} state=${head.state}`,
     );
     const chunks: Buffer[] = [];
+    const lines: ManagedSessionJournalLine[] = [];
     this.revisionAnchors.length = 0;
     let afterRevision = 0;
     let activationEpoch = 0;
@@ -1827,8 +1834,9 @@ class ManagedSessionStoreHttpClient {
       ) {
         throw corrupt('transaction bytes do not match their metadata.');
       }
+      const decoded = decodeLines(bytes);
       const descriptor = describeTransaction(
-        decodeRecords(bytes),
+        decoded.map((line) => line.record),
         bytes,
         activationEpoch,
         this.sessionKey,
@@ -1851,6 +1859,7 @@ class ManagedSessionStoreHttpClient {
       latestCheckpointResourceId =
         descriptor.latestCheckpointResourceId ?? latestCheckpointResourceId;
       chunks.push(bytes);
+      for (const line of decoded) lines.push(line);
       afterRevision = transaction.journalRevision;
       this.recordRevisionAnchor(
         transaction.firstSequence,
@@ -1877,8 +1886,8 @@ class ManagedSessionStoreHttpClient {
     while (afterRevision < head.journalRevision) {
       await this.ensureWriter();
       const limit = usesSnapshot
-        ? Math.min(100, head.journalRevision - afterRevision)
-        : 100;
+        ? Math.min(RESTORE_PAGE_LIMIT, head.journalRevision - afterRevision)
+        : RESTORE_PAGE_LIMIT;
       const page = asRecord(
         await this.json(
           `/transactions?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}&afterRevision=${afterRevision}&limit=${limit}`,
@@ -1902,12 +1911,14 @@ class ManagedSessionStoreHttpClient {
         throw corrupt('transaction page ended before the journal head.');
       }
     }
-    const bytes = Buffer.concat(chunks);
-    const scan = scanManagedSessionJournal(
-      bytes,
-      this.sessionKey,
-      usesSnapshot ? undefined : maxBytes,
-    );
+    const scan =
+      usesSnapshot || maxBytes === undefined
+        ? scanManagedSessionJournalLines(lines, this.sessionKey)
+        : scanManagedSessionJournal(
+            Buffer.concat(chunks),
+            this.sessionKey,
+            maxBytes,
+          );
     if (
       (usesSnapshot || maxBytes === undefined) &&
       (scan.committed !== head.committedSequence ||
@@ -1945,7 +1956,11 @@ class ManagedSessionStoreHttpClient {
     };
     const result =
       usesSnapshot && maxBytes !== undefined
-        ? scanManagedSessionJournal(bytes, this.sessionKey, maxBytes)
+        ? scanManagedSessionJournal(
+            Buffer.concat(chunks),
+            this.sessionKey,
+            maxBytes,
+          )
         : scan;
     return maxBytes === undefined
       ? applyActivationLease(result, head.activationLease)
@@ -3089,6 +3104,7 @@ class ManagedSessionStoreHttpClient {
             'X-Qwen-Managed-Writer-Generation': String(
               this.requireGrant().writerGeneration,
             ),
+            ...getInternalTracePropagationHeaders(),
             ...(token ? { 'X-Qwen-Tool-Publication-Token': token } : {}),
           },
           ...(readOnly ? {} : { body: JSON.stringify(body) }),
@@ -4060,6 +4076,7 @@ class ManagedSessionStoreHttpClient {
               }
             : {}),
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          ...getInternalTracePropagationHeaders(),
           ...(extraHeaders ?? {}),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -4285,14 +4302,22 @@ function encodeRecords(records: readonly unknown[]): Buffer {
 }
 
 function decodeRecords(bytes: Buffer): unknown[] {
+  return decodeLines(bytes).map((line) => line.record);
+}
+
+function decodeLines(bytes: Buffer): ManagedSessionJournalLine[] {
   const text = bytes.toString('utf8');
   if (!text.endsWith('\n')) throw corrupt('transaction is not complete JSONL.');
   return text
     .slice(0, -1)
     .split('\n')
-    .map((line) =>
-      parseManagedSessionRecordJson(line, MANAGED_SESSION_LIMITS.maxEventBytes),
-    );
+    .map((line) => ({
+      record: parseManagedSessionRecordJson(
+        line,
+        MANAGED_SESSION_LIMITS.maxEventBytes,
+      ),
+      byteLength: Buffer.byteLength(line, 'utf8'),
+    }));
 }
 
 function envelope(value: unknown, label: string): Record<string, unknown> {

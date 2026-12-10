@@ -55,11 +55,11 @@ import {
   resolveSessionPrRefreshIntervalMs,
   startSessionPrRefreshTimer,
 } from './session-pr-refresh.js';
-import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 import {
   isSlowTestHost,
   slowHostBudgetMs,
-} from '../../test-utils/slow-test-host.js';
+} from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 
 // The timer ceiling above is derived, so the waits under it have to be too:
 // a 15s fast ceiling cannot contain a hardcoded 10s + 10s + 30s chain, or
@@ -3073,6 +3073,54 @@ describe('refreshWorkspaceSessionPrStates', () => {
           checks: 'passing',
           mergeable: 'conflicting',
           reviewDecision: 'approved',
+        });
+      });
+    });
+
+    it('projects isDraft, mergeStateStatus, and unresolvedReviewThreads from watch state', async () => {
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        await writePrWatchState(watchDir, identity42, {
+          pr: identity42,
+          state: 'open',
+          observedAt: '2026-11-09T00:00:00.000Z',
+          detailObservedAt: '2026-11-09T00:00:00.000Z',
+          commentsObservedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'd'.repeat(40),
+          isDraft: true,
+          checks: 'passing',
+          mergeableObserved: 'mergeable',
+          mergeStateStatus: 'draft',
+          unresolvedReviewThreads: 3,
+          unresolvedReviewThreadsTruncated: true,
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [],
+        });
+        const prPath = sessionService.getPrSessionPathForArchiveState(
+          SESSION_A,
+          'active',
+        );
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+            now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+          },
+        );
+        expect(result.updated).toBe(1);
+        expect((await readSessionPrs(prPath))?.[0]?.activity).toEqual({
+          observedAt: '2026-11-09T00:00:00.000Z',
+          commentsObservedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'd'.repeat(40),
+          isDraft: true,
+          checks: 'passing',
+          mergeable: 'mergeable',
+          mergeStateStatus: 'draft',
+          unresolvedReviewThreads: 3,
+          unresolvedReviewThreadsTruncated: true,
         });
       });
     });

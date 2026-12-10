@@ -7,8 +7,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import * as path from 'node:path';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
-import { comparableBridgeOptions } from '../test-utils/bridge-options.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
+import { comparableBridgeOptions } from '@qwen-code/serve/support/test-utils/bridge-options.js';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,

@@ -62,7 +62,7 @@ import {
   parseCallerSuppliedSessionId,
   normalizeSessionIdForLookup,
   type CallerSuppliedSessionIdParseResult,
-} from '../../config/session-id.js';
+} from '@qwen-code/serve/support/config/session-id.js';
 import {
   readLoadableConversationSession,
   type LoadableConversationSession,
@@ -71,7 +71,7 @@ import {
   ConversationDirectoryIdentityError,
   isSameConversationPath,
   type ConversationDirectoryIdentity,
-} from '../../utils/conversation-directory-identity.js';
+} from '@qwen-code/serve/support/utils/conversation-directory-identity.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import type { SessionArchiveCoordinator } from '../server/session-archive.js';
 import {
@@ -80,6 +80,7 @@ import {
   type SessionExportResult,
 } from '../server/session-export.js';
 import { listWorkspaceSessionsForResponse } from '../server/session-list.js';
+import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 import {
   createWorkspaceRuntimeSessionService,
@@ -268,7 +269,7 @@ export type StandaloneSessionLookup =
   | StandaloneSessionCreating;
 
 export interface ListStandaloneSessionsOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   cursor?: string;
   size?: number;
   archiveState?: SessionArchiveState;
@@ -531,6 +532,7 @@ function mergeLiveStandaloneSummary(
       ? { displayName: live.displayName }
       : {}),
     updatedAt: laterTimestamp(live.updatedAt, persisted.updatedAt),
+    recencyAt: laterActivityTimestamp(live.recencyAt, persisted.recencyAt),
     clientCount: live.clientCount,
     hasActivePrompt: live.hasActivePrompt,
     ...(live.activeWorkState !== undefined
@@ -931,6 +933,7 @@ export class StandaloneSessionService {
   async export(
     rawSessionId: string,
     format: SessionExportFormat,
+    signal?: AbortSignal,
   ): Promise<SessionExportResult> {
     const { sessionId } = parseRequiredSessionId(rawSessionId);
     const runtime = await this.options.ensureRuntime();
@@ -952,6 +955,8 @@ export class StandaloneSessionService {
           archiveState: durable.location,
           runtimeBaseDir: runtime.sessionRuntimeBaseDir,
           config: { getChannel: () => this.options.exportChannel },
+          preferStream: true,
+          ...(signal ? { signal } : {}),
         });
       });
     });
@@ -3419,7 +3424,12 @@ export class StandaloneSessionService {
       } catch {
         prs = null;
       }
-      return { item, location, source, prs };
+      const recencyAt = await service
+        .getSessionRecencyAt(storageSessionId, location, {
+          allowSidecarWrite: runtime.trusted !== false,
+        })
+        .catch(() => undefined);
+      return { item, location, source, prs, recencyAt };
     });
     if (!durable) {
       throw serviceError('standalone_session_not_found', sessionId);
@@ -3434,6 +3444,7 @@ export class StandaloneSessionService {
       durable.location === 'archived',
       durable.source,
     );
+    summary.recencyAt = durable.recencyAt ?? summary.createdAt;
     return durable.prs
       ? {
           ...summary,

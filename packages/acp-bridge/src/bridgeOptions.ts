@@ -24,13 +24,19 @@ import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/
 import type { ChannelFactory } from './channel.js';
 import type { PermissionPolicy } from './permission.js';
 import type { PermissionAuditPublisher } from './permissionMediator.js';
-import type { ServePreflightCell, ServeWorkspaceEnvStatus } from './status.js';
+import type {
+  ServePreflightCell,
+  ServeSessionWorkflowTaskStatus,
+  ServeWorkspaceEnvStatus,
+} from './status.js';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
 import type { JournalGrowthSessionLimit } from './replayWindowLimits.js';
 import type { PromptLedgerRecord } from './prompt-ledger.js';
 import type {
   BridgeSpawnRequest,
   BridgeRestoreSessionRequest,
+  BridgeSessionTranscriptPage,
+  BridgeSessionTranscriptPageRequest,
 } from './bridgeTypes.js';
 import type { WorkflowAncestorTrustHandler } from './workflow-ancestor-trust.js';
 
@@ -600,6 +606,33 @@ export interface BridgeOptions {
    * IDE keep working without depending on `cli/src/serve/fs/`.
    */
   fileSystem?: BridgeFileSystem;
+  /**
+   * Same-host optimization: when true, the bridge lazily creates a private
+   * `0o700` staging directory, advertises it in `initialize` capabilities,
+   * and accepts staged `fs/write_text_file` and `LOAD_REPLAY` payloads so
+   * >128 KiB transfers stay off the ACP stdio NDJSON pipe. Defaults to
+   * `false`; must never be enabled for remote or SSH workspaces.
+   */
+  stageLargeSameHostWrites?: boolean;
+  /**
+   * Same-host optimization: read and replay a session transcript page
+   * directly in the daemon after flushing the child recorder, avoiding
+   * shipping multi-hundred-KiB transcript pages over ACP stdio.
+   */
+  readLocalTranscriptPage?: (
+    req: BridgeSessionTranscriptPageRequest,
+    options?: { shouldFinalizeDangling?: () => boolean },
+  ) => Promise<BridgeSessionTranscriptPage>;
+  /**
+   * Same-host optimization: read persisted historical workflow snapshots
+   * directly in the daemon so `GET /session/:id/tasks?includeWorkflows=true`
+   * polls do not ship up to 30 historical workflow JSONs over ACP stdio.
+   */
+  readLocalWorkflowHistory?: (params: {
+    workspaceCwd: string;
+    effectiveCwd: string;
+    anchor: 'workspace' | 'effective';
+  }) => Promise<ServeSessionWorkflowTaskStatus[]>;
   /**
    * -- active permission mediation policy for the
    * `MultiClientPermissionMediator`. When omitted, defaults to

@@ -6148,6 +6148,7 @@ describe('createAcpSessionBridge', () => {
           sessionId: 'session-1',
           direction: 'backward',
           limit: 1,
+          flushOnly: true,
         },
       },
     ]);
@@ -38691,6 +38692,36 @@ describe('createAcpSessionBridge', () => {
         },
       ]);
       expect(bridge.getSessionCatalogVersion().revision).toBe(v2);
+
+      // Updating isDraft, mergeStateStatus, or unresolvedReviewThreads bumps the catalog revision.
+      bridge.setSessionPrs?.(session.sessionId, [
+        {
+          number: 42,
+          url: 'https://github.com/o/r/pull/42',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-01T10:05:00Z',
+            headSha: 'a'.repeat(40),
+            isDraft: true,
+            checks: 'failing',
+            failingChecks: ['CI / unit'],
+            reviewDecision: 'changes_requested',
+            mergeStateStatus: 'blocked',
+            unresolvedReviewThreads: 2,
+            unresolvedReviewThreadsTruncated: true,
+          },
+        },
+      ]);
+      const v3 = bridge.getSessionCatalogVersion().revision;
+      expect(v3).toBeGreaterThan(v2);
+      expect(
+        bridge.getSessionSummary(session.sessionId).prs?.[0]?.activity,
+      ).toMatchObject({
+        isDraft: true,
+        mergeStateStatus: 'blocked',
+        unresolvedReviewThreads: 2,
+        unresolvedReviewThreadsTruncated: true,
+      });
 
       await bridge.closeSession(session.sessionId);
       await bridge.shutdown();

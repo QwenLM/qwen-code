@@ -21,6 +21,7 @@ import {
   type DaemonSlowRouteSummary,
   type DaemonStartupSnapshot,
   parseDaemonStatusDetail,
+  summarizeNativeScannerHealth,
 } from '../daemon-status.js';
 import type { StreamOccupancySnapshot } from '../sse-occupancy.js';
 import type { RateLimiterInstance } from '../rate-limit.js';
@@ -114,17 +115,9 @@ export function registerDaemonStatusRoutes(
           getChildHeapPolicySnapshot: deps.getChildHeapPolicySnapshot,
           getCommittedAcpChildCount: deps.getCommittedAcpChildCount,
           childAdmissionEnforced: deps.childAdmissionEnforced,
-          getNativeScannerHealth: () => {
-            const health = inspectSessionScannerHealth();
-            return {
-              available: health.available,
-              disabled: health.disabled,
-              sessionScanShipped: health.sessionScanShipped,
-              ...(health.expectedPackage
-                ? { expectedPackage: health.expectedPackage }
-                : {}),
-            };
-          },
+          getNativeScannerHealth: () =>
+            summarizeNativeScannerHealth(inspectSessionScannerHealth())!
+              .nativeScanner,
         }),
       );
     } catch (err) {

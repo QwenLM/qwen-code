@@ -4,7 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readSessionRecency, sessionRecencyPath } from './session-recency.js';
+
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -21,6 +29,11 @@ import {
   sessionTitleSidecarPath,
   writeSessionTitleSidecar,
 } from './session-title-sidecar.js';
+import {
+  readSessionPromptTimeSidecarAsync,
+  sessionPromptTimeSidecarPath,
+  writeSessionPromptTimeSidecar,
+} from './session-prompt-time-sidecar.js';
 import { SessionService } from './sessionService.js';
 
 const SESSION_ID = '550e8400-e29b-41d4-a716-446655440000';
@@ -108,6 +121,58 @@ describe('ChatRecordingService - list title sidecar', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('persists and reports recency once per new turn, independently of output and resume', async () => {
+    const observed: string[] = [];
+    service.setRecencyRecordedCallback((timestamp) => observed.push(timestamp));
+    service.recordUserMessage([{ text: 'hello' }]);
+    service.recordTurnStarted('turn-one');
+    await service.flush();
+    const recencyPath = sessionRecencyPath(
+      path.join(projectDir, 'chats'),
+      SESSION_ID,
+    );
+    const first = readSessionRecency(recencyPath);
+    expect(first).toBeDefined();
+    service.recordTurnStarted('turn-one');
+    await service.flush();
+    expect(readSessionRecency(recencyPath)).toBe(first);
+    await service.recordCustomTitle('new title', 'manual');
+    await service.flush();
+    expect(readSessionRecency(recencyPath)).toBe(first);
+    const resumed = newService();
+    expect(readSessionRecency(recencyPath)).toBe(first);
+    resumed.recordTurnStarted('turn-two');
+    await resumed.flush();
+    expect(Date.parse(readSessionRecency(recencyPath)!)).toBeGreaterThan(
+      Date.parse(first!),
+    );
+    expect(observed).toEqual([first, first]);
+  });
+
+  it('does not recreate active recency from a recorder invalidated by archive', async () => {
+    service.recordUserMessage([{ text: 'hello' }]);
+    service.recordTurnStarted('original');
+    await service.flush();
+    const recencyPath = sessionRecencyPath(
+      path.join(projectDir, 'chats'),
+      SESSION_ID,
+    );
+    const original = readSessionRecency(recencyPath);
+    expect(original).toBeDefined();
+    expect(
+      (await sessionService.archiveSessions([SESSION_ID])).archived,
+    ).toEqual([SESSION_ID]);
+    const observed: string[] = [];
+    service.setRecencyRecordedCallback((timestamp) => observed.push(timestamp));
+    service.recordTurnStarted('stale');
+    await service.flush();
+    expect(readSessionRecency(recencyPath)).toBeUndefined();
+    expect(
+      await sessionService.getSessionRecencyAt(SESSION_ID, 'archived'),
+    ).toBe(original);
+    expect(observed).toEqual([]);
   });
 
   it('persists the first prompt as the list label', () => {
@@ -207,6 +272,83 @@ describe('ChatRecordingService - list title sidecar', () => {
       source: 'prompt',
     });
   });
+
+  const tagExpansion = 'Internal instructions for the deployment checklist';
+  const sessionReference = '@session:550e8400-e29b-41d4-a716-446655440001';
+  it.each([
+    {
+      expansion: tagExpansion,
+      suffix: '\n\nReview the rollout',
+      reference: { id: 'deployment', label: 'Deployment checklist' },
+      label: 'Deployment checklist Review the rollout',
+    },
+    {
+      expansion: tagExpansion,
+      suffix: '',
+      reference: { id: 'deployment', value: 'Deployment checklist' },
+      label: 'Deployment checklist',
+    },
+    {
+      expansion: tagExpansion,
+      suffix: '',
+      reference: { id: 'deployment-checklist', serialized: tagExpansion },
+      label: 'deployment-checklist',
+    },
+    {
+      expansion: tagExpansion,
+      suffix: '',
+      reference: { id: 'deployment-checklist', value: tagExpansion },
+      label: 'deployment-checklist',
+    },
+    {
+      expansion: tagExpansion,
+      suffix: '',
+      reference: { id: '', serialized: tagExpansion },
+      label: tagExpansion,
+    },
+    {
+      expansion: sessionReference,
+      suffix: '',
+      reference: {
+        id: sessionReference,
+        kind: 'session',
+        value: 'Earlier session',
+        serialized: sessionReference,
+      },
+      label: sessionReference,
+    },
+  ])(
+    'uses "$label" as the session label for a reference',
+    async ({ expansion, suffix, reference, label }) => {
+      const prompt = expansion + suffix;
+      service.recordUserMessage([{ text: prompt }], undefined, {
+        displayText: prompt,
+        hookContext: '',
+        inputAnnotations: [
+          {
+            type: 'reference',
+            start: 0,
+            end: expansion.length,
+            text: expansion,
+            reference,
+          },
+        ],
+      });
+      await service.flush();
+
+      expect(readSessionTitleSidecar(sidecarPath)).toMatchObject({
+        displayName: label,
+        source: 'prompt',
+      });
+      expect(await sessionService.getSessionListItem(SESSION_ID)).toMatchObject(
+        {
+          prompt: label,
+          customTitle: undefined,
+        },
+      );
+      expect(service.getUserDisplayTextsForTitle()).toEqual([prompt]);
+    },
+  );
 
   it('does not invent a label from a text-less first prompt', () => {
     service.recordUserMessage([
@@ -482,5 +624,60 @@ describe('ChatRecordingService - list title sidecar', () => {
       displayName: '恢复后的文本 prompt',
       source: 'prompt',
     });
+  });
+
+  it('leaves a digest-only prompt-time sidecar intact when a recorder without prefix state appends', async () => {
+    // The reader writes a chunk-digest-only sidecar after a chunk-only cold read.
+    // Re-stamping it at the new size would keep a bloom covering only
+    // [0, oldSize), hiding duplicate UUIDs in the gap, so the recorder must not
+    // rewrite it. The append goes through a second recorder instance: one that
+    // already hashed the prefix carries its own linear SHA and legitimately
+    // rewrites, which would not exercise the guard.
+    //
+    // Witness scope, measured: deleting the guard alone does NOT change the
+    // outcome, because catchUpPrefixStateFromSidecarAsync then throws on the
+    // undefined expected SHA and the best-effort catch swallows it. The combined
+    // mutation (guard removed AND catch-up tolerating an empty SHA) reproduces
+    // the real hazard — catch-up returns `unverified`, execution falls through to
+    // writeSessionPromptTimeSidecar, and the digest is dropped at the new size.
+    // This fixture is red under that combined mutation.
+    service.recordUserMessage([{ text: 'first prompt' }]);
+    await service.flush();
+    const before = statSync(transcriptPath);
+    const promptSidecarPath = sessionPromptTimeSidecarPath(
+      path.join(projectDir, 'chats'),
+      SESSION_ID,
+    );
+    expect(
+      writeSessionPromptTimeSidecar(promptSidecarPath, {
+        fileIdentity: { dev: before.dev, ino: before.ino },
+        snapshotSize: before.size,
+        lastUpdated: new Date(before.mtimeMs).toISOString(),
+        lastUserPromptAt: null,
+        leafUuid: 'leaf-1',
+        firstRecordOwner: { sessionId: SESSION_ID, cwd: root },
+        prefixChunkDigest: {
+          chunkSize: 1024 * 1024,
+          chunkRoot: 'a'.repeat(64),
+          fullChunkHashes: '',
+        },
+        prefixUuidBloom: {
+          bits: Buffer.alloc(256).toString('base64'),
+          hashes: 7,
+          count: 1,
+        },
+      }),
+    ).toBe(true);
+
+    const second = newService(
+      makeConfig({ getSessionService: () => sessionService }),
+    );
+    second.recordUserMessage([{ text: 'second prompt' }]);
+    await second.flush();
+
+    expect(statSync(transcriptPath).size).toBeGreaterThan(before.size);
+    const after = await readSessionPromptTimeSidecarAsync(promptSidecarPath);
+    expect(after?.snapshotSize).toBe(before.size);
+    expect(after?.prefixChunkDigest?.chunkRoot).toBe('a'.repeat(64));
   });
 });

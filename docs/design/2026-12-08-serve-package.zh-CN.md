@@ -4,8 +4,9 @@
 
 状态：进行中，由 #19476 跟踪。已完成：边界检查
 （`scripts/check-serve-boundary.mjs`）和它针对已搬模块的规则（#19509）；把参数解析器从
-`packages/cli/src/config/config.ts` 拆出（#19477）；建包并搬入第一个模块（#19498）。
-进行中：块 L，搬 `runtime/`。其余为提议。
+`packages/cli/src/config/config.ts` 拆出（#19477）；建包并搬入第一个模块（#19498）；
+`runtime/` 的 9 个模块（#19537）。进行中：块 L，分批搬叶子模块；块 T，先切断配置层对终端
+UI 的引用。其余为提议。
 
 ## 问题
 
@@ -98,8 +99,9 @@ bundle 里只有一份；这些条目要改时，两个文件一起改。
 bridge，同样不需要先构建。配置层的包（块 T）也可以这样接入。
 
 `acp-integration` 继续通过旧路径上的 re-export 引用搬走的模块。它来自 #8084 的 lint
-规则拒绝任何带 `serve` 路径段的 specifier，`@qwen-code/serve/...` 也在内，所以要从那里
-直接引用这个包，得先给 `support/` 开一个例外。
+规则拒绝任何带 `serve` 路径段的 specifier，但放行从 `@qwen-code/serve/support/` 的静态
+引用和 re-export，所以 serve 需要的 `acp-integration` 模块和其他模块一样搬，re-export
+留在那个目录里。
 
 ### 工作顺序
 
@@ -127,6 +129,11 @@ bridge，同样不需要先构建。配置层的包（块 T）也可以这样接
   改它的 mock。
 - 函数体原样搬；途中发现的问题先单独提 PR 修。
 - `packages/serve/src/support` 下不设汇总入口，这样 serve 快速启动路径的静态闭包不会变大。
+- 搬走的代码和它的测试从定义符号的模块引用 core，不从包根引用。禁止从包根引用的 lint 规则
+  （#10908）也覆盖这个包，而它的例外名单只能列 CLI 的文件；从包根加载还需要 core 依赖的
+  workspace 包先构建好，包自己的测试本来不需要。重新导出 core 包根的模块，例如
+  `utils/deferred-core-runtime.ts`，不搬：serve 改为引用 core 里定义该符号的模块。
+- 搬走的模块引用的第三方包，在这个包的 manifest 里声明，版本和 CLI 声明的一致。
 - 搬模块的 PR 同时改掉覆盖它的 CI 路径，例如 workflow 的触发路径，不让任何检查悄悄停跑。
 
 ## 决策与理由
