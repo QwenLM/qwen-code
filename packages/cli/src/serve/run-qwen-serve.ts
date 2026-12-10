@@ -10,12 +10,7 @@ import {
   InvalidExecutionSandboxConfigError,
 } from '../config/execution-sandbox-settings.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '../config/acp-channel-fallback.js';
-import {
-  X509Certificate,
-  createHash,
-  randomUUID,
-  timingSafeEqual,
-} from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import * as fs from 'node:fs';
@@ -45,6 +40,7 @@ import { HOSTED_HARNESS_CAPABILITY_DIGEST_ENV } from './hosted-harness-contract.
 import {
   TLS_SERVER_AUTH_OID,
   bootParsedLeaf,
+  bootValidateServingCert,
   certCoversHost,
   certValidAt,
   issuerRefusedForKeyUsage,
@@ -3604,38 +3600,7 @@ async function runQwenServeImpl(
           `${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    // Fail loud at boot on an expired (or unparseable) certificate. Node's
-    // https.createServer happily starts with an expired cert, then every TLS
-    // handshake is rejected client-side (NET::ERR_CERT_DATE_INVALID) while
-    // /health stays green — a silent outage that's hard to diagnose. Surface
-    // it here with an actionable message instead.
-    let x509: X509Certificate;
-    try {
-      x509 = new X509Certificate(cert);
-    } catch (err) {
-      throw new Error(
-        `--tls-cert "${opts.tlsCert}" is not a valid certificate: ` +
-          `${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    const now = Date.now();
-    if (new Date(x509.validTo).getTime() < now) {
-      throw new Error(
-        `--tls-cert "${opts.tlsCert}" expired on ${x509.validTo}. ` +
-          `Renew the certificate and restart.`,
-      );
-    }
-    // Symmetric to the expiry guard: a cert whose validity window hasn't
-    // started yet (notBefore > now, e.g. clock skew or a freshly minted
-    // cert) also boots cleanly but fails every handshake client-side with
-    // NET::ERR_CERT_DATE_INVALID. Fail loud here too.
-    if (new Date(x509.validFrom).getTime() > now) {
-      throw new Error(
-        `--tls-cert "${opts.tlsCert}" is not yet valid (validFrom: ` +
-          `${x509.validFrom}). Check the certificate's notBefore date or ` +
-          `the system clock.`,
-      );
-    }
+    bootValidateServingCert(cert, opts.tlsCert);
     tlsOptions = { cert, key };
     // Workers are forked with `cwd: opts.workspace`, so a relative --tls-cert
     // would resolve against the worker's cwd instead of the daemon's and load

@@ -190,6 +190,41 @@ export function certValidAt(cert: X509Certificate, now: number): boolean {
   );
 }
 
+/**
+ * Fail loud at daemon boot on an unparseable, expired, or not-yet-valid
+ * serving certificate. Node's `https.createServer` starts cleanly with a bad
+ * cert and then fails every TLS handshake client-side while `/health` stays
+ * green, so surface it here with an actionable message before any socket is
+ * created.
+ */
+export function bootValidateServingCert(cert: Buffer, certPath: string): void {
+  let x509: X509Certificate;
+  try {
+    x509 = new X509Certificate(cert);
+  } catch (err) {
+    throw new Error(
+      `--tls-cert "${certPath}" is not a valid certificate: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  const now = Date.now();
+  if (new Date(x509.validTo).getTime() < now) {
+    throw new Error(
+      `--tls-cert "${certPath}" expired on ${x509.validTo}. ` +
+        `Renew the certificate and restart.`,
+    );
+  }
+  // Symmetric to the expiry guard: a cert whose validity window hasn't started
+  // yet also boots cleanly but fails every handshake client-side.
+  if (new Date(x509.validFrom).getTime() > now) {
+    throw new Error(
+      `--tls-cert "${certPath}" is not yet valid (validFrom: ` +
+        `${x509.validFrom}). Check the certificate's notBefore date or ` +
+        `the system clock.`,
+    );
+  }
+}
+
 function isSelfSignedCert(x509: X509Certificate): boolean {
   if (x509.subject !== x509.issuer) return false;
   try {
