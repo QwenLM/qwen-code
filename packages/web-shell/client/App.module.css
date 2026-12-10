@@ -351,6 +351,7 @@
 }
 
 .hamburgerButton {
+  position: relative;
   display: none;
   align-items: center;
   justify-content: center;
@@ -372,6 +373,25 @@
 .hamburgerButton svg {
   width: 20px;
   height: 20px;
+}
+
+.mobileMenuAlertDot {
+  position: absolute;
+  top: 7px;
+  inset-inline-end: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  pointer-events: none;
+  box-shadow: 0 0 0 2px var(--background);
+}
+
+.mobileMenuAlertDotWarning {
+  background: var(--warning-color);
+}
+
+.mobileMenuAlertDotError {
+  background: var(--error-color, var(--destructive));
 }
 
 @media (max-width: 900px) {
