@@ -4069,8 +4069,17 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
   const welcomeFooter = page.locator(
     '[data-e2e-mobile-welcome-footer]:visible',
   );
+  const customFooter = page.locator('[data-e2e-custom-footer]');
+  const bottomStatus = page.getByText('Bottom status item');
   await expect(welcomeHeader).toBeVisible();
   await expect(welcomeFooter).toBeVisible();
+  await expect(customFooter).toBeVisible();
+  await expect(bottomStatus).toBeVisible();
+  await expect
+    .poll(() =>
+      expandButton.evaluate((el) => Number(getComputedStyle(el).opacity)),
+    )
+    .toBe(1);
   const rectOf = (locator: ReturnType<typeof page.locator>) =>
     locator.evaluate((el) => {
       const r = el.getBoundingClientRect();
@@ -4078,10 +4087,8 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
     });
   const welcomeHeaderBox = await rectOf(welcomeHeader);
   const welcomeFooterBox = await rectOf(welcomeFooter);
-  const customFooterBox = await rectOf(
-    page.locator('[data-e2e-custom-footer]'),
-  );
-  const bottomStatusBox = await rectOf(page.getByText('Bottom status item'));
+  const customFooterBox = await rectOf(customFooter);
+  const bottomStatusBox = await rectOf(bottomStatus);
   const embeddedExpandBox = await rectOf(expandButton);
   for (const box of [
     welcomeHeaderBox,
@@ -4106,5 +4113,45 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
   expect(boxesOverlap(embeddedExpandBox, bottomStatusBox)).toBe(false);
   await page.screenshot({
     path: testInfo.outputPath('default-always-welcome-collapsed.png'),
+  });
+
+  // 3) Card-rich welcome showcase (modeled after embedded host scenario cards):
+  //    compare expanded welcome (`true`) vs collapsed welcome (`'always'`) and
+  //    verify zero overlap between the card deck and the bottom-right FAB.
+  await page.goto(
+    '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&welcomeShowcase=true&defaultMobileComposerCollapsed=true&sidebar=true&tags=false',
+  );
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(welcomeFooter).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath('default-always-welcome-cards-expanded.png'),
+  });
+
+  await page.goto(
+    '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&welcomeShowcase=true&defaultMobileComposerCollapsed=always&sidebar=true&tags=false',
+  );
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+  await expect(welcomeHeader).toBeVisible();
+  await expect(welcomeFooter).toBeVisible();
+  await expect
+    .poll(() =>
+      expandButton.evaluate((el) => Number(getComputedStyle(el).opacity)),
+    )
+    .toBe(1);
+  const showcaseHeaderBox = await rectOf(welcomeHeader);
+  const showcaseFooterBox = await rectOf(welcomeFooter);
+  const showcaseExpandBox = await rectOf(expandButton);
+  const floatingMenuBox = await rectOf(
+    page.locator('button[class*="hamburgerButtonFloating"]'),
+  );
+  expect(boxesOverlap(showcaseExpandBox, showcaseHeaderBox)).toBe(false);
+  expect(boxesOverlap(showcaseExpandBox, showcaseFooterBox)).toBe(false);
+  expect(boxesOverlap(floatingMenuBox, showcaseHeaderBox)).toBe(false);
+  expect(
+    showcaseFooterBox.y - (showcaseHeaderBox.y + showcaseHeaderBox.height),
+  ).toBeLessThan(36);
+  await page.screenshot({
+    path: testInfo.outputPath('default-always-welcome-cards-collapsed.png'),
   });
 });

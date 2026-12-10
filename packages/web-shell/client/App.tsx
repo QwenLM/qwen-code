@@ -26204,6 +26204,19 @@ export function App({
       collapsedScrollClearance,
     ],
   );
+  // When mobileWelcomeFooterMiddle renders the welcome footer below the header
+  // inside .mobileWelcomeGroup, the bottom clearance belongs on the outer group
+  // rather than on MessageList between welcomeHeader and welcomeFooter.
+  const mobileWelcomeContentStyle = useMemo(
+    () =>
+      effectiveComposerCollapsed
+        ? ({
+            ...contentStyle,
+            '--web-shell-bottom-panel-inset': '0px',
+          } as CSSProperties)
+        : contentStyle,
+    [contentStyle, effectiveComposerCollapsed],
+  );
   const handleEditQueuedPrompt = useCallback(
     (id: number) => {
       if (queuedPrompts.some((prompt) => prompt.id === id)) {
@@ -30255,7 +30268,7 @@ export function App({
                                   }
                                 >
                                   <div
-                                    style={contentStyle}
+                                    style={mobileWelcomeContentStyle}
                                     className={contentClassName}
                                   >
                                     {messageList}

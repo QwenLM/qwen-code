@@ -1343,7 +1343,10 @@
 }
 
 .appChatEmpty .mobileWelcomeGroupCollapsed {
-  padding-bottom: var(--web-shell-collapsed-composer-inset, 0px);
+  padding-bottom: var(
+    --web-shell-bottom-panel-inset,
+    var(--web-shell-collapsed-composer-inset, 0px)
+  );
 }
 
 .queuedPrompts {
