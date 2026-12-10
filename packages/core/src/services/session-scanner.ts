@@ -21,6 +21,11 @@ import {
   LITE_READ_BUF_SIZE,
   isManagedFirstRecord,
 } from '../utils/sessionStorageUtils.js';
+import {
+  admitSessionScan,
+  clearSessionScanGateForBinary,
+  resetSessionScanGateForTesting,
+} from './session-scan-gate.js';
 import type { SessionTitleSidecarSource } from './session-title-sidecar.js';
 import type { ChatRecord, TitleSource } from './chatRecordingService.js';
 
@@ -84,16 +89,8 @@ const MAX_CATALOG_HEAD_BYTES = 1024 * 1024;
 const MAX_SCAN_STDOUT_BYTES = 64 * 1024 * 1024;
 const MAX_PRUNE_STDERR_BYTES = 8 * 1024;
 const SCAN_TIMEOUT_MS = 30_000;
-const SCAN_TRANSIENT_FAILURE_THRESHOLD = 2;
 const SCAN_CONSECUTIVE_SIGKILL_RETIRE_THRESHOLD = 2;
 const SCAN_SIGKILL_STREAK_WINDOW_MS = 5 * 60_000;
-const SCAN_TRANSIENT_COOLDOWN_MS = 60_000;
-const SCAN_TRANSIENT_COOLDOWN_MAX_MS = 10 * 60_000;
-const SCAN_HEALTH_PROBE_TIMEOUT_MS = 3_000;
-// After this many consecutive probe budget-kills, restore one real request-path
-// scan so a slow-to-start (but usable) helper is not parked on the JS fallback.
-const SCAN_PROBE_BUDGET_KILL_LIMIT = 3;
-const RECOVERY_OWNER_DESCRIPTION = 'scan-recovery';
 const MAX_TRANSIENT_FAILURE_ENTRIES = 256;
 const PRUNE_IDLE_TIMEOUT_MS = 30_000;
 const PRUNE_MS_PER_MIB = 2_000;
@@ -149,135 +146,6 @@ function cachedSessionScannerPath(
   return resolved;
 }
 
-interface TransientFailureState {
-  consecutiveFailures: number;
-  cooldownUntil: number;
-  probeOwner?: symbol;
-  epoch: number;
-  backoffMs: number;
-  budgetKills?: number;
-}
-
-const transientFailureStates = new Map<string, TransientFailureState>();
-
-function transientStateKey(binary: string, args: readonly string[]): string {
-  const subcommand = args[0] ?? '';
-  const targetDir = args[1] ? path.resolve(args[1]) : '';
-  return `${binary}\0${subcommand}\0${targetDir}`;
-}
-
-function setTransientFailureState(
-  stateKey: string,
-  state: TransientFailureState,
-): void {
-  if (
-    !transientFailureStates.has(stateKey) &&
-    transientFailureStates.size >= MAX_TRANSIENT_FAILURE_ENTRIES
-  ) {
-    const now = Date.now();
-    // Evict below-threshold failure-count-only entries first: they carry no
-    // armed cooldown and no backoff credit, so dropping them loses nothing.
-    // A cooldownUntil === 0 entry at/above the threshold is a recovery-pending
-    // key (a healthy probe cleared it, credit + single-flight retained), so it
-    // is NOT lossless and must not be evicted here (R2-9). Expired-but-armed
-    // entries are evicted next — under the lazy-probe semantics they are the
-    // keys waiting for their next request to launch a probe; evicting them
-    // first would return those keys to a request-path scan and discard their
-    // grown backoff. Recovery-pending entries fall to the hard-cap pass only.
-    for (const [key, entry] of transientFailureStates) {
-      if (
-        entry.probeOwner === undefined &&
-        entry.cooldownUntil === 0 &&
-        entry.consecutiveFailures < SCAN_TRANSIENT_FAILURE_THRESHOLD
-      ) {
-        transientFailureStates.delete(key);
-        if (transientFailureStates.size < MAX_TRANSIENT_FAILURE_ENTRIES) break;
-      }
-    }
-    if (transientFailureStates.size >= MAX_TRANSIENT_FAILURE_ENTRIES) {
-      for (const [key, entry] of transientFailureStates) {
-        if (
-          entry.probeOwner === undefined &&
-          entry.cooldownUntil > 0 &&
-          entry.cooldownUntil <= now
-        ) {
-          transientFailureStates.delete(key);
-          break;
-        }
-      }
-    }
-    if (transientFailureStates.size >= MAX_TRANSIENT_FAILURE_ENTRIES) {
-      for (const [key, entry] of transientFailureStates) {
-        if (entry.probeOwner === undefined) {
-          transientFailureStates.delete(key);
-          break;
-        }
-      }
-    }
-    // Hard cap: every pass above spares owned entries, so an all-owned map would
-    // otherwise grow past the bound. Evict the oldest entry regardless of
-    // ownership; dropping it invalidates its owner token, so the abandoned
-    // probe's late completion is ignored by the stale-owner guards.
-    if (transientFailureStates.size >= MAX_TRANSIENT_FAILURE_ENTRIES) {
-      const oldestKey = transientFailureStates.keys().next().value;
-      if (oldestKey !== undefined) transientFailureStates.delete(oldestKey);
-    }
-  }
-  transientFailureStates.set(stateKey, state);
-}
-
-// Both arm helpers return the interval they actually armed so callers log the
-// real duration instead of re-deriving the flat-base rule a second time.
-function armCooldownState(
-  stateKey: string,
-  options: {
-    armMs: number;
-    creditMs?: number;
-    consecutiveFailures?: number;
-    budgetKills?: number;
-  },
-): number {
-  const latest = transientFailureStates.get(stateKey);
-  setTransientFailureState(stateKey, {
-    consecutiveFailures:
-      options.consecutiveFailures ??
-      Math.max(
-        latest?.consecutiveFailures ?? 0,
-        SCAN_TRANSIENT_FAILURE_THRESHOLD,
-      ),
-    cooldownUntil: Date.now() + options.armMs,
-    epoch: (latest?.epoch ?? 0) + 1,
-    backoffMs:
-      options.creditMs ?? latest?.backoffMs ?? SCAN_TRANSIENT_COOLDOWN_MS,
-    budgetKills: options.budgetKills,
-  });
-  return options.armMs;
-}
-
-// Arms the flat base cooldown while retaining the key's exponential credit.
-// Shared by empty-SIGKILL (both paths), probe budget-kills, and non-transient
-// recovery failures so none of them ride or truncate the exponential ladder
-// (R2-1, R3-1, R5-1).
-function armFlatBaseCooldown(
-  stateKey: string,
-  options?: { consecutiveFailures?: number; budgetKills?: number },
-): number {
-  return armCooldownState(stateKey, {
-    armMs: SCAN_TRANSIENT_COOLDOWN_MS,
-    consecutiveFailures: options?.consecutiveFailures,
-    budgetKills: options?.budgetKills,
-  });
-}
-
-function deleteTransientStatesForBinary(binary: string): void {
-  const prefix = `${binary}\0`;
-  for (const key of transientFailureStates.keys()) {
-    if (key.startsWith(prefix)) {
-      transientFailureStates.delete(key);
-    }
-  }
-}
-
 function setSigkillStreak(binary: string, entry: SigkillStreakEntry): void {
   if (consecutiveSigkillCounts.has(binary)) {
     consecutiveSigkillCounts.delete(binary);
@@ -325,7 +193,7 @@ function retireSessionScannerBinary(binary: string, reason: string): void {
       failedBinaryReasons.set(envOverride, reason);
     }
   }
-  deleteTransientStatesForBinary(binary);
+  clearSessionScanGateForBinary(binary);
   consecutiveSigkillCounts.delete(binary);
   debugLogger.warn(
     `Retiring Rust session-scan helper ${binary} (${reason}); falling back to JS for the rest of this process.`,
@@ -359,6 +227,10 @@ function recordEmptyOutputSigkill(binary: string, subcommand: string): boolean {
   }
   setSigkillStreak(binary, { count: consecutive, lastAt: now });
   return false;
+}
+
+export function isSessionScannerBinaryRetired(binary: string): boolean {
+  return failedBinaryReasons.has(binary);
 }
 
 export function recordSessionScannerOutcome(
@@ -454,7 +326,7 @@ export function resetSessionScannerCacheForTesting(): void {
   failedBinaryReasons.clear();
   consecutiveSigkillCounts.clear();
   resolvedCandidateAliases.clear();
-  transientFailureStates.clear();
+  resetSessionScanGateForTesting();
   sessionScannerPathCache.clear();
   execFileImpl = execFile;
   spawnImpl = spawn;
@@ -677,48 +549,14 @@ function runSessionScanner(
   signal?.throwIfAborted();
   const subcommand = args[0] ?? '';
   const targetDir = args[1] ? path.resolve(args[1]) : '';
-  const stateKey = transientStateKey(binary, args);
-  const existingState = transientFailureStates.get(stateKey);
-  const observedEpoch = existingState?.epoch ?? 0;
-  if (
-    existingState &&
-    (existingState.probeOwner !== undefined || existingState.cooldownUntil > 0)
-  ) {
-    // A cooled-down helper is never re-run on the request path: fall back to
-    // the JavaScript scanner immediately and let a short-budget background
-    // probe decide recovery off the request path (issue #19691). The request
-    // never waits out a scan attempt just to discover the helper is still slow.
-    const shortCircuitReason =
-      existingState.probeOwner !== undefined
-        ? existingState.probeOwner.description === RECOVERY_OWNER_DESCRIPTION
-          ? 'recovery scan in flight'
-          : 'probe in flight'
-        : `${Math.max(0, existingState.cooldownUntil - Date.now())}ms remaining`;
-    debugLogger.debug(
-      `session-scan cooldown short-circuit (${subcommand} ${targetDir}, ${shortCircuitReason})`,
-    );
-    maybeStartBackgroundProbe(binary, stateKey, subcommand, targetDir);
-    return Promise.resolve(undefined);
-  }
-  // A failure-count-only state at/above the threshold is a recovery scan: a
-  // healthy probe cleared the cooldown, but a real scan must confirm the helper.
-  // Hold a request-path owner token so a concurrent burst falls back instead of
-  // all spawning the (possibly slow) helper — single-flight (R2-3). A
-  // below-threshold state (a lone first failure) still scans without a token,
-  // matching the base behavior.
-  let requestToken: symbol | undefined;
-  if (
-    existingState &&
-    existingState.consecutiveFailures >= SCAN_TRANSIENT_FAILURE_THRESHOLD
-  ) {
-    requestToken = Symbol(RECOVERY_OWNER_DESCRIPTION);
-    existingState.probeOwner = requestToken;
-  }
-  const releaseRequest = () => {
-    if (requestToken === undefined) return;
-    const cur = transientFailureStates.get(stateKey);
-    if (cur?.probeOwner === requestToken) cur.probeOwner = undefined;
-  };
+  const attempt = admitSessionScan(binary, subcommand, targetDir);
+  if (!attempt) return Promise.resolve(undefined);
+
+  // A recovery probe outlives the caller that triggered it: it must not carry
+  // that caller's abort signal, or every cancelled request would leave the
+  // cooldown unsettled and let the next request start another probe.
+  const scanSignal = attempt.background ? undefined : signal;
+
   return new Promise((resolve, reject) => {
     try {
       execFileImpl(
@@ -728,20 +566,20 @@ function runSessionScanner(
           encoding: 'utf8',
           maxBuffer: MAX_SCAN_STDOUT_BYTES,
           timeout: SCAN_TIMEOUT_MS,
-          signal,
+          signal: scanSignal,
         },
         (error, stdout) => {
-          if (signal?.aborted) {
+          if (scanSignal?.aborted) {
             if (!error) {
               consecutiveSigkillCounts.delete(binary);
             }
-            releaseRequest();
-            reject(signal.reason);
+            attempt.release();
+            reject(scanSignal.reason);
             return;
           }
           if (error) {
             if (failedBinaryReasons.has(binary)) {
-              releaseRequest();
+              attempt.release();
               resolve(undefined);
               return;
             }
@@ -757,8 +595,7 @@ function runSessionScanner(
               resolve(undefined);
               return;
             }
-            const emptySigkill = isEmptyOutputSigkillFailure(error, stdout);
-            if (emptySigkill) {
+            if (isEmptyOutputSigkillFailure(error, stdout)) {
               if (recordEmptyOutputSigkill(binary, subcommand)) {
                 resolve(undefined);
                 return;
@@ -766,276 +603,29 @@ function runSessionScanner(
             } else {
               consecutiveSigkillCounts.delete(binary);
             }
-            if (isTransientScanFailure(error)) {
-              const latest = transientFailureStates.get(stateKey);
-              // A stale completion must not clobber a live probe or another
-              // request's recovery token; only the owner (or an unowned state)
-              // may re-arm.
-              if (
-                latest?.probeOwner === undefined ||
-                latest.probeOwner === requestToken
-              ) {
-                releaseRequest();
-                const consecutiveFailures =
-                  (latest?.consecutiveFailures ?? 0) + 1;
-                const shouldCooldown =
-                  consecutiveFailures >= SCAN_TRANSIENT_FAILURE_THRESHOLD;
-                // Grow the exponential credit only once per recovery cycle (a
-                // failure after a healthy probe cleared the cooldown), not per
-                // concurrent completion, so a cold-key burst does not walk the
-                // whole ladder to the cap (R3-3). The first arm stays at base.
-                const isRecoveryCycle =
-                  latest !== undefined &&
-                  latest.cooldownUntil === 0 &&
-                  latest.consecutiveFailures >=
-                    SCAN_TRANSIENT_FAILURE_THRESHOLD;
-                let creditMs = latest?.backoffMs ?? SCAN_TRANSIENT_COOLDOWN_MS;
-                // An empty-SIGKILL never advances the credit (it is decoupled from
-                // the ladder, matching the probe path); only a non-SIGKILL recovery
-                // cycle doubles it (R3-1).
-                if (!emptySigkill && isRecoveryCycle) {
-                  creditMs = Math.min(
-                    creditMs * 2,
-                    SCAN_TRANSIENT_COOLDOWN_MAX_MS,
-                  );
-                }
-                if (shouldCooldown) {
-                  const armedMs = emptySigkill
-                    ? armFlatBaseCooldown(stateKey, { consecutiveFailures })
-                    : armCooldownState(stateKey, {
-                        armMs: creditMs,
-                        creditMs,
-                        consecutiveFailures,
-                      });
-                  debugLogger.debug(
-                    `session-scan cooldown armed for ${armedMs}ms (${subcommand} ${targetDir}) after ${consecutiveFailures} consecutive transient failures (${String(code ?? error.signal ?? 'killed')})`,
-                  );
-                } else {
-                  setTransientFailureState(stateKey, {
-                    consecutiveFailures,
-                    cooldownUntil: latest?.cooldownUntil ?? 0,
-                    epoch: latest?.epoch ?? 0,
-                    backoffMs: creditMs,
-                  });
-                }
-              }
-            } else if (requestToken !== undefined) {
-              // A non-transient failure of a recovery scan (e.g. a stale helper
-              // build exiting non-zero): re-arm the base cooldown with credit
-              // retained so the helper is not spawned once per request (R1-3).
-              releaseRequest();
-              const latest = transientFailureStates.get(stateKey);
-              if (
-                latest &&
-                latest.consecutiveFailures >= SCAN_TRANSIENT_FAILURE_THRESHOLD
-              ) {
-                const armedMs = armFlatBaseCooldown(stateKey, {
-                  consecutiveFailures: latest.consecutiveFailures,
-                });
-                debugLogger.debug(
-                  `session-scan cooldown re-armed for ${armedMs}ms (${subcommand} ${targetDir}) after a non-transient recovery failure (${String(code ?? 'error')})`,
-                );
-              }
-            }
+            const transient = isTransientScanFailure(error);
+            attempt.settle(
+              transient ? 'transient' : 'unclassified',
+              String(code ?? error.signal ?? (transient ? 'killed' : 'error')),
+            );
             resolve(undefined);
             return;
           }
           consecutiveSigkillCounts.delete(binary);
-          releaseRequest();
-          const cur = transientFailureStates.get(stateKey);
-          if (
-            cur !== undefined &&
-            cur.probeOwner === undefined &&
-            cur.cooldownUntil === 0 &&
-            cur.epoch === observedEpoch
-          ) {
-            transientFailureStates.delete(stateKey);
-          }
-          resolve(stdout);
+          attempt.settle('healthy');
+          // A background probe never answers a caller, even when the exec
+          // callback runs synchronously and wins the race to settle.
+          resolve(attempt.background ? undefined : stdout);
         },
       );
+      // The triggering caller already gets its fallback; the probe settles the
+      // cooldown on its own when the scan finishes.
+      if (attempt.background) resolve(undefined);
     } catch (err) {
-      releaseRequest();
+      attempt.release();
       reject(err);
     }
   });
-}
-
-// Lazily launches a single short-budget health probe off the request path once
-// a cooldown has expired. Requests during cooldown fall back to JS immediately;
-// the first request after expiry triggers this detached probe (no persistent
-// timer). The probe runs `--source-sha256`, which proves spawn/startup only, so
-// a healthy probe clears just the probed key's cooldown while retaining its
-// failure/backoff credit (one further real failure re-arms at the grown
-// interval); sibling keys keep their own cooldowns. A startup-only probe never
-// touches the binary-wide SIGKILL streak — resets belong to real helper runs. A
-// non-budget transient probe failure re-arms with exponential backoff capped at
-// SCAN_TRANSIENT_COOLDOWN_MAX_MS; empty-SIGKILL and probe budget-kill failures
-// arm the flat base cooldown while retaining the credit so two real kills still
-// land inside the SIGKILL streak window and can retire the helper; an
-// unclassified non-zero exit, or SCAN_PROBE_BUDGET_KILL_LIMIT consecutive
-// budget-kills, restores one real scan on the request path instead of parking a
-// usable helper (issue #19691).
-function maybeStartBackgroundProbe(
-  binary: string,
-  stateKey: string,
-  subcommand: string,
-  targetDir: string,
-): void {
-  const state = transientFailureStates.get(stateKey);
-  if (state === undefined || state.probeOwner !== undefined) return;
-  if (Date.now() < state.cooldownUntil) return;
-  const token = Symbol('scan-health-probe');
-  state.probeOwner = token;
-  let settled = false;
-  let budgetTimer: ReturnType<typeof setTimeout> | undefined;
-  const clearBudgetTimer = () => {
-    if (budgetTimer !== undefined) {
-      clearTimeout(budgetTimer);
-      budgetTimer = undefined;
-    }
-  };
-  const release = () => {
-    const cur = transientFailureStates.get(stateKey);
-    if (cur?.probeOwner === token) cur.probeOwner = undefined;
-  };
-  const restoreRequestScan = (reason: string) => {
-    const cur = transientFailureStates.get(stateKey);
-    if (cur?.probeOwner !== token) return;
-    cur.cooldownUntil = 0;
-    cur.probeOwner = undefined;
-    cur.budgetKills = 0;
-    debugLogger.debug(
-      `session-scan health probe inconclusive (${subcommand} ${targetDir}); restored request-path scan (${reason})`,
-    );
-  };
-  try {
-    const child = execFileImpl(
-      binary,
-      ['--source-sha256'],
-      { encoding: 'utf8', maxBuffer: MAX_PRUNE_STDERR_BYTES },
-      (error, stdout) => {
-        settled = true;
-        clearBudgetTimer();
-        const cur = transientFailureStates.get(stateKey);
-        // Ignore a stale probe whose state was replaced or cleared meanwhile.
-        if (cur?.probeOwner !== token) return;
-        if (failedBinaryReasons.has(binary)) {
-          release();
-          return;
-        }
-        if (!error) {
-          // Spawn/startup is healthy, but that does not certify a real scan.
-          // Clear only this key's cooldown and keep its failure/backoff credit
-          // so a still-slow helper re-arms after one real failure at the grown
-          // interval; leave sibling keys to their own probe cycles. Do NOT touch
-          // the binary-wide SIGKILL streak: a startup-only invocation is not a
-          // real scan, so streak resets belong to real helper runs (R2-2).
-          cur.cooldownUntil = 0;
-          cur.probeOwner = undefined;
-          cur.budgetKills = 0;
-          debugLogger.debug(
-            `session-scan health probe healthy (${subcommand} ${targetDir}); cooldown cleared for key, backoff credit retained`,
-          );
-          return;
-        }
-        const code = (error as NodeJS.ErrnoException).code as
-          | string
-          | number
-          | undefined;
-        if (isPermanentSpawnErrorCode(code)) {
-          retireSessionScannerBinary(
-            binary,
-            `permanent spawn error (${String(code)})`,
-          );
-          release();
-          return;
-        }
-        if (isEmptyOutputSigkillFailure(error, stdout)) {
-          if (recordEmptyOutputSigkill(binary, subcommand)) {
-            release();
-            return;
-          }
-          armFlatBaseCooldown(stateKey);
-          debugLogger.debug(
-            `session-scan health probe failed (${subcommand} ${targetDir}); empty SIGKILL, cooldown re-armed for ${SCAN_TRANSIENT_COOLDOWN_MS}ms (base, credit retained)`,
-          );
-          return;
-        }
-        if (isTransientScanFailure(error)) {
-          const latest = transientFailureStates.get(stateKey);
-          const nextBackoff = Math.min(
-            (latest?.backoffMs ?? SCAN_TRANSIENT_COOLDOWN_MS) * 2,
-            SCAN_TRANSIENT_COOLDOWN_MAX_MS,
-          );
-          armCooldownState(stateKey, {
-            armMs: nextBackoff,
-            creditMs: nextBackoff,
-          });
-          debugLogger.debug(
-            `session-scan health probe failed (${subcommand} ${targetDir}); cooldown re-armed for ${nextBackoff}ms (${String(code ?? error.signal ?? 'killed')})`,
-          );
-          return;
-        }
-        // An unclassified non-zero exit (e.g. a helper build predating
-        // --source-sha256 exiting from its usage path) is not a valid health
-        // signal: restore one real scan on the request path rather than parking
-        // the helper on the JS fallback forever, keeping the backoff credit.
-        restoreRequestScan(String(code ?? 'error'));
-      },
-    );
-    // Detached: release the process handle and its stdio pipes, and bound the
-    // budget with an unref'ed timer. The built-in `timeout` option keeps a
-    // referenced timer that would hold the event loop for the whole budget, so
-    // it is deliberately not used here.
-    child?.unref?.();
-    // execFile's stdout/stderr are referenced sockets at runtime even though the
-    // static type is Readable; unref them so the pipes do not hold the loop.
-    (child?.stdout as unknown as { unref?: () => void } | null)?.unref?.();
-    (child?.stderr as unknown as { unref?: () => void } | null)?.unref?.();
-    if (!settled) {
-      budgetTimer = setTimeout(() => {
-        budgetTimer = undefined;
-        // Settle the budget kill here rather than in the execFile callback: a
-        // helper that traps SIGTERM or sits in uninterruptible I/O may never
-        // invoke the callback, and leaving probeOwner claimed would latch this
-        // key on the JS fallback until restart. Accounting here also keeps the
-        // bounded restore-after-N-budget-kills endgame reachable. A late
-        // callback is ignored by the stale-owner guard.
-        const cur = transientFailureStates.get(stateKey);
-        if (cur?.probeOwner === token) {
-          const budgetKills = (cur.budgetKills ?? 0) + 1;
-          if (budgetKills >= SCAN_PROBE_BUDGET_KILL_LIMIT) {
-            restoreRequestScan(`probe budget exhausted after ${budgetKills}`);
-          } else {
-            const armedMs = armFlatBaseCooldown(stateKey, { budgetKills });
-            debugLogger.debug(
-              `session-scan health probe failed (${subcommand} ${targetDir}); cooldown re-armed for ${armedMs}ms (probe budget kill ${budgetKills}, base, credit retained)`,
-            );
-          }
-        }
-        const sendSignal = (signal: NodeJS.Signals) => {
-          try {
-            child?.kill?.(signal);
-          } catch {
-            // Child already exited; nothing to kill.
-          }
-        };
-        sendSignal('SIGTERM');
-        // Escalate like the real-scan paths do: SIGTERM alone is best-effort.
-        const graceTimer = setTimeout(
-          () => sendSignal('SIGKILL'),
-          PRUNE_CLOSE_GRACE_MS,
-        );
-        graceTimer.unref?.();
-        child?.on?.('exit', () => clearTimeout(graceTimer));
-      }, SCAN_HEALTH_PROBE_TIMEOUT_MS);
-      budgetTimer.unref?.();
-      child?.on?.('exit', clearBudgetTimer);
-    }
-  } catch {
-    release();
-  }
 }
 
 function parseTitleSidecar(raw: unknown): RustCatalogTitleSidecar | undefined {

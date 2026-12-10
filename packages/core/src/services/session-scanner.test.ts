@@ -32,6 +32,7 @@ import {
   setSessionSearchSpawnForTesting,
   type SessionSearchSpawn,
 } from './session-search-scanner.js';
+import { admitSessionScan } from './session-scan-gate.js';
 import {
   aggregateTokenUsageMonthWithRust,
   discoverAndSummarizeUsageWithRust,
@@ -310,46 +311,19 @@ describe('session-scanner helper resolution', () => {
         path.dirname(fileURLToPath(import.meta.url)),
         '../../vendor/session-scan',
       );
-      const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-      const files: string[] = ['Cargo.toml', 'Cargo.lock'];
-      for (const manifest of files) {
-        const mst = fs.lstatSync(path.join(crateDir, manifest));
-        expect(mst.isSymbolicLink()).toBe(false);
-        expect(mst.isFile()).toBe(true);
-      }
-      const srcRoot = path.join(crateDir, 'src');
-      const srcRootSt = fs.lstatSync(srcRoot);
-      expect(srcRootSt.isSymbolicLink()).toBe(false);
-      expect(srcRootSt.isDirectory()).toBe(true);
-      const walk = (absDir: string, relDir: string) => {
-        for (const entry of fs.readdirSync(absDir).sort(cmp)) {
-          const absPath = path.join(absDir, entry);
-          const relPath = `${relDir}/${entry}`;
-          const st = fs.lstatSync(absPath);
-          expect(st.isSymbolicLink()).toBe(false);
-          if (st.isDirectory()) {
-            walk(absPath, relPath);
-          } else if (st.isFile() && entry.endsWith('.rs')) {
-            files.push(relPath);
-          }
-        }
-      };
-      walk(srcRoot, 'src');
-      files.sort(cmp);
-      expect(files).toContain('src/main.rs');
-      expect(files.filter((f) => f.endsWith('.rs')).length).toBeGreaterThan(1);
-
-      const hash = createHash('sha256');
-      for (const relPath of files) {
-        const content = fs.readFileSync(path.join(crateDir, relPath));
-        hash.update(relPath, 'utf8');
-        hash.update('\0');
-        hash.update(String(content.byteLength), 'utf8');
-        hash.update('\0');
-        hash.update(content);
-        hash.update('\0');
-      }
-      const expectedSha = hash.digest('hex');
+      // Ask the build script rather than re-deriving the recipe here: it owns
+      // the framing and the exclusion of trailing test modules, and a second
+      // copy is exactly how the two would drift apart.
+      const repoRoot = path.resolve(crateDir, '../../../..');
+      const expectedSha = execFileSync(
+        process.execPath,
+        [
+          path.join(repoRoot, 'scripts/build_session_scan.mjs'),
+          '--print-source-sha256',
+        ],
+        { cwd: repoRoot, encoding: 'utf8' },
+      ).trim();
+      expect(expectedSha).toMatch(/^[0-9a-f]{64}$/);
       const stampedSha = execFileSync(binary, ['--source-sha256'], {
         encoding: 'utf8',
       }).trim();
@@ -441,57 +415,7 @@ describe('session-scanner helper resolution', () => {
     },
   );
 
-  const EMPTY_CATALOG_JSON = JSON.stringify({
-    version: 1,
-    truncated: false,
-    entries: [],
-  });
-  const makeSigtermError = () =>
-    Object.assign(new Error('timeout'), {
-      killed: true,
-      signal: 'SIGTERM',
-      code: null,
-    });
-  const makeEmptySigkillError = () =>
-    Object.assign(new Error('killed'), {
-      killed: false,
-      signal: 'SIGKILL',
-      code: null,
-    });
-  type ScanExecCb = (error: Error | null, stdout: string) => void;
-  type ScanExecHandler = (
-    args: readonly string[],
-    opts: { timeout?: number; signal?: AbortSignal },
-    cb: ScanExecCb,
-  ) => unknown;
-  const makeScanExecFile = (handlers: {
-    probe: ScanExecHandler;
-    scan: ScanExecHandler;
-  }): SessionScannerExecFile =>
-    ((
-      _file: string,
-      args: readonly string[],
-      opts: { timeout?: number; signal?: AbortSignal },
-      cb: ScanExecCb,
-    ) =>
-      args[0] === '--source-sha256'
-        ? handlers.probe(args, opts, cb)
-        : handlers.scan(args, opts, cb)) as unknown as SessionScannerExecFile;
-  const armCooldown = async (dir: string, bin: string) => {
-    expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toBeUndefined();
-    expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toBeUndefined();
-  };
-  const growBackoffTo480s = async (dir: string, bin: string) => {
-    await armCooldown(dir, bin);
-    for (const stepMs of [60_001, 120_001, 240_001]) {
-      vi.advanceTimersByTime(stepMs);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-    }
-  };
-
-  it('cools down after repeated transient failures, falls back immediately on the request path, and recovers via a background health probe with exponential backoff', async () => {
+  it('cools down after repeated timeout/SIGTERM kills, prevents probe stampede, and recovers after cooldown', async () => {
     const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-cooldown-'));
     const bin = path.join(dir, 'qwen-session-scan');
     fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -499,27 +423,52 @@ describe('session-scanner helper resolution', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-07T06:00:00.000Z'));
     try {
-      let mode: 'sigterm' | 'ok' = 'sigterm';
+      const okStdout = JSON.stringify({
+        version: 1,
+        truncated: false,
+        entries: [],
+      });
+      type Mode = 'sigterm' | 'ok' | 'pending-ok';
+      let mode: Mode = 'sigterm';
       let calls = 0;
-      let probeCalls = 0;
-      const respond = (cb: ScanExecCb) =>
-        mode === 'sigterm'
-          ? cb(makeSigtermError(), '')
-          : cb(null, EMPTY_CATALOG_JSON);
+      let finishPending: (() => void) | undefined;
 
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            calls += 1;
-            probeCalls += 1;
-            respond(cb);
-          },
-          scan: (_args, _opts, cb) => {
-            calls += 1;
-            respond(cb);
-          },
-        }),
-      );
+      const fakeExecFile = ((
+        _file: string,
+        _args: readonly string[],
+        opts: { signal?: AbortSignal },
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        calls += 1;
+        if (mode === 'sigterm') {
+          const err = Object.assign(new Error('Command timed out'), {
+            killed: true,
+            signal: 'SIGTERM',
+            code: null,
+          });
+          cb(err, '');
+        } else if (mode === 'ok') {
+          cb(null, okStdout);
+        } else {
+          finishPending = () => {
+            if (opts?.signal?.aborted) {
+              cb(
+                Object.assign(new Error('aborted'), {
+                  killed: true,
+                  signal: 'SIGTERM',
+                  code: 'ABORT_ERR',
+                }),
+                '',
+              );
+              return;
+            }
+            cb(null, okStdout);
+          };
+        }
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile;
+
+      setSessionScannerExecFileForTesting(fakeExecFile);
 
       // 1st transient failure does not arm cooldown; a following success resets count.
       expect(
@@ -535,7 +484,12 @@ describe('session-scanner helper resolution', () => {
 
       // Two consecutive SIGTERM failures arm the 60s cooldown.
       mode = 'sigterm';
-      await armCooldown(dir, bin);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
       expect(calls).toBe(4);
 
       // Calls during cooldown short-circuit without spawning the helper.
@@ -554,1597 +508,53 @@ describe('session-scanner helper resolution', () => {
       ).rejects.toBe(abortReason);
       expect(calls).toBe(4);
 
-      // After cooldown expires the request still falls back to JS immediately;
-      // a single detached background health probe (--source-sha256) runs off the
-      // request path. It fails again (SIGTERM) so cooldown re-arms with doubled
-      // backoff (60s -> 120s). The request never waits out the probe.
+      // After cooldown expires, one probe runs; if it fails again, cooldown re-arms immediately.
       vi.advanceTimersByTime(30_001);
       expect(
         await scanCatalogWithRust(dir, { binaryPath: bin }),
       ).toBeUndefined();
       expect(calls).toBe(5);
-      expect(probeCalls).toBe(1);
-      // A request during the re-armed 120s cooldown does not spawn another probe.
       expect(
         await scanCatalogWithRust(dir, { binaryPath: bin }),
       ).toBeUndefined();
       expect(calls).toBe(5);
-      expect(probeCalls).toBe(1);
 
-      // Exponential backoff: each expired-cooldown probe failure doubles the
-      // wait (120s -> 240s -> 480s), capped at 10min.
-      vi.advanceTimersByTime(120_001);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(2);
-      vi.advanceTimersByTime(240_001);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(3);
-
-      // Once the helper is healthy again, the next expired-cooldown background
-      // probe succeeds and clears the probed key's cooldown (backoff credit
-      // retained); the triggering request still fell back, but the following
-      // request uses the native helper again.
-      vi.advanceTimersByTime(480_001);
-      mode = 'ok';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(4);
-      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
-        truncated: false,
-        entries: [],
-      });
-      expect(calls).toBe(9);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('caps exponential backoff at 10min and launches a detached 3s --source-sha256 probe lazily (no persistent timer)', async () => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-backoff-cap-'));
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T08:00:00.000Z'));
-    try {
-      let calls = 0;
-      let probeCalls = 0;
-      let unrefCalls = 0;
-      let stdioUnrefCalls = 0;
-      const probeBuiltinTimeouts: Array<number | undefined> = [];
-      const probeArgs: Array<readonly string[]> = [];
-      const makeChild = () => ({
-        unref: () => {
-          unrefCalls += 1;
-        },
-        stdout: {
-          unref: () => {
-            stdioUnrefCalls += 1;
-          },
-        },
-        stderr: {
-          unref: () => {
-            stdioUnrefCalls += 1;
-          },
-        },
-      });
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (args, opts, cb) => {
-            calls += 1;
-            probeCalls += 1;
-            probeArgs.push(args);
-            probeBuiltinTimeouts.push(opts.timeout);
-            cb(makeSigtermError(), '');
-            return makeChild();
-          },
-          scan: (_args, _opts, cb) => {
-            calls += 1;
-            cb(makeSigtermError(), '');
-            return makeChild();
-          },
-        }),
-      );
-
-      // Arm the initial 60s cooldown with two consecutive SIGTERM failures.
-      await armCooldown(dir, bin);
-      expect(calls).toBe(2);
-      expect(probeCalls).toBe(0);
-
-      // Lazy: merely advancing past the cooldown without a request spawns no
-      // probe — there is no persistent timer driving recovery.
-      vi.advanceTimersByTime(120_000);
-      expect(calls).toBe(2);
-      expect(probeCalls).toBe(0);
-
-      // The first request after expiry falls back and launches one detached
-      // probe: --source-sha256, no built-in timeout, unref'ed handle + stdio.
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(1);
-      expect(probeArgs[0]).toEqual(['--source-sha256']);
-      expect(probeBuiltinTimeouts[0]).toBeUndefined();
-      expect(unrefCalls).toBe(1);
-      expect(stdioUnrefCalls).toBe(2);
-
-      // Each failed probe doubles the wait: 120 -> 240 -> 480 -> 600 (cap).
-      for (const [stepMs, expectedProbes] of [
-        [120_001, 2],
-        [240_001, 3],
-        [480_001, 4],
-        [600_001, 5],
-      ] as const) {
-        vi.advanceTimersByTime(stepMs);
-        expect(
-          await scanCatalogWithRust(dir, { binaryPath: bin }),
-        ).toBeUndefined();
-        expect(probeCalls).toBe(expectedProbes);
-      }
-
-      // The cap holds at exactly 10min: 599999ms after the last failed probe is
-      // still cooling (no probe), and 1ms more expires it (probe 6).
-      vi.advanceTimersByTime(599_999);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(5);
-      vi.advanceTimersByTime(1);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(6);
-
-      // Every probe was detached (handle + both stdio pipes); healthy-path
-      // requests never unref.
-      expect(unrefCalls).toBe(probeCalls);
-      expect(stdioUnrefCalls).toBe(2 * probeCalls);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('clears only the probed key cooldown on a healthy probe, leaving sibling workspaces/subcommands to their own probe cycles', async () => {
-    const rootDir = fs.mkdtempSync(
-      path.join(tmpdir(), 'qwen-scan-probe-clear-'),
-    );
-    const dirA = path.join(rootDir, 'a');
-    const dirB = path.join(rootDir, 'b');
-    fs.mkdirSync(dirA);
-    fs.mkdirSync(dirB);
-    const bin = path.join(rootDir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T08:10:00.000Z'));
-    try {
-      const okProjectIds = JSON.stringify({ version: 1, entries: [] });
-      let mode: 'sigterm' | 'ok' = 'sigterm';
-      let calls = 0;
-      let probeCalls = 0;
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            calls += 1;
-            probeCalls += 1;
-            if (mode === 'sigterm') cb(makeSigtermError(), '');
-            else cb(null, EMPTY_CATALOG_JSON);
-          },
-          scan: (args, _opts, cb) => {
-            calls += 1;
-            if (mode === 'sigterm') cb(makeSigtermError(), '');
-            else
-              cb(
-                null,
-                args[0] === 'scan-project-ids'
-                  ? okProjectIds
-                  : EMPTY_CATALOG_JSON,
-              );
-          },
-        }),
-      );
-
-      // Arm cooldowns on two distinct keys for the same binary: scan-catalog in
-      // dirA and scan-project-ids in dirB.
-      await armCooldown(dirA, bin);
-      expect(
-        await scanProjectIdsWithRust(dirB, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(
-        await scanProjectIdsWithRust(dirB, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(calls).toBe(4);
-      expect(probeCalls).toBe(0);
-
-      // After expiry, a request on dirA falls back and its background probe
-      // succeeds, clearing ONLY dirA's cooldown (failure/backoff credit retained)
-      // and emitting a scoped healthy-probe debug line.
-      scannerLoggerMocks.debug.mockClear();
-      vi.advanceTimersByTime(60_001);
-      mode = 'ok';
-      expect(
-        await scanCatalogWithRust(dirA, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(1);
-      const healthyLines = scannerLoggerMocks.debug.mock.calls.map((c) =>
-        String(c[0] ?? ''),
-      );
-      expect(
-        healthyLines.some(
-          (l) =>
-            l.includes('health probe healthy') &&
-            l.includes(`scan-catalog ${path.resolve(dirA)}`),
-        ),
-      ).toBe(true);
-
-      // dirB's cooldown survived dirA's probe: dirB still falls back and runs
-      // its OWN probe (per-key scoping) rather than being cleared by dirA.
-      expect(
-        await scanProjectIdsWithRust(dirB, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(2);
-
-      // After dirB's own probe clears its cooldown, the next dirB request runs
-      // the helper directly.
-      expect(await scanProjectIdsWithRust(dirB, { binaryPath: bin })).toEqual(
-        [],
-      );
-      expect(probeCalls).toBe(2);
-      expect(calls).toBe(7);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(rootDir, { recursive: true, force: true });
-    }
-  });
-
-  it('retires the binary when a background probe hits a permanent spawn error', async () => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-probe-retire-'));
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T08:20:00.000Z'));
-    try {
-      let mode: 'sigterm' | 'enoent' = 'sigterm';
-      let calls = 0;
-      let probeCalls = 0;
-      const respond = (cb: ScanExecCb) =>
-        mode === 'sigterm'
-          ? cb(makeSigtermError(), '')
-          : cb(
-              Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }),
-              '',
-            );
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            calls += 1;
-            probeCalls += 1;
-            respond(cb);
-          },
-          scan: (_args, _opts, cb) => {
-            calls += 1;
-            respond(cb);
-          },
-        }),
-      );
-
-      await armCooldown(dir, bin);
-      expect(resolveSessionScanner(bin)).toBeDefined();
-      expect(calls).toBe(2);
-
-      vi.advanceTimersByTime(60_001);
-      mode = 'enoent';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(1);
-      // The probe's permanent spawn error retires the binary for the process.
-      expect(resolveSessionScanner(bin)).toBeUndefined();
-
-      // Further requests never spawn again.
-      const callsAfterRetire = calls;
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(calls).toBe(callsAfterRetire);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('arms a flat base cooldown on empty-SIGKILL probes so consecutive kills retire despite the probe/recovery handoff', async () => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-probe-sigkill-'));
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T08:30:00.000Z'));
-    try {
-      let mode: 'sigterm' | 'sigkill' = 'sigterm';
-      let calls = 0;
-      let probeCalls = 0;
-      const respond = (cb: ScanExecCb) =>
-        mode === 'sigterm'
-          ? cb(makeSigtermError(), '')
-          : cb(makeEmptySigkillError(), '');
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            calls += 1;
-            probeCalls += 1;
-            respond(cb);
-          },
-          scan: (_args, _opts, cb) => {
-            calls += 1;
-            respond(cb);
-          },
-        }),
-      );
-
-      // Arm 60s, then grow the backoff to 480s via transient (SIGTERM) probes.
-      await growBackoffTo480s(dir, bin);
-      expect(probeCalls).toBe(3);
-      expect(resolveSessionScanner(bin)).toBeDefined();
-
-      // First empty-SIGKILL probe: streak 1, flat base re-arm (60s) with the
-      // grown credit retained — a kill is an external killer, not a slow scan,
-      // so it does not ride the exponential ladder (R2-1, R3-1).
-      vi.advanceTimersByTime(480_001);
-      mode = 'sigkill';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(4);
-      expect(resolveSessionScanner(bin)).toBeDefined();
-
-      // The flat 60s re-arm leaves ample headroom: a second kill ~5s after
-      // expiry (65s total) still lands inside the 5min window and retires.
-      vi.advanceTimersByTime(65_001);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      // Second empty-SIGKILL probe within the window: streak 2 -> retire.
-      expect(probeCalls).toBe(5);
-      expect(resolveSessionScanner(bin)).toBeUndefined();
-
-      const callsAfterRetire = calls;
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(calls).toBe(callsAfterRetire);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("bounds the probe with an unref'ed manual 3s timer and detaches the handle and stdio pipes (no built-in timeout)", async () => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-probe-budget-'));
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T08:40:00.000Z'));
-    try {
-      let unrefCalls = 0;
-      let stdioUnrefCalls = 0;
-      let builtinTimeout: number | undefined;
-      const killSignals: string[] = [];
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, opts) => {
-            builtinTimeout = opts.timeout;
-            return {
-              unref: () => {
-                unrefCalls += 1;
-              },
-              stdout: {
-                unref: () => {
-                  stdioUnrefCalls += 1;
-                },
-              },
-              stderr: {
-                unref: () => {
-                  stdioUnrefCalls += 1;
-                },
-              },
-              kill: (signal: string) => {
-                killSignals.push(signal);
-              },
-              on: () => {},
-            };
-          },
-          scan: (_args, _opts, cb) => cb(makeSigtermError(), ''),
-        }),
-      );
-
-      await armCooldown(dir, bin);
+      // The re-armed cooldown is the second ladder step (120s), not another 60s.
       vi.advanceTimersByTime(60_001);
       expect(
         await scanCatalogWithRust(dir, { binaryPath: bin }),
       ).toBeUndefined();
+      expect(calls).toBe(5);
 
-      // No built-in timeout option (it keeps a referenced timer); the handle and
-      // both stdio pipes are unref'ed so the probe never holds the event loop.
-      expect(builtinTimeout).toBeUndefined();
-      expect(unrefCalls).toBe(1);
-      expect(stdioUnrefCalls).toBe(2);
-
-      // The manual budget timer fires at exactly 3s and kills the probe.
-      vi.advanceTimersByTime(2_999);
-      expect(killSignals).toEqual([]);
-      vi.advanceTimersByTime(1);
-      expect(killSignals).toEqual(['SIGTERM']);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('retains backoff credit across a healthy probe and grows it on the next request-path failure (R2-7)', async () => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-credit-'));
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T09:00:00.000Z'));
-    try {
-      let mode: 'sigterm' | 'ok' = 'sigterm';
-      let helperCalls = 0;
-      let probeCalls = 0;
-      const respond = (cb: ScanExecCb) =>
-        mode === 'sigterm'
-          ? cb(makeSigtermError(), '')
-          : cb(null, EMPTY_CATALOG_JSON);
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            probeCalls += 1;
-            respond(cb);
-          },
-          scan: (_args, _opts, cb) => {
-            helperCalls += 1;
-            respond(cb);
-          },
-        }),
-      );
-
-      // Arm 60s, then grow the backoff to 480s via three failed probes.
-      await growBackoffTo480s(dir, bin);
-      expect(probeCalls).toBe(3);
-
-      // A healthy probe clears the cooldown but retains the 480s credit.
-      vi.advanceTimersByTime(480_001);
-      mode = 'ok';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(4);
-
-      // One request-path (recovery scan) transient failure re-arms at the grown,
-      // doubled-and-capped interval (min(480*2, 600) = 600s), not the base 60s.
-      mode = 'sigterm';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      const helperAfterRecovery = helperCalls;
-      vi.advanceTimersByTime(599_999);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(helperCalls).toBe(helperAfterRecovery);
-      expect(probeCalls).toBe(4);
-      vi.advanceTimersByTime(1);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(5);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('single-flights the post-probe recovery scan so a concurrent burst does not all spawn the helper (R2-3)', async () => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-singleflight-'));
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T09:10:00.000Z'));
-    try {
-      const pending: ScanExecCb[] = [];
-      let probeCalls = 0;
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            probeCalls += 1;
-            cb(null, 'sha');
-          },
-          scan: (_args, _opts, cb) => {
-            pending.push(cb);
-          },
-        }),
-      );
-
-      // Arm cooldown with two transient failures, then let a healthy probe clear
-      // it (retaining credit) so the next request is a recovery scan.
-      const a = scanCatalogWithRust(dir, { binaryPath: bin });
-      const b = scanCatalogWithRust(dir, { binaryPath: bin });
-      pending[0](makeSigtermError(), '');
-      pending[1](makeSigtermError(), '');
-      await a;
-      await b;
       vi.advanceTimersByTime(60_001);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(1);
-
-      // A concurrent burst of recovery requests: exactly one spawns the helper
-      // (single-flight); the rest fall back immediately without spawning and
-      // report 'recovery scan in flight' rather than 'probe in flight'.
-      scannerLoggerMocks.debug.mockClear();
-      const before = pending.length;
-      const burst = Array.from({ length: 5 }, () =>
-        scanCatalogWithRust(dir, { binaryPath: bin }),
-      );
-      expect(pending.length - before).toBe(1);
-      const shortCircuitLines = scannerLoggerMocks.debug.mock.calls.map((c) =>
-        String(c[0] ?? ''),
-      );
-      expect(
-        shortCircuitLines.some(
-          (l) =>
-            l.includes('cooldown short-circuit') &&
-            l.includes('recovery scan in flight'),
-        ),
-      ).toBe(true);
-      expect(shortCircuitLines.some((l) => l.includes('probe in flight'))).toBe(
-        false,
-      );
-
-      // The one in-flight recovery scan completes healthy and clears the state.
-      pending[pending.length - 1](null, EMPTY_CATALOG_JSON);
-      const results = await Promise.all(burst);
-      expect(results.filter((r) => r === undefined)).toHaveLength(4);
-      expect(results.filter((r) => r !== undefined)).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('arms a flat base cooldown on a request-path empty-SIGKILL so consecutive real kills retire across the probe/recovery handoff (R2-1)', async () => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-req-sigkill-'));
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T09:20:00.000Z'));
-    try {
-      let mode: 'sigterm' | 'sigkill' | 'ok' = 'sigterm';
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) =>
-            mode === 'sigterm' ? cb(makeSigtermError(), '') : cb(null, 'sha'),
-          scan: (_args, _opts, cb) => {
-            if (mode === 'sigterm') cb(makeSigtermError(), '');
-            else if (mode === 'sigkill') cb(makeEmptySigkillError(), '');
-            else cb(null, EMPTY_CATALOG_JSON);
-          },
-        }),
-      );
-
-      // Grow the backoff to 480s via failed probes, then a healthy probe retains
-      // it. A real empty-SIGKILL scan must arm flat base 60s, not 480s.
-      await growBackoffTo480s(dir, bin);
-      vi.advanceTimersByTime(480_001);
-      mode = 'ok';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-
-      // First real empty-SIGKILL recovery scan: streak 1, flat base re-arm (60s)
-      // with the grown credit retained (R2-1, R3-1).
-      mode = 'sigkill';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(resolveSessionScanner(bin)).toBeDefined();
-      // At the 60s expiry a request launches the (healthy) probe, which clears
-      // the cooldown without resetting the streak; a recovery kill ~5s later is
-      // streak 2, still inside the 5min window, and retires.
-      vi.advanceTimersByTime(60_001);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      vi.advanceTimersByTime(5_000);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(resolveSessionScanner(bin)).toBeUndefined();
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('does not let a healthy spawn-only probe reset the binary-wide SIGKILL streak (R2-2)', async () => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-probe-streak-'));
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T09:30:00.000Z'));
-    try {
-      let mode: 'sigterm' | 'sigkill' | 'ok' = 'sigterm';
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => cb(null, 'sha'),
-          scan: (_args, _opts, cb) => {
-            if (mode === 'sigterm') cb(makeSigtermError(), '');
-            else if (mode === 'sigkill') cb(makeEmptySigkillError(), '');
-            else cb(null, EMPTY_CATALOG_JSON);
-          },
-        }),
-      );
-
-      // A SIGTERM then a real empty-SIGKILL arm the cooldown with streak 1.
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      mode = 'sigkill';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(resolveSessionScanner(bin)).toBeDefined();
-
-      // A healthy spawn-only probe clears the cooldown but must NOT reset the
-      // streak; the next real empty-SIGKILL is streak 2 and retires.
-      vi.advanceTimersByTime(60_001);
-      mode = 'ok';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      mode = 'sigkill';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(resolveSessionScanner(bin)).toBeUndefined();
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('restores a real request-path scan after a bounded run of probe budget-kills instead of parking a slow-to-start helper (R2-5)', async () => {
-    const dir = fs.mkdtempSync(
-      path.join(tmpdir(), 'qwen-scan-budget-endgame-'),
-    );
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T09:40:00.000Z'));
-    try {
-      let mode: 'sigterm' | 'ok' = 'sigterm';
-      let realScans = 0;
-      let probeCalls = 0;
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            probeCalls += 1;
-            return {
-              unref: () => {},
-              stdout: { unref: () => {} },
-              stderr: { unref: () => {} },
-              kill: () => cb(makeSigtermError(), ''),
-              on: () => {},
-            };
-          },
-          scan: (_args, _opts, cb) => {
-            realScans += 1;
-            if (mode === 'sigterm') cb(makeSigtermError(), '');
-            else cb(null, EMPTY_CATALOG_JSON);
-          },
-        }),
-      );
-
-      // Arm the cooldown with two real transient failures.
-      await armCooldown(dir, bin);
-      mode = 'ok';
-
-      // Three recovery cycles whose probe is budget-killed each time; each
-      // budget-kill arms the flat base 60s (not doubled) so the run completes
-      // inside ~189s.
-      for (let i = 0; i < 3; i++) {
-        vi.advanceTimersByTime(60_001);
-        expect(
-          await scanCatalogWithRust(dir, { binaryPath: bin }),
-        ).toBeUndefined();
-        expect(probeCalls).toBe(i + 1);
-        vi.advanceTimersByTime(3_000);
-      }
-
-      // After the bounded run of budget-kills the cooldown is restored, so the
-      // next request performs a real (successful) scan rather than another probe.
-      const realBefore = realScans;
-      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
-        truncated: false,
-        entries: [],
-      });
-      expect(realScans).toBe(realBefore + 1);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('arms a flat base cooldown on probe budget-kills so an EDR helper with slow startup and empty SIGKILL still retires inside the 5min window (R5-1)', async () => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-edr-budget-'));
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T09:45:00.000Z'));
-    try {
-      let probeMode: 'ok' | 'budget-kill' = 'ok';
-      let scanMode: 'sigterm' | 'sigkill' = 'sigterm';
-      let probeCalls = 0;
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            probeCalls += 1;
-            if (probeMode === 'ok') {
-              cb(null, 'sha');
-              return undefined;
-            }
-            return {
-              unref: () => {},
-              stdout: { unref: () => {} },
-              stderr: { unref: () => {} },
-              kill: () => cb(makeSigtermError(), ''),
-              on: () => {},
-            };
-          },
-          scan: (_args, _opts, cb) =>
-            scanMode === 'sigterm'
-              ? cb(makeSigtermError(), '')
-              : cb(makeEmptySigkillError(), ''),
-        }),
-      );
-
-      // Arm cooldown from two SIGTERM failures, let a healthy probe clear it,
-      // then deliver real empty-SIGKILL #1 (streak 1, flat 60s arm).
-      await armCooldown(dir, bin);
-      vi.advanceTimersByTime(60_001);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      scanMode = 'sigkill';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(resolveSessionScanner(bin)).toBeDefined();
-
-      // Now EDR makes every startup exceed the 3s probe budget. Three budget-
-      // kills must arm the flat base 60s each (60+3 + 60+3 + 60+3 = 189s), not
-      // 60+120+240+9 = 429s which would push kill #2 outside the 300s window.
-      probeMode = 'budget-kill';
-      const probesBefore = probeCalls;
-      for (let i = 0; i < 3; i++) {
-        vi.advanceTimersByTime(59_999);
-        expect(
-          await scanCatalogWithRust(dir, { binaryPath: bin }),
-        ).toBeUndefined();
-        expect(probeCalls).toBe(probesBefore + i);
-        vi.advanceTimersByTime(1);
-        expect(
-          await scanCatalogWithRust(dir, { binaryPath: bin }),
-        ).toBeUndefined();
-        expect(probeCalls).toBe(probesBefore + i + 1);
-        vi.advanceTimersByTime(3_000);
-      }
-
-      // Real empty-SIGKILL #2 lands at ~189s (< 300s window) -> retire.
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(resolveSessionScanner(bin)).toBeUndefined();
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('retains exponential credit across probe budget-kills and resumes doubling on the next non-SIGKILL recovery failure (R5-1 credit)', async () => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-budget-credit-'));
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T09:47:00.000Z'));
-    try {
-      let probeMode: 'sigterm' | 'budget-kill' = 'sigterm';
-      let probeCalls = 0;
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            probeCalls += 1;
-            if (probeMode === 'sigterm') {
-              cb(makeSigtermError(), '');
-              return undefined;
-            }
-            return {
-              unref: () => {},
-              stdout: { unref: () => {} },
-              stderr: { unref: () => {} },
-              kill: () => cb(makeSigtermError(), ''),
-              on: () => {},
-            };
-          },
-          scan: (_args, _opts, cb) => cb(makeSigtermError(), ''),
-        }),
-      );
-
-      // Grow credit to 480s via non-budget SIGTERM probes.
-      await growBackoffTo480s(dir, bin);
-      expect(probeCalls).toBe(3);
-
-      // Three budget-kills arm flat 60s without truncating the 480s credit, then
-      // restore a real scan.
-      probeMode = 'budget-kill';
-      vi.advanceTimersByTime(480_001);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      vi.advanceTimersByTime(3_000);
-      for (let i = 0; i < 2; i++) {
-        vi.advanceTimersByTime(60_001);
-        expect(
-          await scanCatalogWithRust(dir, { binaryPath: bin }),
-        ).toBeUndefined();
-        vi.advanceTimersByTime(3_000);
-      }
-
-      // The restored real scan fails with SIGTERM: doubles retained 480s to the
-      // 600s cap (not 120s which a truncated credit would arm).
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      const probesBefore = probeCalls;
-      vi.advanceTimersByTime(599_999);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(probesBefore);
-      vi.advanceTimersByTime(1);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(probesBefore + 1);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('does not evict a recovery-pending key at the capacity bound, preserving its credit and single-flight (R2-9)', async () => {
-    const rootDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-evict-'));
-    const bin = path.join(rootDir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T09:50:00.000Z'));
-    try {
-      const victimDir = path.join(rootDir, 'victim');
-      fs.mkdirSync(victimDir);
-      let mode: 'sigterm' | 'ok' = 'sigterm';
-      const pending: ScanExecCb[] = [];
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => cb(null, 'sha'),
-          scan: (_args, _opts, cb) => {
-            if (mode === 'sigterm') cb(makeSigtermError(), '');
-            else pending.push(cb);
-          },
-        }),
-      );
-
-      // The victim becomes recovery-pending: arm a cooldown, let a healthy probe
-      // clear it (consecutiveFailures >= threshold, cooldownUntil 0, credit kept).
-      await armCooldown(victimDir, bin);
-      vi.advanceTimersByTime(60_001);
-      mode = 'ok';
-      expect(
-        await scanCatalogWithRust(victimDir, { binaryPath: bin }),
-      ).toBeUndefined();
-
-      // Fill the rest of the map with below-threshold failure-count-only entries
-      // (one failure each), reaching the 256-entry bound.
-      mode = 'sigterm';
-      for (let i = 0; i < 255; i++) {
-        const d = path.join(rootDir, `fill-${i}`);
-        fs.mkdirSync(d);
-        expect(
-          await scanCatalogWithRust(d, { binaryPath: bin }),
-        ).toBeUndefined();
-      }
-
-      // Inserting one more key must evict a below-threshold filler, NOT the
-      // recovery-pending victim (which carries credit + single-flight).
-      const newDir = path.join(rootDir, 'new');
-      fs.mkdirSync(newDir);
-      expect(
-        await scanCatalogWithRust(newDir, { binaryPath: bin }),
-      ).toBeUndefined();
-
-      // The victim's recovery-pending state survived: a concurrent burst is
-      // single-flighted (exactly one helper spawn), not an N-way stampede.
-      mode = 'ok';
-      const before = pending.length;
-      const burst = Array.from({ length: 5 }, () =>
-        scanCatalogWithRust(victimDir, { binaryPath: bin }),
-      );
-      expect(pending.length - before).toBe(1);
-      pending[pending.length - 1](null, EMPTY_CATALOG_JSON);
-      const results = await Promise.all(burst);
-      expect(results.filter((r) => r !== undefined)).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(rootDir, { recursive: true, force: true });
-    }
-  });
-
-  it('evicts an expired-but-armed key before an earlier active armed key when no below-threshold entry exists (deferred R5)', async () => {
-    const rootDir = fs.mkdtempSync(
-      path.join(tmpdir(), 'qwen-scan-evict-pass2-'),
-    );
-    const bin = path.join(rootDir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T09:55:00.000Z'));
-    try {
-      const activeDir = path.join(rootDir, 'active');
-      const expiredDir = path.join(rootDir, 'expired');
-      fs.mkdirSync(activeDir);
-      fs.mkdirSync(expiredDir);
-      const spawns: string[] = [];
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            spawns.push('probe');
-            cb(makeSigtermError(), '');
-          },
-          scan: (args, _opts, cb) => {
-            spawns.push(`scan:${path.basename(args[1] ?? '')}`);
-            cb(makeSigtermError(), '');
-          },
-        }),
-      );
-
-      // Slot 0: activeDir armed, then re-armed to 120s so it stays active at
-      // T+60_001ms while keeping its slot-0 position in the Map.
-      await armCooldown(activeDir, bin);
-      // Slot 1: expiredDir armed at 60s; after advancing 60_001ms it is
-      // expired-but-armed (cooldownUntil <= now).
-      await armCooldown(expiredDir, bin);
-      vi.advanceTimersByTime(60_001);
-      // Re-arm activeDir (now 120s active) via one failed probe; expiredDir stays
-      // expired-but-armed.
-      expect(
-        await scanCatalogWithRust(activeDir, { binaryPath: bin }),
-      ).toBeUndefined();
-
-      // Slots 2..255: 254 active armed entries (no below-threshold entry exists).
-      for (let i = 0; i < 254; i++) {
-        const d = path.join(rootDir, `armed-${i}`);
-        fs.mkdirSync(d);
-        await armCooldown(d, bin);
-      }
-
-      // Inserting slot 257 must evict slot 1 (expired-but-armed) in pass 2
-      // instead of falling through to FIFO pass 3 and evicting slot 0 (active).
-      const newDir = path.join(rootDir, 'new');
-      fs.mkdirSync(newDir);
-      expect(
-        await scanCatalogWithRust(newDir, { binaryPath: bin }),
-      ).toBeUndefined();
-
-      // activeDir survived: still cooling with zero spawns.
-      const beforeActive = spawns.length;
-      expect(
-        await scanCatalogWithRust(activeDir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(spawns.slice(beforeActive)).toEqual([]);
-
-      // expiredDir was evicted: its next request runs a real scan, not a probe.
-      const beforeExpired = spawns.length;
-      expect(
-        await scanCatalogWithRust(expiredDir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(spawns.slice(beforeExpired)).toEqual(['scan:expired']);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(rootDir, { recursive: true, force: true });
-    }
-  });
-
-  it('releases the recovery-scan request token when the caller aborts mid-scan (R3-2)', async () => {
-    const dir = fs.mkdtempSync(
-      path.join(tmpdir(), 'qwen-scan-abort-recovery-'),
-    );
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T10:00:00.000Z'));
-    try {
-      const pending: ScanExecCb[] = [];
-      let probeCalls = 0;
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            probeCalls += 1;
-            cb(null, 'sha');
-          },
-          scan: (_args, _opts, cb) => {
-            pending.push(cb);
-          },
-        }),
-      );
-
-      // Arm a cooldown with two transient failures, then a healthy probe clears
-      // it so the next request is a single-flight recovery scan.
-      const a = scanCatalogWithRust(dir, { binaryPath: bin });
-      const b = scanCatalogWithRust(dir, { binaryPath: bin });
-      pending[0](makeSigtermError(), '');
-      pending[1](makeSigtermError(), '');
-      await a;
-      await b;
-      vi.advanceTimersByTime(60_001);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(1);
-
-      // Start the recovery scan and abort it mid-flight; the rejection carries
-      // the caller's reason and the request token is released.
-      const ac = new AbortController();
-      const reason = new Error('caller abort');
-      const recovery = scanCatalogWithRust(dir, {
+      mode = 'pending-ok';
+      // Recovery runs in the background: the triggering caller gets its fallback
+      // immediately and keeps no claim on the probe.
+      const probeAbort = new AbortController();
+      const triggeringCaller = await scanCatalogWithRust(dir, {
         binaryPath: bin,
-        signal: ac.signal,
+        signal: probeAbort.signal,
       });
-      expect(pending.length).toBe(3);
-      ac.abort(reason);
-      pending[2](null, EMPTY_CATALOG_JSON);
-      await expect(recovery).rejects.toBe(reason);
+      expect(triggeringCaller).toBeUndefined();
+      expect(calls).toBe(6);
 
-      // The slot is free: the next request spawns the helper again rather than
-      // short-circuiting forever on a latched token.
-      const next = scanCatalogWithRust(dir, { binaryPath: bin });
-      expect(pending.length).toBe(4);
-      pending[3](null, EMPTY_CATALOG_JSON);
-      expect(await next).toEqual({ truncated: false, entries: [] });
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
+      // Cancelling that caller must neither cancel the probe nor free its slot,
+      // so a concurrent caller still short-circuits (no stampede).
+      probeAbort.abort(new Error('probe-caller-cancelled'));
+      const concurrentDuringProbe = await scanCatalogWithRust(dir, {
+        binaryPath: bin,
+      });
+      expect(concurrentDuringProbe).toBeUndefined();
+      expect(calls).toBe(6);
 
-  it('does not let a concurrent cold-key failure burst walk the backoff ladder to the cap (R3-3)', async () => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-cold-burst-'));
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T10:10:00.000Z'));
-    try {
-      let probeCalls = 0;
-      const pending: ScanExecCb[] = [];
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            probeCalls += 1;
-            cb(null, 'sha');
-          },
-          scan: (_args, _opts, cb) => {
-            pending.push(cb);
-          },
-        }),
-      );
-
-      // Six truly-concurrent calls on a cold key all spawn before any completes,
-      // then all fail. The exponent advances once per recovery cycle, not per
-      // completion, so the burst arms the base 60s cooldown rather than walking
-      // 60->120->240->480->600s.
-      const burst = Array.from({ length: 6 }, () =>
-        scanCatalogWithRust(dir, { binaryPath: bin }),
-      );
-      expect(pending.length).toBe(6);
-      for (const cb of pending) cb(makeSigtermError(), '');
-      const results = await Promise.all(burst);
-      expect(results.every((r) => r === undefined)).toBe(true);
-
-      // At +60_001ms the cooldown has expired and a request launches a probe.
-      // A ladder-walked 600s cooldown would still be cooling here (no probe).
-      vi.advanceTimersByTime(60_001);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(1);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('does not let an empty-SIGKILL truncate the retained exponential credit (R3-1)', async () => {
-    const dir = fs.mkdtempSync(
-      path.join(tmpdir(), 'qwen-scan-sigkill-credit-'),
-    );
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T10:20:00.000Z'));
-    try {
-      let mode: 'sigterm' | 'sigkill' | 'ok' = 'sigterm';
-      let probeCalls = 0;
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            probeCalls += 1;
-            if (mode === 'sigterm') cb(makeSigtermError(), '');
-            else cb(null, 'sha');
-          },
-          scan: (_args, _opts, cb) => {
-            if (mode === 'sigterm') cb(makeSigtermError(), '');
-            else if (mode === 'sigkill') cb(makeEmptySigkillError(), '');
-            else cb(null, EMPTY_CATALOG_JSON);
-          },
-        }),
-      );
-
-      // Grow the credit to 480s via failed probes, then a healthy probe retains it.
-      await growBackoffTo480s(dir, bin);
-      vi.advanceTimersByTime(480_001);
+      // The probe settles on its own and clears the cooldown completely.
+      finishPending?.();
       mode = 'ok';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-
-      // One empty-SIGKILL recovery failure arms the flat 60s but must retain the
-      // 480s credit (not truncate it to 60s).
-      mode = 'sigkill';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      vi.advanceTimersByTime(60_001);
-      mode = 'ok';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-
-      // The next non-SIGKILL recovery failure resumes from the retained credit:
-      // min(480*2, 600) = 600s, not 120s (which a truncated 60s credit would give).
-      mode = 'sigterm';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      const probesBefore = probeCalls;
-      vi.advanceTimersByTime(599_999);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(probesBefore);
-      vi.advanceTimersByTime(1);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(probesBefore + 1);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('does not advance the exponential credit on a request-path empty-SIGKILL (R3-1 acceptance)', async () => {
-    const dir = fs.mkdtempSync(
-      path.join(tmpdir(), 'qwen-scan-req-sigkill-credit-'),
-    );
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T10:30:00.000Z'));
-    try {
-      let mode: 'sigterm' | 'sigkill' | 'ok' = 'sigterm';
-      let probeCalls = 0;
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            probeCalls += 1;
-            cb(null, 'sha');
-          },
-          scan: (_args, _opts, cb) => {
-            if (mode === 'sigterm') cb(makeSigtermError(), '');
-            else if (mode === 'sigkill') cb(makeEmptySigkillError(), '');
-            else cb(null, EMPTY_CATALOG_JSON);
-          },
-        }),
-      );
-
-      // Credit 60s (two SIGTERM failures), then a healthy probe clears the cooldown.
-      await armCooldown(dir, bin);
-      vi.advanceTimersByTime(60_001);
-      mode = 'ok';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-
-      // One empty-SIGKILL recovery failure retains the 60s credit (does not double
-      // it to 120s) and arms the flat base 60s.
-      mode = 'sigkill';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      vi.advanceTimersByTime(60_001);
-      mode = 'ok';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-
-      // The next SIGTERM recovery failure doubles the retained 60s to 120s — not
-      // 240s (which a SIGKILL that wrongly doubled the credit to 120s would give).
-      mode = 'sigterm';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      const probesBefore = probeCalls;
-      vi.advanceTimersByTime(120_001);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(probesBefore + 1);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('retains the exponential credit across an empty-SIGKILL probe (probe-path mirror of R3-1)', async () => {
-    const dir = fs.mkdtempSync(
-      path.join(tmpdir(), 'qwen-scan-probe-sigkill-credit-'),
-    );
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T10:40:00.000Z'));
-    try {
-      let mode: 'sigterm' | 'sigkill' = 'sigterm';
-      let probeCalls = 0;
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            probeCalls += 1;
-            if (mode === 'sigterm') cb(makeSigtermError(), '');
-            else cb(makeEmptySigkillError(), '');
-          },
-          scan: (_args, _opts, cb) => cb(makeSigtermError(), ''),
-        }),
-      );
-
-      // Arm cooldown, then grow the credit to 480s via three failed probes.
-      await growBackoffTo480s(dir, bin);
-      expect(probeCalls).toBe(3);
-
-      // An empty-SIGKILL probe retains the 480s credit (not truncate to 60s) and
-      // arms the flat base 60s.
-      vi.advanceTimersByTime(480_001);
-      mode = 'sigkill';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(4);
-
-      // The next SIGTERM probe doubles the retained 480s to the 600s cap. A
-      // truncated 60s credit would double to only 120s.
-      vi.advanceTimersByTime(60_001);
-      mode = 'sigterm';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(5);
-      const probesBefore = probeCalls;
-      vi.advanceTimersByTime(120_001);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(probesBefore);
-      vi.advanceTimersByTime(479_999);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(probesBefore + 1);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('unrefs the probe budget timer so it does not hold the event loop (deferred R4)', async () => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-budget-unref-'));
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T10:50:00.000Z'));
-    const fakedSetTimeout = globalThis.setTimeout;
-    let budgetUnrefCalls = 0;
-    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
-      fn: () => void,
-      ms: number,
-    ) => {
-      const timer = fakedSetTimeout(fn, ms);
-      if (ms === 3_000) {
-        const origUnref =
-          typeof timer.unref === 'function'
-            ? timer.unref.bind(timer)
-            : undefined;
-        timer.unref = () => {
-          budgetUnrefCalls += 1;
-          return origUnref ? origUnref() : timer;
-        };
-      }
-      return timer;
-    }) as unknown as typeof globalThis.setTimeout);
-    try {
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: () => ({
-            unref: () => {},
-            stdout: { unref: () => {} },
-            stderr: { unref: () => {} },
-            kill: () => {},
-            on: () => {},
-          }),
-          scan: (_args, _opts, cb) => cb(makeSigtermError(), ''),
-        }),
-      );
-
-      await armCooldown(dir, bin);
-      vi.advanceTimersByTime(60_001);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(budgetUnrefCalls).toBe(1);
-    } finally {
-      spy.mockRestore();
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('settles a budget-killed probe that ignores SIGTERM and never calls back, escalating to SIGKILL without latching the key', async () => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-stuck-probe-'));
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T11:00:00.000Z'));
-    try {
-      let probeCalls = 0;
-      const killSignals: string[] = [];
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          // A helper that traps SIGTERM / sits in uninterruptible I/O: it never
-          // invokes the execFile callback, so only the budget timer can settle it.
-          probe: () => {
-            probeCalls += 1;
-            return {
-              unref: () => {},
-              stdout: { unref: () => {} },
-              stderr: { unref: () => {} },
-              kill: (signal: string) => {
-                killSignals.push(signal);
-              },
-              on: () => {},
-            };
-          },
-          scan: (_args, _opts, cb) => cb(makeSigtermError(), ''),
-        }),
-      );
-
-      await armCooldown(dir, bin);
-      vi.advanceTimersByTime(60_001);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(1);
-
-      // Budget expiry sends SIGTERM, then escalates to SIGKILL after the grace
-      // window (matching the real-scan paths).
-      vi.advanceTimersByTime(2_999);
-      expect(killSignals).toEqual([]);
-      vi.advanceTimersByTime(1);
-      expect(killSignals).toEqual(['SIGTERM']);
-      vi.advanceTimersByTime(200);
-      expect(killSignals).toEqual(['SIGTERM', 'SIGKILL']);
-
-      // The owner was released at budget expiry even though the callback never
-      // fired: once the re-armed cooldown expires the key probes again instead of
-      // short-circuiting forever on a latched 'probe in flight'.
-      vi.advanceTimersByTime(60_001);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(2);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('holds the 256-entry bound even when every entry is owned by an in-flight probe', async () => {
-    const rootDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-all-owned-'));
-    const bin = path.join(rootDir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T11:10:00.000Z'));
-    try {
-      const scanSpawns: string[] = [];
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          // Probes never settle, so every key keeps its owner token claimed.
-          probe: () => ({
-            unref: () => {},
-            stdout: { unref: () => {} },
-            stderr: { unref: () => {} },
-            kill: () => {},
-            on: () => {},
-          }),
-          scan: (args, _opts, cb) => {
-            scanSpawns.push(path.basename(args[1] ?? ''));
-            cb(makeSigtermError(), '');
-          },
-        }),
-      );
-
-      // 256 keys, each armed then probed: all 256 entries end up owned.
-      const dirs: string[] = [];
-      for (let i = 0; i < 256; i++) {
-        const d = path.join(rootDir, `owned-${i}`);
-        fs.mkdirSync(d);
-        dirs.push(d);
-        await armCooldown(d, bin);
-      }
-      vi.advanceTimersByTime(60_001);
-      for (const d of dirs) {
-        expect(
-          await scanCatalogWithRust(d, { binaryPath: bin }),
-        ).toBeUndefined();
-      }
-
-      // Inserting one more key must still hold the bound by evicting the oldest
-      // owned entry (its token is invalidated; a late completion is ignored).
-      const newDir = path.join(rootDir, 'new');
-      fs.mkdirSync(newDir);
-      expect(
-        await scanCatalogWithRust(newDir, { binaryPath: bin }),
-      ).toBeUndefined();
-
-      // The oldest key lost its state: its next request runs a real scan.
-      const beforeOldest = scanSpawns.length;
-      expect(
-        await scanCatalogWithRust(dirs[0], { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(scanSpawns.slice(beforeOldest)).toEqual(['owned-0']);
-
-      // A later key is still owned and short-circuits with no helper spawn.
-      const beforeLater = scanSpawns.length;
-      expect(
-        await scanCatalogWithRust(dirs[255], { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(scanSpawns.slice(beforeLater)).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-      resetSessionScannerCacheForTesting();
-      fs.rmSync(rootDir, { recursive: true, force: true });
-    }
-  });
-
-  it('logs the interval it actually armed on the request-path empty-SIGKILL arm', async () => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-arm-log-'));
-    const bin = path.join(dir, 'qwen-session-scan');
-    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T11:20:00.000Z'));
-    try {
-      let mode: 'sigterm' | 'sigkill' | 'ok' = 'sigterm';
-      let probeCalls = 0;
-      setSessionScannerExecFileForTesting(
-        makeScanExecFile({
-          probe: (_args, _opts, cb) => {
-            probeCalls += 1;
-            cb(null, 'sha');
-          },
-          scan: (_args, _opts, cb) => {
-            if (mode === 'sigterm') cb(makeSigtermError(), '');
-            else if (mode === 'sigkill') cb(makeEmptySigkillError(), '');
-            else cb(null, EMPTY_CATALOG_JSON);
-          },
-        }),
-      );
-
-      await armCooldown(dir, bin);
-      vi.advanceTimersByTime(60_001);
-      mode = 'ok';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-
-      scannerLoggerMocks.debug.mockClear();
-      mode = 'sigkill';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      const armedLine = scannerLoggerMocks.debug.mock.calls
-        .map((c) => String(c[0] ?? ''))
-        .find((l) => l.includes('session-scan cooldown armed for'));
-      expect(armedLine).toBeDefined();
-      const loggedMs = Number(/armed for (\d+)ms/.exec(armedLine ?? '')?.[1]);
-      expect(Number.isFinite(loggedMs)).toBe(true);
-
-      // The logged duration must be the interval actually armed: still cooling
-      // 1ms before it, expired exactly at it.
-      vi.advanceTimersByTime(loggedMs - 1);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(1);
-      vi.advanceTimersByTime(1);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(probeCalls).toBe(2);
+      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+      expect(calls).toBe(7);
     } finally {
       vi.useRealTimers();
       resetSessionScannerCacheForTesting();
@@ -2461,28 +871,26 @@ describe('session-scanner helper resolution', () => {
       ).toBeUndefined();
       expect(pending).toHaveLength(4);
 
-      // Case B: Cooldown expires. The next request still falls back immediately
-      // (the helper is never re-run on the request path) and lazily launches a
-      // single detached background probe (pending[4]). Stale Call 4 finishing
-      // with a transient failure while that probe is in-flight must NOT clobber
-      // the probe's probeOwner or allow a 2nd concurrent probe.
+      // Case B: Cooldown expires, Probe 5 claims the probe slot; stale Call 4
+      // finishes with a transient failure while Probe 5 is in-flight -> must NOT
+      // clobber Probe 5's probeOwner or allow a 2nd concurrent probe.
       vi.advanceTimersByTime(60_001);
-      const fallback5 = scanCatalogWithRust(dir, { binaryPath: bin });
-      expect(await fallback5).toBeUndefined();
+      const probe5 = scanCatalogWithRust(dir, { binaryPath: bin });
       expect(pending).toHaveLength(5);
 
       pending[3](sigtermErr(), '');
       expect(await staleFail).toBeUndefined();
 
-      // Another concurrent caller while the background probe is still active
-      // must short-circuit without spawning a second probe.
+      // Another concurrent caller while Probe 5 is still active must short-circuit.
       expect(
         await scanCatalogWithRust(dir, { binaryPath: bin }),
       ).toBeUndefined();
       expect(pending).toHaveLength(5);
 
-      // The background probe succeeds -> clears the probed key's cooldown
-      // (backoff credit retained) so the next request runs a recovery scan.
+      // The caller that triggered the recovery probe gets its fallback at once;
+      // the probe settles the cooldown in the background.
+      expect(await probe5).toBeUndefined();
+      // Probe 5 succeeds -> clears cooldown so subsequent calls spawn normally.
       pending[4](null, okStdout);
 
       const afterRecovery = scanCatalogWithRust(dir, { binaryPath: bin });
@@ -2496,7 +904,7 @@ describe('session-scanner helper resolution', () => {
     }
   });
 
-  it('releases the probe slot on synchronous execFile throw, re-arms on transient probe failure, and restores a real scan on unclassified probe exit', async () => {
+  it('releases the probe slot on synchronous execFile throw (R1-3) and re-arms cooldown on unclassified probe exit (R1-5)', async () => {
     const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-probe-edges-'));
     const bin = path.join(dir, 'qwen-session-scan');
     fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -2560,67 +968,50 @@ describe('session-scanner helper resolution', () => {
       ).toBeUndefined();
       expect(calls).toBe(2);
 
-      // R1-3: Cooldown expires; the request falls back immediately and the
-      // detached background probe throws synchronously. The throw is caught
-      // internally (the request never rejects) and releases probeOwner so the
-      // very next request can launch another probe immediately.
+      // R1-3: Cooldown expires; probe throws synchronously -> rejects AND
+      // releases probeOwner so the very next call can probe immediately.
       vi.advanceTimersByTime(60_001);
       mode = 'sync-throw';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
+      await expect(scanCatalogWithRust(dir, { binaryPath: bin })).rejects.toBe(
+        syncErr,
+      );
       expect(calls).toBe(3);
 
-      // A transient probe failure (SIGTERM) re-arms cooldown with doubled
-      // backoff (120s) so later requests fall back without spawning per request.
-      mode = 'sigterm';
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(calls).toBe(4);
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(calls).toBe(4);
-
-      // An unclassified non-zero probe exit (code 1, no signal) is not a valid
-      // health signal: it restores one real scan on the request path (R1-3).
-      vi.advanceTimersByTime(120_001);
+      // R1-5: Next call claims the probe and exits with unclassified code 1 ->
+      // must immediately re-arm cooldown so later calls do not spawn per request.
       mode = 'exit-1';
       expect(
         await scanCatalogWithRust(dir, { binaryPath: bin }),
       ).toBeUndefined();
-      expect(calls).toBe(5);
-      // The next request runs the helper again (single-flight recovery scan).
-      // exit 1 is non-transient, so the recovery scan re-arms the base cooldown
-      // with credit retained rather than spawning once per request (R1-3).
+      expect(calls).toBe(4);
       expect(
         await scanCatalogWithRust(dir, { binaryPath: bin }),
       ).toBeUndefined();
-      expect(calls).toBe(6);
-      // A further request during that re-armed cooldown short-circuits.
-      expect(
-        await scanCatalogWithRust(dir, { binaryPath: bin }),
-      ).toBeUndefined();
-      expect(calls).toBe(6);
+      expect(calls).toBe(4);
 
-      // Once the helper is healthy, a probe clears the cooldown and the next
-      // recovery scan succeeds and clears the state.
+      // An unclassified probe failure climbs the ladder like any other repeated
+      // failure: the next window is 120s, so +60s must still short-circuit.
       vi.advanceTimersByTime(60_001);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(4);
+
+      // After that longer window expires, a healthy background probe recovers
+      // the native path: the triggering caller still gets the fallback.
+      vi.advanceTimersByTime(60_000);
       mode = 'ok';
       expect(
         await scanCatalogWithRust(dir, { binaryPath: bin }),
       ).toBeUndefined();
-      expect(calls).toBe(7);
+      expect(calls).toBe(5);
       expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
         truncated: false,
         entries: [],
       });
-      expect(calls).toBe(8);
+      expect(calls).toBe(6);
 
-      // The armed, transient-re-armed, inconclusive-restore, and request-path
-      // short-circuit transitions each emit a scoped debug log carrying the
-      // subcommand and targetDir.
+      // R2-3: All four state transitions emit scoped debug logs with subcommand and targetDir.
       const resolvedDir = path.resolve(dir);
       const debugLines = scannerLoggerMocks.debug.mock.calls.map((c) =>
         String(c[0] ?? ''),
@@ -2642,24 +1033,14 @@ describe('session-scanner helper resolution', () => {
       expect(
         debugLines.some(
           (l) =>
-            l.includes('health probe inconclusive') &&
-            l.includes(`scan-catalog ${resolvedDir}`),
-        ),
-      ).toBe(true);
-      expect(
-        debugLines.some(
-          (l) =>
             l.includes('cooldown short-circuit') &&
             l.includes(`scan-catalog ${resolvedDir}`),
         ),
       ).toBe(true);
-      // The non-transient recovery re-arm keeps a record of why it armed, like
-      // every other re-arm site.
       expect(
         debugLines.some(
           (l) =>
-            l.includes('after a non-transient recovery failure') &&
-            l.includes('cooldown re-armed for 60000ms') &&
+            l.includes('cooldown cleared') &&
             l.includes(`scan-catalog ${resolvedDir}`),
         ),
       ).toBe(true);
@@ -2984,8 +1365,8 @@ describe('session-scanner helper resolution', () => {
       ).toBeUndefined();
       expect(binACalls).toBe(2);
 
-      // binB recovers via a background health probe once its cooldown expires:
-      // the triggering request still falls back, and the next request uses binB.
+      // binB recovers once its cooldown expires: the recovery attempt runs in
+      // the background, so the next call is the one that uses the native path.
       binBMode = 'ok';
       expect(
         await scanCatalogWithRust(dirA, { binaryPath: binB }),
@@ -3028,24 +1409,17 @@ describe('session-scanner helper resolution', () => {
         'ok',
         'sigkill-empty',
         'ok',
-        // 2) SIGKILL interrupted by SIGTERM resets SIGKILL streak (arms cooldown,
-        // not retirement). The post-cooldown background probe hits 1 SIGKILL
-        // (flat base 60s re-arm, credit retained — a kill does not ride the
-        // ladder), then a healthy probe clears it and the next request uses the
-        // helper again.
+        // 2) SIGKILL interrupted by SIGTERM resets SIGKILL streak (arms cooldown, not retirement).
         'sigkill-empty',
         'sigterm',
+        // Post-cooldown probe hits 1 SIGKILL (re-arms cooldown), then next probe recovers.
         'sigkill-empty',
         'ok',
-        'ok',
         // 3) Partial-stdout SIGKILL interrupts an empty-stdout SIGKILL streak,
-        // arms transient cooldown without retiring. The post-cooldown probe hits
-        // 1 empty-stdout SIGKILL (flat base 60s re-arm, credit retained), then a
-        // healthy probe recovers and the next request uses the helper again.
+        // arms transient cooldown without retiring, and recovers after 60s.
         'sigkill-empty',
         'sigkill-partial',
         'sigkill-empty',
-        'ok',
         'ok',
       ];
       let calls = 0;
@@ -3147,29 +1521,32 @@ describe('session-scanner helper resolution', () => {
         await scanCatalogWithRust(dir, { binaryPath: bin }),
       ).toBeUndefined();
       expect(resolveSessionScanner(bin)).toBeDefined();
-      // Cooldown must be re-armed (flat base 60s) after the failed SIGKILL probe.
+      // Cooldown must be re-armed after the failed SIGKILL probe.
       const callsAfterProbe = calls;
       expect(
         await scanCatalogWithRust(dir, { binaryPath: bin }),
       ).toBeUndefined();
       expect(calls).toBe(callsAfterProbe);
 
-      // After the flat 60s cooldown expires (an empty SIGKILL does not ride the
-      // ladder), a healthy background probe clears the cooldown and the next
-      // request uses the helper again.
-      vi.advanceTimersByTime(60_001);
+      // Second cooldown is the next ladder step (120s), not another 60s.
+      vi.advanceTimersByTime(120_001);
+      // Recovery runs in the background and clears the cooldown, so this caller
+      // still gets the fallback.
       expect(
         await scanCatalogWithRust(dir, { binaryPath: bin }),
       ).toBeUndefined();
+      // The native path really returns data again. Feed one extra healthy
+      // outcome at the head of the queue so this direct assertion does not
+      // consume the next section's scripted outcomes.
+      queue.unshift('ok');
       expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
         truncated: false,
         entries: [],
       });
 
       // 3) Empty-stdout SIGKILL -> partial-stdout SIGKILL resets the streak and
-      // arms 60s cooldown without retiring; the post-cooldown background probe
-      // hits a single empty-stdout SIGKILL (still does not retire, flat base 60s
-      // re-arm with credit retained), then a healthy probe recovers cleanly.
+      // arms 60s cooldown without retiring; post-cooldown single empty-stdout
+      // SIGKILL still does not retire, then recovers cleanly.
       expect(
         await scanCatalogWithRust(dir, { binaryPath: bin }),
       ).toBeUndefined();
@@ -3187,12 +1564,13 @@ describe('session-scanner helper resolution', () => {
         await scanCatalogWithRust(dir, { binaryPath: bin }),
       ).toBeUndefined();
       expect(resolveSessionScanner(bin)).toBeDefined();
-      // After the flat 60s cooldown expires, a healthy probe clears it and the
-      // next request uses the helper again.
-      vi.advanceTimersByTime(60_001);
+      // Third cooldown is the next ladder step (120s); recovery is backgrounded.
+      vi.advanceTimersByTime(120_001);
       expect(
         await scanCatalogWithRust(dir, { binaryPath: bin }),
       ).toBeUndefined();
+      // Direct proof the native path is back, without eating section 4's queue.
+      queue.unshift('ok');
       expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
         truncated: false,
         entries: [],
@@ -4724,6 +3102,249 @@ describe('session-scanner helper resolution', () => {
       resetSessionSearchScannerForTesting();
       resetSessionArtifactScannerForTesting();
       resetUsageScannerForTesting();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('gates session content search: fallback during cooldown, background recovery, then native again', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-search-gate-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T09:00:00.000Z'));
+    try {
+      resetSessionScannerCacheForTesting();
+      resetSessionSearchScannerForTesting();
+
+      let spawns = 0;
+      let mode: 'sigterm' | 'healthy' = 'sigterm';
+      setSessionSearchSpawnForTesting((() => {
+        spawns += 1;
+        const proc = new EventEmitter() as EventEmitter & {
+          stdin: PassThrough;
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          if (mode === 'healthy') {
+            proc.stdout.write(
+              `${JSON.stringify({ type: 'header', version: 1 })}\n` +
+                `${JSON.stringify({ type: 'done' })}\n`,
+            );
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', 0, null);
+          } else {
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', null, 'SIGTERM');
+          }
+        });
+        return proc;
+      }) as unknown as SessionSearchSpawn);
+
+      const search = () =>
+        searchSessionsWithRust({
+          chatsDir: dir,
+          lowerQuery: 'needle',
+          maxFiles: 10,
+          maxResults: 10,
+          belongsToProject: async () => true,
+        });
+
+      // Two transient failures arm the cooldown.
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(2);
+
+      // Inside the cooldown a search must not spawn the helper at all.
+      vi.advanceTimersByTime(59_999);
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(2);
+
+      // At expiry the recovery attempt runs detached: the caller still gets the
+      // fallback, and the attempt is what re-enables the native path.
+      vi.advanceTimersByTime(1);
+      mode = 'healthy';
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(3);
+
+      // Let the detached probe finish streaming before asserting recovery.
+      await vi.advanceTimersByTimeAsync(1);
+
+      // The probe settled healthy, so the next search uses the native path.
+      expect(await search()).toEqual([]);
+      expect(spawns).toBe(4);
+    } finally {
+      vi.useRealTimers();
+      resetSessionSearchScannerForTesting();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('classifies search failures and clears the gate when the search binary retires', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-search-classify-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T10:00:00.000Z'));
+
+    try {
+      let spawns = 0;
+      let mode: 'junk' | 'sigterm' | 'exit127' = 'junk';
+      const install = () => {
+        resetSessionScannerCacheForTesting();
+        resetSessionSearchScannerForTesting();
+        spawns = 0;
+        setSessionSearchSpawnForTesting((() => {
+          spawns += 1;
+          const proc = new EventEmitter() as EventEmitter & {
+            stdin: PassThrough;
+            stdout: PassThrough;
+            stderr: PassThrough;
+            kill: () => boolean;
+          };
+          proc.stdin = new PassThrough();
+          proc.stdout = new PassThrough();
+          proc.stderr = new PassThrough();
+          proc.kill = () => true;
+          queueMicrotask(() => {
+            if (mode === 'junk') {
+              proc.stdout.write('{"type":"nonsense"}\n');
+              proc.stdout.end();
+              proc.stderr.end();
+              proc.emit('close', 0, null);
+            } else if (mode === 'sigterm') {
+              proc.stdout.end();
+              proc.stderr.end();
+              proc.emit('close', null, 'SIGTERM');
+            } else {
+              proc.stdout.end();
+              proc.stderr.end();
+              proc.emit('close', 127, null);
+            }
+          });
+          return proc;
+        }) as unknown as SessionSearchSpawn);
+      };
+      const search = () =>
+        searchSessionsWithRust({
+          chatsDir: dir,
+          lowerQuery: 'needle',
+          maxFiles: 10,
+          maxResults: 10,
+          belongsToProject: async () => true,
+        });
+
+      // A protocol-invalid stream is unclassified: it must NOT arm a cooldown,
+      // so every call still reaches the helper.
+      install();
+      mode = 'junk';
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(3);
+
+      // Signal exits are transient: two arm a cooldown that blocks the third.
+      install();
+      mode = 'sigterm';
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(2);
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(2);
+
+      // A failed background probe re-arms at the next rung (120s), not the first.
+      vi.advanceTimersByTime(60_000);
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(3);
+      // Let detached probe #3 finish settling before advancing through rung 2.
+      await vi.advanceTimersByTimeAsync(1);
+      vi.advanceTimersByTime(119_998);
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(3);
+      vi.advanceTimersByTime(2);
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(4);
+      // Drain detached probe #4 before resetting for the next sub-section.
+      await vi.advanceTimersByTimeAsync(1);
+
+      // Retiring the search binary clears only search-sessions gate entries,
+      // preserving an armed scan-catalog cooldown on the same binary.
+      install();
+      const realBin = fs.realpathSync(bin);
+      mode = 'sigterm';
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(2);
+      vi.advanceTimersByTime(60_000);
+
+      const cat1 = admitSessionScan(realBin, 'scan-catalog', dir);
+      cat1!.settle('transient');
+      const cat2 = admitSessionScan(realBin, 'scan-catalog', dir);
+      cat2!.settle('transient');
+      expect(admitSessionScan(realBin, 'scan-catalog', dir)).toBeUndefined();
+
+      mode = 'exit127';
+      expect(await search()).toBeUndefined();
+      // The probe is detached; let it reach retirement before asserting.
+      await vi.advanceTimersByTimeAsync(100);
+      expect(admitSessionScan(realBin, 'search-sessions', dir)).toBeDefined();
+      expect(admitSessionScan(realBin, 'scan-catalog', dir)).toBeUndefined();
+
+      // Global retirement via 2x empty-stdout SIGKILL in searchSessionsWithRust
+      // must not re-arm an orphan gate entry when settle() runs afterward.
+      install();
+      setSessionSearchSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdin: PassThrough;
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, 'SIGKILL');
+        });
+        return proc;
+      }) as unknown as SessionSearchSpawn);
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(resolveSessionScanner(bin)).toBeUndefined();
+      const afterGlobalRetire = admitSessionScan(
+        realBin,
+        'search-sessions',
+        dir,
+      );
+      expect(afterGlobalRetire).toBeDefined();
+      // If settle() had written a 1-failure orphan entry after global
+      // retirement, one more transient settle would arm cooldown immediately.
+      afterGlobalRetire!.settle('transient');
+      expect(admitSessionScan(realBin, 'search-sessions', dir)).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+      resetSessionSearchScannerForTesting();
       resetSessionScannerCacheForTesting();
       fs.rmSync(dir, { recursive: true, force: true });
     }
