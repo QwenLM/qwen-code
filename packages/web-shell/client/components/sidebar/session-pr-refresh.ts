@@ -14,11 +14,14 @@ export type SessionPrWorkspaceScope =
 export function resolveSessionPrWorkspaceScope(options: {
   sessionWorkspaceCwd?: string;
   workspaces?: readonly DaemonWorkspaceCapability[];
+  workspaceCatalogAdvertised?: boolean;
   primaryWorkspaceCwd?: string;
+  lockedWorkspaceCwd?: string;
 }): SessionPrWorkspaceScope {
   const explicitCwd = options.sessionWorkspaceCwd?.trim() || undefined;
   const workspaces = options.workspaces;
-  const workspaceCatalogAdvertised = workspaces !== undefined;
+  const workspaceCatalogAdvertised =
+    options.workspaceCatalogAdvertised ?? workspaces !== undefined;
   const primaryCwd =
     options.primaryWorkspaceCwd?.trim() ||
     workspaces?.find((entry) => entry.primary)?.cwd ||
@@ -42,6 +45,9 @@ export function resolveSessionPrWorkspaceScope(options: {
     return { kind: 'primary', cwd };
   }
   if (!workspaceEntry) return { kind: 'unknown', cwd };
+  if (options.lockedWorkspaceCwd === cwd) {
+    return { kind: 'locked', cwd, workspace: workspaceEntry };
+  }
   return { kind: 'restricted', cwd, workspace: workspaceEntry };
 }
 

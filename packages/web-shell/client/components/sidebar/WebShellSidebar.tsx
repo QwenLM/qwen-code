@@ -168,6 +168,7 @@ import { writeClipboardText } from '../../utils/clipboard';
 import { isDesktopShell } from '../../utils/externalOpen';
 import {
   createSessionPrRefreshAction,
+  resolveSessionPrWorkspaceScope,
   type SessionPrWorkspaceScope,
 } from './session-pr-refresh';
 import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
@@ -3263,32 +3264,14 @@ export function WebShellSidebar({
     [orderedProjectWorkspaces, saveOrder],
   );
   const resolveSessionWorkspaceScope = useCallback(
-    (session: DaemonSessionSummary): SessionWorkspaceScope => {
-      const explicitCwd = session.workspaceCwd;
-      const cwd = explicitCwd || primaryWorkspaceCwd || '';
-      const workspaceEntry = workspaces.find((entry) => entry.cwd === cwd);
-
-      if (explicitCwd && !workspaceEntry) {
-        if (!workspaceCatalogAdvertised && cwd === primaryWorkspaceCwd) {
-          return { kind: 'primary', cwd };
-        }
-        return { kind: 'unknown', cwd };
-      }
-      if (workspaceEntry && !workspaceEntry.trusted) {
-        return { kind: 'untrusted', cwd, workspace: workspaceEntry };
-      }
-      if (
-        workspaceEntry?.primary ||
-        (!explicitCwd && cwd === primaryWorkspaceCwd)
-      ) {
-        return { kind: 'primary', cwd };
-      }
-      if (!workspaceEntry) return { kind: 'unknown', cwd };
-      if (lockedWorkspaceCwd === cwd) {
-        return { kind: 'locked', cwd, workspace: workspaceEntry };
-      }
-      return { kind: 'restricted', cwd, workspace: workspaceEntry };
-    },
+    (session: DaemonSessionSummary): SessionWorkspaceScope =>
+      resolveSessionPrWorkspaceScope({
+        sessionWorkspaceCwd: session.workspaceCwd,
+        workspaces,
+        workspaceCatalogAdvertised,
+        primaryWorkspaceCwd,
+        lockedWorkspaceCwd,
+      }),
     [
       lockedWorkspaceCwd,
       primaryWorkspaceCwd,
