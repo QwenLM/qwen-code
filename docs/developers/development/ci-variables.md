@@ -237,11 +237,12 @@ Three things follow, and all three matter to anyone re-pricing this cap:
   CLI leg at 2088s, its core leg had ≤ 612s and still had not finished, against
   416s healthy — **≥ +47% and unbounded**. Composing the widest CLI range onto
   the cheaper event gives 34.5 × 1.130–1.263 = 39.0–43.6 min, both _below_ the
-  45 that row 4 already breached. So there is no measured whole-lane contended
-  figure here; the pull_request tail is priced from row 4's observed **> 45 min**
-  breach, not from a composed product. 55 buys ten minutes over the cap that
-  breached; because the killed runs never reported a full lane cost, that is
-  headroom rather than a proven fit.
+  45 that row 4 already breached. So none of these killed runs yields a measured
+  whole-lane contended figure; the pull_request tail is priced from row 4's
+  observed **> 45 min** breach, not from a composed product. 55 buys ten minutes
+  over the cap that breached, and because these runs never reported a full lane
+  cost that purchase was headroom rather than a proven fit — the complete
+  contended costs measured on the current shape are recorded above.
 - **The margin's derivation, stated plainly.** `job cap − step cap` is 20
   minutes, which assumes the pre-step steps consume well under that. Measured
   on a warm host: job `148373469245` started 14:26:34Z and reached this step at
