@@ -266,12 +266,12 @@ final class JournalResourceWrites {
                             "A referenced Managed Session resource is"
                                     + " missing.");
                 }
-                existing = insertResource(tenantId, sessionId, request, now, input);
+                var inserted = new JournalStoreRows.ResourceRow(tenantId, request.workspaceId(), sessionId,
+                        resource.resourceId(), resource.kind(), resource.schemaVersion(), resource.byteLength(),
+                        resource.digest(), "MYSQL_INLINE", input.bytes(), null, null, null, "REFERENCED", null, null);
+                existing = insertResource(inserted, request.commandId(), now);
                 if (existing == null) {
-                    held.put(resource.resourceId(), new JournalStoreRows.ResourceRow(tenantId,
-                            request.workspaceId(), sessionId, resource.resourceId(), resource.kind(),
-                            resource.schemaVersion(), resource.byteLength(), resource.digest(), "MYSQL_INLINE",
-                            input.bytes(), null, null, null, "REFERENCED", null, null));
+                    held.put(resource.resourceId(), inserted);
                 }
             }
             if (existing != null) {
@@ -319,13 +319,12 @@ final class JournalResourceWrites {
                 String.class, arguments.toArray()));
     }
 
-    // Inserts a new resource and answers null, or, when another writer
-    // committed the same key first, the winner's row under a lock for the
-    // caller to verify like any existing resource.
-    private JournalStoreRows.ResourceRow insertResource(String tenantId,
-            String sessionId, CommitTransactionRequest request, Timestamp now,
-            ValidatedResource input) {
-        CommitResource resource = input.resource();
+    // Inserts the row and answers null, or, when another writer committed the
+    // same key first, the winner's row under a lock for the caller to verify
+    // like any existing resource. The values come from the row the commit
+    // keeps; the fields it leaves null are columns this insert leaves NULL.
+    private JournalStoreRows.ResourceRow insertResource(JournalStoreRows.ResourceRow row,
+            String commandId, Timestamp now) {
         try {
             jdbc.update("INSERT INTO ma_resource"
                             + " (tenant_id,"
@@ -334,16 +333,15 @@ final class JournalResourceWrites {
                             + " storage_kind, inline_bytes,"
                             + " publish_command_id, state, gmt_create,"
                             + " last_verified_at) VALUES (?, ?, ?, ?,"
-                            + " ?, ?, ?, ?, 'MYSQL_INLINE', ?, ?,"
-                            + " 'REFERENCED', ?, ?)",
-                    tenantId, request.workspaceId(), sessionId,
-                    resource.resourceId(), resource.kind(),
-                    resource.schemaVersion(), resource.byteLength(),
-                    resource.digest(), input.bytes(), request.commandId(),
-                    now.getTime(), now.getTime());
+                            + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    row.tenantId(), row.workspaceId(), row.sessionId(),
+                    row.resourceId(), row.kind(),
+                    row.schemaVersion(), row.byteLength(),
+                    row.digest(), row.storageKind(), row.bytes(), commandId,
+                    row.state(), now.getTime(), now.getTime());
         } catch (DuplicateKeyException race) {
             JournalStoreRows.ResourceRow winner = storeRows.findResource(
-                    tenantId, sessionId, resource.resourceId(), LockMode.SHARE);
+                    row.tenantId(), row.sessionId(), row.resourceId(), LockMode.SHARE);
             if (winner == null) {
                 throw JournalStoreRows.conflict("managed_session_resource_conflict",
                         "A resourceId was reused with different content metadata.");
