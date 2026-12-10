@@ -14,6 +14,7 @@ import {
   cleanupWorktreeAfterFailedSpawn,
   finalizeWorktreeEntryAfterSpawn,
   getWorktreeInitialCwdRejectionKind,
+  registerKeptWorktreeAfterDisconnect,
   resolveWorktreeCreateAllowedRoots,
   retireUnusedWorktreePreheat,
   sendWorktreeInitialCwdRejectionResponse,
@@ -382,6 +383,124 @@ describe('worktree-initial-cwd helpers', () => {
       );
     },
   );
+
+  it('registers a kept worktree after disconnect without touching any response or rollback path', async () => {
+    const wtDir = path.join(tmpRoot, 'wt-kept-ok');
+    await fs.mkdir(wtDir, { recursive: true });
+    const warn = vi.fn();
+    const setSessionWorktree = vi.fn();
+    const persist = vi.fn(async () => {});
+    const session = {
+      sessionId: 'sess-kept-ok',
+      workspaceCwd: tmpRoot,
+      currentCwd: wtDir,
+    };
+
+    const canonical = await registerKeptWorktreeAfterDisconnect({
+      bridge: {
+        changeSessionCwd: vi.fn(),
+        setSessionWorktree,
+      },
+      session,
+      workspaceCwd: tmpRoot,
+      worktreeMeta: { slug: 'wt-kept-ok', path: wtDir, branch: 'worktree-ok' },
+      allowedRoots: [tmpRoot],
+      persist,
+      daemonLog: { warn } as unknown as DaemonLogger,
+    });
+
+    expect(canonical.path).toBe(wtDir);
+    expect(setSessionWorktree).toHaveBeenCalledWith('sess-kept-ok', canonical);
+    expect(persist).toHaveBeenCalledWith(canonical);
+    expect(warn.mock.calls.map((c) => c[0])).toEqual([
+      'preserving worktree because the disconnected session is still in use',
+    ]);
+  });
+
+  it('logs and preserves a kept worktree when relocation fails instead of tearing it down', async () => {
+    const wtDir = path.join(tmpRoot, 'wt-kept-reloc-fail');
+    await fs.mkdir(wtDir, { recursive: true });
+    const warn = vi.fn();
+    const setSessionWorktree = vi.fn();
+    const persist = vi.fn(async () => {});
+
+    const canonical = await registerKeptWorktreeAfterDisconnect({
+      bridge: {
+        changeSessionCwd: vi.fn(async () => {
+          throw new Error('cd refused');
+        }),
+        setSessionWorktree,
+      },
+      session: { sessionId: 'sess-kept-fail', workspaceCwd: tmpRoot },
+      workspaceCwd: tmpRoot,
+      worktreeMeta: {
+        slug: 'wt-kept-fail',
+        path: wtDir,
+        branch: 'worktree-fail',
+      },
+      allowedRoots: [tmpRoot],
+      persist,
+      daemonLog: { warn } as unknown as DaemonLogger,
+    });
+
+    expect(canonical.path).toBe(wtDir);
+    expect(setSessionWorktree).not.toHaveBeenCalled();
+    expect(persist).not.toHaveBeenCalled();
+    expect(warn.mock.calls.map((c) => c[0])).toEqual([
+      'kept worktree registration failed after disconnect',
+      'preserving worktree because the disconnected session is still in use',
+    ]);
+    expect(warn).toHaveBeenCalledWith(
+      'kept worktree registration failed after disconnect',
+      {
+        sessionId: 'sess-kept-fail',
+        slug: 'wt-kept-fail',
+        error: 'cd refused',
+      },
+    );
+  });
+
+  it('preserves the canonical checkout warning when kept persistence fails', async () => {
+    const wtDir = path.join(tmpRoot, 'wt-kept-persist-fail');
+    await fs.mkdir(wtDir, { recursive: true });
+    const warn = vi.fn();
+
+    await registerKeptWorktreeAfterDisconnect({
+      bridge: {
+        changeSessionCwd: vi.fn(),
+        setSessionWorktree: vi.fn(),
+      },
+      session: {
+        sessionId: 'sess-kept-persist',
+        workspaceCwd: tmpRoot,
+        currentCwd: wtDir,
+      },
+      workspaceCwd: tmpRoot,
+      worktreeMeta: {
+        slug: 'wt-kept-persist',
+        path: wtDir,
+        branch: 'worktree-persist',
+      },
+      allowedRoots: [tmpRoot],
+      persist: async () => {
+        throw new Error('disk full');
+      },
+      daemonLog: { warn } as unknown as DaemonLogger,
+    });
+
+    expect(warn.mock.calls.map((c) => c[0])).toEqual([
+      'kept worktree registration failed after disconnect',
+      'preserving worktree because the disconnected session is still in use',
+    ]);
+    expect(warn).toHaveBeenCalledWith(
+      'kept worktree registration failed after disconnect',
+      {
+        sessionId: 'sess-kept-persist',
+        slug: 'wt-kept-persist',
+        error: 'disk full',
+      },
+    );
+  });
 
   it.each([
     { label: 'reports { success: false }', rejects: false },
