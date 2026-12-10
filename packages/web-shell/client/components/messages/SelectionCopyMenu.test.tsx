@@ -407,7 +407,12 @@ describe('SelectionCopyMenu', () => {
     mount(true, 'reply', 'en', vi.fn());
     await choose();
     expect(menuAction('Explain selection')).toBeDefined();
+    await act(async () =>
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })),
+    );
+    expect(menuButtons()).toHaveLength(0);
     expect(await rightClick()).toBe(false);
+    expect(menuButtons()).toHaveLength(0);
   });
 
   it('does not open for collapsed or cross-reply selections', async () => {

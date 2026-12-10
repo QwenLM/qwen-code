@@ -29573,7 +29573,9 @@ export function App({
                           !explanationDraftYieldsToApproval
                         }
                         questionKeyboardActive={
-                          askUserOverlayVisible && !floatingExplainYieldsToApproval
+                          askUserOverlayVisible &&
+                          !floatingExplainYieldsToApproval &&
+                          !explanationDraftYieldsToApproval
                         }
                         generateContent={
                           connection.capabilities?.features.includes(

@@ -1083,6 +1083,68 @@ test('approval over an open Explain draft dialog does not take the next keystrok
   });
 });
 
+test('ask-user question over an open Explain draft dialog does not take the next keystroke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      userTextEvent(oldUser, { id: 1 }),
+      assistantTextEvent(`${oldSurrounding} **${oldSelection}** here.`, {
+        id: 2,
+      }),
+      turnCompleteEvent('earlier-prompt', { id: 3 }),
+    ],
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto(`/session/${scenario.sessionId}?theme=light&lang=en`);
+  await completeReplay(daemon, scenario.sessionId, scenario.events.length);
+
+  const selection = page
+    .locator('[data-web-shell-message-list] strong')
+    .filter({ hasText: oldSelection });
+  await dragSelection(page, selection, oldSelection);
+  await selectionActions(page).explain.click();
+  const draft = selectionDraft(page, contextual);
+  await expect(draft.input).toBeFocused();
+  await draft.input.fill('Unsent supplement.');
+
+  const question = page.locator('[data-testid="question-overlay"]');
+  const previous = daemon.permissionRequests().length;
+  await daemon.sendEvent({
+    v: 1,
+    id: 11,
+    type: 'permission_request',
+    data: {
+      requestId: 'question-over-open-draft',
+      sessionId: scenario.sessionId,
+      toolCall: {
+        name: 'ask_user_question',
+        input: {
+          questions: [
+            {
+              question: 'Which target?',
+              options: [{ label: 'Red' }, { label: 'Blue' }],
+            },
+          ],
+        },
+      },
+      options: [
+        { optionId: 'allow_once', label: 'Submit', kind: 'allow_once' },
+        { optionId: 'cancel', label: 'Reject', kind: 'reject_once' },
+      ],
+    },
+  });
+  await expect(draft.dialog).toHaveCount(0);
+  await expect(question).toBeVisible();
+  // The dismissed draft must not hand its next keystroke to the question.
+  await expect(question.locator(':focus')).toHaveCount(0);
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Enter');
+  expect(daemon.permissionRequests()).toHaveLength(previous);
+});
+
 test('clears follow-up validation without replacing the explanation to retry', async ({
   page,
 }, testInfo) => {
@@ -1404,10 +1466,24 @@ test('keeps a generating Explain tab and its Stop control across a same-session 
   await expect(explainTab).toBeVisible();
   await expect(stop).toBeVisible();
 
+  await generation.write(0, {
+    v: 1,
+    type: 'delta',
+    requestId: 'explain-0',
+    seq: 1,
+    text: 'Partial before reload.',
+  });
+  await expect(
+    panel.getByText('Partial before reload.', { exact: true }),
+  ).toBeVisible();
+
   await daemon.sse.error('Simulated transport failure');
   await completeReplay(daemon, scenario.sessionId, scenario.events.length);
   await expect(explainTab).toBeVisible();
   await expect(stop).toBeVisible();
+  await expect(
+    panel.getByText('Partial before reload.', { exact: true }),
+  ).toBeVisible();
   expect(await generation.requests()).toHaveLength(1);
   expect((await generation.requests())[0].aborted).toBe(false);
 
@@ -1415,7 +1491,7 @@ test('keeps a generating Explain tab and its Stop control across a same-session 
     v: 1,
     type: 'delta',
     requestId: 'explain-0',
-    seq: 1,
+    seq: 2,
     text: sideAnswer,
   });
   await expect(panel.getByText(sideAnswer, { exact: true })).toBeVisible();
@@ -1576,6 +1652,10 @@ test('session switch strips Explain-only panel state and keeps Artifacts active'
   await expect(artifactsTab).toBeVisible();
   await expect(artifactsTab).toHaveAttribute('aria-selected', 'true');
   await expect(explainTab).toHaveCount(0);
+  // The stripped Explain tab must abort its in-flight side stream, and the
+  // restored Artifacts pane must still show the session's artifact.
+  expect((await generation.requests())[1].aborted).toBe(true);
+  await expect(panel.getByText('round-trip.md')).toBeVisible();
 });
 
 test('branches at the selected historical checkpoint with an unsent child draft', async ({
