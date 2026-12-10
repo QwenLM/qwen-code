@@ -702,4 +702,113 @@ describe('WebShellSidebar overload strip', () => {
     );
     expect(document.body.textContent).toContain('event_loop_lag');
   });
+
+  it('renders advisory disk warning/critical strips without disabling creation, stacks cleanly with overload, and supports rail hover/focus', async () => {
+    const GIB = 1024 ** 3;
+    const diskSpace = {
+      enabled: true,
+      level: 'critical' as const,
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [
+        {
+          deviceKey: 'dev:1',
+          probePath: '/home/dev',
+          paths: ['/home/dev/.qwen', '/home/dev/repo'],
+          roles: ['qwen_home', 'workspace'],
+          level: 'critical' as const,
+          reason: 'bytes',
+          freeBytes: 512 * 1024 ** 2,
+          totalBytes: 200 * GIB,
+          freeRatio: 0.0025,
+          freeInodes: 400_000,
+          totalInodes: 2_000_000,
+          freeInodeRatio: 0.2,
+          warnEnterBytes: 5 * GIB,
+          warnExitBytes: 6 * GIB,
+          critEnterBytes: 1 * GIB,
+          critExitBytes: 1.5 * GIB,
+          warnEnterInodes: 50_000,
+          warnExitInodes: 60_000,
+          critEnterInodes: 10_000,
+          critExitInodes: 15_000,
+        },
+      ],
+    };
+    const onInspectDiskSpace = vi.fn();
+    const onOpenDaemonStatus = vi.fn();
+    const diskStrip = () =>
+      document.querySelector<HTMLButtonElement>('[data-web-shell-disk-strip]');
+
+    // Disk critical alone: strip renders with level=critical, but creation stays enabled!
+    renderSidebar({
+      overloadPaused: false,
+      diskSpace,
+      onInspectDiskSpace,
+      onOpenDaemonStatus,
+    });
+    await flushSidebar();
+    expect(strip()).toBeNull();
+    const diskBtn = diskStrip();
+    expect(diskBtn).not.toBeNull();
+    expect(diskBtn!.getAttribute('data-level')).toBe('critical');
+    expect(diskBtn!.textContent).toContain('Disk almost full · 512 MB free');
+    const createBtn = newTaskButton('New session');
+    expect(createBtn).not.toBeNull();
+    expect(createBtn!.disabled).toBe(false);
+    act(() => {
+      createBtn!.click();
+    });
+    await flushSidebar();
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+    act(() => {
+      diskBtn!.click();
+    });
+    expect(onInspectDiskSpace).toHaveBeenCalledTimes(1);
+    expect(onOpenDaemonStatus).not.toHaveBeenCalled();
+
+    // Coexistence: overload + disk both visible (2 stacked strips) in expanded and rail views.
+    renderSidebar({
+      overloadPaused: true,
+      diskSpace,
+      onOpenDaemonStatus,
+    });
+    await flushSidebar();
+    expect(strip()).not.toBeNull();
+    expect(diskStrip()).not.toBeNull();
+
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      overloadPaused: true,
+      diskSpace,
+      onOpenDaemonStatus,
+    });
+    await flushSidebar();
+    const railDisk = diskStrip();
+    expect(railDisk).not.toBeNull();
+    expect(strip()).not.toBeNull();
+    expect(
+      railDisk!.closest('[data-web-shell-navigation-rail]'),
+    ).not.toBeNull();
+
+    // Hovering the rail disk strip suppresses duplicate floating hint tooltip.
+    const pointer = new MouseEvent('pointerover', {
+      bubbles: true,
+      composed: true,
+    });
+    Object.defineProperty(pointer, 'pointerType', { value: 'mouse' });
+    act(() => {
+      railDisk!.dispatchEvent(pointer);
+    });
+    await flushSidebar();
+    expect(
+      document.querySelector('[data-web-shell-rail-tooltip], [role="tooltip"]'),
+    ).toBeNull();
+
+    // Fallback click without explicit onInspectDiskSpace calls onOpenDaemonStatus.
+    act(() => {
+      railDisk!.click();
+    });
+    expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
+  });
 });
