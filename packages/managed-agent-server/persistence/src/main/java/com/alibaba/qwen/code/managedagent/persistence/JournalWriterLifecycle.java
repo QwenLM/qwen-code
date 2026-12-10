@@ -261,7 +261,7 @@ final class JournalWriterLifecycle {
                 throw JournalFencing.writerConflict();
             }
             if (!extensionRecords.rebuildActivityBatch(tenantId, request.workspaceId(), sessionId, head.activityDiagnostics(), head.journalRevision(), head.committedSequence(), head.lastCommitDigest(),
-                    id -> storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id))) {
+                    id -> storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id, null))) {
                 return null;
             }
             Timestamp leaseUntil = laterOf(head.writerLeaseUntil(),
@@ -277,7 +277,7 @@ final class JournalWriterLifecycle {
         long generation = JournalStoreRows.increment(head.writerGeneration(),
                 "writer generation");
         if (!extensionRecords.rebuildActivityBatch(tenantId, request.workspaceId(), sessionId, head.activityDiagnostics(), head.journalRevision(), head.committedSequence(), head.lastCommitDigest(),
-                id -> storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id))) {
+                id -> storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id, null))) {
             return null;
         }
         Timestamp leaseUntil = plusMillis(now, request.leaseMillis());

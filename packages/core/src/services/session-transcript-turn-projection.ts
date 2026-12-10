@@ -55,6 +55,7 @@ import {
   isNonEmptyString,
   isNonNegativeInt,
   isPersistedTranscriptIndexCacheDisabled,
+  makeTranscriptSnapshotCacheKey as makeProjectionCacheKey,
   parseHeaderLine,
   persistedTranscriptTurnProjectionCachePath,
   publishPersistedCacheFile,
@@ -296,15 +297,6 @@ interface TurnProjectionCacheEntry {
 
 const turnProjectionCache = new Map<string, TurnProjectionCacheEntry>();
 let turnProjectionCacheTotalBytes = 0;
-
-function makeProjectionCacheKey(
-  filePath: string,
-  fileIdentity: PersistedTranscriptFileIdentity,
-  snapshotSize: number,
-  lastUpdated: string,
-): string {
-  return `${filePath}:${fileIdentity.dev}:${fileIdentity.ino}:${snapshotSize}:${lastUpdated}`;
-}
 
 function estimateStringBytes(value: string | undefined): number {
   return value ? value.length * TURN_PROJECTION_STRING_BYTES : 0;
