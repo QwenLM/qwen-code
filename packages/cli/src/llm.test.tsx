@@ -2048,9 +2048,8 @@ describe('llm.tsx main function', () => {
   };
 
   it('hands the workspace-only exemption to the sandbox partial config (R5-17)', async () => {
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
     const processExitSpy = vi
@@ -2086,9 +2085,8 @@ describe('llm.tsx main function', () => {
   it('hands the workspace-only exemption to the main loadCliConfig call (R5-17)', async () => {
     const originalArgv = process.argv;
     process.argv = ['node', 'script.js', '--bare'];
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { createMinimalSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
     const { relaunchAppInChildProcess } = await import('./utils/relaunch.js');
