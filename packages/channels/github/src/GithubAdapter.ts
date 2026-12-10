@@ -39,7 +39,6 @@ import {
   lowercaseGroupAllowedUsers,
   MAX_POLL_INTERVAL_MS,
   PollingChannelBase,
-  PR_BINDING_ROLES,
   renderBoundActionTemplate,
   resolveBoundActionTemplate,
   sanitizeDisplayText,
@@ -47,6 +46,18 @@ import {
   truncateCodePoints,
   validateBoundActionEntries,
 } from '@qwen-code/channel-base';
+import {
+  createBatchDedupeApplier,
+  evictDispatchedComments as evictCursorDispatchedComments,
+  isInboundTaskRecord,
+  pruneCommentTimes as pruneCursorCommentTimes,
+  staticGroupDenialReason,
+  yieldToEventLoop,
+  type InboundTaskDedupe,
+  type InboundTaskRecord,
+  type InboundTaskState,
+  type StaticGroupDenialReason,
+} from './inbound-task-helpers.js';
 import { testBotMention, stripBotMention } from './mention.js';
 import { resolveGithubWebOrigin } from './web-origin.js';
 
@@ -927,13 +938,6 @@ interface PendingFinalDelivery {
   sourceLabel?: string;
 }
 
-type InboundTaskState =
-  | 'accepted'
-  | 'running'
-  | 'reply_pending'
-  | 'failed'
-  | 'cancelled';
-
 const MAX_INBOUND_TASK_ATTEMPTS = 3;
 /**
  * Polls of one notification window that may fail with a 5xx while reading a
@@ -957,108 +961,6 @@ const MAX_REASON_FILTER_EVENTS_PER_POLL = 20;
 /** Same journal bound for repository-filter skips (see the reason above). */
 const MAX_REPO_FILTER_EVENTS_PER_POLL = 20;
 
-interface InboundTaskDedupe {
-  dispatchedBodies?: string[];
-  dispatchedComments?: string[];
-  dispatchedEvents?: string[];
-}
-
-interface InboundTaskRecord {
-  version: 1;
-  id: string;
-  createdAt: string;
-  updatedAt: string;
-  state: InboundTaskState;
-  issueNumber: number;
-  source: {
-    chatId: string;
-    threadId?: string;
-    messageId?: string;
-  };
-  envelope?: Envelope;
-  dedupe: InboundTaskDedupe;
-  attempts?: number;
-  errorCommentPosted?: boolean;
-  error?: string;
-  /**
-   * Set when the event is delivered into a PR-bound session the channel does
-   * not own, instead of the normal channel path. Persisted so recovery after
-   * a restart takes the same delivery.
-   */
-  delivery?: {
-    kind: 'bound-session';
-    sessionId: string;
-    /**
-     * The routing role this task serves (role-aware fan-out). Absent in
-     * legacy single-winner mode and for untyped winners; persisted so
-     * recovery and the gone-fallback stay inside the same role.
-     */
-    role?: PrBindingRole;
-  };
-  /**
-   * Producer-composed body for bound delivery. The original envelope stays
-   * English for the public lane, including a bound-session-gone fallback.
-   */
-  boundText?: string;
-  /**
-   * Durable fan-out intent, carried by the FIRST task of a multi-target
-   * comment dispatch: every intended (sessionId, role) target. A crash
-   * between target claims leaves only this task on disk; recovery
-   * reconstructs the missing siblings from it BEFORE the survivor's
-   * event-wide dedupe key can skip the re-listed comment, so no role
-   * permanently loses the event. Absent on single-target and watch tasks
-   * (the watch path reconstructs from its pending queue instead).
-   */
-  fanout?: Array<{
-    sessionId: string;
-    role?: PrBindingRole;
-    /**
-     * Durable per-slot completion mark. The slot is the ROLE (one winner
-     * per role), set when the role's delivery is accepted under ANY
-     * session it retargeted to. Lives on the carrier task, so it survives
-     * ring eviction and retargeting for exactly as long as a surviving
-     * sibling can reconstruct the slot.
-     */
-    completed?: boolean;
-  }>;
-  /**
-   * Set once the daemon accepted the bound prompt (202). Recovery retires a
-   * task carrying this mark without re-injecting: a crash between acceptance
-   * and task removal must not replay the same event into the session.
-   */
-  deliveredAt?: number;
-  /** Consecutive backpressure deferrals (queue-full / unavailable). */
-  deferCount?: number;
-  /**
-   * True when the last failure was pure backpressure. Such tasks keep their
-   * durable retry but do NOT block the shared notification cursor: one stuck
-   * bound session must not freeze mark-as-read for the whole channel.
-   */
-  backpressure?: boolean;
-  /**
-   * The comment reached the task only because the bound path waives the
-   * mention requirement. It never takes the public path: on an unbound
-   * thread the comment lane would have dropped it.
-   */
-  privateOnly?: boolean;
-  /**
-   * Sessions that authored this same-account comment and must never receive
-   * it (comment-watch authorship exclusion). Persisted so the delivery-time
-   * Gone fallback skips them too: the fallback re-resolves over the followers
-   * and would otherwise hand the comment back to its author when the primary
-   * target is Gone. Absent outside the comment watch.
-   */
-  authorExclude?: string[];
-  /**
-   * The bound session this event was routed to and lost, kept after the
-   * delivery is cleared so every later row — the re-entered deferrals and the
-   * dead-letter at the horizon — can still name it. Attribution only: the
-   * delivery is deliberately NOT restored, since that would re-enter bound
-   * delivery and change routing.
-   */
-  lostSessionId?: string;
-}
-
 /**
  * What bound delivery actually did. A boolean cannot express it: "settled"
  * covers an injected prompt, a private retire AND the public fallback, and
@@ -1076,132 +978,6 @@ type BoundDeliveryResult =
   | { kind: 'public' }
   | { kind: 'requeued' }
   | { kind: 'deferred' };
-
-function isOptionalStringArray(value: unknown): value is string[] | undefined {
-  return (
-    value === undefined ||
-    (Array.isArray(value) && value.every((item) => typeof item === 'string'))
-  );
-}
-
-/**
- * Runtime shape of a persisted bound delivery (task records and pending
- * watch events share it). The role is optional — legacy tasks and untyped
- * winners carry none — but a present role outside the closed vocabulary
- * fails the record closed like any other corruption.
- */
-function isBoundDeliveryShape(value: unknown): boolean {
-  if (value === null || typeof value !== 'object') return false;
-  const delivery = value as {
-    kind?: unknown;
-    sessionId?: unknown;
-    role?: unknown;
-  };
-  return (
-    delivery.kind === 'bound-session' &&
-    typeof delivery.sessionId === 'string' &&
-    (delivery.role === undefined ||
-      (typeof delivery.role === 'string' &&
-        (PR_BINDING_ROLES as readonly string[]).includes(delivery.role)))
-  );
-}
-
-function isInboundEnvelope(value: unknown): value is Envelope | undefined {
-  if (value === undefined) return true;
-  if (value === null || typeof value !== 'object') return false;
-  const envelope = value as Envelope;
-  return (
-    typeof envelope.channelName === 'string' &&
-    typeof envelope.senderId === 'string' &&
-    typeof envelope.senderName === 'string' &&
-    typeof envelope.chatId === 'string' &&
-    typeof envelope.text === 'string' &&
-    typeof envelope.isGroup === 'boolean' &&
-    typeof envelope.isMentioned === 'boolean' &&
-    typeof envelope.isReplyToBot === 'boolean' &&
-    (envelope.chatName === undefined ||
-      typeof envelope.chatName === 'string') &&
-    (envelope.threadId === undefined ||
-      typeof envelope.threadId === 'string') &&
-    (envelope.messageId === undefined ||
-      typeof envelope.messageId === 'string') &&
-    (envelope.referencedText === undefined ||
-      typeof envelope.referencedText === 'string') &&
-    isOptionalStringArray(envelope.mentionedMemberIds) &&
-    (envelope.imageBase64 === undefined ||
-      typeof envelope.imageBase64 === 'string') &&
-    (envelope.imageMimeType === undefined ||
-      typeof envelope.imageMimeType === 'string') &&
-    (envelope.attachments === undefined ||
-      Array.isArray(envelope.attachments)) &&
-    (envelope.metadata === undefined ||
-      typeof envelope.metadata === 'string') &&
-    (envelope.alreadyPrefixed === undefined ||
-      envelope.alreadyPrefixed === true)
-  );
-}
-
-function isInboundTaskRecord(value: unknown): value is InboundTaskRecord {
-  if (value === null || typeof value !== 'object') return false;
-  const record = value as InboundTaskRecord;
-  return (
-    record.version === 1 &&
-    typeof record.id === 'string' &&
-    typeof record.createdAt === 'string' &&
-    typeof record.updatedAt === 'string' &&
-    ['accepted', 'running', 'reply_pending', 'failed', 'cancelled'].includes(
-      record.state,
-    ) &&
-    Number.isSafeInteger(record.issueNumber) &&
-    record.source !== null &&
-    typeof record.source === 'object' &&
-    typeof record.source.chatId === 'string' &&
-    (record.source.threadId === undefined ||
-      typeof record.source.threadId === 'string') &&
-    (record.source.messageId === undefined ||
-      typeof record.source.messageId === 'string') &&
-    isInboundEnvelope(record.envelope) &&
-    (record.boundText === undefined || typeof record.boundText === 'string') &&
-    record.dedupe !== null &&
-    typeof record.dedupe === 'object' &&
-    isOptionalStringArray(record.dedupe.dispatchedBodies) &&
-    isOptionalStringArray(record.dedupe.dispatchedComments) &&
-    isOptionalStringArray(record.dedupe.dispatchedEvents) &&
-    (record.attempts === undefined ||
-      (Number.isSafeInteger(record.attempts) && record.attempts >= 0)) &&
-    (record.errorCommentPosted === undefined ||
-      typeof record.errorCommentPosted === 'boolean') &&
-    (record.error === undefined || typeof record.error === 'string') &&
-    (record.delivery === undefined || isBoundDeliveryShape(record.delivery)) &&
-    (record.fanout === undefined ||
-      (Array.isArray(record.fanout) &&
-        record.fanout.every(
-          (target) =>
-            target !== null &&
-            typeof target === 'object' &&
-            typeof (target as { sessionId?: unknown }).sessionId === 'string' &&
-            ((target as { role?: unknown }).role === undefined ||
-              (typeof (target as { role?: unknown }).role === 'string' &&
-                (PR_BINDING_ROLES as readonly string[]).includes(
-                  (target as { role: string }).role,
-                ))) &&
-            ((target as { completed?: unknown }).completed === undefined ||
-              typeof (target as { completed?: unknown }).completed ===
-                'boolean'),
-        ))) &&
-    (record.deliveredAt === undefined ||
-      typeof record.deliveredAt === 'number') &&
-    (record.deferCount === undefined ||
-      (Number.isSafeInteger(record.deferCount) && record.deferCount >= 0)) &&
-    (record.backpressure === undefined ||
-      typeof record.backpressure === 'boolean') &&
-    (record.privateOnly === undefined ||
-      typeof record.privateOnly === 'boolean') &&
-    isOptionalStringArray(record.authorExclude) &&
-    (record.lostSessionId === undefined ||
-      typeof record.lostSessionId === 'string')
-  );
-}
 
 class FinalPublicationError extends Error {}
 
@@ -3117,6 +2893,10 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     let reasonFilterCollapsed = 0;
     let repoFilterJournaled = 0;
     let repoFilterCollapsed = 0;
+    let groupPolicyJournaled = 0;
+    let groupPolicyCollapsed = 0;
+    let groupPolicySkipped = 0;
+    let groupPolicyDenialReason: StaticGroupDenialReason | undefined;
     let transientHeld = false;
     let sharedHeld = false;
     for (const notification of notifications) {
@@ -3184,6 +2964,37 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           });
         } else {
           reasonFilterCollapsed += 1;
+        }
+        continue;
+      }
+      const groupDenial = staticGroupDenialReason(
+        this.config.groupPolicy,
+        (groupId) => this.groupGate.admits(groupId),
+        chatId,
+      );
+      if (groupDenial) {
+        groupPolicySkipped += 1;
+        groupPolicyDenialReason = groupDenial;
+        this.logDebugPayload('Github', {
+          event: 'groupPolicy.skip',
+          chatId,
+          threadId,
+          reason: groupDenial,
+          notificationReason: notification.reason,
+        });
+        if (groupPolicyJournaled < MAX_REPO_FILTER_EVENTS_PER_POLL) {
+          groupPolicyJournaled += 1;
+          this.recordChannelEvent({
+            type: 'inbound',
+            outcome: 'skipped',
+            reason: groupDenial,
+            triggerKind: reason,
+            repository: chatId,
+            thread: threadId,
+            number: issueNumber,
+          });
+        } else {
+          groupPolicyCollapsed += 1;
         }
         continue;
       }
@@ -3389,6 +3200,19 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         reason: 'repo_filter',
         detail: { filtered: repoFilterCollapsed },
       });
+    }
+    if (groupPolicySkipped > 0 && groupPolicyDenialReason) {
+      process.stderr.write(
+        `[Channel:${this.name}] skipped ${groupPolicySkipped} notification(s) excluded by groupPolicy (${groupPolicyDenialReason})\n`,
+      );
+      if (groupPolicyCollapsed > 0) {
+        this.recordChannelEvent({
+          type: 'inbound',
+          outcome: 'skipped',
+          reason: groupPolicyDenialReason,
+          detail: { filtered: groupPolicyCollapsed },
+        });
+      }
     }
     if (this.hasRecoverableInboundTasks()) {
       this.inboundRecoveryPending = true;
@@ -4173,48 +3997,11 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
    * would deadlock (the ring can only shrink once the cursor advances).
    */
   private evictDispatchedComments(list: string[]): string[] {
-    if (list.length <= MAX_DISPATCHED) return list;
-    const times = this.cursor.dispatchedCommentTimes ?? {};
-    const cursor = this.cursor.lastProcessedAt;
-    return list.filter((key) => {
-      const time = times[key];
-      return time === undefined || time >= cursor;
-    });
+    return evictCursorDispatchedComments(this.cursor, list, MAX_DISPATCHED);
   }
 
-  /**
-   * Bound the time map: drop entries that are neither in the ring nor still
-   * re-listable. Times for fetched-but-not-yet-dispatched comments survive
-   * while their created_at is not before the cursor (they may be dispatched
-   * later this poll), so eviction never loses a key's protection mid-poll.
-   */
   private pruneCommentTimes(): void {
-    const times = this.cursor.dispatchedCommentTimes;
-    if (!times) return;
-    const live = new Set(this.cursor.dispatchedComments ?? []);
-    const cursor = this.cursor.lastProcessedAt;
-    for (const [key, time] of Object.entries(times)) {
-      if (!live.has(key) && time < cursor) delete times[key];
-    }
-    // Bound the map even under a permanently frozen cursor (nothing expires):
-    // fetch captures a time for every re-listable comment, including ones the
-    // sender gate never dispatches, so without a ceiling the map would grow
-    // with traffic during a long outage. Ring keys are always kept (their
-    // protection is load-bearing); excess NON-ring entries are dropped oldest
-    // first — a dropped key is re-captured on its next fetch, and a recovery
-    // re-record without a time stays protected (the conservative direction).
-    const keys = Object.keys(times);
-    if (keys.length > MAX_COMMENT_TIMES) {
-      const droppable = keys
-        .filter((key) => !live.has(key))
-        .sort((a, b) => (times[a]! < times[b]! ? -1 : 1));
-      let excess = keys.length - MAX_COMMENT_TIMES;
-      for (const key of droppable) {
-        if (excess <= 0) break;
-        delete times[key];
-        excess -= 1;
-      }
-    }
+    pruneCursorCommentTimes(this.cursor, MAX_COMMENT_TIMES);
   }
 
   private async dispatchEnvelope(
@@ -4530,6 +4317,15 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
             this.publicTaskIdleWaiters = [];
             for (const resolve of waiters) resolve();
           }
+        }
+        // Yield a macrotask between queued tasks so synchronously-settling
+        // runs (e.g. preflight rejections) cannot starve the worker heartbeat
+        // interval or supervisor IPC.
+        if (
+          generation === this.publicTaskRunnerGeneration &&
+          this.publicTaskQueue.length > 0
+        ) {
+          await yieldToEventLoop();
         }
       }
     })().finally(() => {
@@ -4857,6 +4653,9 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
   }
 
   private async recoverInboundTasks(): Promise<void> {
+    const generation = this.publicTaskRunnerGeneration;
+    const initialRecords = this.readInboundTasks();
+    let reconstructed = false;
     // Reconstruct missing fan-out siblings BEFORE the task snapshot and any
     // dedupe application: a crash between target claims left only the first
     // task, whose event-wide dispatchedComments key would otherwise skip
@@ -4864,7 +4663,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     // durable fanout list is the comment path's equivalent of the watch
     // path's pending queue. claimInboundTask reuses existing (event,
     // target) tasks, so this only ever claims the missing ones.
-    for (const task of this.readInboundTasks()) {
+    for (const task of initialRecords) {
       if (
         !task.fanout ||
         !task.envelope ||
@@ -4906,11 +4705,12 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           task.authorExclude ? new Set(task.authorExclude) : undefined,
           task.boundText,
         );
+        reconstructed = true;
       }
     }
-    const tasks = this.readInboundTasks().filter((task) =>
-      this.isRecoverableInboundTask(task),
-    );
+    const tasks = (
+      reconstructed ? this.readInboundTasks() : initialRecords
+    ).filter((task) => this.isRecoverableInboundTask(task));
     // Watch tasks are private-only: they are never published, so they can
     // match neither a pending final delivery nor a publication-audit key.
     // A recovery pass holding nothing but watch tasks must not read (and
@@ -4931,189 +4731,278 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       ? this.readPublicationAuditKeys(true)
       : new Set<string>();
 
-    for (const task of tasks) {
-      if (!task.envelope) continue;
-      // Skip tasks this process already owns BEFORE any branch mutates them:
-      // the retarget branch below would otherwise re-resolve a backpressure
-      // parked task whose public turn is running in the background runner
-      // (the running transition merges patches, so backpressure: true
-      // survives) and deliver it bound a second time. A running task with no
-      // in-flight entry is a genuine crash and must still be recovered.
-      if (this.publicTasksInFlight.has(task.id)) continue;
-      if (task.envelope.messageId?.startsWith('watch:') === true) {
-        // The adapter's state watch is retired. A task left behind by a
-        // failed retirement must never be replayed; its dead-letter record is
-        // the only intended trace. A failed write keeps it for the next pass.
-        this.retireBoundTask(
-          task,
-          'the adapter PR state watch was retired; the transition is not replayed',
-        );
-        continue;
-      }
-      this.applyTaskDedupe(task.dedupe);
-      if (task.deliveredAt !== undefined) {
-        // The daemon accepted this prompt before the crash; re-injecting
-        // would deliver the same event twice. Retire without replay — but
-        // complete the slot mark FIRST: a crash (or a failed mark write)
-        // between acceptance and the mark must not leave the original
-        // slot reconstructable into a rebound session. A mark failure
-        // aborts recovery and retries next poll; the task stays accepted.
-        if (task.delivery?.kind === 'bound-session' && task.envelope) {
-          this.markFanoutSlotCompleted(task.envelope, task.delivery.role);
-        }
-        this.removeInboundTask(task.id);
-        continue;
-      }
-      if (
-        !task.delivery &&
-        task.backpressure === true &&
-        this.deliverToBoundSessions &&
-        task.envelope.messageId?.startsWith('watch:') !== true
-      ) {
-        // An unmatched event deferred while the snapshot was incomplete:
-        // re-resolve it against the current map, so a complete snapshot
-        // that has since landed routes it privately instead of publicly.
-        if (this.boundRoleAware) {
-          const { targets, followed } = this.resolveBoundTargets(
-            task.envelope.chatId,
-            task.issueNumber,
-            this.boundEventClass(task.envelope),
-            this.boundLaneClass(task.dedupe),
-          );
-          const [first, ...rest] = targets;
-          if (first) {
-            const delivery: NonNullable<InboundTaskRecord['delivery']> = {
-              kind: 'bound-session',
-              sessionId: first.sessionId,
-              ...(first.role ? { role: first.role } : {}),
-            };
-            this.transitionInboundTask(task.id, 'running', {
-              delivery,
-              // Same durable fan-out intent as a fresh dispatch: a crash
-              // between this retarget and the sibling claims must not lose
-              // the unclaimed roles to the event-wide dedupe key.
-              ...(targets.length > 1 ? { fanout: targets } : {}),
-            });
-            task.delivery = delivery;
-            // Sibling targets get their own durable tasks; this pass's
-            // snapshot does not include them, the next recovery runs them.
-            for (const target of rest) {
-              if (
-                this.boundTargetCompleted(task.envelope, target.sessionId) ||
-                this.boundSlotAcceptancePending(task.envelope, target.role)
-              ) {
-                continue;
-              }
-              this.claimInboundTask(
-                task.envelope,
-                task.issueNumber,
-                task.dedupe,
-                {
-                  kind: 'bound-session',
-                  sessionId: target.sessionId,
-                  ...(target.role ? { role: target.role } : {}),
-                },
-                undefined,
-                task.privateOnly === true,
-                undefined,
-                task.boundText,
-              );
-            }
-          } else if (
-            followed &&
-            this.boundSnapshotTrusted &&
-            !this.lastBindingsPartial &&
-            !this.boundRefreshFailed
-          ) {
-            // Followers exist but no role matched, on a COMPLETE fresh
-            // snapshot: the operator's subscription scoping retires this
-            // event, not an absence. Under a partial or failing scan an
-            // unscanned role might still match — leave the task untargeted
-            // so the absence gate keeps deferring it as backpressure. Name
-            // the gate when the gate (not the templates) excluded everyone.
-            this.retireBoundTask(
-              task,
-              this.gateExcludedAllFollowers(
-                task.envelope.chatId,
-                task.issueNumber,
-              )
-                ? 'no watch-eligible bound session (requireBoundWatch)'
-                : 'no role matched the event class (operator subscription)',
-            );
-            continue;
-          }
-        } else {
-          const delivery = this.resolveBoundDelivery(
-            task.envelope.chatId,
-            task.issueNumber,
-          );
-          if (delivery) {
-            this.transitionInboundTask(task.id, 'running', { delivery });
-            task.delivery = delivery;
-          } else if (
-            this.requireBoundWatch &&
-            this.boundSnapshotTrusted &&
-            !this.lastBindingsPartial &&
-            !this.boundRefreshFailed &&
-            this.boundFollowersOf(task.envelope.chatId, task.issueNumber)
-              .length > 0
-          ) {
-            // The filtered map has no winner but raw followers exist on a
-            // COMPLETE fresh snapshot: every follower is bound but none is
-            // watch-eligible. The operator's scoping retires this event,
-            // not an absence — same rule as the role-aware branch above.
-            this.retireBoundTask(
-              task,
-              'no watch-eligible bound session (requireBoundWatch)',
-            );
-            continue;
-          }
-        }
-      }
-      if (
-        pendingDeliveries.some(
-          (record) =>
-            record.chatId === task.source.chatId &&
-            record.threadId === task.source.threadId &&
-            record.sourceMessageId === task.source.messageId,
-        )
-      ) {
-        this.transitionInboundTask(task.id, 'reply_pending', {
-          envelope: undefined,
+    const batchDedupe = createBatchDedupeApplier(
+      this.cursor,
+      MAX_DISPATCHED,
+      (list) => this.evictDispatchedComments(list),
+      () => this.pruneCommentTimes(),
+    );
+    const batchRemovals = new Set<string>();
+    const prunedByGroupPolicy: Array<{
+      task: InboundTaskRecord;
+      reason: StaticGroupDenialReason;
+    }> = [];
+    const publicTasksToEnqueue: InboundTaskRecord[] = [];
+    const flushBatchRemovals = (): void => {
+      if (batchRemovals.size === 0) return;
+      const toRemove = new Set(batchRemovals);
+      this.updateInboundTasks((records) =>
+        records.filter((record) => !toRemove.has(record.id)),
+      );
+      batchRemovals.clear();
+      if (prunedByGroupPolicy.length === 0) return;
+      const pruned = prunedByGroupPolicy.splice(0);
+      const summaryReason = pruned[0]!.reason;
+      process.stderr.write(
+        `[Channel:${this.name}] pruned ${pruned.length} persisted inbound task(s) excluded by groupPolicy (${summaryReason})\n`,
+      );
+      const limit = Math.min(pruned.length, MAX_REPO_FILTER_EVENTS_PER_POLL);
+      for (let i = 0; i < limit; i++) {
+        const { task: prunedTask, reason } = pruned[i]!;
+        this.recordChannelEvent({
+          type: 'inbound',
+          outcome: 'skipped',
+          reason,
+          triggerKind: parseTriggerKind(prunedTask.envelope?.metadata),
+          repository: prunedTask.source.chatId,
+          thread: prunedTask.source.threadId,
+          number: prunedTask.issueNumber,
+          messageId: prunedTask.source.messageId,
+          actor: prunedTask.envelope?.senderId,
         });
-        continue;
       }
-      if (publicationAuditKeys.has(this.inboundTaskSourceKey(task))) {
-        this.removeInboundTask(task.id);
-        continue;
+      if (pruned.length > limit) {
+        this.recordChannelEvent({
+          type: 'inbound',
+          outcome: 'skipped',
+          reason: summaryReason,
+          detail: { filtered: pruned.length - limit },
+        });
       }
-      if (task.delivery?.kind === 'bound-session' && task.state === 'running') {
-        // The interrupted attempt's outcome is unknown (the running
-        // transition deliberately did not persist an increment for bound
-        // tasks). Charge it here so a crash loop terminates instead of
-        // retrying forever.
-        const charged = (task.attempts ?? 0) + 1;
-        task.attempts = charged;
-        this.transitionInboundTask(task.id, 'running', { attempts: charged });
-        if (charged >= MAX_INBOUND_TASK_ATTEMPTS) {
+    };
+
+    try {
+      for (let index = 0; index < tasks.length; index++) {
+        if (index > 0 && index % 256 === 0) {
+          await yieldToEventLoop();
+        }
+        if (generation !== this.publicTaskRunnerGeneration) break;
+        const task = tasks[index]!;
+        if (!task.envelope) continue;
+        // Skip tasks this process already owns BEFORE any branch mutates them:
+        // the retarget branch below would otherwise re-resolve a backpressure
+        // parked task whose public turn is running in the background runner
+        // (the running transition merges patches, so backpressure: true
+        // survives) and deliver it bound a second time. A running task with no
+        // in-flight entry is a genuine crash and must still be recovered.
+        if (this.publicTasksInFlight.has(task.id)) continue;
+        if (task.envelope.messageId?.startsWith('watch:') === true) {
+          // The adapter's state watch is retired. A task left behind by a
+          // failed retirement must never be replayed; its dead-letter record is
+          // the only intended trace. A failed write keeps it for the next pass.
           this.retireBoundTask(
             task,
-            `crash loop exhausted ${charged} attempts`,
+            'the adapter PR state watch was retired; the transition is not replayed',
           );
+          if (index + 1 < tasks.length) await yieldToEventLoop();
           continue;
         }
+        batchDedupe.apply(task.dedupe);
+        if (task.deliveredAt !== undefined) {
+          // The daemon accepted this prompt before the crash; re-injecting
+          // would deliver the same event twice. Retire without replay — but
+          // complete the slot mark FIRST: a crash (or a failed mark write)
+          // between acceptance and the mark must not leave the original
+          // slot reconstructable into a rebound session. A mark failure
+          // aborts recovery and retries next poll; the task stays accepted.
+          if (task.delivery?.kind === 'bound-session' && task.envelope) {
+            this.markFanoutSlotCompleted(task.envelope, task.delivery.role);
+          }
+          this.removeInboundTask(task.id);
+          if (index + 1 < tasks.length) await yieldToEventLoop();
+          continue;
+        }
+        if (
+          !task.delivery &&
+          task.backpressure === true &&
+          this.deliverToBoundSessions &&
+          task.envelope.messageId?.startsWith('watch:') !== true
+        ) {
+          // An unmatched event deferred while the snapshot was incomplete:
+          // re-resolve it against the current map, so a complete snapshot
+          // that has since landed routes it privately instead of publicly.
+          if (this.boundRoleAware) {
+            const { targets, followed } = this.resolveBoundTargets(
+              task.envelope.chatId,
+              task.issueNumber,
+              this.boundEventClass(task.envelope),
+              this.boundLaneClass(task.dedupe),
+            );
+            const [first, ...rest] = targets;
+            if (first) {
+              const delivery: NonNullable<InboundTaskRecord['delivery']> = {
+                kind: 'bound-session',
+                sessionId: first.sessionId,
+                ...(first.role ? { role: first.role } : {}),
+              };
+              this.transitionInboundTask(task.id, 'running', {
+                delivery,
+                // Same durable fan-out intent as a fresh dispatch: a crash
+                // between this retarget and the sibling claims must not lose
+                // the unclaimed roles to the event-wide dedupe key.
+                ...(targets.length > 1 ? { fanout: targets } : {}),
+              });
+              task.delivery = delivery;
+              // Sibling targets get their own durable tasks; this pass's
+              // snapshot does not include them, the next recovery runs them.
+              for (const target of rest) {
+                if (
+                  this.boundTargetCompleted(task.envelope, target.sessionId) ||
+                  this.boundSlotAcceptancePending(task.envelope, target.role)
+                ) {
+                  continue;
+                }
+                this.claimInboundTask(
+                  task.envelope,
+                  task.issueNumber,
+                  task.dedupe,
+                  {
+                    kind: 'bound-session',
+                    sessionId: target.sessionId,
+                    ...(target.role ? { role: target.role } : {}),
+                  },
+                  undefined,
+                  task.privateOnly === true,
+                  undefined,
+                  task.boundText,
+                );
+              }
+            } else if (
+              followed &&
+              this.boundSnapshotTrusted &&
+              !this.lastBindingsPartial &&
+              !this.boundRefreshFailed
+            ) {
+              // Followers exist but no role matched, on a COMPLETE fresh
+              // snapshot: the operator's subscription scoping retires this
+              // event, not an absence. Under a partial or failing scan an
+              // unscanned role might still match — leave the task untargeted
+              // so the absence gate keeps deferring it as backpressure. Name
+              // the gate when the gate (not the templates) excluded everyone.
+              this.retireBoundTask(
+                task,
+                this.gateExcludedAllFollowers(
+                  task.envelope.chatId,
+                  task.issueNumber,
+                )
+                  ? 'no watch-eligible bound session (requireBoundWatch)'
+                  : 'no role matched the event class (operator subscription)',
+              );
+              if (index + 1 < tasks.length) await yieldToEventLoop();
+              continue;
+            }
+          } else {
+            const delivery = this.resolveBoundDelivery(
+              task.envelope.chatId,
+              task.issueNumber,
+            );
+            if (delivery) {
+              this.transitionInboundTask(task.id, 'running', { delivery });
+              task.delivery = delivery;
+            } else if (
+              this.requireBoundWatch &&
+              this.boundSnapshotTrusted &&
+              !this.lastBindingsPartial &&
+              !this.boundRefreshFailed &&
+              this.boundFollowersOf(task.envelope.chatId, task.issueNumber)
+                .length > 0
+            ) {
+              // The filtered map has no winner but raw followers exist on a
+              // COMPLETE fresh snapshot: every follower is bound but none is
+              // watch-eligible. The operator's scoping retires this event,
+              // not an absence — same rule as the role-aware branch above.
+              this.retireBoundTask(
+                task,
+                'no watch-eligible bound session (requireBoundWatch)',
+              );
+              if (index + 1 < tasks.length) await yieldToEventLoop();
+              continue;
+            }
+          }
+        }
+        if (
+          pendingDeliveries.some(
+            (record) =>
+              record.chatId === task.source.chatId &&
+              record.threadId === task.source.threadId &&
+              record.sourceMessageId === task.source.messageId,
+          )
+        ) {
+          this.transitionInboundTask(task.id, 'reply_pending', {
+            envelope: undefined,
+          });
+          if (index + 1 < tasks.length) await yieldToEventLoop();
+          continue;
+        }
+        if (publicationAuditKeys.has(this.inboundTaskSourceKey(task))) {
+          batchRemovals.add(task.id);
+          continue;
+        }
+        if (
+          task.delivery?.kind === 'bound-session' &&
+          task.state === 'running'
+        ) {
+          // The interrupted attempt's outcome is unknown (the running
+          // transition deliberately did not persist an increment for bound
+          // tasks). Charge it here so a crash loop terminates instead of
+          // retrying forever.
+          const charged = (task.attempts ?? 0) + 1;
+          task.attempts = charged;
+          this.transitionInboundTask(task.id, 'running', { attempts: charged });
+          if (charged >= MAX_INBOUND_TASK_ATTEMPTS) {
+            this.retireBoundTask(
+              task,
+              `crash loop exhausted ${charged} attempts`,
+            );
+            if (index + 1 < tasks.length) await yieldToEventLoop();
+            continue;
+          }
+        }
+        if (
+          task.delivery?.kind === 'bound-session' ||
+          task.envelope.messageId?.startsWith('watch:') === true
+        ) {
+          flushBatchRemovals();
+          // Bound and watch deliveries are fast prompt POSTs whose verdict
+          // recovery applies inline; public turns go to the background runner
+          // so a long reply cannot stall the poll loop.
+          await this.runInboundTask(task);
+          if (index + 1 < tasks.length) await yieldToEventLoop();
+        } else {
+          const groupDenial =
+            task.privateOnly === true
+              ? undefined
+              : staticGroupDenialReason(
+                  this.config.groupPolicy,
+                  (groupId) => this.groupGate.admits(groupId),
+                  task.source.chatId,
+                );
+          if (groupDenial) {
+            batchRemovals.add(task.id);
+            prunedByGroupPolicy.push({ task, reason: groupDenial });
+          } else {
+            publicTasksToEnqueue.push(task);
+          }
+        }
       }
-      if (
-        task.delivery?.kind === 'bound-session' ||
-        task.envelope.messageId?.startsWith('watch:') === true
-      ) {
-        // Bound and watch deliveries are fast prompt POSTs whose verdict
-        // recovery applies inline; public turns go to the background runner
-        // so a long reply cannot stall the poll loop.
-        await this.runInboundTask(task);
-      } else {
-        this.enqueuePublicTask(task);
+      if (generation === this.publicTaskRunnerGeneration) {
+        flushBatchRemovals();
+        for (const task of publicTasksToEnqueue) {
+          this.enqueuePublicTask(task);
+        }
       }
+    } finally {
+      batchDedupe.flush();
     }
   }
 
