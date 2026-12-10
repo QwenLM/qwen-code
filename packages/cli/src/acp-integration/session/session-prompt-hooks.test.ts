@@ -24,6 +24,7 @@ import {
   textParts,
   agentMessageChunks,
   channelWorkflowOrigin,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -127,6 +128,7 @@ describe('Session', () => {
       });
 
       it('suppresses is_final for MessageDisplay when a cron fire is cancelled mid-stream', async () => {
+        pinLegacyLoop();
         let releaseCron: () => void;
         const cronGate = new Promise<void>((resolve) => {
           releaseCron = resolve;
@@ -676,6 +678,7 @@ describe('Session', () => {
         );
 
         it('blocks prompt when UserPromptSubmit hook returns blocking decision', async () => {
+          pinLegacyLoop();
           const messageBus = {
             request: vi.fn().mockResolvedValue({
               success: true,
@@ -705,6 +708,7 @@ describe('Session', () => {
         });
 
         it('wraps additionalContext in the reserved tag before sending', async () => {
+          pinLegacyLoop();
           const messageBus = {
             request: vi.fn().mockResolvedValue({
               success: true,
@@ -748,6 +752,7 @@ describe('Session', () => {
         });
 
         it('does not re-append an unchanged UserPromptSubmit context block already delivered in history', async () => {
+          pinLegacyLoop();
           const messageBus = {
             request: vi.fn().mockResolvedValue({
               success: true,
@@ -784,6 +789,7 @@ describe('Session', () => {
         });
 
         it('re-appends a suppressed hook block when pre-send compaction replaces history', async () => {
+          pinLegacyLoop();
           const messageBus = {
             request: vi.fn().mockResolvedValue({
               success: true,
@@ -891,6 +897,7 @@ describe('Session', () => {
         });
 
         it('still appends when an ACP prompt block reproduces the injection shape', async () => {
+          pinLegacyLoop();
           // A client can submit two text blocks whose persisted entry looks
           // exactly like a hook delivery. Without injector-owned provenance
           // that shape is not a receipt, so the fresh hook context is sent.
@@ -1686,6 +1693,7 @@ describe('Session', () => {
             );
 
           it('builds, confirms and runs the replacement once', async () => {
+            pinLegacyLoop();
             const pre = vi.spyOn(core, 'firePreToolUseHook').mockResolvedValue({
               shouldProceed: true,
               updatedInput: { path: '/tmp/b.txt' },
@@ -1755,6 +1763,7 @@ describe('Session', () => {
             });
 
             it('runs a valid replacement with its own confirmation', async () => {
+              pinLegacyLoop();
               const persistRule = mockHookPermissionUpdates(replacementInput);
               const { tool, executed, confirmed } = writeTool();
               await promptWith({ path: '/tmp/a.txt' });
@@ -1776,6 +1785,7 @@ describe('Session', () => {
             it.each(['tool policy', 'YOLO'])(
               'skips rule updates when %s allows the replacement',
               async (allowedBy) => {
+                pinLegacyLoop();
                 const persistRule = mockHookPermissionUpdates(replacementInput);
                 const { executed, confirmed } = writeTool((params) => ({
                   getDefaultPermission: async () => {
@@ -1807,6 +1817,7 @@ describe('Session', () => {
             it.each([false, true])(
               'skips rule updates when AUTO_EDIT allows the final input (replacement: %s)',
               async (replaceInput) => {
+                pinLegacyLoop();
                 const originalInput = { path: '/tmp/a.txt' };
                 const persistRule = mockHookPermissionUpdates(
                   replaceInput ? replacementInput : undefined,
@@ -1838,6 +1849,7 @@ describe('Session', () => {
             );
 
             it('denies a replacement that a permission rule denies', async () => {
+              pinLegacyLoop();
               mockConfig.getPermissionManager = vi.fn().mockReturnValue({
                 isToolEnabled: vi.fn().mockResolvedValue(true),
                 hasRelevantRules: () => true,
@@ -1856,6 +1868,7 @@ describe('Session', () => {
             });
 
             it('rejects a replacement that needs a user decision', async () => {
+              pinLegacyLoop();
               const { executed, confirmed } = writeTool((params) => ({
                 requiresUserInteraction: () => params['path'] === '/tmp/c.txt',
               }));
@@ -1883,6 +1896,7 @@ describe('Session', () => {
             ])(
               'classifies a replacement in AUTO mode (%s) before its one-time allow',
               async (_label, verdict, expectedExecuted, expectedWrites) => {
+                pinLegacyLoop();
                 const persistRule = mockHookPermissionUpdates(replacementInput);
                 let denialState: core.AutoModeDenialState = {
                   consecutiveBlock: 0,
@@ -1934,6 +1948,7 @@ describe('Session', () => {
             );
 
             it("resets AUTO recovery from the replacement's fallback once it is approved", async () => {
+              pinLegacyLoop();
               let denialState: core.AutoModeDenialState = {
                 consecutiveBlock: 0,
                 consecutiveUnavailable: 1,
@@ -1972,6 +1987,7 @@ describe('Session', () => {
             it.each([null, false, 0, ''])(
               'rejects an invalid replacement %j without running any input',
               async (updatedInput) => {
+                pinLegacyLoop();
                 vi.mocked(core.firePermissionRequestHook).mockRestore();
                 mockConfig.getMessageBus = vi.fn().mockReturnValue({
                   request: vi.fn(async (request: { eventName: string }) => ({
@@ -2019,6 +2035,7 @@ describe('Session', () => {
             );
 
             it('rejects a replacement that fails validation', async () => {
+              pinLegacyLoop();
               const { tool, executed } = writeTool();
               const build = tool.build.getMockImplementation()!;
               tool.build.mockImplementation((params) => {
@@ -2048,6 +2065,7 @@ describe('Session', () => {
               }
 
               it('when the replacement runs', async () => {
+                pinLegacyLoop();
                 const { executed, released } = releasingWriteTool();
                 await promptWith({ path: '/tmp/a.txt' });
 
@@ -2058,6 +2076,7 @@ describe('Session', () => {
               });
 
               it('when a permission rule denies the replacement', async () => {
+                pinLegacyLoop();
                 mockConfig.getPermissionManager = vi.fn().mockReturnValue({
                   isToolEnabled: vi.fn().mockResolvedValue(true),
                   hasRelevantRules: () => true,
@@ -2077,6 +2096,7 @@ describe('Session', () => {
               });
 
               it('when the call is cancelled while checking the replacement', async () => {
+                pinLegacyLoop();
                 const { executed, released } = releasingWriteTool((params) => ({
                   getDefaultPermission: vi.fn(async () => {
                     if (params['path'] === '/tmp/c.txt') {
@@ -2347,6 +2367,7 @@ describe('Session', () => {
 
       describe('PostToolUse hook', () => {
         it('fires PostToolUse hook after successful tool execution', async () => {
+          pinLegacyLoop();
           const messageBus = {
             request: vi
               .fn()
@@ -2442,6 +2463,7 @@ describe('Session', () => {
         });
 
         it('stops execution when PostToolUse hook returns shouldStop', async () => {
+          pinLegacyLoop();
           const messageBus = {
             request: vi
               .fn()
@@ -2528,6 +2550,7 @@ describe('Session', () => {
 
       describe('Managed Runtime outcome', () => {
         it('fails the turn, reporting no result, when a call outcome is unknown', async () => {
+          pinLegacyLoop();
           mockConfig.getApprovalMode = vi
             .fn()
             .mockReturnValue(ApprovalMode.YOLO);
@@ -2657,6 +2680,7 @@ describe('Session', () => {
         );
 
         it('releases a prepared call the user rejected', async () => {
+          pinLegacyLoop();
           const release = vi.fn().mockResolvedValue(undefined);
           const execute = vi.fn();
           const tool = {
@@ -2782,6 +2806,7 @@ describe('Session', () => {
 
       describe('PostToolUseFailure hook', () => {
         it('fires PostToolUseFailure hook when tool execution fails', async () => {
+          pinLegacyLoop();
           const startExecutionSpanSpy = vi.spyOn(
             core,
             'startToolExecutionSpan',
@@ -3044,6 +3069,7 @@ describe('Session', () => {
         });
 
         it('delivers Pre and failure context when the tool returns an error', async () => {
+          pinLegacyLoop();
           const execute = vi.fn().mockResolvedValue({
             llmContent: 'Error: disk gone',
             returnDisplay: 'disk gone',
@@ -3080,6 +3106,7 @@ describe('Session', () => {
         });
 
         it('delivers Pre and failure context when the tool throws', async () => {
+          pinLegacyLoop();
           const execute = vi.fn().mockRejectedValue(new Error('Tool failed'));
           const { message, response } = await runReadFile(
             contextBus({
@@ -3217,6 +3244,7 @@ describe('Session', () => {
         ] as const)(
           'drops PreToolUse context when the turn is cancelled while notifying %s',
           async (_label, decision, updateStatus, recordedStatus) => {
+            pinLegacyLoop();
             const execute = vi.fn().mockResolvedValue({
               llmContent: 'done',
               returnDisplay: 'done',
@@ -3332,7 +3360,7 @@ describe('Session', () => {
           });
         });
         it('adds the recovery hint to a legacy Stop-hook continuation failure', async () => {
-          mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(false);
+          pinLegacyLoop();
           mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
           mockConfig.hasHooksForEvent = vi
             .fn()
@@ -3831,6 +3859,7 @@ describe('Session', () => {
       it.each([core.ToolNames.AGENT, 'task', core.ToolNames.TOOL_CALL])(
         'starts every %s call of a fan-out concurrently, past the loop-detection threshold',
         async (callName) => {
+          pinLegacyLoop();
           const previousMaxConcurrency =
             process.env['QWEN_CODE_MAX_TOOL_CONCURRENCY'];
           delete process.env['QWEN_CODE_MAX_TOOL_CONCURRENCY'];
@@ -4247,6 +4276,7 @@ describe('Session', () => {
       };
 
       it('prepends plan-mode reminder when approval mode is PLAN (#1151)', async () => {
+        pinLegacyLoop();
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
         const capture = captureFirstTurnMessage();
 
@@ -4400,6 +4430,7 @@ describe('Session', () => {
       }
 
       it('ends the turn after cancelled ask_user_question with the follow-up kept', async () => {
+        pinLegacyLoop();
         mockToolRegistry.getTool.mockReturnValue(
           mockConfirmingTool(core.ToolNames.ASK_USER_QUESTION, vi.fn()),
         );
@@ -4448,6 +4479,7 @@ describe('Session', () => {
       });
 
       it('lets cron stop after cancelled ask_user_question', async () => {
+        pinLegacyLoop();
         const scheduler = {
           size: 1,
           hasPendingWork: true,
@@ -4490,6 +4522,7 @@ describe('Session', () => {
       });
 
       it('ends Stop-hook continuation after cancelled ask_user_question', async () => {
+        pinLegacyLoop();
         const execute = vi.fn();
         mockToolRegistry.getTool.mockReturnValue(
           mockConfirmingTool(core.ToolNames.ASK_USER_QUESTION, execute),
@@ -4562,6 +4595,7 @@ describe('Session', () => {
       });
 
       it('preserves parent cancellation during Stop-hook permission', async () => {
+        pinLegacyLoop();
         const execute = vi.fn();
         mockToolRegistry.getTool.mockReturnValue(
           mockConfirmingTool(core.ToolNames.ASK_USER_QUESTION, execute),
@@ -4648,6 +4682,7 @@ describe('Session', () => {
       });
 
       it('ends background notification processing after cancelled ask_user_question', async () => {
+        pinLegacyLoop();
         const execute = vi.fn();
         mockToolRegistry.getTool.mockReturnValue(
           mockConfirmingTool(core.ToolNames.ASK_USER_QUESTION, execute),
@@ -4706,6 +4741,7 @@ describe('Session', () => {
       });
 
       it('reports cancellation while a background notification awaits permission', async () => {
+        pinLegacyLoop();
         const execute = vi.fn();
         mockToolRegistry.getTool.mockReturnValue(
           mockConfirmingTool(core.ToolNames.ASK_USER_QUESTION, execute),

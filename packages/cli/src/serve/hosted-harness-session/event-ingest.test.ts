@@ -105,6 +105,110 @@ const settled = async (request: ManagedEventIngestRequest) => ({
 });
 
 describe('startHostedEventIngest', () => {
+  it('skips an empty push on start and sends as soon as events commit', async () => {
+    vi.useFakeTimers();
+    try {
+      const origin = 1_000_000;
+      vi.setSystemTime(origin);
+      const { session, events, requests } = fixture(1, [settled]);
+
+      startHostedEventIngest({
+        session,
+        sessionId: 'session-1',
+        epoch: 'epoch_1',
+        promptId: PROMPT,
+        turnId: 'turn_1',
+        afterSequence: 1,
+      });
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(requests).toHaveLength(0);
+
+      events.push(delta(2));
+      await vi.advanceTimersByTimeAsync(250);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        afterSequence: 1,
+        throughSequence: 2,
+      });
+      expect(
+        (requests[0]!.events as Array<{ id: number }>).map((event) => event.id),
+      ).toEqual([2]);
+      expect(session.streams.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('renews the lease after the default 20s interval when no events arrive', async () => {
+    vi.useFakeTimers();
+    try {
+      const origin = 1_000_000;
+      vi.setSystemTime(origin);
+      const times: number[] = [];
+      const { session, requests } = fixture(1, [
+        async (request) => {
+          times.push(Date.now() - origin);
+          return {
+            cursor: request.throughSequence,
+            leaseRenewAfterMillis: 15_000,
+            terminal: false,
+          };
+        },
+        async (request) => {
+          times.push(Date.now() - origin);
+          return settled(request);
+        },
+      ]);
+
+      startHostedEventIngest({
+        session,
+        sessionId: 'session-1',
+        epoch: 'epoch_1',
+        promptId: PROMPT,
+        turnId: 'turn_1',
+        afterSequence: 1,
+      });
+
+      await vi.advanceTimersByTimeAsync(19_750);
+      expect(requests).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        afterSequence: 1,
+        throughSequence: 1,
+        events: [],
+      });
+      expect(requests[0]!.end).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(14_750);
+      expect(requests).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(times).toEqual([20_000, 35_000]);
+      expect(session.streams.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still sends recovery-blocked immediately on start when no new events exist', async () => {
+    const { session, requests, start } = fixture(1, []);
+    session.active = undefined;
+    session.blocked = true;
+    start(1);
+
+    await vi.waitFor(() => expect(session.streams.size).toBe(0));
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      afterSequence: 1,
+      throughSequence: 1,
+      events: [],
+      end: 'recovery_blocked',
+    });
+  });
+
   it('pushes the envelopes after the admission cursor and stops once the Turn settles', async () => {
     const { session, requests, start } = fixture(3, [settled]);
     start(1);
