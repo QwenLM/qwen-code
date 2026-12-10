@@ -3,8 +3,8 @@
 [English](2026-12-10-worktree-retention-and-session-reclaim.md) | [简体中文](2026-12-10-worktree-retention-and-session-reclaim.zh-CN.md)
 
 - **日期：** 2026-12-10
-- **状态：** 切片 1 实施中（`Fixes #18489`）；切片 2 与切片 3 规划为后续独立 PR
-- **关联：** `#18489`、`#17237`、`2026-11-14-web-shell-codex-worktree-parity.zh-CN.md`、`2026-11-17-worktree-retention-snapshots.zh-CN.md`、`2026-11-21-web-shell-worktree-retention-restore.zh-CN.md`
+- **状态：** 切片 1（`#19834`，`Fixes #18489`）与切片 2（归档释放 worktree、PR/归档分层淘汰排序、多工作区共享仓库协调）已实施；切片 3 独立推进
+- **关联：** `#18489`、`#17237`、`#19834`、`2026-11-14-web-shell-codex-worktree-parity.zh-CN.md`、`2026-11-17-worktree-retention-snapshots.zh-CN.md`、`2026-11-21-web-shell-worktree-retention-restore.zh-CN.md`
 
 ## 1. 问题背景
 
@@ -97,17 +97,63 @@
    - 清理 `mtimeMs` 超过 `30 天`（`DEFAULT_SNAPSHOT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000`）的快照对或残缺孤儿文件。
    - 强制每工作区 `1 GiB` 总容量上限（`DEFAULT_SNAPSHOT_MAX_TOTAL_BYTES = 1024 * 1024 * 1024`），超限时按最旧 `mtimeMs` 依次淘汰（优先未引用孤儿快照，其次已归档会话，最后最旧活跃会话）直至回到预算内。
 
+## 3.5 技术方案（切片 2）
+
+### 3.5.1 归档触发 worktree 回收与活跃配额解耦
+
+- **归档池与活跃池解耦（`worktree-retention-priority.ts`）：**
+  - 当 `worktree.maxRetained > 0` 时，`selectWorktreeEvictionOrder` 将通过全部安全校验的候选拆分为 `archived`（`chats/archive/`）与 `active`（`chats/`）两个池子，不再让已归档会话占用 `active` 会话的 `maxRetained` 名额。
+  - 所有通过所有权、活跃桥接、退役围栏、pin、cron 绑定、嵌套工作区、外部活进程及退避校验的 `archived` 候选，均优先于超额 `active` 候选（按最旧优先、规范路径决胜）通过既有 snapshot-then-delete 路径回收（复用 v3 增量快照，干净目录仅 ~74 字节）。
+  - 取消归档时，`unarchiveDaemonSessions` 会将 `.worktree.json` 与快照对一并搬回 `chats/`，用户仍可通过 `restoreWorktreeFromSessionSnapshot` 无损重建工作树。
+  - 当 `worktree.maxRetained === 0` 时，自动保留对活跃与已归档会话一律继续保持完全关闭。
+- **归档后异步唤醒共享调度器（`worktree-retention-scheduler.ts`、`session-archive.ts`）：**
+  - 共享调度器暴露 `triggerWorktreeRetentionSweep(registry)`（以及内部按 `coordinator` 关联的 `triggerWorktreeRetentionSweepForCoordinator(coordinator)`）；若已有周期在途，触发时置 `rerunRequested = true`，在当前周期结束后立即合并执行一轮跟进清扫。
+  - `archiveDaemonSessions` 在释放全部归档锁与 worktree 锁之后，只要本次新归档的会话中至少有一条带有 worktree sidecar（`!areWorktreeSidecarsAbsent(service, sessionId)`），即异步唤醒共享调度器（显式传入 `workspaceRegistry` 时优先按 registry 触发，否则在 Daemon 模式下自动按 `coordinator` 关联触发；当 `coordinatorLockHeld === true` 时通过 `setImmediate().unref()` 延后到外层锁退出后触发）。
+  - 归档不含 worktree 的普通会话，或未启动保留调度器直接调用 `archiveDaemonSessions` 时均为严格 no-op，完整保持 `session-archive.test.ts` 既有契约并避免锁序反转。
+
+### 3.5.2 活跃池智能淘汰优先级（终态且干净 PR 优先出列）
+
+- 在 `active` 候选池中（`worktree-retention-priority.ts`）：
+  - 当 `active.length <= limit` 时，不淘汰任何活跃会话，且不读取 `.pr.json` 也不调用 `worktreeHasWork`（零额外磁盘与 git 开销）。
+  - 仅当 `active.length > limit` 时，`selectWorktreeEvictionOrder` 才通过 `readSessionPrsDetailed` 只读检查 `<sessionId>.pr.json`（fail-open：缺失、畸形或不可读一律当作无 PR 信息，绝不中断清扫）。
+  - 活跃候选仅在**同时满足**以下两项条件时降入较低保留层级（`0`，优先于进行中活跃层级 `1` 被淘汰出超限名额）：
+    1. 至少绑定 1 条 PR（`prs.length > 0`），且**所有**关联 PR 均处于终态（`merged` 或 `closed`）；
+    2. 工作区干净（`!(await worktreeHasWork(plan.lockKey, undefined, { worktreeRoot: plan.worktreeRoot }))`；检测抛错时 fail-closed 视为有工作，保留在层级 `1`）。
+  - 无 PR、存在任一 `open` 或状态未知 PR、或存在未提交改动的工作区均保持在标准活跃层级 `1`，严格延续原有 recency + 规范路径决胜排序。
+
+### 3.5.3 多工作区共享仓库的统一协调清扫
+
+- **单工作区直调与共享调度器协调的明确边界（`worktree-retention-shared-root.ts`、`worktree-retention-scheduler.ts`）：**
+  - 不经共享调度器协调、直接单工作区调用 `sweepWorktreeRetentionOnce(runtime, registry, coordinator)` 时，保持原有单工作区保守 fail-closed 语义（只要 `holders.length !== 1` 一律返回 `management root is shared`，完整保留 `refuses a shared root when the other limit is 0/1` 等既有安全契约）。
+  - 在共享保留调度器（`startWorktreeRetention`）中，同属一个 `repoTop` 的已注册工作区按 `repoTop` 连续分组并在同一份新鲜 scope 快照下全局串行清扫（`concurrency = 1`）。
+  - 共享同一管理根（`holders.length > 1` 且指向同一规范 `scope.root`）**仅当以下全部 fail-closed 前提同时成立**才准入协调清扫：
+    1. 同 `repoTop` 下的全部兄弟工作区均为 `active`（不存在 `draining`、`transitioning` 或 `blocked` 兄弟）、`trusted === true`、配置合法（`settingsError === undefined`）且具备有效已认证的 `root`。
+    2. 共享同一 `scope.root` 的全部持有者均满足 `limit > 0`（任一兄弟配置 `maxRetained === 0` 即否决该共享根）且均已在共享调度器中注册且未停止。
+    3. 同 `repoTop` 下全部兄弟工作区的规范 `active` 与 `archived` `chats/` 存储目录两两互不重叠（`hasDistinctWorkspaceChatsDirs`）。
+    4. 同仓各工作区若配置了互不重叠的自定义 `worktree.root`，在满足仓级信任/状态/配置不变量的前提下仍各自按独享根独立清扫。
+  - **跨工作区所有权与存活围栏：**
+    - 每个参与协调的工作区仍按自身 `workspaceCwd` 归属维护各自的 `maxRetained` 配额，绝不越权淘汰兄弟工作区的会话。
+    - `collectEligible` 一次性建立覆盖本工作区与同仓全部兄弟 `chats/` + `chats/archive/` 的合并 `O(S_total)` `WorktreeSidecarIndex`，并跨同仓全部兄弟检查活跃桥接、退役围栏、pin 与 cron 绑定（每个兄弟均在 `runWithWorkspaceRuntimeStorage(sibling.runtime, ...)` 内隔离读取）。
+    - `verifyWorktreeCleanupOwnership` 与 `assertNoConflictingWorktreeOwners` 支持 `additionalSidecarDirs`：任一兄弟工作区中指向同一 checkout 的 sidecar（包括带 `supersededBy` 的 tombstone，因为 reset 绝不跨工作区移交所有权）或任一不可读/畸形兄弟 `.worktree.json` 均 fail-closed 保留 checkout。
+    - 物理删除前（`beforePhysicalRemoval`）重新执行全局 scope 发现，通过 `verifyCoordinatedSharedRootUnchanged` 校验同仓兄弟与共享根持有者集合（runtime 实例身份、信任态、配置、`limit > 0`、独立 `chats/` 目录及调度器活跃注册态）毫发未变，并执行无索引的新鲜磁盘全扫 `verifyWorktreeCleanupOwnership` 及新鲜跨兄弟 live/pin/cron 复核；任何漂移立即中止删除并按既有冲突/无冲突快照规则收尾。
+
 ## 4. 约束、风险与缓解
 
-| 风险                                                                                      | 缓解措施                                                                                                                                                                              |
-| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 降级到旧版二进制后遇到 v3 增量快照                                                        | Schema 版本升至 `3`，旧版本显式拒绝未知版本而非误校验；新版本同时支持 v2 与 v3。                                                                                                      |
-| 增量快照依赖的 detached 提交被 `git gc` 回收                                              | 删 checkout 前为不可达 detached `headCommit` 写入 `refs/qwen-worktree-snapshots/<sessionId>` 锚点，删会话/修剪快照时同步移除。                                                        |
-| 强制 `git add -f` 的忽略文件（如 `dist/forced.txt`）恢复后重新被忽略                      | 增量校验除 `git status` 外，还会直接按磁盘核对 `known.files` 与 `known.directories` 内全部路径。                                                                                      |
-| 快照修剪误删刚创建的孤儿文件或进行中抓包                                                  | 以文件 `mtimeMs`（非文件名时间戳）结合 10 分钟安全宽限窗过滤，保护测试夹具与并发抓包。                                                                                                |
-| `ts-file-size-ratchet` 对 `gitWorktreeService.ts`（`6079`）与 `server.ts`（`5001`）的上限 | 可再生路径判定独立成 `worktree-disposable-paths.ts`，共享调度封装在 `worktree-retention.ts`，确保 `gitWorktreeService.ts <= 6079`、`server.ts <= 5001`、`sessionService.ts <= 7548`。 |
+| 风险                                                                                            | 缓解措施                                                                                                                                                                                               |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 降级到旧版二进制后遇到 v3 增量快照                                                              | Schema 版本升至 `3`，旧版本显式拒绝未知版本而非误校验；新版本同时支持 v2 与 v3。                                                                                                                       |
+| 增量快照依赖的 detached 提交被 `git gc` 回收                                                    | 删 checkout 前为不可达 detached `headCommit` 写入 `refs/qwen-worktree-snapshots/<sessionId>` 锚点，删会话/修剪快照时同步移除。                                                                         |
+| 强制 `git add -f` 的忽略文件（如 `dist/forced.txt`）恢复后重新被忽略                            | 增量校验除 `git status` 外，还会直接按磁盘核对 `known.files` 与 `known.directories` 内全部路径。                                                                                                       |
+| 快照修剪误删刚创建的孤儿文件或进行中抓包                                                        | 以文件 `mtimeMs`（非文件名时间戳）结合 10 分钟安全宽限窗过滤，保护测试夹具与并发抓包。                                                                                                                 |
+| `ts-file-size-ratchet` 对 `gitWorktreeService.ts`（`6079`）与 `server.ts`（`5001`）的上限       | 可再生路径判定独立成 `worktree-disposable-paths.ts`，共享调度封装在 `worktree-retention.ts`，确保 `gitWorktreeService.ts <= 6079`、`server.ts <= 5001`、`sessionService.ts <= 7548`。                  |
+| 归档触发回收与 `SessionArchiveCoordinator` / worktree 锁产生锁序死锁（切片 2）                  | 仅在 `archiveDaemonSessions` 释放全部归档锁与 worktree 锁后异步唤醒共享调度器（`coordinatorLockHeld` 时以 `setImmediate` 延后），完全复用调度器既有 `worktree -> coordinator` 锁序。                   |
+| 损坏 `.pr.json` 或含未提交改动的已合并 PR 破坏活跃池淘汰（切片 2）                              | `.pr.json` 读取 fail-open（畸形/不可读视为无 PR），`worktreeHasWork` 检测 fail-closed（报错或脏区保留在标准活跃层级 `1`），且仅在 `active.length > limit` 时触发。                                     |
+| 协调共享根清扫期间发生兄弟退出、opt-out 或跨区所有权竞态（切片 2）                              | 要求同根全部持有者以 `limit > 0` 注册在共享调度器、同仓全兄弟 `active`/`trusted`/配置合法且 `chats/` 互不重叠，结合合并预检与加锁新鲜全盘复核以及 `verifyCoordinatedSharedRootUnchanged`。             |
+| `ts-file-size-ratchet` 对 `worktree-retention.ts` 与 `session-archive.ts` 1500 行上限（切片 2） | 将切片 2 核心逻辑抽离至 `worktree-retention-priority.ts` 与 `worktree-retention-shared-root.ts`，确保 `worktree-retention.ts` 与 `session-archive.ts` 均低于 `1500` 行，且不修改 `routes/session.ts`。 |
 
 ## 5. 验证计划与验收标准
+
+### 5.1 切片 1 验证
 
 1. **Core 单元测试（`packages/core`）：**
    - 既有 `worktree-snapshot-service.test.ts` 与 `worktreeCleanup.test.ts` 全部通过（涵盖 v2 兼容、硬链接、软链接、tracked 删除、强制加入忽略文件、空目录、保护路径变体、A/B/A 竞态检测与解压缩比例限制）。
@@ -127,3 +173,16 @@
    - `npm run build && npm run typecheck` 通过。
    - `scripts/tests/ts-file-size-ratchet.test.js` 通过。
    - 在真实 2.1 万文件 worktree 上实测对比干净/小脏快照的耗时与体积数量级下降。
+
+### 5.2 切片 2 验证
+
+1. **归档解耦与 PR 优先级单元测试（`worktree-retention-priority.test.ts`）：**
+   - 已归档会话不再占用 `maxRetained` 活跃名额并优先于超额活跃会话回收（即使归档会话时间戳最新或总会话数远低于 `maxRetained`），同时 `maxRetained === 0`、pin 与 cron 绑定仍继续保护已归档 checkout。
+   - `archiveDaemonSessions` 归档含 worktree 的会话后异步唤醒共享调度器，在 `chats/archive/` 落盘 v3 快照并释放 checkout，且经 `unarchiveDaemonSessions` → `restoreWorktreeFromSessionSnapshot` 完整逐字节还原脏改动；归档非 worktree 会话不唤醒调度器；在途周期内到达的触发请求自动合并为紧随其后的重跑。
+   - 活跃池超限时，所有关联 PR 均为 `merged`/`closed` 且工作区干净的活跃会话优先于更早的进行中会话出列；脏工作区、混合 `merged`+`open` PR、未知状态 PR、畸形/不可读 `.pr.json` 以及未超限会话均保持受保护，且同层级同时间戳的规范路径决胜顺序不变。
+2. **多工作区共享仓库协调单元测试（`worktree-retention-shared-root.test.ts`）：**
+   - 同一 monorepo 下两个 `active` + `trusted` 子目录工作区共用默认 `.qwen/worktrees` 时，经共享调度器按各自正整数 `maxRetained` 配额串行协调回收；而未纳入协调的单工作区直调及仅部分注册的场景仍 fail-closed 返回 `management root is shared`。
+   - 全部 fail-closed 安全围栏在协调模式下均有效：兄弟 `maxRetained = 0`、`untrusted`、`draining`/`transitioning`/`blocked`、兄弟配置畸形、软链共享 `chats/` 存储目录、跨区竞争 sidecar / 跨区 tombstone / 损坏兄弟 sidecar、跨区 live / pin / cron 占用、checkout 内嵌套已注册工作区，以及抓包中途兄弟停服 / 写入竞争 sidecar / 新注册同仓兄弟工作区。
+3. **回归与全仓门禁：**
+   - 既有保留、调度器、恢复、孤儿清理、自定义 root、工作区服务及会话归档全部测试套件保持全绿，零安全契约削弱。
+   - `npm run build && npm run typecheck`、ESLint、Prettier 及 `node scripts/ts-file-size-ratchet.mjs`（所有改动/新增文件 0 违规）全部通过。
