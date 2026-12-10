@@ -2193,9 +2193,14 @@ describe('RestartRecoveryCache', () => {
     await scan(day);
     await scan(7 * day);
     await scan(7 * day); // backoff armed
-    // Pin the arming itself: a readable fixture would be listed here instead,
-    // which would let the final widen pass without any deadline at all.
+    // Pin both the torn fixture and the armed backoff: a readable fixture would
+    // be listed here, and a disarmed backoff would re-open the ledger.
+    const openSpy = vi.spyOn(fs.promises, 'open');
     expect(await scan(7 * day)).toEqual([]);
+    expect(
+      openSpy.mock.calls.some(([target]) => String(target) === ledgerPath),
+    ).toBe(false);
+    openSpy.mockRestore();
 
     // Repair the file but restore its mtime, so only size/ctime differ. The
     // reinstall below does not read it (out of window), so the carry loop's
@@ -2255,11 +2260,12 @@ describe('RestartRecoveryCache', () => {
 
     await scan();
     await scan(); // backoff armed, file untouched
-    // Both arming reads must have gone through the mocked open and thrown;
-    // without this the rest of the test also passes with nothing armed.
+    // Both arming reads must have gone through the mocked open and thrown, and
+    // an immediate in-backoff scan must not reopen the ledger.
     expect(failures).toBe(2);
     expect(realReads).toBe(0);
     expect(await scan()).toEqual([]);
+    expect(realReads).toBe(0);
 
     // Past both the TTL and the backoff: the reinstall reads it successfully.
     virtualNow += 6_000;
@@ -2315,9 +2321,11 @@ describe('RestartRecoveryCache', () => {
 
     await scan();
     await scan();
-    // A settled ledger lists nothing whether or not the backoff was armed, so
-    // only the injected failures pin the arming here.
+    // Both arming reads must have gone through the mocked open and thrown, and
+    // an immediate in-backoff scan must not reopen the settled ledger either.
     expect(failures).toBe(2);
+    expect(realReads).toBe(0);
+    expect(await scan()).toEqual([]);
     expect(realReads).toBe(0);
 
     // The reinstall heals the ledger into a settled verdict, which is still
@@ -2328,7 +2336,7 @@ describe('RestartRecoveryCache', () => {
 
     // A kind-narrowed guard would carry the stale deadline here and re-open
     // this unchanged, already-read settled ledger on the next request.
-    await scan();
+    expect(await scan()).toEqual([]);
     expect(realReads).toBe(1);
   });
 });
