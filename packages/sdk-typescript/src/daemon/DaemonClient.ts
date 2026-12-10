@@ -20,7 +20,11 @@ import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channe
 import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
 import { DaemonEtagCache } from './etag-cache.js';
-import { isDaemonSessionPrInfo } from './session-pr.js';
+import {
+  isDaemonSessionPrInfo,
+  refreshWorkspaceSessionPr as refreshPr,
+  updateWorkspaceSessionMetadata,
+} from './session-pr.js';
 import {
   channelEventsQuerySuffix,
   sessionListPageSuffix,
@@ -148,7 +152,6 @@ import type {
   DaemonSessionOrganizationResult,
   DaemonSessionOrganizationUpdate,
   DaemonSessionSummary,
-  DaemonSessionPrInfo,
   DaemonSessionSupportedCommandsStatus,
   DaemonSessionStatsStatus,
   DaemonUsageDashboard,
@@ -8739,12 +8742,7 @@ export class DaemonClient {
    */
   async updateSessionMetadata(
     sessionId: string,
-    metadata: {
-      displayName?: string;
-      /** Best-effort initial title for a session without a custom title. */
-      initialDisplayName?: string;
-      pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
-    },
+    metadata: import('./session-pr.js').SessionMetadataInput,
     clientId?: string,
   ): Promise<SessionMetadataResult> {
     return await this.fetchWithTimeout(
@@ -10284,18 +10282,20 @@ export class WorkspaceDaemonClient {
 
   updateSessionMetadata(
     sessionId: string,
-    metadata: {
-      displayName?: string;
-      pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
-    },
+    metadata: import('./session-pr.js').SessionMetadataInput,
     clientId?: string,
   ): Promise<SessionMetadataResult> {
-    return this.client.workspaceJsonRequest<SessionMetadataResult>(
+    return updateWorkspaceSessionMetadata(
+      this.client,
       this.workspaceSelector,
-      `/session/${urlEncode(sessionId)}/metadata`,
-      'PATCH /workspaces/:workspace/session/:id/metadata',
-      { method: 'PATCH', body: metadata, clientId, mode: 'rest' },
+      sessionId,
+      metadata,
+      clientId,
     );
+  }
+
+  refreshSessionPr(...args: [sessionId: string, prNumber: number]) {
+    return refreshPr(this.client, this.workspaceSelector, ...args);
   }
 
   listSessionGroups(): Promise<DaemonSessionGroupCatalog> {
