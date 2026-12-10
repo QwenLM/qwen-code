@@ -1326,7 +1326,7 @@ Response (200) — success:
 - `shadowedSettings: true` — a settings-defined server with the same name exists; the runtime entry now shadows it. The settings entry is untouched and re-emerges if the runtime entry is later removed.
 - `toolCount` — number of tools discovered on the newly connected server.
 
-Response (200) — soft refuse (budget warning mode):
+Response (200) — soft skip (not connected):
 
 ```json
 {
@@ -1336,7 +1336,11 @@ Response (200) — soft refuse (budget warning mode):
 }
 ```
 
-Returned when `--mcp-budget-mode=warn` and adding the server would exceed the configured `--mcp-client-budget`. The server is NOT connected. Callers should surface the budget pressure to the user.
+The server was NOT connected. Possible `reason` values:
+
+- `"budget_warning_only"` — `--mcp-budget-mode=warn` and adding the server would exceed `--mcp-client-budget`; callers should surface the budget pressure to the user.
+- `"runtime_name_conflict"` — an `ifAbsent` add encountered an existing runtime entry with a different config fingerprint.
+- `"not_present"` — the add lost a concurrent race to remove, disable, or shutdown before committing; nothing was connected and it is safe to retry.
 
 Errors:
 

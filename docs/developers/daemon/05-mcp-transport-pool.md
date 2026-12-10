@@ -227,7 +227,7 @@ sequenceDiagram
 - `drainDelayMs` (default 30s) is reset to cancellation on attach.
 - `maxIdleMs` (default 5 min) is **never** reset by attach/detach — it starts ticking at the FIRST idle and only stops when the entry actually closes or attaches before the deadline. Defense against thrashing clients.
 - `nextIndexByName` is monotonic. Old entries keep their assigned index even after newer ones appear, so dashboards reading `entryIndex` do not reshuffle.
-- Spawn failure releases the budget slot when no sibling entry, in-flight spawn, or SDK holder remains. This includes an `already_held` spawn if its original holder exited during the spawn.
+- Spawn failure releases the budget slot when no _active_ same-name holder (`hasActiveNameHolder`) or SDK holder remains; a draining `refs: 0` sibling does not retain the slot here (unlike the entry `closed`/eviction path, which checks `hasNameSibling`). This includes an `already_held` spawn if its original holder exited during the spawn.
 
 ## Dependencies
 

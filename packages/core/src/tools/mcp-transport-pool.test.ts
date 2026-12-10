@@ -666,7 +666,7 @@ describe('McpTransportPool', () => {
       'does not attach a superseded %s acquire',
       async (mode) => {
         const client = mockMcpSuccess();
-        const budget = mode === 'pooled' ? enforceBudget(1) : undefined;
+        const budget = enforceBudget(1);
         const pool = mkPool({
           pooledTransports: mode === 'pooled' ? pooled('stdio') : pooled(),
           drainDelayMs: 100,
@@ -693,10 +693,12 @@ describe('McpTransportPool', () => {
         expect(spies.registerTool).not.toHaveBeenCalled();
         expect(spies.registerPrompt).not.toHaveBeenCalled();
         expect(spies.registerResource).not.toHaveBeenCalled();
-        if (budget) {
+        if (mode === 'pooled') {
           expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(0);
           expect(budget.getReservedSlots()).toEqual(['srv']);
           await vi.advanceTimersByTimeAsync(100);
+          expect(budget.getReservedSlots()).toEqual([]);
+        } else {
           expect(budget.getReservedSlots()).toEqual([]);
         }
         expect(pool.getSnapshot().byName['srv']).toBeUndefined();

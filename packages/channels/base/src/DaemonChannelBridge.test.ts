@@ -1424,7 +1424,15 @@ describe('DaemonChannelBridge', () => {
           await bridge.loadSession('session-1', '/repo');
           expect(host.register).toHaveBeenCalledTimes(2);
           expect(host.unregister).toHaveBeenCalledOnce();
-          if (nextAction === 'failed re-enable') {
+          if (nextAction === 're-enable') {
+            bridge.registerChannelLoopToolHandler({
+              create: vi.fn(async () => ({ text: 'created' })),
+              list: vi.fn(async () => ({ text: 'listed' })),
+              cancel: vi.fn(async () => ({ text: 'cancelled' })),
+            });
+            await internals.channelLoopMcpOperations.get('session-1');
+            expect(host.register).toHaveBeenCalledTimes(2);
+          } else if (nextAction === 'failed re-enable') {
             thirdSession.prompt.mockImplementation(async () => {
               thirdEvents.push(turnCompleteEvent());
               return { stopReason: 'end_turn' };

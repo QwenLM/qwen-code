@@ -39795,7 +39795,39 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     },
   );
 
-  it.each(['ineffective', 'safe mode', 'bare mode'])(
+  it('ignores stored wildcard exclusions when enabling channel_loop (ineffective)', async () => {
+    const setValue = vi.fn();
+    vi.mocked(loadSettings).mockReturnValue({
+      forScope: (scope: SettingScope) => ({
+        settings:
+          scope === SettingScope.User ? { mcp: { excluded: ['*'] } } : {},
+      }),
+      setValue,
+    } as unknown as LoadedSettings);
+    Object.assign(mockConfig, {
+      getMcpServers: () => ({ channel_loop: { command: 'node' } }),
+      hasNonFirstPartyMcpServerConfig: () => true,
+      getExcludedMcpServers: () => [],
+      isSafeMode: () => false,
+      getBareMode: () => false,
+      getToolRegistry: () => ({ discoverToolsForServer: vi.fn() }),
+    });
+    const { agent, agentPromise } = await getAgent();
+    try {
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+          serverName: 'channel_loop',
+          action: 'enable',
+        }),
+      ).resolves.toMatchObject({ ok: true, changed: false });
+      expect(setValue).not.toHaveBeenCalled();
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it.each(['safe mode', 'bare mode'])(
     'ignores stored wildcard exclusions when enabling channel_loop (%s)',
     async (mode) => {
       const setValue = vi.fn();
@@ -39809,7 +39841,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       Object.assign(mockConfig, {
         getMcpServers: () => ({ channel_loop: { command: 'node' } }),
         hasNonFirstPartyMcpServerConfig: () => true,
-        getExcludedMcpServers: () => [],
+        getExcludedMcpServers: undefined,
         isSafeMode: () => mode === 'safe mode',
         getBareMode: () => mode === 'bare mode',
         getToolRegistry: () => ({ discoverToolsForServer: vi.fn() }),
@@ -39822,6 +39854,49 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
             action: 'enable',
           }),
         ).resolves.toMatchObject({ ok: true, changed: false });
+        expect(setValue).not.toHaveBeenCalled();
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
+  it.each(['safe mode', 'bare mode'])(
+    'attributes active runtime exclusions to Runtime instead of stored settings in %s',
+    async (mode) => {
+      const setValue = vi.fn();
+      vi.mocked(loadSettings).mockReturnValue({
+        forScope: (scope: SettingScope) => ({
+          settings:
+            scope === SettingScope.User ? { mcp: { excluded: ['*'] } } : {},
+        }),
+        setValue,
+      } as unknown as LoadedSettings);
+      Object.assign(mockConfig, {
+        getMcpServers: () => ({ channel_loop: { command: 'node' } }),
+        hasNonFirstPartyMcpServerConfig: () => true,
+        getExcludedMcpServers: () => ['*'],
+        isSafeMode: () => mode === 'safe mode',
+        getBareMode: () => mode === 'bare mode',
+        getToolRegistry: () => ({ discoverToolsForServer: vi.fn() }),
+      });
+      const { agent, agentPromise } = await getAgent();
+      try {
+        await expect(
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+            serverName: 'channel_loop',
+            action: 'enable',
+          }),
+        ).rejects.toMatchObject({
+          code: -32009,
+          data: {
+            errorKind: 'mcp_excluded_by_pattern',
+            patterns: ['*'],
+            scopes: ['Runtime'],
+            serverName: 'channel_loop',
+          },
+        });
         expect(setValue).not.toHaveBeenCalled();
       } finally {
         mockConnectionState.resolve();

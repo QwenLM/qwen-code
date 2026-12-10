@@ -704,9 +704,16 @@ describe('AcpBridge', () => {
         prompt: vi.fn().mockResolvedValue({ stopReason: 'end_turn' }),
       };
       bridge.channelLoopMcpServer = {};
+      const notice = vi.fn();
+      bridge.on('turnNotice', notice);
       const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      const expectedWarning =
+        'Warning: Channel loop tools are unavailable for this session (failed: conflicts with a configured MCP server (rollback failed)).';
       try {
         await bridge.newSession('/tmp');
+        expect(bridge.pendingChannelLoopMcpNoticeBySession.get('s-1')).toBe(
+          expectedWarning,
+        );
         expect(stderr).toHaveBeenCalledWith(
           expect.stringContaining('rollback unavailable'),
         );
@@ -718,7 +725,13 @@ describe('AcpBridge', () => {
             cancel: vi.fn(),
           });
         } else if (action === 'prompt') {
-          await bridge.prompt('s-1', 'hello');
+          await expect(bridge.prompt('s-1', 'hello')).resolves.toBe(
+            expectedWarning,
+          );
+          expect(notice).toHaveBeenCalledExactlyOnceWith(
+            's-1',
+            expectedWarning,
+          );
         } else {
           await bridge.discardSession('s-1');
         }
