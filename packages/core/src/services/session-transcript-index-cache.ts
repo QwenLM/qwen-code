@@ -54,6 +54,19 @@ export interface PersistedTranscriptFileIdentity {
   ino: number;
 }
 
+export function makeTranscriptSnapshotCacheKey(
+  filePath: string,
+  fileIdentity: PersistedTranscriptFileIdentity,
+  snapshotSize: number,
+  lastUpdated: string,
+): string {
+  // `lastUpdated` (file mtime) is part of the key so an in-place rewrite that
+  // preserves the inode AND byte length (e.g. `rsync --inplace`, a redaction
+  // pass) still invalidates cached snapshot entries instead of serving stale
+  // byte offsets that now point at different records.
+  return `${filePath}:${fileIdentity.dev}:${fileIdentity.ino}:${snapshotSize}:${lastUpdated}`;
+}
+
 export interface PersistedRecordSegment {
   offset: number;
   length: number;
