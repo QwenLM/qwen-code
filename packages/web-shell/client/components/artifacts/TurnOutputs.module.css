@@ -1,5 +1,5 @@
 .root {
-  margin: 8px 0 12px;
+  margin: 24px 0 12px;
   display: grid;
   gap: 8px;
 }
@@ -164,7 +164,7 @@
   gap: 10px;
   align-items: center;
   padding: 7px 14px;
-  text-align: left;
+  text-align: start;
 }
 
 .fileRow:hover {

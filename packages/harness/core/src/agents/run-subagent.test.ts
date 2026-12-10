@@ -355,7 +355,7 @@ describe('runSubagent', () => {
     );
 
     expect(mockQueryCalls[0]).toMatchObject({
-      isWorkflowAgent: {
+      workflowTelemetry: {
         workflowRunId: 'wf_run',
         workflowExecutionId: 'wf-execution',
         workflowAgentIndex: 2,

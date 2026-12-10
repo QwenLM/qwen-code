@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import process from 'node:process';
 import eslint from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import reactPlugin from 'eslint-plugin-react';
 import reactHooks from 'eslint-plugin-react-hooks';
 import prettierConfig from 'eslint-config-prettier';
 import importPlugin from 'eslint-plugin-import';
+import oxlint from 'eslint-plugin-oxlint';
 import vitest from '@vitest/eslint-plugin';
 import globals from 'globals';
 import checkFile from 'eslint-plugin-check-file';
@@ -52,6 +54,40 @@ const extraneousDependencyOptions = {
   peerDependencies: true,
 };
 
+const oxlintConfigs = oxlint.buildFromOxlintConfigFile(
+  `${import.meta.dirname}/.oxlintrc.json`,
+);
+const oxlintDelegatedRules = new Set(
+  oxlintConfigs.flatMap((config) =>
+    Object.entries(config.rules ?? {})
+      .filter(([, value]) => value === 'off' || value === 0)
+      .map(([rule]) => rule),
+  ),
+);
+const UNUSED_DISABLE_DIRECTIVE_RE =
+  /^Unused eslint-disable directive \(no problems were reported from (.+)\)\.$/;
+
+function isDelegatedUnusedDisableDirective(message) {
+  if (message.ruleId !== null) return false;
+  const match = UNUSED_DISABLE_DIRECTIVE_RE.exec(message.message);
+  if (!match) return false;
+  const rules = [...match[1].matchAll(/'([^']+)'/g)].map(([, name]) => name);
+  return (
+    rules.length > 0 && rules.every((rule) => oxlintDelegatedRules.has(rule))
+  );
+}
+
+const filterDelegatedUnusedDisablesProcessor = {
+  preprocess: (text) => [text],
+  postprocess: ([messages]) =>
+    messages.filter((message) => !isDelegatedUnusedDisableDirective(message)),
+  supportsAutofix: true,
+};
+
+// The previous glob matcher also treated backslashes as separators on Windows.
+const servePathSeparator =
+  process.platform === 'win32' ? String.raw`[/\\]` : '/';
+
 export default tseslint.config(
   {
     // Global ignores
@@ -86,6 +122,7 @@ export default tseslint.config(
       'packages/cua-driver/**', // vendored trycua/cua driver (Rust + scripts); not qwen-code TS
       'packages/mobile-mcp/**', // vendored mobile-next/mobile-mcp; has own eslint config
       'packages/harness/**', // synced from the Harness repository by its scripts/sync-to-qwen-code.mjs
+      'scripts/lib/vendor/**', // vendored single-file CommonMark parser for dependency-free CI scripts
     ],
   },
   eslint.configs.recommended,
@@ -102,8 +139,18 @@ export default tseslint.config(
     },
   },
   {
+    // Keep unused eslint-disable directive enforcement active for every rule
+    // still owned by ESLint; filter out only unused-directive warnings whose
+    // rules are delegated to Oxlint via `oxlintConfigs`.
+    processor: filterDelegatedUnusedDisablesProcessor,
+  },
+  {
     // Import specific config
-    files: ['packages/cli/src/**/*.{ts,tsx}'], // Target only TS/TSX in the cli package
+    // Target only TS/TSX in the cli and serve packages
+    files: [
+      'packages/cli/src/**/*.{ts,tsx}',
+      'packages/serve/src/**/*.{ts,tsx}',
+    ],
     plugins: {
       import: importPlugin,
     },
@@ -131,7 +178,15 @@ export default tseslint.config(
         {
           patterns: [
             {
-              group: ['**/serve', '**/serve/**'],
+              // A `serve` path segment anywhere, except under the serve
+              // package's support/ directory: a module that serve needs moves
+              // there from the CLI and leaves a re-export at its old path,
+              // which for an acp-integration module is in this directory
+              // (#19476). A gitignore-style `!` negation cannot do this,
+              // because `**/serve` already excludes the parent directory.
+              // The dev loader resolves parent segments with either kind of
+              // separator and also decodes percent-encoded dots.
+              regex: String.raw`^(?!@qwen-code/serve/support/(?!(?:.*[/\\])?(?:\.|%2e){2}(?:[/\\]|$)))(?:.*${servePathSeparator})?serve(?:${servePathSeparator}.*)?$`,
               message:
                 'acp-integration must not import serve/ internals. Put shared, lifecycle-free logic in packages/cli/src/runtime/ instead (#8084).',
             },
@@ -311,7 +366,10 @@ export default tseslint.config(
     // where most cli test time goes (#10908). Type-only imports are erased
     // and stay allowed. Files that predate this rule are listed in
     // eslint.legacy-core-barrel-imports.mjs; drop an entry when migrating it.
-    files: ['packages/cli/src/**/*.{ts,tsx}'],
+    files: [
+      'packages/cli/src/**/*.{ts,tsx}',
+      'packages/serve/src/**/*.{ts,tsx}',
+    ],
     ignores: [
       '**/*.{test,spec}.{ts,tsx}',
       '**/__tests__/**',
@@ -457,7 +515,11 @@ export default tseslint.config(
   },
   {
     // Enforce kebab-case filenames
-    files: ['packages/core/src/**/*.ts', 'packages/cli/src/**/*.ts'],
+    files: [
+      'packages/core/src/**/*.ts',
+      'packages/cli/src/**/*.ts',
+      'packages/serve/src/**/*.ts',
+    ],
     ignores: legacyFilenames.flatMap((name) => [
       `**/${name}.ts`,
       `**/${name}.*.ts`,
@@ -705,4 +767,7 @@ export default tseslint.config(
       'react/react-in-jsx-scope': 'off',
     },
   },
+  // Disable rules already enforced by Oxlint (must stay last so every block
+  // above yields its delegated rules while keeping plugin definitions loaded).
+  ...oxlintConfigs,
 );

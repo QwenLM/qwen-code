@@ -6,7 +6,12 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createServer, type Server, type RequestListener } from 'node:http';
+import {
+  createServer,
+  type Server,
+  type ServerResponse,
+  type RequestListener,
+} from 'node:http';
 import { inspect } from 'node:util';
 import {
   resolveEnvVarsInObject,
@@ -387,6 +392,7 @@ describe('CustomProviderManager', () => {
   });
 
   beforeEach(() => {
+    vi.stubEnv('QODER_BYOK_CHECK_ENABLED', undefined);
     for (const level of ['log', 'warn', 'error'] as const) {
       vi.spyOn(runLogger, level).mockImplementation(() => {});
     }
@@ -1023,7 +1029,7 @@ describe('CustomProviderManager', () => {
   ] as const)(
     '$protocol real check',
     ({ protocol, path, authType, authHeader }) => {
-      it('sends the candidate default model, authentication and output limit through the real protocol', async () => {
+      it('sends the candidate model, authentication, system and user messages, and output limit through the real protocol', async () => {
         const h = createHarness({
           model: {
             preferences: { 'gateway/vendor/model': { maxTokens: 9000 } },
@@ -1071,7 +1077,10 @@ describe('CustomProviderManager', () => {
         expect(request.body).not.toHaveProperty('tools');
         if (protocol === 'gemini') {
           expect(request.body).toMatchObject({
-            contents: [{ role: 'user', parts: [{ text: 'Reply with OK.' }] }],
+            systemInstruction: { parts: [{ text: 'Reply with OK.' }] },
+            contents: [
+              { role: 'user', parts: [{ text: 'Connection check.' }] },
+            ],
             generationConfig: { maxOutputTokens: 16 },
           });
         } else {
@@ -1087,18 +1096,25 @@ describe('CustomProviderManager', () => {
             ],
           ).toBe(16);
           if (protocol === 'openai-responses') {
+            expect(request.body).not.toHaveProperty('instructions');
             expect(request.body['input']).toEqual([
-              { type: 'message', role: 'user', content: 'Reply with OK.' },
+              { type: 'message', role: 'developer', content: 'Reply with OK.' },
+              { type: 'message', role: 'user', content: 'Connection check.' },
+            ]);
+          } else if (protocol === 'anthropic') {
+            expect(request.body['system']).toMatchObject([
+              { type: 'text', text: 'Reply with OK.' },
+            ]);
+            expect(request.body['messages']).toMatchObject([
+              {
+                role: 'user',
+                content: [{ type: 'text', text: 'Connection check.' }],
+              },
             ]);
           } else {
             expect(request.body['messages']).toEqual([
-              {
-                role: 'user',
-                content:
-                  protocol === 'anthropic'
-                    ? [{ type: 'text', text: 'Reply with OK.' }]
-                    : 'Reply with OK.',
-              },
+              { role: 'system', content: 'Reply with OK.' },
+              { role: 'user', content: 'Connection check.' },
             ]);
           }
         }
@@ -1279,12 +1295,55 @@ describe('CustomProviderManager', () => {
     expect(h.source.mutate).not.toHaveBeenCalled();
   });
 
-  it('times out a stalled real HTTP check after 30 seconds', async () => {
+  it.each([undefined, '1', '', 'false'])(
+    'keeps upstream checks enabled for QODER_BYOK_CHECK_ENABLED=%s',
+    async (value) => {
+      vi.stubEnv('QODER_BYOK_CHECK_ENABLED', value);
+      let requests = 0;
+      const baseUrl = await endpoint((_req, res) => {
+        requests++;
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Invalid API key' } }));
+      });
+      await expect(
+        createHarness().manager.check({ ...gatewayInput, baseUrl }),
+      ).rejects.toMatchObject({ status: 401 });
+      expect(requests).toBe(1);
+    },
+  );
+
+  it('skips upstream HTTP when disabled while preserving validation and cancellation', async () => {
+    vi.stubEnv('QODER_BYOK_CHECK_ENABLED', '0');
+    let requests = 0;
+    const baseUrl = await endpoint((_req, res) => {
+      requests++;
+      res.end();
+    });
+    const h = createHarness();
+    await expect(
+      h.manager.check({ ...gatewayInput, baseUrl }),
+    ).resolves.toBeUndefined();
+    await expect(
+      h.manager.check({ ...gatewayInput, baseUrl, protocol: 'invalid' }),
+    ).rejects.toMatchObject({
+      code: CUSTOM_MODEL_PROVIDER_CONFIG_ERROR.invalid,
+    });
+    const reason = new DOMException('Cancelled', 'AbortError');
+    await expect(
+      h.manager.check({ ...gatewayInput, baseUrl }, AbortSignal.abort(reason)),
+    ).rejects.toBe(reason);
+    expect(requests).toBe(0);
+    expect(h.source.mutate).not.toHaveBeenCalled();
+  });
+
+  it('accepts a real HTTP check that completes after 30 seconds', async () => {
     let started!: () => void;
     const received = new Promise<void>((resolve) => {
       started = resolve;
     });
-    const baseUrl = await endpoint((_req, _res) => {
+    let response!: ServerResponse;
+    const baseUrl = await endpoint((_req, res) => {
+      response = res;
       started();
     });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -1292,11 +1351,44 @@ describe('CustomProviderManager', () => {
     const pending = h.manager.check({ ...gatewayInput, baseUrl });
     const settled = pending.catch((error: unknown) => error);
     await received;
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(await settled).toMatchObject({
-      name: 'TimeoutError',
-      message: 'Custom Provider check timed out',
-    });
+    await vi.advanceTimersByTimeAsync(31_000);
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.end(completion('openai'));
+    expect(await settled).toBeUndefined();
     expect(h.source.mutate).not.toHaveBeenCalled();
+  });
+
+  it('retries after the normal 180-second first-payload timeout', async () => {
+    let started!: () => void;
+    const received = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let disconnected!: () => void;
+    const closed = new Promise<void>((resolve) => {
+      disconnected = resolve;
+    });
+    let attempts = 0;
+    const baseUrl = await endpoint((_req, res) => {
+      attempts++;
+      if (attempts === 1) {
+        res.on('close', disconnected);
+        started();
+      } else {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end(completion('openai'));
+      }
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const settled = createHarness()
+      .manager.check({ ...gatewayInput, baseUrl })
+      .catch((error: unknown) => error);
+    await received;
+    await vi.advanceTimersByTimeAsync(179_999);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await closed;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await settled).toBeUndefined();
+    expect(attempts).toBe(2);
   });
 });

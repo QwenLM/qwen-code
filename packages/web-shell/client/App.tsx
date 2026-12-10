@@ -43,7 +43,10 @@ import {
 } from './hooks/useMessageNavigation';
 import { ConversationSearch } from './components/ConversationSearch';
 import { useWebShellNavigation } from './navigation';
-import { isCoarsePointerDevice } from './hooks/useIsTouchComposer';
+import {
+  isCoarsePointerDevice,
+  useIsTouchComposer,
+} from './hooks/useIsTouchComposer';
 import { isWebShellPage, type WebShellPage } from './utils/navigationUrl';
 import { getSourceEntries } from './components/sources/sourceEntries';
 import { openSourceEntry } from './components/panels/SourcesSection';
@@ -59,6 +62,13 @@ import {
 } from './components/preview/web-preview';
 import { visualViewportBottomInset } from './utils/visualViewportInset';
 import {
+  countUserTurns,
+  getLatestUserBlock,
+  getLatestUserBlockId,
+} from './utils/userBlocks';
+import { useFollowupTranscriptTail } from './components/FollowupSuggestions';
+import {
+  createRef,
   forwardRef,
   memo,
   useCallback,
@@ -70,6 +80,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -96,6 +107,7 @@ import {
   type DaemonProductSessionContext,
   type DaemonScheduledTask,
   type DaemonStreamingState,
+  type SendPromptOptions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   createDaemonTranscriptState,
@@ -155,6 +167,7 @@ import { LocalControlQrButton } from './components/LocalControlQrButton';
 import {
   SESSION_ARCHIVE_BATCH_SIZE,
   SESSION_LIST_PAGE_SIZE,
+  SESSION_LIVE_STATE_BATCH_FEATURE,
   SESSION_LIVE_STATE_FEATURE,
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
   SESSION_SIDE_TASK_FEATURE,
@@ -177,7 +190,10 @@ import { DaemonTranscriptViewport } from './components/DaemonTranscriptViewport'
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
 import { TurnCallsProvider } from './turnCallsContext';
-import { useModelConfigurations } from './hooks/useModelConfigurations';
+import {
+  useModelConfigurations,
+  useImageModelConfigurations,
+} from './hooks/useModelConfigurations';
 import { useModelRefresh } from './hooks/useModelRefresh';
 import { MonitorDetailsProvider } from './monitorDetailsContext';
 import { WorkflowDetailsProvider } from './workflowDetailsContext';
@@ -186,9 +202,13 @@ import { findMonitorTaskForTool } from './utils/monitorTasks';
 import {
   buildTaskExplainQuestion,
   explainDisplayLabel,
+  findComposerTaskTab,
+  getRemoteRunChipTasks,
   isComposerTask,
+  sessionTabId,
   type ComposerChipTask,
 } from './utils/composerTasks';
+import { useOpenRemoteSession } from './hooks/use-open-remote-session';
 import {
   getScheduledTaskActivityKey,
   getTaskActivityKey,
@@ -246,6 +266,11 @@ import {
   type EditorHandle,
 } from './hooks/useComposerCore';
 import type { PromptFile, PromptImage } from './adapters/promptTypes';
+import {
+  discardSubmittedPastedImages,
+  markPastedImagesSubmitted,
+  usePreparePastedImage,
+} from './hooks/pasted-image-uploads';
 import type { AttachmentPreviewRequest } from './adapters/messageTypes';
 import {
   ComposerTaskChips,
@@ -280,6 +305,11 @@ import {
 } from './components/panels/EnvironmentPanel';
 import { ChatContextHeader } from './components/ChatContextHeader';
 import { WelcomeHeader } from './components/WelcomeHeader';
+import {
+  useWelcomeSuggestions,
+  WelcomeSuggestions,
+} from './components/WelcomeSuggestions';
+import type { WebShellWelcomeSuggestionsOptions } from './welcome-suggestions';
 import {
   nextApprovalMode,
   parsePlanCommand,
@@ -326,9 +356,9 @@ import {
   useSessionAgentRuns,
 } from './components/workspace-agents/use-session-agent-runs';
 import {
-  PendingAgentMentions,
-  SessionAgentLiveRuns,
   StopAllAgentsButton,
+  useSessionAgentSurfaces,
+  type RemovedRunFocus,
 } from './components/workspace-agents/session-agent-live-runs';
 import { MemoryMessage } from './components/messages/MemoryMessage';
 import { AuthMessage } from './components/messages/AuthMessage';
@@ -354,8 +384,13 @@ import {
 } from './config/daemon-target';
 import { useFanoutOrigins, useHostFanout } from './config/host-fanout';
 import { SplitView } from './components/SplitView';
+import {
+  CollapsedComposerBar,
+  useCollapsedComposerVoice,
+} from './components/composer/CollapsedComposerBar';
 import { ChevronLeftIcon, GaugeIcon, LayersIcon } from 'lucide-react';
 import type { PaneHeaderActionsRenderer } from './components/ChatPane';
+import type { RemoteSessionTarget } from './components/artifacts/SessionPanel';
 import {
   ArtifactPanel,
   type ArtifactPanelTab,
@@ -383,6 +418,7 @@ import {
   resolveArtifactWorkspaceOwner,
   useArtifactWorkspaceTarget,
 } from './components/artifacts/useArtifactWorkspaceTarget';
+import { statWorkspaceFile } from './utils/workspace-file-guard.js';
 import {
   readContextInstructionFile,
   type ContextInstructionFileContent,
@@ -416,14 +452,14 @@ import { AutofixPrWatchesDialog } from './components/dialogs/AutofixPrWatchesDia
 import {
   AutofixPrContext,
   type AutofixPrContextValue,
+  type AutofixPrInSessionRequest,
   type AutofixPrStartSessionRequest,
 } from './components/autofixPr/AutofixPrContext';
 import {
   autofixPrWatchesKey,
-  useAutofixPrWatches,
+  useSharedAutofixPrWatches,
 } from './hooks/useAutofixPrWatches';
 import {
-  indexAutofixPrWatches,
   nonEmptyCwd,
   watchOfTask,
   type IndexedAutofixPrWatch,
@@ -431,6 +467,10 @@ import {
 import { WorkflowRunsPage } from './components/workflows/WorkflowRunsPage';
 import { parseWebShellGoalCommand } from './utils/goalCondition';
 import { buildGoalControlRequest } from './utils/goalControlRequest';
+import {
+  canRunDirectPrCommand,
+  dispatchDirectPrCommand,
+} from './utils/pr-command';
 import { ExtensionsManagerPage } from './components/extensions/ExtensionsManagerPage';
 import { PluginManagerPage } from './components/plugins/PluginManagerPage';
 import { ChannelsManagerPage } from './components/channels/ChannelsManagerPage';
@@ -456,6 +496,7 @@ import {
 } from './settings';
 import { SettingsMessage } from './components/messages/SettingsMessage';
 import { WorkspaceDirectoriesSection } from './components/workspaces/WorkspaceDirectoriesSection';
+import { DesktopConversationsSection } from './components/desktop/DesktopConversationsSection';
 import {
   formatAskUserQuestions,
   isAskUserPermission,
@@ -503,9 +544,15 @@ import {
 } from './shadowDom';
 import {
   WebShellSidebar,
+  CUSTOM_SIDEBAR_PAGE_PREFIX,
   DEFAULT_SESSION_ACTION_ITEMS,
   SIDEBAR_RAIL_WIDTH,
+  isCustomSidebarPageKey,
+  normalizeCustomSidebarItems,
+  toCustomSidebarPageKey,
+  type CustomSidebarPageKey,
   type WebShellSidebarBranding,
+  type WebShellSidebarCustomItem,
   type WebShellSidebarFooterOptions,
   type WebShellSidebarWorkspaceOverviewOptions,
   type WebShellSidebarLockedWorkspace,
@@ -513,6 +560,10 @@ import {
   type WebShellSidebarPrimaryNavOptions,
   type WebShellSidebarSessionActionsOptions,
 } from './components/sidebar/WebShellSidebar';
+import { resolveMobileMenuAlert } from './components/sidebar/SidebarHealthStrips';
+import { getDaemonDiskCopy } from './components/dialogs/daemon-disk-copy';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { RootErrorFallback } from './components/RootErrorFallback';
 import { isSidebarToggleShortcut } from './components/sidebar/sidebarToggleShortcut';
 import {
   isAgentCollaborationEnabledForWorkspace,
@@ -538,10 +589,17 @@ import {
   type SessionScheduledTask,
 } from './hooks/useSessionScheduledTasks';
 import { useSubSessionTasks } from './hooks/useSubSessionTasks';
-import { extractErrorDetail } from './utils/errorDetail';
+import {
+  extractErrorDetail,
+  formatError,
+  isAbortError,
+} from './utils/errorDetail';
 import {
   createScheduledTaskCancellation,
+  createScheduledTaskDrop,
   isScheduledTaskCancellation,
+  isScheduledTaskDrop,
+  isTaggedAbortError,
 } from './utils/scheduledTaskManualRun';
 import {
   getSendWorkspace,
@@ -569,6 +627,8 @@ import { useShallowMemo, useStableArray } from './hooks/useShallowMemo';
 import {
   I18nProvider,
   type getTranslator,
+  isRtlLanguage,
+  languageDirection,
   languageSettingToWebShellLanguage,
   languageLabel,
   normalizeLanguage,
@@ -582,11 +642,16 @@ import {
   isAcpChildCapacityError,
   isSystemOverloadedError,
 } from './daemon/session/httpErrors.js';
+import { mapSupportedCommands } from './daemon/session/mappers';
 import {
   copyFromLastAssistantMessage,
   COPY_MESSAGES,
 } from './utils/copyCommand';
-import { getShadowAwareActiveElement, isEditableTarget } from './utils/dom';
+import {
+  getShadowAwareActiveElement,
+  isEditableTarget,
+  isFocusUnclaimed,
+} from './utils/dom';
 import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
@@ -643,9 +708,11 @@ import {
 } from './utils/composerInputState';
 import {
   createPromptIdempotencyKey,
+  getRetryableTurnError,
   isDefinitelyRejectedPromptAdmission,
   isMcpAppPromptAdmissionRejected,
   PromptDispatchCancelledError,
+  resolvePreparedSubmit,
 } from './utils/promptAdmission';
 import { base64ToBlob } from './utils/base64';
 import type {
@@ -734,7 +801,10 @@ import {
   type WebShellSessionArtifactsChange,
 } from './customization';
 import { useAssistantTurnSettlementProjection } from './assistant-turn-settlement';
-import type { CommandDisplayCategoryOrder } from './utils/commandDisplay';
+import {
+  getCommandDisplayCategory,
+  type CommandDisplayCategoryOrder,
+} from './utils/commandDisplay';
 import { WebShellPortalRootContext } from './portalRoot';
 import {
   ArrowKeyHistoryProvider,
@@ -955,38 +1025,6 @@ function normalizeHiddenCommand(command: string): string {
   return command.trim().replace(/^\/+/, '').toLowerCase();
 }
 
-function resolvePreparedSubmit(
-  prompt: string,
-  inputAnnotations: readonly DaemonInputAnnotation[],
-  prepared: void | WebShellPreparedSubmit,
-): WebShellPreparedSubmit {
-  if (!prepared || typeof prepared.prompt !== 'string') {
-    return { prompt, inputAnnotations };
-  }
-  return {
-    prompt: prepared.prompt,
-    inputAnnotations: prepared.inputAnnotations ?? inputAnnotations,
-  };
-}
-
-interface SendPromptOptionsWithRetry {
-  submittedPrompt?: string;
-  suppressInputHistory?: boolean;
-  source?: 'mcp-app';
-  optimisticUserMessage?: boolean;
-  bindBlockId?: string;
-  images?: PromptImage[];
-  files?: PromptFile[];
-  inputAnnotations?: DaemonInputAnnotation[];
-  retry?: boolean;
-  idempotencyKey?: string;
-  beforeDispatch?: (clientId: string | undefined) => void | Promise<void>;
-  onAdmissionStarted?: () => void;
-  clearComposerOnPromptStart?: boolean;
-  commitComposerAccepted?: ComposerSubmitCommit;
-  onAdmitted?: (admission: { promptId: string }) => void;
-}
-
 interface OptimisticUserMessage {
   sessionId: string;
   messageId: string;
@@ -1145,38 +1183,6 @@ function mergeCancelledRetryEntries(
   );
 }
 
-function getLatestUserBlockId(
-  blocks: readonly DaemonTranscriptBlock[],
-): string | undefined {
-  return getLatestUserBlock(blocks)?.id;
-}
-
-function getLatestUserBlock(
-  blocks: readonly DaemonTranscriptBlock[],
-): DaemonTranscriptBlock | undefined {
-  for (let index = blocks.length - 1; index >= 0; index -= 1) {
-    const block = blocks[index];
-    if (isDaemonRewindUserBlock(block)) {
-      return block;
-    }
-  }
-  return undefined;
-}
-
-/**
- * Conversational user turns, i.e. the blocks a rewind indexes against.
- * Background notifications are injected as user blocks but are not turns.
- */
-function countUserTurns(blocks: readonly DaemonTranscriptBlock[]): number {
-  let count = 0;
-  for (const block of blocks) {
-    if (isDaemonRewindUserBlock(block)) {
-      count += 1;
-    }
-  }
-  return count;
-}
-
 /** Longest a resend waits for the rewind to land in the transcript. */
 const REWIND_APPLIED_TIMEOUT_MS = 2000;
 
@@ -1295,23 +1301,6 @@ function getLogicalSessionKey(
   workspaceCwd: string | undefined,
 ): string | undefined {
   return sessionId ? `${workspaceCwd ?? ''}\0${sessionId}` : undefined;
-}
-
-function getRetryableTurnError(
-  blocks: readonly DaemonTranscriptBlock[],
-): DaemonTranscriptBlock | undefined {
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const block = blocks[i];
-    if (block?.kind === 'user') {
-      if (block.meta?.['source'] === 'background_notification') continue;
-      break;
-    }
-    if (block?.kind === 'error' && block.source === 'turn_error') {
-      return block;
-    }
-    if (block?.kind !== 'debug') break;
-  }
-  return undefined;
 }
 
 function matchesTurnErrorIdentity(
@@ -1451,14 +1440,6 @@ const LiveMessageList = memo(
   }),
 );
 
-interface ModelSwitchSummary {
-  authType: string;
-  modelId: string;
-  baseUrl: string;
-  apiKey: string;
-  isRuntime?: boolean;
-}
-
 export interface BugReportInfo {
   title: string;
   systemInfo: Record<string, string>;
@@ -1575,6 +1556,15 @@ export interface WebShellProps {
   onSessionCreated?: (sessionId: string) => Promise<void> | void;
   /** Explicit Managed Agent backend. Omit to keep the daemon provider unchanged. */
   managedAgentProvider?: ManagedAgentProvider;
+  /**
+   * Optional controlled/programmatic custom sidebar item id matching an entry
+   * in `sidebar.primaryNav.customItems` or `sidebar.footer.customItems` that
+   * provides `renderContent`. Set to `null` to close an active custom panel;
+   * omit to let Web Shell manage custom panel selection internally.
+   */
+  activeCustomSidebarItemId?: string | null;
+  /** Called when the active custom sidebar panel opens, switches, or closes. */
+  onActiveCustomSidebarItemChange?: (id: string | null) => void;
   /** Visual theme for the embedded shell. */
   theme?: WebShellTheme;
   /** Called when `/theme` changes the web-shell theme. */
@@ -1603,7 +1593,9 @@ export interface WebShellProps {
     | 'zh-MO'
     | 'zh-mo'
     | 'ru'
-    | 'ru-ru';
+    | 'ru-ru'
+    | 'ar'
+    | 'ar-sa';
   /** Called when `/language ui` changes the web-shell UI language. */
   onLanguageChange?: (language: WebShellLanguage) => void;
   /**
@@ -1638,6 +1630,11 @@ export interface WebShellProps {
   chatMaxWidth?: number;
   /** Workspace sidebar. Defaults to Home only; false hides it. */
   sidebar?: boolean | WebShellSidebarOptions;
+  /**
+   * Channel type IDs offered for new connections. Omit for all available types
+   * or pass [] to hide setup. Existing connections remain manageable.
+   */
+  channelSetupTypes?: readonly string[];
   /** Persistent chat header options. */
   header?: WebShellChatHeaderOptions;
   /** Right extension panel options. */
@@ -1827,6 +1824,8 @@ export interface WebShellProps {
   renderWelcomeHeader?: WelcomeHeaderRenderer;
   /** Custom renderer shown below the chat composer in the empty welcome state. */
   renderWelcomeFooter?: WelcomeFooterRenderer;
+  /** Host-driven task suggestions for the workspace bound to the welcome editor. */
+  welcomeSuggestions?: WebShellWelcomeSuggestionsOptions;
   /**
    * Show renderWelcomeFooter between the welcome header and composer on
    * mobile empty state. Requires renderWelcomeFooter to be provided for the
@@ -1901,6 +1900,8 @@ export interface WebShellProps {
   composerRef?: React.Ref<WebShellComposerApi>;
   /** Called once the real composer API is mounted and safe to call. */
   onComposerReady?: (api: WebShellComposerApi) => void;
+  /** Read Skills from a real session, creating it on first menu access. */
+  skillsRequireSession?: boolean;
   /** Declarative composer input value. Increment composerInputVersion to replay the same value. */
   composerInput?: WebShellComposerInput;
   /** Replay key for composerInput. */
@@ -1947,25 +1948,6 @@ interface AppProps extends WebShellProps {
   historyPageSize?: number;
 }
 
-type SessionActionsWithCreate = {
-  createSession: (options?: {
-    workspaceCwd?: string;
-    getCurrentWorkspaceCwd?: () => string | undefined;
-    sessionContext?: DaemonProductSessionContext;
-    approvalMode?: string;
-    sourceType?: string;
-    worktree?: { slug?: string };
-    branch?: { name: string };
-  }) => Promise<{
-    sessionId: string;
-    worktree?: { slug: string; path: string; branch: string };
-    branch?: { name: string; baseBranch: string };
-  }>;
-  attachSession: () => Promise<void>;
-  clearSession: (options?: { dropSessionContext?: boolean }) => Promise<void>;
-  releaseSession: (sessionId: string) => Promise<void>;
-};
-
 type NewSessionIntent =
   | { kind: 'global' }
   /**
@@ -1982,13 +1964,13 @@ type NewSessionIntent =
 
 /**
  * Result of creating the session a submitted prompt owns. `detachedSession`
- * is set when the user navigated away during creation: the connection was
- * never bound, so the prompt must be dispatched through this client without
- * touching the current transcript.
+ * is set when the user navigates away before the prompt is dispatched. The
+ * original client can submit without touching the current transcript.
  */
 type PromptSessionAllocation = {
   sessionId: string;
   detachedSession?: DaemonSessionClient;
+  finishPreparation: () => void;
 };
 
 type StandaloneRecoveryResolution =
@@ -2120,6 +2102,8 @@ const SESSION_AGENT_TRACE_FEATURE = 'session_agent_trace';
 const SESSION_ATTACHMENT_LIST_FEATURE = 'session_attachment_list';
 const BOTTOM_PANEL_GAP_PX = 6;
 const BOTTOM_PANEL_FALLBACK_INSET_PX = 40;
+const COLLAPSED_COMPOSER_INSET_PX = 56;
+const COLLAPSED_SCROLL_CLEARANCE_PX = 42;
 
 // One preview tab per image, keyed by its content, so opening several images
 // keeps a tab each while re-clicking the same image just focuses its tab.
@@ -3274,19 +3258,6 @@ function updateCockpitLocation(open: boolean, replace = false): void {
   );
 }
 
-function formatError(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.length > 0
-    ? error.message
-    : fallback;
-}
-
-function isAbortError(error: unknown): boolean {
-  return (
-    (error instanceof DOMException && error.name === 'AbortError') ||
-    (error instanceof Error && error.name === 'AbortError')
-  );
-}
-
 interface AlreadyDispatchedError extends Error {
   _alreadyDispatched: true;
 }
@@ -3315,46 +3286,6 @@ function toastToneFromNotice(notice: DaemonSessionNotice): ToastTone {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
-}
-
-function getModelSwitchSummary(result: unknown): ModelSwitchSummary | null {
-  if (!isRecord(result)) return null;
-  const meta = result._meta;
-  if (!isRecord(meta)) return null;
-  const summary = meta.qwenModelSwitch;
-  if (!isRecord(summary)) return null;
-  const authType = summary.authType;
-  const modelId = summary.modelId;
-  const baseUrl = summary.baseUrl;
-  const apiKey = summary.apiKey;
-  if (
-    typeof authType !== 'string' ||
-    typeof modelId !== 'string' ||
-    typeof baseUrl !== 'string' ||
-    typeof apiKey !== 'string'
-  ) {
-    return null;
-  }
-  return {
-    authType,
-    modelId,
-    baseUrl,
-    apiKey,
-    ...(typeof summary.isRuntime === 'boolean'
-      ? { isRuntime: summary.isRuntime }
-      : {}),
-  };
-}
-
-function serializeModelSwitchSummary(
-  summary: ModelSwitchSummary,
-  displayName: string,
-  t: (key: string, vars?: Record<string, string | number>) => string,
-): string {
-  return t('model.usingModel', {
-    isRuntime: summary.isRuntime ? 1 : 0,
-    modelId: displayName,
-  });
 }
 
 function isEditToolPermission(request: PermissionRequest): boolean {
@@ -3967,6 +3898,18 @@ function SecondaryWorkspaceSettingsBridge({
   return <>{render(state)}</>;
 }
 
+function CustomSidebarPanelContent({
+  renderContent,
+  close,
+  compact,
+}: {
+  renderContent: NonNullable<WebShellSidebarCustomItem['renderContent']>;
+  close: () => void;
+  compact: boolean;
+}) {
+  return <>{renderContent({ close, compact })}</>;
+}
+
 export function App({
   onRefreshModels,
   askUserFreeTextLabel,
@@ -4007,6 +3950,7 @@ export function App({
 
   renderWelcomeHeader,
   renderWelcomeFooter,
+  welcomeSuggestions,
   mobileWelcomeFooterMiddle = false,
   parseUserMessageContent,
   renderUserMessageContent,
@@ -4027,6 +3971,9 @@ export function App({
   bottomStatusItems,
   chatMaxWidth,
   sidebar,
+  channelSetupTypes,
+  activeCustomSidebarItemId,
+  onActiveCustomSidebarItemChange,
   settings: settingsPresentation,
   modelManagement,
   modelPicker,
@@ -4080,6 +4027,7 @@ export function App({
   onToast,
   composerRef,
   onComposerReady,
+  skillsRequireSession = false,
   composerInput,
   composerInputVersion,
   onSessionChange,
@@ -4846,6 +4794,11 @@ export function App({
         ) &&
         typeof workspace.client.getWorkspaceSessionLiveState === 'function',
     ),
+    batchEnabled: Boolean(
+      connection.capabilities?.features?.includes(
+        SESSION_LIVE_STATE_BATCH_FEATURE,
+      ) && typeof workspace.client.getSessionsLiveState === 'function',
+    ),
     workspaceCwds: sidebarlessLiveStateWorkspaceCwds,
     groupWorkspaceCwds: [],
   });
@@ -5099,6 +5052,9 @@ export function App({
   // The daemon lists the `/autofix-pr` watches of its workspaces' clones.
   const prWatchesAvailable =
     workspace.capabilities?.features?.includes('autofix_pr_watches') === true;
+  const prWatchesBatchAvailable =
+    workspace.capabilities?.features?.includes('autofix_pr_watches_batch') ===
+    true;
   const workspaceArtifactLibraryAvailable =
     workspace.capabilities?.features?.includes(
       WORKSPACE_ARTIFACT_LIBRARY_FEATURE,
@@ -5504,6 +5460,38 @@ export function App({
         ? connection.workspaceCwd
         : resolveWorkspaceMaintenanceTargetCwd()))
     : undefined;
+  // The add menu remounts when its composer scope changes, which closes an open
+  // submenu. A draft's first session allocation must keep the menu in place, so
+  // remember the scope the draft used before that allocation.
+  const composerMaterializedSessionRef = useRef<string | undefined>(undefined);
+  const composerDraftMenuScopeKeyRef = useRef<string | undefined>(undefined);
+  const composerDraftMenuEpochRef = useRef(0);
+  const composerPreviousSessionForMenuRef = useRef(connection.sessionId);
+  if (
+    connection.sessionId === undefined &&
+    composerPreviousSessionForMenuRef.current !== undefined
+  ) {
+    composerDraftMenuEpochRef.current += 1;
+  }
+  composerPreviousSessionForMenuRef.current = connection.sessionId;
+  const composerDraftMenuScopeKey = JSON.stringify([
+    null,
+    composerWorkspaceCwd ?? null,
+    composerDraftMenuEpochRef.current,
+  ]);
+  if (connection.sessionId === undefined) {
+    composerDraftMenuScopeKeyRef.current = composerDraftMenuScopeKey;
+    composerMaterializedSessionRef.current = undefined;
+  } else if (connection.sessionId !== composerMaterializedSessionRef.current) {
+    composerMaterializedSessionRef.current = undefined;
+  }
+  const composerMenuScopeKey =
+    connection.sessionId !== undefined &&
+    connection.sessionId === composerMaterializedSessionRef.current
+      ? (composerDraftMenuScopeKeyRef.current ?? 'draft')
+      : connection.sessionId === undefined
+        ? composerDraftMenuScopeKey
+        : JSON.stringify([connection.sessionId, composerWorkspaceCwd ?? null]);
   const modelPickerScope = useMemo(
     () => ({
       sessionId: connection.sessionId,
@@ -7348,18 +7336,21 @@ export function App({
       task: Pick<
         DaemonSessionSubSessionTaskStatus,
         'sessionId' | 'workspaceCwd' | 'label'
-      >,
+      > & { remote?: RemoteSessionTarget },
     ) => {
-      if (lockedWorkspaceCwd && task.workspaceCwd !== lockedWorkspaceCwd) {
+      // A remote session's workspace is on its own daemon, not this view's.
+      const locked = !task.remote && lockedWorkspaceCwd;
+      if (locked && task.workspaceCwd !== lockedWorkspaceCwd) {
         pushToast('error', t('send.workspaceLocked'));
         return;
       }
       const tab: ArtifactPanelTab = {
-        id: `session:${task.sessionId}`,
+        id: sessionTabId(task),
         kind: 'session',
         title: task.label || task.sessionId.slice(0, 8),
         sessionId: task.sessionId,
         workspaceCwd: task.workspaceCwd,
+        remote: task.remote,
       };
       setArtifactPanelTabs((tabs) =>
         tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
@@ -7562,7 +7553,19 @@ export function App({
         file.text === undefined &&
         file.data === undefined
       ) {
-        onWorkspaceFileOpen(file.workspacePath);
+        // The host opens the path blindly; stat-guard it like the in-app
+        // preview (#10585 R3-14).
+        statWorkspaceFile({
+          statActions: artifactWorkspaceActionsRef.current,
+          workspacePath: file.workspacePath,
+          workspaceCwd,
+          artifactWorkspaceCwd: artifactWorkspaceCwdRef.current,
+          captureOwner: () => sessionOwnerGuard.capture(),
+          silentUnavailable,
+          onOpen: onWorkspaceFileOpen,
+          onFailure: (message) => pushToast('error', message),
+          failureMessage: t('files.previewFailed'),
+        });
         return;
       }
       const open = (resolvedFile: AttachmentPreviewRequest) => {
@@ -7637,7 +7640,7 @@ export function App({
             if (!owner.isCurrent()) return;
             pushToast(
               'error',
-              formatError(error, 'Failed to preview attachment'),
+              formatError(error, t('files.previewAttachmentFailed')),
             );
           });
         return;
@@ -7645,22 +7648,19 @@ export function App({
       if (
         file.workspacePath &&
         file.text === undefined &&
-        file.data === undefined &&
-        artifactWorkspaceCwdRef.current === workspaceCwd &&
-        artifactWorkspaceActionsRef.current
+        file.data === undefined
       ) {
-        const owner = sessionOwnerGuard.capture();
-        void artifactWorkspaceActionsRef.current
-          .stat(file.workspacePath)
-          .then((stat) => {
-            if (!owner.isCurrent() || stat.type !== 'file') return;
-            open(file);
-          })
-          .catch((error: unknown) => {
-            if (!owner.isCurrent()) return;
-            if (!silentUnavailable)
-              pushToast('error', formatError(error, 'Failed to preview file'));
-          });
+        statWorkspaceFile({
+          statActions: artifactWorkspaceActionsRef.current,
+          workspacePath: file.workspacePath,
+          workspaceCwd,
+          artifactWorkspaceCwd: artifactWorkspaceCwdRef.current,
+          captureOwner: () => sessionOwnerGuard.capture(),
+          silentUnavailable,
+          onOpen: () => open(file),
+          onFailure: (message) => pushToast('error', message),
+          failureMessage: t('files.previewFailed'),
+        });
         return;
       }
       open(file);
@@ -7673,6 +7673,7 @@ export function App({
       pushToast,
       sessionActions,
       sessionOwnerGuard,
+      t,
     ],
   );
   const hydrateRestoredAttachmentTab = useCallback(
@@ -7973,9 +7974,24 @@ export function App({
           if (snapshot.sessionId !== tab.sourceSessionId) {
             throw new Error(t('rightPanel.savedContentUnavailable'));
           }
-          const task = snapshot.tasks.find(
+          let task = snapshot.tasks.find(
             (item) => item.kind === tab.targetKind && item.id === tab.taskId,
           );
+          if (!task && tab.targetKind === 'shell' && tab.taskId) {
+            // Terminal shells older than the 32-entry in-memory cap are
+            // evicted from /tasks, but /tasks/:taskId/runtime still recovers
+            // them from the session's on-disk status sidecar.
+            const runtimeStatus = await workspace.client.sessionTaskRuntime(
+              tab.sourceSessionId,
+              tab.taskId,
+            );
+            if (
+              runtimeStatus.task?.kind === 'shell' &&
+              runtimeStatus.task.id === tab.taskId
+            ) {
+              task = runtimeStatus.task;
+            }
+          }
           if (task?.kind === 'monitor' || task?.kind === 'shell') {
             const crossSessionActions: DaemonSessionActions = {
               ...sessionActions,
@@ -8006,7 +8022,7 @@ export function App({
                 : {
                     id: tab.id,
                     kind: 'shell',
-                    title: shellTaskPanelTitle(task.command),
+                    title: shellTaskPanelTitle(task.command, task.description),
                     task,
                     sessionId: tab.sourceSessionId,
                     sessionActions: crossSessionActions,
@@ -8783,7 +8799,10 @@ export function App({
                   const task = taskSnapshot?.tasks.find(
                     (item) => item.kind === tab.kind && item.id === tab.taskId,
                   );
-                  if (taskSnapshot === null) {
+                  if (
+                    taskSnapshot === null ||
+                    (!task && tab.kind === 'shell' && tab.taskId)
+                  ) {
                     return {
                       id: tab.id,
                       kind: 'pending',
@@ -8799,7 +8818,7 @@ export function App({
                     ...rest,
                     title:
                       task.kind === 'shell'
-                        ? shellTaskPanelTitle(task.command)
+                        ? shellTaskPanelTitle(task.command, task.description)
                         : tab.title,
                     task,
                     sessionActions,
@@ -9057,7 +9076,7 @@ export function App({
           ? `shell:${sourceSessionId}:${task.id}`
           : `shell:${task.id}`,
         kind: 'shell',
-        title: shellTaskPanelTitle(task.command),
+        title: shellTaskPanelTitle(task.command, task.description),
         task,
         ...(sourceSessionId ? { sessionId: sourceSessionId } : {}),
         ...(sourceSessionActions
@@ -9071,7 +9090,10 @@ export function App({
               const mergedTask = mergeShellTaskSnapshot(item.task, task);
               return {
                 ...tab,
-                title: shellTaskPanelTitle(mergedTask.command),
+                title: shellTaskPanelTitle(
+                  mergedTask.command,
+                  mergedTask.description,
+                ),
                 task: mergedTask,
               };
             })
@@ -9552,6 +9574,11 @@ export function App({
       catalog.items.length === 0 ? { ...catalog, loaded: false } : catalog,
     );
   }, []);
+  const openRemoteSession = useOpenRemoteSession(openSessionPanel, {
+    openRef: artifactPanelOpenRef,
+    activeTabIdRef: activeArtifactPanelTabIdRef,
+    close: closeArtifactPanel,
+  });
   useLayoutEffect(() => {
     // Fullscreen hides the chat pane (display:none); measuring it there
     // reports 0 and would clamp the panel down to its minimum width.
@@ -9745,12 +9772,12 @@ export function App({
       };
 
       const handlePointerMove = (moveEvent: PointerEvent) => {
+        const deltaX = isRtlLanguage(selectedLanguage)
+          ? moveEvent.clientX - startX
+          : -(moveEvent.clientX - startX);
         pendingWidth = Math.min(
           maxWidth,
-          Math.max(
-            MIN_ARTIFACT_PANEL_WIDTH,
-            startWidth - (moveEvent.clientX - startX),
-          ),
+          Math.max(MIN_ARTIFACT_PANEL_WIDTH, startWidth + deltaX),
         );
         if (animationFrame === null) {
           animationFrame = window.requestAnimationFrame(flushWidth);
@@ -9779,7 +9806,7 @@ export function App({
       window.addEventListener('pointerup', handlePointerUp);
       window.addEventListener('pointercancel', handlePointerUp);
     },
-    [artifactPanelWidth, getMaxArtifactPanelWidth],
+    [artifactPanelWidth, getMaxArtifactPanelWidth, selectedLanguage],
   );
   useEffect(() => () => artifactPanelResizeCleanupRef.current?.(), []);
   const rawPendingApproval = useMemo(
@@ -9889,6 +9916,18 @@ export function App({
   const showFloatingTodos = nextTodoPanelMode !== 'hidden';
   const floatingBottomStatusItems =
     bottomStatusItems ?? EMPTY_BOTTOM_STATUS_ITEMS;
+  const isTouchComposer = useIsTouchComposer();
+  const [mobileComposerCollapsed, setMobileComposerCollapsed] = useState(false);
+  const mobileComposerCollapsedRef = useRef(false);
+  const collapseMobileComposer = useCallback(() => {
+    mobileComposerCollapsedRef.current = true;
+    setHasComposerText(composerTextRef.current.trim().length > 0);
+    setMobileComposerCollapsed(true);
+  }, []);
+  const expandMobileComposerIfCollapsed = useCallback(() => {
+    mobileComposerCollapsedRef.current = false;
+    setMobileComposerCollapsed(false);
+  }, []);
   const showBottomPanels =
     showFloatingTodos || floatingBottomStatusItems.length > 0;
   const footerRef = useRef<HTMLDivElement>(null);
@@ -9896,49 +9935,6 @@ export function App({
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
   const portalRootVariableNamesRef = useRef<Set<string>>(new Set());
   const bottomPanelsRef = useRef<HTMLDivElement>(null);
-  const [bottomPanelInset, setBottomPanelInset] = useState(0);
-  const [bottomPanelHeight, setBottomPanelHeight] = useState(0);
-  useLayoutEffect(() => {
-    if (!showBottomPanels) {
-      setBottomPanelInset(0);
-      setBottomPanelHeight(0);
-      return;
-    }
-    const node = bottomPanelsRef.current;
-    if (!node) {
-      setBottomPanelInset(BOTTOM_PANEL_FALLBACK_INSET_PX);
-      setBottomPanelHeight(0);
-      return;
-    }
-    const updateInset = () => {
-      const footer = footerRef.current;
-      const panelRect = node.getBoundingClientRect();
-      const footerRect = footer?.getBoundingClientRect();
-      const panelHeight = Math.ceil(panelRect.height);
-      const overlapAboveFooter = footerRect
-        ? Math.max(0, footerRect.top - panelRect.top)
-        : panelHeight + BOTTOM_PANEL_GAP_PX;
-      setBottomPanelHeight(panelHeight);
-      setBottomPanelInset(
-        Math.max(BOTTOM_PANEL_FALLBACK_INSET_PX, Math.ceil(overlapAboveFooter)),
-      );
-    };
-    updateInset();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(updateInset);
-    observer.observe(node);
-    if (footerRef.current) observer.observe(footerRef.current);
-    return () => observer.disconnect();
-  }, [showBottomPanels]);
-  const contentStyle = useMemo(
-    () =>
-      ({
-        '--web-shell-bottom-panel-inset': `${bottomPanelInset}px`,
-        '--web-shell-bottom-panel-height': `${bottomPanelHeight}px`,
-        '--web-shell-bottom-panel-gap': `${BOTTOM_PANEL_GAP_PX}px`,
-      }) as CSSProperties,
-    [bottomPanelHeight, bottomPanelInset],
-  );
   const taskActivityKey = useMemo(
     () => getTaskActivityKey(messages),
     [messages],
@@ -10093,14 +10089,6 @@ export function App({
       ) === true,
     subSessionTasksRefresh,
   );
-  const composerChipTasks = useMemo<ComposerChipTask[]>(() => {
-    const visible = lockedWorkspaceCwd
-      ? subSessionTasks.filter(
-          (task) => task.workspaceCwd === lockedWorkspaceCwd,
-        )
-      : subSessionTasks;
-    return visible.length > 0 ? [...sessionTasks, ...visible] : sessionTasks;
-  }, [lockedWorkspaceCwd, sessionTasks, subSessionTasks]);
   const [sessionAgentInventory, setSessionAgentInventory] = useState<{
     sessionKey: string;
     tasks: DaemonSessionAgentTaskStatus[];
@@ -10439,7 +10427,10 @@ export function App({
         changed = true;
         return {
           ...tab,
-          title: shellTaskPanelTitle(mergedTask.command),
+          title: shellTaskPanelTitle(
+            mergedTask.command,
+            mergedTask.description,
+          ),
           task: mergedTask,
         };
       });
@@ -10464,6 +10455,12 @@ export function App({
   );
   const composerTaskChipsRef = useRef<ComposerTaskChipsHandle>(null);
   const messageListRef = useRef<MessageListHandle | null>(null);
+  const [runFocusRequest, setRunFocusRequest] = useState<{
+    sessionId: string;
+    runId: string;
+    target: RefObject<HTMLDivElement | null>;
+    reveal: (viewport: HTMLElement) => void;
+  }>();
   const toolRevealStore = useMemo(createToolRevealStore, []);
   const locateWaitingActivity = useCallback((messageId: string) => {
     messageListRef.current?.scrollToMessage(messageId);
@@ -10482,7 +10479,11 @@ export function App({
   const restoreConversationSearchFocus = useCallback(() => {
     editorRef.current?.focus();
   }, []);
-  const notifiedComposerReadyRef = useRef<EditorHandle | null>(null);
+  const notifiedComposerReadyRef = useRef<WeakSet<EditorHandle> | null>(null);
+  const publicComposerApiRef = useRef<WebShellComposerApi>(emptyComposerApi);
+  const ensureComposerSessionRef = useRef<() => Promise<string>>(async () => {
+    throw new Error('The composer is not ready');
+  });
   const [canScrollMessageListToBottom, setCanScrollMessageListToBottom] =
     useState(false);
   const previousFooterRectRef = useRef<DOMRect | null>(null);
@@ -10501,16 +10502,31 @@ export function App({
   const setEditorHandle = useCallback(
     (handle: EditorHandle | null) => {
       editorRef.current = handle;
-      assignComposerRef(composerRef, handle ?? emptyComposerApi);
-      if (handle && notifiedComposerReadyRef.current !== handle) {
-        notifiedComposerReadyRef.current = handle;
-        onComposerReady?.(handle);
+      if (!handle) {
+        publicComposerApiRef.current = emptyComposerApi;
+      } else {
+        const publicHandle: WebShellComposerApi = {
+          ...handle,
+          ensureSession: () => ensureComposerSessionRef.current(),
+        };
+        publicComposerApiRef.current = publicHandle;
+        // A changing callback identity detaches and reattaches the same handle;
+        // notify once per handle so a host storing the API in state converges.
+        const notifiedHandles = (notifiedComposerReadyRef.current ??=
+          new WeakSet<EditorHandle>());
+        // Latch only a real notification, so a host that supplies the callback
+        // after mount is notified on the next attach.
+        if (onComposerReady && !notifiedHandles.has(handle)) {
+          notifiedHandles.add(handle);
+          onComposerReady(publicHandle);
+        }
       }
+      assignComposerRef(composerRef, publicComposerApiRef.current);
     },
     [composerRef, onComposerReady],
   );
   useEffect(() => {
-    assignComposerRef(composerRef, editorRef.current ?? emptyComposerApi);
+    assignComposerRef(composerRef, publicComposerApiRef.current);
   }, [composerRef]);
   const [goalSnapshot, setGoalSnapshot] = useState<GoalSnapshotV2 | null>(null);
   const goalSnapshotRef = useRef<GoalSnapshotV2 | null>(null);
@@ -10540,13 +10556,17 @@ export function App({
     followupState,
     onAcceptFollowup,
     onDismissFollowup,
+    followupSuggestions,
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
+    messages,
     onAccept: (suggestion) => {
+      expandMobileComposerIfCollapsed();
       editorRef.current?.insertText(suggestion);
     },
   });
   const composerTextRef = useRef('');
+  const [hasComposerText, setHasComposerText] = useState(false);
   const [hasComposerAttachments, setHasComposerAttachments] = useState<
     boolean | null
   >(null);
@@ -10974,8 +10994,15 @@ export function App({
   const [showHelpDialog, setShowHelpDialog] = useState(false);
   const [composerSkillsOpen, setComposerSkillsOpen] = useState(false);
   const skillsCatalogActive =
-    composerSkillsOpen || showHelpDialog || Boolean(renderFooter);
+    composerSkillsOpen ||
+    showHelpDialog ||
+    (!skillsRequireSession && Boolean(renderFooter));
   const skillsCatalogForNewSession = connection.sessionId === undefined;
+  // Only a session-scoped catalog follows the session; the workspace catalog
+  // must not reload just because a prompt materialized one.
+  const skillsCatalogSessionId = skillsRequireSession
+    ? connection.sessionId
+    : undefined;
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [skillsLoadError, setSkillsLoadError] = useState(false);
   const skillsLoadRef = useRef<
@@ -10999,6 +11026,7 @@ export function App({
   const skillsCatalogKey = useMemo(
     () => ({
       cwd: connection.workspaceCwd,
+      sessionId: skillsCatalogSessionId,
       forNewSession: skillsCatalogForNewSession,
       client: workspace.client,
       settings: workspaceEventSignals?.settingsVersion,
@@ -11007,6 +11035,7 @@ export function App({
     }),
     [
       connection.workspaceCwd,
+      skillsCatalogSessionId,
       skillsCatalogForNewSession,
       workspace.client,
       workspaceEventSignals?.settingsVersion,
@@ -11063,6 +11092,43 @@ export function App({
           setSkillsLoadError(false);
         }
         try {
+          if (skillsRequireSession) {
+            const sessionId = await ensureComposerSessionRef.current();
+            const status =
+              await workspace.client.sessionSupportedCommands(sessionId);
+            if (
+              request !== loadedSkillsRequestRef.current ||
+              (connectionRef.current.sessionId !== undefined &&
+                connectionRef.current.sessionId !== sessionId)
+            )
+              return;
+            if (status.sessionId !== sessionId)
+              throw new Error('Skills belong to another session');
+            const sessionSkills = availableSessionSkillInfos(
+              status.availableSkills,
+              mapSupportedCommands(status).commands,
+            );
+            setLoadedSkills(sessionSkills);
+            setLoadedSkillsFallback({ sessionId, workspaceCwd });
+            setLoadedSkillsReady(true);
+            // The mutation reconciler reads this return value as a status
+            // gateway: without one it never marks a session-scoped toggle
+            // handled and replays it on the next menu open.
+            const skillsStatus: DaemonWorkspaceSkillsStatus = {
+              v: 1,
+              workspaceCwd: workspaceCwd ?? '',
+              initialized: true,
+              skills: sessionSkills.map((skill) => ({
+                kind: 'skill',
+                name: skill.name,
+                description: skill.description,
+                level: 'user',
+                modelInvocable: true,
+                status: 'ok',
+              })),
+            };
+            return skillsStatus;
+          }
           if (
             forNewSession &&
             workspaceCwd &&
@@ -11129,6 +11195,7 @@ export function App({
           }
           return status;
         } catch (error) {
+          if (isAbortError(error)) return false as const;
           if (request === loadedSkillsRequestRef.current)
             setSkillsLoadError(true);
           if (recovering) throw error;
@@ -11179,6 +11246,7 @@ export function App({
       pushToast,
       skillsConfigRuntimeSupported,
       skillsAcpPreheatSupported,
+      skillsRequireSession,
       workspace.capabilities?.workspaceCwd,
       workspace.client,
       workspaceActions,
@@ -11192,11 +11260,17 @@ export function App({
     setSkillsLoading(false);
     setSkillsLoadError(false);
     setLoadedSkillsFallback(undefined);
-  }, [connection.workspaceCwd, workspaceContextActive, reloadLoadedSkills]);
+  }, [
+    skillsCatalogSessionId,
+    connection.workspaceCwd,
+    workspaceContextActive,
+    reloadLoadedSkills,
+  ]);
   useEffect(() => {
     if (!connected || !workspaceContextActive || !skillsCatalogActive) return;
     // Attached sessions already supply their authoritative Skill commands.
     if (
+      !skillsRequireSession &&
       connectionSkillSnapshotRef.current.sessionId &&
       connectionSkillSnapshotRef.current.skills !== undefined
     )
@@ -11223,6 +11297,7 @@ export function App({
     skillsCatalogActive,
     skillsCatalogForNewSession,
     skillsCatalogKey,
+    skillsRequireSession,
     workspaceContextActive,
   ]);
   const handledSkillMutationKeysRef = useRef(new Set<string>());
@@ -11413,12 +11488,14 @@ export function App({
     paused: overloadPaused,
     pollOverloaded,
     loadAdmission: pollLoadAdmission,
+    diskSpace: pollDiskSpace,
     refusalMessage: overloadRefusalMessage,
   } = useDaemonOverloadPause({
     enabled: daemonAvailable,
     refusal: overloadRefusal,
     onRefusalExpired: clearOverloadRefusal,
   });
+  const activeDiskSpace = managedMode ? undefined : pollDiskSpace;
   const overloadDetail =
     pollOverloaded && pollLoadAdmission
       ? t('sidebar.overloadDetail', {
@@ -11427,6 +11504,45 @@ export function App({
           reason: pollLoadAdmission.reason ?? 'unknown',
         })
       : overloadRefusalMessage;
+  const overloadHintSource: 'poll' | 'refusal' | undefined =
+    pollOverloaded && pollLoadAdmission
+      ? 'poll'
+      : overloadRefusalMessage
+        ? 'refusal'
+        : undefined;
+  // Stable onset announcement for poll-driven overload and disk space alerts:
+  // omits volatile numbers and stays empty on refusal-only pauses where
+  // pushToast already announces via ToastHost (R1-8 / R3-7).
+  const diskLiveAnnouncement =
+    activeDiskSpace?.enabled && activeDiskSpace.level !== 'ok'
+      ? activeDiskSpace.level === 'critical'
+        ? getDaemonDiskCopy(selectedLanguage).liveOnsetCritical
+        : getDaemonDiskCopy(selectedLanguage).liveOnsetWarning
+      : '';
+  const overloadLiveAnnouncement = [
+    pollOverloaded && !managedMode ? t('sidebar.overloadPaused') : '',
+    diskLiveAnnouncement,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const mobileMenuAlert = resolveMobileMenuAlert({
+    baseLabel: t('sidebar.toggleMenu'),
+    enabled: !managedMode && !mobileDrawerOpen,
+    overloadPaused,
+    diskSpace: activeDiskSpace,
+    language: selectedLanguage,
+  });
+  const mobileMenuAlertDot = mobileMenuAlert.severity ? (
+    <span
+      aria-hidden="true"
+      data-web-shell-mobile-alert-badge={mobileMenuAlert.severity}
+      className={`${styles.mobileMenuAlertDot} ${
+        mobileMenuAlert.severity === 'error'
+          ? styles.mobileMenuAlertDotError
+          : styles.mobileMenuAlertDotWarning
+      }`}
+    />
+  ) : null;
   overloadPausedRef.current = overloadPaused;
   overloadDetailRef.current = overloadDetail;
   const [showRewindDialog, setShowRewindDialog] = useState(false);
@@ -11482,8 +11598,8 @@ export function App({
     waitForSubagentPanelAnimation &&
     artifactPanelOpen &&
     !artifactPanelFullscreen &&
-    (useFloatingArtifactPanel ||
-      (!prefersReducedMotion && !suppressArtifactDockOpenAnimation));
+    !prefersReducedMotion &&
+    (useFloatingArtifactPanel || !suppressArtifactDockOpenAnimation);
   useLayoutEffect(() => {
     if (waitForSubagentPanelAnimation && !deferSubagentMount) {
       setWaitForSubagentPanelAnimation(false);
@@ -11558,9 +11674,15 @@ export function App({
       if (!parent) break;
       for (const sibling of Array.from(parent.children)) {
         if (sibling === node) continue;
-        // The elevated toast host shares this portal root and must stay
-        // announced (and dismissible) while the surface is up.
-        if (sibling.matches('[data-web-shell-toast-host]')) continue;
+        // The elevated toast host and overload status live region share this
+        // portal root and must stay announced while the surface is up.
+        if (
+          sibling.matches(
+            '[data-web-shell-toast-host], [data-web-shell-overload-status]',
+          )
+        ) {
+          continue;
+        }
         hidden.push({
           element: sibling,
           // A live hideOthers lock (e.g. the floating drawer unmounting in
@@ -11830,7 +11952,7 @@ export function App({
   // Settings and Daemon Status are shown as an in-place panel that replaces the
   // chat view (message list + composer), not as a modal overlay. Only one may be
   // active at a time; null means the normal chat view is shown.
-  const [activePanel, setActivePanel] = useState<
+  type BuiltinActivePanel =
     | 'settings'
     | 'status'
     | 'sessions'
@@ -11842,9 +11964,37 @@ export function App({
     | 'channels'
     | 'channel-events'
     | 'live'
-    | 'workspaces'
-    | null
+    | 'workspaces';
+  const [activePanel, setActivePanel] = useState<
+    BuiltinActivePanel | CustomSidebarPageKey | null
   >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
+  const [daemonStatusTabRequest, setDaemonStatusTabRequest] = useState<{
+    tab: 'overview' | 'metrics';
+    key: number;
+  }>({ tab: 'overview', key: 0 });
+  const customSidebarItemsById = useMemo(() => {
+    const map = new Map<string, WebShellSidebarCustomItem>();
+    const primary = normalizeCustomSidebarItems(sidebarPrimaryNav.customItems);
+    const footer =
+      sidebarOptions.footer === false ||
+      typeof sidebarOptions.footer !== 'object'
+        ? []
+        : normalizeCustomSidebarItems(sidebarOptions.footer.customItems);
+    for (const item of [...primary, ...footer]) {
+      if (!map.has(item.id)) map.set(item.id, item);
+    }
+    return map;
+  }, [sidebarOptions.footer, sidebarPrimaryNav.customItems]);
+  const activeCustomPanel = useMemo(() => {
+    if (!isCustomSidebarPageKey(activePanel)) return undefined;
+    const item = customSidebarItemsById.get(
+      activePanel.slice(CUSTOM_SIDEBAR_PAGE_PREFIX.length),
+    );
+    return item?.renderContent ? item : undefined;
+  }, [activePanel, customSidebarItemsById]);
+  if (isCustomSidebarPageKey(activePanel) && !activeCustomPanel) {
+    setActivePanel(null);
+  }
   const [managedSessionId, setManagedSessionId] = useState<string | undefined>(
     () => managedSelectionFromUrl().sessionId,
   );
@@ -11914,6 +12064,7 @@ export function App({
     }
   }, [activePanel]);
   const closePanel = useCallback(() => {
+    pendingCustomPanelRef.current = null;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
   }, []);
@@ -11936,6 +12087,7 @@ export function App({
     if (!projectFeaturesAvailable) setSplitSessionIds([]);
     if (
       !projectFeaturesAvailable &&
+      !isCustomSidebarPageKey(activePanel) &&
       activePanel !== 'status' &&
       !(
         activePanel === 'settings' &&
@@ -11988,12 +12140,13 @@ export function App({
   const handleUseSkill = useCallback(
     (name: string) => {
       closePanel();
+      expandMobileComposerIfCollapsed();
       window.setTimeout(() => {
         editorRef.current?.setText(`/${name} `);
         editorRef.current?.focus();
       }, 0);
     },
-    [closePanel],
+    [closePanel, expandMobileComposerIfCollapsed],
   );
   // The Settings/Status panel (activePanel) and the Scheduled Tasks page
   // (mainView) are mutually-exclusive full-pane views — the latter is a
@@ -12002,21 +12155,8 @@ export function App({
   // Status left the panel rendered behind the Scheduled Tasks overlay, looking
   // like the button did nothing.
   const openPanel = useCallback(
-    (
-      panel:
-        | 'settings'
-        | 'status'
-        | 'sessions'
-        | 'extensions'
-        | 'mcp'
-        | 'skills'
-        | 'plugins'
-        | 'agents'
-        | 'channels'
-        | 'channel-events'
-        | 'live'
-        | 'workspaces',
-    ) => {
+    (panel: BuiltinActivePanel) => {
+      pendingCustomPanelRef.current = null;
       splitClassificationGenerationRef.current += 1;
       if (navigationRef.current && isWebShellPage(panel)) setMainView('chat');
       else showChat();
@@ -12100,6 +12240,7 @@ export function App({
   ]);
   const returnToChat = useCallback(() => {
     if (navigationRef.current && navigationRef.current.route.page !== 'chat') {
+      if (pendingCustomPanelRef.current) closePanel();
       navigationRef.current.returnToChat();
     } else {
       closePanel();
@@ -12109,16 +12250,17 @@ export function App({
   const sidebarRailEnabled =
     sidebarOptions.enabled &&
     Boolean(
-      sidebarPrimaryNav.items.some((item) => {
-        if (item === 'newTask') return false;
-        if (item === 'managed') return externalManagedAgentAvailable;
-        if (!projectFeaturesAvailable) return false;
-        if (item === 'live') return sidebarOptions.showLive;
-        if (item === 'workflows') return workflowsEnabled;
-        if (item === 'prWatches') return prWatchesAvailable;
-        if (item === 'artifacts') return workspaceArtifactLibraryAvailable;
-        return true;
-      }),
+      normalizeCustomSidebarItems(sidebarPrimaryNav.customItems).length > 0 ||
+        sidebarPrimaryNav.items.some((item) => {
+          if (item === 'newTask') return false;
+          if (item === 'managed') return externalManagedAgentAvailable;
+          if (!projectFeaturesAvailable) return false;
+          if (item === 'live') return sidebarOptions.showLive;
+          if (item === 'workflows') return workflowsEnabled;
+          if (item === 'prWatches') return prWatchesAvailable;
+          if (item === 'artifacts') return workspaceArtifactLibraryAvailable;
+          return true;
+        }),
     );
   const navigationRailVisible =
     sidebarOptions.enabled &&
@@ -12322,6 +12464,10 @@ export function App({
   const navigationAppliedRef = useRef<number | undefined>(undefined);
   const navigationExpectedPageRef = useRef<WebShellPage | undefined>(undefined);
   const navigationSettledRef = useRef(false);
+  const pendingCustomPanelRef = useRef<{
+    panel: CustomSidebarPageKey;
+    revision: number;
+  } | null>(null);
   const visibleNavigationPage: WebShellPage | undefined =
     activePanel && isWebShellPage(activePanel)
       ? activePanel
@@ -12376,15 +12522,24 @@ export function App({
     const nextPage = allowed && page !== 'chat' ? page : undefined;
     navigationExpectedPageRef.current = nextPage;
     splitClassificationGenerationRef.current += 1;
-    setActivePanel(
-      nextPage === 'plugins' ||
+    const pendingCustomPanel = pendingCustomPanelRef.current;
+    pendingCustomPanelRef.current = null;
+    setActivePanel((panel) => {
+      if (
+        page === 'chat' &&
+        pendingCustomPanel?.revision === navigation.revision &&
+        pendingCustomPanel.panel === panel
+      ) {
+        return panel;
+      }
+      return nextPage === 'plugins' ||
         nextPage === 'channels' ||
         nextPage === 'channel-events' ||
         nextPage === 'live' ||
         nextPage === 'settings'
         ? nextPage
-        : null,
-    );
+        : null;
+    });
     setMainView(
       nextPage === 'scheduled-tasks'
         ? 'scheduledTasks'
@@ -13215,6 +13370,7 @@ export function App({
   const panelBackRef = useRef<HTMLButtonElement | null>(null);
   const panelHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const pluginTabRef = useRef<HTMLButtonElement | null>(null);
+  const customPanelRef = useRef<HTMLDivElement | null>(null);
   const prevActivePanelRef = useRef(activePanel);
   const prevApprovalOverlayRef = useRef(approvalOverlayActive);
   useEffect(() => {
@@ -13223,6 +13379,10 @@ export function App({
     prevActivePanelRef.current = activePanel;
     prevApprovalOverlayRef.current = approvalOverlayActive;
     if (activePanel) {
+      if (isCustomSidebarPageKey(activePanel)) {
+        customPanelRef.current?.focus();
+        return;
+      }
       if (
         activePanel === 'extensions' ||
         activePanel === 'channels' ||
@@ -13827,8 +13987,22 @@ export function App({
       workspacesRef.current.find((entry) => entry.primary)?.cwd
     );
   }, []);
+  const sessionPreparationOwnersRef = useRef(
+    new WeakMap<
+      object,
+      { retainOnNavigation: boolean; retainAttachedSession: boolean }
+    >(),
+  );
   const ensureSessionForPrompt = useCallback(
-    (notify?: (id: string) => void, initialTitle?: string) => {
+    (
+      notify?: (id: string) => void,
+      initialTitle?: string,
+      options?: {
+        retainOnNavigation?: boolean;
+        retainAttachedSession?: boolean;
+      },
+    ) => {
+      const retainOnNavigation = options?.retainOnNavigation ?? true;
       const currentSessionId = connectionRef.current.sessionId;
       if (createSessionPromiseRef.current) {
         if (
@@ -13837,6 +14011,13 @@ export function App({
           composerSourceVersionRef.current ===
             preparingSessionSourceVersionRef.current
         ) {
+          const owner = sessionPreparationOwnersRef.current.get(
+            createSessionPromiseRef.current,
+          );
+          if (owner && retainOnNavigation) owner.retainOnNavigation = true;
+          if (owner && options?.retainAttachedSession) {
+            owner.retainAttachedSession = true;
+          }
           return createSessionPromiseRef.current;
         }
         if (currentSessionId) return Promise.resolve(undefined);
@@ -13857,9 +14038,18 @@ export function App({
         return Promise.resolve(undefined);
       }
       const pendingManualTitle = pendingManualTitleRef.current;
+      const preparationOwner = {
+        retainOnNavigation,
+        retainAttachedSession: options?.retainAttachedSession ?? false,
+      };
+      const finishPreparation = () => {
+        preparationOwner.retainAttachedSession = false;
+      };
       const promise = (async () => {
         let allocatedSessionId: string | undefined;
-        let detachedSessionResult: DaemonSessionClient | undefined;
+        let preparedSession: Awaited<
+          ReturnType<typeof createAndAttachSessionForPrompt>
+        >;
         const draftSelection = subscriptionDraftModelRef.current;
         const subscriptionDraftModel =
           draftSelection?.sourceVersion === composerSourceVersionRef.current
@@ -13944,9 +14134,8 @@ export function App({
             creationSessionContext?.kind !== 'standalone'
               ? { modelServiceId: subscriptionDraftModel }
               : undefined;
-          await createAndAttachSessionForPrompt({
-            sessionActions: sessionActions as typeof sessionActions &
-              SessionActionsWithCreate,
+          preparedSession = await createAndAttachSessionForPrompt({
+            sessionActions,
             modelId: startupConfig || useWorkspaceDefault ? undefined : modelId,
             startupConfig,
             supportsSessionStartupConfig:
@@ -13974,8 +14163,7 @@ export function App({
               detachedSession,
               createdSession,
             ) => {
-              // A detached creation never bound the connection: rename
-              // through the created client, not the current-session action.
+              // The current view may belong to another session.
               const rename = (displayName: string) =>
                 detachedSession
                   ? detachedSession.updateMetadata({ displayName })
@@ -14016,6 +14204,7 @@ export function App({
             },
             onSessionAllocated: (sessionId) => {
               draftMaterializedSessionIdRef.current = sessionId;
+              composerMaterializedSessionRef.current = sessionId;
               // A still-armed /clear carry wins over the fresh prompt title;
               // do not register a provisional title it would have to undo.
               const carryWillApply =
@@ -14053,6 +14242,7 @@ export function App({
             getCurrentWorkspaceCwd: getComposerWorkspaceCwd,
             sourceVersion: composerSourceVersionRef.current,
             getCurrentSourceVersion: () => composerSourceVersionRef.current,
+            retainAttachedSession: () => preparationOwner.retainAttachedSession,
           }).then((result) => {
             if (subscriptionDraftModelRef.current === draftSelection) {
               subscriptionDraftModelRef.current = undefined;
@@ -14060,7 +14250,6 @@ export function App({
             if (pendingManualTitleRef.current === pendingManualTitle) {
               pendingManualTitleRef.current = undefined;
             }
-            detachedSessionResult = result.detachedSession;
             // Worktree/branch state describes the connected session; a
             // detached creation belongs to a session the user left, so it
             // must not overwrite the current session's chips.
@@ -14082,8 +14271,10 @@ export function App({
             if (pendingSessionContextRef.current === requestedSessionContext) {
               setPendingSessionContext(undefined);
             }
+            return result;
           });
         } catch (error) {
+          finishPreparation();
           if (allocatedSessionId && catalogWorkspaceCwd) {
             sessionCatalogController.invalidateWorkspace(catalogWorkspaceCwd);
           }
@@ -14095,15 +14286,30 @@ export function App({
         if (creationSessionContext?.kind === 'workspace') {
           setSelectedWorkspaceCwd(undefined);
         }
-        if (!allocatedSessionId) return undefined;
+        if (!allocatedSessionId) {
+          finishPreparation();
+          return undefined;
+        }
+        // A menu alone does not own background work after navigation. A prompt
+        // sharing this preparation keeps the detached client for admission.
+        if (
+          preparedSession.detachedSession &&
+          !preparationOwner.retainOnNavigation
+        ) {
+          await preparedSession.detachedSession.detach();
+          finishPreparation();
+          throw new DOMException('The composer changed', 'AbortError');
+        }
         return {
           sessionId: allocatedSessionId,
-          ...(detachedSessionResult
-            ? { detachedSession: detachedSessionResult }
-            : {}),
+          get detachedSession() {
+            return preparedSession.detachedSession;
+          },
+          finishPreparation,
         };
       })();
       createSessionPromiseRef.current = promise;
+      sessionPreparationOwnersRef.current.set(promise, preparationOwner);
       preparingSessionSourceVersionRef.current =
         composerSourceVersionRef.current;
       const clearPreparation = () => {
@@ -14126,6 +14332,36 @@ export function App({
       setPendingReasoningIntent,
       t,
     ],
+  );
+  ensureComposerSessionRef.current = async () => {
+    if (!appMountedRef.current)
+      throw new DOMException('The composer is closed', 'AbortError');
+    const sourceVersion = composerSourceVersionRef.current;
+    const existing = connectionRef.current.sessionId;
+    const editor = editorRef.current;
+    if (!editor) throw new Error('The composer is not ready');
+    const allocation = await editor.retainDraftDuringSessionCreation(
+      (onSessionAllocated) =>
+        ensureSessionForPrompt(onSessionAllocated, undefined, {
+          retainOnNavigation: false,
+        }),
+    );
+    const sessionId = allocation?.sessionId ?? existing;
+    if (
+      !appMountedRef.current ||
+      allocation?.detachedSession ||
+      sourceVersion !== composerSourceVersionRef.current ||
+      !sessionId ||
+      (connectionRef.current.sessionId !== undefined &&
+        connectionRef.current.sessionId !== sessionId)
+    )
+      throw new DOMException('The composer changed', 'AbortError');
+    return sessionId;
+  };
+  const preparePastedImage = usePreparePastedImage(
+    sessionActions,
+    connectionRef,
+    ensureComposerSessionRef,
   );
   const onSubmitBeforeRef = useRef(onSubmitBefore);
   onSubmitBeforeRef.current = onSubmitBefore;
@@ -14222,10 +14458,12 @@ export function App({
   const reportScheduledTaskError = useCallback(
     (error: unknown, fallback: string, includeErrorContext = false) => {
       if (isAbortError(error)) {
-        const message = isScheduledTaskCancellation(error)
+        // Both tagged families carry an internal message; show the localized
+        // fallback rather than leaking it into the toast.
+        const message = isTaggedAbortError(error)
           ? fallback
           : includeErrorContext &&
-              error instanceof Error &&
+              (error instanceof Error || error instanceof DOMException) &&
               error.message &&
               !error.message.startsWith(fallback)
             ? `${fallback}: ${error.message}`
@@ -14658,12 +14896,14 @@ export function App({
       const existingSessionWorkspaceCwd = getComposerWorkspaceCwd();
       let allocatedSessionId: string | undefined;
       let detachedSession: DaemonSessionClient | undefined;
+      let allocation: PromptSessionAllocation | undefined;
       try {
-        const allocation = await ensureSessionForPrompt(
+        allocation = await ensureSessionForPrompt(
           opts?.onSessionAllocated,
           opts?.suppressSessionTitle
             ? undefined
-            : titleFromPrompt(preparedPrompt),
+            : titleFromPrompt(preparedPrompt, preparedInputAnnotations),
+          { retainAttachedSession: true },
         );
         allocatedSessionId = allocation?.sessionId;
         detachedSession = allocation?.detachedSession;
@@ -14675,8 +14915,13 @@ export function App({
         }
         if (!detachedSession && opts?.beforeAdmission) {
           await opts.beforeAdmission();
+          detachedSession = allocation?.detachedSession;
         }
+      } catch (error) {
+        await allocation?.detachedSession?.detach().catch(() => {});
+        throw error;
       } finally {
+        allocation?.finishPreparation();
         if (
           appMountedRef.current &&
           (shouldShowPreparing || opts?.beforeAdmission)
@@ -14685,8 +14930,7 @@ export function App({
         }
       }
       if (detachedSession && allocatedSessionId) {
-        // The user navigated away while the session was being created. The
-        // submitted prompt still owns that session: dispatch admission-only
+        // Preparation outlived the current view. Dispatch admission-only
         // through the created client. The transcript store, prompt status,
         // and composer belong to the session the user opened — never touch
         // them here. The daemon runs the turn in the background.
@@ -14859,6 +15103,9 @@ export function App({
       if (opts?.ownerRef) opts.ownerRef.current = sessionOwnerGuard.capture();
       if (!preserveComposer) {
         clearFollowup();
+        if (opts?.commitComposerAccepted || opts?.clearComposerOnPromptStart) {
+          markPastedImagesSubmitted(images);
+        }
         if (opts?.commitComposerAccepted) {
           opts.commitComposerAccepted();
         } else if (opts?.clearComposerOnPromptStart) {
@@ -14871,10 +15118,13 @@ export function App({
         store.getSnapshot().blocks,
       );
       let inFlightPrompt: InFlightPrompt | undefined;
+      const ownsAllocatedSession = () =>
+        !allocatedSessionId || admissionOwnerIsCurrent(allocatedSessionId);
       // A text prompt gets its transcript block as it is sent, one with
       // attachments only once it is admitted, so both points try.
       const trackInFlightPrompt = () => {
         if (
+          !ownsAllocatedSession() ||
           preserveComposer ||
           inFlightPrompt ||
           opts?.retry ||
@@ -14916,7 +15166,7 @@ export function App({
             }
           }
         : undefined;
-      const promptOptions: SendPromptOptionsWithRetry = {
+      const promptOptions: SendPromptOptions = {
         ...(opts?.submittedPrompt !== undefined
           ? { submittedPrompt: opts.submittedPrompt }
           : {}),
@@ -14931,6 +15181,7 @@ export function App({
         optimisticUserMessage: opts?.optimisticUserMessage,
         ...(opts?.bindBlockId ? { bindBlockId: opts.bindBlockId } : {}),
         retry: opts?.retry,
+        ...(allocatedSessionId ? { keepOnNavigation: true } : {}),
         ...(opts?.idempotencyKey
           ? { idempotencyKey: opts.idempotencyKey }
           : {}),
@@ -14975,16 +15226,15 @@ export function App({
           queued: false,
         });
       }
-      const resultPromise = (
-        sessionActions.sendPrompt as (
-          promptText: string,
-          options?: SendPromptOptionsWithRetry,
-        ) => ReturnType<typeof sessionActions.sendPrompt>
-      )(preparedPrompt, promptOptions);
+      const resultPromise = sessionActions.sendPrompt(
+        preparedPrompt,
+        promptOptions,
+      );
       trackInFlightPrompt();
       let optimisticUserMessageReported = false;
       const reportOptimisticUserMessage = () => {
         if (
+          !ownsAllocatedSession() ||
           optimisticUserMessageReported ||
           !sessionIdAfterEnsure ||
           opts?.optimisticUserMessage === false ||
@@ -15093,9 +15343,7 @@ export function App({
             );
           }
         }
-        const result = await (
-          sessionActions as typeof sessionActions & SessionActionsWithCreate
-        ).createSession({
+        const result = await sessionActions.createSession({
           workspaceCwd: cwd,
           getCurrentWorkspaceCwd: getComposerWorkspaceCwd,
         });
@@ -15781,6 +16029,8 @@ export function App({
           submittedPrompt,
         );
         if (result !== false) {
+          clearFollowup();
+          markPastedImagesSubmitted(images);
           if (commitComposerAccepted) {
             commitComposerAccepted();
           } else {
@@ -15891,6 +16141,7 @@ export function App({
       );
     },
     [
+      clearFollowup,
       getComposerWorkspaceCwd,
       reportError,
       rawEnqueuePrompt,
@@ -16456,6 +16707,10 @@ export function App({
   });
   const modelConfigurations = useModelConfigurations(projectFeaturesAvailable);
   const reloadModelConfigurations = modelConfigurations.reload;
+  const imageModelConfigurations = useImageModelConfigurations(
+    projectFeaturesAvailable && modelDialogMode === 'image',
+    activeWorkspaceCwd,
+  );
   // useProviders returns a fresh object each render, but its `reload` identity is
   // stable — pull it out so callbacks can depend on the function alone without
   // re-creating on every render (and without an exhaustive-deps warning).
@@ -16671,6 +16926,7 @@ export function App({
     const settings = workspaceSettings.filter(
       (setting) =>
         setting.key !== 'voiceModel' &&
+        (setting.key !== 'imageModel' || sessionIsStandalone) &&
         (!isVisionBridgeSetting(setting.key) ||
           (sessionIsStandalone && setting.key === 'visionModel')),
     );
@@ -16689,8 +16945,9 @@ export function App({
       settings.push(qualifiedVoiceSetting);
     }
     settings.push(
-      ...(qualifiedWorkspaceSettings?.settings.filter((setting) =>
-        isVisionBridgeSetting(setting.key),
+      ...(qualifiedWorkspaceSettings?.settings.filter(
+        (setting) =>
+          isVisionBridgeSetting(setting.key) || setting.key === 'imageModel',
       ) ?? []),
     );
     return settings;
@@ -16703,17 +16960,17 @@ export function App({
     voiceModelSettingsSupported,
     workspaceSettings,
   ]);
-  const writeVisionSetting = useCallback(
+  const writeModelSetting = useCallback(
     async (
       scope: 'workspace' | 'user',
-      key: 'visionModel' | 'visionBridgeTimeoutMs',
+      key: 'visionModel' | 'visionBridgeTimeoutMs' | 'imageModel',
       value: unknown,
     ) => {
       if (
         scope === 'user' ||
         mainVoiceTarget?.route === 'legacy-primary' ||
         // Standalone Settings exposes the primary's workspace model picker.
-        (sessionIsStandalone && key === 'visionModel')
+        (sessionIsStandalone && (key === 'visionModel' || key === 'imageModel'))
       ) {
         return setWorkspaceSetting(scope, key, value);
       }
@@ -16736,8 +16993,8 @@ export function App({
     settings: targetedWorkspaceSettings,
     reload: reloadTargetedWorkspaceSettings,
     setValue: (scope: 'workspace' | 'user', key: string, value: unknown) =>
-      isVisionBridgeSetting(key)
-        ? writeVisionSetting(scope, key, value)
+      isVisionBridgeSetting(key) || key === 'imageModel'
+        ? writeModelSetting(scope, key, value)
         : setWorkspaceSetting(scope, key, value),
     liveSetup: liveSidebarEnabled ? undefined : liveSetup,
   };
@@ -16794,11 +17051,14 @@ export function App({
     modelSettingScope,
     'advisorModel',
   );
-  const currentImageModel = readScopedModelSetting(
-    workspaceSettings,
-    modelSettingScope,
-    'imageModel',
-  );
+  const currentImageModel =
+    readScopedModelSetting(
+      targetedWorkspaceSettings,
+      modelSettingScope,
+      'imageModel',
+    ) ??
+    targetedWorkspaceSettings.find((setting) => setting.key === 'imageModel')
+      ?.values.effective;
   const roleModelsReady =
     !modelConfigurations.loading &&
     !modelConfigurations.error &&
@@ -16840,11 +17100,26 @@ export function App({
           ),
         ]
       : [];
-  const imageModels = modelConfigurations.models.flatMap((model) =>
+  useEffect(() => {
+    if (modelDialogMode !== 'image') return;
+    if (imageModelConfigurations.error)
+      pushToast('error', imageModelConfigurations.error.message);
+    else if (imageModelConfigurations.data?.modelCatalogWarning)
+      pushToast('warning', imageModelConfigurations.data.modelCatalogWarning);
+  }, [
+    modelDialogMode,
+    imageModelConfigurations.data,
+    imageModelConfigurations.error,
+    pushToast,
+  ]);
+  const imageModels = imageModelConfigurations.models.flatMap((model) =>
     model.imageModel
       ? [
           {
             id: model.imageModel,
+            disabled:
+              model.authType === 'qwen-subscription' &&
+              Boolean(imageModelConfigurations.error),
             baseModelId: model.modelId,
             label: model.name ?? model.modelId,
             authType: model.authType,
@@ -16998,7 +17273,9 @@ export function App({
         !showFallbacksDialogRef.current &&
         !showAuthDialogRef.current;
       try {
-        const status = await loadVoiceStatus(workspace.client, target);
+        const status = await loadVoiceStatus(workspace.client, target, {
+          refreshModels: true,
+        });
         if (!intentIsCurrent()) {
           if (request === voicePickerRequestRef.current) {
             pendingVoicePickerSourceRef.current = undefined;
@@ -17007,13 +17284,15 @@ export function App({
         }
         pendingVoicePickerSourceRef.current = undefined;
         voicePickerTargetRef.current = target;
+        if (status.modelCatalogWarning)
+          pushToast('warning', status.modelCatalogWarning);
         setVoiceModels(
           status.availableVoiceModels.map((model) => ({
             id: model.id,
             label: model.name,
             baseUrl: model.baseUrl,
             contextWindow: model.contextWindow,
-            authType: 'openai',
+            authType: model.authType ?? 'openai',
             modalities: { audio: true },
           })),
         );
@@ -17030,7 +17309,13 @@ export function App({
         reportError(error, t('model.setVoice'));
       }
     },
-    [reportError, t, workspace.capabilities?.features, workspace.client],
+    [
+      pushToast,
+      reportError,
+      t,
+      workspace.capabilities?.features,
+      workspace.client,
+    ],
   );
   useEffect(() => {
     if (
@@ -18620,11 +18905,10 @@ export function App({
             );
           }
         }
-        const clearPromise = (
-          sessionActions as typeof sessionActions & SessionActionsWithCreate
-        ).clearSession(
-          dropSessionContextOnClear ? { dropSessionContext: true } : undefined,
-        );
+        const clearPromise = sessionActions.clearSession({
+          ...(dropSessionContextOnClear ? { dropSessionContext: true } : {}),
+          preserveFirstPrompt: true,
+        });
         focusRequest = scheduleChatFocus(() => editorRef.current?.focus());
         await clearPromise;
         if (
@@ -19309,6 +19593,9 @@ export function App({
   const handleComposerTextChange = useCallback(
     (text: string) => {
       composerTextRef.current = text;
+      if (mobileComposerCollapsedRef.current) {
+        setHasComposerText(text.trim().length > 0);
+      }
       updateNewSessionSuggestionInput(text);
       trackSendCompletionTarget(text);
     },
@@ -19737,6 +20024,7 @@ export function App({
       sessionContext?: DaemonProductSessionContext,
       artifactCountHint?: number,
       restoredSession?: DaemonSessionClient,
+      historyMode?: 'replace',
     ) => {
       // Suppress the generation bump for the jump's own load so a rejection
       // from `loadSidebarSession` stays current in `runArtifactLibrarySessionJump`'s
@@ -19789,6 +20077,7 @@ export function App({
           ? selectedWorkspace.id
           : undefined,
         targetContext,
+        historyMode,
       );
       const previousSelectedWorkspaceCwd = selectedWorkspaceCwdRef.current;
       if (targetContext?.kind !== 'workspace') {
@@ -19951,6 +20240,7 @@ export function App({
     // 'create': preselect the picked workspace on this host and put any
     // carried draft text back into the composer.
     if (taken.draftText) {
+      expandMobileComposerIfCollapsed();
       handleComposerTextChange(taken.draftText);
       editorRef.current?.insertText(taken.draftText);
     }
@@ -19963,6 +20253,7 @@ export function App({
     workspace.status,
     showChat,
     loadSidebarSession,
+    expandMobileComposerIfCollapsed,
     handleComposerTextChange,
     handleSelectComposerWorkspace,
   ]);
@@ -20761,7 +21052,9 @@ export function App({
         }
         if (prev.timer !== undefined) clearTimeout(prev.timer);
         pendingBoundRunRef.current = null;
-        prev.reject(new Error('superseded by another run'));
+        // Narrow drop tag: this is the older attempt being discarded, not a
+        // refusal of the run just requested.
+        prev.reject(createScheduledTaskDrop('superseded by another run'));
       }
       autofixNewSessionAttemptRef.current += 1;
       const prevNew = pendingNewSessionRunRef.current;
@@ -20968,36 +21261,21 @@ export function App({
     }
     return autofixPrWorkspaces.filter((ws) => ws.primary);
   }, [autofixPrWorkspaces, lockedWorkspaceCapability]);
-  const autofixPrWatchWorkspaceIds = useMemo(
-    () =>
-      autofixPrOperableWorkspaces.length > 0
-        ? autofixPrOperableWorkspaces.map((ws) =>
-            ws.primary ? undefined : ws.id,
-          )
-        : [undefined],
-    [autofixPrOperableWorkspaces],
-  );
   const autofixPrEnabled =
     prWatchesAvailable && projectFeaturesAvailable && !managedMode;
-  const sharedAutofixPrWatches = useAutofixPrWatches(
+  const {
+    workspaceIds: autofixPrWatchWorkspaceIds,
+    watches: sharedAutofixPrWatches,
+    watchIndex: autofixPrWatchIndex,
+  } = useSharedAutofixPrWatches(
     autofixPrEnabled,
-    autofixPrWatchWorkspaceIds,
-  );
-  const autofixPrWatchIndex = useMemo(() => {
-    const cwdByKey = new Map<string, string>();
-    autofixPrWatchWorkspaceIds.forEach((id, index) => {
-      const cwd =
-        autofixPrOperableWorkspaces[index]?.cwd ??
-        (id === undefined ? workspace.capabilities?.workspaceCwd : undefined);
-      if (cwd) cwdByKey.set(autofixPrWatchesKey(id), cwd);
-    });
-    return indexAutofixPrWatches(sharedAutofixPrWatches.lists, cwdByKey);
-  }, [
     autofixPrOperableWorkspaces,
-    autofixPrWatchWorkspaceIds,
-    sharedAutofixPrWatches.lists,
     workspace.capabilities?.workspaceCwd,
-  ]);
+    {
+      activeView: mainView === 'prWatches' || mainView === 'scheduledTasks',
+      batchAvailable: prWatchesBatchAvailable,
+    },
+  );
   const resolveAutofixWorkspaceCwd = useCallback(
     (requestedCwd?: string): string | undefined => {
       const normalized = nonEmptyCwd(requestedCwd);
@@ -21038,11 +21316,10 @@ export function App({
       Boolean(resolveAutofixWorkspaceCwd(workspaceCwd)),
     [resolveAutofixWorkspaceCwd],
   );
-  const isAutofixWatchStateReadyForWorkspace = useCallback(
-    (workspaceCwd?: string): boolean => {
-      if (!sharedAutofixPrWatches.loaded) return false;
+  const resolveAutofixWatchListKeyForWorkspace = useCallback(
+    (workspaceCwd?: string): string | undefined => {
       const targetCwd = resolveAutofixWorkspaceCwd(workspaceCwd);
-      if (!targetCwd) return false;
+      if (!targetCwd) return undefined;
       const idx = autofixPrOperableWorkspaces.findIndex(
         (ws) => ws.cwd === targetCwd,
       );
@@ -21052,17 +21329,36 @@ export function App({
           : targetCwd === workspace.capabilities?.workspaceCwd
             ? undefined
             : null;
-      if (id === null) return false;
-      return sharedAutofixPrWatches.lists.has(autofixPrWatchesKey(id));
+      if (id === null) return undefined;
+      return autofixPrWatchesKey(id);
     },
     [
       autofixPrOperableWorkspaces,
       autofixPrWatchWorkspaceIds,
       resolveAutofixWorkspaceCwd,
-      sharedAutofixPrWatches.lists,
-      sharedAutofixPrWatches.loaded,
       workspace.capabilities?.workspaceCwd,
     ],
+  );
+  const isAutofixWatchStateReadyForWorkspace = useCallback(
+    (workspaceCwd?: string): boolean => {
+      if (!sharedAutofixPrWatches.loaded) return false;
+      const key = resolveAutofixWatchListKeyForWorkspace(workspaceCwd);
+      return key !== undefined && sharedAutofixPrWatches.lists.has(key);
+    },
+    [
+      resolveAutofixWatchListKeyForWorkspace,
+      sharedAutofixPrWatches.lists,
+      sharedAutofixPrWatches.loaded,
+    ],
+  );
+  const getAutofixWatchListForWorkspace = useCallback(
+    (workspaceCwd?: string) => {
+      const key = resolveAutofixWatchListKeyForWorkspace(workspaceCwd);
+      return key === undefined
+        ? undefined
+        : sharedAutofixPrWatches.lists.get(key);
+    },
+    [resolveAutofixWatchListKeyForWorkspace, sharedAutofixPrWatches.lists],
   );
   const canStartAnyAutofixWatch = useMemo(
     () =>
@@ -21100,7 +21396,9 @@ export function App({
         }
         if (prevBound.timer !== undefined) clearTimeout(prevBound.timer);
         pendingBoundRunRef.current = null;
-        prevBound.reject(new Error('superseded by another run'));
+        // Same narrow drop tag as runTaskManually: a new-session start can
+        // supersede a waiting in-session start, which must stay quiet too.
+        prevBound.reject(createScheduledTaskDrop('superseded by another run'));
       }
       const startAttempt = ++autofixNewSessionAttemptRef.current;
       const prevNew = pendingNewSessionRunRef.current;
@@ -21171,13 +21469,42 @@ export function App({
       try {
         await startAutofixPrInNewSession(request);
       } catch (error) {
+        // Match the in-session rule: only a deliberate drop is silent. An
+        // "already dispatching" refusal is an AbortError too but must surface,
+        // and the generic sink discards AbortErrors, so use the abort-aware sink.
+        if (isScheduledTaskDrop(error)) return;
         if (error instanceof DOMException && error.name === 'AbortError') {
+          if (isScheduledTaskCancellation(error)) {
+            reportScheduledTaskError(error, t('autofixPrWatches.startFailed'));
+          }
           return;
         }
         reportError(error, t('autofixPrWatches.startFailed'));
       }
     },
-    [reportError, startAutofixPrInNewSession, t],
+    [reportError, reportScheduledTaskError, startAutofixPrInNewSession, t],
+  );
+  const startAutofixPrInSession = useCallback(
+    async (request: AutofixPrInSessionRequest): Promise<void> => {
+      try {
+        await runTaskManually(
+          request.prompt,
+          request.sessionId,
+          request.workspaceCwd,
+        );
+      } catch (error) {
+        // Only a deliberate drop of this attempt is silent. A refusal of the
+        // click just made — notably "already dispatching" — starts nothing and
+        // must still be reported. It is an AbortError, which the generic sink
+        // discards, so this needs the abort-aware one.
+        if (isScheduledTaskDrop(error)) return;
+        reportScheduledTaskError(
+          error,
+          request.failureFallback ?? t('autofixPrWatches.startFailed'),
+        );
+      }
+    },
+    [reportScheduledTaskError, runTaskManually, t],
   );
   const openAutofixPrWatch = useCallback(
     async (entry: IndexedAutofixPrWatch): Promise<void> => {
@@ -21248,8 +21575,10 @@ export function App({
             loaded: sharedAutofixPrWatches.loaded,
             reload: sharedAutofixPrWatches.reload,
             isWatchStateReady: isAutofixWatchStateReadyForWorkspace,
+            getWatchListForWorkspace: getAutofixWatchListForWorkspace,
             canStartInWorkspace: canStartAutofixInWorkspace,
             startInNewSession: startAutofixPrFromAction,
+            startInSession: startAutofixPrInSession,
             openWatch: openAutofixPrWatch,
           }
         : null,
@@ -21257,6 +21586,7 @@ export function App({
       autofixPrEnabled,
       autofixPrWatchIndex,
       canStartAutofixInWorkspace,
+      getAutofixWatchListForWorkspace,
       isAutofixWatchStateReadyForWorkspace,
       openAutofixPrWatch,
       sharedAutofixPrWatches.error,
@@ -21264,6 +21594,7 @@ export function App({
       sharedAutofixPrWatches.loaded,
       sharedAutofixPrWatches.reload,
       startAutofixPrFromAction,
+      startAutofixPrInSession,
     ],
   );
   useEffect(
@@ -21510,53 +21841,6 @@ export function App({
     },
     [handleOpenMonitorDetails, handleOpenShellDetails, openTasksPanel],
   );
-  function findComposerTaskTab(
-    tabs: readonly ArtifactPanelTab[],
-    task: ComposerChipTask,
-    sourceSessionId?: string,
-    activeTabId?: string | null,
-  ): ArtifactPanelTab | undefined {
-    if (!sourceSessionId) return undefined;
-    let ids: string[];
-    switch (task.kind) {
-      case 'workflow':
-        return undefined;
-      case 'session':
-        ids = [`session:${task.sessionId}`];
-        break;
-      case 'shell':
-        ids = [`shell:${task.id}`, `background:${sourceSessionId}:${task.id}`];
-        break;
-      case 'monitor':
-        ids = [
-          `monitor:${task.id}`,
-          `background:${sourceSessionId}:${task.id}`,
-        ];
-        break;
-      case 'agent': {
-        ids = [
-          `subagent:${sourceSessionId}:${task.id}`,
-          `background:${sourceSessionId}:${task.id}`,
-        ];
-        if (task.toolUseId) {
-          ids.push(
-            `subagent:${sourceSessionId}:${task.toolUseId}`,
-            `background:${sourceSessionId}:${task.toolUseId}`,
-          );
-        }
-        break;
-      }
-    }
-    const taskTabKind = task.kind === 'agent' ? 'subagent' : task.kind;
-    return tabs.find(
-      (tab) =>
-        (activeTabId === undefined || tab.id === activeTabId) &&
-        (tab.kind === taskTabKind ||
-          (tab.kind === 'pending' && tab.targetKind === taskTabKind)) &&
-        ids.includes(tab.id),
-    );
-  }
-
   // A workflow chip scrolls the transcript to the call that started the run
   // and opens its inline view. A run with no row in this transcript (started
   // from the runs page, a rerun, or history that is not loaded) opens in the
@@ -21609,6 +21893,33 @@ export function App({
 
   const openComposerTask = useCallback(
     (task: ComposerChipTask, toggle = false) => {
+      if (task.kind === 'remote-run') {
+        if (!connection.sessionId) return;
+        const target = createRef<HTMLDivElement>();
+        setRunFocusRequest({
+          sessionId: connection.sessionId,
+          runId: task.id,
+          target,
+          reveal: (viewport) => {
+            const card = target.current;
+            if (card && viewport.contains(card)) {
+              viewport.scrollTop +=
+                card.getBoundingClientRect().top -
+                viewport.getBoundingClientRect().top;
+              card.focus({ preventScroll: true });
+            }
+            setRunFocusRequest(undefined);
+          },
+        });
+        // Return from history and materialize the virtual tail first.
+        messageListRef.current?.scrollToBottom('auto');
+        return;
+      }
+      if (task.kind === 'session' && task.daemonLink) {
+        closeTasksPanel();
+        openRemoteSession(task, toggle);
+        return;
+      }
       const isOpen = isComposerTaskOpen(task);
       if (toggle && isOpen) {
         closeTasksPanel();
@@ -21667,6 +21978,7 @@ export function App({
       isComposerTaskOpen,
       locateWorkflowTask,
       messages,
+      openRemoteSession,
       openSessionPanel,
       openSubagentPanelForSession,
       selectArtifactPanelTab,
@@ -22402,6 +22714,8 @@ export function App({
         let admitted = false;
         let admissionStarted = false;
         const submissionIdempotencyKey = createPromptIdempotencyKey();
+        const releaseUnusedImages = () =>
+          discardSubmittedPastedImages(promptImages);
         const attempt = (
           recovering = false,
           onSessionAllocated?: (sessionId: string) => void,
@@ -22477,7 +22791,10 @@ export function App({
                 resume: () => {
                   const retry = (
                     onSessionAllocated?: (sessionId: string) => void,
-                  ) => attempt(true, onSessionAllocated);
+                  ) =>
+                    attempt(true, onSessionAllocated).finally(
+                      releaseUnusedImages,
+                    );
                   return metadata.retainDraftDuringSessionCreation
                     ? metadata.retainDraftDuringSessionCreation(retry)
                     : retry();
@@ -22541,7 +22858,9 @@ export function App({
             }
             reportError(error, errorMessage);
           });
-        void attempt();
+        if (!clearComposerOnPromptStart)
+          markPastedImagesSubmitted(promptImages);
+        void attempt().finally(releaseUnusedImages);
         return clearComposerOnPromptStart ? false : true;
       };
       if (text.startsWith('/')) {
@@ -22599,6 +22918,53 @@ export function App({
               gitCwd: sessionWorktree?.path,
               gitSessionId: sessionWorktree ? connection.sessionId : undefined,
               view: 'log',
+            });
+            return true;
+          }
+          if (
+            cmd === 'pr' &&
+            Boolean(connectionRef.current.sessionId) &&
+            canRunDirectPrCommand({
+              sessionContextKind: effectiveSessionContext?.kind,
+              workspaceCwd:
+                connectionRef.current.workspaceCwd ?? gitDiffWorkspaceCwd,
+              commands: connectionRef.current.commands,
+            })
+          ) {
+            if (
+              (images?.length ?? 0) > 0 ||
+              (files?.length ?? 0) > 0 ||
+              (metadata?.inputAnnotations?.length ?? 0) > 0
+            ) {
+              pushToast('error', t('prCommand.attachmentsUnsupported'));
+              return false;
+            }
+            const targetSessionId = connectionRef.current.sessionId;
+            const targetWorkspaceCwd =
+              connectionRef.current.workspaceCwd ?? gitDiffWorkspaceCwd;
+            if (!targetSessionId || !targetWorkspaceCwd) return false;
+            const owner = sessionOwnerGuard.capture();
+            void dispatchDirectPrCommand({
+              inputText: text,
+              rawArgs: text.slice(match[0].length),
+              echoInput: !sessionActive,
+              store,
+              isOwnerCurrent: () => owner.isCurrent(),
+              sessionId: targetSessionId,
+              clientId: connectionRef.current.clientId,
+              workspaceCwd: targetWorkspaceCwd,
+              worktreePath: sessionWorktree?.path,
+              client: workspace.client,
+              capabilities: workspace.capabilities,
+              t,
+              onBoundPrs: () => {
+                sessionCatalogController.invalidateWorkspace(
+                  targetWorkspaceCwd,
+                );
+              },
+              dispatchStatus: (message, localCommandId) => {
+                dispatchReadOnlyStatus(message, undefined, localCommandId);
+              },
             });
             return true;
           }
@@ -22848,8 +23214,37 @@ export function App({
             }
             if (modelArg.startsWith('--voice ')) {
               const voiceModelId = modelArg.replace(/^--voice\s+/, '');
-              void writeVoiceModelForTarget(voiceModelId, 'workspace').catch(
-                (error: unknown) => reportError(error, t('model.setVoice')),
+              const target = mainVoiceTargetRef.current;
+              const update = async () => {
+                if (
+                  !target ||
+                  !supportsVoiceModelSettings(target, voiceFeaturesRef.current)
+                ) {
+                  throw new Error(
+                    'Voice model settings are unavailable for this workspace.',
+                  );
+                }
+                const status = await loadVoiceStatus(workspace.client, target, {
+                  refreshModels: true,
+                });
+                if (
+                  mainVoiceTargetRef.current?.ownerKey !== target.ownerKey ||
+                  !supportsVoiceModelSettings(
+                    mainVoiceTargetRef.current,
+                    voiceFeaturesRef.current,
+                  )
+                )
+                  return;
+                if (status.modelCatalogWarning)
+                  pushToast('warning', status.modelCatalogWarning);
+                await writeVoiceModelForTarget(
+                  voiceModelId,
+                  'workspace',
+                  target,
+                );
+              };
+              void update().catch((error: unknown) =>
+                reportError(error, t('model.setVoice')),
               );
               return true;
             }
@@ -22875,13 +23270,13 @@ export function App({
               }
               const update = async () => {
                 if (timeoutMs === undefined) {
-                  await writeVisionSetting(
+                  await writeModelSetting(
                     'workspace',
                     'visionModel',
                     visionModelId,
                   );
                 } else if (!visionModelId) {
-                  await writeVisionSetting(
+                  await writeModelSetting(
                     'workspace',
                     'visionBridgeTimeoutMs',
                     timeoutMs,
@@ -23815,12 +24210,13 @@ export function App({
       selectWelcomeModel,
       openVoiceModelPicker,
       writeVoiceModelForTarget,
-      writeVisionSetting,
+      writeModelSetting,
       mainVoiceTarget,
       reloadQualifiedWorkspaceSettings,
       showContextUsage,
       t,
       workspaceActions,
+      workspace.capabilities,
       workspace.client,
       workspaceContextActive,
       composerAttachmentsEnabled,
@@ -23962,6 +24358,7 @@ export function App({
       ) {
         return;
       }
+      expandMobileComposerIfCollapsed();
       editor.setText(cancelled.text);
       if (cancelled.images?.length) editor.restoreImages(cancelled.images);
       if (cancelled.files?.length) editor.restoreFiles(cancelled.files);
@@ -24036,7 +24433,7 @@ export function App({
         if (!rewound) release();
       }
     },
-    [logicalSessionKey, sessionActions, store],
+    [expandMobileComposerIfCollapsed, logicalSessionKey, sessionActions, store],
   );
 
   const cancelledPromptTakeBackRef = useRef<CancelledPromptTakeBack | null>(
@@ -24108,13 +24505,17 @@ export function App({
     return composerTaskChipsRef.current?.focus() ?? false;
   }, [interactionBlocked]);
 
-  const handleReturnToEditor = useCallback((text?: string) => {
-    if (text) {
-      editorRef.current?.insertText(text);
-      return;
-    }
-    editorRef.current?.focus();
-  }, []);
+  const handleReturnToEditor = useCallback(
+    (text?: string) => {
+      expandMobileComposerIfCollapsed();
+      if (text) {
+        editorRef.current?.insertText(text);
+        return;
+      }
+      editorRef.current?.focus();
+    },
+    [expandMobileComposerIfCollapsed],
+  );
   const handleCanScrollToBottomChange = useCallback(
     (canScrollToBottom: boolean) => {
       setCanScrollMessageListToBottom(canScrollToBottom);
@@ -24383,6 +24784,79 @@ export function App({
 
   // The sidebar footer buttons for Session Overview and Split View; the view
   // hotkeys below run these same callbacks.
+  const openCustomSidebarPanel = useCallback(
+    (id: string) => {
+      const key = toCustomSidebarPageKey(id);
+      const currentNavigation = navigationRef.current;
+      splitClassificationGenerationRef.current += 1;
+      showChat();
+      setActivePanel(key);
+      if (currentNavigation) {
+        const leavesPage = currentNavigation.route.page !== 'chat';
+        if (
+          leavesPage ||
+          navigationAppliedRef.current !== currentNavigation.revision
+        ) {
+          // Preserve only this selection while App catches up to the chat URL.
+          pendingCustomPanelRef.current = {
+            panel: key,
+            revision: currentNavigation.revision + (leavesPage ? 1 : 0),
+          };
+        }
+        if (leavesPage) currentNavigation.reconcilePage(undefined);
+      }
+    },
+    [showChat],
+  );
+  const handleSelectCustomSidebarItem = useCallback(
+    (item: WebShellSidebarCustomItem) => {
+      if (item.disabled) return;
+      closeMobileDrawer();
+      if (item.renderContent) {
+        openCustomSidebarPanel(item.id);
+      }
+      item.onClick?.();
+    },
+    [closeMobileDrawer, openCustomSidebarPanel],
+  );
+  const activeCustomPanelId = activeCustomPanel?.id ?? null;
+  const prevControlledCustomItemIdRef = useRef<string | null | undefined>(
+    undefined,
+  );
+  useEffect(() => {
+    if (activeCustomSidebarItemId === undefined) {
+      prevControlledCustomItemIdRef.current = undefined;
+      return;
+    }
+    if (activeCustomSidebarItemId === prevControlledCustomItemIdRef.current) {
+      return;
+    }
+    if (activeCustomSidebarItemId === null) {
+      prevControlledCustomItemIdRef.current = null;
+      if (isCustomSidebarPageKey(activePanel)) closePanel();
+      return;
+    }
+    const targetItem = customSidebarItemsById.get(activeCustomSidebarItemId);
+    if (!targetItem?.renderContent) return;
+    prevControlledCustomItemIdRef.current = activeCustomSidebarItemId;
+    if (activePanel !== toCustomSidebarPageKey(targetItem.id)) {
+      openCustomSidebarPanel(targetItem.id);
+    }
+  }, [
+    activeCustomSidebarItemId,
+    activePanel,
+    closePanel,
+    customSidebarItemsById,
+    openCustomSidebarPanel,
+  ]);
+  const prevNotifiedCustomPanelIdRef = useRef<string | null>(
+    activeCustomPanelId,
+  );
+  useEffect(() => {
+    if (activeCustomPanelId === prevNotifiedCustomPanelIdRef.current) return;
+    prevNotifiedCustomPanelIdRef.current = activeCustomPanelId;
+    onActiveCustomSidebarItemChange?.(activeCustomPanelId);
+  }, [activeCustomPanelId, onActiveCustomSidebarItemChange]);
   const openSessionsOverviewFromSidebar = useCallback(() => {
     closeMobileDrawer();
     openPanel('sessions');
@@ -24726,23 +25200,9 @@ export function App({
       setModelActionBusy(true);
       sessionActions
         .setModel(modelId)
-        .then((result) => {
+        .then(() => {
           if (!owner.isCurrent()) return;
-          const summary = getModelSwitchSummary(result);
           setPendingModel(modelId);
-          if (summary) {
-            const displayName = getModelDisplayName(
-              connectionRef.current.models?.find(
-                (model) => model.id === modelId,
-              )?.label || summary.modelId,
-            );
-            store.dispatch({
-              type: 'debug',
-              text: serializeModelSwitchSummary(summary, displayName, t),
-              source: 'model_switch_summary',
-              data: summary,
-            });
-          }
         })
         .catch((error: unknown) => {
           if (!owner.isCurrent()) return;
@@ -24761,7 +25221,6 @@ export function App({
       sessionOwnerGuard,
       setPendingModel,
       selectWelcomeModel,
-      store,
       t,
     ],
   );
@@ -25167,7 +25626,7 @@ export function App({
       // Model IDs from the picker arrive in ACP format: `modelId(authType)`.
       // Core's resolveVisionModelSelection() expects `authType:modelId`.
       const encoded = encodeVisionModelForSetting(modelId);
-      writeVisionSetting(modelSettingScope, 'visionModel', encoded)
+      writeModelSetting(modelSettingScope, 'visionModel', encoded)
         .then(() => {
           void reloadTargetedWorkspaceSettings().catch((error: unknown) => {
             console.warn(
@@ -25181,7 +25640,7 @@ export function App({
     [
       modelSettingScope,
       reportError,
-      writeVisionSetting,
+      writeModelSetting,
       reloadTargetedWorkspaceSettings,
       t,
       projectFeaturesAvailable,
@@ -25194,15 +25653,23 @@ export function App({
   ) => {
     if (
       !projectFeaturesAvailable ||
-      !roleModelsReady ||
+      (key === 'advisorModel' && !roleModelsReady) ||
       !(
-        key === 'advisorModel' ? advisorModels : [{ id: '' }, ...imageModels]
+        key === 'advisorModel'
+          ? advisorModels
+          : [{ id: '' }, ...imageModels.filter((model) => !model.disabled)]
       ).some((model) => model.id === value)
     )
       return;
     const owner = sessionOwnerGuard.capture();
-    void setWorkspaceSetting(modelSettingScope, key, value)
-      .then((result) => {
+    const save =
+      key === 'imageModel'
+        ? writeModelSetting(modelSettingScope, key, value)
+        : setWorkspaceSetting(modelSettingScope, key, value);
+    void save
+      .then(async (result) => {
+        if (key === 'imageModel' && owner.isCurrent())
+          await reloadTargetedWorkspaceSettings();
         if (owner.isCurrent() && result?.requiresRestart) {
           store.dispatch([
             {
@@ -25244,9 +25711,23 @@ export function App({
   > = {
     voice: voiceModels,
     advisor: advisorModels,
-    image: roleModelsReady
-      ? [{ id: '', label: t('model.disabled') }, ...imageModels]
-      : [],
+    image: [
+      { id: '', label: t('model.disabled') },
+      ...(!imageModelConfigurations.loading &&
+      (imageModelConfigurations.data || imageModelConfigurations.error) &&
+      typeof currentImageModel === 'string' &&
+      currentImageModel &&
+      !imageModels.some((model) => model.id === currentImageModel)
+        ? [
+            {
+              id: currentImageModel,
+              label: currentImageModel.split('\0')[0],
+              disabled: true,
+            },
+          ]
+        : []),
+      ...imageModels,
+    ],
   };
   const modelDialogCurrent: Partial<Record<ModelDialogMode, string>> = {
     voice: currentVoiceModel,
@@ -25427,11 +25908,11 @@ export function App({
             )),
       )
       .map((command) => {
+        if (getCommandDisplayCategory(command) !== 'skill') return command;
         const skillKey = skillDescriptionKey(command.name);
         if (!skillKey) return command;
         return {
           ...command,
-          displayCategory: 'skill' as const,
           description: t(skillKey),
         };
       });
@@ -25493,6 +25974,180 @@ export function App({
     !showFloatingTodos &&
     !pendingApproval &&
     !btwMessage;
+  const welcomeComposerVersion = composerSourceVersionRef.current;
+  const welcomeSuggestionList = useWelcomeSuggestions(
+    welcomeSuggestions,
+    workspace,
+    isChatEmptyState && mainView === 'chat' && !activePanel
+      ? composerWorkspaceCwd
+      : undefined,
+    (prompt) => {
+      const editor = editorRef.current;
+      if (
+        !editor ||
+        isDisabled ||
+        interactionBlocked ||
+        approvalOverlayActive ||
+        connectionRef.current.sessionId ||
+        welcomeComposerVersion !== composerSourceVersionRef.current
+      ) {
+        return;
+      }
+      if (editor.isShellMode()) {
+        pushToast('info', t('welcome.exitShellForSuggestion'));
+        return;
+      }
+      editor.saveCurrentDraftToHistory();
+      editor.setText(prompt);
+    },
+  );
+  const hasCollapsibleChatContent =
+    displayMessages.length > 0 || showFloatingTodos || Boolean(btwMessage);
+  const canCollapseMobileComposer =
+    isTouchComposer &&
+    mainView === 'chat' &&
+    !isChatEmptyState &&
+    hasCollapsibleChatContent &&
+    composerVariant !== 'simple';
+  const effectiveComposerCollapsed =
+    canCollapseMobileComposer &&
+    mobileComposerCollapsed &&
+    !approvalOverlayActive &&
+    !projectHooksApprovalActive;
+  const collapsedComposerVoice = useCollapsedComposerVoice({
+    effectiveComposerCollapsed,
+    liveVoiceSlot,
+    liveVoicePageSlot,
+    onTranscriptInserted: expandMobileComposerIfCollapsed,
+  });
+  const collapsedComposerInset = effectiveComposerCollapsed
+    ? COLLAPSED_COMPOSER_INSET_PX
+    : 0;
+  const hasComposerDraft =
+    hasComposerText ||
+    Boolean(hasComposerAttachments) ||
+    queuedPrompts.length > 0;
+  const collapsedComposerRunning =
+    streamingState !== 'idle' || sessionHasActivePrompt;
+  const collapsedComposerExpandLabel = collapsedComposerRunning
+    ? hasComposerDraft
+      ? t('composerMobile.expandComposerRunningWithDraft')
+      : t('composerMobile.expandComposerRunning')
+    : hasComposerDraft
+      ? t('composerMobile.expandComposerWithDraft')
+      : t('composerMobile.expandComposer');
+  useEffect(() => {
+    expandMobileComposerIfCollapsed();
+  }, [connection.sessionId, isChatEmptyState, expandMobileComposerIfCollapsed]);
+  useEffect(() => {
+    if (!hasCollapsibleChatContent) {
+      expandMobileComposerIfCollapsed();
+    }
+  }, [hasCollapsibleChatContent, expandMobileComposerIfCollapsed]);
+  const composerRecoveryActionable =
+    connection.status === 'connected' &&
+    !connection.loadingTranscript &&
+    !connection.catchingUp &&
+    Boolean(connection.sessionId) &&
+    connection.context?.sessionId === connection.sessionId &&
+    streamingState === 'idle' &&
+    Boolean(
+      connection.context?.recovery &&
+        connection.context.recovery.kind !== 'clean' &&
+        (connection.context.recovery.canContinue ||
+          connection.context.recovery.kind === 'degraded_history'),
+    );
+  const composerBlockingAlertActive =
+    Boolean(connection.runtimeStopped) ||
+    standaloneWriterBlocked ||
+    Boolean(standaloneCreationRecovery) ||
+    standaloneDirectoryErrorCode === 'working_directory_missing' ||
+    standaloneDirectoryErrorCode === 'working_directory_compromised' ||
+    (sessionLimitReached && workspaceContextActive) ||
+    composerRecoveryActionable;
+  const prevComposerBlockingAlertRef = useRef(composerBlockingAlertActive);
+  useEffect(() => {
+    const wasActive = prevComposerBlockingAlertRef.current;
+    prevComposerBlockingAlertRef.current = composerBlockingAlertActive;
+    if (!wasActive && composerBlockingAlertActive) {
+      expandMobileComposerIfCollapsed();
+    }
+  }, [composerBlockingAlertActive, expandMobileComposerIfCollapsed]);
+  const hasBtwMessage = Boolean(btwMessage);
+  const [bottomPanelInset, setBottomPanelInset] = useState(0);
+  const [bottomPanelHeight, setBottomPanelHeight] = useState(0);
+  useLayoutEffect(() => {
+    if (!showBottomPanels) {
+      setBottomPanelInset(hasBtwMessage ? 0 : collapsedComposerInset);
+      setBottomPanelHeight(0);
+      return;
+    }
+    const node = bottomPanelsRef.current;
+    const fallbackInset =
+      BOTTOM_PANEL_FALLBACK_INSET_PX + collapsedComposerInset;
+    if (!node) {
+      setBottomPanelInset(fallbackInset);
+      setBottomPanelHeight(0);
+      return;
+    }
+    const updateInset = () => {
+      const footer = footerRef.current;
+      const panelRect = node.getBoundingClientRect();
+      const footerRect = footer?.getBoundingClientRect();
+      const panelHeight = Math.ceil(panelRect.height);
+      const overlapAboveFooter = footerRect
+        ? Math.max(0, footerRect.top - panelRect.top)
+        : panelHeight + BOTTOM_PANEL_GAP_PX + collapsedComposerInset;
+      setBottomPanelHeight(panelHeight);
+      setBottomPanelInset(
+        Math.max(fallbackInset, Math.ceil(overlapAboveFooter)),
+      );
+    };
+    updateInset();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(updateInset);
+    observer.observe(node);
+    if (footerRef.current) observer.observe(footerRef.current);
+    return () => observer.disconnect();
+  }, [showBottomPanels, collapsedComposerInset, hasBtwMessage]);
+  const collapsedScrollClearance =
+    effectiveComposerCollapsed &&
+    canScrollMessageListToBottom &&
+    !showBottomPanels
+      ? COLLAPSED_SCROLL_CLEARANCE_PX
+      : 0;
+  const contentStyle = useMemo(
+    () =>
+      ({
+        '--web-shell-bottom-panel-inset': `${bottomPanelInset}px`,
+        '--web-shell-bottom-panel-height': `${bottomPanelHeight}px`,
+        '--web-shell-bottom-panel-gap': `${BOTTOM_PANEL_GAP_PX}px`,
+        '--web-shell-collapsed-composer-inset': `${collapsedComposerInset}px`,
+        '--web-shell-collapsed-scroll-clearance': `${collapsedScrollClearance}px`,
+      }) as CSSProperties,
+    [
+      bottomPanelHeight,
+      bottomPanelInset,
+      collapsedComposerInset,
+      collapsedScrollClearance,
+    ],
+  );
+  const handleEditQueuedPrompt = useCallback(
+    (id: number) => {
+      if (queuedPrompts.some((prompt) => prompt.id === id)) {
+        expandMobileComposerIfCollapsed();
+      }
+      return editQueuedPrompt(id);
+    },
+    [editQueuedPrompt, expandMobileComposerIfCollapsed, queuedPrompts],
+  );
+  const handleEditLastQueuedPrompt = useCallback(() => {
+    const edited = editLastQueuedPrompt();
+    if (edited) {
+      expandMobileComposerIfCollapsed();
+    }
+    return edited;
+  }, [editLastQueuedPrompt, expandMobileComposerIfCollapsed]);
   // Custom header renderers require a session. The built-in empty-state
   // header exposes only configured workspace actions with a resolved owner.
   const emptyStateChatHeader =
@@ -25579,6 +26234,57 @@ export function App({
     sessionId: connection.sessionId,
     settledRunIds: settledAgentRunIds,
   });
+  const composerChipTasks = useMemo<ComposerChipTask[]>(() => {
+    const visible = lockedWorkspaceCwd
+      ? subSessionTasks.filter(
+          (task) => task.workspaceCwd === lockedWorkspaceCwd,
+        )
+      : subSessionTasks;
+    const remoteRuns = getRemoteRunChipTasks(sessionAgentRuns.runs);
+    return visible.length || remoteRuns.length
+      ? [...sessionTasks, ...visible, ...remoteRuns]
+      : sessionTasks;
+  }, [
+    lockedWorkspaceCwd,
+    sessionTasks,
+    subSessionTasks,
+    sessionAgentRuns.runs,
+  ]);
+  useEffect(() => {
+    if (
+      runFocusRequest &&
+      (runFocusRequest.sessionId !== connection.sessionId ||
+        !sessionAgentRuns.runs.some(
+          (run) => run.runId === runFocusRequest.runId,
+        ))
+    ) {
+      setRunFocusRequest(undefined);
+    }
+  }, [connection.sessionId, runFocusRequest, sessionAgentRuns.runs]);
+  const currentRunFocus =
+    runFocusRequest?.sessionId === connection.sessionId
+      ? runFocusRequest
+      : undefined;
+  const [removedRunFocus, setRemovedRunFocus] = useState<RemovedRunFocus>();
+  useLayoutEffect(() => {
+    if (!removedRunFocus) return;
+    if (
+      connection.sessionId === removedRunFocus.sessionId &&
+      !sessionAgentRuns.runs.some(
+        (run) => run.runId === removedRunFocus.runId,
+      ) &&
+      isFocusUnclaimed(removedRunFocus.root) &&
+      !composerTaskChipsRef.current?.focus()
+    ) {
+      focusChatAfterNavigation();
+    }
+    setRemovedRunFocus(undefined);
+  }, [
+    connection.sessionId,
+    focusChatAfterNavigation,
+    removedRunFocus,
+    sessionAgentRuns.runs,
+  ]);
   const reportAgentError = useCallback(
     (error: unknown) =>
       pushToast(
@@ -25674,43 +26380,70 @@ export function App({
   const submitComposerInput = useCallback(
     (...args: Parameters<typeof handleEditorSubmit>) => {
       if (sessionWriteBlockedRef.current) return false;
+      const [text, images, files, commit, metadata] = args;
       if (
         !collaborationAvailable ||
-        (sendCommandAvailable && /^\/send(?:\s|$)/i.test(args[0]))
+        (sendCommandAvailable && /^\/send(?:\s|$)/i.test(text))
       ) {
         return handleEditorSubmit(...args);
+      }
+      // `handleEditorSubmit` already clears follow-up hints via `sendPrompt`;
+      // only an `@agent` mention handled by `submitAgentChat` bypasses
+      // `sendPrompt` and relies on the deferred `commit` callback to clear.
+      if (/^@/.test(text.trim())) {
+        const submitSessionId = connectionRef.current.sessionId;
+        const commitAndClear = commit
+          ? () => {
+              if (connectionRef.current.sessionId === submitSessionId) {
+                clearFollowup();
+              }
+              commit();
+            }
+          : undefined;
+        return submitAgentChat(text, images, files, commitAndClear, metadata);
       }
       return submitAgentChat(...args);
     },
     [
+      clearFollowup,
       collaborationAvailable,
       handleEditorSubmit,
       sendCommandAvailable,
       submitAgentChat,
     ],
   );
-  const sessionAgentTail = useMemo(
-    () =>
-      sessionAgentRuns.runs.length > 0 ||
-      agentChatEntry.pendingMentions.length > 0 ? (
-        <>
-          <PendingAgentMentions mentions={agentChatEntry.pendingMentions} />
-          <SessionAgentLiveRuns
-            runs={sessionAgentRuns.runs}
-            onCancel={cancelSessionAgentRun}
-            onRespond={respondToSessionAgentPermission}
-            onRetry={retrySessionAgentRun}
-          />
-        </>
-      ) : undefined,
-    [
-      agentChatEntry.pendingMentions,
-      cancelSessionAgentRun,
-      respondToSessionAgentPermission,
-      retrySessionAgentRun,
-      sessionAgentRuns.runs,
-    ],
-  );
+  const { sessionAgentTail, remoteAgentPanel } = useSessionAgentSurfaces({
+    sessionId: connection.sessionId,
+    runs: sessionAgentRuns.runs,
+    focusRequest: currentRunFocus,
+    onFocusedCardRemoved: setRemovedRunFocus,
+    onCancel: cancelSessionAgentRun,
+    onRespond: respondToSessionAgentPermission,
+    onRetry: retrySessionAgentRun,
+    mentions: agentChatEntry.pendingMentions,
+    daemonTarget,
+    locked: Boolean(lockedWorkspaceCwd || lockedWorkspaceCapability),
+    focusedHostOrigin,
+    ordinaryWorkspaces,
+    fanoutOrigins,
+    workspacesByOrigin,
+  });
+  const [composerSubmitBlocked, setComposerSubmitBlocked] = useState(false);
+  const { tailContent: transcriptTail, tailKey: transcriptTailKey } =
+    useFollowupTranscriptTail({
+      leadingTail: sessionAgentTail,
+      leadingTailKey: 'session-agent-runs',
+      suggestions: followupSuggestions,
+      disabled:
+        composerSubmitBlocked ||
+        isDisabled ||
+        interactionBlocked ||
+        approvalOverlayActive ||
+        isStartingNewSessionSuggestion ||
+        (collaborationAvailable && agentChatEntry.pending),
+      editorRef,
+      onCommitFollowup: clearFollowup,
+    });
   const composerAtProviders = useMemo(
     () =>
       collaborationAvailable
@@ -26171,6 +26904,7 @@ export function App({
         selectedTheme === WebShellThemeId.Dark,
       );
       portalRoot.lang = selectedLanguage;
+      portalRoot.dir = languageDirection(selectedLanguage);
       for (const [name, value] of nextVariables) {
         portalRoot.style.setProperty(name, value);
         portalHost?.style.setProperty(name, value);
@@ -26192,7 +26926,7 @@ export function App({
     while (element) {
       observer.observe(element, {
         attributes: true,
-        attributeFilter: ['class', 'style', 'data-theme', 'lang'],
+        attributeFilter: ['class', 'style', 'data-theme', 'lang', 'dir'],
       });
       element = element.parentElement;
     }
@@ -26398,6 +27132,7 @@ export function App({
             } else {
               setArtifactPanelFullscreen(false);
             }
+            expandMobileComposerIfCollapsed();
             editorRef.current?.addTags([tag], {
               placement: 'inline',
               position: 'end',
@@ -26600,6 +27335,7 @@ export function App({
           data-web-shell-shadcn
           data-compact-sidebar={compactShell ? '' : undefined}
           lang={selectedLanguage}
+          dir={languageDirection(selectedLanguage)}
         >
           <GeneratedUiRuntimeProvider>
           {mcpAppMessages.review}
@@ -26642,16 +27378,12 @@ export function App({
                 }
                 models={modelDialogModels[modelDialogMode]}
                 loading={
-                  (modelDialogMode === 'advisor' && providersState.loading) ||
-                  ((modelDialogMode === 'advisor' || modelDialogMode === 'image') &&
-                    modelConfigurations.loading)
+                  modelDialogMode === 'advisor' && (providersState.loading || modelConfigurations.loading)
                 }
                 error={
                   modelDialogMode === 'advisor'
                     ? providersState.error ?? modelConfigurations.error
-                    : modelDialogMode === 'image'
-                      ? modelConfigurations.error
-                      : undefined
+                    : undefined
                 }
                 filterModel={
                   modelDialogMode === 'main' ? mainModelFilter : undefined
@@ -27079,6 +27811,23 @@ export function App({
             </DialogShell>
           )}
 
+          {portalRoot
+            ? createPortal(
+                // No `role="status"`: this region is always mounted, so claiming
+                // the status role would make it a second match for every
+                // page-wide `getByRole('status')` query. `aria-live` +
+                // `aria-atomic` announce identically without the role.
+                <span
+                  aria-live="polite"
+                  aria-atomic="true"
+                  className={styles.srOnly}
+                  data-web-shell-overload-status
+                >
+                  {overloadLiveAnnouncement}
+                </span>,
+                portalRoot,
+              )
+            : null}
           <div
             className={styles.appShell}
             ref={sidebarLayoutRef}
@@ -27213,6 +27962,10 @@ export function App({
                   }
                   onOpenDaemonStatus={() => {
                     closeMobileDrawer();
+                    setDaemonStatusTabRequest((prev) => ({
+                      tab: 'overview',
+                      key: prev.key + 1,
+                    }));
                     openPanel('status');
                   }}
                   onOpenScheduledTasks={() => {
@@ -27276,6 +28029,23 @@ export function App({
                   // comes from the Live controls.
                   overloadPaused={overloadPaused && !managedMode}
                   overloadDetail={overloadDetail}
+                  onInspectOverload={() => {
+                    closeMobileDrawer();
+                    setDaemonStatusTabRequest((prev) => ({
+                      tab: 'metrics',
+                      key: prev.key + 1,
+                    }));
+                    openPanel('status');
+                  }}
+                  diskSpace={activeDiskSpace}
+                  onInspectDiskSpace={() => {
+                    closeMobileDrawer();
+                    setDaemonStatusTabRequest((prev) => ({
+                      tab: 'overview',
+                      key: prev.key + 1,
+                    }));
+                    openPanel('status');
+                  }}
                   onOverloadRefused={() => {
                     pushToast(
                       'warning',
@@ -27329,13 +28099,20 @@ export function App({
                     createNewSession({ kind: 'global' })
                   }
                   standaloneSessionsReloadToken={standaloneSessionsReloadToken}
-                  onLoadSession={(sessionId, workspaceCwd, artifactCount) => {
+                  onLoadSession={(
+                    sessionId,
+                    workspaceCwd,
+                    artifactCount,
+                    historyMode,
+                  ) => {
                     showChat();
                     return loadSidebarSession(
                       sessionId,
                       workspaceCwd,
                       undefined,
                       artifactCount,
+                      undefined,
+                      historyMode,
                     );
                   }}
                   onOpenHostSession={handleOpenHostSession}
@@ -27498,6 +28275,7 @@ export function App({
                   hideProjectHeader={sidebarOptions.hideProjectHeader}
                   sessionActions={sidebarOptions.sessionActions}
                   footer={sidebarOptions.footer}
+                  onSelectCustomItem={handleSelectCustomSidebarItem}
                 />
               </div>
             )}
@@ -27554,7 +28332,7 @@ export function App({
                           setForceMobileDrawer(false);
                           setMobileDrawerOpen((open) => !open);
                         }}
-                        aria-label={t('sidebar.toggleMenu')}
+                        aria-label={mobileMenuAlert.ariaLabel}
                         aria-expanded={mobileDrawerOpen}
                       >
                         <svg
@@ -27570,6 +28348,7 @@ export function App({
                           <line x1="3" y1="12" x2="21" y2="12" />
                           <line x1="3" y1="18" x2="21" y2="18" />
                         </svg>
+                        {mobileMenuAlertDot}
                       </button>
                     )}
                   {renderChatHeader && mainView === 'chat' ? (
@@ -27739,7 +28518,7 @@ export function App({
                       <Button
                         variant="outline"
                         size="sm"
-                        className="mr-3"
+                        className="me-3"
                         data-testid="open-workflow"
                         disabled={approvalOverlayActive}
                         onClick={openWorkflowInspector}
@@ -27794,7 +28573,7 @@ export function App({
                       setForceMobileDrawer(false);
                       setMobileDrawerOpen((open) => !open);
                     }}
-                    aria-label={t('sidebar.toggleMenu')}
+                    aria-label={mobileMenuAlert.ariaLabel}
                     aria-expanded={mobileDrawerOpen}
                   >
                     <svg
@@ -27810,37 +28589,42 @@ export function App({
                       <line x1="3" y1="12" x2="21" y2="12" />
                       <line x1="3" y1="18" x2="21" y2="18" />
                     </svg>
+                    {mobileMenuAlertDot}
                   </button>
                 )}
               {activePanel &&
-                (projectFeaturesAvailable || activePanel === 'status' ||
+                (Boolean(activeCustomPanel) ||
+                  projectFeaturesAvailable ||
+                  activePanel === 'status' ||
                   (activePanel === 'settings' && settingsAvailable)) && (
                 <section
                   className={styles.panelHost}
                   role="region"
                   data-testid="inline-panel"
                   aria-label={
-                    activePanel === 'settings'
-                      ? t('settings.title')
-                      : activePanel === 'status'
-                        ? t('daemon.title')
-                        : activePanel === 'extensions'
-                          ? t('extensions.manage.title')
-                        : activePanel === 'mcp'
-                          ? t('mcp.title')
-                          : activePanel === 'skills'
-                            ? t('skills.title')
-                          : activePanel === 'agents'
-                              ? t('agents.title')
-                          : activePanel === 'plugins'
-                              ? t('plugins.title')
-                            : activePanel === 'channels'
-                              ? t('sidebar.channelSettings')
-                            : activePanel === 'live'
-                              ? t('sidebar.liveSettings')
-                              : activePanel === 'workspaces'
-                                ? t('workspacesOverview.title')
-                              : t('sessionsOverview.title')
+                    activeCustomPanel
+                      ? activeCustomPanel.label
+                      : activePanel === 'settings'
+                        ? t('settings.title')
+                        : activePanel === 'status'
+                          ? t('daemon.title')
+                          : activePanel === 'extensions'
+                            ? t('extensions.manage.title')
+                          : activePanel === 'mcp'
+                            ? t('mcp.title')
+                            : activePanel === 'skills'
+                              ? t('skills.title')
+                            : activePanel === 'agents'
+                                ? t('agents.title')
+                            : activePanel === 'plugins'
+                                ? t('plugins.title')
+                              : activePanel === 'channels'
+                                ? t('sidebar.channelSettings')
+                              : activePanel === 'live'
+                                ? t('sidebar.liveSettings')
+                                : activePanel === 'workspaces'
+                                  ? t('workspacesOverview.title')
+                                : t('sessionsOverview.title')
                   }
                 >
                   {activePanel !== 'extensions' &&
@@ -27850,7 +28634,8 @@ export function App({
                     activePanel !== 'plugins' &&
                     activePanel !== 'channels' &&
                     activePanel !== 'live' &&
-                    activePanel !== 'workspaces' && (
+                    activePanel !== 'workspaces' &&
+                    !isCustomSidebarPageKey(activePanel) && (
                     <div className={styles.panelHeader}>
                     <button
                       ref={panelBackRef}
@@ -27918,7 +28703,11 @@ export function App({
                       aria-label={t('common.back')}
                       title={t('common.back')}
                     >
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <svg
+                        viewBox="0 0 24 24"
+                        aria-hidden="true"
+                        className="rtl:-scale-x-100"
+                      >
                         <path
                           d="M15 5l-7 7 7 7"
                           fill="none"
@@ -27938,7 +28727,17 @@ export function App({
                     </div>
                     </div>
                   )}
-                  <div className={styles.panelBody} key={activePanel}>
+                  <div
+                    ref={activeCustomPanel ? customPanelRef : undefined}
+                    tabIndex={activeCustomPanel ? -1 : undefined}
+                    data-web-shell-custom-panel={activeCustomPanel?.id}
+                    className={
+                      activeCustomPanel
+                        ? styles.customPanelBody
+                        : styles.panelBody
+                    }
+                    key={activeCustomPanel?.panelKey ?? activePanel}
+                  >
                     <ShadowDomBoundary
                       enabled={
                         shadowDomOptions.plugins &&
@@ -28048,6 +28847,11 @@ export function App({
                                 />
                               ) : undefined
                             }
+                            desktopConversationsSection={
+                              isDesktopShell() ? (
+                                <DesktopConversationsSection />
+                              ) : undefined
+                            }
                             modelPreferencesWorkspaceCwd={
                               modelPreferencesWorkspaceCwd
                             }
@@ -28102,9 +28906,10 @@ export function App({
                                 key === 'advisorModel' ||
                                 key === 'imageModel'
                               ) {
-                                void reloadModelConfigurations();
-                                if (key === 'advisorModel')
+                                if (key === 'advisorModel') {
+                                  void reloadModelConfigurations();
                                   void reloadProviders();
+                                }
                                 setModelSettingScope(scope);
                                 setModelDialogMode(
                                   key === 'advisorModel' ? 'advisor' : 'image',
@@ -28140,7 +28945,20 @@ export function App({
                         );
                       })()
                     ) : activePanel === 'status' ? (
-                      <DaemonStatusDialog />
+                      <DaemonStatusDialog
+                        initialTab={daemonStatusTabRequest.tab}
+                        tabRequestKey={daemonStatusTabRequest.key}
+                        overloadHint={
+                          overloadPaused && !managedMode
+                            ? overloadDetail
+                            : undefined
+                        }
+                        overloadHintSource={
+                          overloadPaused && !managedMode
+                            ? overloadHintSource
+                            : undefined
+                        }
+                      />
                     ) : activePanel === 'extensions' ? (
                       <ExtensionsManagerPage
                         managed={managedMode && managedAgentProvider ? { provider: managedAgentProvider, workspaceId: managedWorkspaceId ?? undefined, sessionId: managedSessionId } : undefined}
@@ -28182,6 +29000,7 @@ export function App({
                           // starts the @ there.
                           setAgentsCreateScope(null);
                           closePanel();
+                          expandMobileComposerIfCollapsed();
                           window.setTimeout(() => {
                             editorRef.current?.setText(`@${name} `);
                             editorRef.current?.focus();
@@ -28213,19 +29032,13 @@ export function App({
                       />
                     ) : activePanel === 'channels' ? (
                       <ChannelsManagerPage
+                        channelSetupTypes={channelSetupTypes}
                         onClose={
                           channelSidebarEnabled && navigationRailVisible
                             ? undefined
                             : returnToChat
                         }
                         initialFocusRef={panelHeadingRef}
-                        // A cleared session keeps clientId and workspaceCwd,
-                        // so the workspace comparison alone would still send
-                        // an id the daemon no longer knows (400).
-                        clientId={
-                          connection.sessionId ? connection.clientId : undefined
-                        }
-                        sessionWorkspaceCwd={connection.workspaceCwd}
                         initialWorkspaceCwd={channelsWorkspaceCwd}
                         navigationRequest={channelsNavigationRequest}
                       />
@@ -28239,7 +29052,7 @@ export function App({
                         initialFocusRef={panelHeadingRef}
                       />
                     ) : activePanel === 'live' ? (
-                      <div className="-mx-5 -mt-4">
+                      <div className="-mx-5 -mt-4" data-testid="live-settings-page">
                         <div className={styles.fullPageHeader}>
                           {!navigationRailVisible && (
                             <button
@@ -28248,7 +29061,10 @@ export function App({
                               onClick={returnToChat}
                               aria-label={t('common.back')}
                             >
-                              <ChevronLeftIcon size={18} />
+                              <ChevronLeftIcon
+                                size={18}
+                                className="rtl:-scale-x-100"
+                              />
                             </button>
                           )}
                           <h1
@@ -28290,6 +29106,31 @@ export function App({
                         onError={reportError}
                         initialFocusRef={panelHeadingRef}
                       />
+                    ) : activeCustomPanel?.renderContent ? (
+                      <ErrorBoundary
+                        label={`custom-sidebar-panel:${activeCustomPanel.panelKey ?? activeCustomPanel.id}`}
+                        resetKeys={
+                          activeCustomPanel.panelKey
+                            ? [activeCustomPanel.panelKey]
+                            : [
+                                activeCustomPanel.id,
+                                activeCustomPanel.renderContent,
+                              ]
+                        }
+                        fallback={(error, reset) => (
+                          <RootErrorFallback
+                            error={error}
+                            onRetry={reset}
+                            language={selectedLanguage}
+                          />
+                        )}
+                      >
+                        <CustomSidebarPanelContent
+                          renderContent={activeCustomPanel.renderContent}
+                          close={returnToChat}
+                          compact={compactShell}
+                        />
+                      </ErrorBoundary>
                     ) : (
                       <SessionOverviewPanel
                         onOpenSession={handleOpenSessionFromOverview}
@@ -28335,6 +29176,7 @@ export function App({
                           strokeLinecap="round"
                           strokeLinejoin="round"
                           aria-hidden="true"
+                          className="rtl:-scale-x-100"
                         >
                           <path d="M15 18l-6-6 6-6" />
                         </svg>
@@ -28375,6 +29217,9 @@ export function App({
                       )}
                       deliveryAvailable={workspace.capabilities?.features?.includes(
                         'channel_delivery',
+                      )}
+                      multiDeliveryAvailable={workspace.capabilities?.features?.includes(
+                        'scheduled_task_multi_delivery',
                       )}
                       observedContactsAvailable={workspace.capabilities?.features?.includes(
                         'workspace_channel_observed_contacts',
@@ -28470,6 +29315,7 @@ export function App({
                         strokeLinecap="round"
                         strokeLinejoin="round"
                         aria-hidden="true"
+                        className="rtl:-scale-x-100"
                       >
                         <path d="M15 18l-6-6 6-6" />
                       </svg>
@@ -28530,6 +29376,7 @@ export function App({
                             strokeLinecap="round"
                             strokeLinejoin="round"
                             aria-hidden="true"
+                            className="rtl:-scale-x-100"
                           >
                             <path d="M15 18l-6-6 6-6" />
                           </svg>
@@ -28564,7 +29411,10 @@ export function App({
                             },
                           );
                         }}
-                        onError={reportError}
+                        // Row actions fail with tagged AbortErrors; the generic
+                        // sink discards those, leaving a stop that never ran
+                        // looking like it worked.
+                        onError={reportScheduledTaskError}
                       />
                     </div>
                   </div>
@@ -28590,6 +29440,7 @@ export function App({
                           strokeLinecap="round"
                           strokeLinejoin="round"
                           aria-hidden="true"
+                          className="rtl:-scale-x-100"
                         >
                           <path d="M15 18l-6-6 6-6" />
                         </svg>
@@ -29208,8 +30059,9 @@ export function App({
                                 centerWelcomeHeader={
                                   showMobileWelcomeFooterMiddle || undefined
                                 }
-                                tailContent={sessionAgentTail}
-                                tailKey="session-agent-runs"
+                                tailContent={transcriptTail}
+                                tailKey={transcriptTailKey}
+                                onLocateTail={currentRunFocus?.reveal}
                                 onCanScrollToBottomChange={
                                   handleCanScrollToBottomChange
                                 }
@@ -29310,7 +30162,14 @@ export function App({
                             const btwPanel =
                               !showMobileWelcomeFooterMiddle &&
                               btwMessage?.role === 'btw' ? (
-                                <div className={styles.btwPanel}>
+                                <div
+                                  className={
+                                    effectiveComposerCollapsed &&
+                                    collapsedComposerVoice.hasExtras
+                                      ? `${styles.btwPanel} ${styles.btwPanelCollapsedStacked}`
+                                      : styles.btwPanel
+                                  }
+                                >
                                   <BtwMessage
                                     key={btwMessage.id}
                                     question={btwMessage.question}
@@ -29366,7 +30225,11 @@ export function App({
                           className={
                             showBottomPanels
                               ? `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerWithTodos}`
-                              : styles.scrollToBottomLayer
+                              : effectiveComposerCollapsed
+                                ? collapsedComposerVoice.hasExtras
+                                  ? `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerCollapsed} ${styles.scrollToBottomLayerCollapsedStacked}`
+                                  : `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerCollapsed}`
+                                : styles.scrollToBottomLayer
                           }
                         >
                           <button
@@ -29390,6 +30253,23 @@ export function App({
                             </svg>
                           </button>
                         </div>
+                      )}
+                      {effectiveComposerCollapsed && (
+                        <CollapsedComposerBar
+                          expandLabel={collapsedComposerExpandLabel}
+                          running={collapsedComposerRunning}
+                          hasDraft={hasComposerDraft}
+                          hasExtras={collapsedComposerVoice.hasExtras}
+                          voiceActive={collapsedComposerVoice.voiceActive}
+                          liveActive={collapsedComposerVoice.liveActive}
+                          onExpand={expandMobileComposerIfCollapsed}
+                          onLiveSlotChange={
+                            collapsedComposerVoice.setCollapsedLiveSlot
+                          }
+                          onVoiceSlotChange={
+                            collapsedComposerVoice.setCollapsedVoiceSlot
+                          }
+                        />
                       )}
                       {showBottomPanels && (
                         <div
@@ -29432,7 +30312,9 @@ export function App({
                           ) : undefined
                         }
                         composerClassName={
-                          projectHooksApprovalActive && mainView === 'chat'
+                          (projectHooksApprovalActive &&
+                            mainView === 'chat') ||
+                          effectiveComposerCollapsed
                             ? `${styles.composer} ${styles.composerHidden}`
                             : styles.composer
                         }
@@ -29608,6 +30490,18 @@ export function App({
                                 activeTurnStartedAt
                               }
                               hasActivePrompt={sessionHasActivePrompt}
+                              onCancel={() => {
+                                handleCancel();
+                                // The status line unmounts when the turn
+                                // settles; hand focus back to the editor so
+                                // keyboard users do not drop to <body>. Skip
+                                // coarse pointers: focusing would pop the soft
+                                // keyboard the user just dismissed by tapping.
+                                if (!isCoarsePointerDevice()) {
+                                  editorRef.current?.focus();
+                                }
+                              }}
+                              cancelArmed={cancelArmed}
                               backgroundLabel={
                                 connection.backgroundTurn?.label ??
                                 connection.backgroundTurn?.kind
@@ -29707,7 +30601,7 @@ export function App({
                               canSendMidTurnNow,
                               onInsert: insertQueuedPrompt,
                               onSendNow: sendQueuedPromptNow,
-                              onEdit: editQueuedPrompt,
+                              onEdit: handleEditQueuedPrompt,
                               onImagePreview: openImagePanel,
                               onAttachmentPreview: openAttachmentPanel,
                             }}
@@ -29729,6 +30623,13 @@ export function App({
                                   }
                                 : undefined
                             }
+                          />
+                        )}
+                        {welcomeSuggestionList && (
+                          <WelcomeSuggestions
+                            {...welcomeSuggestionList}
+                            label={t('welcome.taskSuggestions')}
+                            render={welcomeSuggestions?.render}
                           />
                         )}
                         {CustomComposerHeader && (
@@ -29782,16 +30683,23 @@ export function App({
                         workspaceFeaturesEnabled={workspaceContextActive}
                         visibleToolbarActions={visibleComposerToolbarActions}
                         composerProps={{
+                          addMenuScopeKey: composerMenuScopeKey,
                           liveVoicePortalContainer:
-                            liveVoiceSlot ?? liveVoicePageSlot,
+                            collapsedComposerVoice.liveVoicePortalContainer,
+                          collapsedVoice: collapsedComposerVoice.composerBridge,
                           compactOverlays: compactComposerOverlays,
                           onInputTextChange: handleComposerTextChange,
+                          onSubmitBlockedChange: setComposerSubmitBlocked,
                           slashArgumentCompleter: sendArgumentCompleter,
                           onAttachmentsChange: handleComposerAttachmentsChange,
                           btwEnabled:
                             Boolean(connection.sessionId) &&
                             !hiddenCommands.has('btw'),
                           onImageIngestionNotice: pushToast,
+                          preparePastedImage:
+                            canInjectMidTurnMedia && !sessionWriteBlocked
+                              ? preparePastedImage
+                              : undefined,
                           onImagePreview: openImagePanel,
                           onAttachmentPreview: openAttachmentPanel,
                           onCycleMode: handleCycleMode,
@@ -29848,8 +30756,11 @@ export function App({
                           composerIntegrations: DAEMON_COMPOSER_INTEGRATIONS,
                           queuedMessages: queuedTexts,
                           onFocusFooter: handleFocusTaskChips,
-                          onPopQueuedMessages: editLastQueuedPrompt,
+                          onPopQueuedMessages: handleEditLastQueuedPrompt,
                           onClearQueuedMessages: clearQueuedPrompts,
+                          onCollapseComposer: canCollapseMobileComposer
+                            ? collapseMobileComposer
+                            : undefined,
                           currentMode: executionMode,
                           availableModes: availableApprovalModes,
                           modeControlsDisabled: modeControlsBusy,
@@ -29915,6 +30826,7 @@ export function App({
                           contextChipPlacement: isChatEmptyState
                             ? 'below'
                             : 'header',
+                          mobileControlsRow: isChatEmptyState,
                           tokenCount: contextUsageAvailable
                             ? (connection.tokenCount ?? 0)
                             : 0,
@@ -30110,6 +31022,7 @@ export function App({
                         )
                       ) : null}
                       {!CustomFooter &&
+                        !effectiveComposerCollapsed &&
                         tokenUsageHeaderItemVisible &&
                         !isChatEmptyState &&
                         connection.status === 'connected' &&
@@ -30277,7 +31190,7 @@ export function App({
               <Drawer
                 open
                 autoFocus={floatingArtifactDrawerAutoFocus}
-                direction="right"
+                direction={isRtlLanguage(selectedLanguage) ? 'left' : 'right'}
                 shouldScaleBackground={false}
                 onOpenChange={(open) => {
                   if (!open) closeArtifactPanel();
@@ -30299,8 +31212,8 @@ export function App({
                   }}
                   className={`${
                     artifactPanelFullscreen
-                      ? 'data-[vaul-drawer-direction=right]:w-full data-[vaul-drawer-direction=right]:sm:max-w-none data-[vaul-drawer-direction=right]:rounded-none data-[vaul-drawer-direction=right]:border-0 data-[vaul-drawer-direction=right]:pt-[env(safe-area-inset-top)] data-[vaul-drawer-direction=right]:pr-[env(safe-area-inset-right)] data-[vaul-drawer-direction=right]:pb-[env(safe-area-inset-bottom)] data-[vaul-drawer-direction=right]:pl-[env(safe-area-inset-left)]'
-                      : 'shadow-2xl data-[vaul-drawer-direction=right]:w-[min(520px,calc(100vw-16px))] data-[vaul-drawer-direction=right]:sm:max-w-[520px]'
+                      ? 'data-[vaul-drawer-direction=right]:w-full data-[vaul-drawer-direction=right]:sm:max-w-none data-[vaul-drawer-direction=right]:rounded-none data-[vaul-drawer-direction=right]:border-0 data-[vaul-drawer-direction=right]:pt-[env(safe-area-inset-top)] data-[vaul-drawer-direction=right]:pr-[env(safe-area-inset-right)] data-[vaul-drawer-direction=right]:pb-[env(safe-area-inset-bottom)] data-[vaul-drawer-direction=right]:pl-[env(safe-area-inset-left)] data-[vaul-drawer-direction=left]:w-full data-[vaul-drawer-direction=left]:sm:max-w-none data-[vaul-drawer-direction=left]:rounded-none data-[vaul-drawer-direction=left]:border-0 data-[vaul-drawer-direction=left]:pt-[env(safe-area-inset-top)] data-[vaul-drawer-direction=left]:pr-[env(safe-area-inset-right)] data-[vaul-drawer-direction=left]:pb-[env(safe-area-inset-bottom)] data-[vaul-drawer-direction=left]:pl-[env(safe-area-inset-left)]'
+                      : 'shadow-2xl data-[vaul-drawer-direction=right]:w-[min(520px,calc(100vw-16px))] data-[vaul-drawer-direction=right]:sm:max-w-[520px] data-[vaul-drawer-direction=left]:w-[min(520px,calc(100vw-16px))] data-[vaul-drawer-direction=left]:sm:max-w-[520px]'
                   } ${
                     suppressArtifactDockOpenAnimation
                       ? '!duration-0 !transition-none data-[state=open]:!animate-none'
@@ -30348,7 +31261,9 @@ export function App({
                     setArtifactPanelFullscreen(false);
                   }}
                 >
-                  <DrawerTitle className="sr-only">Right panel</DrawerTitle>
+                  <DrawerTitle className="sr-only">
+                    {t('common.rightPanel')}
+                  </DrawerTitle>
                   <div
                     className="flex min-h-0 flex-1"
                     onKeyDown={handleArtifactPanelSurfaceKeyDown}
@@ -30368,6 +31283,7 @@ export function App({
             )}
               </div>
             </div>
+            {remoteAgentPanel}
             {/* Stays mounted even when the panel is closed: the fullscreen
                 effect moves it to the portal root, and React must never
                 delete it while it is parked there. */}
@@ -30394,7 +31310,10 @@ export function App({
                     }
                   }}
                   {...(artifactPanelFullscreen
-                    ? { role: 'dialog' as const, 'aria-label': 'Right panel' }
+                    ? {
+                        role: 'dialog' as const,
+                        'aria-label': t('common.rightPanel'),
+                      }
                     : {})}
                   className={
                     artifactPanelFullscreen

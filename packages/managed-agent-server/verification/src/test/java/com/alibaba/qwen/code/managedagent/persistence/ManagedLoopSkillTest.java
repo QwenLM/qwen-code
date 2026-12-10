@@ -10,6 +10,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,6 +44,48 @@ class ManagedLoopSkillTest {
         assertThat((String) skill.get("description")).isNotBlank();
         assertThat((String) skill.get("body")).isNotBlank();
         return skill;
+    }
+
+    /**
+     * The routing, asserted as behaviour over EVERY declared workspace profile
+     * rather than as a scrape of the selector's source. The expected mapping is
+     * the one the former if / else-if chain produced; a rewrite of forProfile
+     * (switch, lookup, early return) cannot redden this, while a wrong key, a
+     * dropped entry or a profile that silently gains a skill can.
+     */
+    @Test
+    void everyDeclaredProfileRoutesToItsDeclaredSidecarOrToNothing() throws Exception {
+        Map<String, String> expected = Map.of(
+                "SHELL_V4", "union",
+                "FILES_V4", "cron",
+                "INTERNAL_TEAM_LEAD_V2", "cron",
+                "SHELL_V3", "wakeup");
+        List<String> declared = new ArrayList<>();
+        for (Field field : WorkspaceToolProfiles.class.getFields()) {
+            if (field.getType() != String.class
+                    || !Modifier.isStatic(field.getModifiers())
+                    || !Modifier.isFinal(field.getModifiers())) {
+                continue;
+            }
+            String name = field.getName();
+            String profile = (String) field.get(null);
+            declared.add(name);
+            String key = expected.get(name);
+            Map<String, Object> skill = ManagedLoopSkill.forProfile(profile);
+            if (key == null) {
+                assertThat(skill)
+                        .as("creator-less profile %s receives no loop skill", name)
+                        .isNull();
+                continue;
+            }
+            assertThat(skill).as("profile %s receives the loop skill", name).isNotNull();
+            assertThat((String) skill.get("body"))
+                    .as("profile %s receives the %s sidecar", name, key)
+                    .isEqualTo(asset("managed-loop-skill-" + key + ".json"));
+        }
+        assertThat(declared)
+                .as("every routed constant is still declared")
+                .containsAll(expected.keySet());
     }
 
     @Test

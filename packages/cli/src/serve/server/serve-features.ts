@@ -11,6 +11,7 @@ import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { resolveAcpHttpEnabled } from '../acp-http-enabled.js';
 import { getAdvertisedServeFeatures } from '../capabilities.js';
 import { isBrowserAutomationMcpAvailable } from '../cdp-mcp-command.js';
+import { invalidateDaemonUpdateSettingsCache } from '../routes/daemon-update.js';
 import type { ServeOptions } from '../types.js';
 
 // Keep in sync with acp-bridge bridge.ts and SDK DaemonClient.ts.
@@ -49,6 +50,7 @@ interface CreateServeFeaturesDeps {
   sessionBtwStreamAvailable: () => boolean;
   currentSessionSchedulingAvailable: boolean;
   workspaceGenerationAvailable: () => boolean;
+  workspaceGenerationOptionsAvailable: () => boolean;
   reloadAvailable: boolean;
   channelReloadAvailable: () => boolean;
   channelControlAvailable: boolean;
@@ -98,6 +100,7 @@ export function createServeFeatures(
     sessionBtwStreamAvailable,
     currentSessionSchedulingAvailable,
     workspaceGenerationAvailable,
+    workspaceGenerationOptionsAvailable,
     reloadAvailable,
     channelReloadAvailable,
     channelControlAvailable,
@@ -126,6 +129,7 @@ export function createServeFeatures(
   let cachedVoiceTranscriptionAvailable: boolean | undefined;
   const invalidateServeFeaturesCache = () => {
     cachedVoiceTranscriptionAvailable = undefined;
+    invalidateDaemonUpdateSettingsCache();
   };
   const getCachedVoiceTranscriptionAvailable = () => {
     cachedVoiceTranscriptionAvailable ??=
@@ -170,6 +174,8 @@ export function createServeFeatures(
         sessionBtwStreamAvailable: sessionBtwStreamAvailable(),
         currentSessionSchedulingAvailable,
         workspaceGenerationAvailable: workspaceGenerationAvailable(),
+        workspaceGenerationOptionsAvailable:
+          workspaceGenerationOptionsAvailable(),
         rateLimit: opts.rateLimit === true,
         reloadAvailable,
         channelReloadAvailable: channelReloadAvailable(),

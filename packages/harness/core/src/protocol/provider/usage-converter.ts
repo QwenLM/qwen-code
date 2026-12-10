@@ -100,7 +100,7 @@ function attachTotalTokenCount<T extends object>(
 ): T & { total_tokens?: number } {
   const tokenCount = readFiniteTokenCount(totalTokens);
   if (tokenCount === undefined) return usage;
-  // Preserve upstream total_tokens without serializing it into SDK usage.
+  // Preserve upstream total_tokens for telemetry without serializing it into SDK usage.
   Object.defineProperty(usage, 'total_tokens', {
     value: tokenCount,
     enumerable: false,

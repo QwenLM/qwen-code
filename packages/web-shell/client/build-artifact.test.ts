@@ -6,6 +6,8 @@ import ts from 'typescript';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages';
 import { LIVE_MESSAGES_EN } from './live/messages';
 import { COLLAB_MESSAGES_EN } from './components/workspace-agents/messages';
+import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive';
+import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript';
 
 const DIST_DIR = resolve(__dirname, '../dist');
 const DIST_PATH = resolve(DIST_DIR, 'index.js');
@@ -568,6 +570,43 @@ describe('build artifact — package boundary', () => {
     expect(unscoped).toEqual([]);
   });
 
+  it('disables vaul drawer and overlay animations under prefers-reduced-motion inside the Web Shell scope', () => {
+    const matched: Rule[] = [];
+    postcss.parse(readInjectedCss()).walkAtRules('media', (atRule) => {
+      if (!/prefers-reduced-motion:\s*reduce/.test(atRule.params)) return;
+      atRule.walkRules((rule) => {
+        if (
+          hasWebShellScope(enclosingScope(rule)) &&
+          rule.selector.includes('[data-vaul-drawer]') &&
+          rule.selector.includes('[data-vaul-overlay]')
+        ) {
+          matched.push(rule);
+        }
+      });
+    });
+
+    expect(matched.length).toBeGreaterThan(0);
+    expect(
+      matched.some(
+        (rule) =>
+          rule.nodes.some(
+            (node) =>
+              node.type === 'decl' &&
+              node.prop === 'animation' &&
+              node.value === 'none' &&
+              node.important,
+          ) &&
+          rule.nodes.some(
+            (node) =>
+              node.type === 'decl' &&
+              node.prop === 'transition' &&
+              node.value === 'none' &&
+              node.important,
+          ),
+      ),
+    ).toBe(true);
+  });
+
   it('ships the ::selection highlight for message content in the lib bundle (#8214)', () => {
     // The defensive ::selection rule must reach embedded deployments -
     // i.e. it must be in the component-scoped CSS injected into dist/index.js,
@@ -777,12 +816,14 @@ describe('build artifact — transcript entry (#11031)', () => {
     }
   });
 
-  it('keeps Token Usage copy and lookups in the interactive entry only', () => {
+  it('keeps Usage & Time copy and lookups in the interactive entry only', () => {
     expect(readTranscriptBundle()).not.toMatch(/["'`]tokenUsage\./);
     const interactive = readPackageJavascript();
     expect(interactive).toContain('tokenUsage.inputWithCacheRate');
-    expect(interactive).toContain('Failed to load token usage.');
-    expect(interactive).toContain('Token 消耗加载失败。');
+    expect(interactive).toContain('Failed to load usage.');
+    expect(interactive).toContain('用量加载失败。');
+    expect(interactive).toContain('الاستخدام والوقت');
+    expect(interactive).toContain('نسبة التخزين المؤقت:');
   });
 
   it('carries no Live Voice strings and looks none up', () => {
@@ -815,6 +856,7 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(interactive).toContain('voice.error.noModel');
     expect(interactive).toContain('Dismiss voice message');
     expect(interactive).toContain('当前工作区未配置语音模型。');
+    expect(interactive).toContain('لم يتم تهيئة نموذج صوتي لمساحة العمل هذه.');
   });
 
   it('carries no collaboration strings and looks none up', () => {
@@ -851,6 +893,29 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(interactive).toContain('browserNotifications.approval');
     expect(interactive).toContain('Open System Settings → Notifications.');
     expect(interactive).toContain('浏览器（Chrome');
+    expect(interactive).toContain('افتح إعدادات النظام ← الإشعارات.');
+  });
+
+  it('keeps interactive-only Arabic copy out of the transcript entry', () => {
+    const transcript = readTranscriptBundle().replace(
+      /^const __qwenWebShellCss=[^\n]*\n/,
+      '',
+    );
+    const interactive = readPackageJavascript();
+    // Transcript-reachable Arabic must survive the split: stubbing
+    // ar-transcript.ts would strip the exported document's UI copy while
+    // the absence assertions below still pass.
+    expect(transcript).toContain(AR_TRANSCRIPT_MESSAGES['footnotes.preview']);
+    expect(Object.keys(AR_INTERACTIVE_MESSAGES).length).toBeGreaterThan(500);
+    for (const key of [
+      'subscription.entryDescription',
+      'goals.subtitle',
+    ] as const) {
+      const value = AR_INTERACTIVE_MESSAGES[key];
+      expect(typeof value).toBe('string');
+      expect(transcript).not.toContain(value as string);
+      expect(interactive).toContain(value as string);
+    }
   });
 
   it('keeps remote Workspace registration copy in the interactive entry', () => {
@@ -915,14 +980,17 @@ describe('build artifact — transcript entry (#11031)', () => {
   it('loads translated catalogs outside the interactive entry static import graph', () => {
     const interactive = readPackageJavascript();
     const startup = readStaticJavascript(DIST_PATH);
-    for (const copy of [
+    const translations = [
       '周额度已用完',
       '週額度已用完',
       'Недельный лимит кредитов исчерпан',
-    ]) {
-      expect(interactive).toContain(copy);
-      expect(startup).not.toContain(copy);
-    }
+      'ما الذي تود فعله؟',
+      'معاينة المرجع',
+    ];
+    expect(translations.filter((copy) => !interactive.includes(copy))).toEqual(
+      [],
+    );
+    expect(translations.filter((copy) => startup.includes(copy))).toEqual([]);
   });
 
   it('still carries what a transcript actually renders', () => {

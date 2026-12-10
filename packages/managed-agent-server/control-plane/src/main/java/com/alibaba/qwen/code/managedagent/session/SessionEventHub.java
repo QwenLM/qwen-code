@@ -116,23 +116,15 @@ public class SessionEventHub {
         // waiting is still seen by its next await.
         private long notices;
 
+        // Called exclusively inside buffers.compute / computeIfPresent, which
+        // already serializes per key without nesting lock inside the CHM bin monitor.
         void retain() {
-            lock.lock();
-            try {
-                references++;
-            } finally {
-                lock.unlock();
-            }
+            references++;
         }
 
         boolean release() {
-            lock.lock();
-            try {
-                references--;
-                return references == 0;
-            } finally {
-                lock.unlock();
-            }
+            references--;
+            return references == 0;
         }
 
         long notices() {

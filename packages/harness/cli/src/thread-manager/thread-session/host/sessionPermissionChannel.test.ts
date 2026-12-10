@@ -6,25 +6,27 @@
  */
 
 /**
- * 进程内会话权限通道的 ask side channel 落定事实。
+ * 进程内会话权限通道的 ask-metrics 落定事实。
  *
- * 锁住的不变量：本通道由宿主应答落定，每一次 settle 前都要把赢家写进会话的
- * ask side channel 存储——执行门（ste-bridge.ts:912-916）正是靠 `winnerParty === 'prompt'`
+ * 锁住的不变量：本通道由宿主应答落定，每一次 settle 前都要把落定事实写进会话的
+ * ask-metrics 存储——执行门（ste-bridge.ts:912-916）正是靠 `winnerParty === 'prompt'`
  * 把一次拒绝认成「用户拒绝」，从而落盘 `toolDenialKind: 'user-rejected'`
  * （:470-473）与拒绝理由 `userFeedback`（:444-446）。少了这条 record，进程内会话
  * 的拒绝元数据整块丢失（这正是 worker 过、daemon 挂的那条 e2e）。
  *
- * 1. **拒绝/批准**：均由宿主应答落定，记 winnerParty 'prompt'。
- * 2. **recheck 落定**：经 createAskHandler 的 getAskFacts 记 winnerParty 'recheck'，
+ * 1. **拒绝**：记 winnerParty 'prompt'、decisionOption 'deny'、outcome 'rejected'、
+ *    handlerKind 'none_headless'、promptChannel 'stdio_control'、数值 waitLatencyMs。
+ * 2. **批准**：decisionOption 'allow'，且 hasFeedback 跟随批准是否携带 updatedInput。
+ * 3. **recheck 落定**：经 createAskHandler 的 getAskMetrics 记 winnerParty 'recheck'，
  *    证明本通道确实把 store 交了出去（否则 recheck 路径同样是瞎的）。
  */
 
 import { describe, expect, it, vi } from 'vitest';
 import {
-  createAskFactsStore,
+  createAskMetricsStore,
   NotificationType,
   PermissionRequestHookOutput,
-  type AskFactsStore,
+  type AskMetricsStore,
   type AskSettlement,
   type Config,
 } from '@qwen-code/core';
@@ -42,7 +44,7 @@ interface RecheckHolder {
 }
 
 interface Harness {
-  readonly askFacts: AskFactsStore;
+  readonly askMetrics: AskMetricsStore;
   readonly canUseTool: ReturnType<typeof vi.fn>;
   readonly onInterrupt: ReturnType<typeof vi.fn>;
   readonly handler: () => InstalledHandler;
@@ -53,7 +55,7 @@ function setup(
   promptChannel: 'stdio_control' | 'named_tool' = 'stdio_control',
   toolDef?: unknown,
 ): Harness {
-  const askFacts = createAskFactsStore();
+  const askMetrics = createAskMetricsStore();
 
   let installed: InstalledHandler | undefined;
   // 只实现通道真正会碰到的成员：setAskHandler（安装口）、getRules（hook 桥建时读）。
@@ -70,7 +72,7 @@ function setup(
       installed = h as InstalledHandler | undefined;
     },
     toolRegistry: { getTool: () => toolDef },
-    permissionAskChannel: { askFacts },
+    permissionTelemetry: { askMetrics },
     getPermissionMode: () => undefined,
     getSessionId: () => 's-1',
     // 缺省没有 hook 系统：hook 桥的 getVerdict 直接让位给通道，竞速由通道赢。
@@ -90,7 +92,7 @@ function setup(
   });
 
   return {
-    askFacts,
+    askMetrics,
     canUseTool,
     onInterrupt,
     handler: () => {
@@ -138,7 +140,7 @@ describe('createThreadPermissionChannel: 拒绝落定事实', () => {
     expect(request.options.map((o: { outcome: string }) => o.outcome)).toEqual(['proceed_once', 'cancel']);
   });
 
-  it('拒绝时把 winnerParty prompt 写进 store', async () => {
+  it('拒绝时把 winnerParty prompt / deny / rejected 及通道身份写进 store', async () => {
     const harness = setup();
     harness.canUseTool.mockResolvedValue({
       behavior: 'deny',
@@ -154,13 +156,21 @@ describe('createThreadPermissionChannel: 拒绝落定事实', () => {
       reason: '用户拒绝了这次调用',
     });
 
-    expect(harness.askFacts.peek('tu-deny')).toEqual({
+    const metrics = harness.askMetrics.peek('tu-deny');
+    expect(metrics).toMatchObject({
       winnerParty: 'prompt',
+      decisionOption: 'deny',
+      outcome: 'rejected',
+      handlerKind: 'none_headless',
+      promptChannel: 'stdio_control',
+      hasFeedback: false,
     });
+    expect(typeof metrics?.waitLatencyMs).toBe('number');
+    expect(metrics?.waitLatencyMs).toBeGreaterThanOrEqual(0);
   });
 
-  it('具名工具通道照旧把询问发给宿主', async () => {
-    // `--permission-prompt-tool <tool>` 与 stdio 同走宿主通道；
+  it('具名工具通道的 ask 指标归因到 named_tool', async () => {
+    // `--permission-prompt-tool <tool>` 与 stdio 同走宿主通道，只是归因不同；
     // 迁移后这一岔漏装通道时，具名工具一次都不会被调用（P15 回归）。
     const harness = setup(undefined, 'named_tool');
     harness.canUseTool.mockResolvedValue({
@@ -171,6 +181,11 @@ describe('createThreadPermissionChannel: 拒绝落定事实', () => {
     await harness.handler()(makeCtx('tu-named', 'Write', {}));
 
     expect(harness.canUseTool).toHaveBeenCalledTimes(1);
+    expect(harness.askMetrics.peek('tu-named')).toMatchObject({
+      winnerParty: 'prompt',
+      promptChannel: 'named_tool',
+      outcome: 'approved',
+    });
   });
 
   it('拒绝带 interrupt 时先中止 turn 再落定', async () => {
@@ -184,14 +199,15 @@ describe('createThreadPermissionChannel: 拒绝落定事实', () => {
     await harness.handler()(makeCtx('tu-int', 'Bash', {}));
 
     expect(harness.onInterrupt).toHaveBeenCalledTimes(1);
-    expect(harness.askFacts.peek('tu-int')).toEqual({
+    expect(harness.askMetrics.peek('tu-int')).toMatchObject({
       winnerParty: 'prompt',
+      outcome: 'rejected',
     });
   });
 });
 
 describe('createThreadPermissionChannel: 批准落定事实', () => {
-  it('批准携带 updatedInput 时把改动后的输入带给执行层', async () => {
+  it('批准携带 updatedInput 时 decisionOption allow 且 hasFeedback 为真', async () => {
     const harness = setup();
     harness.canUseTool.mockResolvedValue({
       behavior: 'allow',
@@ -206,12 +222,15 @@ describe('createThreadPermissionChannel: 批准落定事实', () => {
       kind: 'approved',
       input: { command: 'ls -la' },
     });
-    expect(harness.askFacts.peek('tu-ok')).toEqual({
+    expect(harness.askMetrics.peek('tu-ok')).toMatchObject({
       winnerParty: 'prompt',
+      decisionOption: 'allow',
+      outcome: 'approved',
+      hasFeedback: true,
     });
   });
 
-  it('批准不带 updatedInput 时按原输入批准', async () => {
+  it('批准不带 updatedInput 时 hasFeedback 为假', async () => {
     const harness = setup();
     harness.canUseTool.mockResolvedValue({
       behavior: 'allow',
@@ -221,17 +240,19 @@ describe('createThreadPermissionChannel: 批准落定事实', () => {
     const settlement = await harness.handler()(makeCtx('tu-plain', 'Bash', {}));
 
     expect(settlement).toEqual({ kind: 'approved' });
-    expect(harness.askFacts.peek('tu-plain')).toEqual({
-      winnerParty: 'prompt',
+    expect(harness.askMetrics.peek('tu-plain')).toMatchObject({
+      decisionOption: 'allow',
+      outcome: 'approved',
+      hasFeedback: false,
     });
   });
 });
 
 describe('createThreadPermissionChannel: recheck 落定', () => {
-  it('把 getAskFacts 交给 createAskHandler，recheck allow 记 winnerParty recheck', async () => {
+  it('把 getAskMetrics 交给 createAskHandler，recheck allow 记 winnerParty recheck', async () => {
     const harness = setup();
     // 通道应答永不返回：让 recheck 抢先落定，验证走的是 createAskHandler 的
-    // getAskFacts（本通道新接上的），而非本通道自己的 record。
+    // getAskMetrics（本通道新接上的），而非本通道自己的 record。
     harness.canUseTool.mockReturnValue(new Promise(() => {}));
 
     const holder: RecheckHolder = {};
@@ -245,8 +266,10 @@ describe('createThreadPermissionChannel: recheck 落定', () => {
 
     const settlement = await pending;
     expect(settlement).toEqual({ kind: 'approved' });
-    expect(harness.askFacts.peek('tu-recheck')).toEqual({
+    expect(harness.askMetrics.peek('tu-recheck')).toMatchObject({
       winnerParty: 'recheck',
+      decisionOption: 'allow',
+      outcome: 'approved',
     });
   });
 });
@@ -320,7 +343,7 @@ describe('installThreadPermissionHandling: 宿主未提供 canUseTool 的分流'
    */
 
   interface HookOnlyHarness {
-    readonly askFacts: AskFactsStore;
+    readonly askMetrics: AskMetricsStore;
     readonly handler: () => InstalledHandler | undefined;
     readonly config: { confirmContinuation?: unknown };
   }
@@ -330,7 +353,7 @@ describe('installThreadPermissionHandling: 宿主未提供 canUseTool 的分流'
    * sessionHost 的 providesPermissionPromptChannel）。会话因此不装控制通道。
    */
   function setupHookOnly(hookSystem?: unknown): HookOnlyHarness {
-    const askFacts = createAskFactsStore();
+    const askMetrics = createAskMetricsStore();
     let installed: InstalledHandler | undefined;
     let installCalled = false;
     const permission = {
@@ -344,7 +367,7 @@ describe('installThreadPermissionHandling: 宿主未提供 canUseTool 的分流'
       permission,
       setPermissionAskHandler: (h: unknown) => permission.setAskHandler(h),
       toolRegistry: { getTool: () => undefined },
-      permissionAskChannel: { askFacts },
+      permissionTelemetry: { askMetrics },
       getPermissionMode: () => undefined,
       getModel: () => 'test-model',
       getSessionId: () => 's-1',
@@ -361,7 +384,7 @@ describe('installThreadPermissionHandling: 宿主未提供 canUseTool 的分流'
     });
 
     return {
-      askFacts,
+      askMetrics,
       handler: () => {
         if (!installCalled) throw new Error('setAskHandler 未被调用');
         return installed;
@@ -398,9 +421,12 @@ describe('installThreadPermissionHandling: 宿主未提供 canUseTool 的分流'
 
     expect(settlement).toEqual({ kind: 'approved' });
     expect(hookSystem.firePermissionRequestEvent).toHaveBeenCalledTimes(1);
-    // ask side channel 归因到 hook 串行裁决，而不是通道或 recheck。
-    expect(harness.askFacts.peek('tu-hook-allow')).toEqual({
+    // ask-metrics 归因到 hook 串行裁决，而不是通道或 recheck。
+    expect(harness.askMetrics.peek('tu-hook-allow')).toMatchObject({
       winnerParty: 'hook',
+      hookPhase: 'serial',
+      decisionOption: 'allow',
+      outcome: 'approved',
     });
     // doom-loop 守卫：没人可问，续跑确认必须被清掉（拒绝而非假定同意）。
     expect(harness.config.confirmContinuation).toBeUndefined();
@@ -417,11 +443,25 @@ describe('installThreadPermissionHandling: 宿主未提供 canUseTool 的分流'
       makeCtx('tu-hook-none', 'Bash', {}),
     );
 
-    expect(settlement).toEqual({ kind: 'rejected' });
+    expect(settlement).toMatchObject({
+      kind: 'rejected',
+      reason: expect.stringContaining('no approval surface'),
+    });
+    expect(settlement).toHaveProperty(
+      'reason',
+      expect.stringContaining('The action was NOT performed'),
+    );
   });
 
-  it('hook-only：没有 hook 系统时不装 handler（等价卸载，每次 ask 直接拒绝）', () => {
+  it('hook-only：没有 hook 系统时也返回明确的自动拒绝原因', async () => {
     const harness = setupHookOnly(undefined);
+    const settlement = await harness.handler()!(
+      makeCtx('tu-no-hook-system', 'Bash', {}),
+    );
+    expect(settlement).toMatchObject({
+      kind: 'rejected',
+      reason: expect.stringContaining('no approval surface'),
+    });
     // createPermissionRequestHookBridge 在无 hook 系统时仍返回桥（getVerdict 内部
     // 让位），因此装的是 hook-only 包装 handler；它对无裁决的回答就是拒绝。
     // 关键不变量：无论如何都**没有**通道 handler，宿主回调从不被接线。
@@ -430,7 +470,7 @@ describe('installThreadPermissionHandling: 宿主未提供 canUseTool 的分流'
 
   it('宿主提供了 canUseTool 时维持原通道：询问照旧发给宿主', async () => {
     // flag=true 的对照组：证明分流没有把「有回调」的宿主也降级成 hook-only。
-    const askFacts = createAskFactsStore();
+    const askMetrics = createAskMetricsStore();
     let installed: InstalledHandler | undefined;
     const permission = {
       setAskHandler: (h: unknown) => {
@@ -442,7 +482,7 @@ describe('installThreadPermissionHandling: 宿主未提供 canUseTool 的分流'
       permission,
       setPermissionAskHandler: (h: unknown) => permission.setAskHandler(h),
       toolRegistry: { getTool: () => undefined },
-      permissionAskChannel: { askFacts },
+      permissionTelemetry: { askMetrics },
       getPermissionMode: () => undefined,
       getSessionId: () => 's-1',
       getHookSystem: () => undefined,
@@ -491,7 +531,7 @@ describe('installThreadPermissionHandling: doom-loop 续跑确认', () => {
     readonly canUseTool: ReturnType<typeof vi.fn>;
     readonly confirm: NonNullable<Config['confirmContinuation']>;
   } {
-    const askFacts = createAskFactsStore();
+    const askMetrics = createAskMetricsStore();
     const permission = {
       setAskHandler: (_h: unknown) => {},
       getRules: () => ({ allow: {}, deny: {}, ask: {} }),
@@ -503,7 +543,7 @@ describe('installThreadPermissionHandling: doom-loop 续跑确认', () => {
       permission,
       setPermissionAskHandler: (h: unknown) => permission.setAskHandler(h),
       toolRegistry: { getTool: () => undefined },
-      permissionAskChannel: { askFacts },
+      permissionTelemetry: { askMetrics },
       getPermissionMode: () => undefined,
       getSessionId: () => 's-1',
       getHookSystem: () => undefined,

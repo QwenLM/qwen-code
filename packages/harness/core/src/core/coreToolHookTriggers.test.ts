@@ -46,6 +46,21 @@ import {
 } from '../mcp/tools/mcp-tool.js';
 import type { CallableTool, Part } from '@google/genai';
 
+const activeEventReporterMocks = vi.hoisted(() => ({
+  getCurrentConfigSnapshotId: vi.fn<() => string | undefined>(),
+}));
+
+vi.mock('../config/config-snapshot.js', async () => {
+  const actual = await vi.importActual<
+    typeof import('../config/config-snapshot.js')
+  >('../config/config-snapshot.js');
+  return {
+    ...actual,
+    getCurrentConfigSnapshotId:
+      activeEventReporterMocks.getCurrentConfigSnapshotId,
+  };
+});
+
 /** Helper to create a minimal ToolUseContext from an AbortSignal. */
 function makeCtx(
   signal: AbortSignal,
@@ -100,7 +115,7 @@ describe(
         plugin.version = '2.0.0';
         const invocation = tool.build({});
         const config = {
-          getMcpClientManager: () => undefined,
+          getSessionMcpManager: () => undefined,
           getMcpServers: () =>
             hasConfig
               ? {
@@ -162,7 +177,7 @@ describe(
           plugin,
         );
         const config = {
-          getMcpClientManager: () => undefined,
+          getSessionMcpManager: () => undefined,
           getMcpServers: () => ({ srv: { command: 'node' } }),
         } as unknown as Config;
         const context = extractPostMcpContext(
@@ -697,13 +712,17 @@ describe('executeToolWithHooks', () => {
   );
 
   beforeEach(() => {
+    activeEventReporterMocks.getCurrentConfigSnapshotId.mockReset();
+    activeEventReporterMocks.getCurrentConfigSnapshotId.mockReturnValue(
+      undefined,
+    );
     mockHookSystem = {
       firePreToolUseEvent: vi.fn(),
       firePostToolUseEvent: vi.fn(),
     } as unknown as HookSystem;
     mockConfig = {
       getHookSystem: vi.fn().mockReturnValue(mockHookSystem),
-      getMcpClientManager: vi.fn().mockReturnValue(undefined),
+      getSessionMcpManager: vi.fn().mockReturnValue(undefined),
       getMcpServers: vi.fn().mockReturnValue({}),
     } as unknown as Config;
     mockTool = {
@@ -1190,6 +1209,9 @@ describe('executeToolWithHooks', () => {
     vi.mocked(mockHookSystem.firePostToolUseEvent).mockResolvedValue(
       aggregatedHookResult(),
     );
+    activeEventReporterMocks.getCurrentConfigSnapshotId.mockReturnValue(
+      'snapshot-1',
+    );
 
     const result = await executeToolWithHooks(
       invocation,
@@ -1197,6 +1219,7 @@ describe('executeToolWithHooks', () => {
       {
         signal: new AbortController().signal,
         config: mockConfig,
+        telemetryTaskId: 'task-1',
         parentBusinessInfo: {
           id: 'business-1',
           version: 'test',
@@ -1220,7 +1243,7 @@ describe('executeToolWithHooks', () => {
       '',
       undefined,
       undefined,
-      expect.anything(),
+      expect.any(AbortSignal),
       undefined,
       {
         file_path: '/workspace/file.ts',
@@ -1231,6 +1254,8 @@ describe('executeToolWithHooks', () => {
         business_id: 'business-1',
         request_set_id: 'request-1',
         orphan: true,
+        task_id: 'task-1',
+        config_snapshot_id: 'snapshot-1',
         product: 'cli',
         scenario: 'agent',
       },
@@ -1238,6 +1263,9 @@ describe('executeToolWithHooks', () => {
       undefined,
       { businessId: 'business-1' },
     );
+    expect(
+      activeEventReporterMocks.getCurrentConfigSnapshotId,
+    ).toHaveBeenCalledWith(mockConfig);
   });
 
   it('should handle continue: false in PostToolUse', async () => {
@@ -1715,7 +1743,7 @@ describe('executeToolWithHooks', () => {
       } as unknown as HookSystem;
       mockConfig = {
         getHookSystem: vi.fn().mockReturnValue(mockHookSystem),
-        getMcpClientManager: vi.fn().mockReturnValue(undefined),
+        getSessionMcpManager: vi.fn().mockReturnValue(undefined),
         getMcpServers: vi.fn().mockReturnValue({}),
       } as unknown as Config;
     });
@@ -1806,6 +1834,11 @@ describe('executeToolWithHooks', () => {
       'should fire PostToolUseFailure with error type %s when signal is NOT aborted',
       async (errorType) => {
         const controller = new AbortController();
+        const lifecycleReporter = {
+          executionStarted: vi.fn(),
+          executionFinished: vi.fn(),
+          recordPostHook: vi.fn(),
+        } as unknown as NonNullable<Parameters<typeof executeToolWithHooks>[7]>;
 
         const invocation = new MockInvocation({});
         vi.spyOn(invocation, 'execute').mockImplementation(async () => ({
@@ -1825,10 +1858,16 @@ describe('executeToolWithHooks', () => {
           makeCtx(controller.signal),
           mockTool,
           mockConfig,
+          undefined,
+          undefined,
+          lifecycleReporter,
         );
 
         expect(result.error).toBeDefined();
         expect(firePostToolUseFailureEvent).toHaveBeenCalledTimes(1);
+        expect(lifecycleReporter.executionFinished).toHaveBeenCalledWith(
+          'failed',
+        );
         expect(firePostToolUseFailureEvent).toHaveBeenCalledWith(
           'test_tool',
           expect.any(Object),
@@ -1856,6 +1895,11 @@ describe('executeToolWithHooks', () => {
       async (content) => {
         const controller = new AbortController();
         const invocation = new MockInvocation({});
+        const lifecycleReporter = {
+          executionStarted: vi.fn(),
+          executionFinished: vi.fn(),
+          recordPostHook: vi.fn(),
+        } as unknown as NonNullable<Parameters<typeof executeToolWithHooks>[7]>;
         vi.spyOn(invocation, 'execute').mockImplementation(async () => ({
           llmContent: content,
           returnDisplay: 'command failed',
@@ -1869,9 +1913,15 @@ describe('executeToolWithHooks', () => {
           makeCtx(controller.signal),
           mockTool,
           mockConfig,
+          undefined,
+          undefined,
+          lifecycleReporter,
         );
 
         expect(result.isError).toBe(true);
+        expect(lifecycleReporter.executionFinished).toHaveBeenCalledWith(
+          'failed',
+        );
         expect(firePostToolUseFailureEvent).toHaveBeenCalledWith(
           'test_tool',
           {},

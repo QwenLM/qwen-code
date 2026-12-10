@@ -85,8 +85,9 @@ function createFakeSettings(options?: {
   const workspace = options?.workspace ?? {};
   const merged: Record<string, unknown> = {};
   const settings = {
-    user: { settings: user },
-    workspace: { settings: workspace },
+    user: { settings: user, originalSettings: user },
+    workspace: { settings: workspace, originalSettings: workspace },
+    recomputeMerged: vi.fn(),
     get merged() {
       return merged as Settings;
     },
@@ -129,8 +130,10 @@ function createFakeSettings(options?: {
     },
     forScope: (scope: SettingScope) =>
       scope === SettingScope.User
-        ? { settings: user }
-        : { settings: workspace },
+        ? { settings: user, originalSettings: user }
+        : scope === SettingScope.Workspace
+          ? { settings: workspace, originalSettings: workspace }
+          : { settings: {}, originalSettings: {} },
   } as unknown as LoadedSettings;
   return { settings, written };
 }
@@ -140,6 +143,78 @@ function stubConfig(overrides: Partial<Config>): Config {
 }
 
 describe('buildModelEntries', () => {
+  it('only lists fresh discovery results, preserving scene order and API Key candidates', () => {
+    const catalog: AvailableModel[] = [
+      {
+        id: 'saved-old',
+        label: 'Saved old',
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        subscriptionScenes: ['voice'],
+      },
+      {
+        id: 'second',
+        label: 'Second',
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        subscriptionScenes: ['voice'],
+      },
+      {
+        id: 'first',
+        label: 'First',
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        subscriptionScenes: ['voice'],
+      },
+      { id: 'api', label: 'API', authType: AuthType.USE_OPENAI },
+    ];
+    let ids: string[] = [];
+    const config = stubConfig({
+      getAllConfiguredModels: () => catalog,
+      getSubscriptionModelIds: () => ids,
+    });
+    expect(
+      buildModelEntries(config, 'voice', true).map((entry) => entry.modelId),
+    ).toEqual(['api']);
+    ids = ['first', 'second'];
+    expect(
+      buildModelEntries(config, 'voice', true).map((entry) => entry.modelId),
+    ).toEqual(['first', 'second', 'api']);
+    ids = [];
+    expect(
+      buildModelEntries(config, 'voice', true).map((entry) => entry.modelId),
+    ).toEqual(['api']);
+  });
+
+  it('only shows subscription models advertised for the requested scene', () => {
+    const catalog: AvailableModel[] = [
+      {
+        id: 'chat',
+        label: 'Chat',
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        subscriptionChatModel: true,
+      },
+      {
+        id: 'audio',
+        label: 'Audio',
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        subscriptionChatModel: false,
+        subscriptionScenes: ['voice'],
+      },
+      {
+        id: 'both',
+        label: 'Both',
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        subscriptionChatModel: true,
+        subscriptionScenes: ['voice'],
+      },
+    ];
+    const config = stubConfig({ getAllConfiguredModels: () => catalog });
+    expect(
+      buildModelEntries(config, 'primary', true).map((m) => m.modelId),
+    ).toEqual(['chat', 'both']);
+    expect(
+      buildModelEntries(config, 'voice', true).map((m) => m.modelId),
+    ).toEqual(['audio', 'both']);
+    expect(buildModelEntries(config, 'fast', true)).toEqual([]);
+  });
   it('keeps subscription models in gateway order in the primary picker', () => {
     const catalog = [
       { id: 'api', label: 'API', authType: AuthType.USE_OPENAI },
@@ -160,7 +235,7 @@ describe('buildModelEntries', () => {
       buildModelEntries(config, 'primary').map(({ label }) => label),
     ).toEqual(['Qwen4', 'Flash', 'Max', 'API', 'API Max']);
     expect(buildModelEntries(config, 'fast').map(({ label }) => label)).toEqual(
-      catalog.map(({ label }) => label),
+      ['API', 'API Max'],
     );
   });
 
@@ -362,6 +437,7 @@ describe('applyModelSelection', () => {
 
   function resolvedConfig(overrides: Partial<Config>): Config {
     return stubConfig({
+      getAllConfiguredModels: () => [],
       getAuthType: () => AuthType.USE_OPENAI,
       getContentGeneratorConfig: (() => ({
         authType: AuthType.USE_OPENAI,
@@ -426,6 +502,7 @@ describe('applyModelSelection', () => {
           id: 'qwen3.8-max',
           authType: AuthType.QWEN_SUBSCRIPTION,
         });
+        config.getAllConfiguredModels = () => [entry.model!];
         const outcome = await applyModelSelection({
           config,
           settings,
@@ -1031,6 +1108,106 @@ describe('applyModelSelection', () => {
       expect(outcome.ok).toBe(true);
     });
 
+    it.each([
+      'primary',
+      'advisor',
+      'fast',
+      'vision',
+      'compaction',
+      'image',
+    ] as const)(
+      'rejects a shadowed subscription %s definition without changing the runtime',
+      async (mode) => {
+        const setters = {
+          switchModel: vi.fn(),
+          setAdvisorModel: vi.fn(),
+          setFastModel: vi.fn(),
+          setVisionModel: vi.fn(),
+          setCompactionModel: vi.fn(),
+          setImageModel: vi.fn(),
+        };
+        const entries = [
+          modelRow({ id: 'selected', authType: AuthType.QWEN_SUBSCRIPTION }),
+        ];
+        const config = resolvedConfig({
+          ...setters,
+          getAllConfiguredModels: () => entries.map((entry) => entry.model!),
+          resolveImageGenerationModel: () => ({
+            model: 'selected',
+            baseUrl: 'https://gateway.example/api/v1',
+            authType: AuthType.QWEN_SUBSCRIPTION,
+          }),
+        });
+        const { settings, written } = createFakeSettings();
+        const forScope = settings.forScope;
+        settings.forScope = (scope) =>
+          scope === SettingScope.System
+            ? ({
+                settings: { modelProviders: { 'qwen-subscription': [] } },
+                originalSettings: {},
+                path: '/mock/settings.json',
+              } as ReturnType<LoadedSettings['forScope']>)
+            : forScope(scope);
+        const result = await applyModelSelection({
+          config,
+          settings,
+          entries,
+          mode,
+          selectionKey: entries[0].key,
+        }).catch((error) => ({ ok: false, error: String(error) }));
+        expect(result.ok).toBe(false);
+        for (const setter of Object.values(setters))
+          expect(setter).not.toHaveBeenCalled();
+        expect(written).toEqual([]);
+      },
+    );
+
+    it('image mode persists the account route without a gateway endpoint', async () => {
+      const selector = 'qwen-subscription:qwen-image-3.0';
+      const setImageModel = vi.fn(async () => {});
+      const config = resolvedConfig({
+        setImageModel,
+        resolveImageGenerationModel: ((candidate: string) =>
+          candidate === selector
+            ? {
+                model: 'qwen-image-3.0',
+                baseUrl: 'https://gateway.example/v1',
+                authType: AuthType.QWEN_SUBSCRIPTION,
+              }
+            : undefined) as Config['resolveImageGenerationModel'],
+      });
+      const { settings, written } = createFakeSettings();
+      const entries = [
+        modelRow({
+          id: 'qwen-image-3.0',
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          baseUrl: 'https://gateway.example/v1',
+          subscriptionScenes: ['image'],
+        }),
+      ];
+      config.getAllConfiguredModels = () =>
+        entries.map((entry) => entry.model!);
+      const outcome = await applyModelSelection({
+        config,
+        settings,
+        entries,
+        mode: 'image',
+        selectionKey: entries[0].key,
+      });
+      expect(outcome.ok).toBe(true);
+      expect(written).toContainEqual({
+        scope: SettingScope.User,
+        key: 'modelProviders.qwen-subscription',
+        value: [expect.objectContaining({ id: entries[0].modelId })],
+      });
+      expect(setImageModel).toHaveBeenCalledWith(selector);
+      expect(written).toContainEqual({
+        scope: SettingScope.User,
+        key: 'imageModel',
+        value: selector,
+      });
+    });
+
     it('image mode applies the runtime image model before persisting imageModel', async () => {
       const setImageModel = vi.fn(async () => {});
       const switchModel = vi.fn(async () => {});
@@ -1120,7 +1297,7 @@ describe('applyModelSelection', () => {
       expect(written).toContainEqual({
         scope: SettingScope.User,
         key: 'voiceModel',
-        value: 'qwen3-asr-flash',
+        value: 'openai:qwen3-asr-flash\0https://asr.example/v1',
       });
       expect(
         written.find((write) => write.key === 'model.name'),
@@ -1150,7 +1327,7 @@ describe('applyModelSelection', () => {
       }
     });
 
-    it('voice mode rejects duplicate model ids across providers', async () => {
+    it('voice mode pins the selected endpoint with duplicate model ids', async () => {
       const config = resolvedConfig({});
       const { settings, written } = createFakeSettings();
       const entries = [
@@ -1172,11 +1349,70 @@ describe('applyModelSelection', () => {
         selectionKey: entries[0].key,
       });
 
-      expect(written).toEqual([]);
-      expect(outcome.ok).toBe(false);
-      if (!outcome.ok) {
-        expect(outcome.error).toContain('configured more than once');
-      }
+      expect(written).toContainEqual({
+        scope: SettingScope.User,
+        key: 'voiceModel',
+        value: 'openai:qwen3-asr-flash\0https://asr-one.example/v1',
+      });
+      expect(outcome.ok).toBe(true);
+    });
+
+    it('voice mode persists a subscription selector without its endpoint', async () => {
+      const { settings, written } = createFakeSettings();
+      const entries = [
+        modelRow({
+          id: 'qwen-audio-3.0-asr-flash',
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          baseUrl: 'https://gateway.example/v1',
+          subscriptionScenes: ['voice'],
+        }),
+      ];
+      const config = resolvedConfig({
+        getAllConfiguredModels: () => entries.map((entry) => entry.model!),
+      });
+      const outcome = await applyModelSelection({
+        config,
+        settings,
+        entries,
+        mode: 'voice',
+        selectionKey: entries[0].key,
+      });
+      expect(outcome.ok).toBe(true);
+      expect(written).toContainEqual({
+        scope: SettingScope.User,
+        key: 'modelProviders.qwen-subscription',
+        value: [expect.objectContaining({ id: entries[0].modelId })],
+      });
+      expect(written).toContainEqual({
+        scope: SettingScope.User,
+        key: 'voiceModel',
+        value: 'qwen-subscription:qwen-audio-3.0-asr-flash',
+      });
+    });
+
+    it('voice mode strips private endpoints from workspace settings', async () => {
+      const { settings, written } = createFakeSettings({ isTrusted: true });
+      const entries = [
+        modelRow({
+          id: 'qwen3-asr-flash',
+          baseUrl: 'https://user:secret@asr.example/v1',
+        }),
+      ];
+      const outcome = await applyModelSelection({
+        config: resolvedConfig({}),
+        settings,
+        entries,
+        mode: 'voice',
+        selectionKey: entries[0].key,
+        persistScope: 'workspace',
+      });
+      expect(outcome.ok).toBe(true);
+      expect(written).toContainEqual({
+        scope: SettingScope.Workspace,
+        key: 'voiceModel',
+        value: 'openai:qwen3-asr-flash',
+      });
+      expect(JSON.stringify(outcome)).not.toContain('secret');
     });
   });
 });
@@ -1764,6 +2000,42 @@ describe('applyMcpServerAction (real server actions)', () => {
 });
 
 describe('computeModelDialogInitialKey (/model opens on the current model)', () => {
+  it.each([
+    ['openai:shared\0https://second.example/v1', 'second'],
+    ['qwen-subscription:shared', 'subscription'],
+    ['openai:shared\0https://gone.example/v1', undefined],
+    ['shared', undefined],
+  ])(
+    'matches voice routes without falling back for %s',
+    (voiceModel, expected) => {
+      const entries = [
+        {
+          key: 'first',
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://first.example/v1',
+        },
+        {
+          key: 'second',
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://second.example/v1',
+        },
+        { key: 'subscription', authType: AuthType.QWEN_SUBSCRIPTION },
+      ].map((e) => ({
+        ...e,
+        value: e.key,
+        label: 'Shared',
+        modelId: 'shared',
+      }));
+      expect(
+        computeModelDialogInitialKey({
+          config: stubConfig({}),
+          settings: { merged: { voiceModel } } as unknown as LoadedSettings,
+          entries,
+          mode: 'voice',
+        }),
+      ).toBe(expected);
+    },
+  );
   function entry(overrides: Partial<OpenTuiModelEntry>): OpenTuiModelEntry {
     return {
       key: overrides.key ?? 'key',

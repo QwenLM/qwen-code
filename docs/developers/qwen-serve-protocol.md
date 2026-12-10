@@ -43,10 +43,21 @@ Vary: Origin
 Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
 Access-Control-Allow-Headers: Authorization, Content-Type, X-Qwen-Client-Id, Last-Event-ID, X-Qwen-Event-Epoch, If-None-Match
 Access-Control-Max-Age: 86400
-Access-Control-Expose-Headers: Retry-After, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id
+Access-Control-Expose-Headers: Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id
 ```
 
-`Access-Control-Allow-Origin` echoes the request's origin verbatim (lowercase / uppercase as the browser sent it) rather than the literal `*`, even under the `*` pattern — browser caches key responses on it paired with `Vary: Origin`, and echoing leaves room to add `Access-Control-Allow-Credentials` in a later release without a schema change. The exposed headers let browser clients honor retry hints, retain the SSE epoch, and correlate accepted physical streams. `Access-Control-Allow-Credentials` is **NOT** sent today: configured daemon credentials use bearer-in-`Authorization`, which works cross-origin without `credentials: 'include'`; trusted-loopback authority needs no browser credential.
+`Access-Control-Allow-Origin` echoes the request's origin verbatim (lowercase / uppercase as the browser sent it) rather than the literal `*`, even under the `*` pattern — browser caches key responses on it paired with `Vary: Origin`, and echoing leaves room to add `Access-Control-Allow-Credentials` in a later release without a schema change. The exposed headers let browser clients honor retry hints, read the `ETag` validator needed for conditional GET revalidation (see below), retain the SSE epoch, and correlate accepted physical streams. On remote-access listeners and managed-web gateways (`includeAcpHeaders: true`), the same middleware appends `Acp-Connection-Id` to the exposed list (and `Acp-Connection-Id, Acp-Session-Id` to the allowed request headers), so a gateway must preserve both the base list above and that augmented variant. `Access-Control-Allow-Credentials` is **NOT** sent today: configured daemon credentials use bearer-in-`Authorization`, which works cross-origin without `credentials: 'include'`; trusted-loopback authority needs no browser credential.
+
+### Conditional GET revalidation (ETag / If-None-Match / 304)
+
+Read-only catalog surfaces publish a validator so clients can revalidate instead of re-downloading an unchanged payload:
+
+- `GET /capabilities` returns `ETag` with `Cache-Control: no-cache`.
+- `GET /workspace/:id/sessions` and `GET /workspaces/:workspace/sessions` return a weak `ETag` (`W/"sl-…"`) with `Cache-Control: private, no-cache` on both the `200` and the `304` response.
+
+A client that retained a payload and its validator sends `If-None-Match: <etag>` on the next read. When the validator still matches, the daemon answers `304 Not Modified` with an empty body and the same `Cache-Control` directive; the client must reuse its retained payload rather than treat the empty body as an empty catalog. When the catalog changed, the daemon answers `200` with a fresh body and a new validator. `private, no-cache` means a shared cache must not store the response and any cache must revalidate before reuse — it does not forbid the client from keeping its own copy for `If-None-Match`.
+
+`ETag` is exposed through CORS (above) and `If-None-Match` is an allowed request header, so cross-origin browser clients can implement this contract. A gateway that strips `ETag` from `Access-Control-Expose-Headers` makes `response.headers.get('etag')` return `null` in the browser: the client then cannot retain a validator, every read stays a full `200`, and conditional revalidation silently never happens. Gateways must therefore forward the exposed-header list verbatim, including the ACP-augmented variant.
 
 OPTIONS preflight requests (OPTIONS with `Access-Control-Request-Method` or `Access-Control-Request-Headers`) short-circuit with `204 No Content` plus the headers above. This is the conventional CORS pattern and is safe — the preflight only confirms which methods/headers the daemon will accept; the actual subsequent request still runs the Host gate and then either bearer/listener authority or the channel webhook shared-secret gate before any state is read or mutated. Plain OPTIONS requests from matched origins keep flowing downstream with CORS headers attached.
 
@@ -209,7 +220,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
 ['health', 'capabilities', 'session_create', 'session_startup_config', 'session_id_override', 'session_scope_override',
  'session_load', 'session_resume', 'session_transcript',
  'unstable_session_resume',
- 'session_list', 'session_last_user_prompt_sort', 'session_catalog_batch', 'session_info', 'session_prompt', 'session_mid_turn_message_mutation',
+ 'session_list', 'session_last_user_prompt_sort', 'session_recency_sort', 'session_catalog_batch', 'session_info', 'session_prompt', 'session_mid_turn_message_mutation',
  'session_mid_turn_send_now',
  'session_cancel', 'session_events',
  'slow_client_warning', 'typed_event_schema',
@@ -220,7 +231,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'auth_provider_install', 'workspace_memory',
  'workspace_agents', 'workspace_agent_generate', 'workspace_env',
  'workspace_preflight', 'session_context', 'session_context_usage',
- 'session_supported_commands', 'session_tasks', 'scheduled_task_owner_selection', 'scheduled_task_gate', 'autofix_pr_watches', 'session_monitor_tool_correlation', 'session_stats',
+ 'session_supported_commands', 'session_tasks', 'scheduled_task_owner_selection', 'scheduled_task_gate', 'autofix_pr_watches', 'autofix_pr_watches_batch', 'session_monitor_tool_correlation', 'session_stats',
  'session_lsp', 'session_resources', 'session_status',
  'session_close', 'session_metadata', 'session_organization',
  'session_archive', 'mcp_guardrails',
@@ -242,6 +253,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'non_blocking_prompt', 'session_language', 'user_language_sync', 'session_message_deletion', 'session_rewind',
  'workspace_hooks', 'session_hooks', 'workspace_extensions',
  'session_branch', 'rate_limit', 'workspace_reload', 'workspace_model_reload', 'channel_delivery',
+ 'scheduled_task_multi_delivery',
  'multi_workspace_sessions', 'multi_workspace_session_rewind',
  'multi_workspace_session_shell', 'persistent_workspace_registration',
  'workspace_display_name', 'workspace_runtime_removal', 'workspace_runtime',
@@ -320,7 +332,7 @@ When a workspace runtime has more than one execution engine, `runtimeLive` and `
 
 `workspace_session_live_state_batch` advertises `POST /sessions/live-state`. Clients pre-flight it once before batching polls and retain the single-workspace route for older daemons. The batch uses the same trusted, memory-only snapshot and catalog-version semantics as the single-workspace route.
 
-`restart_recovery` advertises `POST /sessions/recovery` and `POST /sessions/recovery/continue`. The scan reads bounded transcript metadata for project membership and the hidden `agent` / `agent-host` source rule, then the bounded tail of each session's prompt ledger; it never loads a session or replays its history. The continuation cold-loads each selected session through the ordinary restore path, resolves runtime only from the request's workspace selector, applies workspace trust, source, runtime-generation, and archive-coordination guards without resolving ownership from the session id or falling back to the primary runtime, and returns one result per session. For a request whose ledger still identifies a restart interruption, naming a hidden session returns `not_continuable` with `code: 'hidden_session'`. Missing and settled ledgers retain their `no_evidence` and `already_moved` results. The bridge checks the actual interruption classification and the selected generation after its asynchronous pre-check; the generation assertion also runs before the queued ACP write. A batch continuation of an `interrupted_turn` requires `confirmToolTurn: true`; `degraded_history` is never continued.
+`restart_recovery` advertises `POST /sessions/recovery` and `POST /sessions/recovery/continue`. The scan reads the bounded tail of recent prompt ledgers, then bounded transcript metadata on interrupted candidates for project membership and the hidden `agent` / `agent-host` source rule; it never loads a session or replays its history. The continuation cold-loads each selected session through the ordinary restore path, resolves runtime only from the request's workspace selector, applies workspace trust, source, runtime-generation, and archive-coordination guards without resolving ownership from the session id or falling back to the primary runtime, and returns one result per session. For a request whose ledger still identifies a restart interruption, naming a hidden session returns `not_continuable` with `code: 'hidden_session'`. Missing and settled ledgers retain their `no_evidence` and `already_moved` results. The bridge checks the actual interruption classification and the selected generation after its asynchronous pre-check; the generation assertion also runs before the queued ACP write. A batch continuation of an `interrupted_turn` requires `confirmToolTurn: true`; `degraded_history` is never continued.
 
 The optional top-level `/capabilities` field `sessionLiveStatePollIntervalMs` advertises the daemon-wide live-state polling interval in milliseconds. It is resolved once from the startup environment variable `QWEN_SESSION_LIVE_STATE_POLL_INTERVAL_MS`, independently of workspace environment overlays. Integer values from `1000` to `2147483647` are accepted; missing or invalid values use `5000`. Web Shell consumes this hint for all workspace live-state polling and also falls back to `5000` for an absent or invalid field from an older or incompatible daemon. This field does not change the route's snapshot semantics, immediate local/visibility refreshes, or full-catalog polling. SDK clients remain responsible for their own timers.
 
@@ -334,7 +346,7 @@ The optional top-level `/capabilities` field `sessionLiveStatePollIntervalMs` ad
 
 `session_organization` advertises custom session groups and pinning. It adds `GET/POST/PATCH/DELETE /workspace/:id/session-groups`, `PATCH /session/:id/organization`, and the opt-in organized list view `GET /workspace/:id/sessions?view=organized`. When both `session_organization` and `workspace_qualified_rest_core` are advertised, the workspace-qualified organization mutation `PATCH /workspaces/:workspace/session/:id/organization` is also available. The legacy mutation remains primary-workspace-only. Older daemons return `404` for the mutation/group routes and ignore the organized view contract, so WebShell/SDK clients must pre-flight these tags before showing the matching grouping or pinning UI.
 
-`session_archive` advertises the v1 directory-state archive API: `POST /sessions/archive`, `POST /sessions/unarchive`, and `GET /workspace/:id/sessions?archiveState=active|archived`. Archived sessions cannot be loaded or resumed until they are unarchived. `session_archive_idle_guard` advertises the additive `requireIdle` archive option: the owning runtime checks that active work is confirmed idle immediately before it begins the close, and leaves the active transcript in place otherwise. `session_storage_conflict_repair` advertises the additive `resolveConflicts` request option and `resolvedConflicts` response bucket described below.
+`session_archive` advertises the v1 directory-state archive API: `POST /sessions/archive`, `POST /sessions/unarchive`, and `GET /workspace/:id/sessions?archiveState=active|archived`. Archived sessions cannot be loaded or resumed until they are unarchived. `session_archive_idle_guard` advertises the additive `requireIdle` archive option: the owning runtime checks that active work is confirmed idle immediately before it begins the close, and leaves the active transcript in place otherwise. `session_delete_idle_guard` advertises the matching `requireIdle` option on `POST /sessions/delete`, `POST /workspaces/:workspace/sessions/delete`, and `_qwen/sessions/delete`: when `requireIdle: true` is passed, the owning runtime refuses to close or delete any live session whose active work is not confirmed idle. `session_storage_conflict_repair` advertises the additive `resolveConflicts` request option and `resolvedConflicts` response bucket described below.
 
 `workspace_qualified_rest_core` advertises plural core REST routes under `/workspaces/:workspace/...`. The selector resolves as exact workspace id first, then as a URL-encoded absolute cwd after canonicalization. Newer single-workspace daemons include the primary runtime in `workspaces[]` even when `multi_workspace_sessions` is absent, allowing clients to discover the id required by workspace-qualified routes; clients should fall back to `capabilities.workspaceCwd` for older daemons that omit the array. Trust status and trust request routes are available for registered untrusted workspaces; the qualified hooks status read (`GET /workspaces/:workspace/hooks`) is also served for registered untrusted workspaces because it reports the pending project-hooks trust decision, matching the qualified approve mutation; file read routes follow the existing filesystem read policy. Registered untrusted secondary workspaces also expose persisted-only session and session-group catalogs: these reads do not attach to a session, start ACP, or merge live bridge state. File writes, catalog mutations, and other plural core routes require a trusted workspace unless a separate capability documents a narrower policy: `workspace_persisted_transcript` (read-only), or the trust grant mutation, which is accepted for a registered untrusted workspace whether or not `workspace_trust_grant` is advertised — that tag reports only whether trust hot-reload is wired, so a recorded decision can reach the running runtime without a daemon restart; it never reports whether the route is served. An untrusted primary continues to receive `403 { code: "untrusted_workspace" }` from the plural catalog and transcript routes; legacy singular primary routes keep their existing compatibility behavior. This tag covers the core file, status, settings, permissions, trust, lifecycle, MCP control, tool and skill toggles, memory, workspace agent CRUD, and session storage surfaces. It does not cover auth, voice, extensions, ACP/WebSocket transport, channel-worker routing, or workspace-qualified session export; pre-flight `workspace_session_export` or `workspace_archived_session_export` separately. Workspace trust is not an ACL: a client holding the daemon token can read every registered workspace surface allowed by this policy.
 
@@ -346,7 +358,7 @@ The optional top-level `/capabilities` field `sessionLiveStatePollIntervalMs` ad
 
 `session_resources` advertises `GET /session/:id/resources`, a read-only pair of sanitized Skill and MCP snapshots built from the selected live session's Config. The route is live-session-owner scoped: it never falls back to the primary runtime and does not infer the session's resources from workspace status. The nested `skills` and `mcp` objects reuse the corresponding workspace status payloads, but omit MCP authentication, pool, workspace-budget, and workspace discovery-error enrichments. Status, discovery, and accounting reported by the selected session's MCP manager remain present. Older daemons return `404`; pre-flight this tag before showing a session resource catalog.
 
-`session_status` advertises `GET /session/:id/status`, the live bridge summary for a single session by id. In addition to `clientCount` and `hasActivePrompt`, live sessions expose `isWaitingForPermission`, `isWaitingForUserQuestion`, `pendingInteractionCount`, and a retained `turnError` after a failed turn. The error clears when the next prompt actually starts. A live session that has settled a running turn in the current bridge also carries `updatedAt`, the same activity watermark documented under the live-state route. This route does not merge activity timestamps with the persisted transcript mtime, so its activity value may be earlier than the one a session list reports. Both the single-session status response and workspace session lists include `turnError` and `pendingInteractions`: render-ready permission actions or `ask_user_question` questions plus the `requestId` and selectable options required by the existing permission vote routes. Each user question has an `answerKey`; vote with `answers`, for example `{ "0": "Polling" }`, keyed by that value. Persisted-only sessions omit runtime state because no runtime exists. Older daemons return `404`; pre-flight this tag before polling a single session's status instead of scanning the full session list.
+`session_status` advertises `GET /session/:id/status`, the live bridge summary for a single session by id. In addition to `clientCount` and `hasActivePrompt`, live sessions expose `isWaitingForPermission`, `isWaitingForUserQuestion`, `pendingInteractionCount`, and a retained `turnError` after a failed turn. The error clears when the next prompt actually starts. A live session that has settled a running turn other than an unanswered question-restoration turn in the current bridge also carries `updatedAt`, the same activity watermark documented under the live-state route. This route does not merge activity timestamps with the persisted transcript mtime, so its activity value may be earlier than the one a session list reports. Both the single-session status response and workspace session lists include `turnError` and `pendingInteractions`: render-ready permission actions or `ask_user_question` questions plus the `requestId` and selectable options required by the existing permission vote routes. Each user question has an `answerKey`; vote with `answers`, for example `{ "0": "Polling" }`, keyed by that value. Persisted-only sessions omit runtime state because no runtime exists. Older daemons return `404`; pre-flight this tag before polling a single session's status instead of scanning the full session list.
 
 `session_info` advertises `GET /workspace/:id/session-info` and its `/workspaces/:workspace/session-info` twin. The response aggregates persisted active and archived session counts without hydrating list metadata. It is an explicit O(n) disk scan and must not be polled; clients should treat `truncated: true` as a lower-bound result.
 
@@ -392,23 +404,24 @@ The same tag also exposes workspace-qualified project-agent CRUD at `/workspaces
 
 All routes use the daemon bearer authentication rules above. `X-Qwen-Client-Id` is optional for the V2 mutation routes; when supplied, it must identify a client registered with one of the mutation's target workspace runtimes. `:extensionId` is the lowercase 64-hex extension identity. `:workspace` resolves as an exact workspace id first and otherwise as a URL-encoded absolute cwd after canonicalization.
 
-| Method and path                                                    | Success                                                                     |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| `GET /extensions`                                                  | `200` global artifact catalog                                               |
-| `PUT /extensions/activation`                                       | `202` global default-activation batch operation                             |
-| `PUT /extensions/:extensionId/activation`                          | `202` global default-activation operation                                   |
-| `POST /extensions/install`                                         | `202` install operation                                                     |
-| `POST /extensions/check-updates`                                   | `202` update-check operation                                                |
-| `POST /extensions/:extensionId/update`                             | `202` update operation                                                      |
-| `DELETE /extensions/:extensionId`                                  | `202` uninstall operation, or idempotent `204` when the extension is absent |
-| `GET /extensions/operations/:operationId`                          | `200` operation snapshot                                                    |
-| `GET /workspaces/:workspace/extensions`                            | `200` workspace activation projection                                       |
-| `GET /workspaces/:workspace/extensions/:extensionId/state`         | `200` workspace resource state (`extension_state`)                          |
-| `PUT /workspaces/:workspace/extensions/:extensionId/state`         | `202` workspace resource-state operation (`extension_state`)                |
-| `PUT /workspaces/:workspace/extensions/activation`                 | `202` exact workspace-activation batch operation                            |
-| `PUT /workspaces/:workspace/extensions/:extensionId/activation`    | `202` exact workspace-activation operation                                  |
-| `DELETE /workspaces/:workspace/extensions/:extensionId/activation` | `202` clear-override operation                                              |
-| `POST /workspaces/:workspace/extensions/refresh`                   | `202` runtime-refresh operation                                             |
+| Method and path                                                    | Success                                                                                      |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `GET /extensions`                                                  | `200` global artifact catalog                                                                |
+| `PUT /extensions/activation`                                       | `202` global default-activation batch operation                                              |
+| `PUT /extensions/:extensionId/activation`                          | `202` global default-activation operation                                                    |
+| `POST /extensions/install`                                         | `202` install operation                                                                      |
+| `POST /extensions/check-updates`                                   | `202` update-check operation                                                                 |
+| `POST /extensions/:extensionId/update-local`                       | `202` update from a verified local ZIP when `local_extension_atomic_update_v1` is advertised |
+| `POST /extensions/:extensionId/update`                             | `202` update operation                                                                       |
+| `DELETE /extensions/:extensionId`                                  | `202` uninstall operation, or idempotent `204` when the extension is absent                  |
+| `GET /extensions/operations/:operationId`                          | `200` operation snapshot                                                                     |
+| `GET /workspaces/:workspace/extensions`                            | `200` workspace activation projection                                                        |
+| `GET /workspaces/:workspace/extensions/:extensionId/state`         | `200` workspace resource state (`extension_state`)                                           |
+| `PUT /workspaces/:workspace/extensions/:extensionId/state`         | `202` workspace resource-state operation (`extension_state`)                                 |
+| `PUT /workspaces/:workspace/extensions/activation`                 | `202` exact workspace-activation batch operation                                             |
+| `PUT /workspaces/:workspace/extensions/:extensionId/activation`    | `202` exact workspace-activation operation                                                   |
+| `DELETE /workspaces/:workspace/extensions/:extensionId/activation` | `202` clear-override operation                                                               |
+| `POST /workspaces/:workspace/extensions/refresh`                   | `202` runtime-refresh operation                                                              |
 
 #### Explicit Extension refresh
 
@@ -507,6 +520,20 @@ Install requires explicit consent and an initial activation:
 ```
 
 For workspace-only initial activation use `{ "scope": "workspace", "workspaceId": "target-workspace-id" }`; the target must exist and be trusted. Daemon installs accept GitHub, Git, and npm sources. When `extension_local_path_install` is advertised, they also accept an absolute path that exists on the daemon host. `ref` does not apply to npm, `ref` and `autoUpdate` do not apply to local sources, and `registry` applies only to npm. `ref`, `autoUpdate`, `allowPreRelease`, and `registry` are optional.
+
+When `local_extension_atomic_update_v1` is advertised, replace an installed `local` extension via `POST /extensions/:extensionId/update-local`. Get the installed ID and version from `GET /extensions` and the trusted workspace ID from `GET /capabilities`. Stage a ZIP of at most 100 MiB under the workspace, named after its lowercase SHA-256. Supply all five fields, replacing the example path and digest with the canonical absolute path on the daemon host:
+
+```json
+{
+  "workspaceId": "target-workspace-id",
+  "source": "/workspace/uploads/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.zip",
+  "expectedVersion": "1.0.0",
+  "version": "2.0.0",
+  "consent": true
+}
+```
+
+The operation changes the shared installation across workspaces. It preserves the original source, ID and activation overrides. The digest checks integrity only. Only send trusted code. Invalid arguments return HTTP 400, and an untrusted workspace returns 403. HTTP 202 acknowledges an operation. Poll `GET /extensions/operations/:operationId` until terminal, and keep the ZIP available until then. A mismatched installed version, candidate name, target version or digest fails before commit. The regular `waitForTurnDrainMs` behavior applies. After success, `GET /workspace/extensions/:name/details` reports the verified `archiveSha256`. Check any warnings for runtime refresh failures before relying on the new version.
 
 When `extension_git_credentials` is advertised, an HTTPS Git source may include userinfo, for example `https://username:token@git.example.com/org/repository.git`. `credentialPersistence` is valid only with such a source. It is `stored` or `one_time` and defaults to `one_time` when omitted. Stored mode saves the credential through the daemon's hybrid secret storage and keeps only the clean repository URL in install metadata, so the extension remains updatable. One-time mode saves neither the repository URL nor the credential and creates a non-updatable `snapshot`; `autoUpdate: true` is rejected for this mode. Supplying the field without URL credentials, supplying invalid credentials, or using credentials with npm, archive, local, SSH, or non-Git sources returns `400`.
 
@@ -651,6 +678,23 @@ which may be no session of this daemon. Stopping a watch is the skill's
 (`/autofix-pr stop <n>` in the session that owns it); these routes change
 nothing.
 
+`autofix_pr_watches_batch` advertises `POST /autofix-pr/watches` (selected-runtime
+batch ownership, charged to the `read` rate-limit tier). Request body:
+`{ workspaces: string[] }` with 1–100 explicit workspace selectors (each bounded
+by the shared workspace-selector length cap). The daemon validates registration
+(`404 workspace_not_found`, never falling back to the primary workspace),
+runtime currency (`503 workspace_runtime_unavailable`), and trust
+(`403 untrusted_workspace`) independently per member, groups trusted workspaces
+sharing the same git clone via spawn-free async `.git`/`commondir` resolution,
+runs `git worktree list` and the clone scan once per group after verifying each
+member lies inside the representative's reported worktrees (falling back
+individually on any mismatch), and responds `200` with `Cache-Control: no-store`
+and `{ v: 1, clones: Record<string, AutofixPrWatchesView>, workspaces: Array<...> }`
+where `clones` omits any clone whose grouped members all closed mid-flight.
+Clients pre-flight `autofix_pr_watches_batch` once before batching polls and
+retain the single-workspace `GET` routes for single-workspace daemons and older
+daemons.
+
 **Conditional tags.** These feature tags are advertised only when their deployment toggle, runtime wiring, or availability condition is active. Tag presence means the documented behavior is available; absence means either an older daemon predating the tag or a current daemon where that condition is false. Currently:
 
 <!-- conditional-serve-features:start -->
@@ -690,6 +734,7 @@ nothing.
 | `session_btw_stream`                     | Every registered runtime bridge supports resumable BTW streaming. Clients must check this flag before calling `/session/:id/btw/stream`; otherwise use the existing JSON BTW interface.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `scheduled_task_session_reuse`           | durable scheduled-task session management is active and every managed daemon runtime has installed the callback that lets a task explicitly bind to its current existing session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `workspace_generation`                   | workspace-scoped generation helpers are available.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `workspace_generation_options`           | Accepts workspace selection, fast-only routing, and per-request reasoning in `POST /workspace/generate`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `rate_limit`                             | `--rate-limit` / `QWEN_SERVE_RATE_LIMIT=1` / `ServeOptions.rateLimit` is enabled.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `workspace_reload`                       | workspace reload support is available in the embedded route configuration.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `workspace_trust_grant`                  | Trust hot-reload is wired (same condition as `workspace_trust_hot_reload`). Both grant routes trust only the bound folder, retaining an existing `TRUST_FOLDER` or `TRUST_PARENT` rule. After persistence, `200` returns v1 status only if host policy and reported status are trusted; otherwise `409 { error, code: "trust_grant_ineffective" }` names the checked state/source in `error`, including policy-load or IDE/file refusal. Trust-file persistence failures return `500 trusted_folders_invalid` for `FatalConfigError`, otherwise `500 internal_error`. Trust-file reads accept the JSONC writer's comments and trailing commas. Routes are served without hot reload too: the daemon's own API grant updates cached v1 status immediately, but startup-bound gates require restart (`requiresDaemonRestartForChanges: true`). External terminal/file edits need a daemon restart to update that cached status.                                                                                                                                  |
@@ -813,14 +858,29 @@ clients with an ACP session transport. The `daemon_update` capability advertises
 the protocol; availability is determined by the returned state.
 
 GET checks for releases without downloading or activating them. Successful
-checks are cached for 15 minutes and errors for one minute; `?refresh=true`
-requests a fresh check. Concurrent checks share one lookup. The response contains
-`state` (`available`, `up-to-date`, `installing`, `ready`, `restarting`,
-`unavailable`, or `error`), `canInstall`, optional `currentVersion` and
-`latestVersion`, and optional `instructions` and `message`. `currentVersion`
-identifies the running daemon, including after an update is prepared. Unsupported
-installation methods can report `available` with `canInstall: false` and manual
-instructions.
+checks are cached for 15 minutes and errors for one minute. Once a cached
+`available`, `up-to-date`, `unavailable` or `error` status expires, routine polls
+serve the previous cached status immediately while triggering one deduplicated
+background refresh (stale-while-revalidate). A `ready`, `installing` or
+`restarting` status is never revalidated against the registry and never starts a
+background refresh; a `ready` status is still re-evaluated against the cached
+operator setting, and is discarded together with its staged payload when that
+setting now disables updates. The cold initial check and `?refresh=true` wait
+for the check to complete.
+Concurrent checks share one lookup. While `state` is `ready`, routine polls also
+reuse the cached `general.enableAutoUpdate` setting for 15 minutes. Settings
+written through the daemon invalidate that cache at once; a write made outside
+the daemon (the TUI settings command, an ACP client, or a direct file edit) is
+adopted only when the cache expires. Whenever `?refresh=true`, `prepare`, and
+`restart` consult that setting they read its current value rather than the
+cache; while `installing` or `restarting`, or with a fresh cached status they
+cannot act on, they return that status without consulting it. The response
+contains `state` (`available`, `up-to-date`, `installing`, `ready`,
+`restarting`, `unavailable`, or `error`), `canInstall`, optional
+`currentVersion` and `latestVersion`, and optional `instructions` and
+`message`. `currentVersion` identifies the running daemon, including after an
+update is prepared. Unsupported installation methods can report `available` with
+`canInstall: false` and manual instructions.
 
 Automatic updates require a real CLI lifecycle with POSIX `process.execve`, a
 standalone installation or a global npm/pnpm/yarn/bun installation running the
@@ -988,7 +1048,8 @@ Response shape:
           "artifactLibrary": 0,
           "hostedEvents": 0,
           "acpSse": 0,
-          "acpWs": 0
+          "acpWs": 0,
+          "daemonLink": 0
         },
         "byListener": {
           "primary": 0,
@@ -1064,6 +1125,8 @@ runtime routes return `503`.
 `runtime.memory.pressure` is additive within that block and reports the daemon root's own memory pressure: `mode` (`off` / `observe`), `level` (`normal` / `soft` / `hard` / `critical`), `source` (`rss` / `heap` / `unknown`), `ratio`, and the six raw figures the ratios come from — `rssBytes`, `rssRatio`, `availableBytes`, `heapUsedBytes`, `heapRatio`, `heapLimitBytes`. `ratio` is the larger of `rssRatio` and `heapRatio`, and `source` names which one it was; ties are reported as `rss`. `availableBytes` is `limits.memory.availableMemoryMb` in bytes — deliberately the detected cgroup/host figure rather than `effectiveBudgetMb`, because what ends the process is the real limit, not an operator's policy number. `source: "unknown"` means neither denominator was measurable and must not be read as healthy; `level` is `normal` in that case only because there is nothing to classify. The figures cover the daemon **root process only**: they are this process's own `memoryUsage()`, so children growing does not move them. `runtime.memory.children` reports those separately, and neither figure is process-tree memory. Both modes report the whole block; only `observe` additionally raises the path-free `daemon_memory_pressure` warning into the status rollup, so `off` leaves the top-level `status` unchanged. Nothing remediates in either mode. The field is optional in the SDK mirror because daemons that shipped `runtime.memory` before it exists send the block without it.
 
 `runtime.loadAdmission` is additive and reports the load-based fresh-session admission verdict: `enabled`, `overloaded`, `reason` (`cpu_load` / `event_loop_lag` / `observation_gap` / `null`), `loadRatio` (host load average divided by host core count), `eventLoopLagP99Ms` (window-scoped daemon event-loop p99), and `sampledAtMs` (0 until the first tick). The measured signals come from the last 2 s tick, while the sampling-blackout latch is evaluated both on overdue ticks and whenever the snapshot is read: the CPU signal enters after three consecutive samples at ratio >= 2 with p99 >= 250 ms and the lag signal at p99 >= 1000 ms, and releases only after every active signal stays below its own exit threshold for three consecutive samples (CPU: ratio < 1.0 or p99 < 100 ms; lag: p99 < 250 ms), so refusals continue while any active signal sits between its exit and enter thresholds. A sampling blackout (monotonic age of the last tick over three intervals) latches `reason: "observation_gap"` (which alone sets `overloaded: true` and outranks both signal reasons, even if both measured figures sit below their enter thresholds) and refuses until three timely healthy ticks land after the signals clear; cold start stays fail-open. `enabled: false` marks both the `--no-load-admission` opt-out and an injected bridge that never receives admission; `overloaded` is then always false. While `overloaded`, fresh child spawns on `POST /session`, `POST /standalone/sessions`, load/resume and branch return REST 503 with `code: "system_overloaded"`, the same measured fields and `Retry-After: 15` (ACP JSON-RPC: `-32603` with `data.errorKind: "system_overloaded"`, `data.httpStatus: 503`, `retryable: true`); live sessions, prompts, cancel, detach and status are never gated. Fresh `per_run` child dispatch through `/scheduled-tasks/:id/run` and its workspace-qualified equivalent uses that same `503` + `Retry-After: 15` + `code: "system_overloaded"` shape when the gate refuses allocation. Creating a scheduled task that needs a new bound child through `POST /scheduled-tasks`, or its workspace-qualified equivalent, uses the same 503 contract before writing the task; other initial spawn failures retain `scheduled_tasks_session_failed`. For `POST /session` with `branch` or `worktree`, the daemon checks overload before git preparation because those requests force a fresh `thread` child; the final bridge reservation and existing rollback still cover a later load transition. It retains the failed-attempt bookkeeping, including the `sessionDispatchFailed` marker and restoration of a consumed one-shot for inspection, before responding; ordinary dispatch failures keep `scheduled_task_session_dispatch_failed` instead. A live bound-session attach is not a fresh child spawn, so it remains available under load; a cold restore is still subject to admission. The status rollup gains a path-free `system_overloaded` warning while paused. The SDK mirror carries the block as an additive optional member.
+
+`runtime.nativeScanner` is additive and reports whether the native `session-scan` helper is usable, so a silently degraded install is visible over HTTP: `available`, `disabled` (the `QWEN_DISABLE_RUST_SESSION_SCAN` opt-out), `sessionScanShipped`, `expectedPackage` (the `@qwen-code/native-<os>-<arch>` optional dependency that should carry the helper, omitted when this release ships none for the target), and optionally `retired` (`true`) plus `retiredReason` (a path-free summary such as consecutive empty-stdout `SIGKILL` exits or a permanent spawn/exit error on core scanner paths) when the helper was retired at runtime for the remainder of the process lifetime. `available: false` together with `sessionScanShipped: true` and `disabled: false` marks a degraded install — or a runtime-retired helper when `retired: true` — whose catalog, transcript-prune, search, artifact and usage scans have fallen back to JavaScript; the daemon logs one startup warning for a startup-time degraded install and raises a path-free `native_scanner_unavailable` warning in the status rollup for the same condition, which therefore also covers runtime retirement, while `retired` and `retiredReason` carry the retirement detail. During the bootstrap window before the regular runtime application exists, `/daemon/status` uses the same path-free health projection and rollup predicate: `runtime.nativeScanner` is included for both summary and full, and a degraded shipped helper adds `native_scanner_unavailable` alongside `daemon_runtime_starting` (the overall status is already `warning` during startup). Healthy, explicitly disabled, and not-shipped targets add no scanner warning there either, and bootstrap responses likewise omit `expectedPath` and `resolvedPath`. `sessionScanShipped: false` means this release ships no prebuilt helper for the daemon's OS/arch — that includes the ripgrep-only `darwin-x64` and `win32-x64` targets, which are fully supported installs, so the flag must not be read as "platform unsupported". The rollup warning is scoped to that shipped-helper degradation: where no helper ships, JavaScript scanning is the normal path, so an unresolvable `QWEN_SESSION_SCAN_BIN` override on such a target is reported by the startup warning only and leaves the rollup `ok`. The block is path-free by contract: the resolved binary path and any `QWEN_SESSION_SCAN_BIN` override stay in the daemon log and are never projected here. A resolved helper path is memoized per target for the process lifetime, so polling this route does not repeat the native-package resolution; an absent helper is deliberately not memoized, so an update that adopts the missing platform package into the running installation becomes visible on the next poll (and clears the `native_scanner_unavailable` warning). Availability is re-derived on every read and still reflects runtime helper failures. The SDK mirror carries the block as an additive optional member.
 
 `limits.maxRegisteredWorkspaces` is additive and reports the resolved user registration cap (default 256, configurable from 1 through 256). `limits.maxChannelControlWorkspaces` reports the independent control/recovery owner cap of 25 on the standard daemon, even while channels are disabled. Custom controllers advertise that field only when they enforce it. These fields are present on both bootstrap and ready responses; older daemons may omit them. The channel controller rejects transitional owner unions over its cap with `409 channel_control_workspace_limit_reached` before constructing candidate workers; an initial boot-time union over the cap fails startup before the listener is published, so it has no HTTP surface. Registration capacity does not determine the SDK channel timeout.
 
@@ -1652,6 +1715,40 @@ levels may include additive `daemon.runId`, `daemon.logMode`, and
 `logDroppedBytes` for authenticated operators. Degraded file logging adds the
 path-free `daemon_log_degraded` warning to the normal status rollup.
 
+#### Scheduled-task delivery
+
+`scheduled_task_multi_delivery` advertises `deliveries` on the primary
+`/scheduled-tasks` routes and the qualified
+`/workspaces/:workspace/scheduled-tasks` routes. Every task view includes the
+`deliveries` array. An empty array (`deliveries: []`) means delivery is off.
+A task with exactly one destination also includes the legacy `delivery` object.
+Check the capability before sending `deliveries` because older daemons ignore
+the field.
+
+POST and PATCH accept `deliveries` as an array of zero to 16 `delivery`
+objects, with at most one destination per Channel instance in the task's
+workspace. Passing both fields or an invalid list returns HTTP 400 with
+`channel_delivery_invalid`. A non-empty list requires a persistent session.
+On PATCH, omitting both fields preserves the saved destinations and
+`deliveries: []` clears them. The legacy `delivery` object and PATCH
+`delivery: null` remain usable for tasks with at most one destination. A
+legacy delivery write to a task with multiple destinations returns HTTP 409
+with `scheduled_task_multi_delivery_required`.
+
+When cron runs a task with multiple destinations, the daemon authorizes
+the complete saved set once and attempts each send independently in the
+task's workspace. The daemon submits one worker request at a time per batch.
+Each request has its own 30-second IPC timeout. Once the last attempt
+settles, an authorized multi-destination run emits a
+`channel_delivery_result` event per destination with its own `deliveryId`
+and `channelName`, and the same `taskId` and `firedAt` across the events.
+If the final text is empty, each result is `skipped` and no worker is called.
+A failed send leaves the other attempts and the agent run result independent.
+Use `channelName` when present to associate a result with a Channel. Older
+daemons, single-destination deliveries, and run-level failures can omit it.
+When a batch fails authorization, the daemon warning omits the structured
+`taskId`, `firedAt`, and `channelName` fields.
+
 ### `GET /capabilities`
 
 ```json
@@ -1705,7 +1802,7 @@ Stable contract: when `v` increments the frame layout has changed in a backwards
 
 > **`workspaceCwd`** is the canonical absolute path for the daemon's primary workspace. Use it to omit `cwd` on `POST /session` (the route falls back to this primary path) and to keep old single-workspace clients compatible. Additive to v=1: pre-§02 v=1 daemons omit the field — clients that target older builds should null-check before consuming it.
 
-> **`workspaces[]`** lists every registered runtime. Newer single-workspace daemons include the primary runtime even when `multi_workspace_sessions` is absent so clients can discover the stable id required by workspace-qualified routes; older daemons may omit the array. Each entry is `{ id, cwd, displayName?, primary, trusted, removable? }`. `displayName` is presentation-only and omitted when unset. The first/primary workspace remains mirrored by `workspaceCwd`; new clients choose a non-primary runtime by passing that entry's `cwd` to `POST /session`. Untrusted workspaces are advertised for diagnostics but reject fresh session creation with `403 untrusted_workspace` until trust changes. `removable` is present on daemons that support runtime removal and is true only for process-dynamic or persistence-restored secondary runtimes.
+> **`workspaces[]`** lists every registered runtime. Newer single-workspace daemons include the primary runtime even when `multi_workspace_sessions` is absent so clients can discover the stable id required by workspace-qualified routes; older daemons may omit the array. Each entry is `{ id, cwd, displayName?, primary, trusted, workspaceGeneration?, removable? }`. `displayName` is presentation-only and omitted when unset. The first/primary workspace remains mirrored by `workspaceCwd`; new clients choose a non-primary runtime by passing that entry's `cwd` to `POST /session`. Untrusted workspaces are advertised for diagnostics but reject fresh session creation with `403 untrusted_workspace` until trust changes. `removable` is present on daemons that support runtime removal and is true only for process-dynamic or persistence-restored secondary runtimes. `workspaceGeneration` is present on active runtimes and changes whenever the workspace is registered again; a client that passes it to `POST /session/:id/load` or `/resume` is refused with `409 workspace_changed` once it no longer matches. It is a routing identifier and grants no access.
 
 > **`session_worktree_persistence_v1`** means the daemon can persist and verify Part 4A worktree ownership. Successful worktree creation responses, and restore responses whose child is either relocated while idle or already reports the verified worktree cwd, carry `worktree` metadata plus `worktreeState: "persisted-v1"`. A legacy best-effort restore, or a cold restore whose restore-prompt was fired rather than parked (`suppressWorktreeContextRestore` off, so the route asked the bridge for no deferral) and which therefore reports an active prompt with no current cwd, may still return `worktree` without that attestation. Clients requesting isolation must pre-flight this tag and verify each response; the `worktree` object alone is not durable-ownership proof.
 
@@ -2949,15 +3046,20 @@ optional and fall back to a flat list when they are absent.
 With `?includeSubSessions=true` (capability `session_sub_session_send`), the
 response also carries `subSessions`: the `sent` launches the daemon reports
 back to this session, from `POST /session/:id/sub-sessions` or from the
-model's `create_sub_session`. Each is `{ kind: "session", id, sessionId,
+model's `create_sub_session`, and the model's `first-turn` launches. A
+`first-turn` record can stay `running` after the tool's five-minute wait,
+until the target's turn ends or the observation limit expires.
+Each is `{ kind: "session", id, sessionId,
 workspaceCwd, label, status, startTime, endTime?, runtimeMs, byPerson,
 waitingForInput }`, where `id` is the completion's task id, `sessionId` and
 `workspaceCwd` name the target, and `status` changes from `running` to
 `completed`, `failed`, or `cancelled`. A 30-minute observation timeout
 produces `failed` and pauses while `waitingForInput` indicates a pending
-permission request or question in the target. The daemon keeps at most 20
-records per caller in memory and refuses another send while all 20 slots are
-active. A restart forgets them. When one starts, settles, or starts or stops
+permission request or question in the target. The daemon keeps records in
+memory and refuses another reported send while 20 are active. `first-turn`
+records count apart and never refuse a launch: past 20 running, a
+`first-turn` launch runs unlisted. Settled records are dropped, oldest first,
+once a caller has more than 20. A restart forgets them. When one starts, settles, or starts or stops
 waiting the daemon publishes `sub_session_task_changed` with `{ sessionId }` (the caller) on
 every session in the caller's workspace; clients filter by `sessionId` and
 re-read this route.
@@ -2973,7 +3075,15 @@ parameters. Both transports resolve the live session owner; ACP also requires
 the connection to own the session.
 
 The path's `taskId` is resolved against the session's own shell registry;
-callers never pass a file path.
+callers never pass a file path. When a completed, failed, or cancelled shell
+has been evicted past the in-memory retention cap (32 terminal shells), the
+live session owner falls back to reading that session's on-disk terminal
+`.status` sidecar and `.output` file inside the session's `background-shells`
+directory (refusing symlinks, FIFOs, path traversal, oversized files, and
+orphaned `running` sidecars).
+
+Live running shell (in-memory registry hit; `task` is omitted and `memoryBytes`
+is sampled only while running):
 
 ```json
 {
@@ -2990,14 +3100,53 @@ callers never pass a file path.
 }
 ```
 
-`runtime` is `null` when the task is unknown, has been evicted, or is not a
-shell task. `memoryBytes` is the resident set of the shell's process tree,
-sampled only while the task is running; shared pages are counted once per
-process, and a container sandbox may expose only the wrapper process.
-`outputTail` is capped at the same 8 KiB limit used by the completion
-notification, and `outputTailTruncated` marks a tail that starts mid-file.
-`outputError` is set when the file cannot be read; fields from a part that did
-succeed may still be present.
+Evicted terminal shell (reconstructed from the session's on-disk `.status` and
+`.output` sidecars; `memoryBytes` is never present and `task` carries the
+reconstructed `ServeSessionShellTaskStatus`):
+
+```json
+{
+  "v": 1,
+  "sessionId": "<sid>",
+  "taskId": "bg_0123abcd",
+  "runtime": {
+    "outputBytes": 65536,
+    "outputModifiedAt": 1700000000000,
+    "outputTail": "ready in 120ms\n",
+    "outputTailTruncated": true
+  },
+  "task": {
+    "kind": "shell",
+    "id": "bg_0123abcd",
+    "label": "Capture review-pr completion (stage 1)",
+    "description": "Capture review-pr completion (stage 1)",
+    "status": "completed",
+    "startTime": 1700000000000,
+    "endTime": 1700000600000,
+    "runtimeMs": 600000,
+    "outputFile": "/tmp/.../shell-bg_0123abcd.output",
+    "command": "sleep 590 && gh run view ...",
+    "cwd": "/workspace",
+    "exitCode": 0,
+    "toolUseId": "call_stage1"
+  }
+}
+```
+
+When the shell is found in the in-memory registry, `runtime` is populated and
+`task` is omitted (the live snapshot already carries it). When the shell was
+evicted from memory and its terminal on-disk sidecar resolves for this live
+session, `runtime` is populated without `memoryBytes` and optional `task`
+carries the reconstructed `ServeSessionShellTaskStatus` so detail panels can
+render evicted tasks without widening `GET /session/:id/tasks`. `runtime` is
+`null` (and `task` is omitted) when the task is unknown, has no valid terminal
+sidecar on disk, or is not a shell task. `memoryBytes` is the resident set of
+the shell's process tree, sampled only while the task is running; shared pages
+are counted once per process, and a container sandbox may expose only the
+wrapper process. `outputTail` is capped at the same 8 KiB limit used by the
+completion notification, and `outputTailTruncated` marks a tail that starts
+mid-file. `outputError` is set when the file cannot be read; fields from a part
+that did succeed may still be present.
 
 ### `POST /session/:id/tasks/:taskId/workflow-action`
 
@@ -3327,7 +3476,7 @@ Pre-flight `caps.features.session_status`.
 ```
 
 The response is the `DaemonSessionSummary` wire shape. Optional fields include
-display and source metadata, `activeWorkState`, `updatedAt`, `lastUserPromptAt`, `turnError`,
+display and source metadata, `activeWorkState`, `updatedAt`, `recencyAt`, `lastUserPromptAt`, `turnError`,
 worktree or branch metadata, and PR bindings. `404` means
 no live owner exists; a bootstrapping, draining, or unavailable owner returns
 `503` instead of falling back. An untrusted non-primary owner returns
@@ -3375,9 +3524,10 @@ Request:
 }
 ```
 
-| Field | Required | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ----- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cwd` | no       | Same canonicalization as `POST /session`, with a stricter absence contract for restore: an explicit `cwd` with NO registry entry (removed, or never registered) returns `404 workspace_not_found` — a permanent absence callers may classify as gone — while a workspace whose entry exists in a reversible state (draining, transitioning, blocked) still returns `400 workspace_mismatch`. Omit to inherit `/capabilities.workspaceCwd`. When `features` contains `multi_workspace_sessions`, callers may pass any trusted registered `workspaces[].cwd`; untrusted non-primary workspaces return `403 untrusted_workspace`. `mcpServers` is intentionally NOT accepted here — daemon-wide MCP is settings-driven (matches `POST /session`). |
+| Field                 | Required | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| --------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cwd`                 | no       | Same canonicalization as `POST /session`, with a stricter absence contract for restore: an explicit `cwd` with NO registry entry (removed, or never registered) returns `404 workspace_not_found` — a permanent absence callers may classify as gone — while a workspace whose entry exists in a reversible state (draining, transitioning, blocked) still returns `400 workspace_mismatch`. Omit to inherit `/capabilities.workspaceCwd`. When `features` contains `multi_workspace_sessions`, callers may pass any trusted registered `workspaces[].cwd`; untrusted non-primary workspaces return `403 untrusted_workspace`. `mcpServers` is intentionally NOT accepted here — daemon-wide MCP is settings-driven (matches `POST /session`). |
+| `workspaceGeneration` | no       | The generation the caller expects, from the workspace's `GET /capabilities` entry. The restore is refused with `409 workspace_changed` unless the runtime it resolves still has this generation. Web Shell sends it when it opens a sub-session that another daemon started here.                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 Response:
 
@@ -3420,6 +3570,7 @@ The replay-window byte caps apply after the child has reconstructed the persiste
 - `409` — `session_archived` when the id exists only under `chats/archive/`; call `POST /sessions/unarchive` before `load` or `resume`.
 - `409` — `session_archiving` when archive or unarchive is in flight for the same id. `Retry-After: 5`.
 - `409` — `session_conflict` when the id exists in both `chats/` and `chats/archive/`; delete the session with `POST /sessions/delete` before loading.
+- `409` — `workspace_changed` when the request named a `workspaceGeneration` that the resolved runtime no longer has, or whose runtime is closed. Not retryable: the generation never returns.
 - `500` — a worktree check of the restore failed closed (the checks, and the typed worktree `409`s, are described in the Part 4A paragraph above; a legacy sidecar whose checkout carries an invalid or foreign marker fails the same way). If the failure follows the bridge restore, this request's client is detached from an already-live session, or a cold-restored one is closed unless another client attached meanwhile (`requireZeroAttaches`); the persisted session remains, so a retry is safe. These `500`s carry no daemon-defined `code` — the body is `{ error }`, plus any `code` or `data` forwarded from an underlying error — so a client cannot reliably tell them apart. A retry re-reads the sidecar before taking the ownership lock, so a restore whose reads disagreed with the lock it took, or that took none (`error`: `Worktree ownership lock does not cover the restored checkout`, diagnostic text rather than a contract), then classifies under the lock once its reads agree, and an already-live session refused because its reported cwd is outside its worktree can be relocated by a retry once its in-flight work ends; most other causes recur until the sidecar, workspace, checkout, or marker changes.
 
 ### `GET /session/:id/transcript`
@@ -3524,8 +3675,8 @@ The route reads only `chats/archive/<id>.jsonl` in the selected trusted workspac
 
 Restore a persisted ACP session by id WITHOUT replaying history through SSE. The model context is restored internally on the agent side (via `geminiClient.initialize` reading `config.getResumedSessionData`); the SSE stream stays clean for clients that already have history rendered. Pre-flight `caps.features.session_resume`; `unstable_session_resume` remains a deprecated compatibility alias for older clients.
 
-Accepts the same `cwd`, `approvalMode`, `sourceType`, and `sourceId` fields
-as `/load`. The load-only replay fields `historyPageSize`, `liveReplayMode`,
+Accepts the same `cwd`, `approvalMode`, `sourceType`, `sourceId`, and
+`workspaceGeneration` fields as `/load`. The load-only replay fields `historyPageSize`, `liveReplayMode`,
 and `compactedReplayMode` are not parsed, validated, or forwarded here — they
 are silently ignored, matching the published resume request schema. Same
 response shape — `state` mirrors ACP's
@@ -3721,7 +3872,7 @@ curl http://127.0.0.1:4170/workspaces/<workspace-id>/sessions
 
 When `workspace_qualified_rest_core` is advertised, workspace-scoped session batch operations, group CRUD, and session organization mutation are available under `/workspaces/:workspace/sessions/{delete,archive,unarchive}`, `/workspaces/:workspace/session-groups`, and `/workspaces/:workspace/session/:id/organization`. For an untrusted secondary, group GET remains available; every group, session, and organization mutation remains trust-gated. Workspace-less batch and organization mutation routes remain primary-workspace-only for compatibility.
 
-The `liveOnly=1` list reads the workspace bridge instead of `chats/`, so closed persisted history cannot crowd live sessions out of the first page. It requires a trusted workspace and does not accept the persisted-only filters: combining it with `view`, `archiveState=archived`, `parentSessionId`, `sourceType`, `sourceId`, or `sortBy=lastUserPromptAt` returns `400 { code: "invalid_session_live_only_filter" }`. Any value other than `1` returns `400 { code: "invalid_session_live_only" }`.
+The `liveOnly=1` list reads the workspace bridge instead of `chats/`, so closed persisted history cannot crowd live sessions out of the first page. It requires a trusted workspace and does not accept the persisted-only filters: combining it with `view`, `archiveState=archived`, `parentSessionId`, `sourceType`, `sourceId`, or `sortBy=lastUserPromptAt|recencyAt` returns `400 { code: "invalid_session_live_only_filter" }`. Any value other than `1` returns `400 { code: "invalid_session_live_only" }`.
 
 Query parameters:
 
@@ -3753,7 +3904,13 @@ Response:
 }
 ```
 
-Session summaries may include `lastUserPromptAt`, the ISO 8601 recorded time of the latest genuine user input on the effective main transcript branch. This includes persisted human mid-turn input, attachment-only questions and voice input. Assistant output, system notifications, cron/Goal execution, sidechains and inherited fork history do not advance it. It is independent of `updatedAt` activity and is omitted when no qualifying record has a valid timestamp; absence must not be replaced with creation time or current time. Cold metadata recovery omits the field when the transcript exceeds the canonical 256 MiB index limit; that case does not scan the full history or fail the catalog page, and absence must not be interpreted as proof that no user input exists. The single-session status route and batch catalog expose the same optional metadata from the owning persisted workspace. The memory-only live-state route does not read or expose it. Default cold enrichment reads only returned rows and reuses canonical transcript projection. Successful persisted human inputs update owner-scoped daemon memory through ACP notifications; ordinary assistant/automatic appends preserve the hot scalar, independently of catalog cache TTL. File replacement/truncation, rewind/deletion and new owner registration trigger recovery. On filesystems reporting no verifiable inode, a changed warm snapshot omits the optional value without rescanning until a human notification or cold recovery re-establishes it. Workspace session-list queries, standalone session-list queries and batch catalog options accept `sortBy=updatedAt|lastUserPromptAt` (optional, default unchanged). `lastUserPromptAt` requires the advertised `session_last_user_prompt_sort` capability, sorts the complete eligible candidate set descending before pagination, places unknown times last, and breaks ties by session id. Organized views retain pinned-first placement. Cursors are bound to the selected sort and cannot be reused across sorts. Unknown sort values return 400. Question sorting cold-recovers the full eligible time index with two concurrent reads and reuses retained scalars without per-row file reads on warm requests; scope eviction (100,000 scalars, 64 scopes maximum) evicts complete least-recently-used scopes. Warm sorting reflects observed writer updates; unobserved external changes require explicit recovery, owner registration or eviction. The WebShell sidebar exposes Recent activity / Last question with a host-scoped preference.
+Session summaries may include `lastUserPromptAt`, the ISO 8601 recorded time of the latest genuine user input on the effective main transcript branch. This includes persisted human mid-turn input, attachment-only questions and voice input. Assistant output, system notifications, cron/Goal execution, sidechains and inherited fork history do not advance it. It is independent of `updatedAt` activity and is omitted when no qualifying record has a valid timestamp; absence must not be replaced with creation time or current time. Cold metadata recovery omits the field when the transcript exceeds the canonical 256 MiB index limit; that case does not scan the full history or fail the catalog page, and absence must not be interpreted as proof that no user input exists. The single-session status route and batch catalog expose the same optional metadata from the owning persisted workspace. The memory-only live-state route does not read or expose it. Default cold enrichment reads only returned rows and reuses canonical transcript projection. Successful persisted human inputs update owner-scoped daemon memory through ACP notifications; ordinary assistant/automatic appends preserve the hot scalar, independently of catalog cache TTL. File replacement/truncation, rewind/deletion and new owner registration trigger recovery. On filesystems reporting no verifiable inode, a changed warm snapshot omits the optional value without rescanning until a human notification or cold recovery re-establishes it. Workspace session-list queries, standalone session-list queries and batch catalog options accept `sortBy=updatedAt|lastUserPromptAt|recencyAt` (optional, default unchanged). `lastUserPromptAt` requires the advertised `session_last_user_prompt_sort` capability, sorts the complete eligible candidate set descending before pagination, places unknown times last, and breaks ties by session id. Organized views retain pinned-first placement. Cursors are bound to the selected sort and cannot be reused across sorts. Unknown sort values return 400. Question sorting cold-recovers the full eligible time index with two concurrent reads and reuses retained scalars without per-row file reads on warm requests; scope eviction (100,000 scalars, 64 scopes maximum) evicts complete least-recently-used scopes. Warm sorting reflects observed writer updates; unobserved external changes require explicit recovery, owner registration or eviction. The Web Shell retains host-scoped sort preferences; its default recent-session order uses recency when the host advertises `session_recency_sort`, with the older activity order available explicitly.
+
+`session_recency_sort` advertises the optional ISO 8601 `recencyAt` field and the explicit `sortBy=recencyAt` query for workspace, standalone, and batch session catalogs. The field records the start of the latest logical turn, rather than the latest mutation. A new user or automatic turn advances it; retries, question/permission continuations, restore, streamed output, tool results, completion, and metadata maintenance do not. Session creation initializes it. See the [recency design](../design/session-recency.md) for turn boundaries and compatibility details.
+
+Recency sorting enriches all eligible candidates before pagination, uses descending recency with session-id ties, preserves organized pinned-first order, and binds the cursor to its sort selection. It never falls back to file mtime: historical sessions use the latest canonical user-input timestamp floored at creation time, or creation time when no reliable user timestamp is available. Trusted reads checkpoint that fallback once; read-only workspace inspection does not write sidecars. This is a historical approximation, not a claim to recover old automatic turns exactly. Updating to an older writer that does not maintain recency cannot keep the new field current.
+
+The default API sort and `updatedAt` semantics remain unchanged. Default list and search responses enrich only returned rows with recency; the recency sort resolves the full candidate set. Runtime status and the memory-only live-state response also carry the optional field. A new-turn notification makes the same persisted timestamp visible to live clients; clients must not derive recency from `updatedAt` or completion events. Older daemons omit the capability, and clients should keep their existing sorting instead of sending an unsupported option.
 
 With `view=organized`, the daemon reads `<Storage.getProjectDir(cwd)>/session-organization.v1.json`, returns pinned sessions first, then activity time descending, and then `sessionId` for stable ties. The organized cursor is opaque base64url JSON and must not be reused with the legacy recent list. `pinned` is a virtual filter, not a group. `groupId: null` means ungrouped. Archived sessions keep their organization metadata, but `archiveState=archived&view=organized` still returns only archived sessions.
 
@@ -3830,7 +3987,7 @@ The daemon runs at most four workspace reads concurrently per batch, limits sele
 
 List sessions whose newest prompt did not settle, without loading them. Pre-flight `caps.features.includes('restart_recovery')`. The strict body is `{ "workspaces": ["workspace-id", "/absolute/workspace/path"], "sinceMs": 86400000 }`; `sinceMs` is optional and defaults to 24 hours, clamped to 30 days. The response is `{ "workspaces": [...] }` in request order.
 
-Each successful entry contains the original `workspace` selector, canonical `workspaceId` and `cwd`, `v: 1`, `items`, and `truncated`. `items` is ordered newest first and carries `sessionId`, `lastActivityAt` (ISO timestamp of the newest record in the bounded tail), and `interruption`: `in_flight` when any prompt's latest record in the bounded tail has no terminal, otherwise the newest terminal's `code` (`daemon_shutdown`, `daemon_lost`, `channel_closed`, ...) when it is a short lowercase identifier, or `interrupted` when no code was recorded or the code does not match that shape. Records are reduced per `promptId` within the bounded 64 KiB tail, so a prompt still `in_flight` there is listed even when another prompt's terminal was appended later; an `in_flight` record older than the tail is not recovered by this scan. A record whose timestamp cannot form an ISO value is treated as unreadable. A terminal `error` with `code: 'daemon_shutdown'`, `'daemon_lost'`, or `'channel_closed'` is treated as an interruption; settled, cancelled, other errored, archived, and unreadable sessions are omitted. The scan also consults only the in-memory live summary and omits a session whose prompt is active or queued; it never loads one. At most 200 items are returned per workspace; `truncated` reports that more were present. Enumeration reuses the project listing's cap of 10,000 session files: when that cap is reached the walk stops, and `truncated` does not prove every interrupted session was enumerated. The scan reads the bounded tail of each prompt ledger. Session enumeration uses bounded transcript and creation-metadata reads for project membership and for excluding live or persisted `agent` / `agent-host` sources. It never loads a session or replays history, and the response carries no prompt text, tool names, or `canContinue`. For a legacy session with no explicit creation source, the fallback fully recovers every non-empty physical line in the bounded transcript tail with the shared canonical JSONL reader. Complete `}{`-glued object records remain eligible; torn or otherwise incomplete records make the source indeterminate and cannot be continued. When a clipped first fragment leaves no complete record, one additional 64 KiB prefix is read to locate and validate that record's boundary. Failure to establish complete evidence in that bounded context remains `metadata_unreadable`, so a complete large final record is not confused with a clipped-only tail.
+Each successful entry contains the original `workspace` selector, canonical `workspaceId` and `cwd`, `v: 1`, `items`, and `truncated`. `items` is ordered newest first and carries `sessionId`, `lastActivityAt` (ISO timestamp of the newest record in the bounded tail), and `interruption`: `in_flight` when any prompt's latest record in the bounded tail has no terminal, otherwise the newest terminal's `code` (`daemon_shutdown`, `daemon_lost`, `channel_closed`, ...) when it is a short lowercase identifier, or `interrupted` when no code was recorded or the code does not match that shape. Records are reduced per `promptId` within the bounded 64 KiB tail, so a prompt still `in_flight` there is listed even when another prompt's terminal was appended later; an `in_flight` record older than the tail is not recovered by this scan. A record whose timestamp cannot form an ISO value is treated as unreadable. A terminal `error` with `code: 'daemon_shutdown'`, `'daemon_lost'`, or `'channel_closed'` is treated as an interruption; settled, cancelled, other errored, archived, and unreadable sessions are omitted. The scan also consults only the in-memory live summary and omits a session whose prompt is active or queued; it never loads one. At most 200 items are returned per workspace; `truncated` reports that more than 200 visible interrupted items survived project and source filtering. Enumeration lists `<sessionId>.ledger.jsonl` sidecars directly from the active chats directory (one directory read, no file-count cap, no transcript reads), filters out ledgers whose modification time is older than the requested window, and reads the bounded tail of each in-window ledger. To avoid repeating directory listings and historical `lstat` sweeps across workspaces on every batch call, the daemon maintains a bounded per-chats-directory in-memory mtime-ordered ledger index storing window-independent ledger verdicts. Each request validates the directory's device, inode, mtime and ctime, reconciles by listing whenever they changed or the last mutation still falls inside the coarse-clock window, and re-reads only ledgers whose inode, size, mtime or ctime changed, ledgers whose mtime still falls inside the coarse-clock window, and ledgers a previous request's narrower window left without a verdict; a non-empty ledger whose tail read yields no evidence is retried on the next request and then on a bounded backoff instead of being cached as unreadable. Daemon ledger appends invalidate that single session synchronously, while archive, unarchive, delete and move are detected from the directory's own timestamp change. Non-persistent `fs.watch` shortens detection where supported, a short TTL bounds it elsewhere, and entries survive TTL expiry so an unchanged ledger is not re-read after an idle gap. Workspace trust, runtime generation, live-active suppression and bounded transcript visibility checks are still evaluated fresh per request; batch members run with bounded concurrency and return in request order. Bounded transcript and creation-metadata reads run only on interrupted candidates to verify project membership, active regular-file identity, and exclusion of live or persisted `agent` / `agent-host` sources. It never loads a session or replays history, and the response carries no prompt text, tool names, or `canContinue`. For a legacy session with no explicit creation source, the fallback fully recovers every non-empty physical line in the bounded transcript tail with the shared canonical JSONL reader. Complete `}{`-glued object records remain eligible; torn or otherwise incomplete records make the source indeterminate and cannot be continued. When a clipped first fragment leaves no complete record, one additional 64 KiB prefix is read to locate and validate that record's boundary. Failure to establish complete evidence in that bounded context remains `metadata_unreadable`, so a complete large final record is not confused with a clipped-only tail.
 
 Each failed entry contains `workspace`, optional resolved `workspaceId` and `cwd`, and `error: { code, message, status }`. Unknown, internal, or removed selectors return `404 workspace_not_found`; unavailable or replaced runtime generations return `503 workspace_runtime_unavailable`; untrusted workspaces return `403 untrusted_workspace`; unexpected read failures return `500 restart_recovery_failed`. Invalid envelopes, extra keys, empty arrays, more than 20 selectors, non-positive `sinceMs`, and selectors longer than 4096 characters return HTTP 400 `invalid_restart_recovery_batch_request`. Valid batches return HTTP 200 and `Cache-Control: no-store` even when some entries fail.
 
@@ -3877,7 +4034,7 @@ Response:
 
 `v` is the response schema version. Every successful response includes `Cache-Control: no-store`. `sessions` is the complete, unpaginated, unordered set of sessions currently live in the selected runtime; an empty live runtime returns `200` with `sessions: []`. `clientCount`, `hasActivePrompt`, `isWaitingForPermission`, and `isWaitingForUserQuestion` are required wire fields, and missing optional bridge values project to `0` or `false`. `activeWorkState` is wire-additive and absent on older daemons: `active` means the daemon owns unsettled work or the child sent a fresh non-empty hold snapshot; `idle` is emitted only for a fresh empty snapshot covering every required category; `unknown` means negotiated reporting is stale or incomplete; and `unsupported` means the child did not negotiate reporting. It does not change `hasActivePrompt`: a background shell, cron turn, or pending terminal notification is active work without becoming a foreground prompt. Static catalog fields such as display name, creation time, organization, and source metadata are deliberately excluded and remain owned by the full catalog. An absent live-state row only clears a known catalog row's volatile fields; it never deletes a persisted catalog row.
 
-`updatedAt` is an optional daemon-observed activity watermark, present when a prompt that reached the running state has published a formal terminal in the current bridge. It advances exactly once per such terminal — success, error, cancellation, and deadline alike — is written before the terminal event is published, and is strictly increasing per live session even when two terminals land in one wall-clock millisecond or the wall clock moves backward; a forward clock jump therefore persists until wall time catches up. It is never earlier than the session's `createdAt`: the first advance floors at creation time, so a wall-clock rollback between creation and the first terminal cannot key a row behind the `createdAt` it was already listed at. Prompt admission, queue waits, streamed updates, queue-only cancellation, heartbeats, and interaction waits never advance it. Clients use it to refresh the recency of a catalog row they already hold instead of reloading the full catalog after a completed turn. It is not a persistence acknowledgement: the recorder writes turn results asynchronously, so the value proves only that the daemon observed a running attempt settle. It is absent before the first running terminal in a bridge generation — including for a session restored from disk — so absence is not a support probe, and it disappears when a daemon restart or workspace runtime replacement installs a new bridge. When both a live and a persisted summary exist for one session, full catalog responses report the later valid timestamp, so `GET /session/:id/status`, which does not perform that activity merge, may report an earlier value than a list response.
+`updatedAt` is an optional daemon-observed activity watermark, present when a prompt that reached the running state has published a formal terminal in the current bridge. Except for unanswered question-restoration turns described below, it advances exactly once per such terminal — success, error, cancellation, and deadline alike — is written before the terminal event is published, and is strictly increasing per live session even when two terminals land in one wall-clock millisecond or the wall clock moves backward; a forward clock jump therefore persists until wall time catches up. It is never earlier than the session's `createdAt`: the first advance floors at creation time, so a wall-clock rollback between creation and the first terminal cannot key a row behind the `createdAt` it was already listed at. Prompt admission, queue waits, streamed updates, queue-only cancellation, heartbeats, and interaction waits never advance it. Re-presenting a persisted `ask_user_question` is also excluded: its restored prompt does not advance the watermark on completion, failure, cancellation, or timeout unless an explicit user answer or decline has resolved the restored question. Automatic abandonment on disconnect, delivery failure, or session-agent shutdown is not a user decline and preserves any existing watermark. After an explicit response, the continuing execution uses the ordinary terminal rule. Clients using the default/`updatedAt` ordering can use it to refresh the activity time of a catalog row they already hold instead of reloading the full catalog after a completed turn. Clients using `sortBy=recencyAt` must preserve the separate `recencyAt` sort key described in the session recency section; this activity watermark never advances that key. It is not a persistence acknowledgement: the recorder writes turn results asynchronously, so the value proves only that the daemon observed a running attempt settle. It is absent before the first eligible running terminal in a bridge generation — including for a session restored from disk — so absence is not a support probe, and it disappears when a daemon restart or workspace runtime replacement installs a new bridge. When both a live and a persisted summary exist for one session, full catalog responses report the later valid timestamp, so `GET /session/:id/status`, which does not perform that activity merge, may report an earlier value than a list response.
 
 `catalogVersion` is an equality token for daemon-observed catalog changes. `generation` is a random UUID created with each bridge instance and changes on daemon restart or workspace runtime replacement; `revision` starts at zero and increases monotonically within a generation. The only supported operation is equality over the whole pair: same generation and revision means no daemon-observed catalog change, and any difference means reload the full catalog. Clients must not perform revision arithmetic or compare revisions across generations, and conservative extra increments are allowed. The version covers catalog membership and static metadata changes observed by the daemon; ordinary turn activity, prompt admission and queueing, attach/detach, and waiting-state transitions do not advance it because the live snapshot already carries the corresponding volatile fields. A successfully persisted human prompt is the exception: it advances the revision, and so does a persisted rewind or message-group deletion that clears the value, because `lastUserPromptAt` is catalog metadata the live snapshot deliberately omits. Clients that reconcile by version equality therefore reload the catalog after a persisted question, not only after membership or title changes. A changed `updatedAt` under an unchanged version is still valid and expected, and it does not invalidate the daemon's persisted-list caches. Two volatile overlay values are deliberately outside both signals: turn-error state (`hasTurnError`/`turnError`) and the pending-interaction count/content (`pendingInteractionCount`/`pendingInteractions`) neither advance the version nor appear in the snapshot, so a client that needs them must keep reading the per-session event stream or the full catalog rather than relying on this route; either field can be added wire-additively when a concrete consumer requires it. Mutations written directly by another daemon, a TUI, or an external process are not observed, so once a client stops periodic full-catalog polling those writes have no bounded discovery time and surface only after an explicit full reload, another observed catalog mutation, reconnect, or daemon/runtime replacement.
 
@@ -3956,8 +4113,10 @@ Hard-delete one or more persisted session JSONL files. The daemon first best-eff
 Request:
 
 ```json
-{ "sessionIds": ["<uuid>"] }
+{ "sessionIds": ["<uuid>"], "requireIdle": true }
 ```
+
+`requireIdle` is optional and defaults to `false`. Clients must pre-flight `session_delete_idle_guard` before sending it. With `requireIdle: true`, a live owner whose active-work state is active, unknown, or unsupported returns that session in `errors`; the daemon does not close it, delete its transcript or attachments, or clean its worktree. Two whole-request refusals occur before any per-session deletion runs: an active Live Voice session refuses the whole request with `409 live_session_active` on all three routes and must be excluded before batching; a batch whose ids are already in an archive transition when the request is admitted fails without deleting any session — returning `409 session_archiving` (`Retry-After: 5`) on the two REST delete routes (`POST /sessions/delete` and `POST /workspaces/:workspace/sessions/delete`), and a JSON-RPC error carrying `data.errorKind: "session_archiving"` (without `httpStatus` or `Retry-After`) on `_qwen/sessions/delete`. If an archive transition begins after that admission pre-check (for example, while a sibling session awaits worktree cleanup preclassification), that session is reported in the `200` response's `errors` array while earlier ids in the batch may already have been deleted — retry only the ids in `errors`, not the whole batch. A persisted session whose live child has already been reaped remains eligible for deletion.
 
 Response:
 
@@ -4168,6 +4327,18 @@ send or publish a delivery result.
 
 Validation: `prompt` must be a non-empty array of objects. Other failures return `400` before reaching the bridge.
 
+To override follow-up suggestions for this prompt, send
+`"_meta": {"qwen.daemon.followupSuggestionCount": 3}` alongside `prompt`.
+The supported values are integers from `0` to `3`. The value `0` suppresses
+generation. The value `1` requests a single hint in `suggestion`, and `2` or
+`3` requests up to that many entries in `suggestions`. Counts `1`–`3` take
+precedence over `ui.enableFollowupSuggestions: false` for that turn. An omitted
+or unrecognized value falls back to workspace settings without an HTTP 400
+for the override. PLAN mode, cancelled turns, and other turn-level suppression
+rules still apply.
+Any result arrives asynchronously as `followup_suggestion` on the session SSE
+stream. Match its `daemonPromptId` to the `promptId` from the 202 receipt.
+
 `idempotencyKey` is an optional non-empty string of at most 200 characters
 (invalid values return `400 invalid_idempotency_key`). It identifies the
 caller's EVENT, not the HTTP request: the first admission remembers the key
@@ -4325,8 +4496,13 @@ the quarantined record. A retry alone does not establish that the Store is
 consistent.
 
 Every participating local Store writer checks live readers under the artifact
-commit lock. An install, removal or activation change against a held Store
-fails with `extension_store_in_use` by default. On a global managed mutation
+commit lock. An install, removal, or Store-wide policy change against a held
+Store fails with `extension_store_in_use` by default. Setting or clearing the
+override for one installed extension through the workspace-qualified activation
+endpoint may proceed alongside readers from other workspaces. Readers in the
+target workspace and older readers without a workspace scope still block it.
+These activation edits still share the Store revision and persist under the
+same commit lock. On a global managed mutation
 such as `POST /extensions/:extensionId/update?waitForTurnDrainMs=30000`, the
 original operation waits for the turn and its dependent work to drain and
 rechecks before its first transaction. Poll its original operation ID.
@@ -4724,6 +4900,19 @@ or more `delta` events, and `done`. The `thinking` event carries no reasoning
 content. A model failure after streaming starts produces an `error` event; it
 does not retry with another model. Prompts are limited to 32 KiB of UTF-8 text.
 Disconnecting the HTTP client cancels the generation request.
+
+### `POST /workspace/generate`
+
+The `workspace_generation` capability supports stateless generation in the
+primary workspace with a `prompt` body field. When the daemon advertises
+`workspace_generation_options`, callers can also provide `workspaceId`,
+`modelPolicy: "fast-only"`, and `reasoningEffort` for a trusted workspace.
+These capabilities are independent. If only a trusted secondary workspace
+supports generation, only the options capability is advertised and the caller
+selects that workspace by ID.
+The route uses that workspace's models, returns the same SSE envelope as
+session generation, and requires no chat session. See the full request and
+error contract in the [Workspace Generation design](../design/workspace-generation.md).
 
 ### `POST /session/:id/btw/stream`
 

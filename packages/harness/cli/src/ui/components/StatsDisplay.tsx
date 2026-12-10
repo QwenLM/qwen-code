@@ -102,10 +102,11 @@ export function StatsIdentityRows({
     </>
   );
 }
-export function StatsInteractionSnapshot() {
-  const { stats: sessionStatsState } = useSessionStats();
-  const { tools, files } = sessionStatsState.stats;
-  const computed = computeSessionStats(sessionStatsState.stats);
+export function StatsInteractionMetrics() {
+  const { stats } = useSessionStats();
+  const { metrics } = stats;
+  const { tools, files } = metrics;
+  const computed = computeSessionStats(metrics);
 
   const successThresholds = {
     green: TOOL_SUCCESS_RATE_HIGH,
@@ -158,7 +159,7 @@ export function StatsPerformanceSection({
   duration,
 }: Pick<StatsDisplayProps, 'duration'>) {
   const { stats } = useSessionStats();
-  const computed = computeSessionStats(stats.stats);
+  const computed = computeSessionStats(stats.metrics);
   return (
     <StatsSection title="Performance">
       <StatRow title="Wall Time:">
@@ -206,7 +207,7 @@ export const StatsDisplay: React.FC<StatsDisplayProps> = ({
         selectedAuthType={selectedAuthType}
         userEmail={userEmail}
       />
-      <StatsInteractionSnapshot />
+      <StatsInteractionMetrics />
     </StatsSection>
     <StatsPerformanceSection duration={duration} />
     {footer && <ThemedGradient bold>{footer}</ThemedGradient>}

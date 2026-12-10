@@ -49,13 +49,20 @@ import {
   MAX_CHANNEL_STARTUP_FAILURE_CHANNEL_LENGTH,
 } from './channel-worker-startup-ipc.js';
 import type { ChannelWorkerGroupSnapshot } from './channel-worker-group.js';
-import type { DaemonMetricsBucket } from './daemon-metrics-ring.js';
+import type {
+  DaemonMetricsBucket,
+  DaemonSlowRouteSummary,
+} from './daemon-metrics-ring.js';
 import type {
   DaemonWorkspaceService,
   WorkspaceRequestContext,
 } from './workspace-service/index.js';
 import type { TotalSessionAdmissionSnapshot } from './total-session-admission.js';
 import type { LoadAdmissionSnapshot } from './load-admission.js';
+import {
+  buildDiskSpaceIssue,
+  type DiskSpaceSnapshot,
+} from './disk-space-monitor.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -67,7 +74,7 @@ import type { StreamOccupancySnapshot } from './sse-occupancy.js';
 // Re-export so downstream consumers (server.ts, routes, the SDK type mirror)
 // import the bucket shape from the status module alongside the rest of the
 // response contract, matching how DaemonPerfSnapshot is sourced.
-export type { DaemonMetricsBucket };
+export type { DaemonMetricsBucket, DaemonSlowRouteSummary };
 
 const DEFAULT_LISTENER_MAX_CONNECTIONS = 256;
 const SECTION_TIMEOUT_MS = 1_000;
@@ -119,7 +126,10 @@ export interface DaemonStatusIssue {
     | 'daemon_runtime_failed'
     | 'daemon_log_degraded'
     | 'daemon_memory_pressure'
-    | 'system_overloaded';
+    | 'daemon_disk_low'
+    | 'daemon_disk_critical'
+    | 'system_overloaded'
+    | 'native_scanner_unavailable';
   severity: IssueSeverity;
   message: string;
   section?: string;
@@ -154,12 +164,60 @@ export interface BuildDaemonStatusOptions {
   maxChannelControlWorkspaces?: number;
   getPerfSnapshot?: () => DaemonPerfSnapshot;
   getMetricsSeries?: () => DaemonMetricsBucket[];
+  getSlowRoutes?: () => DaemonSlowRouteSummary[];
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   /** Returns undefined when no policy was built — direct-embed, or no budget. */
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
   childAdmissionEnforced?: boolean;
+  getNativeScannerHealth?: () => DaemonStatusNativeScanner;
+}
+
+export interface DaemonStatusNativeScanner {
+  available: boolean;
+  disabled: boolean;
+  /**
+   * Whether this release ships a prebuilt session-scan for the daemon's
+   * OS/arch. False on ripgrep-only targets (darwin-x64, win32-x64) that are
+   * fully supported installs, not only on unsupported platforms.
+   */
+  sessionScanShipped: boolean;
+  expectedPackage?: string;
+  retired?: true;
+  retiredReason?: string;
+}
+
+export function summarizeNativeScannerHealth(
+  health?: DaemonStatusNativeScanner,
+):
+  | { nativeScanner: DaemonStatusNativeScanner; issue?: DaemonStatusIssue }
+  | undefined {
+  if (!health) return undefined;
+  const nativeScanner: DaemonStatusNativeScanner = {
+    available: health.available,
+    disabled: health.disabled,
+    sessionScanShipped: health.sessionScanShipped,
+    ...(health.expectedPackage
+      ? { expectedPackage: health.expectedPackage }
+      : {}),
+    ...(health.retired ? { retired: true } : {}),
+    ...(health.retiredReason ? { retiredReason: health.retiredReason } : {}),
+  };
+  if (!health.available && !health.disabled && health.sessionScanShipped) {
+    return {
+      nativeScanner,
+      issue: {
+        code: 'native_scanner_unavailable',
+        severity: 'warning',
+        message: health.expectedPackage
+          ? `Native session-scan helper (${health.expectedPackage}) is unavailable; falling back to JavaScript scanners.`
+          : 'Native session-scan helper is unavailable; falling back to JavaScript scanners.',
+      },
+    };
+  }
+  return { nativeScanner };
 }
 
 interface DaemonStatusSection<T> {
@@ -427,6 +485,8 @@ interface DaemonStatusRuntime {
    * gated by it.
    */
   loadAdmission?: LoadAdmissionSnapshot;
+  diskSpace?: DiskSpaceSnapshot;
+  nativeScanner?: DaemonStatusNativeScanner;
   perf?: DaemonPerfSnapshot;
   /**
    * Rolling per-interval activity series backing the Daemon Status charts
@@ -434,7 +494,10 @@ interface DaemonStatusRuntime {
    * absent when the daemon predates it or the sampler has not sealed a bucket
    * yet. Ordered oldest→newest.
    */
-  metrics?: { series: DaemonMetricsBucket[] };
+  metrics?: {
+    series: DaemonMetricsBucket[];
+    slowRoutes?: DaemonSlowRouteSummary[];
+  };
   activity: {
     activePrompts: number;
     pendingPrompts: number;
@@ -916,6 +979,11 @@ export async function buildDaemonStatusResponse(
       : undefined;
   const totalAdmissionSnapshot = input.getTotalSessionAdmissionSnapshot?.();
   const loadAdmissionSnapshot = input.getLoadAdmissionSnapshot?.();
+  // Stamp the observation, not the response: `detail=full` awaits workspace
+  // diagnostics below, and a client arbitrating between a summary and a full
+  // report by `generatedAt` would otherwise let a slow full report carrying an
+  // older healthy load reading outrank a newer summary that observed overload.
+  const generatedAt = new Date().toISOString();
   const issues: DaemonStatusIssue[] = [];
   let full: FullDaemonStatus | undefined;
 
@@ -989,6 +1057,21 @@ export async function buildDaemonStatusResponse(
         'Daemon file logging is degraded; inspect full status for details.',
     });
   }
+  const nativeScannerStatus = summarizeNativeScannerHealth(
+    input.getNativeScannerHealth?.(),
+  );
+  if (nativeScannerStatus?.issue) {
+    // Keep SUMMARY_REDERIVED_ISSUE_CODES in the Web Shell DaemonStatusDialog
+    // in sync with this code, so a summary poll clears it once healthy again.
+    issues.push(nativeScannerStatus.issue);
+  }
+  const diskSpaceSnapshot = input.getDiskSpaceSnapshot?.();
+  const diskSpaceIssue = buildDiskSpaceIssue(diskSpaceSnapshot);
+  if (diskSpaceIssue) {
+    // Keep SUMMARY_REDERIVED_ISSUE_CODES in the Web Shell DaemonStatusDialog
+    // in sync with daemon_disk_low / daemon_disk_critical.
+    issues.push(diskSpaceIssue);
+  }
 
   if (detail === 'full') {
     full = await buildFullStatus(
@@ -1004,7 +1087,7 @@ export async function buildDaemonStatusResponse(
   return {
     v: 1,
     detail,
-    generatedAt: new Date().toISOString(),
+    generatedAt,
     status: rollupStatus(issues),
     issues,
     daemon: {
@@ -1174,9 +1257,16 @@ export async function buildDaemonStatusResponse(
         rejectedSinceStart: rateLimitHits,
       },
       ...(input.getPerfSnapshot ? { perf: input.getPerfSnapshot() } : {}),
-      ...(input.getMetricsSeries
-        ? { metrics: { series: input.getMetricsSeries() } }
-        : {}),
+      ...(() => {
+        const slowRoutes = input.getSlowRoutes?.();
+        if (!input.getMetricsSeries && slowRoutes === undefined) return {};
+        return {
+          metrics: {
+            series: input.getMetricsSeries ? input.getMetricsSeries() : [],
+            ...(slowRoutes !== undefined ? { slowRoutes } : {}),
+          },
+        };
+      })(),
       activity: {
         activePrompts:
           aggregateRuntimes?.reduce(
@@ -1199,6 +1289,10 @@ export async function buildDaemonStatusResponse(
       ...(runtimeMemory ? { memory: runtimeMemory } : {}),
       ...(loadAdmissionSnapshot
         ? { loadAdmission: loadAdmissionSnapshot }
+        : {}),
+      ...(diskSpaceSnapshot ? { diskSpace: diskSpaceSnapshot } : {}),
+      ...(nativeScannerStatus
+        ? { nativeScanner: nativeScannerStatus.nativeScanner }
         : {}),
       process: process.memoryUsage(),
     },

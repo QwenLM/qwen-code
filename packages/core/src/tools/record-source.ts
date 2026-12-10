@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import { isSubagentLikeExecutionContext } from '../agents/runtime/subagent-plan-tool-policy.js';
 import type { Config } from '../config/config.js';
 import {
@@ -44,7 +45,11 @@ class RecordSourceInvocation extends BaseToolInvocation<
         throw new Error('The tool accepts only workspace files and URLs');
       const { source } = await service.upsert(this.params);
       const message = `Reference added: ${source.id}`;
-      return { llmContent: message, returnDisplay: message };
+      return {
+        llmContent: message,
+        returnDisplay: message,
+        ...codeModeFields(() => ({ sourceId: source.id })),
+      };
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Source registration failed';
@@ -61,6 +66,7 @@ export class RecordSourceTool extends BaseDeclarativeTool<
   SessionSourceInput,
   ToolResult
 > {
+  override readonly codeModeResultSignature = 'sourceId?: string';
   static readonly Name = ToolNames.RECORD_SOURCE;
   constructor(private readonly config: Config) {
     super(

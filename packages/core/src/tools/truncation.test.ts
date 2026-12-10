@@ -688,6 +688,7 @@ describe('truncateLlmContent', () => {
   it('replaces empty output with a no-output marker', async () => {
     const result = await run('   ');
     expect(result.content).toBe('(shell completed with no output)');
+    expect(result.normalizedEmpty).toBe(true);
     expect(mockWriteFile).not.toHaveBeenCalled();
   });
 

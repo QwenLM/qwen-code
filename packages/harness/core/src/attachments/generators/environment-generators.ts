@@ -19,9 +19,11 @@ import type { Config } from '../../config/config.js';
 import type { Message } from '../../protocol/transcript/message.js';
 import { getCwd, runWithShellSession } from '../../utils/Shell.js';
 import {
+  GitMetadataProbeTimeoutError,
   findGitRootAsync,
   resolveGitRepositoryLayout,
 } from '../../utils/gitUtils.js';
+import { type SessionWorkspaceObservation } from '../../startup/startup-event.js';
 import {
   ENV_WINDOWS_SHELL_KIND,
   WINDOWS_SHELL_KIND_GIT_BASH,
@@ -39,6 +41,7 @@ const MACHINE_FIELDS = [
 interface GitEnvironment {
   isGitRepo: boolean;
   isWorktree: boolean;
+  observation: SessionWorkspaceObservation;
 }
 
 const gitEnvironmentCaches = new WeakMap<
@@ -83,10 +86,14 @@ async function getGitEnvironment(
     root = await memoizeProbe(cache.roots, path.resolve(cwd), () =>
       findGitRootAsync(cwd, { throwOnError: true }),
     );
-  } catch {
+  } catch (error) {
     return {
       isGitRepo: false,
       isWorktree: false,
+      observation: {
+        workspace_detection_status:
+          error instanceof GitMetadataProbeTimeoutError ? 'timeout' : 'error',
+      },
     };
   }
   // Unreadable worktree metadata does not undo a detected .git marker.
@@ -101,6 +108,10 @@ async function getGitEnvironment(
   return {
     isGitRepo: root !== null,
     isWorktree,
+    observation: {
+      workspace_detection_status: 'success',
+      workspace_is_git: root !== null,
+    },
   };
 }
 
@@ -181,7 +192,11 @@ export async function getEnvironmentAttachments(
       : undefined) ??
     process.env['COMSPEC'] ??
     'unknown';
+  // Capture identity before the existing probe. A later Bash cd must not be
+  // mistaken for the session's main workspace; no extra path probe is needed.
+
   const git = await getGitEnvironment(config, cwd);
+
   const snapshot: EnvironmentSnapshot = {
     workingDirectory: cwd,
     additionalWorkingDirectories,

@@ -5,13 +5,13 @@
  */
 
 import { parseSessionStartupConfig } from '@qwen-code/acp-bridge/sessionStartupConfig';
-import {
-  APPROVAL_MODES,
-  MAX_CRON_TASK_ROUTING_ID_LENGTH,
-  SESSION_TRANSCRIPT_MAX_LIMIT,
-  type ApprovalMode,
-  type SessionArchiveState,
+import type {
+  ApprovalMode,
+  SessionArchiveState,
 } from '@qwen-code/qwen-code-core';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { MAX_CRON_TASK_ROUTING_ID_LENGTH } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import type {
   CreateStandaloneSessionRequest,
@@ -27,6 +27,7 @@ import { InvalidCursorError } from '../server/session-list.js';
 import {
   parseSessionExportFormat,
   sessionExportFormatValues,
+  writeSessionExportBody,
 } from '../server/session-export.js';
 import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
 
@@ -204,7 +205,7 @@ function parseListOptions(
   res: Response,
 ):
   | {
-      sortBy?: 'updatedAt' | 'lastUserPromptAt';
+      sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
       cursor?: string;
       size?: number;
       archiveState?: SessionArchiveState;
@@ -223,11 +224,12 @@ function parseListOptions(
   if (
     sortBy !== undefined &&
     sortBy !== 'updatedAt' &&
-    sortBy !== 'lastUserPromptAt'
+    sortBy !== 'lastUserPromptAt' &&
+    sortBy !== 'recencyAt'
   ) {
     sendInvalidRequest(
       res,
-      '`sortBy` must be `updatedAt` or `lastUserPromptAt`.',
+      '`sortBy` must be `updatedAt`, `lastUserPromptAt`, or `recencyAt`.',
     );
     return undefined;
   }
@@ -544,16 +546,33 @@ export function registerStandaloneSessionRoutes(
         );
         return;
       }
-      const exported = await deps.service.export(
-        req.params['id'] ?? '',
-        format,
-      );
-      res.set('Content-Type', exported.mimeType);
-      res.set(
-        'Content-Disposition',
-        `attachment; filename="${exported.filename}"`,
-      );
-      res.status(200).send(exported.content);
+      const exportAbort = new AbortController();
+      const onResponseClose = (): void => {
+        if (!res.writableEnded) {
+          exportAbort.abort();
+        }
+      };
+      res.once('close', onResponseClose);
+      try {
+        const exported = await deps.service.export(
+          req.params['id'] ?? '',
+          format,
+          exportAbort.signal,
+        );
+        if (exportAbort.signal.aborted) return;
+        res.set('Content-Type', exported.mimeType);
+        res.set(
+          'Content-Disposition',
+          `attachment; filename="${exported.filename}"`,
+        );
+        res.status(200);
+        await writeSessionExportBody(res, exported);
+      } catch (err) {
+        if (exportAbort.signal.aborted) return;
+        throw err;
+      } finally {
+        res.off('close', onResponseClose);
+      }
     }),
   );
 

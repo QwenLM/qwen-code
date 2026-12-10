@@ -1139,6 +1139,17 @@ describe('CronScheduler', () => {
       kind: 'channel' as const,
       target: { channelName: 'dingtalk', type: 'user' as const, id: 'user-1' },
     });
+    const multipleChannels = () => [
+      dingtalk(),
+      {
+        kind: 'channel' as const,
+        target: {
+          channelName: 'feishu-webhook',
+          type: 'chat' as const,
+          id: 'default',
+        },
+      },
+    ];
     const missedOneShot = (id: string, prompt: string, over: Over = {}) =>
       diskTask(id, {
         prompt,
@@ -1314,6 +1325,26 @@ describe('CronScheduler', () => {
       // The delivery field is preserved on disk for a future session binding.
       await waitForStamp(delivery);
     });
+
+    it.each(['session-1', undefined])(
+      'propagates multiple destinations only with a session binding (%s)',
+      async (sessionId) => {
+        const deliveries = multipleChannels();
+        await load([diskTask('multi', { sessionId, deliveries })]);
+        const fired = startAndTick();
+        expect(fired).toHaveLength(1);
+        expect(fired[0]!.deliveries).toEqual(
+          sessionId ? deliveries : undefined,
+        );
+        expect(fired[0]!.delivery).toBeUndefined();
+        await vi.waitFor(async () => {
+          expect((await readCronTasks(tmpDir))[0]).toMatchObject({
+            lastFiredAt: at(10, 30).getTime(),
+            deliveries,
+          });
+        });
+      },
+    );
 
     it('appends a scheduled run record on each recurring fire (newest last)', async () => {
       await load([diskTask('rec1')]);
@@ -2844,7 +2875,10 @@ describe('CronScheduler', () => {
 
     it('fires missed one-shots through onFire and removes them from disk', async () => {
       const fired = await loadStarted([
-        missedOneShot('missed1', 'late one-shot', { delivery: dingtalk() }),
+        missedOneShot('missed1', 'late one-shot', {
+          sessionId: 'session-1',
+          delivery: dingtalk(),
+        }),
       ]);
 
       expectOnly(fired, { missed: true });
@@ -2854,6 +2888,21 @@ describe('CronScheduler', () => {
       expect(fired[0]!.delivery).toBeUndefined();
       // Delivered late, not installed as a live job.
       expect(scheduler.list()).toHaveLength(0);
+      await waitForEmptyDisk();
+    });
+
+    it('clears multiple destinations from a missed one-shot notification', async () => {
+      const fired = await loadStarted([
+        missedOneShot('late-multi', 'late report', {
+          sessionId: 'session-1',
+          deliveries: multipleChannels(),
+        }),
+      ]);
+      expectOnly(fired, {
+        missed: true,
+        delivery: undefined,
+        deliveries: undefined,
+      });
       await waitForEmptyDisk();
     });
 

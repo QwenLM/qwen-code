@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SkillDefinition } from '@qwen-code/resource';
 import type { Config } from '../config/config.js';
 import { activateSelectedSkills } from './selectedSkillActivation.js';
+import { resolveSkillState } from './skillState.js';
 import { businessInfoContext } from '../utils/sessionIdContext.js';
 
 function skill(
@@ -33,6 +34,8 @@ function setup(skills: SkillDefinition[]) {
   const recordUsage = vi.fn(async () => {});
   const skillMap = new Map(skills.map((value) => [value.name.toLowerCase(), value]));
   const config = {
+    waitForSkillState: async () => {},
+    assertSkillStateCurrent: () => {},
     isSkillsSupportEnabled: () => true,
     isWorkflowsEnabled: () => false,
     isSkillShellExecutionDisabled: () => false,
@@ -41,6 +44,7 @@ function setup(skills: SkillDefinition[]) {
     getToolRegistry: () => ({ getFunctionDeclarations: () => [] }),
     getSkillManager: () => ({
       isAdminEnabled: () => true,
+      getSkillState: (skill: SkillDefinition) => resolveSkillState(skill, {}),
       getSkill: (name: string) => skillMap.get(name.toLowerCase()) ?? null,
       getRenderedBody: (name: string) => renderedBodies.get(name),
       activateSkill,
@@ -52,17 +56,22 @@ function setup(skills: SkillDefinition[]) {
 
 describe('activateSelectedSkills', () => {
   it.each([false, true])(
-    'deduplicates selected skill instructions (body in context=%s)',
+    'forwards dedup counters for selected skills (body in context=%s)',
     async (hasBody) => {
       const { config } = setup([
         skill('review', { body: 'Review carefully. '.repeat(30) }),
       ]);
       const first = await activateSelectedSkills(config, [{ name: 'review' }]);
+      first.skillActivations[0].commit!();
       Object.assign(config, {
         getConversationMessages: () => (hasBody ? [first.messages[1]] : []),
       });
       const repeated = await activateSelectedSkills(config, [{ name: 'review' }]);
 
+      expect(repeated.skillActivations[0].telemetryData).toMatchObject({
+        skill_body_dedup_hit: hasBody,
+        skill_body_dedup_saved_chars: hasBody ? expect.any(Number) : 0,
+      });
       expect(JSON.stringify(repeated.messages[1])).toContain(
         hasBody ? 'instructions unchanged' : 'Review carefully.',
       );
@@ -152,6 +161,8 @@ describe('activateSelectedSkills', () => {
     expect(result.messages[2]?.isMeta).not.toBe(true);
     expect(JSON.stringify(result.messages[3])).toContain('explain body:');
     expect(result.messages[3]?.isMeta).toBe(true);
+    expect(activateSkill).not.toHaveBeenCalled();
+    for (const activation of result.skillActivations) activation.commit!();
     expect(activateSkill).toHaveBeenNthCalledWith(
       1,
       'review',
@@ -238,6 +249,7 @@ describe('activateSelectedSkills', () => {
       { name: 'third' },
     ]);
 
+    for (const activation of result.skillActivations) activation.commit!();
     expect(activateSkill).toHaveBeenCalledTimes(2);
     expect(activateSkill).toHaveBeenNthCalledWith(
       1,
@@ -282,6 +294,7 @@ describe('activateSelectedSkills', () => {
 
     expect(result.model).toBe('model-b');
     expect(result.effort).toBe('high');
+    for (const activation of result.skillActivations) activation.commit!();
     expect(activateSkill).toHaveBeenCalledTimes(2);
   });
 

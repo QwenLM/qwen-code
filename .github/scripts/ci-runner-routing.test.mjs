@@ -22,9 +22,20 @@
 // persistent pool.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
@@ -146,6 +157,8 @@ function evalExpression(
       /needs\.(?:precheck-pr|authorize)\.outputs\.verified_write_permission == 'true'/,
       String(verifiedWrite),
     ],
+    // review-trust classifies the resolved PR head, including on comment events.
+    [/needs\.review-trust\.outputs\.untrusted != 'true'/, String(sameRepo)],
     [/github\.event\.pull_request(?!\.)/, String(hasPullRequestPayload)],
     [
       /contains\(fromJSON\('\["OWNER","MEMBER","COLLABORATOR"\]'\), github\.event\.pull_request\.author_association\)/,
@@ -1189,6 +1202,10 @@ describe('credential-free jobs on the disposable pool', () => {
       readFileSync(join(workflowsDir, 'web-shell-visuals.yml'), 'utf8'),
     );
     const runsOn = String(doc.jobs.capture['runs-on']);
+    assert.equal(
+      doc.jobs.capture.if,
+      "${{ github.repository == 'QwenLM/qwen-code' }}",
+    );
     assert.match(runsOn, /github\.repository == 'QwenLM\/qwen-code'/);
     for (const sameRepo of [true, false]) {
       for (const assoc of ASSOCIATIONS) {
@@ -1339,7 +1356,9 @@ describe('credential-free jobs on the disposable pool', () => {
     // Chromium still downloading at 36m48s), so the hosted 45-minute cap
     // cancels the job before any render. The ceiling is routed like
     // runs-on — runner.environment is not available in timeout-minutes —
-    // keyed off the same switch term: self-hosted (not disabled) 90, else 45.
+    // keyed off the same switch term: self-hosted (not disabled) 120, else 45.
+    // Both attempts of run 46587695887 finished their head capture and base
+    // install before cancellation during base capture at the old 90-minute cap.
     // Unlike managed-host it deliberately does NOT split on trust: only the
     // pool image bakes Chromium, so the fleet arm can pay a browser download the
     // pool skips and needs the same headroom. Splitting it here would price the
@@ -1347,7 +1366,7 @@ describe('credential-free jobs on the disposable pool', () => {
     // 61m31s end to end, so that ceiling would have cancelled it.
     assert.equal(
       String(doc.jobs.capture['timeout-minutes']),
-      "${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && 90 || 45 }}",
+      "${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && 120 || 45 }}",
     );
     // Unpinned workers size Chromium from the HOST's cores inside a 4-CPU
     // container: the first pooled run lost its runner to CPU/memory
@@ -1359,6 +1378,1765 @@ describe('credential-free jobs on the disposable pool', () => {
     assert.equal(renders.length, 2);
     for (const s of renders) {
       assert.match(String(s.run), /--workers=2/);
+    }
+    const staging = steps.find(
+      (step) => step.name === 'Stage new before-render visual scenarios',
+    );
+    assert.ok(staging?.run, 'the base-scenario staging step must remain');
+    assert.equal(staging['continue-on-error'], true);
+    const invocationPattern =
+      /^bash --noprofile --norc -eo pipefail "\$(?:\{GITHUB_WORKSPACE\}|GITHUB_WORKSPACE)\/\.github\/scripts\/stage-web-shell-visuals\.sh"$/;
+    for (const workspaceVariable of [
+      '$GITHUB_WORKSPACE',
+      '${GITHUB_WORKSPACE}',
+    ]) {
+      const invocation = `bash --noprofile --norc -eo pipefail "${workspaceVariable}/.github/scripts/stage-web-shell-visuals.sh"`;
+      assert.match(invocation, invocationPattern);
+      assert.doesNotMatch(`printf '%s\\n' "${invocation}"`, invocationPattern);
+      assert.doesNotMatch(invocation.replaceAll('"', "'"), invocationPattern);
+      assert.doesNotMatch(
+        invocation.replace(workspaceVariable, '${GITHUB_WORKSPACE'),
+        invocationPattern,
+      );
+      assert.doesNotMatch(
+        invocation.replace('/.github/scripts/', '/base/.github/scripts/'),
+        invocationPattern,
+      );
+    }
+    assert.match(
+      staging.run,
+      invocationPattern,
+      'staging must execute the head helper from the head checkout',
+    );
+    for (const relative of [
+      '.github/scripts/stage-web-shell-visuals.sh',
+      '.github/scripts/stage-web-shell-layout.awk',
+      '.github/scripts/ci-runner-routing.test.mjs',
+    ]) {
+      assert.ok(
+        doc.on.pull_request.paths.includes(relative),
+        `${relative} must trigger the visual workflow`,
+      );
+    }
+    const capture = steps.find(
+      (step) => step.name === 'Capture before (base) screenshots',
+    );
+    assert.equal(staging.id, 'stage_visuals');
+    assert.equal(staging['working-directory'], 'base');
+    assert.ok(
+      steps.indexOf(staging) < steps.indexOf(capture),
+      'staging must produce capabilities before the base capture',
+    );
+    assert.equal(
+      capture.env.WEB_SHELL_VISUALS_BASE_TOUCH_ACTIONS,
+      '${{ steps.stage_visuals.outputs.baseTouchActions }}',
+    );
+    assert.equal(
+      capture.env.WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT,
+      '${{ steps.stage_visuals.outputs.baseCurrentLayout }}',
+    );
+    assert.equal(
+      capture.env.WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST,
+      '${{ steps.stage_visuals.outputs.baseIncludeSessionList }}',
+    );
+    const afterCapture = steps.find((step) => step.id === 'after_capture');
+    assert.ok(afterCapture, 'the unchanged after capture must remain');
+    assert.equal(
+      afterCapture.run,
+      'npm run test:e2e:visuals --workspace=packages/web-shell -- --workers=2',
+      'after capture must not inherit the before scenario filter',
+    );
+    assert.equal(
+      afterCapture.env.WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST,
+      undefined,
+      'before-only scenario filtering must not affect after capture',
+    );
+    const fixture =
+      'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts';
+    const execFixture =
+      'packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts';
+    const runStaging = ({
+      hasActionSheet,
+      hasTouchHook,
+      hasProductionDelta,
+      e2eSupportChange = false,
+      supportedDependencyOnly = false,
+      copyFailureTarget,
+      captureRecipeDelta = false,
+      copyFails = false,
+      headDeletesFixture = false,
+      runtimeDeltaPath,
+      hasBaseFixture = true,
+      hasBaseDensityHelper = hasBaseFixture,
+      usesRealFixture = false,
+      baseHasCurrentContract = false,
+      scenarioHasBaseProtocol = true,
+      singleSpecChange = false,
+      execChange = 'add',
+      fetchFails = false,
+      compareFailure,
+      layoutVariant = 'canonical',
+      expectedBaseLayout,
+      legacyLayout = false,
+      inlinePin = legacyLayout,
+      inlineActionItems = inlinePin ? " ['pin'];" : ' [];',
+      inlineActionDeclarationOverride = null,
+      directoryTarget = false,
+      danglingSymlinkTarget = false,
+      label,
+    }) => {
+      const root = mkdtempSync(join(tmpdir(), 'visual-staging-'));
+      const head = join(root, 'head');
+      const base = join(head, 'base');
+      try {
+        mkdirSync(head, { recursive: true });
+        const outputPath = join(root, 'staging-output');
+        const env = {
+          ...process.env,
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_CONFIG_NOSYSTEM: '1',
+          GITHUB_WORKSPACE: head,
+          GITHUB_OUTPUT: outputPath,
+        };
+        delete env.GIT_CONFIG_PARAMETERS;
+        delete env.GIT_DIR;
+        delete env.GIT_WORK_TREE;
+        delete env.GIT_INDEX_FILE;
+        const run = (command, args, cwd) => {
+          const result = spawnSync(command, args, {
+            cwd,
+            env,
+            encoding: 'utf8',
+            timeout: 10_000,
+          });
+          assert.equal(
+            result.status,
+            0,
+            `${label}: ${command} ${args.join(' ')}: ${result.error ?? result.stderr}`,
+          );
+          return result.stdout.trim();
+        };
+        if (copyFails) {
+          const faultBin = join(root, 'fault-bin');
+          const faultLog = join(root, 'cp-was-called');
+          mkdirSync(faultBin);
+          const cp = run(
+            'bash',
+            ['--noprofile', '--norc', '-c', 'command -v cp'],
+            head,
+          );
+          assert.match(cp, /^\/[\w./-]+$/);
+          env.LC_ALL = 'C';
+          writeFileSync(
+            join(faultBin, 'cp'),
+            `#!/bin/bash\nprintf 'called\\n' >> "${faultLog}"\nulimit -c 0\nulimit -f 1\nexec "${cp}" "$@"\n`,
+            { mode: 0o755 },
+          );
+          env.PATH = `${faultBin}:${env.PATH}`;
+        }
+        const write = (relative, contents) => {
+          const target = join(head, relative);
+          mkdirSync(dirname(target), { recursive: true });
+          writeFileSync(target, contents);
+        };
+        const commit = (message) => {
+          run('git', ['add', '-A'], head);
+          run(
+            'git',
+            [
+              '-c',
+              'user.name=CI Fixture',
+              '-c',
+              'user.email=ci@example.invalid',
+              'commit',
+              '--quiet',
+              '-m',
+              message,
+            ],
+            head,
+          );
+        };
+        const baseFixtureContents = baseHasCurrentContract
+          ? readFileSync(join(workflowsDir, '..', '..', fixture), 'utf8')
+          : 'historical fixture';
+        if (baseHasCurrentContract) {
+          assert.ok(
+            baseFixtureContents.includes(
+              'WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT',
+            ),
+            'the original fixture must really support current-base capabilities',
+          );
+        }
+        run('git', ['init', '--quiet'], head);
+        if (hasBaseFixture) {
+          write(fixture, baseFixtureContents);
+        }
+        if (
+          (usesRealFixture || baseHasCurrentContract) &&
+          hasBaseDensityHelper
+        ) {
+          write(
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+            readFileSync(
+              join(
+                workflowsDir,
+                '..',
+                '..',
+                'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+              ),
+              'utf8',
+            ),
+          );
+        }
+        if (execChange !== 'add') {
+          write(execFixture, 'legacy exec fixture\n');
+        }
+        if (e2eSupportChange) {
+          write(
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+            "export const density = 'original density helper';\n",
+          );
+        }
+        const sidebarWidth = (factor, selector = '.sidebar.mobileOpen') =>
+          `${selector} { width: calc(var(--web-shell-sidebar-container-width, 100vw) * ${factor}); }`;
+        const coarseWidth = (factor) =>
+          `@media (pointer: coarse) { ${sidebarWidth(factor)} }`;
+        const fineWidth = (factor) =>
+          `@media (pointer: fine) { ${sidebarWidth(factor)} }`;
+        const layoutCssByVariant = {
+          compact:
+            '.sidebar.mobileOpen { width: calc(var(--web-shell-sidebar-container-width,100vw)*0.85); }',
+          'production-current': readFileSync(
+            join(
+              workflowsDir,
+              '..',
+              '..',
+              'packages/web-shell/client/components/sidebar/WebShellSidebar.module.css',
+            ),
+            'utf8',
+          ),
+          'fine-85-coarse-70': [
+            sidebarWidth(0.7),
+            fineWidth(0.85),
+            coarseWidth(0.7),
+          ].join('\n'),
+          'default-85-coarse-70': [sidebarWidth(0.85), coarseWidth(0.7)].join(
+            '\n',
+          ),
+          'fine-only-85': [sidebarWidth(0.7), fineWidth(0.85)].join('\n'),
+          'fine-nested-coarse': [
+            sidebarWidth(0.7),
+            '@media (pointer: fine) {',
+            '@media (pointer: coarse) {',
+            sidebarWidth(0.85),
+            '}',
+            '}',
+          ].join('\n'),
+          'conditional-coarse-viewport': [
+            sidebarWidth(0.7),
+            '@media (min-width: 1000px) and (pointer: coarse) {',
+            sidebarWidth(0.85),
+            '}',
+          ].join('\n'),
+          'conditional-supports': [
+            sidebarWidth(0.7),
+            '@media (pointer: coarse) {',
+            '@supports (display: grid) {',
+            sidebarWidth(0.85),
+            '}',
+            '}',
+          ].join('\n'),
+          'conditional-container': [
+            sidebarWidth(0.7),
+            '@media (pointer: coarse) {',
+            '@container (min-width: 1000px) {',
+            sidebarWidth(0.85),
+            '}',
+            '}',
+          ].join('\n'),
+          'conditional-layer': [
+            sidebarWidth(0.7),
+            '@media (pointer: coarse) {',
+            '@layer narrow {',
+            sidebarWidth(0.85),
+            '}',
+            '}',
+          ].join('\n'),
+          'nested-viewport': [
+            sidebarWidth(0.7),
+            '@media (min-width: 1000px) {',
+            '@media (pointer: coarse) {',
+            sidebarWidth(0.85),
+            '}',
+            '}',
+          ].join('\n'),
+          'unrelated-selector': [
+            sidebarWidth(0.7),
+            '@media (pointer: coarse) {',
+            '.drawerBackdrop { width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85); }',
+            '.sidebar.mobileOpen { border: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85); }',
+            '}',
+          ].join('\n'),
+          'compact-fine': [
+            '.sidebar.mobileOpen { width: 80%; }',
+            '@media(pointer:fine) {',
+            sidebarWidth(0.85),
+            '}',
+          ].join('\n'),
+          'compact-coarse': coarseWidth(0.85),
+          'hover-coarse-transition': [
+            sidebarWidth(0.7),
+            `@media (hover: none) and (pointer: coarse) { ${sidebarWidth(0.85)} }`,
+          ].join('\n'),
+          'coarse-hover-transition': [
+            sidebarWidth(0.7),
+            `@media (pointer: coarse) and (hover: none) { ${sidebarWidth(0.85)} }`,
+          ].join('\n'),
+          'hover-none-only': [
+            sidebarWidth(0.7),
+            `@media (hover: none) { ${sidebarWidth(0.85)} }`,
+          ].join('\n'),
+          'default-70-coarse-90': [sidebarWidth(0.7), coarseWidth(0.9)].join(
+            '\n',
+          ),
+          'coarse-85-then-root-70': [coarseWidth(0.85), sidebarWidth(0.7)].join(
+            '\n',
+          ),
+          'compact-brace-media':
+            '.sidebar.mobileOpen{width:calc(var(--web-shell-sidebar-container-width,100vw)*0.7)}@media(pointer:coarse){.sidebar.mobileOpen{width:calc(var(--web-shell-sidebar-container-width,100vw)*0.85)}}',
+          'mixed-root-unrelated-media': [
+            sidebarWidth(0.7),
+            sidebarWidth(0.85),
+            '@media (prefers-reduced-motion: reduce) { .sessionRow { transition: none; } }',
+          ].join('\n'),
+          'root-85-unrelated-media': [
+            sidebarWidth(0.85),
+            '@media (prefers-reduced-motion: reduce) { .sessionRow { transition: none; } }',
+          ].join('\n'),
+          'coarse-grouped-selector': [
+            '@media (pointer: coarse) {',
+            sidebarWidth(0.85),
+            sidebarWidth(0.7, '.sidebar.mobileOpen, .other'),
+            '}',
+          ].join('\n'),
+          'root-grouped-selector': [
+            sidebarWidth(0.7, '.sidebar, .other'),
+            '@media (pointer: coarse) {',
+            sidebarWidth(0.85),
+            '}',
+          ].join('\n'),
+          'multiline-grouped-selector': [
+            '@media (pointer: coarse) {',
+            sidebarWidth(0.85),
+            '.sidebar.mobileOpen,',
+            '.other { width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.7); }',
+            '}',
+          ].join('\n'),
+          'sidebar-nested-media': [
+            '.sidebar.mobileOpen {',
+            '  width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.7);',
+            '  @media (min-width: 1000px) {',
+            '    width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85);',
+            '  }',
+            '}',
+          ].join('\n'),
+          'compact-mixed-widths': `@media (pointer: coarse) { ${sidebarWidth(0.85)} ${sidebarWidth(0.7)} }`,
+          'legacy-unrelated-media': [
+            sidebarWidth(0.7),
+            '@media (prefers-reduced-motion: reduce) {',
+            '.sessionRow { transition: none; }',
+            '}',
+          ].join('\n'),
+          'coarse-nested-fine': [
+            sidebarWidth(0.7),
+            '@media (pointer: coarse) {',
+            fineWidth(0.85),
+            '}',
+          ].join('\n'),
+          unknown: 'width: 80%;',
+          'mixed-widths': [
+            '.sidebar.mobileOpen { width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.7); }',
+            '@media (pointer: coarse) { .sidebar.mobileOpen { width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85); } }',
+          ].join('\n'),
+          'comment-only': [
+            '/* width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85); */',
+            "width: 80%; content: '/* quoted delimiter */';",
+          ].join('\n'),
+          'short-legacy': sidebarWidth(0.7),
+        };
+        const layoutCss =
+          layoutCssByVariant[layoutVariant] ??
+          sidebarWidth(legacyLayout ? 0.7 : 0.85);
+        write(
+          'packages/web-shell/client/components/sidebar/WebShellSidebar.module.css',
+          layoutCss,
+        );
+        const inlineActionDeclaration =
+          inlineActionDeclarationOverride !== null
+            ? inlineActionDeclarationOverride
+            : inlineActionItems === null
+              ? ''
+              : `DEFAULT_INLINE_ACTION_ITEMS: readonly WebShellSidebarSessionInlineActionItem[] =\n${inlineActionItems}`;
+        write(
+          'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx',
+          `${inlineActionDeclaration}\n${hasTouchHook ? 'useTouchSidebarActions(' : 'legacy actions'}`,
+        );
+        if (hasActionSheet) {
+          write(
+            'packages/web-shell/client/components/sidebar/SessionActionSheet.tsx',
+            'touch action sheet',
+          );
+        }
+        write('packages/web-shell/client/other-feature.ts', 'base UI');
+        if (runtimeDeltaPath) {
+          write(runtimeDeltaPath, 'base runtime input\n');
+        }
+        const helperRelative = '.github/scripts/stage-web-shell-visuals.sh';
+        const helperSource = join(
+          workflowsDir,
+          '..',
+          'scripts',
+          'stage-web-shell-visuals.sh',
+        );
+        const layoutFilterRelative =
+          '.github/scripts/stage-web-shell-layout.awk';
+        const layoutFilterSource = join(
+          workflowsDir,
+          '..',
+          'scripts',
+          'stage-web-shell-layout.awk',
+        );
+        const captureRecipePaths = [
+          '.github/workflows/web-shell-visuals.yml',
+          '.github/scripts/ci-runner-routing.test.mjs',
+          '.github/scripts/ci/classify-profile.mjs',
+          helperRelative,
+          layoutFilterRelative,
+          'docs/design/2026-11-07-ephemeral-container-runners.md',
+          'docs/design/2026-11-07-ephemeral-container-runners.zh-CN.md',
+          'scripts/ci/ephemeral-runner/README.md',
+        ];
+        if (captureRecipeDelta) {
+          for (const relative of captureRecipePaths) {
+            write(relative, 'capture recipe baseline\n');
+          }
+        }
+        commit('base');
+        const baseCommit = run('git', ['rev-parse', 'HEAD'], head);
+        const scenarioContents = copyFails
+          ? '// The long source makes the real cp hit its write cap.\n'.repeat(
+              2048,
+            )
+          : !scenarioHasBaseProtocol
+            ? 'const expectedWidth = Math.min(Math.max(390 * 0.7, 276), 420);\n'
+            : usesRealFixture || baseHasCurrentContract
+              ? readFileSync(join(workflowsDir, '..', '..', fixture), 'utf8')
+              : e2eSupportChange
+                ? [
+                    "import { density } from '../utils/sessionListDensityFixture.ts';",
+                    "import { dependency } from './sessionListDependency.mjs';",
+                    "if (density !== 'updated density helper') throw new Error('stale helper');",
+                    "if (dependency !== 'staged') throw new Error('stale dependency');",
+                    '',
+                  ].join('\n')
+                : 'const usesCurrentBase = process.env.WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT;\n';
+        if (headDeletesFixture) {
+          run('git', ['rm', '--quiet', fixture], head);
+        } else {
+          write(fixture, scenarioContents);
+        }
+        if (execChange === 'delete') {
+          rmSync(join(head, execFixture), { force: true });
+        } else if (!singleSpecChange) {
+          write(
+            execFixture,
+            execChange === 'modify'
+              ? 'changed exec fixture\n'
+              : readFileSync(
+                  join(workflowsDir, '..', '..', execFixture),
+                  'utf8',
+                ),
+          );
+        }
+        if (e2eSupportChange) {
+          write(
+            'packages/web-shell/client/e2e/visuals/sessionListDependency.mjs',
+            "export const dependency = 'staged';\n",
+          );
+          write(
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+            "export const density = 'updated density helper';\n",
+          );
+        }
+        if (usesRealFixture || baseHasCurrentContract) {
+          write(
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+            readFileSync(
+              join(
+                workflowsDir,
+                '..',
+                '..',
+                'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+              ),
+              'utf8',
+            ),
+          );
+        }
+        if (supportedDependencyOnly) {
+          rmSync(
+            join(
+              head,
+              'packages/web-shell/client/e2e/visuals/sessionListDependency.mjs',
+            ),
+            { force: true },
+          );
+        }
+        if (hasProductionDelta) {
+          write('packages/web-shell/client/other-feature.ts', 'changed UI');
+        }
+        if (runtimeDeltaPath) {
+          write(runtimeDeltaPath, 'changed runtime input\n');
+        }
+        if (captureRecipeDelta) {
+          for (const relative of captureRecipePaths) {
+            write(relative, 'capture recipe updated\n');
+          }
+        }
+        write(helperRelative, readFileSync(helperSource, 'utf8'));
+        write(
+          layoutFilterRelative,
+          `${readFileSync(layoutFilterSource, 'utf8')}${captureRecipeDelta ? '# capture recipe updated\n' : ''}`,
+        );
+        commit('head');
+        const headCommit = run('git', ['rev-parse', 'HEAD'], head);
+        run('git', ['branch', 'review-base', baseCommit], head);
+        run(
+          'git',
+          [
+            'clone',
+            '--quiet',
+            '--no-local',
+            '--depth',
+            '1',
+            '--branch',
+            'review-base',
+            head,
+            base,
+          ],
+          head,
+        );
+        assert.equal(
+          existsSync(join(head, helperRelative)),
+          true,
+          `${label}: the staged head contains the real helper`,
+        );
+        assert.equal(
+          existsSync(join(head, execFixture)),
+          !singleSpecChange && execChange !== 'delete',
+          `${label}: the head exec scenario must match the declared input`,
+        );
+        assert.equal(
+          existsSync(join(base, helperRelative)),
+          captureRecipeDelta,
+          `${label}: the independent base must have only the declared helper state`,
+        );
+        const hasHeadObject = () =>
+          spawnSync('git', ['-C', base, 'cat-file', '-e', headCommit], {
+            cwd: base,
+            env,
+            encoding: 'utf8',
+          }).status === 0;
+        assert.equal(
+          hasHeadObject(),
+          false,
+          `${label}: the independent shallow base must not already contain the PR head object`,
+        );
+        if (directoryTarget) {
+          rmSync(join(base, fixture), { recursive: true, force: true });
+          mkdirSync(join(base, fixture), { recursive: true });
+          writeFileSync(
+            join(base, fixture, 'index.ts'),
+            'legacy nested fixture\n',
+          );
+        }
+        if (danglingSymlinkTarget) {
+          const target = join(base, fixture);
+          rmSync(target, { recursive: true, force: true });
+          mkdirSync(dirname(target), { recursive: true });
+          symlinkSync(join(root, 'missing-scenario-target.spec.ts'), target);
+        }
+        if (fetchFails) {
+          renameSync(
+            join(head, '.git', 'objects'),
+            join(head, '.git', 'objects.offline'),
+          );
+        }
+        if (compareFailure) {
+          const realGit = run(
+            'bash',
+            ['--noprofile', '--norc', '-c', 'command -v git'],
+            head,
+          );
+          assert.match(realGit, /^\/[\w./-]+$/, label);
+          const faultGitDir = join(root, 'fault-git-bin');
+          mkdirSync(faultGitDir, { recursive: true });
+          const option =
+            compareFailure === 'e2e-status'
+              ? '--name-status'
+              : compareFailure === 'e2e'
+                ? '--name-only'
+                : '--quiet';
+          writeFileSync(
+            join(faultGitDir, 'git'),
+            `#!/bin/bash\nif [ "$1" = diff ] && [ "$2" = "${option}" ]; then\n  exit ${compareFailure === 'repo' ? 128 : 2}\nfi\nexec "${realGit}" "$@"\n`,
+            { mode: 0o755 },
+          );
+          env.PATH = `${faultGitDir}:${env.PATH}`;
+        }
+        if (copyFailureTarget) {
+          const command = copyFailureTarget;
+          const realCommand = run(
+            'bash',
+            ['--noprofile', '--norc', '-c', `command -v ${command}`],
+            head,
+          );
+          assert.match(realCommand, /^\/[\w./-]+$/, label);
+          const faultBin = join(root, 'partial-copy-failure-bin');
+          mkdirSync(faultBin, { recursive: true });
+          const failureCondition =
+            command === 'cp'
+              ? '[[ "$2" == *sessionListDensityFixture.ts.staging-tmp ]]'
+              : '[ "$4" = "packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts" ]';
+          writeFileSync(
+            join(faultBin, command),
+            `#!/bin/bash\nif ${failureCondition}; then\n  exit 42\nfi\nexec "${realCommand}" "$@"\n`,
+            { mode: 0o755 },
+          );
+          env.PATH = `${faultBin}:${env.PATH}`;
+        }
+        const stagingResult = spawnSync('bash', ['-euc', staging.run], {
+          cwd: base,
+          env,
+          encoding: 'utf8',
+          timeout: 10_000,
+        });
+        const stagingOutput = `${stagingResult.stdout}\n${stagingResult.stderr}`;
+        assert.equal(
+          stagingResult.status,
+          0,
+          `${label}: ${stagingResult.error ?? stagingOutput}`,
+        );
+        assert.equal(
+          hasHeadObject(),
+          !fetchFails,
+          `${label}: the e2e compatibility comparison imports the PR head object`,
+        );
+        const expectsUnknownBaseLayout =
+          expectedBaseLayout === 'unknown' ||
+          layoutVariant === 'unknown' ||
+          layoutVariant === 'comment-only' ||
+          (inlinePin && !legacyLayout);
+        const shouldBackport =
+          execChange === 'add' &&
+          !headDeletesFixture &&
+          !e2eSupportChange &&
+          !expectsUnknownBaseLayout &&
+          !legacyLayout &&
+          !hasProductionDelta &&
+          !runtimeDeltaPath &&
+          !fetchFails &&
+          !compareFailure &&
+          !copyFailureTarget &&
+          !copyFails &&
+          !directoryTarget &&
+          !danglingSymlinkTarget;
+        const expectedCurrentCapability = shouldBackport
+          ? scenarioHasBaseProtocol
+          : baseHasCurrentContract;
+        const resolvedBaseLayout =
+          expectedBaseLayout ??
+          (expectsUnknownBaseLayout ? 'unknown' : legacyLayout ? 0 : 1);
+        const expectedBeforeInclusion =
+          resolvedBaseLayout !== 'unknown' &&
+          existsSync(join(base, fixture)) &&
+          statSync(join(base, fixture)).isFile() &&
+          (resolvedBaseLayout === 0 ||
+            expectedCurrentCapability ||
+            (!hasBaseFixture && !hasProductionDelta && scenarioHasBaseProtocol))
+            ? 1
+            : 0;
+        assert.equal(
+          readFileSync(outputPath, 'utf8').trim(),
+          [
+            `baseTouchActions=${hasActionSheet && hasTouchHook ? 1 : 0}`,
+            `baseCurrentLayout=${resolvedBaseLayout}`,
+            `baseIncludeSessionList=${expectedBeforeInclusion}`,
+          ].join('\n'),
+          label,
+        );
+        const outputFields = Object.fromEntries(
+          readFileSync(outputPath, 'utf8')
+            .trim()
+            .split(/\r?\n/)
+            .map((line) => line.split('=')),
+        );
+        const executeBefore = (includeSessionList) => {
+          const argumentFile = join(root, 'before-arguments.txt');
+          const npmBin = join(root, 'capture-npm-bin');
+          mkdirSync(npmBin, { recursive: true });
+          writeFileSync(
+            join(npmBin, 'npm'),
+            `#!/bin/sh\necho "$@" > "$PR18852_BEFORE_ARGS"\n`,
+            { mode: 0o755 },
+          );
+          const beforeEnv = {
+            ...env,
+            ...capture.env,
+            WEB_SHELL_VISUALS_BASE_TOUCH_ACTIONS: outputFields.baseTouchActions,
+            WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT:
+              outputFields.baseCurrentLayout,
+            PR18852_BEFORE_ARGS: argumentFile,
+          };
+          if (includeSessionList === undefined) {
+            delete beforeEnv.WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST;
+          } else {
+            beforeEnv.WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST =
+              includeSessionList;
+          }
+          beforeEnv.PATH = `${npmBin}:${beforeEnv.PATH}`;
+          const result = spawnSync('bash', ['-euc', capture.run], {
+            cwd: base,
+            env: beforeEnv,
+            encoding: 'utf8',
+            timeout: 10_000,
+          });
+          assert.equal(
+            result.status,
+            0,
+            `${label}: ${result.error ?? result.stdout}${result.stderr}`,
+          );
+          const args = readFileSync(argumentFile, 'utf8').trim().split(/\s+/);
+          assert.deepEqual(args.slice(0, 5), [
+            'run',
+            'test:e2e:visuals',
+            '--workspace=packages/web-shell',
+            '--',
+            '--workers=2',
+          ]);
+          for (const spec of [
+            'screenshots.spec.ts',
+            'workflow-page.spec.ts',
+            'git-branch-picker.spec.ts',
+            'session-workflow.spec.ts',
+            'collaboration.spec.ts',
+            'ask-user-details.spec.ts',
+            execFixture,
+          ]) {
+            assert.ok(
+              args.includes(basename(spec)),
+              `${label}: before must keep ${JSON.stringify(spec)} in ${JSON.stringify(args)}`,
+            );
+          }
+          assert.equal(
+            args.includes(basename(fixture)),
+            includeSessionList === '1',
+            `${label}: unsafe before scenario selection: ${args.join(' ')}`,
+          );
+        };
+
+        executeBefore(String(expectedBeforeInclusion));
+        if (expectedBeforeInclusion === 0) {
+          executeBefore(undefined);
+        }
+
+        const stagedContents =
+          existsSync(join(base, fixture)) &&
+          statSync(join(base, fixture)).isFile()
+            ? readFileSync(join(base, fixture), 'utf8')
+            : undefined;
+        if (hasProductionDelta && !hasBaseFixture) {
+          for (const relative of [
+            fixture,
+            execFixture,
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+          ]) {
+            assert.equal(
+              existsSync(join(base, relative)),
+              false,
+              `${label}: a production delta must not inject ${relative}`,
+            );
+          }
+        }
+        if (execChange !== 'add') {
+          assert.equal(stagedContents, baseFixtureContents, label);
+          assert.equal(
+            readFileSync(join(base, execFixture), 'utf8'),
+            'legacy exec fixture\n',
+            `${label}: the coupled exec fixture must preserve its base bytes`,
+          );
+          assert.equal(
+            existsSync(
+              join(
+                base,
+                'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+              ),
+            ),
+            false,
+            `${label}: coupled exec changes must not inject a different helper`,
+          );
+          assert.match(
+            stagingOutput,
+            /coupled e2e changes preserve the available base scenario and helpers/,
+            label,
+          );
+        }
+        const expectedInjectedFixture =
+          hasProductionDelta && !hasBaseFixture
+            ? undefined
+            : e2eSupportChange ||
+                copyFailureTarget ||
+                (compareFailure && compareFailure !== 'repo')
+              ? hasBaseFixture
+                ? baseFixtureContents
+                : undefined
+              : scenarioContents;
+        if (directoryTarget) {
+          const target = join(base, fixture);
+          assert.equal(statSync(target).isDirectory(), true, label);
+          assert.equal(
+            readFileSync(join(target, 'index.ts'), 'utf8'),
+            'legacy nested fixture\n',
+            label,
+          );
+          assert.equal(
+            existsSync(join(target, 'mobile-session-list.spec.ts.staging-tmp')),
+            false,
+            `${label}: a directory target must not absorb the temporary file`,
+          );
+          assert.equal(
+            existsSync(join(base, `${fixture}.staging-tmp`)),
+            false,
+            label,
+          );
+          const warnings = stagingOutput
+            .split('\n')
+            .filter((line) => line.includes('could not'));
+          assert.equal(
+            warnings.length,
+            1,
+            `${label}: an invalid group must stop after one warning, not retry the failed replacement`,
+          );
+          assert.ok(
+            stagingOutput.includes(`could not stage ${fixture}`),
+            label,
+          );
+          assert.ok(
+            !stagingOutput.includes('could not copy the corrected scenario'),
+            `${label}: a failed group must not continue with a backport`,
+          );
+        }
+        if (danglingSymlinkTarget) {
+          const target = join(base, fixture);
+          assert.equal(lstatSync(target).isSymbolicLink(), true, label);
+          assert.equal(existsSync(target), false, label);
+          for (const relative of [
+            `${fixture}.staging-tmp`,
+            execFixture,
+            `${execFixture}.staging-tmp`,
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts.staging-tmp',
+          ]) {
+            assert.equal(
+              existsSync(join(base, relative)),
+              false,
+              `${label}: a dangling symlink target must not stage or leave ${relative}`,
+            );
+          }
+          const warnings = stagingOutput
+            .split('\n')
+            .filter((line) => line.includes('could not'));
+          assert.equal(
+            warnings.length,
+            1,
+            `${label}: a dangling symlink target must stop after one warning`,
+          );
+          assert.ok(
+            stagingOutput.includes(`could not stage ${fixture}`),
+            label,
+          );
+          assert.ok(
+            !stagingOutput.includes('could not copy the corrected scenario'),
+            `${label}: a dangling symlink failure must not attempt a backport`,
+          );
+        }
+        if (copyFails) {
+          assert.equal(
+            existsSync(join(base, `${fixture}.staging-tmp`)),
+            false,
+            `${label}: failed copy must clean the scenario temporary file`,
+          );
+          assert.equal(
+            existsSync(join(base, execFixture)),
+            false,
+            `${label}: a failed exec injection must not leave a partial scenario`,
+          );
+          assert.equal(
+            existsSync(join(base, `${execFixture}.staging-tmp`)),
+            false,
+            `${label}: failed exec injection must clean its temporary file`,
+          );
+          assert.equal(
+            existsSync(
+              join(
+                base,
+                'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts.staging-tmp',
+              ),
+            ),
+            false,
+            `${label}: failed copy must clean the density helper temporary file`,
+          );
+          assert.equal(
+            stagedContents,
+            hasBaseFixture ? baseFixtureContents : undefined,
+            label,
+          );
+          assert.match(stagingOutput, /could not (?:stage|copy)/, label);
+          assert.match(
+            stagingOutput,
+            /File size limit exceeded/,
+            `${label}: the real copy must reach its injected write limit`,
+          );
+          if (singleSpecChange) {
+            assert.match(
+              stagingOutput,
+              /could not copy the corrected scenario/,
+              `${label}: a failed direct backport must be reported`,
+            );
+          } else if (hasBaseFixture && !legacyLayout && !inlinePin) {
+            assert.doesNotMatch(
+              stagingOutput,
+              /could not copy the corrected scenario/,
+              `${label}: a failed group must not attempt a later backport either`,
+            );
+          }
+        } else if (
+          hasBaseFixture &&
+          !directoryTarget &&
+          !danglingSymlinkTarget
+        ) {
+          assert.equal(
+            stagedContents,
+            shouldBackport ? scenarioContents : baseFixtureContents,
+            label,
+          );
+        } else if (!directoryTarget && !danglingSymlinkTarget) {
+          if (
+            usesRealFixture &&
+            !hasProductionDelta &&
+            expectedInjectedFixture !== undefined
+          ) {
+            assert.equal(
+              readFileSync(
+                join(
+                  base,
+                  'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+                ),
+                'utf8',
+              ),
+              readFileSync(
+                join(
+                  workflowsDir,
+                  '..',
+                  '..',
+                  'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+                ),
+                'utf8',
+              ),
+              `${label}: scenario injection must include the matching density helper`,
+            );
+            assert.equal(
+              readFileSync(join(base, execFixture), 'utf8'),
+              readFileSync(join(workflowsDir, '..', '..', execFixture), 'utf8'),
+              `${label}: the new exec scenario must be injected with its exact head contents`,
+            );
+          }
+          if (expectedInjectedFixture !== undefined) {
+            assert.equal(stagedContents, expectedInjectedFixture, label);
+            assert.match(
+              stagedContents,
+              /const LEGACY_BASE_LAYOUT =\s*IS_BASE_CAPTURE &&\s*BASE_LAYOUT === '0';/,
+              `${label}: injected legacy scenario must branch on observed base capability`,
+            );
+            assert.match(
+              stagedContents,
+              /LEGACY_BASE_LAYOUT\s*\?\s*Math\.min\(Math\.max\(390 \* 0\.7, 276\), 420\)/,
+              `${label}: injected legacy scenario must retain its original sidebar assertion`,
+            );
+            assert.equal(
+              [
+                ...stagedContents.matchAll(
+                  /if \(LEGACY_BASE_LAYOUT\) \{[\s\S]{0,400}?getByRole\('button', \{ name: 'Pin', exact: true \}\),\s*\)\.toBeVisible\(\);/g,
+                ),
+              ].length,
+              2,
+              `${label}: both mobile and desktop must preserve inline Pin on legacy bases`,
+            );
+            assert.match(
+              stagedContents,
+              /expect\(titleBox\.width\)\.toBeGreaterThan\(LEGACY_BASE_LAYOUT \? 100 : 120\);/,
+              `${label}: injected scenario must keep >120 on current/after while preserving the legacy desktop-title compatibility bound`,
+            );
+          }
+        }
+        if (expectsUnknownBaseLayout && stagedContents === scenarioContents) {
+          assert.match(
+            stagedContents,
+            /test\.skip\(\s*UNKNOWN_BASE_LAYOUT,/,
+            `${label}: an unknown base layout must explicitly skip the injected incompatible before scenario`,
+          );
+        }
+        if (
+          usesRealFixture &&
+          !directoryTarget &&
+          !legacyLayout &&
+          !hasActionSheet &&
+          !hasTouchHook &&
+          shouldBackport
+        ) {
+          assert.match(
+            stagedContents,
+            /if \(LEGACY_BASE_MENU\) \{\s*const menu = page\.getByRole\('menu'\);/,
+            `${label}: modern layout must retain legacy menu expectations when action-sheet integration is absent`,
+          );
+          assert.equal(
+            [
+              ...stagedContents.matchAll(
+                /if \(LEGACY_BASE_LAYOUT\) await expect\(pin\)\.toHaveCount\(0\);\s+else\s+await expect\(pin\)\.toBeVisible\(\);/g,
+              ),
+            ].length,
+            2,
+            `${label}: moving Pin out of the inline row must not remove it from the ordinary menu`,
+          );
+        }
+        if (fetchFails) {
+          assert.match(
+            stagingOutput,
+            /could not import the PR head locally/,
+            `${label}: fetch failures must be explained without sinking the preview`,
+          );
+          assert.doesNotMatch(
+            stagingOutput,
+            /could not compare (?:e2e inputs|remaining runtime inputs)/,
+            `${label}: failed head import must stop before comparisons`,
+          );
+        }
+        if (headDeletesFixture) {
+          assert.doesNotMatch(
+            stagingOutput,
+            /could not (?:stage|copy|compare)/,
+            `${label}: a deleted head scenario must be skipped without trying to copy it`,
+          );
+        }
+        if (copyFailureTarget) {
+          for (const relative of [
+            fixture,
+            execFixture,
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+          ]) {
+            assert.equal(
+              existsSync(join(base, relative)),
+              false,
+              `${label}: a partial group failure must roll back ${relative}`,
+            );
+            assert.equal(
+              existsSync(join(base, `${relative}.staging-tmp`)),
+              false,
+              `${label}: group rollback must remove ${relative}.staging-tmp`,
+            );
+          }
+          assert.match(
+            stagingOutput,
+            /restored base files without mixing e2e inputs/,
+            label,
+          );
+        }
+        if (supportedDependencyOnly) {
+          assert.equal(
+            existsSync(
+              join(
+                head,
+                'packages/web-shell/client/e2e/visuals/sessionListDependency.mjs',
+              ),
+            ),
+            false,
+            `${label}: the modified-supported shape must not rely on an unknown dependency`,
+          );
+          assert.equal(
+            existsSync(join(base, execFixture)),
+            false,
+            `${label}: modified known e2e files must not be mistaken for safe additions`,
+          );
+        }
+        if (e2eSupportChange) {
+          assert.equal(
+            readFileSync(
+              join(
+                base,
+                'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+              ),
+              'utf8',
+            ),
+            "export const density = 'original density helper';\n",
+            `${label}: coupled e2e changes must preserve the base helpers`,
+          );
+          assert.match(
+            stagingOutput,
+            /coupled e2e changes/,
+            `${label}: coupled inputs must explain why no head files were injected`,
+          );
+          if (headDeletesFixture) {
+            assert.equal(
+              existsSync(join(base, execFixture)),
+              false,
+              `${label}: a deleted target must not allow a coupled exec/helper mix into base`,
+            );
+          }
+        }
+        if (compareFailure) {
+          assert.match(
+            stagingOutput,
+            ['e2e', 'e2e-status'].includes(compareFailure)
+              ? /could not compare e2e inputs \(status 2\)/
+              : /could not compare the remaining runtime inputs \(status 128\)/,
+            `${label}: comparison failure must explain why the base was preserved`,
+          );
+          assert.equal(
+            stagedContents,
+            hasBaseFixture ? 'historical fixture' : undefined,
+            `${label}: comparison failure must leave the base scenario present and unchanged`,
+          );
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      label: 'matching touch contract and test-only delta is backported',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      legacyLayout: true,
+      label:
+        'legacy layout without the action-sheet component preserves the base fixture',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      legacyLayout: true,
+      label:
+        'legacy layout without the touch-selection hook preserves the base fixture',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: true,
+      label:
+        'a production delta with a protocol-unaware fixture goes after-only',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: true,
+      baseHasCurrentContract: true,
+      label: 'a production delta retains an already capability-aware fixture',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      singleSpecChange: true,
+      label: 'a real single-spec e2e change reaches the compatible backport',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      headDeletesFixture: true,
+      label: 'a deleted head scenario preserves its historical base fixture',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      headDeletesFixture: true,
+      e2eSupportChange: true,
+      label:
+        'deleting a scenario while changing helpers must preserve every base file',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      e2eSupportChange: true,
+      label: 'coupled e2e changes preserve the base scenario and helpers',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      e2eSupportChange: true,
+      hasBaseFixture: false,
+      label:
+        'coupled e2e changes must not inject a new scenario beside a stale helper',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      e2eSupportChange: true,
+      supportedDependencyOnly: true,
+      label:
+        'modified supported files are rejected without an unknown dependency mask',
+    });
+    for (const runtimeDeltaPath of [
+      'package.json',
+      'pnpm-lock.yaml',
+      'packages/web-shell/package.json',
+      'packages/web-shell/playwright.visuals.config.ts',
+      'packages/web-shell/tsconfig.json',
+      'packages/web-shell/vite.config.ts',
+      'packages/web-shell/pierre-build.ts',
+      'packages/sdk-typescript/src/daemon/standalone-sessions.ts',
+    ]) {
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        runtimeDeltaPath,
+        label: `${runtimeDeltaPath} changes preserve the historical base runtime`,
+      });
+    }
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      hasBaseFixture: false,
+      usesRealFixture: true,
+      legacyLayout: true,
+      label: 'legacy base injection preserves its historical UI contract',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      usesRealFixture: true,
+      layoutVariant: 'hover-coarse-transition',
+      label:
+        'historical hover-none plus coarse modern layout with legacy menu gets the single-file correction',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      usesRealFixture: true,
+      layoutVariant: 'coarse-hover-transition',
+      label:
+        'reversed coarse plus hover-none modern layout with legacy menu gets the single-file correction',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      layoutVariant: 'hover-none-only',
+      expectedBaseLayout: 'unknown',
+      label: 'bare hover-none without pointer-coarse remains unknown',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      inlinePin: true,
+      layoutVariant: 'default-70-coarse-90',
+      expectedBaseLayout: 'unknown',
+      label:
+        'a non-85 coarse width override does not fall back to a root 70 layout',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'coarse-85-then-root-70',
+      expectedBaseLayout: 'unknown',
+      label:
+        'a root width declaration after a coarse 85 block does not certify current layout',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      inlinePin: true,
+      layoutVariant: 'compact-brace-media',
+      expectedBaseLayout: 'unknown',
+      label:
+        'compact media immediately following a closing brace is still evaluated',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      inlinePin: true,
+      layoutVariant: 'mixed-root-unrelated-media',
+      expectedBaseLayout: 'unknown',
+      label:
+        'mixed root 70 and 85 widths stay unknown even when unrelated media is present',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      usesRealFixture: true,
+      layoutVariant: 'root-85-unrelated-media',
+      label: 'unrelated media does not hide a known root 85 width',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      hasBaseFixture: false,
+      hasBaseDensityHelper: true,
+      usesRealFixture: true,
+      label:
+        'adding both mobile and exec specs with an existing density helper stages both cleanly',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionDeclarationOverride: [
+        'export const DEFAULT_INLINE_ACTION_ITEMS:',
+        '  readonly WebShellSidebarSessionInlineActionItem[]',
+        '  // legacy pin',
+        "  = ['pin'];",
+      ].join('\n'),
+      expectedBaseLayout: 'unknown',
+      label:
+        'a multiline type annotation pushing = past the grep window stays unknown',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionDeclarationOverride: [
+        'export const DEFAULT_INLINE_ACTION_ITEMS: readonly Item[] =',
+        '  resolveDefaultInlineItems();',
+        'const UNRELATED: string[] = [];',
+      ].join('\n'),
+      expectedBaseLayout: 'unknown',
+      label:
+        'a function-call inline-action initializer does not borrow an unrelated empty array',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionDeclarationOverride:
+        'DEFAULT_INLINE_ACTION_ITEMS: readonly WebShellSidebarSessionInlineActionItem[];',
+      expectedBaseLayout: 'unknown',
+      label:
+        'a type declaration without = does not treat type brackets as an empty list',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionDeclarationOverride: [
+        '// DEFAULT_INLINE_ACTION_ITEMS: = [];',
+        "export const DEFAULT_INLINE_ACTION_ITEMS: readonly Item[] = ['pin'];",
+      ].join('\n'),
+      expectedBaseLayout: 'unknown',
+      label:
+        'duplicate inline-action matches remain unknown rather than picking one',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      usesRealFixture: true,
+      label: 'modern layout with legacy menu gets the single-file correction',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      fetchFails: true,
+      label: 'local head fetch failure preserves the base and preview',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      captureRecipeDelta: true,
+      label: 'capture-recipe-only changes still get the single-file correction',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'production-current',
+      label: 'the real coarse 85 layout remains recognized and selectable',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'fine-85-coarse-70',
+      expectedBaseLayout: 'unknown',
+      label: 'fine-pointer 85 does not overwrite coarse 70 recognition',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'default-85-coarse-70',
+      expectedBaseLayout: 'unknown',
+      label: 'default 85 with a coarse 70 override is not current-compatible',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'fine-only-85',
+      expectedBaseLayout: 'unknown',
+      label: 'a fine-only rule cannot establish coarse 85 layout',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'fine-nested-coarse',
+      expectedBaseLayout: 'unknown',
+      label: 'a coarse rule nested inside fine remains unknown',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'coarse-nested-fine',
+      expectedBaseLayout: 'unknown',
+      label: 'a fine rule nested inside coarse remains unknown',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'conditional-coarse-viewport',
+      expectedBaseLayout: 'unknown',
+      label:
+        'an unsatisfied viewport plus coarse declaration is not current-compatible',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'conditional-supports',
+      expectedBaseLayout: 'unknown',
+      label:
+        'an additional supports condition blocks unsupported layout claims',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'conditional-container',
+      expectedBaseLayout: 'unknown',
+      label:
+        'an additional container condition blocks unsupported layout claims',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'conditional-layer',
+      expectedBaseLayout: 'unknown',
+      label: 'an additional layer blocks unsupported layout claims',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'nested-viewport',
+      expectedBaseLayout: 'unknown',
+      label: 'an outer viewport condition cannot expose a nested coarse width',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'unrelated-selector',
+      expectedBaseLayout: 'unknown',
+      label: 'another selector or property cannot establish sidebar width',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'coarse-grouped-selector',
+      expectedBaseLayout: 'unknown',
+      label: 'grouped coarse selectors cannot hide a later legacy width',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'root-grouped-selector',
+      expectedBaseLayout: 'unknown',
+      label: 'grouped root selectors cannot hide a legacy width',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'multiline-grouped-selector',
+      expectedBaseLayout: 'unknown',
+      label: 'multiline grouped coarse selectors cannot hide a legacy width',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      inlinePin: true,
+      layoutVariant: 'sidebar-nested-media',
+      expectedBaseLayout: 'unknown',
+      label: 'a media block nested inside a sidebar rule remains unknown',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'compact-mixed-widths',
+      expectedBaseLayout: 'unknown',
+      label: 'separate widths in a compact coarse block must both be read',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      layoutVariant: 'compact-fine',
+      expectedBaseLayout: 'unknown',
+      label: 'compact fine media cannot establish current coarse selection',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      usesRealFixture: true,
+      layoutVariant: 'compact-coarse',
+      label: 'a complete single-line coarse rule remains selectable',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      usesRealFixture: true,
+      inlinePin: true,
+      layoutVariant: 'legacy-unrelated-media',
+      expectedBaseLayout: 0,
+      label: 'unrelated media does not erase a known root legacy width',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasBaseFixture: false,
+      hasProductionDelta: true,
+      usesRealFixture: true,
+      legacyLayout: true,
+      label: 'a production delta blocks all staging on a legacy base',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      execChange: 'modify',
+      label: 'a modified exec scenario preserves the coupled base inputs',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      execChange: 'delete',
+      label: 'a deleted exec scenario preserves the coupled base inputs',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasBaseFixture: false,
+      usesRealFixture: true,
+      hasProductionDelta: true,
+      label:
+        'a missing mobile spec is not injected when production code also changes',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionItems: null,
+      expectedBaseLayout: 'unknown',
+      label:
+        'a missing inline-action declaration cannot establish current compatibility',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      inlineActionItems: " ['pin', 'delete'];",
+      expectedBaseLayout: 'unknown',
+      label:
+        'an unrecognized inline-action list is not treated as no inline pin',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      baseHasCurrentContract: true,
+      scenarioHasBaseProtocol: false,
+      singleSpecChange: true,
+      label: 'copying a protocol-unaware head spec does not make it compatible',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      usesRealFixture: true,
+      layoutVariant: 'compact',
+      label:
+        'equivalent compact current-width syntax preserves current layout detection',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      usesRealFixture: true,
+      layoutVariant: 'unknown',
+      label:
+        'an unknown base layout opts out of the incompatible before scenario',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      layoutVariant: 'comment-only',
+      label:
+        'a commented current-width example cannot establish current layout',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      inlinePin: true,
+      label:
+        'ambiguous width and legacy inline Pin preserves the base fixture as unknown',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      usesRealFixture: true,
+      layoutVariant: 'mixed-widths',
+      inlinePin: true,
+      label:
+        'both current and historical widths with inline Pin remain unknown',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      usesRealFixture: true,
+      legacyLayout: true,
+      layoutVariant: 'short-legacy',
+      label: 'the historical 0.7 shorthand keeps its legacy layout and fixture',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      hasBaseFixture: false,
+      usesRealFixture: true,
+      layoutVariant: 'unknown',
+      label:
+        'an injected scenario on an unknown base keeps its skip guard and stays excluded from before',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      usesRealFixture: true,
+      directoryTarget: true,
+      label:
+        'a directory-shaped scenario target fails without a misplaced temporary file',
+    });
+    // The failure injector uses a POSIX file-size limit.
+    if (process.platform !== 'win32') {
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        hasBaseFixture: false,
+        usesRealFixture: true,
+        danglingSymlinkTarget: true,
+        label:
+          'a dangling-symlink scenario target fails without replacing the link',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        copyFails: true,
+        label: 'a partial copy preserves the original base fixture',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        singleSpecChange: true,
+        copyFails: true,
+        label:
+          'a failed corrected-spec backport preserves the original base content',
+      });
+      runStaging({
+        hasActionSheet: false,
+        hasTouchHook: false,
+        hasProductionDelta: false,
+        hasBaseFixture: false,
+        usesRealFixture: true,
+        legacyLayout: true,
+        copyFails: true,
+        label: 'a failed injection does not leave a partial base scenario',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        hasBaseFixture: false,
+        compareFailure: 'e2e',
+        label:
+          'an e2e comparison error preserves the base without injecting head files',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        e2eSupportChange: true,
+        supportedDependencyOnly: true,
+        compareFailure: 'e2e-status',
+        label:
+          'a name-status comparison failure also preserves the base inputs',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        hasBaseFixture: false,
+        usesRealFixture: true,
+        copyFailureTarget: 'cp',
+        label:
+          'a failed final density-helper copy rolls back the injected group',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        hasBaseFixture: false,
+        usesRealFixture: true,
+        copyFailureTarget: 'mv',
+        label: 'a failed final density-helper rename also rolls back the group',
+      });
+      runStaging({
+        hasActionSheet: true,
+        hasTouchHook: true,
+        hasProductionDelta: false,
+        compareFailure: 'repo',
+        label: 'a runtime comparison error preserves the base and its warning',
+      });
     }
     // Both passes write to FIXED paths under runner.temp, which on the
     // persistent fleet outlives the job. Derive the dir set from the captures'
@@ -2131,7 +3909,8 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
     const reviewJob = String(reviewDoc.jobs['review-pr']['runs-on']);
     const triageAuth = String(triageDoc.jobs.authorize['runs-on']);
 
-    // Write-verified fork pull_request_target reaches ECS on all three gates.
+    // Write verification admits fork requests to authorization, but their
+    // review still runs on a GitHub-hosted runner.
     assert.deepEqual(
       evalRunsOn(reviewAuth, {
         ecsDisabled: false,
@@ -2148,7 +3927,7 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
         sameRepo: false,
         verifiedWrite: true,
       }),
-      REVIEW_LABELS,
+      HOSTED_LABELS,
     );
     assert.deepEqual(
       evalRunsOn(triageAuth, {
@@ -2173,7 +3952,7 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
       );
     }
 
-    // Review/comment triggers on fork PRs reach ECS on review authorize + review-pr.
+    // Authorization can use ECS for these events regardless of the PR head.
     for (const eventName of [
       'issue_comment',
       'pull_request_review',
@@ -2197,8 +3976,18 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
           sameRepo: false,
           verifiedWrite: false,
         }),
+        HOSTED_LABELS,
+        `review-pr must isolate fork heads on ${eventName}`,
+      );
+      assert.deepEqual(
+        evalRunsOn(reviewJob, {
+          ecsDisabled: false,
+          eventName,
+          sameRepo: true,
+          verifiedWrite: false,
+        }),
         REVIEW_LABELS,
-        `review-pr must route ${eventName} to ecs-review`,
+        `review-pr must route same-repository heads to ecs-review on ${eventName}`,
       );
       assert.deepEqual(
         evalRunsOn(reviewAuth, {

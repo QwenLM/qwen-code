@@ -246,7 +246,7 @@ export class AcpAppFramework extends AppFramework {
       create: async () => {
         const registry = new AppPluginRegistry(this.createAppPlugins(), {
           signal: this.signal,
-          mode: 'headless',
+          mode: 'acp',
           localSession: this.isLocalSession(),
           getLaunchSetting: (section) =>
             (

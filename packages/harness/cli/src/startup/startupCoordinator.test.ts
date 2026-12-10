@@ -16,7 +16,7 @@ import {
   startDeferredStartupCleanup,
 } from '../utils/deferredStartupTasks.js';
 import {
-  runAfterAuthAttemptStartup,
+  flushStartupMetrics,
   runAfterConfigInitializedStartup,
 } from '../core/startupLifecycle.js';
 
@@ -30,7 +30,7 @@ vi.mock('../utils/deferredStartupTasks.js', () => ({
 }));
 
 vi.mock('../core/startupLifecycle.js', () => ({
-  runAfterAuthAttemptStartup: vi.fn(async () => {}),
+  flushStartupMetrics: vi.fn(async () => true),
   runAfterConfigInitializedStartup: vi.fn(async () => true),
 }));
 
@@ -40,6 +40,7 @@ describe('StartupCoordinator', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(flushStartupMetrics).mockResolvedValue(true);
     vi.mocked(runAfterConfigInitializedStartup).mockResolvedValue(true);
   });
 
@@ -115,17 +116,6 @@ describe('StartupCoordinator', () => {
     expect(cancelDeferredStartupCleanup).toHaveBeenCalledWith(settings);
   });
 
-  it('delegates auth-attempt lifecycle work', async () => {
-    const coordinator = new StartupCoordinator(
-      buildStartupPolicy({ kind: 'headless' }),
-      settings,
-    );
-
-    await coordinator.runAfterAuthAttemptStartup(config);
-
-    expect(runAfterAuthAttemptStartup).toHaveBeenCalledWith(config);
-  });
-
   it('delegates config-initialized lifecycle work', async () => {
     const coordinator = new StartupCoordinator(
       buildStartupPolicy({ kind: 'headless' }),
@@ -137,5 +127,16 @@ describe('StartupCoordinator', () => {
     ).resolves.toBe(true);
 
     expect(runAfterConfigInitializedStartup).toHaveBeenCalledWith(config);
+  });
+
+  it('delegates metrics flush separately', async () => {
+    const coordinator = new StartupCoordinator(
+      buildStartupPolicy({ kind: 'headless' }),
+      settings,
+    );
+
+    await expect(coordinator.flushStartupMetrics(config)).resolves.toBe(true);
+
+    expect(flushStartupMetrics).toHaveBeenCalledWith(config, undefined);
   });
 });

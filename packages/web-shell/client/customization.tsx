@@ -585,6 +585,7 @@ export interface WebShellAtItem {
 
 export type WebShellBuiltinAtProviderId =
   | 'files'
+  | 'sessions'
   | 'extensions'
   | 'mcp-resources';
 
@@ -635,6 +636,8 @@ export interface WebShellAtProvider {
 }
 
 export interface WebShellComposerApi {
+  /** Prepare this composer's session without submitting a prompt. */
+  ensureSession?(): Promise<string>;
   focus?(): void;
   insertText(text: string, options?: WebShellComposerTextOptions): void;
   setText(text: string): void;

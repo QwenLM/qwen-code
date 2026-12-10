@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.api.ManagedSessionStoreController;
 import com.alibaba.qwen.code.managedagent.contracts.session.UserMessagePolicy;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Command;
@@ -14,11 +15,18 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestContext;
+import org.springframework.test.context.TestExecutionListeners;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.support.AbstractTestExecutionListener;
+import org.springframework.test.context.support.DirtiesContextTestExecutionListener;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -31,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -41,18 +50,43 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-@SpringBootTest(properties = {
-        "spring.datasource.url=${mysql.url}",
-        "spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver",
-        "spring.datasource.username=${mysql.user}",
-        "spring.datasource.password=${mysql.password:}",
-        "qwen.managed-agent.harness.enabled=false"
-})
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@TestExecutionListeners(listeners = ManagedUserMessageMySqlIT.OwnedDatabaseCleanup.class,
+        mergeMode = TestExecutionListeners.MergeMode.MERGE_WITH_DEFAULTS)
 class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
+    private static IsolatedManagedSchemaMySqlTestDatabase database;
+
+    @DynamicPropertySource
+    static void nativeDatabase(DynamicPropertyRegistry registry) {
+        // Other cached Spring contexts also run the global queue sweep.
+        database = new IsolatedManagedSchemaMySqlTestDatabase();
+        var source = (DriverManagerDataSource) database.source();
+        registry.add("spring.datasource.url", source::getUrl);
+        registry.add("spring.datasource.username", source::getUsername);
+        registry.add("spring.datasource.password", source::getPassword);
+        registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
+    }
+
+    static class OwnedDatabaseCleanup extends AbstractTestExecutionListener {
+        @Override
+        public int getOrder() {
+            // After-class listeners run in reverse order: stop Spring before dropping its database.
+            return DirtiesContextTestExecutionListener.ORDER - 1;
+        }
+
+        @Override
+        public void afterTestClass(TestContext testContext) {
+            if (database != null) {
+                database.close();
+            }
+        }
+    }
+
     // Only the explicit sweep may retire these committed concurrency fixtures.
     @MockitoBean
     private UserMessageDispatcher dispatcher;
@@ -221,6 +255,60 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
                     .extracting(Message::state).isEqualTo("claimed"));
             assertThat(MySqlLockProbe.innodbDeadlocks(mysqlJdbc) - deadlocks).as("InnoDB deadlocks").isZero();
         } finally {
+            transactions.executeWithoutResult(transaction -> {
+                for (String table : List.of("ma_user_message_command", "ma_user_message", "ma_user_message_queue",
+                        "ma_turn", "ma_session")) {
+                    mysqlJdbc.update("DELETE FROM " + table + " WHERE tenant_id = ?", tenant);
+                }
+            });
+        }
+    }
+
+    @Test
+    void submitDuringAnEmptyClaimWaitsForItAndIsClaimedNext() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        var transactions = new TransactionTemplate(new DataSourceTransactionManager(mysqlJdbc.getDataSource()));
+        transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        transactions.executeWithoutResult(transaction -> {
+            mysqlJdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified)"
+                    + " VALUES (?, 'racing', 'agent', 'ACTIVE', 0, 0)", tenant);
+            mysqlJdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
+                    + " gmt_create, gmt_modified) VALUES (?, 'racing', 'turn', 'prompt', '[]', ?, 'RUNNING', 1, 1)",
+                    tenant, "sha256:" + "0".repeat(64));
+        });
+        var policy = mock(UserMessagePolicy.class);
+        when(policy.supportsUserMessageQueue()).thenReturn(true);
+        when(policy.userMessageInput(anyList())).thenReturn(List.of(Map.of("type", "text", "text", "queued")));
+        var store = VerificationFixtures.configure(
+                new JdbcManagedUserMessageStore(mysqlJdbc, new ObjectMapper(), new RequestDigests(), policy));
+        var claimed = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            Future<List<Message>> claim = executor.submit(() -> inTransactionOf(ManagedSessionStoreController.class,
+                    "claimUserMessages", () -> {
+                        List<Message> result = store.claim(tenant, "racing", "prompt", false);
+                        claimed.countDown();
+                        try {
+                            release.await(30, TimeUnit.SECONDS);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return result;
+                    }));
+            assertThat(claimed.await(30, TimeUnit.SECONDS)).isTrue();
+            Future<?> submit = executor.submit(() -> inTransactionOf(JdbcManagedUserMessageStore.class, "command",
+                    () -> store.command(tenant, "actor", "racing", "submit",
+                            new Command("submit", null, null, List.of(new InputBlock("input_text", "queued"))))));
+            assertThatThrownBy(() -> submit.get(500, TimeUnit.MILLISECONDS))
+                    .as("the submit waits for the claim's Session row").isInstanceOf(TimeoutException.class);
+            release.countDown();
+            assertThat(claim.get(30, TimeUnit.SECONDS)).isEmpty();
+            submit.get(30, TimeUnit.SECONDS);
+            assertThat(executor.submit(() -> inTransactionOf(ManagedSessionStoreController.class, "claimUserMessages",
+                    () -> store.claim(tenant, "racing", "prompt", false))).get(30, TimeUnit.SECONDS)).singleElement()
+                    .extracting(Message::state).isEqualTo("claimed");
+        } finally {
+            release.countDown();
             transactions.executeWithoutResult(transaction -> {
                 for (String table : List.of("ma_user_message_command", "ma_user_message", "ma_user_message_queue",
                         "ma_turn", "ma_session")) {

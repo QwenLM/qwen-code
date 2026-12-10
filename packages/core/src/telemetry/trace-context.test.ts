@@ -13,6 +13,7 @@ import {
   getSessionRootTraceContext,
   getTraceContext,
   formatTraceparent,
+  getInternalTracePropagationHeaders,
   setShellTracePropagation,
   isShellTracePropagationEnabled,
   ZERO_TRACE_ID,
@@ -228,6 +229,46 @@ describe('trace-context', () => {
 
       setShellTracePropagation(false);
       expect(isShellTracePropagationEnabled()).toBe(false);
+    });
+  });
+
+  describe('getInternalTracePropagationHeaders', () => {
+    it('returns empty headers when no active span exists', () => {
+      vi.mocked(trace.getActiveSpan).mockReturnValue(undefined);
+      expect(getInternalTracePropagationHeaders()).toEqual({});
+    });
+
+    it('returns empty headers for an invalid NOOP span', () => {
+      vi.mocked(trace.getActiveSpan).mockReturnValue(
+        mockSpan(ZERO_TRACE_ID, 'bbbbbbbbbbbbbbbb', 0),
+      );
+      expect(getInternalTracePropagationHeaders()).toEqual({});
+    });
+
+    it('formats traceparent and optional tracestate from the active span', () => {
+      vi.mocked(trace.getActiveSpan).mockReturnValue({
+        spanContext: () => ({
+          traceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          spanId: 'bbbbbbbbbbbbbbbb',
+          traceFlags: 1,
+          traceState: { serialize: () => 'vendor=1,foo=bar' },
+        }),
+      } as unknown as Span);
+
+      expect(getInternalTracePropagationHeaders()).toEqual({
+        traceparent: '00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01',
+        tracestate: 'vendor=1,foo=bar',
+      });
+    });
+
+    it('omits tracestate when active span has none', () => {
+      vi.mocked(trace.getActiveSpan).mockReturnValue(
+        mockSpan('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbb', 1),
+      );
+
+      expect(getInternalTracePropagationHeaders()).toEqual({
+        traceparent: '00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01',
+      });
     });
   });
 });

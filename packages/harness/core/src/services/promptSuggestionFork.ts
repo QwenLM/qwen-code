@@ -91,6 +91,9 @@ function hasCompleteToolHistory(snapshot: CacheSafeQuerySnapshot): boolean {
   return pending.size === 0;
 }
 
+const FORK_NO_TOOLS_CONSTRAINT =
+  'Do not call any tools; output plain text only.';
+
 export async function generateForkSuggestion(
   source: PromptSuggestionForkSource,
   prompt: string,
@@ -98,7 +101,7 @@ export async function generateForkSuggestion(
   policy: GetModelPolicyResult | undefined,
   signal: AbortSignal,
   outputTokens: number,
-  _promptMode: PromptSuggestionMode,
+  promptMode: PromptSuggestionMode,
 ): Promise<string | null> {
   const { config, snapshot } = source;
   const parent = snapshot.modelResolution;
@@ -133,6 +136,7 @@ export async function generateForkSuggestion(
     resolution.config.context.maxOutputTokens > outputTokens
   )
     return null;
+
   const result = await runForkedAgent({
     mode: 'singleRequest',
     querySource: 'prompt_suggestion',
@@ -142,14 +146,13 @@ export async function generateForkSuggestion(
       ...snapshot,
       completedTurn: {
         ...turn,
-        businessInfo: {
-          ...(turn.businessInfo ?? parentBusinessInfo),
-          type: 'prompt_suggestion',
-        },
+        // 复用父回合的计费归因，使建议请求的用量并入父回合。
+        businessInfo: turn.businessInfo ?? parentBusinessInfo,
         customContext: turn.customContext ?? source.customContext,
       },
     },
-    prompt,
+    // Fork 复用父工具声明以对齐缓存前缀且不传 toolChoice: 'none'，在末条 user 提示词末尾显式禁止调工具。
+    prompt: `${prompt}\n\n${FORK_NO_TOOLS_CONSTRAINT}`,
     policyLabels: policy?.labels,
     signal,
   });
