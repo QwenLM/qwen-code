@@ -682,6 +682,21 @@ describe('session-scan split audit', () => {
     }
   });
 
+  it('requires exactly one baseline, so neither flag silently wins', () => {
+    const script = path.join(repoRoot, 'scripts/session-scan-split-audit.mjs');
+    const opts = { cwd: repoRoot, encoding: 'utf8' };
+    const none = spawnSync(process.execPath, [script], opts);
+    expect(none.status).not.toBe(0);
+    expect(none.stderr).toContain('--monolith <git-rev> or --monolith-dir');
+    const both = spawnSync(
+      process.execPath,
+      [script, '--monolith', 'HEAD', '--monolith-dir', os.tmpdir()],
+      opts,
+    );
+    expect(both.status).not.toBe(0);
+    expect(both.stderr).toContain('mutually exclusive');
+  });
+
   it('prints every finding, not a truncated prefix', () => {
     const lines = headJson();
     expect(lines.length).toBeGreaterThan(400);
