@@ -6863,13 +6863,25 @@ export function App({
       setArchivedSideTaskCatalog({ items: [], loaded: false });
       return;
     }
-    if (!artifactPanelOpen) return;
+    const hasSavedSideTaskTabs =
+      panelStateKey &&
+      artifactPanelPersistedStatesRef.current[panelStateKey]?.tabs.some(
+        (tab) => tab.kind === 'side_task',
+      );
+    if (
+      !artifactPanelOpen &&
+      !(sideTaskRestoreAvailable && hasSavedSideTaskTabs)
+    ) {
+      return;
+    }
     const requestGeneration = ++sideTaskCatalogRequestGenerationRef.current;
-    setSideTaskCatalog((catalog) =>
-      catalog.parentSessionId === parentSessionId
-        ? { ...catalog, loaded: false }
-        : { parentSessionId, items: [], loaded: false },
-    );
+    if (artifactPanelOpen) {
+      setSideTaskCatalog((catalog) =>
+        catalog.parentSessionId === parentSessionId
+          ? { ...catalog, loaded: false }
+          : { parentSessionId, items: [], loaded: false },
+      );
+    }
     setArchivedSideTaskCatalog((catalog) =>
       catalog.parentSessionId === parentSessionId
         ? { ...catalog, loaded: !sideTaskRestoreAvailable }
@@ -6893,7 +6905,10 @@ export function App({
       workspaceCwd: session.workspaceCwd || workspaceCwd,
       updatedAt: session.updatedAt || session.createdAt,
     });
-    const loadSideTasks = (archiveState: 'active' | 'archived') =>
+    const loadSideTasks = (
+      archiveState: 'active' | 'archived',
+      cursor?: string,
+    ) =>
       loadSessionCatalogOnce(
         workspace.client,
         {
@@ -6902,57 +6917,77 @@ export function App({
           options: {
             pageSize: SESSION_LIST_PAGE_SIZE,
             archiveState,
+            ...(cursor === undefined ? {} : { cursor }),
             sourceType: WEB_SHELL_SIDE_TASK_SOURCE_TYPE,
             sourceId: parentSessionId,
           },
         },
         { fresh: true },
       );
-    void loadSideTasks('active')
-      .then((page) => {
-        if (!requestIsCurrent()) return;
-        const listedItems = page.sessions.map((session) => ({
-          ...toSideTaskListItem(session),
-          archivable: canArchiveSideTaskSummary(session),
-        }));
-        for (const item of listedItems) {
-          optimisticSideTaskIdsRef.current.delete(item.sessionId);
-        }
-        setSideTaskCatalog((catalog) =>
-          mergeSideTaskCatalog(
-            catalog,
-            parentSessionId,
-            listedItems,
-            optimisticSideTaskIdsRef.current,
-          ),
-        );
-      })
-      .catch(() => {
-        if (!requestIsCurrent()) return;
-        setSideTaskCatalog((catalog) =>
-          catalog.parentSessionId === parentSessionId
-            ? { ...catalog, loaded: true }
-            : catalog,
-        );
-      });
-    if (sideTaskRestoreAvailable) {
-      void loadSideTasks('archived')
+    if (artifactPanelOpen) {
+      void loadSideTasks('active')
         .then((page) => {
           if (!requestIsCurrent()) return;
-          setArchivedSideTaskCatalog({
-            parentSessionId,
-            loaded: true,
-            items: page.sessions.map(toSideTaskListItem),
-          });
+          const listedItems = page.sessions.map((session) => ({
+            ...toSideTaskListItem(session),
+            archivable: canArchiveSideTaskSummary(session),
+          }));
+          for (const item of listedItems) {
+            optimisticSideTaskIdsRef.current.delete(item.sessionId);
+          }
+          setSideTaskCatalog((catalog) =>
+            mergeSideTaskCatalog(
+              catalog,
+              parentSessionId,
+              listedItems,
+              optimisticSideTaskIdsRef.current,
+            ),
+          );
         })
         .catch(() => {
           if (!requestIsCurrent()) return;
-          setArchivedSideTaskCatalog((catalog) =>
+          setSideTaskCatalog((catalog) =>
             catalog.parentSessionId === parentSessionId
               ? { ...catalog, loaded: true }
               : catalog,
           );
         });
+    }
+    if (sideTaskRestoreAvailable) {
+      const loadArchivedSideTasks = async () => {
+        const items = new Map<string, SideTaskListItem>();
+        const seenCursors = new Set<string>();
+        let cursor: string | undefined;
+        while (true) {
+          const page = await loadSideTasks('archived', cursor).catch(
+            (error: unknown) => {
+              if (cursor === undefined) throw error;
+              return undefined;
+            },
+          );
+          if (!requestIsCurrent()) return;
+          if (!page) break;
+          for (const session of page.sessions) {
+            items.set(session.sessionId, toSideTaskListItem(session));
+          }
+          cursor = page.nextCursor;
+          if (!cursor || seenCursors.has(cursor)) break;
+          seenCursors.add(cursor);
+        }
+        setArchivedSideTaskCatalog({
+          parentSessionId,
+          loaded: true,
+          items: [...items.values()],
+        });
+      };
+      void loadArchivedSideTasks().catch(() => {
+        if (!requestIsCurrent()) return;
+        setArchivedSideTaskCatalog((catalog) =>
+          catalog.parentSessionId === parentSessionId
+            ? { ...catalog, loaded: true }
+            : catalog,
+        );
+      });
     }
     return () => {
       cancelled = true;
@@ -6961,6 +6996,7 @@ export function App({
     connection.sessionId,
     connection.workspaceCwd,
     artifactPanelOpen,
+    panelStateKey,
     sideTaskCatalogRefreshNonce,
     sideTaskRestoreAvailable,
     sideTasksAvailable,
@@ -9729,19 +9765,6 @@ export function App({
     },
     [closeArtifactPanelTabs],
   );
-  useEffect(() => {
-    if (
-      archivedSideTaskCatalog.parentSessionId !== connection.sessionId ||
-      archivedSideTaskCatalog.items.length === 0
-    ) {
-      return;
-    }
-    // The daemon can confirm an archive that happened in another client.
-    removeSideTaskTabs(
-      new Set(archivedSideTaskCatalog.items.map((task) => task.sessionId)),
-    );
-  }, [archivedSideTaskCatalog, connection.sessionId, removeSideTaskTabs]);
-
   const closeUsageTabs = useCallback(
     (sessionIds?: readonly string[], paneOnly = false) => {
       const sessions = sessionIds ? new Set(sessionIds) : undefined;
@@ -14481,6 +14504,29 @@ export function App({
       writeStoredDetailsChildren(DETAILS_CHILDREN_STORAGE_KEY, next);
     }
   }, []);
+  const {
+    items: confirmedArchivedSideTasks,
+    parentSessionId: archivedParentId,
+  } = archivedSideTaskCatalog;
+  useEffect(() => {
+    if (
+      archivedParentId !== connection.sessionId ||
+      confirmedArchivedSideTasks.length === 0
+    ) {
+      return;
+    }
+    const archivedIds = new Set(
+      confirmedArchivedSideTasks.map((task) => task.sessionId),
+    );
+    removeSideTaskTabs(archivedIds);
+    forgetDetailsChildren(archivedIds);
+  }, [
+    archivedParentId,
+    confirmedArchivedSideTasks,
+    connection.sessionId,
+    forgetDetailsChildren,
+    removeSideTaskTabs,
+  ]);
   const archiveSideTasks = useCallback(
     async (sideTasks: readonly SideTaskListItem[]) => {
       if (!sideTaskArchiveAvailable) return;

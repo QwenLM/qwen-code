@@ -8256,6 +8256,82 @@ describe('task activity key', () => {
     expect(testState.latestArtifactPanelProps?.tabs).toEqual([]);
   });
 
+  it.each(['open', 'closed', 'reopened'] as const)(
+    'cleans a saved side-task tab from a later archive page with the panel %s',
+    async (panel) => {
+      mockConnection.capabilities.features = [
+        'session_side_task',
+        'session_archive',
+      ];
+      const tab = {
+        id: 'side-task:old',
+        kind: 'side_task',
+        title: 'Old side task',
+        sessionId: 'old-side-session',
+        parentSessionId: 'session-1',
+        workspaceCwd: '/tmp/project',
+      };
+      const storageKey = 'qwen-code-web-shell-right-panel-state';
+      const sessionKey = '/tmp/project\0session-1';
+      window.localStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          [sessionKey]: {
+            open: panel !== 'closed',
+            activeTabId: tab.id,
+            tabs: [tab],
+          },
+        }),
+      );
+      let archived = panel !== 'reopened';
+      mockWorkspace.client.listWorkspaceSessionsPage = vi.fn(
+        async (
+          _cwd: string,
+          options?: { archiveState?: string; cursor?: string },
+        ) => {
+          if (options?.archiveState !== 'archived') {
+            return { sessions: archived ? [] : [tab] };
+          }
+          if (!archived) return { sessions: [] };
+          return options.cursor === 'next'
+            ? { sessions: [tab] }
+            : {
+                sessions: [{ ...tab, sessionId: 'other-archived' }],
+                nextCursor: 'next',
+              };
+        },
+      );
+      const savedTabs = () =>
+        JSON.parse(window.localStorage.getItem(storageKey) ?? '{}')[sessionKey]
+          ?.tabs ?? [];
+
+      const { container } = renderApp();
+      await flush();
+      if (panel === 'reopened') {
+        expect(savedTabs()).toEqual([expect.objectContaining({ id: tab.id })]);
+        const togglePanel = () => {
+          const toggle = container.querySelector<HTMLButtonElement>(
+            'button[aria-label="Toggle right panel"]',
+          );
+          expect(toggle).not.toBeNull();
+          act(() => toggle!.click());
+        };
+        togglePanel();
+        await flush();
+        archived = true;
+        togglePanel();
+      }
+      await flush();
+      expect(
+        mockWorkspace.client.listWorkspaceSessionsPage,
+      ).toHaveBeenCalledWith(
+        '/tmp/project',
+        expect.objectContaining({ archiveState: 'archived', cursor: 'next' }),
+      );
+      expect(savedTabs()).toEqual([]);
+    },
+  );
+
   it('shows an error when a restored attachment cannot be read', async () => {
     mockSessionActions.readAttachment.mockRejectedValueOnce(
       new Error('attachment gone'),
