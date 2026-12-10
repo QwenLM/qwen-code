@@ -125,23 +125,88 @@ export function sessionScanProductionSource(content, relPath) {
     );
   }
   // Truncating at the marker only excludes tests if the module really is the
-  // trailing item. Anything else at column 0 after it would be production code
-  // silently dropped from the digest, so refuse the layout instead.
-  const topLevel = tail.filter((l) => l !== '' && !/^\s/.test(l));
-  if (
-    topLevel.length !== 2 ||
-    !/^(pub(\([^)]*\))? )?mod\s/.test(topLevel[0]) ||
-    topLevel[1] !== '}'
-  ) {
+  // trailing item. Column-0 lines are not a proxy for that: Rust is
+  // whitespace-insensitive, so an indented `fn backdoor()` after an indented
+  // module close would slip through and never enter the digest. Find the
+  // module's true closing brace instead, and require the rest to be blank.
+  const tailText = tail.join('\n');
+  const open = tailText.indexOf('{');
+  if (open < 0) {
     throw new Error(
-      `${relPath}: #[cfg(test)] module must be the trailing item; found ${topLevel.length} top-level lines after it`,
+      `${relPath}: #[cfg(test)] module must open a brace on its declaration line`,
     );
   }
-  const lastNonEmpty = [...tail].reverse().find((l) => l.trim() !== '');
-  if (lastNonEmpty !== '}') {
-    throw new Error(`${relPath}: #[cfg(test)] module must close the file`);
+  const close = findModuleClose(tailText, open, relPath);
+  if (tailText.slice(close + 1).trim() !== '') {
+    throw new Error(
+      `${relPath}: #[cfg(test)] module must be the trailing item; found code after its closing brace`,
+    );
   }
   return Buffer.from(lines.slice(0, at).join('\n'), 'utf8');
+}
+
+// Brace matching over Rust source, skipping comments, strings, raw strings and
+// char literals so a fixture's braces cannot close the module early. Anything
+// it cannot delimit confidently throws rather than guessing.
+function findModuleClose(text, open, relPath) {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    const c = text[i];
+    const two = text.slice(i, i + 2);
+    if (two === '//') {
+      const nl = text.indexOf('\n', i);
+      i = nl < 0 ? text.length : nl;
+      continue;
+    }
+    if (two === '/*') {
+      let d = 1;
+      i += 2;
+      while (i < text.length && d > 0) {
+        if (text.slice(i, i + 2) === '/*') {
+          d++;
+          i += 2;
+        } else if (text.slice(i, i + 2) === '*/') {
+          d--;
+          i += 2;
+        } else i++;
+      }
+      if (d !== 0) throw new Error(`${relPath}: unterminated block comment`);
+      i--;
+      continue;
+    }
+    const raw = /^(b?r)(#*)"/.exec(text.slice(i, i + 64));
+    if (raw && (i === 0 || !/[A-Za-z0-9_]/.test(text[i - 1]))) {
+      const fence = `"${raw[2]}`;
+      const end = text.indexOf(fence, i + raw[0].length);
+      if (end < 0) throw new Error(`${relPath}: unterminated raw string`);
+      i = end + fence.length - 1;
+      continue;
+    }
+    if (c === '"') {
+      i++;
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === '\\') i++;
+        i++;
+      }
+      if (i >= text.length) throw new Error(`${relPath}: unterminated string`);
+      continue;
+    }
+    if (c === "'") {
+      // Char literal vs lifetime: only a closed short literal is skipped.
+      const lit = /^'(\\.|[^\\'])'/.exec(text.slice(i, i + 12));
+      if (lit) {
+        i += lit[0].length - 1;
+        continue;
+      }
+      continue;
+    }
+    if (c === '{') depth++;
+    else if (c === '}') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  throw new Error(`${relPath}: #[cfg(test)] module is not closed`);
 }
 
 export function computeSessionScanSourceSha256(

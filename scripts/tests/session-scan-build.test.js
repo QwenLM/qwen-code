@@ -450,6 +450,42 @@ describe('session-scan Cargo source tree digest', () => {
         'pub fn f() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n#[cfg(other)]\nmod u {}\n',
       ),
     ).toThrow(/must be the trailing item/);
+    // Rust is whitespace-insensitive: an indented production item after an
+    // indented module close is still top level, so counting column-0 lines
+    // cannot decide whether the module is last.
+    expect(
+      mk(
+        'pub fn f() {}\n#[cfg(test)]\nmod tests {\n #[test]\n fn t() {}\n }\n fn backdoor() {\n     let _ = 1;\n}\n',
+      ),
+    ).toThrow(/must be the trailing item/);
+  });
+
+  it('does not let fixture braces or comments close the test module early', () => {
+    const mk = (body) => {
+      const d = createTempCrate({
+        'Cargo.toml': 'm',
+        'Cargo.lock': 'l',
+        'src/main.rs': 'mod a;\nfn main() {}\n',
+        'src/a.rs': `pub fn f() {}\n#[cfg(test)]\nmod tests {\n${body}\n}\n`,
+      });
+      return computeSessionScanSourceSha256(d);
+    };
+    const plain = mk('    fn t() {}');
+    for (const body of [
+      '    fn t() { let _ = br#"{{{ "#; }',
+      // A quote inside a raw string: without the raw-string skip the plain
+      // string handler pairs it wrongly and the module never closes.
+      '    fn t() { let _ = r#"a " b { "#; }',
+      '    fn t() { let _ = r#"x " "#; }',
+      '    fn t() { let _ = r#"" }"#; }',
+      '    fn t() { let _ = r#"}}}}"#; }',
+      '    fn t() { let _ = "}}}"; }',
+      '    // }}}}\n    fn t() {}',
+      '    /* }}}} */\n    fn t() {}',
+      "    fn t() { let _ = '{'; }",
+    ]) {
+      expect(mk(body), body).toBe(plain);
+    }
   });
 
   it('removes the temporary cargo target directory and propagates exit code when cargo build fails', () => {
