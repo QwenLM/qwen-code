@@ -66,6 +66,24 @@ import {
   getLatestUserBlock,
   getLatestUserBlockId,
 } from './utils/userBlocks';
+import {
+  DRAFT_PANEL_KEY_PREFIX,
+  EXPLANATION_TAB_ID_PREFIX,
+  MAX_ARTIFACT_PANEL_SESSION_STATES,
+  RIGHT_PANEL_STATE_STORAGE_KEY,
+  getEvictedArtifactPanelStateKeys,
+  mergePersistedArtifactPanelTabs,
+  normalizePersistedExplanationTab,
+  readStoredArtifactPanelStates,
+  serializeArtifactPanelTabs,
+  writeStoredArtifactPanelStates,
+  findReviewChangesByToolCallIds,
+  getScheduledTaskRestoreReference,
+} from './utils/artifact-panel-persistence';
+import type {
+  PersistedArtifactPanelTab,
+  ScheduledTaskRestoreReference,
+} from './utils/artifact-panel-persistence';
 import { useFollowupTranscriptTail } from './components/FollowupSuggestions';
 import {
   createRef,
@@ -2201,24 +2219,6 @@ type MainView =
 
 const CHAT_WIDTH_STORAGE_KEY = 'qwen-code-web-shell-chat-width';
 const CHAT_SHELL_HORIZONTAL_PADDING = 40;
-import {
-  DRAFT_PANEL_KEY_PREFIX,
-  EXPLANATION_TAB_ID_PREFIX,
-  MAX_ARTIFACT_PANEL_SESSION_STATES,
-  RIGHT_PANEL_STATE_STORAGE_KEY,
-  getEvictedArtifactPanelStateKeys,
-  mergePersistedArtifactPanelTabs,
-  normalizePersistedExplanationTab,
-  readStoredArtifactPanelStates,
-  serializeArtifactPanelTabs,
-  writeStoredArtifactPanelStates,
-  findReviewChangesByToolCallIds,
-  getScheduledTaskRestoreReference,
-} from './utils/artifact-panel-persistence';
-import type {
-  PersistedArtifactPanelTab,
-  ScheduledTaskRestoreReference,
-} from './utils/artifact-panel-persistence';
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'qwen-code-web-shell-sidebar-collapsed';
 const ENVIRONMENT_PANEL_OPEN_STORAGE_KEY =
   'qwen-code-web-shell-environment-panel-open';

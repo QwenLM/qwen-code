@@ -943,7 +943,7 @@ test('explains only the live selection without conversation context', async ({
     await expect(allowOnce).toBeVisible();
     // The yield must not park focus on the panel trigger either.
     await expect(
-      page.getByRole('button', { name: 'Right panel', exact: true }),
+      page.getByRole('button', { name: 'Toggle right panel', exact: true }),
     ).not.toBeFocused();
     // An approval must not retarget a key still meant for the dismissed editor.
     await expect(permission.locator(':focus')).toHaveCount(0);
@@ -1399,7 +1399,7 @@ test('closing a generating Explain tab aborts its side stream', async ({
   const panel = page.getByRole('complementary', { name: 'Right panel' });
   const explainTab = panel.getByRole('tab', { name: 'Explain', exact: true });
   await expect(explainTab).toBeVisible();
-  await explainTab.getByRole('button', { name: 'Close Explain' }).click();
+  await panel.getByRole('button', { name: 'Close Explain' }).click();
   await expect(explainTab).toHaveCount(0);
   await expect
     .poll(async () => (await generation.requests())[0]?.aborted)
@@ -1426,6 +1426,25 @@ test('session switch strips Explain-only panel state and keeps Artifacts active'
         updatedAt: '2026-01-01T00:01:00.000Z',
         clientCount: 0,
         hasActivePrompt: false,
+      },
+    ],
+    artifacts: [
+      {
+        id: 'artifact-0',
+        title: 'round-trip.md',
+        kind: 'file',
+        storage: 'workspace',
+        source: 'tool',
+        status: 'available',
+        workspacePath: 'round-trip.md',
+        mimeType: 'text/markdown',
+        sizeBytes: 128,
+        retention: 'ephemeral',
+        clientRetained: false,
+        toolCallId: 'make-artifacts',
+        toolName: 'Artifact',
+        createdAt: '2026-10-22T00:00:00Z',
+        updatedAt: '2026-10-22T00:00:00Z',
       },
     ],
   });
@@ -1478,10 +1497,7 @@ test('session switch strips Explain-only panel state and keeps Artifacts active'
   await expect(panel).toHaveCount(0);
 
   // Mixed round trip: Artifacts survives the switch and stays active.
-  await page
-    .getByRole('button', { name: /Artifacts/ })
-    .first()
-    .click();
+  await page.locator('[data-web-shell-artifacts-entry]').click();
   const artifactsTab = panel.getByRole('tab', {
     name: 'Artifacts',
     exact: true,
