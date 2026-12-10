@@ -111,8 +111,8 @@ after the other (`run-unit-test-lanes.sh:65`), while a side lane runs every
 other workspace, `scripts/tests`, and — on shard 1 only —
 `npm run test:standalone:runtimes:ci`. The step then waits for the side lane
 (`tail --pid` then `wait "$side_pid"`, `:359-360`), so its wall clock is
-`max(main lane, side lane)` plus the pre-lane setup, **not** the main lane
-alone.
+`max(main lane, side lane)` plus the step's own setup, inter-leg and teardown
+overhead, **not** the main lane alone.
 
 Current shape, measured on `a95c13c2b4e` (jobs `148780887265` and
 `148780887224`, three-leg main lane, both shards):
@@ -122,14 +122,16 @@ Current shape, measured on `a95c13c2b4e` (jobs `148780887265` and
 | 1/2   | 968.9s  | 12.6s     | 404.7s   | 23.1 min  | 23 min 19 s     |
 | 2/2   | 1137.8s | 1.4s      | 382.1s   | 25.4 min  | 25 min 33 s     |
 
-On that head neither side lane outlasted the main lane by more than a second:
-the replay of the side log and its `Side lane exited with 0.` line are 0.9 s
-apart on shard 1 and 0.6 s on shard 2, and `tail --pid` only keeps waiting for
-a process that is still alive. The step clock was therefore the main lane plus
-its pre-lane setup — 12.7 s and 11.9 s over the sums above, not the main lane
-alone. That is an observation on one head, not a bound: a shard-1 side lane
-carrying the standalone regression can outlast the main lane, and the table
-below never recorded the side lane at all.
+On that head neither side lane outlasted the main lane's return by more than a
+second: the replay of the side log and its `Side lane exited with 0.` line are
+0.9 s apart on shard 1 and 0.6 s on shard 2, and `tail --pid` only keeps waiting
+for a process that is still alive. The step clock was therefore the main lane
+plus 12.7 s / 11.9 s of non-leg time, and only about 1.3 s of that is pre-lane
+setup on either shard — the rest is the gaps between legs (about 7.1 s / 6.4 s)
+and the post-lane replay and wait (4.3 s on both). That is an observation on
+one head, not a bound: a shard-1 side lane carrying the standalone regression
+can outlast the main lane, and the table below never recorded the side lane at
+all.
 
 Why 45 was too low — four samples from 2026-12-09, when the main lane still had
 **two** legs (`serve` joined it later in #19554), all on shard 2/2:
