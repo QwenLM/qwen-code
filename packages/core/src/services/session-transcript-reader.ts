@@ -698,9 +698,6 @@ export const SESSION_TRANSCRIPT_MAX_INDEX_ESTIMATE_BYTES = 512 * 1024 * 1024;
 const INDEX_CACHE_TTL_MS = 5 * 60 * 1000;
 const INDEX_SEGMENT_BYTES = 64;
 const INDEX_CONTAINER_SLOT_BYTES = 8;
-// Keep synchronized with ARTIFACT_JS_STREAM_CHUNK_BYTES / first_exceed_64k_boundary in
-// packages/core/vendor/session-scan/src/qwen-session-scan.rs: the artifact scanner reuses this
-// grid as its read-stream highWaterMark so line_too_large byte counts match across both tracks.
 export const READ_CHUNK_SIZE = 64 * 1024;
 const COOPERATIVE_READ_BYTE_BUDGET = 2 * 1024 * 1024;
 const COOPERATIVE_READ_TIME_BUDGET_MS = 8;

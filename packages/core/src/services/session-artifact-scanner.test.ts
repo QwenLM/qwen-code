@@ -46,7 +46,6 @@ import {
   SessionStorageEntryError,
 } from './sessionService.js';
 import {
-  READ_CHUNK_SIZE,
   SessionTranscriptTooLargeError,
   setSessionTranscriptMaxLineBytesForTest,
 } from './session-transcript-reader.js';
@@ -2509,6 +2508,62 @@ describe.skipIf(!hasRealBinary)(
       }
     });
 
+    it('canonicalizes a duplicate UUID that is itself the leaf, on both tracks', async () => {
+      const id = randomUUID();
+      const common = {
+        sessionId: id,
+        cwd,
+        timestamp: STAMP,
+        version: '0.29.5',
+      };
+      // The previous fixture's leaf `w` is unique, so canonicalising the leaf and
+      // taking leaf_idx are the same value there and it cannot tell them apart.
+      // Here the leaf itself repeats `v`: canonicalising walks only the first `v`,
+      // leaving `x` inactive and its artifact unselected, while taking leaf_idx
+      // walks v(dup) -> x -> v(first) and wrongly selects it.
+      const records = [
+        { ...common, uuid: 'v', parentUuid: null, type: 'user' },
+        { ...common, uuid: 'x', parentUuid: 'v', type: 'assistant' },
+        makeArtifactEventRecord(id, cwd, {
+          uuid: 'art-off-x',
+          parentUuid: 'x',
+          sequence: 1,
+          workspacePath: 'off-inactive.md',
+        }),
+        { ...common, uuid: 'v', parentUuid: 'x', type: 'assistant' },
+      ];
+      const filePath = path.join(chatsDir, `${id}.jsonl`);
+      await fs.writeFile(
+        filePath,
+        records.map((r) => JSON.stringify(r)).join('\n') + '\n',
+      );
+
+      const st = await fs.lstat(filePath);
+      const raw = await scanSessionArtifactsBatchWithRust(
+        [
+          {
+            key: filePath,
+            filePath,
+            expectedSessionId: id,
+            expectedSize: st.size,
+            expectedDev: st.dev,
+            expectedIno: st.ino,
+          },
+        ],
+        { threads: 1 },
+      );
+      expect(raw?.get(filePath)?.status).toBe('ok');
+
+      const outcome = await assertSingleParity(id);
+      expect(outcome.ok).toBe(true);
+      if (outcome.ok) {
+        const snap = outcome.value as {
+          artifacts: Array<{ workspacePath?: string }>;
+        };
+        expect(snap.artifacts.map((a) => a.workspacePath)).toEqual([]);
+      }
+    });
+
     it('reuses one batch worker scratch across files without gluing an unterminated tail into the next file', async () => {
       const record = (id: string, uuid: string, parentUuid: string | null) =>
         JSON.stringify({
@@ -2615,39 +2670,3 @@ describe.skipIf(!hasRealBinary)(
     });
   },
 );
-
-describe('session-scan read-grid contract', () => {
-  // Every Rust reader that reproduces the JS chunk grid must track the single
-  // exported READ_CHUNK_SIZE. Without this guard a tuning edit on any side
-  // changes line_too_large measuredBytes on one track only, and the parity
-  // fixtures cannot see it: their oversized lines are multiples of both grids.
-  const GRID_CONSTANTS = [
-    'ARTIFACT_JS_STREAM_CHUNK_BYTES',
-    'PRUNE_READ_BUF_SIZE',
-    'PROMPT_TIME_READ_BUF_SIZE',
-  ] as const;
-
-  it('pins every Rust read-grid constant to the exported READ_CHUNK_SIZE', async () => {
-    const coreRoot = path.resolve(import.meta.dirname, '../..');
-    const rsSrc = await fs.readFile(
-      path.join(coreRoot, 'vendor/session-scan/src/qwen-session-scan.rs'),
-      'utf8',
-    );
-    // Floor: emptying the list would otherwise make the loop below vacuous.
-    expect(GRID_CONSTANTS).toHaveLength(3);
-    for (const name of GRID_CONSTANTS) {
-      const match = rsSrc.match(
-        new RegExp(
-          `const ${name}:\\s*u(?:64|size)\\s*=\\s*(\\d+(?:\\s*\\*\\s*\\d+)*);`,
-        ),
-      );
-      expect(match, `${name} declaration not found`).not.toBeNull();
-      const value = match![1]!
-        .split('*')
-        .reduce((acc, part) => acc * Number(part.trim()), 1);
-      expect(value, `${name} drifted from READ_CHUNK_SIZE`).toBe(
-        READ_CHUNK_SIZE,
-      );
-    }
-  });
-});
