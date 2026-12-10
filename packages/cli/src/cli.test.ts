@@ -21,6 +21,7 @@ import {
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FatalError } from '@qwen-code/qwen-code-core';
@@ -1190,6 +1191,40 @@ describe('runCliEntry', () => {
 
     expect(mocks.tryRunServeFastPath).toHaveBeenCalledWith(['serve']);
     expect(mocks.main).not.toHaveBeenCalled();
+  });
+
+  it('enables the compile cache before entering the serve fast path and only once on fallback', async () => {
+    const enableSpy = vi
+      .spyOn(nodeModule, 'enableCompileCache')
+      .mockReturnValue({ status: 1, directory: '/tmp/test-compile-cache' });
+    mocks.tryRunServeFastPath.mockImplementationOnce(async () => {
+      expect(enableSpy).toHaveBeenCalledTimes(1);
+      return true;
+    });
+
+    await runCliEntry(['serve']);
+
+    expect(enableSpy).toHaveBeenCalledTimes(1);
+    expect(mocks.main).not.toHaveBeenCalled();
+
+    enableSpy.mockClear();
+    mocks.tryRunServeFastPath.mockImplementationOnce(async () => {
+      expect(enableSpy).toHaveBeenCalledTimes(1);
+      return false;
+    });
+    mocks.main.mockImplementationOnce(async () => {
+      expect(enableSpy).toHaveBeenCalledTimes(1);
+    });
+
+    await runCliEntry(['serve', '--help-like-fallback']);
+
+    expect(enableSpy).toHaveBeenCalledTimes(1);
+    expect(mocks.main).toHaveBeenCalledTimes(1);
+
+    enableSpy.mockClear();
+    await runCliEntry(['--version']);
+    await runCliEntry(['--help']);
+    expect(enableSpy).not.toHaveBeenCalled();
   });
 
   it('installs the chunk resolver once before the serve fast path runs', async () => {

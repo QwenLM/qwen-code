@@ -61,6 +61,7 @@ import { countSseStream } from './sse-occupancy.js';
 import { isBrowserAutomationMcpAvailable } from './cdp-mcp-command.js';
 import * as nativeDirectoryPicker from './native-directory-picker.js';
 import * as localPathOpen from './local-path-open.js';
+import * as gitAvailability from './git-availability.js';
 import {
   loadServeFastPathEnvironment,
   resetServeFastPathHomeEnvBootstrapForTesting,
@@ -13699,7 +13700,7 @@ describe('runQwenServe runtime startup failures', () => {
       );
       void parked.catch(() => 'aborted');
       // The runtime only starts this early when the parked upgrade's guard
-      // triggers it (the fallback timer is 1s out), so by now the socket is
+      // triggers it (the fallback timer is 500ms out), so by now the socket is
       // parked and the boot is blocked on the trust-policy gate.
       await bootStarted;
       if (!parkedSocket) throw new Error('probe socket was never assigned');
@@ -16198,6 +16199,86 @@ describe('runQwenServe runtime startup failures', () => {
       }
     },
   );
+
+  it('reuses bootstrap host capability probes and async git availability across bootstrap and runtime apps', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-host-probe-reuse-')),
+    );
+    const pickerProbe = vi
+      .spyOn(nativeDirectoryPicker, 'isNativeDirectoryPickerAvailable')
+      .mockReturnValue(true);
+    const openProbe = vi
+      .spyOn(localPathOpen, 'isLocalPathOpenAvailable')
+      .mockReturnValue(true);
+    const terminalProbe = vi
+      .spyOn(localPathOpen, 'isLocalTerminalAvailable')
+      .mockReturnValue(true);
+    const asyncGitProbe = vi
+      .spyOn(gitAvailability, 'getGitAvailability')
+      .mockResolvedValue(true);
+    const primeGitProbe = vi
+      .spyOn(gitAvailability, 'primeGitAvailability')
+      .mockResolvedValue(true);
+    const syncGitProbe = vi.spyOn(gitAvailability, 'isGitAvailable');
+    const bridge = makeRuntimeBridge();
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockReturnValue(
+      bridge as ReturnType<typeof acpBridge.createAcpSessionBridge>,
+    );
+
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: tmpDir,
+        maxSessions: 1,
+        serveWebShell: false,
+      },
+      {
+        resolveOnListen: true,
+        deferRuntimeUntilFirstHealth: true,
+        runtimeStartupTimeoutMs: 0,
+      },
+    );
+
+    try {
+      const bootstrapCapabilities = (await (
+        await fetch(`${handle.url}/capabilities`)
+      ).json()) as { features: string[] };
+      expect(bootstrapCapabilities.features).toEqual(
+        expect.arrayContaining([
+          'native_directory_picker',
+          'workspace_local_open',
+          'workspace_local_terminal',
+          'git_workspace_clone',
+        ]),
+      );
+
+      expect((await fetch(`${handle.url}/health`)).status).toBe(200);
+      await handle.runtimeReady;
+
+      const runtimeCapabilities = (await (
+        await fetch(`${handle.url}/capabilities`)
+      ).json()) as { features: string[] };
+      expect(runtimeCapabilities.features).toEqual(
+        expect.arrayContaining([
+          'native_directory_picker',
+          'workspace_local_open',
+          'workspace_local_terminal',
+          'git_workspace_clone',
+        ]),
+      );
+
+      expect(pickerProbe).toHaveBeenCalledTimes(1);
+      expect(openProbe).toHaveBeenCalledTimes(1);
+      expect(terminalProbe).toHaveBeenCalledTimes(1);
+      expect(primeGitProbe).toHaveBeenCalledTimes(1);
+      expect(asyncGitProbe).toHaveBeenCalled();
+      expect(syncGitProbe).not.toHaveBeenCalled();
+    } finally {
+      await handle.close();
+    }
+  });
 
   it('shuts down a bridge when runtime mounting fails after bridge creation', async () => {
     tmpDir = fs.realpathSync(

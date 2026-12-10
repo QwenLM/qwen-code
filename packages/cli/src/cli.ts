@@ -663,6 +663,14 @@ export async function runCliEntry(
     return;
   }
 
+  if (route === 'serve' || route === 'default') {
+    // The bin launcher only enables the cache for its in-process fast paths;
+    // direct `node dist/cli.js serve` and default CLI launches pay for
+    // compiling every loaded chunk on each start without it.
+    const { default: nodeModule } = await import('node:module');
+    nodeModule.enableCompileCache?.();
+  }
+
   if (route === 'serve') {
     installBundledChunkResolver(import.meta.url);
     const { tryRunServeFastPath } = await import('./serve/fast-path.js');
@@ -721,10 +729,6 @@ export async function runCliEntry(
     : undefined;
   acpStartupProfiler?.initializeAcpStartupProfiler();
   acpStartupProfiler?.markAcpStartup('geminiImportStart');
-  // The bin launcher only enables the cache for its in-process fast paths;
-  // this route pays for compiling the whole CLI on every launch without it.
-  const { default: nodeModule } = await import('node:module');
-  nodeModule.enableCompileCache?.();
   const { main } = await import('./llm.js');
   acpStartupProfiler?.markAcpStartup('geminiImportEnd');
   await main();
