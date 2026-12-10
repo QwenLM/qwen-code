@@ -355,6 +355,13 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // piped, one-shot run exit as if its supervisor had gone.
   RELAUNCH_SUPERVISED_ENV,
   NPM_RUNTIME_CONTEXT,
+  // IDE companion connection parameters are stamped by the host editor into its
+  // integrated terminal; repository content (.env or settings.env) must not
+  // supply or override them.
+  'QWEN_CODE_IDE_SERVER_PORT',
+  'QWEN_CODE_IDE_WORKSPACE_PATH',
+  'QWEN_CODE_IDE_SERVER_STDIO_COMMAND',
+  'QWEN_CODE_IDE_SERVER_STDIO_ARGS',
   // Where a `/verify-pr --publish` round publishes its evidence. A project
   // `.env` or settings.env is repository-controlled, so letting either fill
   // these would send a maintainer's screenshots to a fork the operator did

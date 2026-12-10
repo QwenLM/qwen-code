@@ -24,6 +24,10 @@ import {
 } from '../acp-session-bridge.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
+  type DisconnectReleaseOutcome,
+  logDisconnectRelease,
+} from './disconnect-release.js';
+import {
   assertSessionRestorable,
   resolveSessionIdForRestore,
   type SessionArchiveCoordinator,
@@ -75,6 +79,19 @@ function ownershipLockKeyForWorktree(recordedPath: string): string {
 
 export const ownershipLockKeyForWorktreeForTesting =
   ownershipLockKeyForWorktree;
+
+/**
+ * `isCancelled` is a general predicate — the scheduled-task drain passes
+ * "the runtime is stopping", not a disconnected caller — so these lines
+ * name the cancellation, not its cause, and a refused kill is never
+ * reported as a reap.
+ */
+const RESTORE_CLEANUP_MESSAGES: Record<DisconnectReleaseOutcome, string> = {
+  removed: 'restored session reaped (restore cancelled)',
+  kept: 'restored session kept (restore cancelled)',
+  detached: 'restored session detached (restore cancelled)',
+  failed: 'restored session cleanup failed',
+};
 
 /**
  * Refuses a restore whose worktree checks would act on a checkout this
@@ -958,11 +975,12 @@ export async function restoreSessionCore(options: {
     // restored session in `byId` with no client holding its id.
     if (isCancelled()) {
       void cleanupRestoredSession().then((outcome) => {
-        daemonLog?.warn(
-          outcome === 'failed'
-            ? 'restored session cleanup failed'
-            : 'restored session reaped (caller disconnected)',
-          { sessionId, outcome },
+        logDisconnectRelease(
+          daemonLog,
+          runtime,
+          RESTORE_CLEANUP_MESSAGES,
+          sessionId,
+          outcome,
         );
       });
       return { kind: 'cancelled' };

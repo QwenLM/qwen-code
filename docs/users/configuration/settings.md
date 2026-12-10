@@ -184,10 +184,10 @@ the parentheses are omitted.
 
 #### ide
 
-| Setting            | Type    | Description                                          | Default |
-| ------------------ | ------- | ---------------------------------------------------- | ------- |
-| `ide.enabled`      | boolean | Enable IDE integration mode.                         | `false` |
-| `ide.hasSeenNudge` | boolean | Whether the user has seen the IDE integration nudge. | `false` |
+| Setting            | Type    | Description                                                                                                                                                   | Default |
+| ------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `ide.enabled`      | boolean | Enable IDE integration mode. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored with a warning. | `false` |
+| `ide.hasSeenNudge` | boolean | Whether the user has seen the IDE integration nudge.                                                                                                          | `false` |
 
 #### privacy
 

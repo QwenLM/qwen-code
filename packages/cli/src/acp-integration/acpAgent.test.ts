@@ -42,6 +42,7 @@ import {
 } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
+import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { BTW_STREAM_TIMEOUT_MS } from './btw-generation.js';
 import { getConversationDirectoryName } from '../utils/conversation-directory-identity.js';
 
@@ -13391,6 +13392,72 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     ]);
     mockConnectionState.resolve();
     await agentPromise;
+  });
+
+  it('projects the saved reasoning effort for a discovered subscription model in a trusted workspace', async () => {
+    vi.spyOn(QwenSubscriptionSession.prototype, 'isSignedIn').mockReturnValue(
+      true,
+    );
+    const modelId = 'qwen3.8-max';
+    const preferenceKey = getModelPreferenceKey(
+      AuthType.QWEN_SUBSCRIPTION,
+      modelId,
+      QWEN_SUBSCRIPTION_BASE_URL,
+    );
+    const settings = makeSessionSettings({
+      model: {
+        preferences: { [preferenceKey]: { reasoning: { effort: 'low' } } },
+      },
+    });
+    vi.mocked(loadSettings).mockReturnValue(
+      Object.assign(settings, { isTrusted: true }),
+    );
+    mockConfig = {
+      ...mockConfig,
+      getTargetDir: vi.fn().mockReturnValue('/work/status'),
+      getAuthType: vi.fn().mockReturnValue(AuthType.QWEN_SUBSCRIPTION),
+      getModel: vi.fn().mockReturnValue(modelId),
+      getAllConfiguredModels: vi.fn().mockReturnValue([
+        {
+          id: modelId,
+          label: 'Qwen 3.8 Max',
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+          subscriptionChatModel: true,
+        },
+      ]),
+      getSubscriptionModelIds: vi.fn().mockReturnValue([modelId]),
+    } as unknown as Config;
+    const { agent, agentPromise } = await bootInitializedAcpAgent(
+      settings,
+      'expected-capability',
+    );
+    const getStatus = (workspaceModelPreferences: boolean) =>
+      agent.extMethod(SERVE_STATUS_EXT_METHODS.workspaceProviders, {
+        workspaceModelPreferences,
+      });
+    const expectedPreview = (currentValue: string) => ({
+      providers: [
+        {
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          models: [
+            {
+              baseModelId: modelId,
+              configOptions: [{ id: 'reasoning_effort', currentValue }],
+            },
+          ],
+        },
+      ],
+    });
+    try {
+      expect(await getStatus(true)).toMatchObject(expectedPreview('low'));
+      expect(await getStatus(false)).toMatchObject(expectedPreview('medium'));
+      Object.assign(settings, { isTrusted: false });
+      expect(await getStatus(true)).toMatchObject(expectedPreview('medium'));
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
   });
 
   it('lists workspace hooks from the registry with their stored config and state, without subagent entries', async () => {
