@@ -110,10 +110,15 @@ final class RuntimeDispatchPayloadAdmission {
                 && !WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(context.binding().getRequest())
                 && (v3 || record.getReference().containsKey("runtimeProtocol")
                         || !Set.of("read_file", "write_file", "edit", "glob").contains(toolName))) {
-            executionRepository.settlePrepared(record, Map.of(
-                    "executionStatus", "not_started", "responseParts", List.of(),
-                    "error", Map.of("type", "workspace_tool_unsupported",
-                            "message", "External Workspace requires a file Tool v2 payload")), clock.instant());
+            Map<String, Object> refusal = new LinkedHashMap<>();
+            refusal.put("executionStatus", "not_started");
+            refusal.put("responseParts", List.of());
+            if (v3 || isProtocolV3(record.getReference())) {
+                refusal.put("capture", null);
+            }
+            refusal.put("error", Map.of("type", "workspace_tool_unsupported",
+                    "message", "External Workspace requires a file Tool v2 payload"));
+            executionRepository.settlePrepared(record, refusal, clock.instant());
             throw invalid("runtime_payload_invalid", "External Workspace requires a file Tool v2 payload");
         }
         return new Admitted(payload, verifiedPayload);
