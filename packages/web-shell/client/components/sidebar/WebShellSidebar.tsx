@@ -322,6 +322,7 @@ function SelectableSessionRow({
   identity,
   checked,
   disabled,
+  tree,
   onToggle,
   onRefresh,
 }: {
@@ -329,6 +330,7 @@ function SelectableSessionRow({
   identity: string;
   checked: boolean;
   disabled: boolean;
+  tree?: SessionTreeRenderOptions;
   onToggle: () => void;
   onRefresh: (
     identity: string,
@@ -364,28 +366,73 @@ function SelectableSessionRow({
     onRefresh,
   ]);
   const label = getSessionLabel(session);
+  const toggleButton =
+    tree && tree.childCount > 0 ? (
+      <button
+        type="button"
+        className={cx(
+          styles.sessionTreeCountBadge,
+          tree.expanded && styles.sessionTreeCountBadgeExpanded,
+        )}
+        data-session-tree-count={tree.childCount}
+        aria-expanded={tree.expanded}
+        aria-label={t('sidebar.subSessions', { count: tree.childCount })}
+        title={t('sidebar.subSessions', { count: tree.childCount })}
+        onClick={(event) => {
+          event.stopPropagation();
+          tree.onToggle();
+        }}
+        onPointerDown={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.stopPropagation();
+          }
+        }}
+      >
+        {tree.childCount}
+      </button>
+    ) : null;
   return (
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={checked}
-      aria-label={t('sessionsOverview.selectSession', { name: label })}
-      disabled={disabled}
+    <div
+      data-session-tree-depth={tree ? tree.depth : undefined}
+      data-session-tree-last={
+        tree && tree.depth > 0 && tree.isLastChild ? 'true' : undefined
+      }
       className={cx(
         styles.sessionRow,
         styles.selectionRow,
+        tree && tree.depth > 0 && styles.selectionTreeChildRow,
+        tree &&
+          tree.depth > 0 &&
+          tree.isLastChild &&
+          styles.sessionTreeChildRowLast,
         checked && styles.selectionRowChecked,
+        disabled && styles.selectionRowDisabled,
       )}
-      onClick={onToggle}
     >
-      <span className={styles.selectionCircle} aria-hidden="true">
-        {checked && <CheckIcon size={12} strokeWidth={2.5} />}
-      </span>
-      <span className={styles.sessionText} data-web-shell-session-title>
-        <span className={styles.sessionTextInner}>{label}</span>
-      </span>
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={checked}
+        aria-label={t('sessionsOverview.selectSession', { name: label })}
+        disabled={disabled}
+        data-session-tree-depth={tree ? tree.depth : undefined}
+        data-session-tree-last={
+          tree && tree.depth > 0 && tree.isLastChild ? 'true' : undefined
+        }
+        className={styles.selectionRowTrigger}
+        onClick={onToggle}
+      >
+        <span className={styles.selectionCircle} aria-hidden="true">
+          {checked && <CheckIcon size={12} strokeWidth={2.5} />}
+        </span>
+        <span className={styles.sessionText} data-web-shell-session-title>
+          <span className={styles.sessionTextInner}>{label}</span>
+        </span>
+      </button>
+      {toggleButton}
       <span className={styles.sessionMetaSlot} aria-hidden="true" />
-    </button>
+    </div>
   );
 }
 
@@ -6430,6 +6477,7 @@ export function WebShellSidebar({
     primaryWorkspaceExpansionId,
     sourceScopedSessions,
     false,
+    connection.sessionId,
   );
   const channelCatalogLoaded = channelCatalogData !== undefined;
   const channelSessionSections = useMemo(
@@ -6975,9 +7023,12 @@ export function WebShellSidebar({
         ) : null;
       // The badge is a click target of its own right before the meta slot, so
       // its row keeps the slot at the hover actions' width instead of growing
-      // it on hover — growing slid `#N` left and put Pin where it had been.
+      // it on hover — growing slid `#N` or the sub-session count badge left
+      // and put hover actions under the pointer where the badge had been.
       const reserveActionsWidth =
-        openableSessionPrs(session.prs ?? []).length > 0 || hasGoalMarker;
+        openableSessionPrs(session.prs ?? []).length > 0 ||
+        hasGoalMarker ||
+        (tree?.childCount ?? 0) > 0;
       const withDetails = (row: ReactElement) => (
         <Fragment key={sessionIdentity}>
           {sessionActionItems.has('details') ? (
@@ -7203,6 +7254,7 @@ export function WebShellSidebar({
             identity={sessionIdentity}
             checked={checked}
             disabled={disabled}
+            tree={tree}
             onRefresh={refreshSelectedSession}
             onToggle={() =>
               setSelectedSessions((previous) => {
@@ -7460,12 +7512,20 @@ export function WebShellSidebar({
             tree &&
               (tree.childCount > 0 || tree.depth > 0) &&
               styles.sessionTreeRow,
+            tree && tree.depth > 0 && styles.sessionTreeChildRow,
+            tree &&
+              tree.depth > 0 &&
+              tree.isLastChild &&
+              styles.sessionTreeChildRowLast,
             isSelected && styles.currentSession,
             session.isPinned && styles.pinnedSession,
             running && !backgroundRunning && styles.runningSession,
             busy && styles.busySession,
           )}
           data-session-tree-depth={tree ? tree.depth : undefined}
+          data-session-tree-last={
+            tree && tree.depth > 0 && tree.isLastChild ? 'true' : undefined
+          }
           onMouseEnter={(event) =>
             measureSessionTitleScroll(event.currentTarget)
           }
@@ -7495,6 +7555,24 @@ export function WebShellSidebar({
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
               openRow();
+              return;
+            }
+            if (
+              tree &&
+              tree.childCount > 0 &&
+              event.target === event.currentTarget
+            ) {
+              const isRtl =
+                getComputedStyle(event.currentTarget).direction === 'rtl';
+              const expandKey = isRtl ? 'ArrowLeft' : 'ArrowRight';
+              const collapseKey = isRtl ? 'ArrowRight' : 'ArrowLeft';
+              if (event.key === expandKey && !tree.expanded) {
+                event.preventDefault();
+                tree.onToggle();
+              } else if (event.key === collapseKey && tree.expanded) {
+                event.preventDefault();
+                tree.onToggle();
+              }
             }
           }}
         >
@@ -7509,6 +7587,7 @@ export function WebShellSidebar({
                 event.stopPropagation();
                 tree.onToggle();
               }}
+              onPointerDown={(event) => event.stopPropagation()}
               // Enter/Space on this button must not reach the row's own
               // keydown, which opens the session: one keypress would both
               // toggle the tree and navigate away.
@@ -7598,6 +7677,34 @@ export function WebShellSidebar({
                   </span>
                 )}
               </span>
+              {tree && tree.childCount > 0 && (
+                <button
+                  type="button"
+                  className={cx(
+                    styles.sessionTreeCountBadge,
+                    tree.expanded && styles.sessionTreeCountBadgeExpanded,
+                  )}
+                  data-session-tree-count={tree.childCount}
+                  aria-expanded={tree.expanded}
+                  aria-label={t('sidebar.subSessions', {
+                    count: tree.childCount,
+                  })}
+                  title={t('sidebar.subSessions', { count: tree.childCount })}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    tree.onToggle();
+                  }}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.stopPropagation();
+                    }
+                  }}
+                  onDoubleClick={(event) => event.stopPropagation()}
+                >
+                  {tree.childCount}
+                </button>
+              )}
               {prBadge}
               {hasGoalMarker && session.goal && (
                 <SessionGoalMarker goal={session.goal} onOpen={openRow} />
@@ -8149,10 +8256,22 @@ export function WebShellSidebar({
         ),
         projectSessionVisibleCount,
       );
+      // Widen the preview slice just enough to include the active session
+      // (e.g. an auto-revealed derived child past the 5-row preview) instead of
+      // mounting the entire catalog.
+      const activeRowIndex = connection.sessionId
+        ? treeRows.findIndex(
+            (row) => row.session.sessionId === connection.sessionId,
+          )
+        : -1;
+      const effectiveVisibleCount =
+        activeRowIndex >= 0
+          ? Math.max(projectSessionVisibleCount, activeRowIndex + 1)
+          : projectSessionVisibleCount;
       const previewLimited =
-        !editingRowBeyondBound && treeRows.length > projectSessionVisibleCount;
+        !editingRowBeyondBound && treeRows.length > effectiveVisibleCount;
       const displayedRows = previewLimited
-        ? treeRows.slice(0, projectSessionVisibleCount)
+        ? treeRows.slice(0, effectiveVisibleCount)
         : treeRows;
       return {
         primaryVisibleSessions: displayedRows.map((row) => row.session),
@@ -8171,14 +8290,16 @@ export function WebShellSidebar({
                 className={styles.showAllSessions}
                 onClick={() =>
                   setProjectSessionVisibleCount(
-                    (count) => count + SIDEBAR_SESSION_EXPAND_STEP,
+                    (count) =>
+                      Math.max(count, effectiveVisibleCount) +
+                      SIDEBAR_SESSION_EXPAND_STEP,
                   )
                 }
               >
                 {t('sidebar.showMoreSessions', {
                   count: Math.min(
                     SIDEBAR_SESSION_EXPAND_STEP,
-                    treeRows.length - projectSessionVisibleCount,
+                    treeRows.length - effectiveVisibleCount,
                   ),
                 })}
               </button>
@@ -8226,10 +8347,19 @@ export function WebShellSidebar({
     ) => {
       const tree = buildSessionTreeRows(sectionSessions);
       const expanded = !collapsedSessionSectionIds.has(sectionId);
-      const limitSection = !editingSessionBeyondPreview(sectionSessions);
-      const visibleCount =
+      const baseVisibleCount =
         primaryGroupVisibleCounts.get(sectionId) ??
         SIDEBAR_SESSION_PREVIEW_LIMIT;
+      const activeRowIndex = connection.sessionId
+        ? tree.rows.findIndex(
+            (row) => row.session.sessionId === connection.sessionId,
+          )
+        : -1;
+      const visibleCount =
+        activeRowIndex >= 0
+          ? Math.max(baseVisibleCount, activeRowIndex + 1)
+          : baseVisibleCount;
+      const limitSection = !editingSessionBeyondPreview(sectionSessions);
       if (expanded) {
         const rows = limitSection
           ? tree.rows.slice(0, visibleCount)
@@ -8337,6 +8467,7 @@ export function WebShellSidebar({
     collapsedSessionSectionIds,
     canOrganizeWorkspace,
     channelSessionSections,
+    connection.sessionId,
     editingSessionIdentity,
     error,
     filteredSessions,
@@ -10982,6 +11113,7 @@ export function WebShellSidebar({
                     )}
                     client={workspace.client}
                     editingSessionId={editingSessionIdForSections}
+                    activeSessionId={connection.sessionId}
                     untitledSessionLabel={t('sidebar.untitledSession')}
                     pendingSession={
                       livePresence &&
@@ -11347,6 +11479,7 @@ export function WebShellSidebar({
                             }
                             client={workspace.client}
                             editingSessionId={editingSessionIdForSections}
+                            activeSessionId={connection.sessionId}
                             untitledSessionLabel={t('sidebar.untitledSession')}
                             reloadToken={workspaceSessionsReloadToken}
                             untrustedLabel={t('sidebar.workspaceUntrusted')}

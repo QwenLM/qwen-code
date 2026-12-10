@@ -22,6 +22,8 @@ export interface SessionTreeRow {
   depth: 0 | 1;
   childCount: number;
   expanded: boolean;
+  /** True on the last visible child under an expanded parent (guides connector line). */
+  isLastChild?: boolean;
 }
 
 /** Tree state a session row needs to render its chevron and indentation. */
@@ -29,6 +31,7 @@ export interface SessionTreeRenderOptions {
   depth: 0 | 1;
   childCount: number;
   expanded: boolean;
+  isLastChild?: boolean;
   onToggle: () => void;
 }
 
@@ -74,8 +77,14 @@ export function buildSessionTree(
         expanded,
       });
       if (!expanded) continue;
-      for (const child of children) {
-        rows.push({ session: child, depth: 1, childCount: 0, expanded: false });
+      for (let i = 0; i < children.length; i++) {
+        rows.push({
+          session: children[i]!,
+          depth: 1,
+          childCount: 0,
+          expanded: false,
+          isLastChild: i === children.length - 1,
+        });
       }
       continue;
     }

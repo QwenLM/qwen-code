@@ -70,6 +70,8 @@ describe('buildSessionTree', () => {
     expect(rows[0]!.expanded).toBe(true);
     expect(rows[1]!.expanded).toBe(false);
     expect(rows[1]!.childCount).toBe(0);
+    expect(rows[1]!.isLastChild).toBe(false);
+    expect(rows[2]!.isLastChild).toBe(true);
   });
 
   it('lets a forced parent expand over the stored toggle', () => {

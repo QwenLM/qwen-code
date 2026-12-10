@@ -25,8 +25,8 @@ describe('overflowing title marquee in RTL', () => {
       './sidebar/WebShellSidebar.module.css',
       'sessionTitleScroll',
       [
-        '.sessionRow:hover .sessionTextInner',
-        '.sessionRow:focus-within .sessionTextInner',
+        '.sessionRow:hover:not(:has(.sessionTreeToggle:focus)):not(:has(.sessionTreeCountBadge:focus)) .sessionTextInner',
+        '.sessionRow:focus-within:not(:has(.sessionTreeToggle:focus)):not(:has(.sessionTreeCountBadge:focus)) .sessionTextInner',
       ],
       '.sessionText',
     ],
@@ -47,8 +47,15 @@ describe('overflowing title marquee in RTL', () => {
       const rtlTriggers = new Set<string>();
       const reducedTriggers = new Set<string>();
       const rtlMasks: string[] = [];
+      const normalizeSelector = (selector: string) =>
+        selector
+          .replace(/\s+/g, ' ')
+          .replace(/\(\s+/g, '(')
+          .replace(/\s+\)/g, ')')
+          .trim();
       css.walkRules((rule) => {
-        for (const selector of rule.selectors) {
+        for (const rawSelector of rule.selectors) {
+          const selector = normalizeSelector(rawSelector);
           const parent = rule.parent;
           if (parent?.type === 'atrule' && parent.name === 'media') {
             if (
