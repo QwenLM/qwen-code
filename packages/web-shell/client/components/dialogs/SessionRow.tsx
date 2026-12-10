@@ -64,7 +64,10 @@ export function SessionRow({
   onActivate,
 }: SessionRowProps) {
   const { t } = useI18n();
-  const timestamp = session.updatedAt || session.createdAt;
+  // updatedAt is only emitted once a turn ends in this daemon process, so a
+  // session restored from disk has recencyAt (persisted) but no updatedAt;
+  // falling through to createdAt dated a long-running session by its creation.
+  const timestamp = session.updatedAt || session.recencyAt || session.createdAt;
   const prs = session.prs ?? [];
 
   return (
