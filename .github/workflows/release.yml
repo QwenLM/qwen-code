@@ -117,6 +117,9 @@ jobs:
             /.github/workflows/audio-capture-prebuilds.yml
             /scripts/assert-release-version.mjs
             /scripts/check-release-tarball-exec-bits.mjs
+            /scripts/publish-export-renderer-oss.js
+            /scripts/release-script-utils.js
+            /scripts/upload-aliyun-oss-assets.js
             /scripts/release-packages.mjs
             /scripts/workspaces.js
             /package.json
@@ -325,12 +328,16 @@ jobs:
       - *release_disk_floor_gate
       - *install_release_dependencies
 
-      # This materializes the repo-root dist packed below.
-      - name: 'Check Serve Fast Path Bundle'
-        run: 'npm run check:serve-fast-path-bundle'
-
       - name: 'Build Project'
         run: 'npm run build'
+
+      # This materializes the repo-root dist packed below.
+      - name: 'Check Serve Fast Path Bundle'
+        env:
+          DEV: 'true'
+        run: |-
+          npm run bundle
+          node scripts/check-serve-fast-path-bundle.js
 
       - *reset_release_workflow_scripts
       - *checkout_release_workflow_scripts
@@ -513,12 +520,18 @@ jobs:
           done
 
   integration_none:
-    name: 'Integration Tests (No Sandbox)'
+    name: 'Integration Tests (No Sandbox - ${{ matrix.suite }})'
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen-hk4-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 120
     needs: 'prepare'
     if: |-
       ${{ github.event.inputs.force_skip_tests != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - 'cli'
+          - 'interactive'
     permissions:
       contents: 'read'
     env: *release_test_env
@@ -534,15 +547,22 @@ jobs:
       - name: 'Build Bundle'
         run: 'npm run build && npm run bundle'
 
-      - name: 'Run CLI Integration Tests'
+      - name: 'Run ${{ matrix.suite }} Integration Tests'
         env:
           RUNNER_ENVIRONMENT: '${{ runner.environment }}'
-        run: 'npm run test:integration:cli:sandbox:none'
-
-      - name: 'Run Interactive Integration Tests'
-        env:
-          RUNNER_ENVIRONMENT: '${{ runner.environment }}'
-        run: 'npm run test:integration:interactive:sandbox:none'
+          SUITE: '${{ matrix.suite }}'
+          VITEST_MAX_FORKS: "${{ vars.QWEN_RELEASE_INTEGRATION_MAX_FORKS || '2' }}"
+        run: |-
+          if [ "${SUITE}" = 'cli' ]; then
+            npm run test:integration:cli:sandbox:none -- \
+              --exclude '**/qwen-serve-routes.test.ts' \
+              --exclude '**/cli/qwen-serve-liveness-grace.test.ts'
+            VITEST_MAX_FORKS=1 npm run test:integration:sandbox:none -- \
+              cli/qwen-serve-routes.test.ts \
+              cli/qwen-serve-liveness-grace.test.ts
+          else
+            npm run test:integration:interactive:sandbox:none
+          fi
 
   integration_docker:
     name: 'Integration Tests (Docker)'
@@ -589,6 +609,7 @@ jobs:
           RELEASE_CONTAINER_OWNER: '${{ github.run_id }}-${{ github.run_attempt }}-release'
           SANDBOX_FLAGS: '--label org.qwen-code.ci.owner=${RELEASE_CONTAINER_OWNER}'
           RUNNER_ENVIRONMENT: '${{ runner.environment }}'
+          VITEST_MAX_FORKS: "${{ vars.QWEN_RELEASE_INTEGRATION_MAX_FORKS || '2' }}"
         run: '.release-workflow/.github/scripts/run-release-docker-integration.sh'
 
       - name: 'Remove job-owned release containers'
@@ -602,6 +623,8 @@ jobs:
   audio_capture_prebuilds:
     name: 'Audio Capture Prebuilds'
     needs: 'prepare'
+    permissions:
+      contents: 'read'
     if: |-
       ${{ github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.audio_artifact_id == '' }}
     uses: './.github/workflows/audio-capture-prebuilds.yml'
@@ -917,6 +940,26 @@ jobs:
 
       - *reset_release_workflow_scripts
       - *checkout_release_workflow_scripts
+
+      - name: 'Authenticate to Aliyun via OIDC for export renderer'
+        # Old refs still emit unpkg URLs and have no renderer publisher.
+        if: |-
+          ${{ needs.prepare.outputs.is_dry_run == 'false' && hashFiles('scripts/publish-export-renderer-oss.js') != '' }}
+        uses: 'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6' # v1.1.0
+        with:
+          oidc-provider-arn: '${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}'
+          role-to-assume: '${{ vars.ALIYUN_OSS_ROLE_ARN }}'
+          audience: 'sts.aliyuncs.com'
+          role-session-name: 'gh-release-renderer-${{ github.run_id }}'
+          role-session-expiration: '900'
+
+      - name: 'Publish export renderer to Aliyun OSS'
+        if: |-
+          ${{ needs.prepare.outputs.is_dry_run == 'false' && hashFiles('scripts/publish-export-renderer-oss.js') != '' }}
+        env:
+          OSSUTIL_URL: "${{ vars.OSSUTIL_URL || 'https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip' }}"
+          OSSUTIL_SHA256: "${{ vars.OSSUTIL_SHA256 || 'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343' }}"
+        run: '.release-workflow/.github/scripts/run-release-step.sh publish-export-renderer'
 
       - name: 'Publish npm packages'
         env:

@@ -15,7 +15,7 @@
 import {
   getCompactionReplayMessages,
   runLogger,
-  sessionStatsService,
+  uiTelemetryService,
   type ModelStreamUserContent,
   type SDKMessage,
 } from '@qwen-code/core';
@@ -53,7 +53,7 @@ export interface SessionCompactCommandDeps {
 }
 
 /**
- * 执行一次手动压缩并产出本轮的全部 wire 帧：成功产边界时先清零 UI 统计的上次 prompt
+ * 执行一次手动压缩并产出本轮的全部 wire 帧：成功产边界时先清零 UI 遥测的上次 prompt
  * token 计数（压缩后旧计数已失真），再逐条投影新历史；`newHistory` 为空（NOOP / 失败）
  * 时只发合成 result。生成器永不抛：终态帧就是正常返回路径，调用方据此结算命令生命周期。
  */
@@ -88,7 +88,7 @@ export async function* runSessionCompactCommand(
         newHistoryMessages: result.newHistory.length,
         durationMs: Date.now() - startedAt,
       });
-      sessionStatsService.setLastPromptTokenCount(0);
+      uiTelemetryService.setLastPromptTokenCount(0);
       for (const message of getCompactionReplayMessages(result.newHistory)) {
         for (const projected of projectPostCompactMessages(
           message,

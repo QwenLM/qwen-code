@@ -14,6 +14,10 @@ import type {
 } from './config-service.js';
 import { EnvConfigService } from './env-config-service.js';
 import { registerBuiltInFeatures } from './features/index.js';
+import {
+  rememberTranscriptResumeFastRead,
+  TRANSCRIPT_RESUME_FAST_READ_GATE,
+} from './features/transcriptResumeFastRead.js';
 import { runLogger } from '../utils/runLogger.js';
 import { raceWithAbortSignal } from '../utils/abort-race.js';
 
@@ -67,6 +71,11 @@ export async function ensureConfigReadyForRequest(
       );
   const result = await raceWithAbortSignal(pending, options.signal);
   runLogger.debug('[config-service] Request configuration ready', result);
+  if (result.status === 'ready' && result.source === 'remote') {
+    void rememberTranscriptResumeFastRead(
+      source.getValue(TRANSCRIPT_RESUME_FAST_READ_GATE),
+    );
+  }
   return result;
 }
 

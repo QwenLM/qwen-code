@@ -299,13 +299,6 @@ export enum CommandKind {
   DYNAMIC = 'dynamic',
 }
 
-/** Where a slash command submission came from, used by the input surface. */
-export type SlashCommandSource =
-  | 'typed'
-  | 'menu'
-  | 'suggestion'
-  | 'programmatic';
-
 export type BridgeCommandType = 'prompt' | 'local' | 'local-jsx';
 
 export type BridgeCommandTypeResolver =

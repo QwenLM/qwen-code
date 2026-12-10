@@ -6,10 +6,9 @@
 
 import type { ExportSessionData, ExportMessage } from '../types.js';
 
-/**
- * Converts ExportSessionData to markdown format.
- */
-export function toMarkdown(sessionData: ExportSessionData): string {
+const MARKDOWN_CHUNK_TARGET_CHARS = 64 * 1024;
+
+function buildMarkdownHeaderLines(sessionData: ExportSessionData): string[] {
   const lines: string[] = [];
   const metadata = sessionData.metadata;
 
@@ -88,27 +87,68 @@ export function toMarkdown(sessionData: ExportSessionData): string {
   }
 
   lines.push('\n---\n');
+  return lines;
+}
 
-  // Process each message
-  for (const message of sessionData.messages) {
-    if (message.type === 'user') {
-      lines.push('## User\n');
-      lines.push(formatAuthoredContent(message));
-    } else if (message.type === 'assistant') {
-      lines.push('## Assistant\n');
-      lines.push(formatAuthoredContent(message));
-    } else if (message.type === 'tool_call') {
-      lines.push(formatToolCall(message));
-    } else if (message.type === 'system') {
-      lines.push('### System\n');
-      // Format as blockquote
-      const text = formatMessageContent(message);
-      lines.push(`> ${text.replace(/\n/g, '\n> ')}`);
-    }
-
-    lines.push('\n');
+function appendMarkdownMessageLines(
+  lines: string[],
+  message: ExportMessage,
+): void {
+  if (message.type === 'user') {
+    lines.push('## User\n');
+    lines.push(formatAuthoredContent(message));
+  } else if (message.type === 'assistant') {
+    lines.push('## Assistant\n');
+    lines.push(formatAuthoredContent(message));
+  } else if (message.type === 'tool_call') {
+    lines.push(formatToolCall(message));
+  } else if (message.type === 'system') {
+    lines.push('### System\n');
+    // Format as blockquote
+    const text = formatMessageContent(message);
+    lines.push(`> ${text.replace(/\n/g, '\n> ')}`);
   }
 
+  lines.push('\n');
+}
+
+/**
+ * Streams Markdown export in bounded chunks without concatenating the full
+ * document into a single V8 string. Byte-for-byte identical to {@link toMarkdown}.
+ */
+export function* iterateMarkdownChunks(
+  sessionData: ExportSessionData,
+): Generator<string> {
+  const header = buildMarkdownHeaderLines(sessionData).join('\n');
+  if (sessionData.messages.length === 0) {
+    yield header;
+    return;
+  }
+
+  let buffer = header;
+  const msgLines: string[] = [];
+  for (const message of sessionData.messages) {
+    msgLines.length = 0;
+    appendMarkdownMessageLines(msgLines, message);
+    buffer += `\n${msgLines.join('\n')}`;
+    if (buffer.length >= MARKDOWN_CHUNK_TARGET_CHARS) {
+      yield buffer;
+      buffer = '';
+    }
+  }
+  if (buffer.length > 0) {
+    yield buffer;
+  }
+}
+
+/**
+ * Converts ExportSessionData to markdown format.
+ */
+export function toMarkdown(sessionData: ExportSessionData): string {
+  const lines = buildMarkdownHeaderLines(sessionData);
+  for (const message of sessionData.messages) {
+    appendMarkdownMessageLines(lines, message);
+  }
   return lines.join('\n');
 }
 

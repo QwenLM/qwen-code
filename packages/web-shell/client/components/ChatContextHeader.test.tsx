@@ -169,7 +169,7 @@ describe('ChatContextHeader', () => {
 
     expect(actions.map((button) => button.getAttribute('aria-label'))).toEqual([
       'Toggle environment information',
-      'Session token usage',
+      'Session usage and time',
       'Toggle right panel',
     ]);
     act(() => actions[1]!.click());
@@ -179,7 +179,7 @@ describe('ChatContextHeader', () => {
   it('hides the token usage action when no session is available', () => {
     const view = mount();
     expect(
-      view.querySelector('button[aria-label="Session token usage"]'),
+      view.querySelector('button[aria-label="Session usage and time"]'),
     ).toBeNull();
   });
 

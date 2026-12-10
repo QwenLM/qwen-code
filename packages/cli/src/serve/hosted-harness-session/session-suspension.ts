@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import type { HostedHarnessReleaseReceipt } from '@qwen-code/qwen-code-core/managed-runtime/hosted-harness-release.js';
 import type { ManagedSessionWakeStamp } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-storage.js';
+import { endInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import {
   sanitizeDaemonLogLine,
   writeStderrLineSafe,
@@ -647,6 +648,8 @@ export function createHostedSessionSuspension({
           !park.registration.freeze()
         )
           return false;
+        // The frozen Turn's promise never settles to end its own span.
+        endInteractionSpan('ok', { promptId: park.promptId });
         if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
         session.deadlineTimer = undefined;
         return true;

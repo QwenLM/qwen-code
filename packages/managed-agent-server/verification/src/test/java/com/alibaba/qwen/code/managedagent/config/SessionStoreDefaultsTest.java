@@ -82,6 +82,21 @@ class SessionStoreDefaultsTest {
         assertBaseUrl("", "server.ssl.bundle=web");
         assertBaseUrl("", "qwen.managed-agent.internal-server.port=4190",
                 "qwen.managed-agent.internal-server.address=10.0.0.5");
+        assertBaseUrl("", "qwen.managed-agent.internal-server.port=4190",
+                "qwen.managed-agent.internal-server.ssl.bundle=internal");
+        context.withPropertyValues(
+                        "qwen.managed-agent.client-files.enabled=true",
+                        "qwen.managed-agent.internal-server.port=4190",
+                        "qwen.managed-agent.internal-server.ssl.bundle=internal")
+                .run(started -> assertThat(started).hasFailed().getFailure()
+                        .hasRootCauseMessage("client-files.enabled requires client-files.relay-url"
+                                + " (or an internal listener to derive it from)"));
+        context.withPropertyValues(
+                        "qwen.managed-agent.client-files.enabled=true",
+                        "qwen.managed-agent.client-files.relay-url=https://internal.example:4190",
+                        "qwen.managed-agent.internal-server.port=4190",
+                        "qwen.managed-agent.internal-server.ssl.bundle=internal")
+                .run(started -> assertThat(started).hasNotFailed());
         ManagedAgentProperties plain = enabledStore();
         plain.validateWorkspaceFiles();
         assertThat(plain.getSessionStore().getBaseUrl()).isEmpty();

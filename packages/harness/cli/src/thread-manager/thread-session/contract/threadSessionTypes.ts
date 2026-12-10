@@ -13,7 +13,14 @@
  * （`userMessageId` 而非 `user_message_id`），蛇形到驼峰的转换由宿主编解码器负责。
  */
 
-import type { PermissionPolicySnapshot, InboundUserMessage } from '@qwen-code/core';
+import type {
+  PermissionPolicySnapshot,
+  InboundUserMessage,
+  SlashCommand,
+  SkillOverrideState,
+  SkillStateLock,
+  SkillStateHandles,
+} from '@qwen-code/core';
 import type { McpControlResult } from '../../mcp/sessionControl.js';
 
 /** 插话优先级。`now` 打断当前 turn，`next` 排在本轮之后，`later` 排在队尾。 */
@@ -137,6 +144,26 @@ export interface ThreadInitializeSnapshot {
   readonly memory?: Record<string, unknown>;
   /** skill evolution 声明的有效配置回执；宿主装进 wire 的 `evolution.skill`。 */
   readonly skillEvolution?: Record<string, unknown>;
+}
+
+export interface ThreadReloadSkillsResult {
+  readonly skills: readonly SlashCommand[];
+}
+
+export interface ThreadSkillManagementRow {
+  readonly name: string;
+  readonly displayName: string;
+  readonly description: string;
+  readonly source: string;
+  readonly tokens: number;
+  readonly state: SkillOverrideState;
+  readonly advertised: boolean;
+  readonly handles: SkillStateHandles;
+  readonly lockedBy?: SkillStateLock;
+}
+
+export interface ThreadSkillsDialog {
+  readonly skills: readonly ThreadSkillManagementRow[];
 }
 
 /**

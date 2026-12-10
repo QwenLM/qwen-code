@@ -52,10 +52,13 @@ import {
 import {
   HookEventName,
   HookType,
+  isNonBlankHookCommand,
   type HookDefinition,
   type CommandHookConfig,
   type HttpHookConfig,
+  type HookOnFailure,
 } from '../hooks/types.js';
+import { hasInvalidCommandHookArgs } from '../hooks/hookRegistry.js';
 
 const debugLogger = createDebugLogger('SKILL_MANAGER');
 const SKILLS_CONFIG_DIR = 'skills';
@@ -956,12 +959,31 @@ export class SkillManager {
       const hookType = hook['type'] as string;
 
       if (hookType === 'command') {
+        if (hasInvalidCommandHookArgs(hook)) {
+          debugLogger.warn(
+            'Command hook "args" must be a list of strings, skipping',
+          );
+          continue;
+        }
+        const command = hook['command'];
+        if (hook['args'] !== undefined && !isNonBlankHookCommand(command)) {
+          debugLogger.warn(
+            'Exec-form hook requires a non-empty string "command", skipping',
+          );
+          continue;
+        }
         const commandHook: CommandHookConfig = {
           type: HookType.Command,
-          command: hook['command'] as string,
+          command: command as string,
+          ...(hook['args'] !== undefined && { args: hook['args'] as string[] }),
           timeout: hook['timeout'] as number | undefined,
           statusMessage: hook['statusMessage'] as string | undefined,
           shell: hook['shell'] as 'bash' | 'powershell' | undefined,
+          // Skill hooks don't copy the async flag into the runtime config.
+          onFailure:
+            hook['async'] === true && hook['onFailure'] === 'block'
+              ? undefined
+              : (hook['onFailure'] as HookOnFailure | undefined),
         };
         hooks.push(commandHook);
       } else if (hookType === 'http') {
@@ -972,6 +994,7 @@ export class SkillManager {
           allowedEnvVars: hook['allowedEnvVars'] as string[] | undefined,
           timeout: hook['timeout'] as number | undefined,
           statusMessage: hook['statusMessage'] as string | undefined,
+          onFailure: hook['onFailure'] as HookOnFailure | undefined,
         };
         hooks.push(httpHook);
       } else {

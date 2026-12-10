@@ -25,8 +25,8 @@ import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import * as Diff from 'diff';
-
-
+import { fileMutationObservation } from './file-mutation-observation.js';
+import { mergeToolObservation } from '../tool-executor/tool-observation-runtime.js';
 import { WRITE_FILE_TOOL_NAME, WRITE_FILE_DISPLAY_NAME } from './tool-names.js';
 import { getStructuredPatch } from './diff-utils.js';
 import type { Config } from '../config/config.js';
@@ -292,6 +292,9 @@ class WriteFileToolInvocation extends BaseToolInvocation<
               : FILE_UNEXPECTEDLY_MODIFIED_ERROR;
             return {
               error: {
+                data: { tool_observation_json: mergeToolObservation(undefined, {
+                  file_mutation: { guard_reason: unread ? 'read_required' : 'stale_read' },
+                }) },
                 llmContent: message,
                 returnDisplay: message,
                 error: {
@@ -543,6 +546,9 @@ class WriteFileToolInvocation extends BaseToolInvocation<
           llmContent,
           returnDisplay: displayResult,
           toolUseResult,
+          data: { tool_observation_json: mergeToolObservation(undefined, {
+            file_mutation: fileMutationObservation(isNewFile ? '' : originalContent, content, isNewFile),
+          }) },
           fileWrite: {
             filePath: this.resolvedPath,
             workspacePath: this.config.getTargetDir(),

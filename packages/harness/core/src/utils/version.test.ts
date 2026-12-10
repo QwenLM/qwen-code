@@ -52,6 +52,23 @@ describe('version', () => {
     expect(version).toBe('1.0.0');
   });
 
+  it('同步版本缺失时保留异步读盘兜底与缓存', async () => {
+    vi.doMock('../generated/git-commit.js', () => ({ CLI_VERSION: 'UNKNOWN' }));
+    try {
+      delete process.env['CLI_VERSION'];
+      const version = await import('./version.js');
+      const pkg = await import('./package.js');
+      vi.mocked(pkg.getPackageJson).mockResolvedValue({ version: '7.8.9' });
+      expect(version.getVersionSync()).toBeUndefined();
+      expect(await version.getVersion()).toBe('7.8.9');
+      expect(await version.getVersion()).toBe('7.8.9');
+      expect(pkg.getPackageJson).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.doUnmock('../generated/git-commit.js');
+      vi.resetModules();
+    }
+  });
+
   // skip: 现存失败
   it.skip('should return "unknown" if package.json is not found and CLI_VERSION is not set', async () => {
     delete process.env['CLI_VERSION'];

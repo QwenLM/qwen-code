@@ -22,7 +22,7 @@ import {
   buildClassifierSystemPrompt,
   createClassifierSnapshot,
   type AutoModeClassifierResult,
-  type AutoModeClassifierDetails,
+  type AutoModeClassifierTelemetry,
   type AutoModeUserConfig,
   type ClassifierMessage,
   type ClassifierRuntime,
@@ -192,7 +192,7 @@ export class AutoClassifier {
     toolLookup: ClassifierToolLookup,
     signal: AbortSignal,
     conversation = new ClassifierConversation(),
-  ): Promise<AutoModeClassifierResult & AutoModeClassifierDetails> {
+  ): Promise<AutoModeClassifierResult & AutoModeClassifierTelemetry> {
     // One snapshot per approval, taken before the first await: every route
     // below reads the same transcript, action and rules.
     const snapshot = createClassifierSnapshot(

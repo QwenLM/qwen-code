@@ -17,6 +17,7 @@ public final class ManagedSessionStoreModels {
     public static final String WRITER_TOKEN_HEADER =
             "X-Qwen-Managed-Writer-Token";
     public static final int MAX_INLINE_RESOURCE_BYTES = 64 * 1024;
+    public static final int MAX_MESSAGE_READ_BATCH = 32;
     public static final int MAX_ATTACHMENT_INPUT_BYTES = 8 * 1024 * 1024;
     public static final int MAX_MODEL_REQUEST_BYTES = 32 * 1024 * 1024;
     public static final int MAX_INLINE_RESOURCE_BASE64_CHARS = ((MAX_MODEL_REQUEST_BYTES + 2) / 3) * 4;
@@ -50,6 +51,8 @@ public final class ManagedSessionStoreModels {
             "managed_session_resource_missing";
     public static final String ERROR_RESOURCE_NOT_FOUND =
             "managed_session_resource_not_found";
+    public static final String ERROR_MESSAGE_READ_BATCH_UNSUPPORTED =
+            "managed_session_message_read_batch_unsupported";
     public static final String ERROR_WRITER_CREDENTIAL_INVALID =
             "writer_credential_invalid";
     public static final String ERROR_OSS_DISABLED =
@@ -460,5 +463,10 @@ public final class ManagedSessionStoreModels {
     public record StoredResource(String resourceId, String kind,
             int schemaVersion, long byteLength, String digest,
             byte[] bytes) {
+    }
+
+    public record ReadMessageBatchRequest(
+            @NotBlank @Size(max = 512) String workspaceId,
+            @NotNull @Size(min = 1, max = MAX_MESSAGE_READ_BATCH) List<@NotBlank @Size(max = 512) String> resourceIds) {
     }
 }

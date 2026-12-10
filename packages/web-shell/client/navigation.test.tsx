@@ -42,6 +42,7 @@ function render(externalTarget: NavigationSessionProps = {}, enabled = true) {
 }
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  sessionStorage.clear();
   window.history.replaceState({ host: 'kept' }, '', '/agentic-code');
   container = document.createElement('div');
   document.body.append(container);
@@ -272,6 +273,182 @@ describe('navigation ownership', () => {
     act(() => notify('b'));
     expect(location.pathname).toBe('/agentic-code/session/b');
     expect(push).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    'replaces the source history entry when the current session moves (source closed=%s)',
+    (sourceClosed) => {
+      history.replaceState(
+        null,
+        '',
+        '/agentic-code/session/a?workspace=source',
+      );
+      render();
+      act(() => notify('a', 'source', '/source'));
+      const push = vi.spyOn(history, 'pushState');
+      const replace = vi.spyOn(history, 'replaceState');
+      const releaseSource = controller!.holdSessionForMove('a')!;
+
+      if (sourceClosed) {
+        act(() => notify(undefined));
+        expect(location.search).toBe('?workspace=source');
+        expect(target.sessionId).toBe('a');
+      }
+
+      act(() => {
+        expect(releaseSource(true)).toBe(true);
+        controller!.beginSessionNavigation(
+          'a',
+          'destination',
+          { kind: 'workspace', cwd: '/destination' },
+          'replace',
+        );
+      });
+      if (!sourceClosed) act(() => notify(undefined));
+      act(() => notify('a', 'destination', '/destination'));
+
+      expect(location.pathname).toBe('/agentic-code/session/a');
+      expect(location.search).toBe('?workspace=destination');
+      expect(target).toMatchObject({
+        sessionId: 'a',
+        workspaceId: 'destination',
+      });
+      expect(push).not.toHaveBeenCalled();
+      expect(replace).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('reports a deferred close if the move finishes without following', () => {
+    history.replaceState(null, '', '/agentic-code/session/a?workspace=source');
+    render();
+    act(() => notify('a', 'source'));
+    const releaseSource = controller!.holdSessionForMove('a')!;
+    act(() => notify(undefined));
+    expect(target.sessionId).toBe('a');
+
+    act(() => {
+      releaseSource(false);
+    });
+    expect(location.pathname).toBe('/agentic-code');
+    expect(target.sessionId).toBeUndefined();
+  });
+
+  it('discards a deferred close when Back supersedes the move', () => {
+    history.replaceState(null, '', '/agentic-code/session/a?workspace=source');
+    render();
+    act(() => notify('a', 'source'));
+    const releaseSource = controller!.holdSessionForMove('a')!;
+    act(() => notify(undefined));
+    history.replaceState(
+      null,
+      '',
+      '/agentic-code/session/previous?workspace=source',
+    );
+    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+    act(() => notify('previous', 'source'));
+
+    act(() => {
+      expect(releaseSource(false)).toBe(false);
+    });
+    expect(location.pathname).toBe('/agentic-code/session/previous');
+    expect(target.sessionId).toBe('previous');
+  });
+
+  it('updates the current panel return address after a confirmed move', () => {
+    history.replaceState(
+      { host: 'kept' },
+      '',
+      '/agentic-code/session/a?workspace=source&instanceId=i',
+    );
+    render();
+    act(() => notify('a', 'source'));
+    act(() => controller!.openPage('settings'));
+    const confirmMove = controller!.trackSessionMove('a', 'source');
+    expect(history.state.__qwenWebShellNavigation.source).toContain(
+      'workspace=source',
+    );
+
+    act(() => notify(undefined));
+    const length = history.length;
+    act(() => confirmMove('destination'));
+
+    expect(location.pathname).toBe('/agentic-code/settings');
+    expect(history.length).toBe(length);
+    expect(history.state.host).toBe('kept');
+    expect(history.state.__qwenWebShellNavigation.source).toContain(
+      '?instanceId=i&workspace=destination',
+    );
+    act(() => controller!.returnToChat());
+    expect(target).toMatchObject({
+      sessionId: 'a',
+      workspaceId: 'destination',
+    });
+  });
+
+  it('repairs a previously saved panel after the navigation boundary remounts', () => {
+    const source = '/agentic-code/session/a?workspace=source';
+    history.replaceState(null, '', source);
+    render();
+    act(() => notify('a', 'source'));
+    act(() => controller!.openPage('settings'));
+    const savedPanel = history.state;
+
+    history.replaceState(null, '', source);
+    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+    act(() => notify('a', 'source'));
+    act(() => controller!.trackSessionMove('a', 'source')('destination'));
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    render();
+    expect(location.search).toBe('?workspace=destination');
+
+    history.replaceState(savedPanel, '', '/agentic-code/settings');
+    const push = vi.spyOn(history, 'pushState');
+    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+    expect(push).not.toHaveBeenCalled();
+    expect(location.pathname).toBe('/agentic-code/settings');
+    expect(target).toMatchObject({
+      sessionId: 'a',
+      workspaceId: 'destination',
+    });
+    expect(history.state.__qwenWebShellNavigation.source).toContain(
+      'workspace=destination',
+    );
+    act(() => controller!.returnToChat());
+    expect(location.pathname).toBe('/agentic-code/session/a');
+    expect(location.search).toBe('?workspace=destination');
+  });
+
+  it('replays repeated moves including the primary workspace within the same daemon only', () => {
+    const daemon = 'daemon=https%3A%2F%2Fone.example';
+    const session = '/agentic-code/session/a';
+    const source = `${session}?${daemon}&workspace=source`;
+    history.replaceState(null, '', source);
+    render();
+    act(() => controller!.trackSessionMove('a', 'source')('destination'));
+    act(() => controller!.trackSessionMove('a', 'destination')(undefined));
+    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+    expect(location.search).toBe(`?${daemon}`);
+    expect(target.workspaceId).toBeUndefined();
+
+    act(() => controller!.trackSessionMove('a', undefined)('source'));
+    history.replaceState(
+      null,
+      '',
+      `${session}?${daemon}&workspace=destination`,
+    );
+    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+    expect(target.workspaceId).toBe('source');
+
+    const otherDaemon = 'daemon=https%3A%2F%2Ftwo.example';
+    history.replaceState(
+      null,
+      '',
+      `${session}?${otherDaemon}&workspace=destination`,
+    );
+    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+    expect(target.workspaceId).toBe('destination');
   });
 
   it('does not let a host echo of the reported session replace an open page', () => {

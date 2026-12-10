@@ -11,6 +11,7 @@ import { CustomProviderRegistry } from '../provider/custom/registry.js';
 import type { Config } from '../config/config.js';
 import { ENV_BUSINESS_SUB_TASK } from '../config/brand.js';
 import { MaxOutputTokensError } from '../core/max-output-tokens.js';
+import { BusinessProduct } from '../qoder/business-info.js';
 import { systemPromptFromText } from '../prompts/system-prompt.js';
 import { ModelProviderManager } from '../provider/impl/modelProviderManager.js';
 import { ModelTransportManager } from '../provider/transport/modelTransportManager.js';
@@ -454,7 +455,10 @@ describe('generateInsight', () => {
 
   it('宿主版本用于新业务，父业务的历史版本不被覆盖', async () => {
     const brand = await import('../config/brand.js');
-    vi.spyOn(brand, 'getConfiguredBusinessVersion').mockReturnValue('9.8.7');
+    const metadata = brand.getClientMetadata();
+    vi.spyOn(brand, 'getClientMetadata').mockReturnValue({
+      ...metadata, business_product: BusinessProduct.APP, business_version: '9.8.7',
+    });
     const f = setup();
     await f.generate(f.options);
     expect(f.inference.mock.calls[0][0].qoder.business).toMatchObject({

@@ -118,6 +118,7 @@ export const MANAGED_SESSION_ENABLED_DOMAINS: readonly ManagedSessionDomain[] =
   [
     'tool_stage',
     'config_install',
+    'skill_activation',
     'goal_state',
     'todo_state',
     'session_metadata',
@@ -291,6 +292,7 @@ export function assertManagedSessionChannelAdapterEnabled(
 export const MANAGED_SESSION_ENVELOPE_DOMAINS: readonly ManagedSessionDomain[] =
   [
     'config_install',
+    'skill_activation',
     'goal_state',
     'todo_state',
     'session_metadata',
@@ -501,9 +503,17 @@ interface JsonShape {
   readonly shared: boolean;
 }
 
+// A child's label is built only when a check fails. Sanitizing one for every
+// key was a large share of the CPU a Hosted restore spends on validation.
+type JsonLabel = string | (() => string);
+
+function labelText(label: JsonLabel): string {
+  return typeof label === 'string' ? label : label();
+}
+
 function assertJsonValue(
   value: unknown,
-  label: string,
+  label: JsonLabel,
   ancestors = new Set<object>(),
   depth = 1,
   shapes = new Map<object, JsonShape>(),
@@ -516,18 +526,20 @@ function assertJsonValue(
     return;
   }
   if (typeof value === 'number') {
-    if (!Number.isFinite(value)) fail(`${label} numbers must be finite.`);
+    if (!Number.isFinite(value))
+      fail(`${labelText(label)} numbers must be finite.`);
     return;
   }
   if (typeof value !== 'object') {
-    fail(`${label} must contain only JSON values.`);
+    fail(`${labelText(label)} must contain only JSON values.`);
   }
   if (depth > MANAGED_SESSION_LIMITS.maxJsonDepth) {
     fail(
-      `${label} exceeds the maximum JSON depth of ${MANAGED_SESSION_LIMITS.maxJsonDepth}.`,
+      `${labelText(label)} exceeds the maximum JSON depth of ${MANAGED_SESSION_LIMITS.maxJsonDepth}.`,
     );
   }
-  if (ancestors.has(value)) fail(`${label} must not contain cycles.`);
+  if (ancestors.has(value))
+    fail(`${labelText(label)} must not contain cycles.`);
   // Sharing references is legal, but the ancestors set is path-scoped, so a
   // shared DAG would be walked once per path — exponentially. Memo the
   // subtree height so each distinct object is walked once per call while
@@ -536,7 +548,7 @@ function assertJsonValue(
   if (seen !== undefined) {
     if (depth + seen.height - 1 > MANAGED_SESSION_LIMITS.maxJsonDepth) {
       fail(
-        `${label} exceeds the maximum JSON depth of ${MANAGED_SESSION_LIMITS.maxJsonDepth}.`,
+        `${labelText(label)} exceeds the maximum JSON depth of ${MANAGED_SESSION_LIMITS.maxJsonDepth}.`,
       );
     }
     return;
@@ -554,7 +566,7 @@ function assertJsonValue(
     // size is what serialization will cost. A tree never reaches this bound
     // through sharing (its size is its own), so only shared subgraphs are
     // held to the largest budget any caller serializes into.
-    const visit = (child: unknown, childLabel: string, keyBytes: number) => {
+    const visit = (child: unknown, childLabel: JsonLabel, keyBytes: number) => {
       const isObject = typeof child === 'object' && child !== null;
       const reached = isObject && shapes.has(child);
       assertJsonValue(child, childLabel, ancestors, depth + 1, shapes);
@@ -566,13 +578,13 @@ function assertJsonValue(
       shared = shared || reached || shape?.shared === true;
       if (shared && bytes > MANAGED_SESSION_LIMITS.maxTransactionBytes) {
         fail(
-          `${label} expands past ${MANAGED_SESSION_LIMITS.maxTransactionBytes} bytes through shared references.`,
+          `${labelText(label)} expands past ${MANAGED_SESSION_LIMITS.maxTransactionBytes} bytes through shared references.`,
         );
       }
     };
     if (Array.isArray(value)) {
       if (prototype !== Array.prototype) {
-        fail(`${label} must be a plain JSON array.`);
+        fail(`${labelText(label)} must be a plain JSON array.`);
       }
       if (
         keys.length !== value.length + 1 ||
@@ -586,26 +598,30 @@ function assertJsonValue(
               !('value' in descriptors[key])),
         )
       ) {
-        fail(`${label} must be a dense JSON array.`);
+        fail(`${labelText(label)} must be a dense JSON array.`);
       }
       for (let index = 0; index < value.length; index++) {
-        visit(descriptors[String(index)].value, `${label}[${index}]`, 0);
+        visit(
+          descriptors[String(index)].value,
+          () => `${labelText(label)}[${index}]`,
+          0,
+        );
       }
       shapes.set(value, { height, bytes, shared });
       return;
     }
 
     if (prototype !== Object.prototype && prototype !== null) {
-      fail(`${label} objects must be plain JSON objects.`);
+      fail(`${labelText(label)} objects must be plain JSON objects.`);
     }
     for (const key of keys) {
       if (typeof key !== 'string') {
-        fail(`${label} objects must not contain symbol keys.`);
+        fail(`${labelText(label)} objects must not contain symbol keys.`);
       }
-      const keyLabel = safeErrorValue(`${label}.${key}`);
+      const keyLabel = () => safeErrorValue(`${labelText(label)}.${key}`);
       const descriptor = descriptors[key];
       if (!descriptor.enumerable || !('value' in descriptor)) {
-        fail(`${keyLabel} must be an enumerable data property.`);
+        fail(`${keyLabel()} must be an enumerable data property.`);
       }
       visit(descriptor.value, keyLabel, key.length + 3);
     }
@@ -1504,7 +1520,38 @@ function assertPayloadRules(
   }
 }
 
-export function parseManagedSessionEvent(value: unknown): ManagedSessionEvent {
+export interface ManagedSessionEventInterner {
+  sessionKey(key: ManagedSessionKey): ManagedSessionKey;
+  subject(subject: ManagedSessionSubject): ManagedSessionSubject;
+}
+
+export function createManagedSessionEventInterner(
+  canonicalSessionKey: ManagedSessionKey,
+): ManagedSessionEventInterner {
+  const subjects = new Map<string, ManagedSessionSubject>();
+  return {
+    sessionKey(key) {
+      return managedSessionKeysEqual(key, canonicalSessionKey)
+        ? canonicalSessionKey
+        : key;
+    },
+    subject(subject) {
+      // Only activation subjects repeat across events; turn and hook_operation
+      // subjects are per-turn/per-occurrence and must not accumulate in a map.
+      if (subject.type !== 'activation') return subject;
+      const cacheKey = `${subject.scopeId}\u0000${subject.activationId}\u0000${subject.epoch}`;
+      const existing = subjects.get(cacheKey);
+      if (existing !== undefined) return existing;
+      subjects.set(cacheKey, subject);
+      return subject;
+    },
+  };
+}
+
+export function parseManagedSessionEvent(
+  value: unknown,
+  intern?: ManagedSessionEventInterner,
+): ManagedSessionEvent {
   assertJsonValue(value, 'event');
   const record = object(value, 'event');
   assertNoUnknownKeys(
@@ -1573,20 +1620,27 @@ export function parseManagedSessionEvent(value: unknown): ManagedSessionEvent {
     fail(`${kind} requires event.subject to match payload.subject.`);
   }
 
+  const parsedSessionKey = assertManagedSessionKey(
+    record['sessionKey'],
+    'event.sessionKey',
+  );
+  const internedSubject =
+    subject === undefined
+      ? undefined
+      : intern
+        ? intern.subject(subject)
+        : subject;
   return {
     v: MANAGED_SESSION_FORMAT_VERSION,
     sequence,
     eventId: assertManagedSessionStableId(record['eventId'], 'event.eventId'),
-    sessionKey: assertManagedSessionKey(
-      record['sessionKey'],
-      'event.sessionKey',
-    ),
+    sessionKey: intern ? intern.sessionKey(parsedSessionKey) : parsedSessionKey,
     kind,
     occurredAt: assertManagedSessionTime(
       record['occurredAt'],
       'event.occurredAt',
     ),
-    ...(subject === undefined ? {} : { subject }),
+    ...(internedSubject === undefined ? {} : { subject: internedSubject }),
     payload,
   };
 }
@@ -2039,8 +2093,20 @@ export function parseManagedSessionRecordJson(
   } catch {
     return fail('record is not valid JSON.');
   }
-  assertJsonValue(parsed, 'record');
-  return parsed;
+  // JSON.parse builds only plain objects and dense arrays, and the scan above
+  // has bounded their depth, so the full check can fail only on an exponent
+  // overflow such as 1e400. It still runs then, to name the offending path.
+  if (!hasOnlyFiniteNumbers(parsed)) assertJsonValue(parsed, 'record');
+  return parsed as ManagedSessionJsonValue;
+}
+
+function hasOnlyFiniteNumbers(value: unknown): boolean {
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value !== 'object' || value === null) return true;
+  for (const child of Array.isArray(value) ? value : Object.values(value)) {
+    if (!hasOnlyFiniteNumbers(child)) return false;
+  }
+  return true;
 }
 
 const JSON_ESCAPES: Readonly<Record<string, string>> = {
@@ -2065,16 +2131,19 @@ function assertNoDuplicateJsonKeys(text: string): void {
     }
     stack.push(new Set<string>());
   };
+  // Copies each run between escapes in one slice rather than per character.
   const readString = (): string => {
     let out = '';
-    index++;
+    let run = ++index;
     while (index < text.length) {
       const char = text[index];
       if (char === '"') {
+        out += text.slice(run, index);
         index++;
         return out;
       }
       if (char === '\\') {
+        out += text.slice(run, index);
         const escape = text[index + 1];
         index += 2;
         if (escape === 'u') {
@@ -2084,6 +2153,7 @@ function assertNoDuplicateJsonKeys(text: string): void {
           }
           index += 4;
           out += String.fromCharCode(Number.parseInt(code, 16));
+          run = index;
           continue;
         }
         const decoded = JSON_ESCAPES[escape];
@@ -2091,9 +2161,9 @@ function assertNoDuplicateJsonKeys(text: string): void {
           fail('record has an invalid JSON string escape.');
         }
         out += decoded;
+        run = index;
         continue;
       }
-      out += char;
       index++;
     }
     return fail('record has an unterminated JSON string.');

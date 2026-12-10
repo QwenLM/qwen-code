@@ -28,7 +28,7 @@ import type {
 } from '@qwen-code/acp-bridge/status';
 import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-bridge/status';
 import { loadSettings } from '../config/settings.js';
-import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
+import { filterModelEntriesForDisplay } from '@qwen-code/serve/support/utils/model-display-order.js';
 import type { LoadedSettings, Settings } from '../config/settings.js';
 import {
   getModelPreferenceKey,
@@ -50,8 +50,8 @@ import {
   getCurrentAcpModelId,
   parseAcpBaseModelId,
   sanitizeProviderBaseUrl,
-} from '../utils/acpModelUtils.js';
-import { publicAuxModelSelectorValue } from '../utils/aux-model-selector.js';
+} from '@qwen-code/serve/support/utils/acpModelUtils.js';
+import { publicAuxModelSelectorValue } from '@qwen-code/serve/support/utils/aux-model-selector.js';
 import {
   buildModelReasoningRoutePreview,
   getGptReasoningOverrideState,
@@ -406,6 +406,8 @@ function buildWorkspaceProvidersStatus(
         resolveReasoningForModel(undefined, generation),
         settings.model?.reasoningEffort,
         opaqueRoute,
+        undefined,
+        model.thinkingStrength,
       );
       const configurationKey = getModelConfigurationKey(
         loaded,

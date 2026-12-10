@@ -78,6 +78,7 @@ import {
   getComposerTagValue,
   getFollowupCompletion,
 } from '../hooks/useComposerCore';
+import type { PreparePastedImage } from '../hooks/pasted-image-uploads';
 import { AtMentionPanel } from './AtMentionPanel';
 import {
   useFileUpload,
@@ -86,6 +87,7 @@ import {
 } from '../hooks/useFileUpload';
 import { fileReferenceInsertText } from '../hooks/useAtMentionMenu';
 import { AddMenu } from './composer/AddMenu';
+import { PastedImageUploadStatus } from './composer/PastedImageUploadStatus';
 import { computePrependSkillTransaction } from './composer/prependSkillInvocation';
 import { cssUrlVar } from '../utils/cssUrlVar';
 import { getShadowAwareActiveElement } from '../utils/dom';
@@ -127,12 +129,18 @@ import {
 } from './GitBranchIndicator';
 import { GitModePopover, type SessionGitIntent } from './GitModePopover';
 import type { BranchPickerPreservedState } from './BranchPickerPopover';
+import type { CollapsedComposerVoiceBridge } from './composer/CollapsedComposerBar';
+import {
+  ComposerVoiceControls,
+  useComposerVoiceBridge,
+} from './composer/ComposerVoiceControls';
 import type { ComposerIntegrations } from './composer/composer-integrations';
 import { WorkspaceIndicator } from './WorkspaceIndicator';
 import {
   ArrowDownIcon,
   ArrowRightIcon,
   ArrowUpIcon,
+  AtSignIcon,
   BlocksIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -337,6 +345,7 @@ interface ChatEditorProps {
   showChatWidthToggle?: boolean;
   visibleToolbarActions?: readonly ComposerToolbarAction[];
   liveVoicePortalContainer?: HTMLElement | null;
+  collapsedVoice?: CollapsedComposerVoiceBridge;
   /**
    * Where the composer's context chips (workspace selector, git branch) land.
    * `toolbar` (default) keeps both in the composer toolbar. `below` moves both
@@ -396,8 +405,14 @@ interface ChatEditorProps {
   onOpenExistingWorkspace?: () => void;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
+  /**
+   * Stable scope for the add menu across a draft's first session allocation.
+   * Omit to key the menu by the current session (the previous behavior).
+   */
+  addMenuScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   workspaceFeaturesEnabled?: boolean;
   fileReferenceActions?: AtMentionWorkspaceActions;
   fileUploadTarget?: UseFileUploadOptions & {
@@ -407,6 +422,8 @@ interface ChatEditorProps {
   attachmentsEnabled?: boolean;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
   onFocusFooter?: () => boolean;
+  /** Notifies the host when the composer's content-independent submit gate changes. */
+  onSubmitBlockedChange?: (blocked: boolean) => void;
   dialogOpen?: boolean;
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
@@ -422,10 +439,12 @@ interface ChatEditorProps {
   voiceStatusRevision?: VoiceStatusRevision;
   composerIntegrations?: ComposerIntegrations;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
+  preparePastedImage?: PreparePastedImage;
   /** Click a pasted image in the composer to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
   compactOverlays?: boolean;
+  onCollapseComposer?: () => void;
 }
 
 const CHAT_EDITOR_THEME = {
@@ -503,6 +522,7 @@ function TopComposerTag({
 }) {
   const anchorRef = useRef<HTMLSpanElement>(null);
   const portalRoot = useWebShellPortalRoot();
+  const { t } = useI18n();
   const hasTooltip = tooltip !== undefined && tooltip !== null;
   const tagContent = (
     <span
@@ -548,7 +568,9 @@ function TopComposerTag({
         <button
           type="button"
           className={styles.tagRemove}
-          aria-label={`Remove ${getComposerTagDisplay(tag)}`}
+          aria-label={t('composer.removeTag', {
+            name: getComposerTagDisplay(tag),
+          })}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             event.stopPropagation();
@@ -1613,9 +1635,8 @@ function resolveSlashItemDisplay(
     };
   }
   const name = item.type === 'skill' ? item.label : item.id;
-  const skill = skillsByName.get(name);
-  const isSkill =
-    Boolean(skill) || item.type === 'skill' || item.category === 'skill';
+  const isSkill = item.type === 'skill' || item.category === 'skill';
+  const skill = isSkill ? skillsByName.get(name) : undefined;
   const rawExtensionName =
     skill?.extensionName ??
     (isSkill &&
@@ -1696,6 +1717,7 @@ function SlashCommandPanel({
   const [viewportMaxHeight, setViewportMaxHeight] = useState<
     number | undefined
   >(undefined);
+  const [mobileOverlap, setMobileOverlap] = useState(0);
   const [hoverDetail, setHoverDetail] = useState<{
     label: string;
     extensionName?: string;
@@ -1763,11 +1785,22 @@ function SlashCommandPanel({
       setViewportMaxHeight(undefined);
       return;
     }
+    // The editing-keys row sits between the composer's top edge and the
+    // textarea and is unreachable while the menu is open (any tap outside
+    // the panel closes it), so the panel covers that row instead of leaving
+    // it as dead space above the input.
+    const textarea = anchor.querySelector<HTMLElement>(
+      'textarea[data-web-shell-composer-editor]',
+    );
+    const overlap = textarea
+      ? Math.max(0, textarea.getBoundingClientRect().top - rect.top - 4)
+      : 0;
+    setMobileOverlap((prev) => (prev === overlap ? prev : overlap));
     // On iOS Safari the virtual keyboard overlays the layout viewport and
     // shifts visualViewport.offsetTop; cap the menu to the visible room
-    // above the composer so the top Skills rows stay on screen.
-    const visibleAbove = rect.top - Math.max(0, vv.offsetTop);
-    const next = Math.max(POPOVER_MIN_HEIGHT, Math.floor(visibleAbove - 24));
+    // above its own bottom edge so the top Skills rows stay on screen.
+    const visibleAbove = rect.top + overlap - Math.max(0, vv.offsetTop);
+    const next = Math.max(POPOVER_MIN_HEIGHT, Math.floor(visibleAbove - 4));
     setViewportMaxHeight((prev) => (prev === next ? prev : next));
   }, [anchorRef, mobile]);
 
@@ -1850,9 +1883,9 @@ function SlashCommandPanel({
           side="top"
           align="start"
           alignOffset={stacked ? 0 : 16}
-          sideOffset={stacked ? 6 : 8}
+          sideOffset={mobile ? -mobileOverlap : stacked ? 6 : 8}
           avoidCollisions={compact}
-          collisionPadding={stacked ? 8 : 12}
+          collisionPadding={mobile ? 4 : stacked ? 8 : 12}
           collisionBoundary={collisionBoundary ?? undefined}
           className="duration-0 data-open:animate-none data-closed:animate-none"
           role={menu.items.length > 0 ? 'listbox' : undefined}
@@ -2152,6 +2185,7 @@ export const ChatEditor = memo(
       showChatWidthToggle = true,
       visibleToolbarActions,
       liveVoicePortalContainer,
+      collapsedVoice,
       contextChipPlacement = 'toolbar',
       tokenCount = 0,
       contextWindow = 0,
@@ -2190,8 +2224,10 @@ export const ChatEditor = memo(
       onOpenExistingWorkspace,
       atWorkspaceCwd,
       composerScopeKey,
+      addMenuScopeKey,
       disableLegacyHistoryFallback,
       shellModeEnabled = true,
+      oneShotShellMode,
       workspaceFeaturesEnabled = true,
       fileReferenceActions,
       fileUploadTarget,
@@ -2199,6 +2235,7 @@ export const ChatEditor = memo(
       attachmentsEnabled = workspaceFeaturesEnabled,
       onChatWidthModeChange,
       onFocusFooter,
+      onSubmitBlockedChange,
       dialogOpen = false,
       followupState,
       onAcceptFollowup,
@@ -2214,9 +2251,11 @@ export const ChatEditor = memo(
       voiceStatusRevision,
       composerIntegrations,
       onImageIngestionNotice,
+      preparePastedImage,
       onImagePreview,
       onAttachmentPreview,
       compactOverlays = false,
+      onCollapseComposer,
     } = props;
 
     const {
@@ -2408,6 +2447,7 @@ export const ChatEditor = memo(
       disableLegacyHistoryFallback:
         disableLegacyHistoryFallback ?? composerScopeKey === 'standalone',
       shellModeEnabled,
+      oneShotShellMode,
       attachmentsEnabled,
       workspaceFeaturesEnabled,
       fileReferenceActions,
@@ -2419,10 +2459,24 @@ export const ChatEditor = memo(
       onComposerTagClick,
       onFileTagClick: handleComposerTagClick,
       onImageIngestionNotice,
+      preparePastedImage,
       onFileUploadRequest: uploadEnabled ? triggerFilePicker : undefined,
       workspaceUploadBusy: fileUpload.isBusy,
       editorTheme: CHAT_EDITOR_THEME,
     });
+
+    const composerSubmitBlocked = core.submitBlocked || core.submitPreparing;
+    const onSubmitBlockedChangeRef = useRef(onSubmitBlockedChange);
+    onSubmitBlockedChangeRef.current = onSubmitBlockedChange;
+    useEffect(() => {
+      onSubmitBlockedChange?.(composerSubmitBlocked);
+    }, [composerSubmitBlocked, onSubmitBlockedChange]);
+    useEffect(
+      () => () => {
+        onSubmitBlockedChangeRef.current?.(false);
+      },
+      [],
+    );
 
     const { t, language } = useI18n();
     const theme = useTheme();
@@ -2939,19 +2993,6 @@ export const ChatEditor = memo(
     const VoiceButtonComponent = composerIntegrations?.VoiceButton;
     const LiveVoiceButtonComponent = composerIntegrations?.LiveVoiceButton;
 
-    const [liveVoiceOpen, setLiveVoiceOpen] = useState(false);
-    const [liveVoiceSupported, setLiveVoiceSupported] = useState(false);
-    useEffect(() => {
-      if (!VoiceButtonComponent) {
-        setVoiceActive(false);
-      }
-    }, [VoiceButtonComponent]);
-    useEffect(() => {
-      if (!LiveVoiceButtonComponent) {
-        setLiveVoiceOpen(false);
-        setLiveVoiceSupported(false);
-      }
-    }, [LiveVoiceButtonComponent]);
     useEffect(() => {
       setExpandedEditor(false);
     }, [sessionId, atWorkspaceCwd, disabled]);
@@ -2968,56 +3009,6 @@ export const ChatEditor = memo(
     const toolbarMeasurementsRef = useRef<HTMLDivElement>(null);
     const widthToggleRef = useRef<HTMLButtonElement>(null);
     const [widthToggleFits, setWidthToggleFits] = useState(false);
-    const pendingVoiceInsertRef = useRef<{
-      text: string;
-      sessionId: string | undefined;
-      workspaceCwd: string | undefined;
-    } | null>(null);
-    const insertVoiceText = useCallback(
-      (text: string) => {
-        const existing = getComposerText();
-        const sep = existing && !/\s$/.test(existing) ? ' ' : '';
-        insertComposerText(`${sep}${text} `);
-        focusComposer();
-      },
-      [getComposerText, insertComposerText, focusComposer],
-    );
-    const insertVoiceTextRef = useRef(insertVoiceText);
-    // Capture snapshots onInsert; use current state and reveal the editor
-    // before insertion triggers focus and textarea sizing.
-    insertVoiceTextRef.current = (text) => {
-      if (isSimple && voiceActive) {
-        pendingVoiceInsertRef.current = {
-          text,
-          sessionId,
-          workspaceCwd: atWorkspaceCwd,
-        };
-        setVoiceActive(false);
-      } else {
-        insertVoiceText(text);
-      }
-    };
-    // A send must include the active dictation: finalize the capture and
-    // insert its transcript before the submit reads the draft. Insert
-    // directly rather than through the deferred simple-mode path — the
-    // submit follows in the same continuation, so there is no review step
-    // that needs the editor revealed first.
-    prepareVoiceSubmitRef.current = async () => {
-      const text = await voiceButtonRef.current?.flush();
-      const trimmed = text?.trim();
-      if (trimmed) insertVoiceText(trimmed);
-    };
-    useLayoutEffect(() => {
-      const pending = pendingVoiceInsertRef.current;
-      if (voiceActive || !pending) return;
-      pendingVoiceInsertRef.current = null;
-      if (
-        pending.sessionId === sessionId &&
-        pending.workspaceCwd === atWorkspaceCwd
-      ) {
-        insertVoiceText(pending.text);
-      }
-    }, [voiceActive, sessionId, atWorkspaceCwd, insertVoiceText]);
     const [toolbarLabelVisibility, setToolbarLabelVisibility] = useState({
       workspaceSelect: false,
       workspace: false,
@@ -3122,6 +3113,24 @@ export const ChatEditor = memo(
       if (!visibleActionSet) return true;
       return visibleActionSet.has(action);
     };
+    const showVoiceToolbarAction = showToolbarAction('voice');
+    const voiceBridge = useComposerVoiceBridge({
+      VoiceButtonComponent,
+      LiveVoiceButtonComponent,
+      voiceActive,
+      setVoiceActive,
+      voiceButtonRef,
+      prepareVoiceSubmitRef,
+      getComposerText,
+      insertComposerText,
+      focusComposer,
+      submitComposerText: core.submitText,
+      isSimple,
+      sessionId,
+      atWorkspaceCwd,
+      showVoiceToolbarAction,
+      collapsedVoice,
+    });
     // A host with no details surface — the embedded side-task pane, which
     // already lives inside the right panel — keeps the transcript snapshot as
     // its only way to read the breakdown, and only that case advertises it.
@@ -3995,9 +4004,16 @@ export const ChatEditor = memo(
         <AddMenu
           simpleMode={isSimple}
           onOpenChange={(open) => {
-            if (open) core.closeSlashMenu();
+            if (open) {
+              core.closeSlashMenu();
+              if (isMobile) core.closeAtMenu();
+            }
           }}
-          key={JSON.stringify([sessionId, atWorkspaceCwd, Boolean(disabled)])}
+          key={JSON.stringify([
+            addMenuScopeKey ?? sessionId,
+            addMenuScopeKey === undefined ? atWorkspaceCwd : undefined,
+            Boolean(disabled),
+          ])}
           disabled={disabled}
           commandsOnly={!showAddMenuAction}
           mobileActions={
@@ -4011,12 +4027,8 @@ export const ChatEditor = memo(
                     core.focus();
                   },
                   shellMode: core.shellMode,
-                  onLiveVoice:
-                    liveVoiceSupported &&
-                    Boolean(LiveVoiceButtonComponent) &&
-                    showToolbarAction('voice')
-                      ? () => setLiveVoiceOpen(true)
-                      : undefined,
+                  onLiveVoice: voiceBridge.onMobileLiveVoice,
+                  onPrepareLiveVoice: voiceBridge.onPrepareMobileLiveVoice,
                 }
               : undefined
           }
@@ -4031,8 +4043,10 @@ export const ChatEditor = memo(
             ),
             Boolean(core.workspaceActionsRef.current?.loadExtensionsStatus),
             Boolean(core.workspaceActionsRef.current?.loadMcpStatus),
+            Boolean(core.workspaceActionsRef.current?.listSessionReferences),
             Boolean(onSkillsOpenChange) || Boolean(skills?.length),
           ])}
+          workspaceClient={uploadWorkspace?.client}
           addFileAvailable={attachmentsEnabled}
           uploadAvailable={uploadEnabled}
           onAddFiles={handleAddMenuFiles}
@@ -4276,7 +4290,9 @@ export const ChatEditor = memo(
                       </span>
                     </span>
                     {showWorkflowLabel && (
-                      <span className={styles.toolBtnText}>Workflow</span>
+                      <span className={styles.toolBtnText}>
+                        {t('workflow.title')}
+                      </span>
                     )}
                   </button>
                 </TooltipTrigger>
@@ -4300,7 +4316,9 @@ export const ChatEditor = memo(
                     data-disabled={workflowControl.disabled ? '' : undefined}
                   >
                     {showWorkflowLabel ? (
-                      <span className={styles.toolBtnText}>Workflow</span>
+                      <span className={styles.toolBtnText}>
+                        {t('workflow.title')}
+                      </span>
                     ) : (
                       <span className={styles.toolBtnModeIcon}>
                         <GitBranchIcon />
@@ -4740,51 +4758,50 @@ export const ChatEditor = memo(
               )}
             {!isSimple && toolbarSecondary}
             {modeToggle}
-            {showToolbarAction('voice') &&
+            {showVoiceToolbarAction &&
               (LiveVoiceButtonComponent || VoiceButtonComponent) && (
-                <>
-                  {LiveVoiceButtonComponent && (
-                    <LiveVoiceButtonComponent
-                      portalContainer={liveVoicePortalContainer}
-                      hideInactiveTrigger={
-                        isSimple || (isMobile && Boolean(showAddMenuAction))
-                      }
-                      open={liveVoiceOpen}
-                      onOpenChange={setLiveVoiceOpen}
-                      onSupportedChange={setLiveVoiceSupported}
-                      onRequestFocusFallback={() => {
-                        containerRef.current
-                          ?.querySelector<HTMLButtonElement>(
-                            '[data-testid="composer-add-menu-trigger"]',
-                          )
-                          ?.focus();
-                      }}
-                    />
-                  )}
-                  {VoiceButtonComponent && (
-                    <span
-                      data-web-shell-simple-voice={isSimple ? '' : undefined}
-                      hidden={
-                        isSimple &&
-                        (core.hasContent || isRunning || composerPreparing) &&
-                        !voiceActive
-                      }
-                      style={{
-                        // Inline display must not override [hidden] in simple mode.
-                        display: !isSimple ? 'contents' : undefined,
-                      }}
-                    >
-                      <VoiceButtonComponent
-                        ref={voiceButtonRef}
-                        disabled={disabled}
-                        onActiveChange={setVoiceActive}
-                        target={voiceTarget}
-                        statusRevision={voiceStatusRevision}
-                        onInsert={(text) => insertVoiceTextRef.current(text)}
-                      />
-                    </span>
-                  )}
-                </>
+                <ComposerVoiceControls
+                  LiveVoiceButtonComponent={LiveVoiceButtonComponent}
+                  VoiceButtonComponent={VoiceButtonComponent}
+                  liveVoiceRef={voiceBridge.liveVoiceRef}
+                  voiceButtonRef={voiceButtonRef}
+                  liveVoicePortalContainer={liveVoicePortalContainer}
+                  liveVoicePortalVariant={collapsedVoice?.livePortalVariant}
+                  hideInactiveLiveTrigger={
+                    isSimple || (isMobile && Boolean(showAddMenuAction))
+                  }
+                  liveVoiceOpen={voiceBridge.liveVoiceOpen}
+                  onLiveVoiceOpenChange={voiceBridge.setLiveVoiceOpen}
+                  onLiveVoiceSupportedChange={voiceBridge.setLiveVoiceSupported}
+                  onLiveVoiceActiveChange={voiceBridge.setLiveVoiceActive}
+                  onLiveRequestFocusFallback={() => {
+                    containerRef.current
+                      ?.querySelector<HTMLButtonElement>(
+                        '[data-testid="composer-add-menu-trigger"]',
+                      )
+                      ?.focus();
+                  }}
+                  isSimple={isSimple}
+                  hideSimpleVoice={
+                    isSimple &&
+                    (core.hasContent || isRunning || composerPreparing) &&
+                    !voiceActive
+                  }
+                  disabled={disabled}
+                  onVoiceActiveChange={setVoiceActive}
+                  onVoiceAvailableChange={voiceBridge.setVoiceAvailable}
+                  voiceTarget={voiceTarget}
+                  voiceStatusRevision={voiceStatusRevision}
+                  voicePortalContainer={voiceBridge.voicePortalContainer}
+                  sessionKey={sessionId}
+                  onCollapsedVoiceSend={core.submitText}
+                  onCollapsedVoiceSendTranscript={
+                    voiceBridge.onSendCollapsedVoiceTranscript
+                  }
+                  submitBlocked={core.submitBlocked}
+                  submitLoading={submitLoading}
+                  onInsertVoice={voiceBridge.onInsertVoice}
+                />
               )}
             {(isMobile || isSimple) &&
               isRunning &&
@@ -5122,6 +5139,7 @@ export const ChatEditor = memo(
                           onImagePreview ? () => onImagePreview(src) : undefined
                         }
                       />
+                      <PastedImageUploadStatus image={img} />
                       <button
                         type="button"
                         className={styles.imageRemove}
@@ -5131,7 +5149,7 @@ export const ChatEditor = memo(
                           if (disabled) return;
                           core.removeImage(i);
                         }}
-                        aria-label="Remove image"
+                        aria-label={t('composer.removeImage')}
                       >
                         <svg
                           width="8"
@@ -5240,7 +5258,7 @@ export const ChatEditor = memo(
                             if (disabled) return;
                             core.removeFile(i);
                           }}
-                          aria-label={`Remove ${title}`}
+                          aria-label={t('composer.removeTag', { name: title })}
                         >
                           <svg
                             width="8"
@@ -5377,6 +5395,7 @@ export const ChatEditor = memo(
                 anchorRef={containerRef}
                 panelRef={atPanelRef}
                 compact={compactOverlays}
+                mobile={Boolean(core.mobileComposer)}
                 onSelect={core.selectAtCompletion}
                 onAccept={core.acceptAtCompletion}
                 onBack={() => {
@@ -5467,6 +5486,20 @@ export const ChatEditor = memo(
                   >
                     <SlashIcon />
                   </button>
+                  <button
+                    type="button"
+                    className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
+                    disabled={disabled}
+                    aria-label={t('composerMobile.insertAt')}
+                    aria-haspopup="listbox"
+                    aria-expanded={hasAtMenu}
+                    title={t('composerMobile.insertAt')}
+                    data-web-shell-mobile-insert-at
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => core.pressEditingKey('at')}
+                  >
+                    <AtSignIcon aria-hidden="true" />
+                  </button>
                   {/* Beside the Up/Down recall keys: the Add drawer buries
                       this below every attachment and reference page, which
                       is too deep for the only entry to past prompts. */}
@@ -5483,23 +5516,50 @@ export const ChatEditor = memo(
                     <HistoryIcon />
                   </button>
                   <div className={styles.mobileEditingTail}>
-                    <button
-                      type="button"
-                      className={`${styles.toolBtn} ${styles.mobileEditingActionBtn} ${
-                        mobileFocused ? '' : styles.mobileKeyboardPlaceholder
-                      }`}
-                      disabled={!mobileFocused}
-                      aria-hidden={!mobileFocused}
-                      aria-label={t('composerMobile.hideKeyboard')}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => {
-                        clearSlashPanelPointerState();
-                        core.closeSlashMenu();
-                        core.mobileComposer?.textareaRef.current?.blur();
-                      }}
-                    >
-                      <KeyboardIcon />
-                    </button>
+                    {!mobileFocused && onCollapseComposer ? (
+                      <button
+                        key="mobile-collapse-composer"
+                        type="button"
+                        className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
+                        aria-label={t('composerMobile.collapseComposer')}
+                        title={t('composerMobile.collapseComposer')}
+                        data-web-shell-mobile-collapse-composer
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          clearSlashPanelPointerState();
+                          core.closeSlashMenu();
+                          core.closeAtMenu();
+                          if (searchMode) closeSearch(true, false);
+                          setModeDropdownOpen(false);
+                          setModelDropdownOpen(false);
+                          setActiveContextMenu(null);
+                          setExpandedEditor(false);
+                          onCollapseComposer();
+                        }}
+                      >
+                        <PanelBottomCloseIcon />
+                      </button>
+                    ) : (
+                      <button
+                        key="mobile-hide-keyboard"
+                        type="button"
+                        className={`${styles.toolBtn} ${styles.mobileEditingActionBtn} ${
+                          mobileFocused ? '' : styles.mobileKeyboardPlaceholder
+                        }`}
+                        disabled={!mobileFocused}
+                        aria-hidden={!mobileFocused}
+                        aria-label={t('composerMobile.hideKeyboard')}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          clearSlashPanelPointerState();
+                          core.closeSlashMenu();
+                          core.closeAtMenu();
+                          core.mobileComposer?.textareaRef.current?.blur();
+                        }}
+                      >
+                        <KeyboardIcon />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
@@ -5514,6 +5574,7 @@ export const ChatEditor = memo(
                           textarea?.selectionEnd ?? 0,
                         ];
                         core.closeSlashMenu();
+                        core.closeAtMenu();
                         setExpandedEditor(true);
                       }}
                     >
@@ -5712,7 +5773,9 @@ export const ChatEditor = memo(
                     <span className={styles.toolBtnModeIcon}>
                       <GitBranchIcon />
                     </span>
-                    <span className={styles.toolBtnText}>Workflow</span>
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
                   </span>
                 </>
               )}
@@ -5735,7 +5798,9 @@ export const ChatEditor = memo(
                     data-toolbar-measure="workflow:expanded"
                     className={`${styles.toolBtn} ${styles.planControl}`}
                   >
-                    <span className={styles.toolBtnText}>Workflow</span>
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
                     <Switch
                       size="sm"
                       tabIndex={-1}

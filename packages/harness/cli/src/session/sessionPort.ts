@@ -6,6 +6,8 @@
  */
 
 import type {
+  CancelOrigin,
+  CancelSource,
   CommandMode,
   MessageOrigin,
   ModelStreamToolResultContent,
@@ -33,6 +35,11 @@ export interface SessionSubmitOptions {
   commandMode?: CommandMode;
   queuedCommands?: QueuedCommand[];
   suppressWorkflowKeyword?: boolean;
+}
+
+export interface SessionInterruptOptions {
+  source?: CancelSource;
+  origin?: CancelOrigin;
 }
 
 export interface SessionUserContent {
@@ -125,7 +132,7 @@ export interface SessionPort {
     message: SessionMessageInput,
     options?: SessionSubmitOptions,
   ) => Promise<void>;
-  interrupt: () => Promise<void>;
+  interrupt: (options?: SessionInterruptOptions) => Promise<void>;
   /** Deliver current facts first, then ordered changes without an attachment gap. */
   observe: (listener: (change: SessionChange) => void) => () => void;
 }

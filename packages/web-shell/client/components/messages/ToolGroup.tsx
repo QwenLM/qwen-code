@@ -50,7 +50,7 @@ import { TodoEventSummary, TodoFullList } from './TodoView';
 import { WorkflowExecutionView } from './WorkflowExecutionView';
 import { Markdown } from './Markdown';
 import { ThinkingBody, useThinkingBodyRewrite } from './ThinkingBody';
-import { openSessionLink } from './session-link';
+import { useSessionLinkOpener } from './session-link';
 import { ThinkingDoneIcon, ThinkingTranslateButton } from './AssistantMessage';
 import {
   formatDurationMs,
@@ -60,6 +60,7 @@ import {
   truncateText,
 } from './tools/toolDisplay';
 import {
+  capEscapedText,
   extractText,
   hasRecordedOutput,
   EXPANDED_TOOL_PAYLOAD_LENGTH,
@@ -76,6 +77,7 @@ import {
   getAgentType,
   getTaskExecutionRecord,
   getShellToolSemanticDescription,
+  getExecSource,
   getToolDescription,
   isMachineToolDescription,
   getAdvisorDisplayText,
@@ -390,16 +392,15 @@ function ToolPayloadBlock({
   payload,
   limit,
 }: {
-  payload: { text: string; json: boolean };
+  payload: { text: string; json: boolean; language?: string };
   limit: number;
 }) {
   const { t } = useI18n();
   const renderMode = useTranscriptRenderMode();
-  // Escape before applying the cap: control-character escapes can expand a
-  // payload up to six characters per input character.
-  const escaped = sanitizeControlChars(truncateText(payload.text, limit));
-  const shown = escaped.length > limit ? truncateText(escaped, limit) : escaped;
-  const truncated = payload.text.length > limit || escaped.length > limit;
+  const shown = capEscapedText(payload.text, limit);
+  const truncated =
+    payload.text.length > limit ||
+    sanitizeControlChars(payload.text).length > limit;
   // Highlight a canonical JSON payload as long as it fits the Markdown budget.
   // The former 1000-line read-file guard is deliberately not applied here: a
   // tool result is one logical value, not a file preview, and can be short in
@@ -407,16 +408,21 @@ function ToolPayloadBlock({
   // records). formatJsonPayload already caps the formatted text by render mode,
   // and the read-file line budget lives on to guard ExpandedReadContent below.
   const renderAsMarkdown =
-    payload.json && shown.length <= MAX_MARKDOWN_READ_CHARS;
+    (payload.json || payload.language !== undefined) &&
+    shown.length <= MAX_MARKDOWN_READ_CHARS;
   return (
     <>
       {renderAsMarkdown ? (
         <div className={styles.payloadJson}>
-          <Markdown content={fencedCodeBlock('json', shown)} />
+          <Markdown
+            content={fencedCodeBlock(payload.language ?? 'json', shown)}
+          />
         </div>
       ) : (
         <pre className={styles.payloadText} dir="auto">
-          {payload.json ? shown : renderWithSessionLinks(shown, renderMode)}
+          {payload.json || payload.language !== undefined
+            ? shown
+            : renderWithSessionLinks(shown, renderMode)}
         </pre>
       )}
       {truncated && (
@@ -470,12 +476,14 @@ function GenericToolDetails({
   cancelled: boolean;
 }) {
   const { t } = useI18n();
+  const execSource = getExecSource(tool);
   const argumentsText = useMemo(
     () =>
-      tool.args && Object.keys(tool.args).length > 0
+      execSource ??
+      (tool.args && Object.keys(tool.args).length > 0
         ? stringifyValue(tool.args)
-        : '',
-    [tool],
+        : ''),
+    [tool, execSource],
   );
   const resultText = useMemo(
     () =>
@@ -501,8 +509,11 @@ function GenericToolDetails({
   // Pretty-printing grows a compact payload, and the blocks truncate what they
   // render, so the "Show more" decision has to use the formatted lengths.
   const argumentsPayload = useMemo(
-    () => formatJsonPayload(argumentsText, formatBudget, formatBudget),
-    [argumentsText, formatBudget],
+    () =>
+      execSource !== undefined
+        ? { text: execSource, json: false, language: 'javascript' }
+        : formatJsonPayload(argumentsText, formatBudget, formatBudget),
+    [argumentsText, execSource, formatBudget],
   );
   const resultPayload = useMemo(
     () => formatJsonPayload(resultText, formatBudget, formatBudget),
@@ -1294,16 +1305,35 @@ function areSubToolsEqual(
   return true;
 }
 
-/** Parse `[text](qwen-session://id)` links in plain-text tool output and
- * replace them with clickable `<a>` elements that dispatch a DOM event.
+/** Parse `[text](qwen-session://id)` and `qwen-remote-session://` links in
+ * plain-text tool output and replace them with clickable `<a>` elements that
+ * open the session through the app shell.
  * Keeps the rendering pipeline plain-text-compatible for all other tools. */
-const SESSION_LINK_RE = /\[([^\]]+)\]\(qwen-session:\/\/([^)]+)\)/g;
+const SESSION_LINK_RE = /\[([^\]]+)\]\((qwen-(?:remote-)?session:\/\/[^)]+)\)/g;
+
+function SessionLink({ href, label }: { href: string; label: string }) {
+  const openSessionHref = useSessionLinkOpener();
+  return (
+    <a
+      href="#"
+      role="button"
+      style={{ textDecoration: 'underline', cursor: 'pointer' }}
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openSessionHref(href);
+      }}
+    >
+      {label}
+    </a>
+  );
+}
 
 function renderWithSessionLinks(
   text: string,
   renderMode: TranscriptRenderMode,
 ): ReactNode {
-  if (!text || !text.includes('qwen-session://')) return text;
+  if (!text || !/qwen-(?:remote-)?session:\/\//.test(text)) return text;
   const parts: ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -1312,26 +1342,13 @@ function renderWithSessionLinks(
     if (match.index > lastIndex) {
       parts.push(text.slice(lastIndex, match.index));
     }
-    const target = match[2];
     parts.push(
       renderMode !== 'interactive' ? (
         <span key={match.index} style={{ textDecoration: 'underline' }}>
           {match[1]}
         </span>
       ) : (
-        <a
-          key={match.index}
-          href="#"
-          role="button"
-          style={{ textDecoration: 'underline', cursor: 'pointer' }}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            openSessionLink(target);
-          }}
-        >
-          {match[1]}
-        </a>
+        <SessionLink key={match.index} href={match[2]} label={match[1]} />
       ),
     );
     lastIndex = match.index + match[0].length;
@@ -1394,8 +1411,11 @@ export const ToolLine = memo(function ToolLine({
   const isWorkflow = isWorkflowToolName(tool.toolName);
 
   useEffect(() => {
+    // Row identity resets the manual-toggle latch. A lock flip (an approval
+    // arriving or resolving) must not: it silently collapsed a row the user
+    // had opened (#10585 R3-10).
     userToggledRef.current = false;
-  }, [locksPendingEditApproval, tool.callId, tool.toolName]);
+  }, [tool.callId, tool.toolName]);
 
   useEffect(
     () => {
@@ -1420,6 +1440,18 @@ export const ToolLine = memo(function ToolLine({
       tool.toolName,
     ],
   );
+  // While the approval is still pending, releasing the lock keeps its diff on
+  // screen: clear the latch and expand regardless of the user's toggle. Once
+  // the approval is gone the latch is left alone, so the user's own toggle
+  // wins (#10585 R3-10).
+  const hadApprovalLockRef = useRef(false);
+  useEffect(() => {
+    const wasLocked = hadApprovalLockRef.current;
+    hadApprovalLockRef.current = locksPendingEditApproval;
+    if (!wasLocked || locksPendingEditApproval || !hasApproval) return;
+    userToggledRef.current = false;
+    setExpanded(true);
+  }, [hasApproval, locksPendingEditApproval]);
   const isAgent = isSubAgentToolCall(tool);
   const hasSubToolApproval =
     !hasApproval &&

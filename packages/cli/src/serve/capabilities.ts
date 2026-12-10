@@ -59,6 +59,7 @@ export interface AdvertiseFeatureToggles {
   sessionBtwStreamAvailable?: boolean;
   currentSessionSchedulingAvailable?: boolean;
   workspaceGenerationAvailable?: boolean;
+  workspaceGenerationOptionsAvailable?: boolean;
   rateLimit?: boolean;
   reloadAvailable?: boolean;
   /**
@@ -256,6 +257,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   [
     'workspace_generation',
     (toggles) => toggles.workspaceGenerationAvailable === true,
+  ],
+  [
+    'workspace_generation_options',
+    (toggles) => toggles.workspaceGenerationOptionsAvailable === true,
   ],
   ['rate_limit', (toggles) => toggles.rateLimit === true],
   ['workspace_reload', (toggles) => toggles.reloadAvailable === true],

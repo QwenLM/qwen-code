@@ -17,6 +17,7 @@ import {
   resolveCliGenerationConfig,
 } from './modelConfigUtils.js';
 import type { Settings } from '../config/settings.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
@@ -60,6 +61,35 @@ describe('modelConfigUtils', () => {
     });
 
     afterEach(() => vi.resetAllMocks());
+
+    it.each([
+      'https://pre-api.qwen.ai/compatible-mode/v1',
+      QWEN_SUBSCRIPTION_BASE_URL,
+    ])(
+      'restores the subscription gateway and registry pin with provider URL %s',
+      (providerBaseUrl) => {
+        const savedBaseUrl = 'https://pre-api.qwen.ai/compatible-mode/v1';
+        const result = resolveCliGenerationConfig({
+          argv: {},
+          settings: {
+            model: { name: 'saved-chat', baseUrl: savedBaseUrl },
+            modelProviders: {
+              'qwen-subscription': [
+                { id: 'saved-chat', baseUrl: providerBaseUrl },
+              ],
+            },
+          },
+          selectedAuthType: AuthType.QWEN_SUBSCRIPTION,
+          env: {},
+        });
+        expect(result).toMatchObject({
+          model: 'saved-chat',
+          baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+          registryBaseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+        });
+        expect(result.warnings).toEqual([]);
+      },
+    );
 
     it.each(['openai', 'custom'])(
       'resolves Responses stored under %s',

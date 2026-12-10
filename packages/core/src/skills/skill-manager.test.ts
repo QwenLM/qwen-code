@@ -1803,6 +1803,78 @@ describe('SkillManager', () => {
       expect(config.hooks?.PreToolUse?.[1]?.matcher).toBe('Write');
     });
 
+    it('keeps exec-form args and skips malformed exec hooks', () => {
+      const config = parseHooks(
+        'name: exec-hook-skill\ndescription: Skill with exec-form hooks',
+        `  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: node
+          args: ['check.js', '--strict']
+        - type: command
+          command: node
+          args: check.js
+        - type: command
+          command: [node]
+          args: ['check.js']`,
+      );
+
+      expect(config.hooks?.PreToolUse?.[0]?.hooks).toEqual([
+        expect.objectContaining({
+          command: 'node',
+          args: ['check.js', '--strict'],
+        }),
+      ]);
+    });
+
+    it('keeps onFailure on command and HTTP hooks', () => {
+      const config = parseHooks(
+        'name: guard-skill\ndescription: Skill with blocking hooks',
+        `  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: node
+          args: ['check.js']
+          onFailure: block
+        - type: http
+          url: 'https://example.com/hook'
+          onFailure: block`,
+      );
+
+      expect(config.hooks?.PreToolUse?.[0]?.hooks).toEqual([
+        expect.objectContaining({ command: 'node', onFailure: 'block' }),
+        expect.objectContaining({
+          url: 'https://example.com/hook',
+          onFailure: 'block',
+        }),
+      ]);
+    });
+
+    it('does not enable blocking for a skill hook declared async', () => {
+      const config = parseHooks(
+        'name: guard-skill\ndescription: Skill with an async hook',
+        `  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: node
+          args: ['check.js']
+          async: true
+          onFailure: block`,
+      );
+
+      const hook = config.hooks?.PreToolUse?.[0]?.hooks[0];
+      expect(hook).toMatchObject({
+        type: 'command',
+        command: 'node',
+        args: ['check.js'],
+      });
+      expect(hook).not.toHaveProperty('async', true);
+      expect(hook).not.toHaveProperty('onFailure', 'block');
+    });
+
     it('should parse HTTP hooks with headers', () => {
       const config = parseHooks(
         'name: http-hook-skill\ndescription: Skill with HTTP hooks',

@@ -27,6 +27,12 @@ import {
 } from './types.js';
 import type { HookInput } from '../hooks/types.js';
 import type { GoalStorage } from './GoalStorage.js';
+import {
+  GoalCheckin,
+  getGoalWaitingTasks,
+  type GoalCheckinRuntime,
+} from './goalCheckin.js';
+import type { UnifiedTask } from '../tasks/unified-task.js';
 import { coreEvents } from '../utils/events.js';
 import {
   renderContinuationTemplate,
@@ -100,6 +106,7 @@ export class GoalManager {
     value: T,
     change: GoalChange,
   ): GoalMutationResult<T> {
+    this.checkin.syncGoal(this.currentGoal);
     return {
       value,
       change: Object.freeze({
@@ -115,6 +122,7 @@ export class GoalManager {
   private goalMaxTurns = DEFAULT_GOAL_MAX_TURNS;
   private goalStartTime: number | null = null;
   private storage: GoalStorage;
+  private readonly checkin: GoalCheckin;
 
   private continuationLock = new AsyncMutex();
   private continuationTurnId: string | null = null;
@@ -144,6 +152,28 @@ export class GoalManager {
     // session-scoped, so whatever is in this file belongs to us — a goal left
     // Active by a crashed process is picked up again on `--resume`.
     this.currentGoal = this.storage.load();
+    this.checkin = new GoalCheckin(sessionId, async () => {
+      this.refresh();
+      if (!this.isGoalActive) return null;
+      if (this.isOverHardTurnLimit()) {
+        await this.pauseForSafetyLimit();
+        return null;
+      }
+      return this.getGoal();
+    });
+    this.checkin.syncGoal(this.currentGoal);
+  }
+
+  bindCheckinRuntime(runtime: GoalCheckinRuntime | undefined): void {
+    this.checkin.bindRuntime(runtime);
+  }
+
+  noteHumanInput(): void {
+    this.checkin.noteHumanInput();
+  }
+
+  dispose(): void {
+    this.checkin.dispose();
   }
 
   setGoalMaxTurns(maxTurns: number | null): number {
@@ -164,6 +194,7 @@ export class GoalManager {
     const sameGoal =
       persisted !== null && persisted.id === this.currentGoal?.id;
     this.currentGoal = persisted;
+    this.checkin.syncGoal(persisted);
     if (!sameGoal || persisted?.status !== GoalStatus.Active) {
       this.goalStartTime = null;
     }
@@ -800,6 +831,7 @@ export class GoalManager {
   async goalLoopStopHook(
     _input: HookInput,
     _options?: { signal: AbortSignal },
+    tasks: readonly UnifiedTask[] = [],
   ): Promise<GoalLoopStopResult> {
     // Re-read persisted state so out-of-band changes (external cleanup, another
     // process resuming this session) are honored before deciding to block.
@@ -884,8 +916,31 @@ export class GoalManager {
       };
     }
 
-    // Goal still active — record one interaction turn
-    this.recordTurn();
+    // 等待不消耗 Goal 轮次，但不能绕过已经达到的上限。
+    if (!this.isOverHardTurnLimit()) {
+      const waitingTasks = getGoalWaitingTasks(tasks, this.sessionId);
+      const checkin = this.checkin.onStop(goal, waitingTasks);
+      if (waitingTasks.length) {
+        return {
+          decision: checkin ? 'deny' : 'allow',
+          reason: checkin
+            ? 'Check background work for the active goal'
+            : 'Goal waiting for background work',
+          ...(checkin ? { modelInjection: checkin } : {}),
+          outcome: {
+            goalId: goal.id,
+            status: 'active',
+            reason: checkin ? 'background_checkin' : 'background_wait',
+            continuationKind: 'none',
+            turnsUsed: goal.turnsUsed,
+            maxTurns: effectiveMaxTurns,
+            timeUsedSeconds: goal.timeUsedSeconds,
+            turnLimitReached: false,
+          },
+        };
+      }
+      this.recordTurn();
+    }
 
     // Hard ceiling reached → force-pause and allow stop. This is the always-on
     // circuit breaker that prevents unbounded credit burn when the model keeps

@@ -41,11 +41,18 @@ Clicking Stop captures the active tab's `sessionId` and awaits `workspace.client
 
 After cancellation, `sub_session_task_changed` and the existing slow poll refresh the snapshot. A terminal or missing running task removes the button. No local terminal status is invented.
 
+## Contract for queued follow-ups
+
+`/send --session-id` and `create_sub_session` with a `sessionId` return once the follow-up is queued, and the task snapshot reports it as running from that moment even while it waits behind the target session's current turn. Stop is session-scoped: it ends the displayed child session's current turn through `POST /session/:id/cancel`. If the recorded task is still queued, that cancel does not withdraw it, and the follow-up runs afterwards.
+
+The task snapshot carries no prompt id, so the pane cannot yet tell "this launch is the current turn" apart from "this launch is still queued". Prompt-scoped Stop (checking the current turn's prompt id before offering Stop, and withdrawing a queued prompt through the prompt-level delete route) needs a task-level prompt id in the launch response; that contract is a separate change. Until then this is the documented behavior: Stop stops what the session is running now, not necessarily the queued follow-up that opened the pane.
+
 ## Constraints and risks
 
 - Cancellation is session-granular even though display snapshots contain task ids. Matching by session id is therefore required.
 - The cancel route accepts a request before the child's terminal snapshot necessarily arrives. A short interval with a running snapshot is valid and must not be rewritten by the client.
 - A failed request does not prove the child was not cancelled. The next authoritative snapshot decides the displayed state.
+- Stop is session-scoped, so cancelling the current turn never withdraws a queued follow-up. The contract above documents this; the client does not fall back to prompt-level cancellation.
 - Follow-up support means the existing `/send --session-id` and `create_sub_session` paths remain usable. This change does not add inline editing to `SessionPanel`.
 
 ## Validation

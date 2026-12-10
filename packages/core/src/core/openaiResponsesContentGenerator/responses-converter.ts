@@ -43,13 +43,19 @@ import {
 } from '../../utils/media-mime.js';
 import { ToolNames } from '../../tools/tool-names.js';
 import { REATTACH_BOUNDARY_METADATA } from '../../services/image-payload-references.js';
+import { isDisclosureText } from '../../omni/disclosure.js';
 import type { ResponsesCacheBoundary } from './prompt-caching.js';
 import {
   getResponsesMessage,
   type ResponsesMessageMetadata,
   type ResponsesTextPart,
 } from '../../utils/responses-message.js';
-import { followingCallGroup } from './responses-reasoning-rejection.js';
+import {
+  followingCallGroup,
+  groupToolMediaFollowUps,
+  isToolMediaFollowUp,
+  type ToolMediaFollowUp,
+} from './responses-reasoning-rejection.js';
 import {
   OPENAI_RESPONSES_DIALECT,
   type ResponsesWireDialect,
@@ -81,6 +87,7 @@ const SUPPORTED_RESPONSE_VIDEO_MIME_TYPES = new Set([
 export interface ResponsesInputConversionOptions {
   modalities?: InputModalities;
   imageDetail?: 'low' | 'high' | 'auto';
+  splitToolMedia?: boolean;
   /**
    * Declarative wire capabilities for the target Responses endpoint.
    * Defaults to `OPENAI_RESPONSES_DIALECT` (strict OpenAI Responses spec).
@@ -709,14 +716,14 @@ export function convertResponsesEventToGemini(
         // reasoning items without encrypted_content: `{ type: 'reasoning', id,
         // status: 'completed', summary: [], content: [{ type: 'reasoning_text',
         // text }] }`. Capture the server item id whenever plaintext reasoning
-        // content was returned or streamed via `response.reasoning_text.delta`
-        // (never for OpenAI `summary_text`-only items without
-        // encrypted_content).
+        // content was returned, or when either streamed channel (plaintext or
+        // summary) already reached the client: the replay then carries only a
+        // signature, so the raw chain never replaces the streamed text.
         const streamedChannel = state.consumeReasoningChannel(
           data.output_index,
           reasoningItem.id,
         );
-        const alreadyStreamed = streamedChannel === 'reasoning_text';
+        const alreadyStreamed = streamedChannel !== undefined;
         const plaintextChunks = Array.isArray(reasoningItem.content)
           ? reasoningItem.content
               .filter(
@@ -729,7 +736,7 @@ export function convertResponsesEventToGemini(
           : [];
         if (
           reasoningItem.id &&
-          (plaintextChunks.length > 0 || streamedChannel === 'reasoning_text')
+          (plaintextChunks.length > 0 || alreadyStreamed)
         ) {
           const thoughtSignature = encodeReasoningSignature({
             id: reasoningItem.id,
@@ -954,11 +961,6 @@ export function convertGeminiContentsToResponsesInput(
     // so relative ordering within the turn is preserved.
     let pendingContentParts: ResponsesApiContentPart[] = [];
     let pendingMessage: ResponsesMessageMetadata | undefined;
-    // Media attached to tool results (functionResponse.parts) is staged here
-    // and flushed as one follow-up user message after all tool outputs in this
-    // turn, so tool-returned images aren't silently dropped. Mirrors the Chat
-    // converter's split-tool-media follow-up.
-    const pendingToolMediaParts: ResponsesApiContentPart[] = [];
     const flushPendingMessage = () => {
       if (pendingContentParts.length === 0) return;
       const content: string | ResponsesApiContentPart[] =
@@ -990,12 +992,19 @@ export function convertGeminiContentsToResponsesInput(
         part.partMetadata?.[REATTACH_BOUNDARY_METADATA] === true &&
         !cacheBoundary
       ) {
+        // The boundary marks the end of the stable prefix. Promoted tool-media
+        // follow-ups are request-shaped like this catalog part (compaction can
+        // slim them), so a breakpoint must not land on one that precedes it.
+        let anchorIndex = items.length - 1;
+        while (anchorIndex >= 0 && isToolMediaFollowUp(items[anchorIndex])) {
+          anchorIndex--;
+        }
         cacheBoundary = pendingContentParts.length
           ? {
               itemIndex: items.length,
               contentIndex: pendingContentParts.length - 1,
             }
-          : { itemIndex: items.length - 1 };
+          : { itemIndex: anchorIndex };
       }
 
       if ('thought' in part && part.thought) {
@@ -1116,13 +1125,20 @@ export function convertGeminiContentsToResponsesInput(
           output = JSON.stringify(fr.response ?? {});
         }
         // A tool can return media (e.g. read_file on an image, audio, or video)
-        // in functionResponse.parts alongside its textual output. Keep
-        // `input_image` inline inside `function_call_output.output`, and
-        // promote `input_audio` / `input_video` (as well as images on
-        // string-only `custom_tool_call_output`) to a trailing `user` message
-        // with a concise pointer in the tool output.
+        // in functionResponse.parts alongside its textual output. By default
+        // tool media is promoted to a trailing user message; explicit inline
+        // mode retains images in function_call_output, while audio/video and
+        // string-only custom tool output still require promotion.
         const inlineToolImages: ResponsesApiContentPart[] = [];
         const promotedMediaNotes: string[] = [];
+        // Keep the media beside its output until orphan cleanup identifies
+        // which attachments can be sent after the full tool output run.
+        const pendingToolMediaParts: ResponsesApiContentPart[] = [];
+        // An omni media-degradation disclosure is emitted immediately before
+        // its media part. When that media is promoted, the disclosure moves
+        // with it so the model can still attribute it (omni/disclosure.ts D8),
+        // mirroring the Chat converter's split-tool-media loop.
+        let lastText: string | undefined;
         const isCustomToolOutput =
           freeformExec &&
           (fr.name === ToolNames.EXEC || customCallIds.has(fr.id ?? ''));
@@ -1132,9 +1148,30 @@ export function convertGeminiContentsToResponsesInput(
             | ResponsesApiAudioPart
             | ResponsesApiVideoPart,
         ): void => {
-          if (mediaPart.type === 'input_image' && !isCustomToolOutput) {
+          if (
+            mediaPart.type === 'input_image' &&
+            options?.splitToolMedia === false &&
+            !isCustomToolOutput
+          ) {
             inlineToolImages.push(mediaPart);
             return;
+          }
+          if (lastText !== undefined && isDisclosureText(lastText)) {
+            // The disclosure is the last text part, so its appended line is
+            // the output's tail; cut it and re-attach it to the media. Move
+            // it at most once: consecutive media parts after one disclosure
+            // must not each claim it (the Chat converter guards the same
+            // way), and a cut that does not match means the disclosure is
+            // not solely ours to move -- leaving it in the output keeps it
+            // exactly once instead of duplicating it into both items.
+            const suffix = `\n${lastText}`;
+            if (output.endsWith(suffix)) {
+              output = output.slice(0, -suffix.length);
+              pendingToolMediaParts.push({
+                type: 'input_text',
+                text: lastText,
+              });
+            }
           }
           pendingToolMediaParts.push(mediaPart);
           if (mediaPart.type === 'input_image') {
@@ -1160,6 +1197,7 @@ export function convertGeminiContentsToResponsesInput(
           ) {
             const text = (frPart as { text: string }).text;
             output += (output ? '\n' : '') + text;
+            lastText = text;
           } else if (frPart.inlineData) {
             const converted = convertInlineDataToResponsesPart(
               frPart.inlineData,
@@ -1188,6 +1226,7 @@ export function convertGeminiContentsToResponsesInput(
                 text: `[Unsupported tool-result media type: ${placeholderMime}]`,
               });
             }
+            lastText = undefined;
           } else if (frPart.fileData) {
             const converted = convertFileDataToResponsesPart(
               frPart.fileData,
@@ -1216,6 +1255,7 @@ export function convertGeminiContentsToResponsesInput(
                 text: `[Unsupported tool-result file reference: ${placeholderMime}]`,
               });
             }
+            lastText = undefined;
           }
         }
 
@@ -1248,6 +1288,19 @@ export function convertGeminiContentsToResponsesInput(
             call_id: callId,
             output,
           });
+        }
+        if (pendingToolMediaParts.length > 0) {
+          items.push({
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '(attached media from previous tool call)',
+              },
+              ...pendingToolMediaParts,
+            ],
+          } as ResponsesApiMessageItem);
         }
       }
 
@@ -1306,21 +1359,6 @@ export function convertGeminiContentsToResponsesInput(
       }
     }
     flushPendingMessage();
-    if (pendingToolMediaParts.length > 0) {
-      // Emitted after all function_call_output items in this turn so tool
-      // outputs stay grouped; the model still sees tool-returned images.
-      items.push({
-        type: 'message',
-        role: 'user',
-        content: [
-          {
-            type: 'input_text',
-            text: '(attached media from previous tool call)',
-          },
-          ...pendingToolMediaParts,
-        ],
-      } as ResponsesApiMessageItem);
-    }
   }
 
   return { instructions, input: items, cacheBoundary };
@@ -1349,14 +1387,14 @@ export function convertGeminiContentsToResponsesInput(
 export function cleanOrphanedFunctionCalls(
   items: ResponsesApiInputItem[],
 ): ResponsesApiInputItem[] {
-  const callIds = new Set<string>();
+  const pairedOutputKeys = new Set<string>();
   const outputCallIds = new Set<string>();
   for (const item of items) {
     if (typeof item !== 'object' || item === null || !('type' in item)) {
       continue;
     }
     if (item.type === 'function_call' || item.type === 'custom_tool_call') {
-      callIds.add(`${item.type}:${item.call_id}`);
+      pairedOutputKeys.add(`${item.type}_output:${item.call_id}`);
     } else if (
       item.type === 'function_call_output' ||
       item.type === 'custom_tool_call_output'
@@ -1365,26 +1403,35 @@ export function cleanOrphanedFunctionCalls(
     }
   }
   const kept: ResponsesApiInputItem[] = [];
+  let media: ToolMediaFollowUp[] | undefined;
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
+    if (
+      item?.type === 'function_call_output' ||
+      item?.type === 'custom_tool_call_output'
+    ) {
+      const outputKey = `${item.type}:${item.call_id}`;
+      const keptOutput = pairedOutputKeys.has(outputKey);
+      if (keptOutput) kept.push(item);
+      const followUp = items[i + 1];
+      if (isToolMediaFollowUp(followUp)) {
+        i++;
+        if (keptOutput) {
+          (media ??= []).push({ outputKey, message: followUp });
+        }
+      }
+      continue;
+    }
+    if (media) {
+      kept.push(groupToolMediaFollowUps(media));
+      media = undefined;
+    }
     if (typeof item !== 'object' || item === null || !('type' in item)) {
       kept.push(item);
       continue;
     }
     if (item.type === 'function_call' || item.type === 'custom_tool_call') {
       if (outputCallIds.has(`${item.type}_output:${item.call_id}`)) {
-        kept.push(item);
-      }
-      continue;
-    }
-    if (item.type === 'function_call_output') {
-      if (callIds.has(`function_call:${item.call_id}`)) {
-        kept.push(item);
-      }
-      continue;
-    }
-    if (item.type === 'custom_tool_call_output') {
-      if (callIds.has(`custom_tool_call:${item.call_id}`)) {
         kept.push(item);
       }
       continue;
@@ -1420,6 +1467,7 @@ export function cleanOrphanedFunctionCalls(
     }
     kept.push(item);
   }
+  if (media) kept.push(groupToolMediaFollowUps(media));
   return kept;
 }
 

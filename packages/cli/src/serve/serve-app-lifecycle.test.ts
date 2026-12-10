@@ -418,4 +418,28 @@ describe('ServeAppLifecycle', () => {
     }
     await lifecycle.close();
   });
+
+  it('opens boot admission and runs drains cleanly in listener-less mode', async () => {
+    const app = express();
+    const lifecycle = installServeAppLifecycle(app);
+    const events: string[] = [];
+    lifecycle.addAppDrain(async () => {
+      events.push('app-drain');
+    });
+    let markReady!: () => void;
+    const startupReady = new Promise<void>((resolve) => {
+      markReady = resolve;
+    });
+    lifecycle.bindListenerless({
+      startupReady,
+      drainHost: async () => {
+        events.push('host-drain');
+      },
+    });
+    const admission = lifecycle.awaitBootAdmission();
+    markReady();
+    await admission;
+    await lifecycle.close();
+    expect(events).toEqual(['app-drain', 'host-drain']);
+  });
 });

@@ -28,9 +28,11 @@ import type {
 } from '../core/turn.js';
 import { EditTool } from '../tools/edit.js';
 import { OutputFormat } from '../output/types.js';
+import { runWithToolApiTiming, type ToolTimeRange } from './tool-duration.js';
 import { RECALL_SKIP_SELECTOR_ON_UNIQUE_STRONG_HIT_ENV } from '../memory/recall-experiment.js';
 import {
   EVENT_API_REQUEST,
+  EVENT_API_ERROR,
   EVENT_API_RESPONSE,
   EVENT_CLI_CONFIG,
   EVENT_FLASH_FALLBACK,
@@ -1011,6 +1013,7 @@ describe('loggers', () => {
       'forked_query',
       'speculation',
       'side-query:session-title',
+      'side-query:permission_classifier_stage1',
     ])(
       'should not record to chatRecordingService when prompt_id is %s',
       (promptId) => {
@@ -1021,6 +1024,67 @@ describe('loggers', () => {
 
     it('should record to chatRecordingService for normal prompt IDs', () => {
       expect(logResponse('user_query')).toHaveBeenCalled();
+    });
+
+    it('records classifier metrics under the owning tool without the response or error text', async () => {
+      const { record, config } = withRecording();
+      const owner = { prompt_id: 'turn-id', call_id: 'tool-id' };
+      const ranges: ToolTimeRange[] = [];
+      const response = new ApiResponseEvent(
+        'response-id',
+        'test-model',
+        50,
+        'side-query:permission_classifier_stage1',
+      );
+      response.response_text = 'private classifier response';
+      response.ttft_ms = 25;
+      response.generation_ms = 25;
+      const error = apiError(
+        'side-query:permission_classifier_main',
+        'private provider error',
+      );
+
+      await runWithToolApiTiming(
+        config.getSessionId(),
+        ranges,
+        owner,
+        async () => {
+          logApiResponse(config, response);
+          logApiError(config, error);
+          logApiResponse(
+            config,
+            new ApiResponseEvent(
+              'title',
+              'test-model',
+              10,
+              'side-query:session-title',
+            ),
+          );
+        },
+      );
+
+      expect(ranges).toHaveLength(2);
+      expect(record.mock.calls.map(([event]) => event)).toEqual([
+        expect.objectContaining({
+          ...owner,
+          'event.name': EVENT_API_RESPONSE,
+          permission_classifier: true,
+          model: 'test-model',
+          duration_ms: 50,
+        }),
+        expect.objectContaining({
+          ...owner,
+          'event.name': EVENT_API_ERROR,
+          permission_classifier: true,
+          model: 'test-model',
+          duration_ms: 100,
+          error_message: '',
+        }),
+      ]);
+      expect(record.mock.calls[0]?.[0]).not.toHaveProperty('response_text');
+      expect(record.mock.calls[0]?.[0]).not.toHaveProperty('generation_ms');
+      expect(response.response_text).toBe('private classifier response');
+      expect(error.error_message).toBe('private provider error');
     });
 
     it('uses the request session snapshot when provided', () => {

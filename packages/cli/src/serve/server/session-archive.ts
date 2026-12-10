@@ -28,7 +28,7 @@ import {
   writeStderrLine,
 } from '../../utils/stdioHelpers.js';
 import { safeLogValue } from './request-helpers.js';
-import { normalizeSessionIdForLookup } from '../../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import {
   disableTasksForSessions,
   enableTasksForSessions,
@@ -589,6 +589,7 @@ export async function deleteDaemonSessions(params: {
     Partial<Pick<AcpSessionBridge, 'getSessionSummary'>>;
   coordinator: SessionArchiveCoordinator;
   coordinatorLockHeld?: boolean;
+  requireIdle?: boolean;
   assertCanMutate?: () => void;
   runtimeWorkspaceCwd?: string;
   onError?: (entry: {
@@ -603,6 +604,7 @@ export async function deleteDaemonSessions(params: {
     bridge,
     coordinator,
     coordinatorLockHeld = false,
+    requireIdle = false,
     assertCanMutate,
     runtimeWorkspaceCwd,
     onError,
@@ -726,6 +728,7 @@ export async function deleteDaemonSessions(params: {
           try {
             await bridge.closeSession(sessionId, undefined, {
               forDeletion: true,
+              ...(requireIdle ? { requireIdle: true } : {}),
             });
           } catch (error) {
             // A 'session_closing' refusal means a bridge-internal

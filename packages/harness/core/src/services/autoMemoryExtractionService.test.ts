@@ -100,7 +100,7 @@ vi.mock('../memory/memory-index.js', () => ({
   loadMemoryIndex: vi.fn(async () => ''),
 }));
 
-
+import { DiscoveredMCPTool } from '../mcp/tools/mcp-tool.js';
 
 function createConfig(): Config {
   const toolExecutor = new StreamingToolExecutor();
@@ -117,6 +117,7 @@ function createConfig(): Config {
     getToolRegistry: vi.fn(() => ({
       getFunctionDeclarations: vi.fn(() => []),
       getAllTools: vi.fn(() => []),
+      getTool: vi.fn(() => undefined),
     })),
     getModel: vi.fn(() => 'test-model'),
     getWorkspaceContext: vi.fn(() => ({
@@ -439,7 +440,7 @@ describe('AutoMemoryExtractionService', () => {
     ]);
   });
 
-  it('routes the default strategy through the existing fork', async () => {
+  it('routes the default strategy through the existing fork and reports the decision', async () => {
     generationStrategyMocks.resolve.mockReturnValue({
       kind: 'fork_full_context',
     });
@@ -722,6 +723,9 @@ describe('AutoMemoryExtractionService', () => {
         ),
       }),
     );
+    expect(runForkedAgentMock.mock.calls[0]?.[0].prompt).toContain(
+      'All other tools — MCP, Agent, Bash, and PowerShell — will be denied.',
+    );
     expect(onMemoriesSaved).toHaveBeenCalledWith([
       '/tmp/sdk-memory/preferences.md',
     ]);
@@ -729,6 +733,12 @@ describe('AutoMemoryExtractionService', () => {
 
   it('inherits every cache-critical parameter from the completed parent request', async () => {
     const config = createConfig();
+    const parentRegistry = config.getToolRegistry();
+    const searchKnowledge = Object.create(DiscoveredMCPTool.prototype);
+    vi.mocked(parentRegistry.getTool).mockImplementation((name) =>
+      name === 'SearchKnowledge' ? searchKnowledge : undefined,
+    );
+    vi.mocked(config.getToolRegistry).mockReturnValue(parentRegistry);
     const parentSystemPrompt = systemPromptFromText(
       buildMemoryPromptBody({
         displayName: 'auto memory',
@@ -751,10 +761,13 @@ describe('AutoMemoryExtractionService', () => {
     const generation = { temperature: 0.2, topP: 0.8 };
     const toolSchemas: CacheSafeQuerySnapshot['toolSchemas'] = [
       {
-        name: 'parent_tool',
+        name: 'SearchKnowledge',
         description: 'Parent tool schema',
         parameters: { type: 'object' },
       },
+      { name: 'Read' },
+      { name: 'Write' },
+      { name: 'Bash' },
     ];
     const parentSnapshot: CacheSafeQuerySnapshot = {
       modelResolution: testModelResolution('resolved-parent-model', {
@@ -815,9 +828,26 @@ describe('AutoMemoryExtractionService', () => {
     expect(runForkedAgentMock.mock.calls[0]?.[0].prompt).toContain(
       '<when_to_save>When you learn any details',
     );
+    expect(runForkedAgentMock.mock.calls[0]?.[0].prompt).toContain(
+      'Available tools: Read, Grep, Glob, and Edit/Write for paths inside the memory directory only (/tmp/project-memory).',
+    );
+    expect(runForkedAgentMock.mock.calls[0]?.[0].prompt).toContain(
+      "output only 'Nothing to save.'",
+    );
     expect(
       runForkedAgentMock.mock.calls[0]?.[0].toolRegistry?.getSchema(),
     ).toEqual(toolSchemas);
+    expect(
+      runForkedAgentMock.mock.calls[0]?.[0].agentContext?.deniedToolMessages,
+    ).toEqual(
+      new Map([
+        ['SearchKnowledge', 'MCP tools are not available to the memory agent'],
+        [
+          'Bash',
+          'only Read, Grep, Glob, and Edit/Write within /tmp/project-memory are allowed',
+        ],
+      ]),
+    );
     expect(runForkedAgentMock.mock.calls[0]?.[0].customContext).toBe(
       customContext,
     );
@@ -1114,7 +1144,7 @@ describe('AutoMemoryExtractionService', () => {
     );
   });
 
-  it('marks successful and failed fork memory writes in the generation result', async () => {
+  it('preserves successful files and write failures in SDK results', async () => {
     runForkedAgentMock.mockResolvedValue({
       messages: [
         createAssistantMessage('fork-1', [
@@ -1310,7 +1340,7 @@ describe('AutoMemoryExtractionService', () => {
     );
   });
 
-  it('does not start extraction when fork preparation fails', async () => {
+  it('reports failed generation result when fork preparation fails', async () => {
     vi.mocked(ensureAutoMemoryDir).mockRejectedValueOnce(
       new Error('mkdir failed'),
     );

@@ -91,6 +91,23 @@ class AgentLockContractTest extends RecoverySettlementStoreTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void adoptionTakesTheSessionBeforeTheTurnInOneTransaction(boolean leaseLapsed) {
+        jdbc.update("UPDATE ma_session SET harness_boot_id = 'boot' WHERE tenant_id = ? AND session_id = ?",
+                TENANT, sessionId);
+        jdbc.update("UPDATE ma_turn SET status = 'ACCEPTED', harness_event_epoch = NULL"
+                + (leaseLapsed ? ", dispatch_owner = NULL, dispatch_lease_until = NULL" : "")
+                + " WHERE tenant_id = ? AND session_id = ? AND turn_id = ?", TENANT, sessionId, turnId);
+        String promptId = turn().promptId();
+        trace.clear();
+
+        assertThat(proxy.adoptIngestAdmission(TENANT, sessionId, turnId, promptId, "boot", "epoch-adopted", 1,
+                Duration.ofMinutes(1))).isEqualTo(leaseLapsed);
+        trace.assertSessionBeforeTurn(TENANT, sessionId);
+        trace.assertOneTransaction(TENANT, sessionId);
+    }
+
     @Test
     void emptyBatchNeverReachesThePair() {
         proxy.recordHarnessEvents(TENANT, sessionId, "missing", OWNER, "epoch-original", List.of());

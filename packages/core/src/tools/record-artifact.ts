@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -151,6 +152,11 @@ class RecordArtifactInvocation extends BaseToolInvocation<
         llmContent: formatWorkspaceSuccess(artifact.title, locator),
         returnDisplay: formatWorkspaceSuccess(artifact.title, locator),
         artifacts: [artifact],
+        ...codeModeFields(() => ({
+          title: artifact.title,
+          workspacePath: locator.workspacePath,
+          resolvedPath: locator.resolvedPath,
+        })),
       };
     }
 
@@ -168,6 +174,7 @@ class RecordArtifactInvocation extends BaseToolInvocation<
 
     return {
       llmContent: `Recorded artifact "${artifact.title}".`,
+      ...codeModeFields(() => ({ title: artifact.title })),
       returnDisplay: `Recorded artifact **${artifact.title}**.`,
       artifacts: [artifact],
     };
@@ -280,6 +287,18 @@ class RecordArtifactInvocation extends BaseToolInvocation<
     return {
       llmContent: message,
       returnDisplay: message,
+      ...codeModeFields(() => ({
+        workspacePath: locator.workspacePath,
+        resolvedPath: locator.resolvedPath,
+        files: collected.files,
+        truncated:
+          collected.truncated ||
+          Boolean(
+            collected.depthLimited ||
+              collected.unreadable ||
+              collected.skippedUnrecordable,
+          ),
+      })),
       artifacts,
     };
   }
@@ -289,6 +308,8 @@ export class RecordArtifactTool extends BaseDeclarativeTool<
   RecordArtifactParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'title?: string; workspacePath?: string; resolvedPath?: string; files?: string[]';
   static readonly Name: string = ToolNames.RECORD_ARTIFACT;
 
   constructor(private readonly config: Config) {

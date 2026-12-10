@@ -15,6 +15,7 @@ import {
   useWorkspace,
   useWorkspaceActions,
   type DaemonMetricsSeriesBucket,
+  type DaemonSlowRouteSummary,
   type DaemonStatusReport,
   type DaemonStatusReportLevel,
   type DaemonStatusReportSection,
@@ -33,16 +34,28 @@ import {
   startRemoteConnectionAdd,
 } from '../../config/remote-connections';
 import { useI18n } from '../../i18n';
+import { useCopiedFlash } from '../../hooks/useCopiedFlash';
+import {
+  warnClipboardWriteFailure,
+  writeClipboardText,
+} from '../../utils/clipboard';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
+import { MachineText } from '../ui/machine-text';
 import { SvgLineChart, type ChartSeries } from './SvgLineChart';
 import { UsageDashboardTab } from './UsageDashboardTab';
+import {
+  formatOverloadDiagnosticsText,
+  getDaemonOverloadCopy,
+  resolveOverloadReasonCopy,
+  type DaemonOverloadCopy,
+} from './daemon-overload-copy';
 import styles from './DaemonStatusDialog.module.css';
-import { XIcon } from 'lucide-react';
+import { TriangleAlertIcon, XIcon } from 'lucide-react';
 
 // The cheap in-memory summary is polled continuously; the expensive detail
 // (per-session, workspace diagnostics, auth — the daemon may spawn the ACP
@@ -52,12 +65,38 @@ import { XIcon } from 'lucide-react';
 // cost boundary, not something the operator should have to think about.
 const REFRESH_INTERVAL_MS = 5000;
 
+// Issue codes every report re-derives, including `detail=summary` (the daemon's
+// `pushRuntimeIssues` plus its daemon-level checks). A fresher summary therefore
+// replaces these rollup rows outright rather than being merged into them:
+// matching by message duplicates counter-bearing issues ("2 permission
+// request(s)…" beside "1 …"), and matching by code+section collapses the
+// per-workspace rows, whose only distinction lives in the message. Codes absent
+// here are full-only (`pushFullIssues`) or unknown to this client, and are kept.
+const SUMMARY_REDERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
+  // The bootstrap status handler answers both details during the cold window
+  // and always emits one of these, so a later poll must replace or clear them
+  // instead of keeping the cached copy beside its own (R10-1).
+  'daemon_runtime_starting',
+  'daemon_runtime_failed',
+  'session_capacity_high',
+  'total_session_capacity_high',
+  'connection_capacity_high',
+  'pending_permissions',
+  'acp_channel_down',
+  'rate_limit_hits',
+  'channel_worker_exited',
+  'channel_worker_partial_connect',
+  'channel_restore_failed',
+  'daemon_log_degraded',
+  'daemon_memory_pressure',
+]);
+
 // The dashboard splits into tabs once it carries live charts: monitoring
 // (charts you watch), configuration (static cards you glance at), and
 // diagnostics (sessions/workspace you open when something is wrong) are
 // different intents — and 6 cards + 7 charts + diagnostics overflow one 70vh
 // scroll. Status badge / refresh / issues stay global above the tabs.
-type DaemonTab = 'overview' | 'usage' | 'metrics' | 'diagnostics';
+export type DaemonTab = 'overview' | 'usage' | 'metrics' | 'diagnostics';
 const DAEMON_TABS: ReadonlyArray<{ id: DaemonTab; labelKey: string }> = [
   { id: 'overview', labelKey: 'daemon.tab.overview' },
   { id: 'usage', labelKey: 'daemon.tab.usage' },
@@ -635,14 +674,252 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
   );
 }
 
+function SlowRoutesTable({
+  routes,
+  copy,
+}: {
+  routes: readonly DaemonSlowRouteSummary[];
+  copy: DaemonOverloadCopy;
+}) {
+  return (
+    <div className={styles.slowRoutesWrap}>
+      <table className={styles.slowRoutesTable}>
+        <thead>
+          <tr>
+            <th className={styles.slowRoutesRouteHeader}>
+              {copy.slowRoutesColRoute}
+            </th>
+            <th className={styles.slowRoutesNum}>{copy.slowRoutesColCount}</th>
+            <th className={styles.slowRoutesNum}>{copy.slowRoutesColSlow}</th>
+            <th className={styles.slowRoutesNum}>{copy.slowRoutesColMax}</th>
+            <th className={styles.slowRoutesNum}>{copy.slowRoutesColAvg}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {routes.map((row) => (
+            <tr key={row.route}>
+              <td className={styles.slowRoutesRoute} title={row.route}>
+                <MachineText>
+                  <code>{row.route}</code>
+                </MachineText>
+              </td>
+              <td className={styles.slowRoutesNum}>{row.count}</td>
+              <td className={styles.slowRoutesNum}>{row.slowCount}</td>
+              <td className={styles.slowRoutesNum}>{row.maxMs} ms</td>
+              <td className={styles.slowRoutesNum}>{row.avgMs} ms</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function OverloadDiagnosticsCard({
+  report,
+  overloadHint,
+  overloadHintSource,
+  activeTab,
+  onSelectTab,
+  copy,
+}: {
+  report: DaemonStatusReport;
+  overloadHint?: string;
+  overloadHintSource?: 'poll' | 'refusal';
+  activeTab: DaemonTab;
+  onSelectTab: (tab: DaemonTab) => void;
+  copy: DaemonOverloadCopy;
+}) {
+  const [copied, flashCopied] = useCopiedFlash();
+
+  const la = report.runtime.loadAdmission;
+  const liveOverloaded = la?.overloaded === true;
+  const thresholds = la?.thresholds;
+  const isRefusalCooldown =
+    !liveOverloaded && la !== undefined && overloadHintSource !== 'poll';
+  const reasonCopy = resolveOverloadReasonCopy(
+    copy,
+    liveOverloaded ? la.reason : null,
+    {
+      liveOverloaded: la ? liveOverloaded : undefined,
+      hintSource: overloadHintSource,
+    },
+  );
+  const badgeText = liveOverloaded
+    ? copy.stateOverloaded
+    : isRefusalCooldown
+      ? copy.stateRecovering
+      : copy.statePaused;
+  const hintLabel =
+    overloadHintSource === 'poll' ? copy.pollHintLabel : copy.reactiveHintLabel;
+  const slowRoutes = report.runtime.metrics?.slowRoutes;
+  const sustainSeconds = thresholds
+    ? Math.round(
+        (thresholds.sustainSamples * thresholds.sampleIntervalMs) / 1000,
+      )
+    : 0;
+  const sampledLabel =
+    la && la.sampledAtMs > 0
+      ? new Date(la.sampledAtMs).toLocaleTimeString()
+      : '—';
+  const activeSessions = report.runtime.sessions.active;
+  const activePrompts = report.runtime.activity?.activePrompts ?? 0;
+  const queuedPrompts = report.runtime.activity?.queuedPrompts ?? 0;
+
+  const handleCopy = () => {
+    const text = formatOverloadDiagnosticsText({ report, overloadHint });
+    void writeClipboardText(text).then(flashCopied, warnClipboardWriteFailure);
+  };
+
+  return (
+    <section
+      className={`${styles.card} ${styles.overloadCard}`}
+      data-web-shell-overload-diagnostics
+    >
+      <div className={styles.overloadHeader}>
+        <div className={styles.overloadHeading}>
+          <TriangleAlertIcon
+            size={15}
+            strokeWidth={1.75}
+            className={styles.overloadIcon}
+            aria-hidden="true"
+          />
+          <h3 className={styles.overloadTitle}>{copy.cardTitle}</h3>
+          <span className={`${styles.badge} ${styles.levelWarning}`}>
+            {badgeText}
+          </span>
+        </div>
+        <div className={styles.overloadActions}>
+          {activeTab !== 'metrics' && (
+            <button
+              type="button"
+              className={styles.refreshButton}
+              onClick={() => onSelectTab('metrics')}
+            >
+              {copy.viewMetricsButton}
+            </button>
+          )}
+          <button
+            type="button"
+            className={styles.refreshButton}
+            onClick={handleCopy}
+          >
+            {copied ? copy.copiedButton : copy.copyButton}
+          </button>
+        </div>
+      </div>
+
+      <div className={styles.overloadReasonTitle}>{reasonCopy.title}</div>
+      <p className={styles.overloadDescription}>{reasonCopy.explanation}</p>
+      <p className={styles.overloadImpact}>{copy.impactNote}</p>
+
+      {la && (
+        <div className={styles.overloadMetricsGrid}>
+          <div
+            className={styles.overloadMetric}
+            data-overload-metric="load-ratio"
+          >
+            <span className={styles.rowLabel}>{copy.loadRatioLabel}</span>
+            <strong className={styles.overloadMetricValue}>
+              {la.loadRatio.toFixed(2)}
+            </strong>
+            <span className={styles.overloadThreshold}>
+              {thresholds ? (
+                <>
+                  {copy.triggerRecover(
+                    `≥ ${thresholds.loadRatioEnter.toFixed(1)} (p99 ≥ ${thresholds.loadCorroborationEnterMs} ms)`,
+                    `< ${thresholds.loadRatioExit.toFixed(1)} ${copy.orWord} p99 < ${thresholds.loadCorroborationExitMs} ms`,
+                  )}{' '}
+                  ·{' '}
+                  {copy.sustainSuffix(
+                    thresholds.sustainSamples,
+                    sustainSeconds,
+                  )}
+                </>
+              ) : (
+                copy.thresholdsUnavailable
+              )}
+            </span>
+          </div>
+          <div
+            className={styles.overloadMetric}
+            data-overload-metric="event-loop-lag"
+          >
+            <span className={styles.rowLabel}>{copy.eventLoopLagLabel}</span>
+            <strong className={styles.overloadMetricValue}>
+              {Math.round(la.eventLoopLagP99Ms)} ms
+            </strong>
+            <span className={styles.overloadThreshold}>
+              {thresholds ? (
+                <>
+                  {copy.triggerRecover(
+                    `≥ ${thresholds.eventLoopLagEnterMs} ms`,
+                    `< ${thresholds.eventLoopLagExitMs} ms`,
+                  )}{' '}
+                  ·{' '}
+                  {copy.sustainSuffix(
+                    thresholds.sustainSamples,
+                    sustainSeconds,
+                  )}
+                </>
+              ) : (
+                copy.thresholdsUnavailable
+              )}
+            </span>
+          </div>
+          <div className={styles.overloadMetric}>
+            <span className={styles.rowLabel}>{copy.activityLabel}</span>
+            <strong className={styles.overloadMetricValue}>
+              {activeSessions} / {activePrompts} / {queuedPrompts}
+            </strong>
+            <span className={styles.overloadThreshold}>
+              {copy.sampledAtLabel}: {sampledLabel}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {overloadHint && !liveOverloaded && (
+        <div className={styles.overloadHintRow}>
+          <span className={styles.rowLabel}>{hintLabel}:</span>{' '}
+          <span>{overloadHint}</span>
+        </div>
+      )}
+
+      <div className={styles.overloadSlowSection}>
+        <div className={styles.overloadSubTitle}>{copy.slowRoutesTitle}</div>
+        {slowRoutes === undefined ? (
+          <div className={styles.overloadEmpty}>
+            {copy.slowRoutesUnavailable}
+          </div>
+        ) : slowRoutes.length > 0 ? (
+          <SlowRoutesTable routes={slowRoutes} copy={copy} />
+        ) : (
+          <div className={styles.overloadEmpty}>{copy.slowRoutesEmpty}</div>
+        )}
+      </div>
+
+      <p className={styles.overloadTip}>{reasonCopy.tip}</p>
+    </section>
+  );
+}
+
 function DaemonStatusDialogInner({
   onChangeTarget,
   onAddConnection = onChangeTarget,
   connectionsOnly = false,
+  initialTab = 'overview',
+  tabRequestKey = 0,
+  overloadHint,
+  overloadHintSource,
 }: {
   onChangeTarget: (daemonOrigin: string, token?: string) => boolean | void;
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
   connectionsOnly?: boolean;
+  initialTab?: DaemonTab;
+  tabRequestKey?: number;
+  overloadHint?: string;
+  overloadHintSource?: 'poll' | 'refusal';
 }) {
   const { t, language, isRtl } = useI18n();
   const workspace = useWorkspace();
@@ -680,7 +957,15 @@ function DaemonStatusDialogInner({
   useEffect(() => {
     return retireConnectionProbe;
   }, [retireConnectionProbe]);
-  const [activeTab, setActiveTab] = useState<DaemonTab>('overview');
+  const [activeTab, setActiveTab] = useState<DaemonTab>(initialTab);
+  const lastTabRequestKeyRef = useRef(tabRequestKey);
+  useEffect(() => {
+    if (lastTabRequestKeyRef.current !== tabRequestKey) {
+      lastTabRequestKeyRef.current = tabRequestKey;
+      setActiveTab(initialTab);
+    }
+  }, [initialTab, tabRequestKey]);
+  const overloadCopy = getDaemonOverloadCopy(language);
   // WAI-ARIA tabs keyboard support: roving tabindex (only the active tab is in
   // the tab order) + Arrow/Home/End moving focus and selection across the
   // tablist, so keyboard-only users can switch tabs without tabbing through all
@@ -1050,7 +1335,99 @@ function DaemonStatusDialogInner({
   // which only ever over-reports (safe) between full fetches.
   const rollupReport = fullReport ?? report;
 
+  const selectTabAndFocus = (tab: DaemonTab): void => {
+    setActiveTab(tab);
+    const idx = DAEMON_TABS.findIndex((item) => item.id === tab);
+    if (idx >= 0) {
+      tabRefs.current[idx]?.focus();
+    }
+  };
+
   const { daemon, runtime, security, limits, capabilities } = report;
+  // Pick the fresher overload source between summary and full: compare
+  // timestamps first so a failed poll retaining a strictly newer summary
+  // payload never gets overridden by an older full report (R2-1 / R3-1).
+  const summaryReport = summary.report;
+  const summaryTs = summaryReport ? Date.parse(summaryReport.generatedAt) : NaN;
+  const fullTs = fullReport ? Date.parse(fullReport.generatedAt) : NaN;
+  const summaryStrictlyFresher =
+    Number.isFinite(fullTs) && Number.isFinite(summaryTs) && summaryTs > fullTs;
+  const fullStrictlyFresher =
+    Number.isFinite(fullTs) && Number.isFinite(summaryTs) && fullTs > summaryTs;
+  const fullFresherThanSummary =
+    fullReport !== undefined &&
+    (!summaryReport ||
+      fullStrictlyFresher ||
+      (!summaryStrictlyFresher && Boolean(summary.error)));
+  const overloadReport = fullFresherThanSummary ? fullReport : report;
+  const liveLoadAdmission = overloadReport.runtime.loadAdmission;
+  const showOverloadCard =
+    liveLoadAdmission?.overloaded === true || Boolean(overloadHint);
+  const rollupTs = Date.parse(rollupReport.generatedAt);
+  const overloadSourceAtLeastAsFreshAsRollup =
+    overloadReport === rollupReport ||
+    (Number.isFinite(summaryTs) &&
+      Number.isFinite(rollupTs) &&
+      (summaryStrictlyFresher || (!summary.error && summaryTs >= rollupTs)));
+  const hadStaleOverloadIssue =
+    liveLoadAdmission?.overloaded === false &&
+    overloadSourceAtLeastAsFreshAsRollup &&
+    rollupReport.issues.some((issue) => issue.code === 'system_overloaded');
+  // Suppress the duplicate raw English `system_overloaded` issue row whenever
+  // either recovery made it stale or the localized OverloadDiagnosticsCard
+  // already accounts for it directly above (R2-13). When the fresher summary
+  // report (`overloadReport !== rollupReport`) reports live non-overload issues
+  // (e.g. `acp_channel_down`, `pending_permissions`), take its rows in place of
+  // the rollup's re-derived ones while preserving full-only issues from
+  // `rollupReport` so recovery never produces a false OK all-clear (R4-1/R6-3).
+  const baseDisplayedIssues =
+    hadStaleOverloadIssue || showOverloadCard
+      ? rollupReport.issues.filter(
+          (issue) => issue.code !== 'system_overloaded',
+        )
+      : rollupReport.issues;
+  const displayedIssues = (() => {
+    // An empty fresher summary means every runtime issue resolved, so the
+    // replacement still has to run — returning the rollup rows here would
+    // resurrect the stale counts (R9-1).
+    if (overloadReport === rollupReport) {
+      return baseDisplayedIssues;
+    }
+    return [
+      ...baseDisplayedIssues.filter(
+        (issue) => !SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code),
+      ),
+      ...overloadReport.issues.filter(
+        (issue) => issue.code !== 'system_overloaded',
+      ),
+    ];
+  })();
+  // Combine full-report status with live overload/hint transitions and any
+  // live issues reported by the fresher summary so the toolbar badge never
+  // contradicts the diagnostics card, issues list, or Load admission row
+  // (R1-2 / R2-1 / R2-6 / R4-1).
+  // A fresher summary supersedes the cached full rollup: the badge follows the
+  // rows actually displayed (live runtime rows plus retained full-only ones)
+  // and the active overload/hint, so a recovered error stops showing Error
+  // while a retained full-only error still holds it there (R9-2).
+  const effectiveStatus: DaemonStatusReportLevel =
+    overloadReport !== rollupReport
+      ? displayedIssues.some((issue) => issue.severity === 'error') ||
+        overloadReport.status === 'error'
+        ? 'error'
+        : showOverloadCard ||
+            displayedIssues.some((issue) => issue.severity === 'warning')
+          ? 'warning'
+          : 'ok'
+      : rollupReport.status === 'error'
+        ? 'error'
+        : showOverloadCard
+          ? 'warning'
+          : rollupReport.status === 'warning' &&
+              hadStaleOverloadIssue &&
+              displayedIssues.length === 0
+            ? 'ok'
+            : rollupReport.status;
   const acp = runtime.transport.acp;
   const rateRejected = Object.values(
     runtime.rateLimit.rejectedSinceStart,
@@ -1064,11 +1441,11 @@ function DaemonStatusDialogInner({
         <span
           role="status"
           aria-label={`${t('daemon.title')}: ${t(
-            `daemon.level.${rollupReport.status}`,
+            `daemon.level.${effectiveStatus}`,
           )}`}
-          className={`${styles.badge} ${levelClass(rollupReport.status)}`}
+          className={`${styles.badge} ${levelClass(effectiveStatus)}`}
         >
-          {t(`daemon.level.${rollupReport.status}`)}
+          {t(`daemon.level.${effectiveStatus}`)}
         </span>
         <span className={styles.updatedAt}>
           {t('daemon.updatedAt', {
@@ -1098,9 +1475,20 @@ function DaemonStatusDialogInner({
         </div>
       </div>
 
-      {rollupReport.issues.length > 0 && (
+      {showOverloadCard && (
+        <OverloadDiagnosticsCard
+          report={overloadReport}
+          overloadHint={overloadHint}
+          overloadHintSource={overloadHintSource}
+          activeTab={activeTab}
+          onSelectTab={selectTabAndFocus}
+          copy={overloadCopy}
+        />
+      )}
+
+      {displayedIssues.length > 0 && (
         <Card title={t('daemon.issues.title')}>
-          {rollupReport.issues.map((issue, index) => (
+          {displayedIssues.map((issue, index) => (
             <div key={`${issue.code}-${index}`} className={styles.issueRow}>
               <span
                 className={`${styles.badge} ${
@@ -1265,6 +1653,22 @@ function DaemonStatusDialogInner({
                 runtime.process.heapUsed,
               )}`}
             />
+            {liveLoadAdmission && (
+              <Row
+                label={overloadCopy.runtimeRowLabel}
+                value={
+                  !liveLoadAdmission.enabled
+                    ? overloadCopy.stateDisabled
+                    : liveLoadAdmission.overloaded
+                      ? `${overloadCopy.stateOverloaded}${liveLoadAdmission.reason ? ` (${liveLoadAdmission.reason})` : ''}`
+                      : showOverloadCard
+                        ? `${overloadHintSource === 'poll' ? overloadCopy.statePaused : overloadCopy.stateRecovering} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
+                        : liveLoadAdmission.sampledAtMs === 0
+                          ? overloadCopy.stateSampling
+                          : `${overloadCopy.stateHealthy} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
+                }
+              />
+            )}
           </Card>
 
           <Card title={t('daemon.transport.title')}>
@@ -1439,7 +1843,22 @@ function DaemonStatusDialogInner({
           id="daemon-tabpanel-metrics"
           aria-labelledby="daemon-tab-metrics"
           tabIndex={0}
+          className={styles.metricsPanel}
         >
+          {/* Same arbitrated source as the badge and the overload card: a
+              stale summary must not leave this table showing its older
+              hotspots when a newer full report exists (or the summary
+              errored without being strictly newer), and a cached full must
+              not shadow a fresher summary poll (#19110 A1). */}
+          {!showOverloadCard &&
+            (overloadReport.runtime.metrics?.slowRoutes?.length ?? 0) > 0 && (
+              <Card title={overloadCopy.slowRoutesTitle}>
+                <SlowRoutesTable
+                  routes={overloadReport.runtime.metrics!.slowRoutes!}
+                  copy={overloadCopy}
+                />
+              </Card>
+            )}
           <MetricsCharts series={report.runtime.metrics?.series ?? []} />
         </div>
       )}
@@ -1488,8 +1907,16 @@ function DaemonStatusDialogInner({
 // the boundary, so a transient bad payload recovers on the next open.
 export function DaemonStatusDialog({
   onChangeTarget = navigateToDaemon,
+  initialTab,
+  tabRequestKey,
+  overloadHint,
+  overloadHintSource,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
+  initialTab?: DaemonTab;
+  tabRequestKey?: number;
+  overloadHint?: string;
+  overloadHintSource?: 'poll' | 'refusal';
 } = {}) {
   const { t } = useI18n();
   return (
@@ -1503,7 +1930,13 @@ export function DaemonStatusDialog({
         </div>
       )}
     >
-      <DaemonStatusDialogInner onChangeTarget={onChangeTarget} />
+      <DaemonStatusDialogInner
+        onChangeTarget={onChangeTarget}
+        initialTab={initialTab}
+        tabRequestKey={tabRequestKey}
+        overloadHint={overloadHint}
+        overloadHintSource={overloadHintSource}
+      />
     </ErrorBoundary>
   );
 }

@@ -27,3 +27,19 @@ fencing 校验。此过程禁止替换 Worker、重新占有 Workspace 挂载或
 强制 acquire 和文件历史 bind 落在共享同一数据库的两个 Broker 副本。将文件历史 prepare、Tool v2 预留和派发、
 结果轮询、释放也拆到不同副本。确认文件操作使用原 Worker，拥有唯一执行回执，归属不符、已释放或无法验证的
 Session 无法访问该 Worker。杭州验收需检查文件的实际字节、原 Turn 的终态事件和 Session 清理。
+
+## 修订 2：全部外部运行位置与其余 acquire 后接口
+
+普通请求的冷接续不再局限于外部文件 capability digest，现扩展到所有受准入的外部运行位置：
+
+- `WorkspaceExecutionProfile.isExternalWorkspaceRequest` 准入的全部 `external-workspace` 绑定（`CAPABILITY_DIGEST`、session 隔离的 `EXTERNAL_SHELL_CAPABILITY_DIGEST` 以及 `DEVELOPER_CAPABILITY_DIGEST`）；
+- session 隔离且非托管上下文的 `external-scratch` 绑定。
+
+Local、SSH、static 以及未准入的 workspace 绑定在普通请求上仍保持仅本地可查，在冷副本继续返回 `404 runtime_session_not_found`。
+
+此前仍只查本地注册表的其余 acquire 后接口现统一接入该冷接续路径：
+
+- 不携带内联 `payloadJson` 的延迟 `startExecution`；
+- `acknowledgeExecution`（包括本地 Tool v3 回执与 publication v3 回执）；
+- 未传 `writerGeneration` 的 `installPublisher`；
+- 在冷外部副本上重试确认已预备 provider 执行的取消。

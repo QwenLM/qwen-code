@@ -92,6 +92,10 @@ CREATE INDEX idx_ma_session_retirement ON ma_session (retired_at, is_recovery_pr
 
 CREATE INDEX idx_ma_session_storage_scope ON ma_session (tenant_id, workspace_storage_id, is_resource_gc_completed, session_id);
 
+CREATE INDEX idx_ma_session_parent_child_run ON ma_session (tenant_id, parent_session_id, parent_child_run_id);
+
+CREATE INDEX idx_ma_session_workspace ON ma_session (tenant_id, workspace_id, session_id);
+
 CREATE TABLE ma_user_message_queue (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
     session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity.',
@@ -172,6 +176,8 @@ CREATE TABLE ma_turn (
     CONSTRAINT ck_ma_turn_approval_selection CHECK ((approval_mode IS NULL AND approval_revision IS NULL) OR (approval_mode IS NOT NULL AND approval_revision IS NOT NULL AND approval_revision >= 0 AND approval_revision <= 9007199254740991 AND (CASE approval_mode WHEN 'default' THEN 7 WHEN 'auto' THEN 4 WHEN 'auto-edit' THEN 9 WHEN 'yolo' THEN 4 ELSE -1 END = CHAR_LENGTH(approval_mode)))),
     is_plan_enabled TINYINT UNSIGNED COMMENT 'Plan-mode selection frozen for this Turn.',
     permission_rules_json LONGTEXT COMMENT 'Tool permission rules frozen for this Turn.',
+    traceparent VARCHAR(128) COMMENT 'Optional W3C traceparent captured at Turn admission; trace-only and excluded from payload_digest.',
+    tracestate VARCHAR(512) COMMENT 'Optional W3C tracestate captured at Turn admission; trace-only and excluded from payload_digest.',
     CONSTRAINT ck_ma_turn_permission_rules CHECK (permission_rules_json IS NULL OR (approval_mode IS NOT NULL AND approval_revision >= 1 AND OCTET_LENGTH(permission_rules_json) <= 8192)),
     CONSTRAINT ck_ma_turn_plan CHECK (is_plan_enabled IS NULL OR (approval_mode IS NOT NULL AND approval_revision IS NOT NULL AND (is_plan_enabled = 0 OR approval_revision >= 1))),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
@@ -750,6 +756,8 @@ CREATE TABLE ma_operation (
     gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
     gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
     completed_at BIGINT UNSIGNED COMMENT 'Completion time in Unix epoch milliseconds.',
+    traceparent VARCHAR(128) COMMENT 'Optional W3C traceparent captured at operation admission; trace-only and excluded from request_digest.',
+    tracestate VARCHAR(512) COMMENT 'Optional W3C tracestate captured at operation admission; trace-only and excluded from request_digest.',
     CONSTRAINT uk_ma_operation_business_key UNIQUE (operation_ref),
     CONSTRAINT uk_ma_publication_operation UNIQUE (scope_kind, scope_id, publication_id, publication_command_id),
     CONSTRAINT uk_ma_operation_public_request UNIQUE (scope_kind, scope_id, operation_kind, target_id, actor_digest, idempotency_digest),
@@ -892,6 +900,8 @@ CREATE TABLE ma_extension_package (
     manifest_json LONGTEXT NOT NULL COMMENT 'Validated extension package manifest.',
     source_json LONGTEXT NULL COMMENT 'External source identity, exact business revision and verified source digest, null for direct uploads.',
     standalone_skill_json LONGTEXT NULL COMMENT 'Compiled standalone Skill metadata for the initial Session catalog.',
+    publisher_actor_id VARCHAR(36) NULL COMMENT 'Raw actor identity that published this package revision.',
+    permission_declarations_json LONGTEXT NULL COMMENT 'Compiled extension permission declarations (such as skill allowedTools) for policy evaluation.',
     is_catalog_listed TINYINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Whether an explicit publication lists this revision in the Workspace catalog.',
     byte_length BIGINT UNSIGNED NOT NULL COMMENT 'Total published package size in bytes.',
     state VARCHAR(16) NOT NULL COMMENT 'Package publication state: PREPARING or PUBLISHED.',
@@ -1001,7 +1011,7 @@ CREATE TABLE ma_runtime_binding (
         COMMENT 'Generated flag indicating durable provisioning seed evidence.',
     credential_key_id VARBINARY(2048) COMMENT 'Encryption key identifier for the provisioning seed.',
     resource_handle_version INT UNSIGNED COMMENT 'Version of the provisioner resource-handle format.',
-    is_recovery_candidate TINYINT UNSIGNED GENERATED ALWAYS AS (CASE WHEN resource_handle_version = 2 THEN CASE binding_state WHEN 'PROVISIONING' THEN 1 WHEN 'READY' THEN 1 WHEN 'DRAINING' THEN 1 WHEN 'RECOVERY_BLOCKED' THEN 1 WHEN 'LOST' THEN 1 ELSE 0 END ELSE 0 END)
+    is_recovery_candidate TINYINT UNSIGNED GENERATED ALWAYS AS (CASE WHEN resource_handle_version = 2 OR (provisioner_kind = 'local-process' AND resource_handle_version = 3) THEN CASE binding_state WHEN 'PROVISIONING' THEN 1 WHEN 'READY' THEN 1 WHEN 'DRAINING' THEN 1 WHEN 'RECOVERY_BLOCKED' THEN 1 WHEN 'LOST' THEN 1 ELSE 0 END ELSE 0 END)
         COMMENT 'Generated eligibility for ordered Runtime recovery discovery.',
     resource_handle_json LONGTEXT COMMENT 'Durable provisioner resource handle for lookup, stop, and recovery.',
     loss_evidence_json LONGTEXT COMMENT 'Evidence that the original Runtime was lost.',
@@ -1070,7 +1080,7 @@ CREATE TABLE ma_runtime_session (
 
 CREATE TABLE ma_tool_execution (
     execution_call_id VARCHAR(256) NOT NULL COMMENT 'Raw stable identity of the tool execution.',
-    idempotency_key VARCHAR(128) NOT NULL COMMENT 'Original key identifying retries of the same request.',
+    idempotency_key VARCHAR(257) NOT NULL COMMENT 'Original key identifying retries of the same tool execution.',
     binding_id VARCHAR(128) NOT NULL COMMENT 'Runtime binding identity.',
     runtime_generation BIGINT UNSIGNED NOT NULL COMMENT 'Generation of the referenced Runtime binding.',
     harness_session_id VARCHAR(64) NOT NULL COMMENT 'Originating Harness Session identity.',
@@ -1093,6 +1103,8 @@ CREATE TABLE ma_tool_execution (
     loss_evidence_id VARCHAR(192) COMMENT 'Identity of the evidence used to classify the execution as lost.',
     authorized_dispatch_generation BIGINT UNSIGNED COMMENT 'Dispatch generation authorized to perform the native operation.',
     authorized_binding_version BIGINT UNSIGNED COMMENT 'Runtime binding version checked when native dispatch was authorized.',
+    traceparent VARCHAR(128) COMMENT 'Optional W3C traceparent captured at execution admission; trace-only and excluded from request_digest.',
+    tracestate VARCHAR(512) COMMENT 'Optional W3C tracestate captured at execution admission; trace-only and excluded from request_digest.',
     CONSTRAINT uk_tool_execution_idempotency
         UNIQUE (idempotency_key),
     INDEX idx_tool_execution_session
@@ -1260,6 +1272,8 @@ CREATE TABLE ma_delivery (
     available_at BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Earliest processing time in Unix epoch milliseconds.',
     last_error VARCHAR(2048) COMMENT 'Most recent diagnostic failure message.',
     failure_code VARCHAR(128) COMMENT 'Machine-readable failure code.',
+    traceparent VARCHAR(128) COMMENT 'Optional W3C traceparent captured when the channel delivery was first recorded; trace-only and excluded from request_digest.',
+    tracestate VARCHAR(512) COMMENT 'Optional W3C tracestate captured when the channel delivery was first recorded; trace-only and excluded from request_digest.',
     gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
     gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
     CONSTRAINT uk_ma_delivery_identity UNIQUE (delivery_kind, tenant_id, source_scope_id, delivery_id),
@@ -1328,6 +1342,8 @@ CREATE TABLE ma_side_query (
     outcome VARCHAR(64) COMMENT 'Provider completion or interruption outcome.',
     usage_json LONGTEXT COMMENT 'Safe provider usage accounting, absent when unknown.',
     error_code VARCHAR(128) COMMENT 'Safe machine-readable failure reason.',
+    traceparent VARCHAR(128) COMMENT 'Optional W3C traceparent captured at query admission; trace-only and excluded from the idempotency digest.',
+    tracestate VARCHAR(512) COMMENT 'Optional W3C tracestate captured at query admission; trace-only and excluded from the idempotency digest.',
     gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
     gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last snapshot update time in Unix epoch milliseconds.',
     CONSTRAINT uk_ma_side_query_business_key UNIQUE (tenant_id, query_id),
@@ -1399,6 +1415,8 @@ CREATE TABLE ma_schedule_occurrence (
     attempts INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Number of delivery or reconciliation attempts for this occurrence.',
     next_retry_at BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Earliest retry time in Unix epoch milliseconds.',
     last_error VARCHAR(1024) NULL COMMENT 'Most recent diagnostic failure message.',
+    traceparent VARCHAR(128) COMMENT 'Optional W3C traceparent captured when the occurrence was decided; trace-only and excluded from the run identity.',
+    tracestate VARCHAR(512) COMMENT 'Optional W3C tracestate captured when the occurrence was decided; trace-only and excluded from the run identity.',
     gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
     gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
     CONSTRAINT uk_ma_schedule_occurrence_business_key UNIQUE (tenant_id, schedule_id, occurrence_key),
@@ -1451,6 +1469,8 @@ CREATE INDEX idx_ma_hook_definition ON ma_session_record (tenant_id, session_id,
 CREATE INDEX idx_ma_runtime_retention ON ma_runtime_binding (binding_state, last_active_at, binding_id);
 
 CREATE INDEX idx_ma_runtime_tenant_state ON ma_runtime_binding (tenant_id, binding_state);
+
+CREATE INDEX idx_ma_runtime_workspace ON ma_runtime_binding (tenant_id, workspace_id, binding_state, binding_id);
 
 CREATE INDEX idx_ma_capture_execution ON ma_output_capture (execution_call_id);
 
@@ -1566,16 +1586,18 @@ CREATE INDEX idx_ma_terminal_ticket_expiry ON ma_terminal_ticket (expires_at);
 
 CREATE TABLE ma_harness_request (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
-    session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity.',
+    session_id VARCHAR(64) COMMENT 'Managed Session identity, or NULL for Session-free work that any capable poller may receive.',
     request_id VARCHAR(64) NOT NULL COMMENT 'Control-plane identity of the relayed exchange.',
-    placement_epoch BIGINT UNSIGNED NOT NULL COMMENT 'Harness placement epoch the request was queued for.',
-    holder_boot_id VARCHAR(64) NOT NULL COMMENT 'Boot identity of the placement holder that alone may receive and answer the request.',
+    placement_epoch BIGINT UNSIGNED NOT NULL COMMENT 'Harness placement epoch the request was queued for, or 0 for Session-free work.',
+    holder_boot_id VARCHAR(64) COMMENT 'Boot identity that alone may receive and answer the request: the placement holder, or the poller that received Session-free work; NULL while that work waits for one.',
     method VARCHAR(8) NOT NULL COMMENT 'HTTP method of the relayed Harness exchange.',
     path VARCHAR(2048) NOT NULL COMMENT 'Harness route path and query of the relayed exchange.',
     headers_json MEDIUMTEXT NOT NULL COMMENT 'Allowlisted request headers as a JSON object, never credentials.',
     body MEDIUMBLOB COMMENT 'Request body with credentials removed, or NULL when the exchange has none.',
     state VARCHAR(16) NOT NULL COMMENT 'Request lifecycle state: PENDING, DELIVERED, ANSWERED, or EXPIRED.',
-    deadline BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds after which the request is neither delivered nor answered.',
+    deadline BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds after which the request is neither delivered nor answered; delivering a Session request restarts it as delivered_at plus timeout_millis.',
+    timeout_millis BIGINT UNSIGNED COMMENT 'Caller timeout of a Session request in milliseconds, by which delivery, and the renewal of a caller under a dispatch lease, restart the deadline; NULL for Session-free work, whose deadline stays where it was queued.',
+    is_turn_start TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether the request starts a Turn (POST /session/{id}/prompt), which a poll that reports its free Turn slots receives only into a free slot.',
     delivered_at BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds when a holder poll received the request, or NULL when none did.',
     reply_status INT UNSIGNED COMMENT 'HTTP status of the holder reply.',
     reply_headers_json MEDIUMTEXT COMMENT 'Headers of the holder reply as a JSON object.',
@@ -1584,11 +1606,143 @@ CREATE TABLE ma_harness_request (
     gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
     CONSTRAINT uk_ma_harness_request_business_key UNIQUE (tenant_id, request_id),
     CONSTRAINT ck_ma_harness_request_state CHECK ((CASE state WHEN 'PENDING' THEN 7 WHEN 'DELIVERED' THEN 9 WHEN 'ANSWERED' THEN 8 WHEN 'EXPIRED' THEN 7 ELSE -1 END = CHAR_LENGTH(state))),
+    CONSTRAINT ck_ma_harness_request_address CHECK ((session_id IS NOT NULL AND holder_boot_id IS NOT NULL) OR (session_id IS NULL AND placement_epoch = 0 AND (holder_boot_id IS NOT NULL OR delivered_at IS NULL))),
+    CONSTRAINT ck_ma_harness_request_turn_start CHECK (is_turn_start >= 0 AND is_turn_start <= 1),
     CONSTRAINT ck_ma_harness_request_progress CHECK ((state = 'PENDING' AND delivered_at IS NULL AND reply_status IS NULL) OR (state = 'DELIVERED' AND delivered_at IS NOT NULL AND reply_status IS NULL) OR (state = 'ANSWERED' AND delivered_at IS NOT NULL AND reply_status >= 100 AND reply_status <= 599) OR (state = 'EXPIRED' AND reply_status IS NULL)),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_harness_request_id PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Exchanges relayed to the holder of a pull-held Session through its work poll, never journaled.';
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Exchanges relayed through the Harness work poll, to the holder of a pull-held Session or to any capable poller for Session-free work; never journaled.';
 
 CREATE INDEX idx_ma_harness_request_delivery ON ma_harness_request (holder_boot_id, state);
+CREATE INDEX idx_ma_harness_request_turn_delivery ON ma_harness_request (holder_boot_id, state, is_turn_start);
 CREATE INDEX idx_ma_harness_request_placement ON ma_harness_request (tenant_id, session_id, placement_epoch);
 CREATE INDEX idx_ma_harness_request_deadline ON ma_harness_request (deadline);
+
+CREATE TABLE ma_harness_contract (
+    capability_digest VARCHAR(128) NOT NULL COMMENT 'Configured Hosted Harness capability digest scoping this shared contract.',
+    contract_hash CHAR(64) NOT NULL COMMENT 'SHA-256 hex digest of the canonical contract JSON.',
+    contract_json MEDIUMTEXT NOT NULL COMMENT 'Canonical JSON serialization of the active Hosted Harness feature contract.',
+    lease_until BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds while the active contract lease lasts.',
+    generation BIGINT UNSIGNED NOT NULL COMMENT 'Monotonically increasing contract generation, incremented on contract change.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_harness_contract_business_key UNIQUE (capability_digest),
+    CONSTRAINT ck_ma_harness_contract_generation CHECK (generation >= 1),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_harness_contract_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Shared Hosted Harness feature contract across control-plane replicas, leased in database time.';
+
+CREATE TABLE ma_acp_connection (
+    connection_hash CHAR(64) NOT NULL COMMENT 'SHA-256 of the ACP connection identifier, never the plaintext.',
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
+    actor_id VARCHAR(256) NOT NULL COMMENT 'Authenticated actor owning this ACP connection.',
+    is_notices_enabled TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether the client negotiated session.notices.',
+    control_stream_gen BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Monotonic generation of the active control SSE writer.',
+    control_lease_until BIGINT UNSIGNED COMMENT 'Control SSE writer lease deadline in Unix epoch milliseconds, or NULL when detached.',
+    control_last_emitted_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Highest SSE frame id emitted on the control stream.',
+    closed_at BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds when explicitly closed, or NULL while active.',
+    expires_at BIGINT UNSIGNED NOT NULL COMMENT 'Connection expiry deadline in Unix epoch milliseconds.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_acp_connection_business_key UNIQUE (connection_hash),
+    CONSTRAINT ck_ma_acp_connection_notices CHECK (is_notices_enabled >= 0 AND is_notices_enabled <= 1),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_acp_connection_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Stateless multi-replica ACP v1 connections, stored by hash only.';
+
+CREATE INDEX idx_ma_acp_connection_tenant ON ma_acp_connection (tenant_id, closed_at, expires_at);
+CREATE INDEX idx_ma_acp_connection_expiry ON ma_acp_connection (expires_at);
+
+CREATE TABLE ma_acp_session_binding (
+    connection_hash CHAR(64) NOT NULL COMMENT 'SHA-256 of the owning ACP connection identifier.',
+    session_id VARCHAR(64) NOT NULL COMMENT 'Bound Managed Session identifier.',
+    stream_gen BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Monotonic generation of the active Session SSE writer.',
+    stream_lease_until BIGINT UNSIGNED COMMENT 'Session SSE writer lease deadline in Unix epoch milliseconds, or NULL when detached.',
+    stream_closed_at BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds when terminally closed, or NULL while resumable.',
+    stream_floor_seq BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Session event sequence floor captured at Session bind or load time.',
+    last_emitted_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Highest SSE frame id emitted on this Session stream.',
+    adopt_turn_id VARCHAR(64) COMMENT 'Active Managed Turn identifier pending adoption after session/load, or NULL when none.',
+    adopt_cursor BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Snapshot sequence through which session/load replayed history before adopting the active Turn.',
+    adopt_actions_json MEDIUMTEXT COMMENT 'Ordered JSON array of adopted pending action IDs captured on first surface for deterministic resume slot allocation.',
+    prompt_rpc_id_json VARCHAR(160) COMMENT 'Serialized JSON-RPC id of the active or latest session/prompt on this binding.',
+    prompt_turn_id VARCHAR(64) COMMENT 'Managed Turn identifier admitted for prompt_rpc_id_json, or NULL while admitting or rejected before admission.',
+    prompt_key VARCHAR(64) COMMENT 'Idempotency key for submitTurn and cancelTurn of the current prompt.',
+    prompt_state VARCHAR(16) NOT NULL DEFAULT 'IDLE' COMMENT 'Current prompt RPC state: IDLE, ADMITTING, TRACKING, ERROR, or DONE.',
+    prompt_admitted_at BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds when prompt admission started, or NULL when idle.',
+    is_cancel_requested TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '1 when session/cancel arrived while prompt_state was ADMITTING so cancellation is applied once the Turn ID is committed.',
+    prompt_error_code VARCHAR(128) COMMENT 'Safe error code when session/prompt failed before Turn admission.',
+    prompt_error_status INT UNSIGNED COMMENT 'HTTP-equivalent status when session/prompt failed before Turn admission.',
+    prompt_error_message VARCHAR(512) COMMENT 'Safe error message when session/prompt failed before Turn admission.',
+    prompt_error_event_id BIGINT UNSIGNED COMMENT 'SSE frame id assigned when the prompt error transitioned to DONE, enabling Last-Event-ID replay without blocking follow-up prompts.',
+    prompt_answered_actions_json MEDIUMTEXT COMMENT 'JSON array of action IDs already answered for the current prompt to deduplicate retries across replicas.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_acp_session_binding_business_key UNIQUE (connection_hash, session_id),
+    CONSTRAINT ck_ma_acp_session_binding_prompt_state CHECK ((CASE prompt_state WHEN 'IDLE' THEN 4 WHEN 'ADMITTING' THEN 9 WHEN 'TRACKING' THEN 8 WHEN 'ERROR' THEN 5 WHEN 'DONE' THEN 4 ELSE -1 END = CHAR_LENGTH(prompt_state))),
+    CONSTRAINT ck_ma_acp_session_binding_cancel CHECK (is_cancel_requested >= 0 AND is_cancel_requested <= 1),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_acp_session_binding_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Stateless multi-replica ACP Session bindings, stream leases, adoption state, and active prompt correlation.';
+
+CREATE INDEX idx_ma_acp_session_binding_session ON ma_acp_session_binding (session_id);
+
+CREATE TABLE ma_acp_control_request (
+    connection_hash CHAR(64) NOT NULL COMMENT 'SHA-256 of the owning ACP connection identifier.',
+    request_key CHAR(36) NOT NULL COMMENT 'Unique identifier of this control-stream ACP request.',
+    rpc_id_json VARCHAR(160) NOT NULL COMMENT 'Serialized JSON-RPC id of the control request.',
+    stream_scope VARCHAR(16) NOT NULL DEFAULT 'CONTROL' COMMENT 'Target SSE return stream: CONTROL or SESSION.',
+    method VARCHAR(64) NOT NULL COMMENT 'ACP request method routed through this table.',
+    session_id VARCHAR(64) COMMENT 'Target or created Managed Session identifier.',
+    workspace_id VARCHAR(128) COMMENT 'Validated Managed Workspace identifier when applicable.',
+    cwd_relative VARCHAR(512) COMMENT 'Validated workspace-relative working directory when applicable.',
+    state VARCHAR(16) NOT NULL COMMENT 'Control request state: PENDING, COMPLETED, or FAILED.',
+    result_json MEDIUMTEXT COMMENT 'Serialized JSON-RPC result payload once completed, or NULL while pending.',
+    error_code VARCHAR(128) COMMENT 'Safe error code when the control request failed.',
+    error_status INT UNSIGNED COMMENT 'HTTP-equivalent status when the control request failed.',
+    error_message VARCHAR(512) COMMENT 'Safe error message when the control request failed.',
+    emitted_event_id BIGINT UNSIGNED COMMENT 'Assigned Session SSE frame id for SESSION-scoped replies, or NULL before delivery.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_acp_control_request_business_key UNIQUE (connection_hash, request_key),
+    CONSTRAINT uk_ma_acp_control_request_session_event UNIQUE (connection_hash, stream_scope, session_id, emitted_event_id),
+    CONSTRAINT ck_ma_acp_control_request_scope CHECK ((CASE stream_scope WHEN 'CONTROL' THEN 7 WHEN 'SESSION' THEN 7 ELSE -1 END = CHAR_LENGTH(stream_scope))),
+    CONSTRAINT ck_ma_acp_control_request_method CHECK ((CASE method WHEN 'authenticate' THEN 12 WHEN 'session/new' THEN 11 WHEN 'session/load' THEN 12 WHEN 'session/resume' THEN 14 WHEN 'session/list' THEN 12 WHEN 'session/close' THEN 13 WHEN 'session/permission' THEN 18 WHEN 'session/cancel' THEN 14 WHEN 'session/set_config_option' THEN 25 WHEN 'session/set_mode' THEN 16 WHEN 'session/set_model' THEN 17 WHEN '_qwen/health' THEN 12 WHEN '_qwen/session/artifacts' THEN 23 WHEN '_qwen/session/context' THEN 21 WHEN '_qwen/session/context_usage' THEN 27 WHEN '_qwen/session/detach' THEN 20 WHEN '_qwen/session/heartbeat' THEN 23 WHEN '_qwen/session/tasks' THEN 19 WHEN '_qwen/session/tasks/cancel' THEN 26 WHEN '_qwen/session/update_metadata' THEN 29 WHEN '_qwen/sessions/archive' THEN 22 WHEN '_qwen/sessions/delete' THEN 21 WHEN '_qwen/sessions/unarchive' THEN 24 ELSE -1 END = CHAR_LENGTH(method))),
+    CONSTRAINT ck_ma_acp_control_request_state CHECK ((CASE state WHEN 'PENDING' THEN 7 WHEN 'COMPLETED' THEN 9 WHEN 'FAILED' THEN 6 ELSE -1 END = CHAR_LENGTH(state))),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_acp_control_request_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='ACP control and session RPC requests for stateless cross-node delivery.';
+
+CREATE INDEX idx_ma_acp_control_request_conn ON ma_acp_control_request (connection_hash, id);
+CREATE INDEX idx_ma_acp_control_request_session ON ma_acp_control_request (connection_hash, stream_scope, session_id, id);
+
+CREATE TABLE ma_hosted_cleanup_retry (
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity scoping this cleanup retry lease.',
+    session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity owning the cleanup debt.',
+    owner_ref VARBINARY(1024) NOT NULL COMMENT 'Identity reference of the owed HOSTED_CLEANUP projection row.',
+    claim_lease_until BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds before another replica may claim or retry this debt.',
+    failure_count INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Consecutive failed retry count driving the shared exponential backoff ladder.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_hosted_cleanup_retry_business_key UNIQUE (tenant_id, owner_ref),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_hosted_cleanup_retry_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Shared multi-replica claim leases and backoff pacing for owed Hosted cleanup retries.';
+
+CREATE INDEX idx_ma_hosted_cleanup_retry_session ON ma_hosted_cleanup_retry (tenant_id, session_id);
+
+CREATE TABLE ma_wake_recovery_proof (
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity scoping this wake-recovery proof checkpoint.',
+    workspace_id VARCHAR(512) NOT NULL COMMENT 'Workspace identity fencing this checkpoint to the scanned Session head.',
+    session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity whose journal prefix is being proved.',
+    target_journal_revision BIGINT UNSIGNED NOT NULL COMMENT 'Session head journal revision fenced by this partial or deferred proof.',
+    target_committed_sequence BIGINT UNSIGNED NOT NULL COMMENT 'Session head committed sequence fenced by this partial or deferred proof.',
+    scanned_revision BIGINT UNSIGNED NOT NULL COMMENT 'Highest verified journal revision covered by this checkpoint.',
+    scanned_sequence BIGINT UNSIGNED NOT NULL COMMENT 'Highest verified event sequence covered by this checkpoint.',
+    proof_json MEDIUMTEXT NOT NULL COMMENT 'Bounded JSON serialization of pending, settled, and deferred turn sets.',
+    deferred_until BIGINT UNSIGNED COMMENT 'Earliest deferred loop wakeup fire time in Unix epoch milliseconds, or NULL when no deferred loop wakeup is pending.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_wake_recovery_proof_business_key UNIQUE (tenant_id, session_id),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_wake_recovery_proof_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Shared multi-replica partial and deferred wake-recovery journal proof checkpoints.';

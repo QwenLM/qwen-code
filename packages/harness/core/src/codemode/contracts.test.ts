@@ -162,12 +162,27 @@ describe('programmatic result contracts', () => {
         result({ kind: 'cancelled', timedOut: true }),
       ),
     ).toThrow('timed out');
-    expect(() =>
-      projectProgrammaticResult(
-        shellContract,
-        result({ kind: 'backgrounded', taskId: 'task-1' }),
-      ),
-    ).toThrow('task-1');
+    const running = projectProgrammaticResult(
+      shellContract,
+      result({
+        kind: 'backgrounded',
+        taskId: 'task-1',
+        outputFile: '/tmp/task-1.log',
+        initialOutput: 'starting',
+        stdout: 'Background process started with ID task-1.',
+      }),
+    );
+    expect(running).toEqual({
+      output: 'starting',
+      stderr: '',
+      exitCode: null,
+      truncated: false,
+      running: { taskId: 'task-1', outputFile: '/tmp/task-1.log' },
+    });
+    const notice = shellContract.notice?.(running, {});
+    expect(notice).toContain('task task-1');
+    expect(notice).toContain('do not run it again');
+    expect(notice).not.toContain('exited with code');
   });
   it('projects post-hook semantic text and reports partial reads', () => {
     const file = {

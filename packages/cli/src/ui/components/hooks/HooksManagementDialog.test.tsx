@@ -336,14 +336,14 @@ describe('HooksManagementDialog', () => {
     });
   });
 
-  it('marks an exec-form command hook as skipped alongside a runnable hook', async () => {
+  it('lists an exec-form command hook with its args and marks invalid args as skipped', async () => {
     mockSettingsHooks({
       PreToolUse: [
         {
           matcher: 'Bash',
           hooks: [
             { type: 'command', command: 'node', args: ['check.js'] },
-            { type: 'command', command: 'echo valid', args: [] },
+            { type: 'command', command: 'python3', args: 'check.py' },
           ],
         },
       ],
@@ -362,10 +362,15 @@ describe('HooksManagementDialog', () => {
     });
     pressKey('return');
     await vi.waitFor(() => {
+      expect(lastFrame()).toContain('[command] node check.js');
       expect(lastFrame()).toContain(
-        '[command] skipped (unsupported args) · node',
+        '[command] skipped (invalid args) · python3',
       );
-      expect(lastFrame()).toContain('[command] echo valid');
+    });
+    pressKey('return');
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('Hook details');
+      expect(lastFrame()).toContain('node check.js');
     });
   });
 

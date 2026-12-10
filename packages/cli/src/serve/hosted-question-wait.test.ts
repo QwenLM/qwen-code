@@ -249,7 +249,9 @@ describe('question wait ownership', () => {
   it.each(['cancel', 'expire'] as const)(
     'stops definite busy acquisition on %s',
     async (terminal) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
       const f = fixture();
+      const expiresAt = Date.now() + 30;
       f.acquire.mockRejectedValue(
         new HostedWorkspaceBrokerRejection(409, 'workspace_busy'),
       );
@@ -257,10 +259,12 @@ describe('question wait ownership', () => {
         f.broker,
         original,
         f.abort.signal,
-        terminal === 'expire' ? Date.now() + 30 : undefined,
+        terminal === 'expire' ? expiresAt : undefined,
       );
-      await vi.waitFor(() => expect(f.acquire).toHaveBeenCalledOnce());
+      await Promise.resolve();
+      expect(f.acquire).toHaveBeenCalledOnce();
       if (terminal === 'cancel') f.abort.abort();
+      else vi.setSystemTime(expiresAt);
       await expect(acquiring).resolves.toBe(false);
       expect(f.acquire).toHaveBeenCalledOnce();
     },

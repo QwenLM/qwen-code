@@ -599,9 +599,61 @@ describe('artifactUtils', () => {
       );
       expect(parse).toHaveBeenCalledTimes(1);
       expect(fetchMock).not.toHaveBeenCalled();
+
+      // Changing only the localized title must reuse the cached preview body
+      // without re-parsing or re-fetching, while wrapping with the new title.
+      const rewrapped = await loadArtifactPreviewDocument(
+        '<p>Hello</p>',
+        '预览',
+        new AbortController().signal,
+      );
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(rewrapped).toContain('title="预览"');
     } finally {
       parse.mockRestore();
     }
+  });
+
+  it('loads content-addressed OSS export resources only when the URL hash matches SRI', async () => {
+    vi.stubGlobal('__WEB_SHELL_VERSION__', '0.23.4');
+    const integrity = `sha384-${'a'.repeat(64)}`;
+    const hashHex = Array.from(
+      atob(integrity.slice('sha384-'.length)),
+      (char) => char.charCodeAt(0).toString(16).padStart(2, '0'),
+    )
+      .join('')
+      .slice(0, 32);
+    const ossBase = `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-${hashHex}/`;
+    const html = `<script id="transcript-document" type="application/json">{}</script>
+      <script id="transcript-renderer" integrity="${integrity}" crossorigin="anonymous" src="${ossBase}export-transcript-document.js"></script>
+      <link id="transcript-stylesheet" rel="stylesheet" integrity="${integrity}" crossorigin="anonymous" href="${ossBase}export-transcript-document.css">`;
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () => new Response('oss verified bytes'));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+
+    const preview = await loadArtifactPreviewDocument(html, 'Export', signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${ossBase}export-transcript-document.js`,
+      {
+        integrity,
+        signal,
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        redirect: 'error',
+      },
+    );
+    expect(preview).toContain('data:text/javascript;base64,');
+
+    fetchMock.mockClear();
+    const tampered = html.replaceAll(hashHex, '0'.repeat(32));
+    await expect(
+      loadArtifactPreviewDocument(tampered, 'Export', signal),
+    ).rejects.toThrow('Unsupported export preview resource');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('loads only exact export resources with SRI and embeds them in offline frames', async () => {

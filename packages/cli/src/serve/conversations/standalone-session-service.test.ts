@@ -2765,55 +2765,72 @@ describe('StandaloneSessionService', () => {
     });
   });
 
-  it('merges only volatile live state onto authoritative persisted identity', async () => {
-    vi.spyOn(
-      SessionService.prototype,
-      'findSessionIdIgnoringCase',
-    ).mockResolvedValue(sessionId);
-    vi.spyOn(SessionService.prototype, 'getSessionLocation').mockResolvedValue(
-      'active',
-    );
-    vi.spyOn(
-      SessionService.prototype,
-      'readCreationMetadataIfReadable',
-    ).mockResolvedValue({ sourceType: 'standalone' });
-    vi.spyOn(SessionService.prototype, 'getSessionListItem').mockResolvedValue({
-      sessionId,
-      cwd: root.canonicalRoot,
-      startTime: '2026-08-24T00:00:00.000Z',
-      mtime: Date.parse('2026-08-24T01:00:00.000Z'),
-      prompt: 'persisted title',
-      filePath: '/transcripts/session.jsonl',
-      sourceType: 'standalone',
-      isArchived: false,
-    });
-    const harness = createHarness();
-    harness.bridge.getSessionSummary.mockReturnValue({
-      sessionId,
-      workspaceCwd: '/must-not-replace-owner-root',
-      createdAt: '2099-01-01T00:00:00.000Z',
-      updatedAt: '2026-08-24T02:00:00.000Z',
-      displayName: 'live title',
-      sourceType: 'standalone',
-      clientCount: 2,
-      hasActivePrompt: true,
-      isWaitingForPermission: true,
-    });
+  it.each([
+    ['2026-08-24T01:00:00.000Z', '2026-08-24T02:00:00.000Z'],
+    ['invalid', '2026-08-24T02:00:00.000Z'],
+    ['2026-08-24T03:00:00.000Z', '2026-08-24T03:00:00.000Z'],
+  ])(
+    'merges live recency onto persisted identity with timestamp %s',
+    async (persistedRecency, expectedRecency) => {
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionRecencyAt',
+      ).mockResolvedValue(persistedRecency);
+      vi.spyOn(
+        SessionService.prototype,
+        'findSessionIdIgnoringCase',
+      ).mockResolvedValue(sessionId);
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionLocation',
+      ).mockResolvedValue('active');
+      vi.spyOn(
+        SessionService.prototype,
+        'readCreationMetadataIfReadable',
+      ).mockResolvedValue({ sourceType: 'standalone' });
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionListItem',
+      ).mockResolvedValue({
+        sessionId,
+        cwd: root.canonicalRoot,
+        startTime: '2026-08-24T00:00:00.000Z',
+        mtime: Date.parse('2026-08-24T01:00:00.000Z'),
+        prompt: 'persisted title',
+        filePath: '/transcripts/session.jsonl',
+        sourceType: 'standalone',
+        isArchived: false,
+      });
+      const harness = createHarness();
+      harness.bridge.getSessionSummary.mockReturnValue({
+        sessionId,
+        workspaceCwd: '/must-not-replace-owner-root',
+        createdAt: '2099-01-01T00:00:00.000Z',
+        updatedAt: '2026-08-24T02:00:00.000Z',
+        recencyAt: '2026-08-24T02:00:00.000Z',
+        displayName: 'live title',
+        sourceType: 'standalone',
+        clientCount: 2,
+        hasActivePrompt: true,
+        isWaitingForPermission: true,
+      });
 
-    await expect(harness.service.get(sessionId)).resolves.toMatchObject({
-      sessionId,
-      workspaceCwd: root.canonicalRoot,
-      createdAt: '2026-08-24T00:00:00.000Z',
-      updatedAt: '2026-08-24T02:00:00.000Z',
-      displayName: 'live title',
-      sourceType: 'standalone',
-      context: { kind: 'standalone' },
-      clientCount: 2,
-      hasActivePrompt: true,
-      isWaitingForPermission: true,
-      isArchived: false,
-    });
-  });
+      await expect(harness.service.get(sessionId)).resolves.toMatchObject({
+        sessionId,
+        workspaceCwd: root.canonicalRoot,
+        createdAt: '2026-08-24T00:00:00.000Z',
+        updatedAt: '2026-08-24T02:00:00.000Z',
+        recencyAt: expectedRecency,
+        displayName: 'live title',
+        sourceType: 'standalone',
+        context: { kind: 'standalone' },
+        clientCount: 2,
+        hasActivePrompt: true,
+        isWaitingForPermission: true,
+        isArchived: false,
+      });
+    },
+  );
 
   it('rejects a live worktree collision during exact lookup', async () => {
     vi.spyOn(
@@ -4501,6 +4518,86 @@ describe('creation failure diagnostics', () => {
     expect(h.bridge.commitManagedConversationBinding).not.toHaveBeenCalled();
     expect(h.bridge.sendPrompt).not.toHaveBeenCalled();
     expect(JSON.stringify(h.warn.mock.calls)).not.toContain('SECRET_DURABLE');
+  });
+
+  it('does not quarantine the runtime when durable metadata validation hits EUNVERIFIABLE on an inode-0 volume', async () => {
+    const tmpRuntimeDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'standalone-eunverifiable-'),
+    );
+    const h = createHarness();
+    (
+      h.runtime as unknown as { sessionRuntimeBaseDir: string }
+    ).sessionRuntimeBaseDir = tmpRuntimeDir;
+    const diskService = new SessionService(h.runtime.workspaceCwd, {
+      runtimeBaseDir: tmpRuntimeDir,
+    });
+    const transcriptPath = diskService.getSessionTranscriptPath(sessionId);
+    h.bridge.spawnStandaloneSession.mockImplementationOnce(async () => {
+      await fs.mkdir(path.dirname(transcriptPath), { recursive: true });
+      const nowIso = new Date().toISOString();
+      await fs.writeFile(
+        transcriptPath,
+        `${[
+          JSON.stringify({
+            uuid: 'src-1',
+            parentUuid: null,
+            sessionId,
+            timestamp: nowIso,
+            type: 'system',
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'standalone' },
+            cwd: h.runtime.workspaceCwd,
+            version: '1.0.0',
+          }),
+          JSON.stringify({
+            uuid: 'u-1',
+            parentUuid: 'src-1',
+            sessionId,
+            timestamp: nowIso,
+            type: 'user',
+            cwd: h.runtime.workspaceCwd,
+            version: '1.0.0',
+            message: { role: 'user', parts: [{ text: 'hello' }] },
+          }),
+        ].join('\n')}\n`,
+        'utf8',
+      );
+      return {
+        sessionId,
+        workspaceCwd: h.runtime.workspaceCwd,
+        attached: false,
+        sourceType: 'standalone',
+        sourcePersisted: true,
+      };
+    });
+
+    const realOpen = fs.open.bind(fs);
+    let injected = 0;
+    const openSpy = vi
+      .spyOn(fs, 'open')
+      .mockImplementation(async (targetPath, flags, mode) => {
+        if (
+          injected === 0 &&
+          String(targetPath) === transcriptPath &&
+          typeof flags === 'number'
+        ) {
+          injected++;
+          throw Object.assign(new Error('inode 0 volume'), {
+            code: 'EUNVERIFIABLE',
+          });
+        }
+        return realOpen(targetPath, flags, mode);
+      });
+    try {
+      await expect(h.service.create({ sessionId })).resolves.toMatchObject({
+        session: { sessionId },
+      });
+      expect(injected).toBeGreaterThan(0);
+      expect(h.quarantineRuntime).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+      await fs.rm(tmpRuntimeDir, { recursive: true, force: true });
+    }
   });
 
   it.each(['pre-dispatch', 'source-persistence'] as const)(

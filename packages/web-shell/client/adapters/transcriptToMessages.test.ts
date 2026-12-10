@@ -6765,4 +6765,189 @@ describe('session agent messages', () => {
     expect(messages[1]).not.toHaveProperty('author');
     expect(messages[3]).not.toHaveProperty('agentMessage');
   });
+
+  it('correlates historical shell background turns with launching tool blocks for label, toolUseId, and duration', () => {
+    const launchBlock: DaemonTranscriptBlock = {
+      id: 'tool-launch-1',
+      kind: 'tool',
+      toolCallId: 'call_stage20',
+      toolName: 'run_shell_command',
+      title: 'run_shell_command: Capture review-pr completion (stage 20)',
+      status: 'completed',
+      rawInput: {
+        command: 'sleep 590 && gh run view 46228674086',
+        description: 'Capture review-pr completion (stage 20)',
+        is_background: true,
+      },
+      rawOutput: 'Background shell bg_ec44372e started (pid 52803).',
+      serverTimestamp: 1_795_941_120_000,
+      clientReceivedAt: 1_795_941_120_000,
+      createdAt: 1_795_941_120_000,
+      updatedAt: 1_795_941_120_000,
+      streaming: false,
+    } as unknown as DaemonTranscriptBlock;
+    const backgroundTurn = {
+      turnId: 'session########notification20',
+      taskId: 'bg_ec44372e',
+      kind: 'shell' as const,
+      startedAt: 1_795_941_717_000,
+    };
+    const notifBlock = textBlock(
+      'notif-20',
+      'assistant',
+      'Background shell completed.',
+      1_795_941_717_000,
+      false,
+      {
+        backgroundTurn,
+        meta: {
+          source: 'background_notification',
+          backgroundTurn,
+          backgroundTask: {
+            taskId: 'bg_ec44372e',
+            kind: 'shell',
+            status: 'completed',
+            commandLabel: 'sleep 590 && gh run view 46228674086',
+          },
+        },
+      },
+    );
+    const replyBlock = textBlock(
+      'reply-20',
+      'assistant',
+      '仍 in_progress',
+      1_795_941_718_000,
+      false,
+      { backgroundTurn },
+    );
+
+    const messages = transcriptBlocksToDaemonMessages([
+      launchBlock,
+      notifBlock,
+      replyBlock,
+    ]);
+    const marker = messages.find(
+      (m) =>
+        m.role === 'system' &&
+        m.source === 'background_notification_turn_started',
+    );
+    expect(marker).toMatchObject({
+      content: 'Capture review-pr completion (stage 20)',
+      backgroundTurn: {
+        turnId: 'session########notification20',
+        taskId: 'bg_ec44372e',
+        kind: 'shell',
+        label: 'Capture review-pr completion (stage 20)',
+        toolUseId: 'call_stage20',
+      },
+      data: {
+        durationMs: 597_000,
+      },
+    });
+  });
+
+  it('falls back to backgroundTask.commandLabel when shell launch block is outside the loaded page', () => {
+    const backgroundTurn = {
+      turnId: 'session########notification-page-edge',
+      taskId: 'bg_earlier',
+      kind: 'shell' as const,
+      startedAt: 1_795_941_717_000,
+    };
+    const notifBlock = textBlock(
+      'notif-edge',
+      'assistant',
+      'Background shell completed.',
+      1_795_941_717_000,
+      false,
+      {
+        backgroundTurn,
+        meta: {
+          source: 'background_notification',
+          backgroundTurn,
+          backgroundTask: {
+            taskId: 'bg_earlier',
+            kind: 'shell',
+            status: 'completed',
+            commandLabel: 'sleep 590 && gh run view',
+          },
+        },
+      },
+    );
+    const messages = transcriptBlocksToDaemonMessages([notifBlock]);
+    expect(messages[0]).toMatchObject({
+      source: 'background_notification_turn_started',
+      content: 'sleep 590 && gh run view',
+      backgroundTurn: {
+        label: 'sleep 590 && gh run view',
+      },
+    });
+  });
+
+  it('unwraps bridged tool_call argument envelopes when correlating historical shell launch descriptions', () => {
+    const launchBlock: DaemonTranscriptBlock = {
+      id: 'tool-launch-bridged',
+      kind: 'tool',
+      toolCallId: 'call_bridged_stage5',
+      toolName: 'tool_call',
+      title: 'run_shell_command',
+      status: 'completed',
+      rawInput: {
+        name: 'run_shell_command',
+        arguments: {
+          command: 'sleep 590 && gh run view 123',
+          description: 'Capture review-pr completion (stage 5)',
+          is_background: true,
+        },
+      },
+      rawOutput: 'Background shell bg_bridged5 started (pid 9911).',
+      serverTimestamp: 1_795_941_000_000,
+      clientReceivedAt: 1_795_941_000_000,
+      createdAt: 1_795_941_000_000,
+      updatedAt: 1_795_941_000_000,
+      streaming: false,
+    } as unknown as DaemonTranscriptBlock;
+    const backgroundTurn = {
+      turnId: 'session########notification-bridged5',
+      taskId: 'bg_bridged5',
+      kind: 'shell' as const,
+      startedAt: 1_795_941_600_000,
+    };
+    const notifBlock = textBlock(
+      'notif-bridged5',
+      'assistant',
+      'Background shell completed.',
+      1_795_941_600_000,
+      false,
+      {
+        backgroundTurn,
+        meta: {
+          source: 'background_notification',
+          backgroundTurn,
+          backgroundTask: {
+            taskId: 'bg_bridged5',
+            kind: 'shell',
+            status: 'completed',
+            commandLabel: 'sleep 590 && gh run view 123',
+          },
+        },
+      },
+    );
+
+    const messages = transcriptBlocksToDaemonMessages([
+      launchBlock,
+      notifBlock,
+    ]);
+    const marker = messages.find(
+      (m) =>
+        m.role === 'system' &&
+        m.source === 'background_notification_turn_started',
+    );
+    expect(marker).toMatchObject({
+      content: 'Capture review-pr completion (stage 5)',
+      backgroundTurn: {
+        label: 'Capture review-pr completion (stage 5)',
+        toolUseId: 'call_bridged_stage5',
+      },
+    });
+  });
 });

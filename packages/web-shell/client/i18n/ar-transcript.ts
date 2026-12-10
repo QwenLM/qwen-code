@@ -443,6 +443,15 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'background.details': 'عرض التفاصيل',
   'background.source': 'المصدر',
   'background.pending': 'في انتظار المعالجة',
+  'background.rounds.shell': (v) =>
+    `${v?.count ?? 0} جولات أمر صدفة في الخلفية`,
+  'background.rounds.monitor': (v) => `${v?.count ?? 0} جولات مراقبة`,
+  'background.rounds.agent': (v) => `${v?.count ?? 0} جولات وكيل في الخلفية`,
+  'background.rounds.workflow': (v) =>
+    `${v?.count ?? 0} جولات سير عمل في الخلفية`,
+  'background.rounds.generic': (v) => `${v?.count ?? 0} جولات في الخلفية`,
+  'background.rounds.expand': 'توسيع جولات الخلفية',
+  'background.rounds.collapse': 'طي جولات الخلفية',
   'system.taskCompleted': 'اكتملت مهمة الخلفية',
   'system.taskFailed': 'فشلت مهمة الخلفية',
   'system.taskCancelled': 'أُلغيت مهمة الخلفية',
@@ -491,6 +500,11 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'error.loopDetected.repeatedToolFailure':
     'استمرت الأداة نفسها في الفشل للسبب ذاته بعد تذكير، لذا تم إيقاف هذا الدور. جلستك لا تزال مفتوحة—تحقق من الأخطاء أعلاه أو جرّب نهجاً مختلفاً.',
   'shell.command': 'أمر صدفة',
+  'managed.shell.unavailable': 'أوامر الصدفة غير متاحة في هذه الجلسة.',
+  'managed.shell.idle': 'انتظر حتى تصبح الجلسة خاملة قبل تشغيل أمر الصدفة.',
+  'managed.shell.textOnly': 'أدخل أمراً دون مرفقات.',
+  'managed.userShell.timedOut': 'انتهت المهلة',
+  'managed.userShell.exitCode': (v) => `رمز الخروج: ${v?.code}`,
   'shell.result.timedOut': 'انتهت المهلة',
   'shell.result.notices': 'ملاحظات',
   'shell.result.truncated': 'تم اقتطاع معاينة المخرجات',

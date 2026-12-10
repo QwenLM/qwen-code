@@ -58,7 +58,7 @@ public final class ExternalWorkspaceMaterializationStore {
         return transaction.execute(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, tenant, 10);
             var prior = ManagedReceipts.find(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT,
-                    tenant, idempotencyKey, true);
+                    tenant, idempotencyKey, false);
             if (prior != null) {
                 if (!digest.equals(prior.requestDigest())) {
                     throw conflict("idempotency_conflict");

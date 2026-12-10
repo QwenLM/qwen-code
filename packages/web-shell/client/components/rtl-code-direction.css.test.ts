@@ -20,6 +20,7 @@ const LTR_CODE_SURFACES: Array<[string, string]> = [
   ['./messages/TasksStatusMessage.module.css', '.monitorCommand'],
   ['./messages/ToolApproval.module.css', '.codeBlock'],
   ['./dialogs/GitDiffDialog.module.css', '.diffLine'],
+  ['./dialogs/DaemonStatusDialog.module.css', '.slowRoutesRoute'],
   [
     './artifacts/ArtifactPanel.module.css',
     '.codeMirrorDiff :global(.cm-editor)',
@@ -87,6 +88,67 @@ describe('RTL shell keeps code surfaces LTR', () => {
       expect(directions(file, selector)).toContain('ltr');
     },
   );
+
+  it('aligns DaemonStatusDialog slow-route header, cells, and numeric columns with compound selectors and no !important (R2-2/R3-4)', () => {
+    const css = readFileSync(
+      fileURLToPath(
+        new URL('./dialogs/DaemonStatusDialog.module.css', import.meta.url),
+      ),
+      'utf8',
+    );
+    const root = postcss.parse(css);
+    const declValuesForExactSelector = (
+      exactSelector: string,
+      prop: string,
+    ): Array<{ value: string; important: boolean }> => {
+      const hits: Array<{ value: string; important: boolean }> = [];
+      root.walkRules((rule) => {
+        if (!rule.selectors.includes(exactSelector)) return;
+        rule.walkDecls(prop, (decl) =>
+          hits.push({
+            value: decl.value.trim(),
+            important: Boolean(decl.important),
+          }),
+        );
+      });
+      return hits;
+    };
+    // Exact compound selectors out-specify `.slowRoutesTable th/td { text-align: start }`.
+    expect(
+      declValuesForExactSelector(
+        '.slowRoutesTable th.slowRoutesRouteHeader',
+        'text-align',
+      ),
+    ).toContainEqual({ value: 'left', important: false });
+    expect(
+      declValuesForExactSelector(
+        '.slowRoutesTable td.slowRoutesRoute',
+        'text-align',
+      ),
+    ).toContainEqual({ value: 'left', important: false });
+    expect(
+      declValuesForExactSelector(
+        '.slowRoutesTable th.slowRoutesNum',
+        'text-align',
+      ),
+    ).toContainEqual({ value: 'end', important: false });
+    expect(
+      declValuesForExactSelector(
+        '.slowRoutesTable td.slowRoutesNum',
+        'text-align',
+      ),
+    ).toContainEqual({ value: 'end', important: false });
+    // Base `.slowRoutesRoute` still pins LTR isolation; header keeps document direction.
+    expect(
+      declValuesForExactSelector('.slowRoutesRoute', 'unicode-bidi'),
+    ).toContainEqual({ value: 'isolate', important: false });
+    expect(
+      directions(
+        './dialogs/DaemonStatusDialog.module.css',
+        '.slowRoutesRouteHeader',
+      ),
+    ).toEqual([]);
+  });
 
   // The shared output classes also render localized placeholders, quota
   // notices and arbitrary tool text, so their machine-output renders carry the

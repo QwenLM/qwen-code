@@ -100,7 +100,7 @@ final class AgentSessionCommands {
             return replayCommand(tenantId, operation, idempotencyKey,
                     requestDigest);
         }
-        if (WorkspaceToolProfiles.isPublicShell(session.toolProfile()) && !workspaceShellEnabled) {
+        if (WorkspaceToolProfiles.hasForegroundShell(session.toolProfile()) && !workspaceShellEnabled) {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
         if (session.workspace() != null) {
@@ -296,7 +296,7 @@ final class AgentSessionCommands {
         // read that misses gap-locks the tenant-shared receipt index, and concurrent admissions
         // of different keys would deadlock inserting into that gap. A racing Session reusing the
         // tenant-scoped key loses on the receipt's unique key instead (see insertCommand below).
-        SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
+        SessionRecord session = storeRows.requireSessionWithStreamForUpdate(tenantId, sessionId);
         if (session.workspace() != null && !boundRenameAllowed(kind)) {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
@@ -477,8 +477,9 @@ final class AgentSessionCommands {
                     + " idempotency_digest, tenant_id, session_id, operation_id, operation_kind,"
                     + " actor_id, idempotency_key, request_digest, state, admission_stage,"
                     + " delivery_state, session_status_before, available_at, gmt_create,"
-                    + " gmt_modified) VALUES (?, 'SESSION', ?, 'TURN', ?, 'PENDING', ?, ?, ?, ?, ?, ?,"
-                    + " ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?)",
+                    + " gmt_modified, traceparent, tracestate) VALUES (?, 'SESSION', ?, 'TURN', ?,"
+                    + " 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING',"
+                    + " ?, ?, ?, ?, ?, ?)",
                 ManagedSchemaKeys.identity(operationRef),
                 ManagedSchemaKeys.identity(sessionId),
                 ManagedSchemaKeys.identity(turnOperationTarget(turnId)),
@@ -496,7 +497,8 @@ final class AgentSessionCommands {
                 sessionStatus,
                 now,
                 now,
-                now);
+                now,
+                storeRows.traceparent(), storeRows.tracestate());
         ManagedReceipts.linkCommandOperation(jdbc, tenantId, command,
                 idempotencyKey, operationRef);
         return operationId;
@@ -661,8 +663,9 @@ final class AgentSessionCommands {
             String payloadDigest, long now) {
         jdbc.update("INSERT INTO ma_turn (tenant_id, session_id,"
                         + " turn_id, prompt_id, input_json, payload_digest,"
-                        + " status, gmt_create, gmt_modified, model_id, model_revision, approval_mode, approval_revision, is_plan_enabled, permission_rules_json) SELECT"
-                        + " ?, ?, ?, ?, ?, ?, 'ACCEPTED', ?, ?, model_id,"
+                        + " status, gmt_create, gmt_modified, traceparent, tracestate,"
+                        + " model_id, model_revision, approval_mode, approval_revision, is_plan_enabled, permission_rules_json) SELECT"
+                        + " ?, ?, ?, ?, ?, ?, 'ACCEPTED', ?, ?, ?, ?, model_id,"
                         + " CASE WHEN model_id IS NULL THEN NULL ELSE model_revision END,"
                         + AgentTurnProjectionGuard.SESSION_GUARD
                         + " THEN COALESCE(selected_approval_mode, approval_mode) ELSE NULL END,"
@@ -674,7 +677,9 @@ final class AgentSessionCommands {
                         + " THEN permission_rules_json ELSE NULL END"
                         + " FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                 tenantId, sessionId, turnId, promptId, storeRows.writeJson(input),
-                payloadDigest, now, now, "qwen-code",
+                payloadDigest, now, now,
+                storeRows.traceparent(), storeRows.tracestate(),
+                "qwen-code",
                 "qwen-code", "qwen-code",
                 "qwen-code", "qwen-code",
                 "qwen-code", "qwen-code",

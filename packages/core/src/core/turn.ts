@@ -22,6 +22,7 @@ import type {
   ToolResult,
   ToolResultDisplay,
 } from '../tools/tools.js';
+import type { ProjectCodeModeResult } from '../code-mode/tool-call-runtime.js';
 import { ToolErrorType } from '../tools/tool-error.js';
 import { getResponseText } from '../utils/partUtils.js';
 import { reportError } from '../utils/errorReporting.js';
@@ -266,6 +267,7 @@ export type ToolExecutionStatus =
   | 'cancelled';
 
 export interface ToolCallResponseInfo {
+  projectCodeModeResult?: ProjectCodeModeResult;
   callId: string;
   responseParts: Part[];
   resultDisplay: ToolResultDisplay | undefined;

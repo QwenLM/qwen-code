@@ -175,6 +175,11 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public void forgetPlacement(RuntimeBindingRecord binding) {
+        delegate.forgetPlacement(binding);
+    }
+
+    @Override
     public boolean isUsable(RuntimeLease lease) {
         return delegate.isUsable(lease);
     }

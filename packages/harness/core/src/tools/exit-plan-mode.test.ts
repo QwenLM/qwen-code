@@ -13,6 +13,18 @@ import * as fs from 'node:fs';
 import os from 'node:os';
 import { validatePlanPath } from '../utils/planUtils.js';
 
+const mocks = vi.hoisted(() => ({
+  buildPlanReviewDecisionAttributes: vi.fn(),
+}));
+
+vi.mock('../core/plan-event.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../core/plan-event.js')>();
+  return {
+    ...actual,
+    buildPlanReviewDecisionAttributes: mocks.buildPlanReviewDecisionAttributes,
+  };
+});
+
 describe('ExitPlanModeTool', () => {
   let tool: ExitPlanModeTool;
   let mockConfig: Partial<Config>;
@@ -81,11 +93,16 @@ describe('ExitPlanModeTool', () => {
         const result = await tool
           .build({ approved: true, startGoal: true })
           .execute(new AbortController().signal);
-        expect(setGoal).toHaveBeenCalledWith({
-          objective: `Execute the approved plan from ${defaultPlanFilePath}`,
-        });
+        expect(setGoal).toHaveBeenCalledWith(
+          {
+            objective: `Execute the approved plan from ${defaultPlanFilePath}`,
+          },
+          { triggerSource: 'exit_plan_mode', reason: 'user' },
+        );
         expect(result.toolUseResult).toMatchObject({ status: 'approved' });
-        expect(result.returnDisplay).not.toContain('Goal loop activation failed');
+        expect(result.returnDisplay).not.toContain(
+          'Goal loop activation failed',
+        );
       },
     );
 
@@ -101,6 +118,9 @@ describe('ExitPlanModeTool', () => {
       expect(mockConfig.notifyPlanStateChanged).toHaveBeenCalledWith(
         'review_approved',
       );
+      expect(mocks.buildPlanReviewDecisionAttributes).toHaveBeenCalledWith({
+        outcome: 'approved',
+      });
       expect(mockConfig.setApprovedPlanPath).toHaveBeenCalledWith(
         defaultPlanFilePath,
       );
@@ -111,6 +131,8 @@ describe('ExitPlanModeTool', () => {
       const invocation = tool.build({});
 
       await invocation.execute(new AbortController().signal);
+
+      expect(mocks.buildPlanReviewDecisionAttributes).not.toHaveBeenCalled();
     });
 
     it('should return empty-plan message when plan file is empty at execute time', async () => {
@@ -147,6 +169,9 @@ describe('ExitPlanModeTool', () => {
         status: 'rejected',
         filePath: defaultPlanFilePath,
         feedback: 'Add tests before implementation',
+      });
+      expect(mocks.buildPlanReviewDecisionAttributes).toHaveBeenCalledWith({
+        outcome: 'rejected',
       });
     });
 
@@ -204,9 +229,7 @@ describe('ExitPlanModeTool', () => {
 
     it('should accept JSON string allowedPrompts and write back an array', () => {
       const params = {
-        allowedPrompts: JSON.stringify([
-          { tool: 'Bash', prompt: 'run tests' },
-        ]),
+        allowedPrompts: JSON.stringify([{ tool: 'Bash', prompt: 'run tests' }]),
       } as unknown as Parameters<ExitPlanModeTool['validateToolParams']>[0];
 
       expect(tool.validateToolParams(params)).toBeNull();
@@ -309,6 +332,7 @@ describe('ExitPlanModeTool', () => {
       // Global plan/permission state is untouched.
       expect(mockConfig.setPermissionMode).not.toHaveBeenCalled();
       expect(mockConfig.planStateManager!.exit).not.toHaveBeenCalled();
+      expect(mocks.buildPlanReviewDecisionAttributes).not.toHaveBeenCalled();
     });
 
     it('execute keeps plan active and returns feedback when rejected', async () => {

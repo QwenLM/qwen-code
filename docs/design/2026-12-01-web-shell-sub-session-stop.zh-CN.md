@@ -41,11 +41,18 @@
 
 取消后，`sub_session_task_changed` 与既有慢轮询刷新快照。终态或缺失的运行任务会移除按钮，客户端不虚构本地终态。
 
+## 排队后续任务的契约
+
+`/send --session-id` 与带 `sessionId` 的 `create_sub_session` 在后续任务进入队列后即返回，从那一刻起任务快照就把它报告为 running，即使它仍排在目标会话当前轮之后。Stop 是 session 粒度的：它通过 `POST /session/:id/cancel` 结束所显示子会话的当前轮。如果记录的任务仍在排队，该取消不会撤回它，后续任务会在当前轮结束后执行。
+
+任务快照不携带 prompt id，因此面板目前无法区分「这次启动就是当前轮」与「这次启动仍在排队」。要做到 prompt 粒度的 Stop（先比对当前轮的 prompt id 再提供 Stop，并在排队时通过 prompt 级删除路由撤回），需要在启动响应里加入任务级 prompt id；那是另一项契约改动。在此之前，本文档即约定行为：Stop 停止的是会话此刻正在跑的轮次，不一定是打开面板的那条排队后续任务。
+
 ## 约束与风险
 
 - 取消是 session 粒度，虽然显示快照含有 task id，因此必须按 session id 匹配。
 - cancel 路由接受请求时，子会话终态快照未必已经到达。短时间仍显示 running 是合法状态，客户端不得改写。
 - 请求失败不能证明子会话未被取消，下一份权威快照决定显示状态。
+- Stop 是 session 粒度的，取消当前轮不会撤回排队的后续任务。上面的契约已写明这一点，客户端不回退到 prompt 级取消。
 - 后续任务支持指既有 `/send --session-id` 和 `create_sub_session` 路径继续可用；本改动不给 `SessionPanel` 增加内联编辑。
 
 ## 验证

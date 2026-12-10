@@ -25,6 +25,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_ZH } from './components/managed/managed
 import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
+import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -327,6 +328,8 @@ export const ZH: Messages = {
   'managed.discarded': '已丢弃本次请求。草稿已放回输入框。',
   'managed.newRequired': '请新建任务后发送消息。',
   'managed.truncated': '[详情已截断]',
+  'managed.userShell.timedOut': '已超时',
+  'managed.userShell.exitCode': (v) => `退出码：${v?.code}`,
   'managed.actions.title': '待处理请求',
   'managed.actions.root': '当前会话',
   'managed.actions.child': (v) => `子会话 · ${v?.session}`,
@@ -588,10 +591,10 @@ export const ZH: Messages = {
   'branchPicker.remotes.namePlaceholder': '名称',
   'branchPicker.remotes.urlPlaceholder': 'URL',
   'branchPicker.remotes.add': '添加',
-  'branchPicker.remotes.remove': (v) => `移除 ${v?.name ?? ''}`,
+  'branchPicker.remotes.remove': (v) => `移除 ${v?.['name'] ?? ''}`,
   'branchPicker.remotes.removeConfirm': '确认',
   'branchPicker.remotes.removeConfirmFor': (v) =>
-    `确认移除 ${v?.name ?? ''}${v?.extras ? `（${v.extras}）` : ''}`,
+    `确认移除 ${v?.['name'] ?? ''}${v?.extras ? `（${v.extras}）` : ''}`,
   'branchPicker.remotes.invisibleName': '（不可见名称）',
   'branchPicker.remotes.hiddenChars': '（隐藏字符）',
   'branchPicker.remotes.lookalikeName': '（易混名称）',
@@ -603,8 +606,8 @@ export const ZH: Messages = {
   'branchPicker.remotes.customRefspec': '自定义 refspec',
   'branchPicker.remotes.extraUrls': (v) => `+${v?.count ?? 0} 个 URL`,
   'branchPicker.remotes.otherSettings': (v) => `其他 ${v?.count ?? 0} 项设置`,
-  'branchPicker.remotes.added': (v) => `已添加远程仓库 ${v?.name ?? ''}`,
-  'branchPicker.remotes.removed': (v) => `已移除远程仓库 ${v?.name ?? ''}`,
+  'branchPicker.remotes.added': (v) => `已添加远程仓库 ${v?.['name'] ?? ''}`,
+  'branchPicker.remotes.removed': (v) => `已移除远程仓库 ${v?.['name'] ?? ''}`,
   'branchPicker.remotes.invalidInput':
     '请输入远程仓库名称和 URL（不能以 - 开头）',
   'gitCommit.title': '提交',
@@ -698,7 +701,7 @@ export const ZH: Messages = {
   'gitWorktrees.dirty': (v) => `${v?.count ?? 0} 处改动`,
   'gitWorktrees.statusError': '状态不可用',
   'gitWorktrees.remove': '删除',
-  'gitWorktrees.removeLabel': (v) => `删除 worktree ${v?.name ?? ''}`,
+  'gitWorktrees.removeLabel': (v) => `删除 worktree ${v?.['name'] ?? ''}`,
   'gitWorktrees.removing': '删除中…',
   'gitWorktrees.cancel': '取消',
   'gitWorktrees.confirm': '删除这个 worktree？其目录会从磁盘删除，分支保留。',
@@ -732,11 +735,11 @@ export const ZH: Messages = {
   'gitWorktrees.removeAnyway': '仍然删除',
   'gitWorktrees.removeFailed': '删除 worktree 失败',
   'gitWorktrees.keptDirectory': (v) =>
-    `Git 已不再跟踪 ${v?.name ?? ''}，但它的目录仍在磁盘上。`,
+    `Git 已不再跟踪 ${v?.['name'] ?? ''}，但它的目录仍在磁盘上。`,
   'gitWorktrees.refusedElsewhere': (v) =>
     v?.reason
-      ? `你看向别处时，删除 ${v?.name ?? ''} 被拒绝了：${v.reason}`
-      : `你看向别处时，删除 ${v?.name ?? ''} 被拒绝了。`,
+      ? `你看向别处时，删除 ${v?.['name'] ?? ''} 被拒绝了：${v.reason}`
+      : `你看向别处时，删除 ${v?.['name'] ?? ''} 被拒绝了。`,
   'githubPrs.title': '拉取请求',
   'githubPrs.subtitle': (v) => `${v?.count ?? 0} 个开放`,
   'githubPrs.loading': '加载拉取请求中…',
@@ -750,7 +753,7 @@ export const ZH: Messages = {
   'githubPrs.reviewRequired': '需要审查',
   'githubPrs.checksPassing': '检查通过',
   'githubPrs.checksFailing': '检查失败',
-  'githubPrs.checksPending': '检查进行中',
+  'githubPrs.checksPending': '检查待完成',
   'githubPrs.open': (v) => `在 GitHub 上打开拉取请求 #${v?.number ?? ''}`,
   'sessionsOverview.bindPr': '绑定 PR',
   'sessionsOverview.bindPrPlaceholder': 'PR 编号或 URL',
@@ -762,7 +765,7 @@ export const ZH: Messages = {
   'sessionsOverview.bindPrFailed': '绑定 PR 失败',
   'sessionsOverview.bindPrUnavailable':
     '当前工作区不是 git 仓库，无法按编号查询 PR。请改用完整 PR URL。',
-  'workspace.paneLabel': (v) => `工作区：${v?.name ?? ''}`,
+  'workspace.paneLabel': (v) => `工作区：${v?.['name'] ?? ''}`,
   // Tool display names (chat-stream badge labels). Keyed by `toolName.<wire>`;
   // a wire name with no entry here falls back to the English display name via
   // `localizeToolDisplayName`. Acronyms and product names stay verbatim.
@@ -857,8 +860,8 @@ export const ZH: Messages = {
   'about.fastModel': '快速模型',
   'about.memoryUsage': '内存使用',
   'about.model': '模型',
-  'about.noProxy': 'no proxy',
-  'about.noSandbox': 'no sandbox',
+  'about.noProxy': '无代理',
+  'about.noSandbox': '无沙箱',
   'about.platform': '操作系统',
   'about.proxy': '代理',
   'about.runtime': '运行环境',
@@ -870,10 +873,10 @@ export const ZH: Messages = {
   'agent.action.delete': '删除智能体',
   'agent.action.edit': '编辑智能体',
   'agent.action.view': '查看智能体',
-  'agent.chooseAction': (v) => `选择操作：${v?.name ?? ''}`,
+  'agent.chooseAction': (v) => `选择操作：${v?.['name'] ?? ''}`,
   'agent.chooseActionTitle': '选择操作',
   'agent.colorLabel': '颜色：',
-  'agent.colorUpdated': (v) => `已更新 ${v?.name ?? ''} 的颜色`,
+  'agent.colorUpdated': (v) => `已更新 ${v?.['name'] ?? ''} 的颜色`,
   'agent.create': '创建新的智能体',
   'agent.create.button': '创建',
   'agent.create.confirm': '确认并保存',
@@ -951,7 +954,7 @@ export const ZH: Messages = {
   'agent.create.tools.initializing': '正在初始化工具目录...',
   'agent.create.tools.preheatFailed': 'ACP 预热未完成。',
   'agent.create.tools.loadFailed': '内置工具加载失败。',
-  'agent.create.removeSelection': (v) => `移除 ${v?.name ?? ''}`,
+  'agent.create.removeSelection': (v) => `移除 ${v?.['name'] ?? ''}`,
   'agent.create.toolsSelectHelp':
     '选择此子智能体可以使用的工具；全部不选表示继承所有工具。',
   'agent.create.toolsSelection': '选择工具',
@@ -980,22 +983,22 @@ export const ZH: Messages = {
   'agent.approval.desc.inherit': '使用智能体默认的审批规则。',
   'agent.approval.desc.bubble': '将工具审批请求转交给父会话处理。',
   'agent.createFirstHint': "使用 '/agents create' 创建第一个智能体。",
-  'agent.created': (v) => `已创建 ${v?.name ?? ''}`,
+  'agent.created': (v) => `已创建 ${v?.['name'] ?? ''}`,
   'agent.edit.save': '保存修改',
-  'agent.updated': (v) => `已更新 ${v?.name ?? ''}`,
+  'agent.updated': (v) => `已更新 ${v?.['name'] ?? ''}`,
   'agent.turnsBadge': (v) => `${v?.count ?? 0} 轮`,
   'agent.delete': '删除',
-  'agent.delete.confirm': (v) => `确定要删除 "${v?.name ?? ''}" 吗？`,
+  'agent.delete.confirm': (v) => `确定要删除 "${v?.['name'] ?? ''}" 吗？`,
   'agent.delete.loading': '删除中...',
   'agent.delete.no': '否',
-  'agent.delete.title': (v) => `删除 ${v?.name ?? ''}`,
+  'agent.delete.title': (v) => `删除 ${v?.['name'] ?? ''}`,
   'agent.delete.yes': '是，删除',
-  'agent.deleted': (v) => `已删除 ${v?.name ?? ''}`,
+  'agent.deleted': (v) => `已删除 ${v?.['name'] ?? ''}`,
   'agent.edit': '编辑',
   'agent.edit.color': '编辑颜色',
   'agent.edit.tools': '编辑工具',
-  'agent.editColorTitle': (v) => `编辑颜色：${v?.name ?? ''}`,
-  'agent.editTitle': (v) => `编辑 ${v?.name ?? ''}`,
+  'agent.editColorTitle': (v) => `编辑颜色：${v?.['name'] ?? ''}`,
+  'agent.editTitle': (v) => `编辑 ${v?.['name'] ?? ''}`,
   'agent.empty': '未找到智能体。',
   'agent.noMatches': '未找到匹配的智能体。',
   'agent.footer.back': 'Esc 返回',
@@ -1038,7 +1041,7 @@ export const ZH: Messages = {
   'agent.detail.mcp': 'MCP',
   'agent.detail.hooks': 'Hooks',
   'agent.detail.systemPrompt': '系统提示词',
-  'agent.toolsUpdated': (v) => `已更新 ${v?.name ?? ''} 的工具`,
+  'agent.toolsUpdated': (v) => `已更新 ${v?.['name'] ?? ''} 的工具`,
   'agent.usingCount': (v) => `使用中：${v?.count ?? 0} 个智能体`,
   'agent.view': '查看',
   'agents.closed': '智能体面板已关闭。',
@@ -1110,12 +1113,74 @@ export const ZH: Messages = {
   'artifact.registrationFailed': (v) => `无法添加导出文件：${v?.message ?? ''}`,
   'artifact.previewFailed': (v) => `无法加载预览：${v?.message ?? ''}`,
   'artifact.showSource': '显示源码',
+  'artifact.detailTitle': '产物',
+  'artifact.automationSnapshot': '自动化快照',
+  'artifact.field.type': '类型',
+  'artifact.field.storage': '存储',
+  'artifact.field.status': '状态',
+  'artifact.field.source': '来源',
+  'artifact.field.size': '大小',
+  'artifact.field.created': '创建时间',
+  'artifact.field.updated': '更新时间',
+  'artifact.field.tool': '工具',
+  'artifact.field.toolCall': '工具调用',
+  'artifact.descriptionSection': '描述',
+  'artifact.detailsSection': '详情',
+  'artifact.locationSection': '位置',
+  'artifact.automationId': '自动化 ID',
+  'artifact.schedule': '计划',
+  'artifact.timezone': '时区',
+  'artifact.nextRun': '下次运行',
+  'artifact.loading': '正在加载产物…',
+  'artifact.notFound': '未找到产物。',
+  'artifact.loadingImage': '正在加载图片…',
+  'artifact.noFileChanges': '没有可审阅的文件变更。',
+  'artifact.noDiff': '暂无可用差异。',
+  'artifact.diffUnavailable': (v) => `差异不可用：${v?.error ?? ''}`,
+  'artifact.directoryUnsupported': '目录无法作为产物打开。',
+  'artifact.badge': '产物',
+  'artifact.closeTab': (v) => `关闭 ${v?.title ?? ''}`,
+  'artifact.closeTabTitle': '关闭',
+  'artifact.downloadFile': (v) => `下载 ${v?.['name'] ?? ''}`,
+  'artifact.previewTitle': (v) => `预览 ${v?.path ?? ''}`,
+  'artifact.value.kind.Audio': '音频',
+  'artifact.value.kind.HTML': 'HTML',
+  'artifact.value.kind.Markdown': 'Markdown',
+  'artifact.value.kind.PDF': 'PDF',
+  'artifact.value.kind.Image': '图片',
+  'artifact.value.kind.Video': '视频',
+  'artifact.value.kind.Word': 'Word',
+  'artifact.value.kind.Excel': 'Excel',
+  'artifact.value.kind.PowerPoint': 'PowerPoint',
+  'artifact.value.kind.CSV': 'CSV',
+  'artifact.value.kind.Notebook': '笔记本',
+  'artifact.value.kind.Document': '文档',
+  'artifact.value.kind.image': '图片',
+  'artifact.value.kind.video': '视频',
+  'artifact.value.kind.audio': '音频',
+  'artifact.value.kind.file': '文件',
+  'artifact.value.kind.link': '链接',
+  'artifact.value.kind.other': '其他',
+  'artifact.value.kind.artifact': '产物',
+  'artifact.value.storage.workspace': '工作区',
+  'artifact.value.storage.external_url': '外部链接',
+  'artifact.value.storage.managed': '托管',
+  'artifact.value.storage.published': '已发布',
+  'artifact.value.source.tool': '工具',
+  'artifact.value.source.hook': '钩子',
+  'artifact.value.source.client': '客户端',
+  'artifact.value.status.available': '可用',
+  'artifact.value.status.missing': '缺失',
+  'artifact.value.status.changed': '已变更',
+  'diff.fileDiff': '文件差异',
   'common.na': '不适用',
   'common.server': '服务器',
   'common.agent': '智能体',
   'common.auto': '自动',
   'common.runtime': '运行时',
   'common.failedToLoad': '加载失败',
+  'common.rightPanel': '右侧面板',
+  'spinner.label': '加载中...',
   'auth.notSet': '（未设置）',
   'auth.apiKeyPlaceholder': 'sk-...',
   'auth.modelsPlaceholder': '模型ID-1, 模型ID-2',
@@ -1155,6 +1220,10 @@ export const ZH: Messages = {
   'approval.goal.failed': '提交失败，请重试。',
   'approval.execQuestion': (v) => `允许执行：'${v?.tool ?? ''}'？`,
   'approval.changeQuestion': '是否继续？',
+  'approval.localOnly.hint':
+    '这台 daemon 只接受它本机的审批，在这里做的选择可能会被拒绝。',
+  'approval.localOnly.refused':
+    '这台 daemon 只接受它本机的审批。请到那台机器上批准这次请求；在这里只能拒绝。',
   'approval.launchAgentQuestion': '启动这个 agent？',
   'approval.explain': '解释',
   'approval.explanation': '命令解释',
@@ -1224,7 +1293,7 @@ export const ZH: Messages = {
   'agentMessage.status.offline': 'Runtime 离线',
   'agentMessage.tokens': (v) => `${v?.count ?? 0} tokens`,
   'agentMessage.steps': '步骤',
-  'agentMessage.noAction': (v) => `${v?.name ?? ''} 这次无需动作`,
+  'agentMessage.noAction': (v) => `${v?.['name'] ?? ''} 这次无需动作`,
   'agentMessage.step.running': '进行中',
   'agentMessage.step.completed': '已完成',
   'agentMessage.step.failed': '失败',
@@ -1233,6 +1302,8 @@ export const ZH: Messages = {
   'at.category.extensions.description': '引用已启用扩展',
   'at.category.files': '文件',
   'at.category.files.description': '引用工作区文件',
+  'at.category.sessions': '会话',
+  'at.category.sessions.description': '引用工作区历史会话',
   'at.files.upload': '上传文件',
   'at.files.upload.description': '上传文件到此文件夹',
   'composer.upload.pending': '等待中',
@@ -1248,6 +1319,8 @@ export const ZH: Messages = {
   'composer.upload.dismiss': '关闭',
   'composer.upload.renamed': '已保存为',
   'composer.upload.drop': '拖放文件',
+  'composer.removeTag': (v) => `移除 ${v?.['name'] ?? ''}`,
+  'composer.removeImage': '移除图片',
   'composer.dropChoice.title': (v) => `添加拖入的 ${v?.count ?? 0} 个文件`,
   'composer.dropChoice.description':
     '可作为当前消息的附件供 Agent 读取，或上传到工作区并插入 @ 引用。',
@@ -1260,6 +1333,12 @@ export const ZH: Messages = {
   'composerMobile.advancedMode': '切换至高级模式',
   'composerMobile.simpleMode': '切换至简洁模式',
   'composerMobile.hideKeyboard': '收起键盘',
+  'composerMobile.collapseComposer': '收起输入框',
+  'composerMobile.expandComposer': '展开输入框',
+  'composerMobile.expandComposerWithDraft': '展开输入框（有未发送草稿）',
+  'composerMobile.expandComposerRunning': '展开输入框（正在生成回复）',
+  'composerMobile.expandComposerRunningWithDraft':
+    '展开输入框（正在生成回复，有未发送草稿）',
   'composerMobile.done': '完成',
   'composerMobile.photos': '照片',
   'composerMobile.camera': '拍照',
@@ -1273,6 +1352,7 @@ export const ZH: Messages = {
   'composerMobile.caretDown': '光标下移',
   'composerMobile.caretRight': '光标右移',
   'composerMobile.insertSlash': '插入斜杠',
+  'composerMobile.insertAt': '插入 @',
   'composerMobile.stop': '停止',
   'composerMobile.attachments': (v) => `已添加附件/图片：${v?.count ?? 0}`,
   'composerAdd.emptyState': '此处没有可用的添加操作',
@@ -1309,6 +1389,8 @@ export const ZH: Messages = {
   'local.send': '发送消息到另一个会话',
   'send.noAttachments': '/send 只能发送文字，请先移除附件',
   'send.workspaceLocked': '此视图只能向当前工作区发送消息并打开其中的会话。',
+  'send.remoteSessionUnavailable': (v) =>
+    `这个子会话运行在关联的 daemon「${v?.['name'] ?? ''}」上。请先把这个浏览器连接到该 daemon，再打开它。`,
   'send.missingMessage':
     '请在选项后写上消息：/send [--workspace <名称>] [--session-id <id>] <消息>',
   'send.missingValue': (v) => `${v?.option ?? ''} 缺少值`,
@@ -1318,6 +1400,8 @@ export const ZH: Messages = {
   'at.category.mcpResources': 'MCP 资源',
   'at.category.mcpResources.description': '引用 MCP server 资源',
   'at.menu': '引用菜单',
+  'at.previousTab': '上一个标签',
+  'at.nextTab': '下一个标签',
   'common.back': '返回',
   'common.all': '全部',
   'common.add': '添加',
@@ -1427,18 +1511,22 @@ export const ZH: Messages = {
   'askUser.askDetails': '问细节',
   'askUser.askDetailsHint': '打开侧边任务，在作答前解释这个问题',
   'askUser.detailsPrompt': (v) =>
-    `${v?.questions ?? ''}
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : `${v?.questions ?? ''}
 
 主会话正在等我回答上面的问题。我想先了解细节，再作答。请先阅读相关代码与上下文。结论以你核实到的事实为准，未核实的内容要标注。
 
 请把解释写成自包含单文件 HTML（内联 CSS，不引用外部资源）。语言要求：整页必须用简体中文写作——每个标题、正文句子、列表项和标签都用中文，不要混用其他语言。借鉴 ASD-STE100 受控句式：一句一个意思、主动语态、每句不超过 20 字（代码与标识符按 1 词计）、同一概念只用一个词、条件写在动作之前、三项以上用列表、不用比喻和感叹号。代码、命令、路径、配置键名原样保留。内容覆盖：每个问题的背景；每个选项的含义、差异、影响与风险；给出建议并说明理由。不要替我作答，也不要改动主会话。文件保存到 .qwen/tmp/ 下（例如 .qwen/tmp/ask-details.html），完成后回复文件路径和一句话摘要。`,
   'askUser.multiHint': '可多选',
+  'askUser.recommended': '推荐',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} 个问题`,
   'askUser.selectAnswer': '选择一个答案',
   'askUser.typePlaceholder': '输入内容...',
   'chat.promptNotConfirmed': '提示词未确认',
   'chat.promptNotAdmitted': '提示词未被接受',
   'chat.failedToSend': '发送消息失败',
+  'chat.followupSuggestions': '你还可以继续问',
   'chat.approvalNotAccepted': '审批未被接受',
   'chat.acknowledgeUnknown': '我已检查会话',
   'chat.stopNotConfirmed': '停止请求未确认',
@@ -1877,6 +1965,9 @@ export const ZH: Messages = {
   'time.minutesAgo': (v) => `${v?.count ?? 0} 分钟前`,
   'time.hoursAgo': (v) => `${v?.count ?? 0} 小时前`,
   'time.daysAgo': (v) => `${v?.count ?? 0} 天前`,
+  'dialog.close': '关闭',
+  'breadcrumb.label': '面包屑导航',
+  'breadcrumb.more': '更多',
   'dialog.footer.close': 'Esc 关闭',
   'dialog.footer.confirmCancel': 'Enter 确认 · Esc 取消',
   'release.cannotCurrent': '不能释放当前活动会话。',
@@ -2014,7 +2105,7 @@ export const ZH: Messages = {
   'workflowRuns.userDescription': '在所有项目中可用',
   'workflowRuns.extension': '扩展',
   'workflowRuns.extensionDescription': '由已安装的扩展提供',
-  'workflowRuns.detail.toggle': (v) => `查看 ${v?.name ?? ''} 的详情`,
+  'workflowRuns.detail.toggle': (v) => `查看 ${v?.['name'] ?? ''} 的详情`,
   'workflowRuns.detail.loading': '正在加载工作流定义…',
   'workflowRuns.detail.unavailable': '这个工作流定义已不可用。',
   'workflowRuns.detail.loadFailed': '无法读取工作流定义。',
@@ -2030,7 +2121,7 @@ export const ZH: Messages = {
   'workflowRuns.detail.hideSource': '收起源码',
   'workflowRuns.run': '运行',
   'workflowRuns.starting': '正在启动…',
-  'workflowRuns.runNamed': (v) => `运行 ${v?.name ?? ''}`,
+  'workflowRuns.runNamed': (v) => `运行 ${v?.['name'] ?? ''}`,
   'workflowRuns.startFailed': '工作流未能启动，请刷新后重试。',
   'scheduledTasks.reference.extension': '扩展',
   'scheduledTasks.reference.skill': '技能',
@@ -2067,7 +2158,7 @@ export const ZH: Messages = {
   'scheduledTasks.delete': '删除',
   'scheduledTasks.deleteConfirmTitle': '删除定时任务',
   'scheduledTasks.deleteConfirm': (v) =>
-    `确定删除定时任务「${v?.name ?? ''}」？`,
+    `确定删除定时任务「${v?.['name'] ?? ''}」？`,
   'scheduledTasks.deletedSnapshot':
     '这个定时任务已被删除，下面显示的是创建时的快照。',
   'scheduledTasks.sessionScopedSnapshot':
@@ -2135,6 +2226,13 @@ export const ZH: Messages = {
   'scheduledTasks.group.nameRequired': '请输入新分组名称。',
   'scheduledTasks.routing.loading': '正在加载模型和分组…',
   'scheduledTasks.delivery.channel': '投递频道',
+  'scheduledTasks.delivery.addChannel': '添加投递频道',
+  'scheduledTasks.delivery.chooseChannel': '请选择频道',
+  'scheduledTasks.delivery.removeChannel': (v) => `移除 ${v?.channel ?? ''}`,
+  'scheduledTasks.delivery.multiHint':
+    '将成功完成的定时任务的最终回复发送到每个已选目标。',
+  'scheduledTasks.delivery.limit': (v) =>
+    `最多可选择 ${v?.count ?? 0} 个频道。`,
   'scheduledTasks.delivery.configuredGroupHint': '消息会发送到此频道配置的群。',
   'scheduledTasks.delivery.configuredEndpointHint':
     '消息会发送到此频道配置的端点。',
@@ -2234,6 +2332,8 @@ export const ZH: Messages = {
   'autofixPr.action.start': '自动修复',
   'autofixPr.action.startHint': (v) =>
     `在新会话中对 PR #${v?.number ?? ''} 启动 /autofix-pr`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `在本会话中对 PR #${v?.number ?? ''} 启动 /autofix-pr`,
   'autofixPr.action.resume': '恢复监视',
   'autofixPr.action.resumeHint': (v) =>
     `恢复对 PR #${v?.number ?? ''} 的 /autofix-pr 监视`,
@@ -2486,7 +2586,7 @@ export const ZH: Messages = {
   'sidebar.sessionSource.channels': '频道',
   'sidebar.channelType.other': '其他频道',
   'sidebar.live': 'Live',
-  'sidebar.liveVoicePending': 'Voice chat',
+  'sidebar.liveVoicePending': '语音聊天',
   'sidebar.project': '工作区',
   'sidebar.pinnedSessions': '置顶',
   'sidebar.sessionSort': '会话排序',
@@ -2573,6 +2673,8 @@ export const ZH: Messages = {
   'sidebar.gitCloneInvalidTarget': '请输入绝对目标路径。',
   'sidebar.gitCloneUnknown':
     '无法确认克隆结果。请先检查工作区列表，再决定是否重新克隆。',
+  'sidebar.gitCloneJobGone':
+    '该克隆任务已不可用，无法确认其结果。请检查工作区列表或目标是否存在，然后再尝试克隆。',
   'sidebar.gitCloneRecheck': '重新检查',
   'sidebar.gitCloneBack': '返回',
   'sidebar.gitCloneRegisterRetry': (vars) =>
@@ -2668,9 +2770,9 @@ export const ZH: Messages = {
   'sidebar.forceRemoveWorkspace': '强制移除',
   'sidebar.removeWorkspaceTitle': '移除工作区',
   'sidebar.removeWorkspaceConfirm': (v) =>
-    `确定移除“${v?.name ?? ''}”的运行时和持久化注册吗？文件、设置和会话历史不会被删除。`,
+    `确定移除“${v?.['name'] ?? ''}”的运行时和持久化注册吗？文件、设置和会话历史不会被删除。`,
   'sidebar.removeWorkspaceBusy': (v) =>
-    `“${v?.name ?? ''}”仍有活动运行时资源。强制移除会终止这些资源。`,
+    `“${v?.['name'] ?? ''}”仍有活动运行时资源。强制移除会终止这些资源。`,
   'sidebar.removeWorkspaceCurrentSession':
     '请先切换到其他工作区或关闭当前会话，再执行强制移除。',
   'sidebar.removeWorkspaceInProgress':
@@ -2757,7 +2859,7 @@ export const ZH: Messages = {
   'sidebar.currentStandaloneDeleteDisabled':
     '请先打开另一个对话，再删除当前无工作区会话',
   'sidebar.deleteConfirmDescription': (v) =>
-    `确定删除“${v?.name ?? ''}”吗？删除后不可恢复。`,
+    `确定删除“${v?.['name'] ?? ''}”吗？删除后不可恢复。`,
   'sidebar.clients': (v) => `${v?.count ?? 0} 个客户端`,
   'sidebar.running': '运行中',
   'sidebar.activeWork': '有活动任务',
@@ -2783,8 +2885,26 @@ export const ZH: Messages = {
   'sidebar.selectSessions': '多选对话',
   'sidebar.exitSelection': '退出多选',
   'sidebar.selectedSessions': (v) => `已选择 ${v?.count ?? 0} 个对话`,
+  'sidebar.selectAll': '全选',
+  'sidebar.deselectAll': '全不选',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `全选 ${v?.['name'] ?? ''} 中当前可见的对话`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `取消全选 ${v?.['name'] ?? ''} 中当前可见的对话`,
+  'sidebar.bulkDeleteConfirmTitle': (v) => `删除 ${v?.count ?? 0} 个对话？`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    `已选择的 ${v?.count ?? 0} 个对话及其聊天记录将被永久删除，此操作无法撤销。`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    '包含当前打开的对话，删除后将关闭该对话。',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    `另有 ${v?.count ?? 0} 个已选对话正在运行或无法删除，将自动跳过。`,
   'sidebar.unpin': '取消置顶',
   'sidebar.sessionGroup': '分组',
+  'sidebar.moveToWorkspace': '移动到 workspace…',
+  'sidebar.moveToWorkspaceHint':
+    '对话会在所选 workspace 中继续，工具也在那里运行；会话会离开当前 workspace 的分组。',
+  'sidebar.moveToWorkspaceFailed': '无法移动会话',
+  'sidebar.moveRunningDisabled': '请等会话运行结束后再移动',
   'sidebar.groupFilter': '会话分组',
   'sidebar.groupAll': '全部',
   'sidebar.groupPinned': '已置顶',
@@ -2795,7 +2915,7 @@ export const ZH: Messages = {
   'sidebar.groupDelete': '删除分组',
   'sidebar.groupColor': '分组颜色',
   'sidebar.groupNamePrompt': '分组名称',
-  'sidebar.groupDeleteConfirm': (v) => `确定删除分组“${v?.name ?? ''}”吗？`,
+  'sidebar.groupDeleteConfirm': (v) => `确定删除分组“${v?.['name'] ?? ''}”吗？`,
   'sidebar.groupsLoadFailed': '加载会话分组失败',
   'sidebar.groupCreateFailed': '创建分组失败',
   'sidebar.groupAssignFailedAfterCreate': '分组已创建，但移动会话失败',
@@ -2890,6 +3010,13 @@ export const ZH: Messages = {
   'background.processing': (v) => `正在处理 ${v?.label ?? ''} 结果`,
   'background.source': '来源',
   'background.pending': '等待处理',
+  'background.rounds.shell': (v) => `${v?.count ?? 0} 轮后台 Shell 任务`,
+  'background.rounds.monitor': (v) => `${v?.count ?? 0} 轮后台监视任务`,
+  'background.rounds.agent': (v) => `${v?.count ?? 0} 轮后台智能体任务`,
+  'background.rounds.workflow': (v) => `${v?.count ?? 0} 轮后台工作流任务`,
+  'background.rounds.generic': (v) => `${v?.count ?? 0} 轮后台任务`,
+  'background.rounds.expand': '展开后台轮次',
+  'background.rounds.collapse': '折叠后台轮次',
   'system.taskCompleted': '后台任务执行完成',
   'system.taskFailed': '后台任务执行失败',
   'system.taskCancelled': '后台任务已取消',
@@ -2924,7 +3051,7 @@ export const ZH: Messages = {
   'branch.staleUnsupported':
     '这条回复已不在当前活跃历史路径中，当前会话不支持从此处分支。',
   'branch.success': (v) =>
-    `已复制会话，新会话名称为： "${v?.name ?? ''}"，当前已切换到新的会话。`,
+    `已复制会话，新会话名称为： "${v?.['name'] ?? ''}"，当前已切换到新的会话。`,
   'branch.dialog.title': '分支会话',
   'branch.dialog.current.title': '当前工作区',
   'branch.dialog.current.description': '复制对话，并继续使用当前检出目录。',
@@ -2940,7 +3067,7 @@ export const ZH: Messages = {
   'fork.failed': (v) => `启动后台智能体失败：${v?.reason ?? ''}`,
   'fork.notStarted': '后台智能体未启动。',
   'fork.started': (v) =>
-    `已启动后台智能体："${v?.name ?? ''}"，可在后台任务中查看。`,
+    `已启动后台智能体："${v?.['name'] ?? ''}"，可在后台任务中查看。`,
   'command.hidden': '该命令不可用。',
   'help.shortcut.approvals': '切换审批模式',
   'help.shortcut.cancel': '关闭弹窗或取消操作',
@@ -2957,6 +3084,9 @@ export const ZH: Messages = {
   'error.loopDetected.providerDuplicateId':
     '模型服务发来了一个已经执行过的工具调用，为避免重复执行，系统停止了本轮操作。会话并未结束，你可以发送新消息继续。',
   'shell.command': 'Shell 命令',
+  'managed.shell.unavailable': '此会话不支持直接执行 Shell 命令。',
+  'managed.shell.idle': '请等当前会话空闲后再执行 Shell 命令。',
+  'managed.shell.textOnly': '请输入命令，不要附带附件。',
   'shell.result.timedOut': '执行超时',
   'shell.result.notices': '提示',
   'shell.result.truncated': '输出预览已截断',
@@ -3031,6 +3161,23 @@ export const ZH: Messages = {
   'localCommand.logNoWorkspace': '当前还没有可用于查看历史的工作区。',
   'localCommand.prsNoWorkspace': '当前还没有可用于查看拉取请求的工作区。',
   'localCommand.prsUnsupported': '当前 daemon 不支持查看拉取请求。',
+  'prCommand.usage': '用法：/pr <编号 | url>',
+  'prCommand.noneBound': '本会话尚未绑定 PR。',
+  'prCommand.boundList': (v) => `已绑定 PR：${v?.list ?? ''}`,
+  'prCommand.invalidRef': '无效的 PR 引用。用法：/pr <编号 | url>',
+  'prCommand.resolveFailed': (v) =>
+    `无法通过 gh 解析 PR #${v?.number ?? ''}。请改用完整 PR URL。`,
+  'prCommand.ghUnavailable':
+    'GitHub CLI (gh) 不可用或超时。请改用完整 PR URL 直接绑定。',
+  'prCommand.bound': (v) =>
+    `已将 PR #${v?.number ?? ''} 绑定到本会话：${v?.url ?? ''}`,
+  'prCommand.alreadyBound': (v) =>
+    `PR #${v?.number ?? ''} 已绑定到本会话：${v?.url ?? ''}`,
+  'prCommand.bindFailed': (v) => `绑定 PR #${v?.number ?? ''} 失败。`,
+  'prCommand.bindFailedWithMessage': (v) =>
+    `绑定 PR #${v?.number ?? ''} 失败：${v?.message ?? ''}`,
+  'prCommand.readFailed': '无法读取本会话的 PR 绑定。',
+  'prCommand.attachmentsUnsupported': '使用 /pr 前请先移除附件。',
   'local.agents': '管理智能体',
   'local.bug': '提交错误报告',
   'local.compress': '将上下文压缩为摘要',
@@ -3061,7 +3208,6 @@ export const ZH: Messages = {
   'skilldesc.extensionCreator': '创建、测试和定制 Qwen Code 扩展',
   'skilldesc.goalDraft': '将模糊意图改写为可验证的 /goal 目标',
   'skilldesc.loop': '按计划或自定节奏循环运行提示词',
-  'skilldesc.newApp': '从零构建新应用的工作流',
   'skilldesc.qcHelper': '解答 Qwen Code 使用相关问题',
   'skilldesc.review': '审查代码变更的正确性、安全、质量与性能',
   'skilldesc.simplify': '清理近期代码变更（复用与精简）',
@@ -3185,7 +3331,7 @@ export const ZH: Messages = {
   'local.rename': '重命名当前会话',
   'rename.empty':
     '请输入会话名称，例如 /rename 项目调试，或使用 /rename --auto。',
-  'rename.success': (v) => `会话已重命名为 ${v?.name ?? ''}`,
+  'rename.success': (v) => `会话已重命名为 ${v?.['name'] ?? ''}`,
   'local.reset': '重置当前对话',
   'local.resume': '恢复历史会话',
   'local.skills': '查看可用 skills',
@@ -3342,7 +3488,7 @@ export const ZH: Messages = {
   'mcp.annotations': '注解',
   'mcp.oauth.server': '服务器',
   'mcp.oauth.starting': (v) =>
-    `正在为 MCP server '${v?.name ?? ''}' 启动 OAuth 认证...`,
+    `正在为 MCP server '${v?.['name'] ?? ''}' 启动 OAuth 认证...`,
   'mcp.oauth.title': 'OAuth 认证',
   'mcp.oauth.timeout': '认证等待超时，请刷新后查看状态。',
   'mcp.oauth.authenticationFailed': '认证失败。',
@@ -3400,9 +3546,9 @@ export const ZH: Messages = {
   'mcp.action.remove': '删除',
   'mcp.remove.title': '删除 MCP 服务器',
   'mcp.remove.description': (v) =>
-    `确定从当前工作区移除 MCP 服务器“${v?.name ?? ''}”吗？`,
+    `确定从当前工作区移除 MCP 服务器“${v?.['name'] ?? ''}”吗？`,
   'mcp.remove.description.global': (v) =>
-    `确定从全局设置中移除 MCP 服务器“${v?.name ?? ''}”吗？`,
+    `确定从全局设置中移除 MCP 服务器“${v?.['name'] ?? ''}”吗？`,
   'mcp.remove.done': (v) => `已删除 ${v?.name ?? 'MCP 服务器'}。`,
   'mcp.remove.notWorkspace': '此 MCP 服务器不在工作区设置中。',
   'mcp.source.all': '全部',
@@ -3411,7 +3557,7 @@ export const ZH: Messages = {
   'mcp.serverTool': '服务器工具',
   'mcp.servers': (v) => `${v?.count ?? 0} 个服务器`,
   'mcp.configuredServers': '已配置的 MCP 服务器：',
-  'mcp.fromExtension': (v) => `（来自 ${v?.name ?? ''}）`,
+  'mcp.fromExtension': (v) => `（来自 ${v?.['name'] ?? ''}）`,
   'mcp.extensionMcp': '扩展 MCP',
   'mcp.invalidReason': (v) => `无效：${v?.reason ?? ''}`,
   'mcp.invalidReasonLabel': '原因：',
@@ -3438,14 +3584,16 @@ export const ZH: Messages = {
   'mcp.shortcut.selectBack': '↑↓ 导航 · Enter 选择 · Esc 返回',
   'mcp.shortcut.selectClose': '↑↓ 导航 · Enter 选择 · Esc 关闭',
   'mcp.settings': '设置',
-  'mcp.extension': (v) => `扩展：${v?.name ?? ''}`,
+  'mcp.extension': (v) => `扩展：${v?.['name'] ?? ''}`,
   'mcp.starting': (v) =>
     `⏳ MCP 服务器正在启动（${v?.count ?? 0} 个初始化中）...`,
   'mcp.startingNote': '注意：首次启动可能需要更长时间。工具可用性会自动更新。',
-  'mcp.restartSkipped': (v) => `已跳过 ${v?.name ?? ''}：${v?.reason ?? ''}`,
-  'mcp.restarted': (v) => `已重启 ${v?.name ?? ''}，耗时 ${v?.duration ?? 0}ms`,
+  'mcp.restartSkipped': (v) =>
+    `已跳过 ${v?.['name'] ?? ''}：${v?.reason ?? ''}`,
+  'mcp.restarted': (v) =>
+    `已重启 ${v?.['name'] ?? ''}，耗时 ${v?.duration ?? 0}ms`,
   'mcp.restartEntries': (v) =>
-    `已重启 ${v?.name ?? ''} 的 ${v?.restarted ?? 0}/${v?.total ?? 0} 个条目${v?.failedReasons ? `（失败：${v.failedReasons}）` : ''}`,
+    `已重启 ${v?.['name'] ?? ''} 的 ${v?.restarted ?? 0}/${v?.total ?? 0} 个条目${v?.failedReasons ? `（失败：${v.failedReasons}）` : ''}`,
   'mcp.source': '来源',
   'mcp.source.extension': '扩展',
   'mcp.source.project': '项目 MCP（.mcp.json）',
@@ -3549,7 +3697,7 @@ export const ZH: Messages = {
   'goals.openSessionHint': '打开该目标所在的会话',
   'goals.viewAll': '查看全部目标',
   'goals.budget.turns': '轮数',
-  'goals.budget.tokens': 'Tokens',
+  'goals.budget.tokens': 'Token 数',
   'goals.budget.time': '活跃时长',
   'goals.error.emptyCondition': '请输入目标条件。',
   'goals.error.clearKeyword': (v) =>
@@ -3634,17 +3782,17 @@ export const ZH: Messages = {
   'mode.label.plan': '计划',
   'mode.label.default': '请求批准',
   'mode.label.auto-edit': '自动编辑',
-  'mode.label.auto': '智能审批',
+  'mode.label.auto': '自动审批',
   'mode.label.yolo': '完全访问权限',
   'mode.listLabel.plan': '计划（plan）',
   'mode.listLabel.default': '请求批准（default）',
   'mode.listLabel.auto-edit': '自动编辑（auto-edit）',
-  'mode.listLabel.auto': '智能审批（auto）',
+  'mode.listLabel.auto': '自动审批（auto）',
   'mode.listLabel.yolo': '完全访问权限（yolo）',
   'mode.desc.plan': '仅分析，不修改文件或执行命令',
   'mode.desc.default': '执行命令、编辑文件或访问外部资源前请求确认',
   'mode.desc.auto-edit': '自动批准文件编辑，命令执行等敏感操作仍会询问',
-  'mode.desc.auto': '自动评估工具风险，安全操作直接执行，风险操作再确认',
+  'mode.desc.auto': '仅在检测到潜在风险时询问',
   'mode.desc.yolo': '自动批准所有工具调用，适合可信任务环境',
   'mode.select': '审批模式',
   'mode.changePending': '模式切换或计划确认尚未完成，请稍后重试。',
@@ -3805,13 +3953,13 @@ export const ZH: Messages = {
   'skills.install.scope.workspace': '工作区',
   'skills.install.selectZip': '请选择 ZIP 压缩包。',
   'skills.install.title': '上传技能',
-  'skills.install.succeeded': (v) => `技能“${v?.name ?? ''}”安装成功。`,
-  'skills.install.zipSelected': (v) => `已选择：${v?.name ?? ''}`,
+  'skills.install.succeeded': (v) => `技能“${v?.['name'] ?? ''}”安装成功。`,
+  'skills.install.zipSelected': (v) => `已选择：${v?.['name'] ?? ''}`,
   'skills.delete.action': '删除技能',
   'skills.delete.description': (v) =>
-    `确定从磁盘删除“${v?.name ?? ''}”吗？此操作无法撤销。`,
+    `确定从磁盘删除“${v?.['name'] ?? ''}”吗？此操作无法撤销。`,
   'skills.delete.failed': '删除技能失败。',
-  'skills.delete.succeeded': (v) => `技能“${v?.name ?? ''}”删除成功。`,
+  'skills.delete.succeeded': (v) => `技能“${v?.['name'] ?? ''}”删除成功。`,
   'skills.delete.title': '删除技能？',
   'skills.empty': '没有可用 skill。',
   'skills.count': (v) =>
@@ -3986,8 +4134,8 @@ export const ZH: Messages = {
   'trajectory.range.status': (v) =>
     `当前可见记录 ${v?.shown ?? 0} / 窗口记录 ${v?.total ?? 0}（含上下文）`,
   'trajectory.collapsed': (v) => `已折叠 ${v?.count ?? 0} 条记录`,
-  'trajectory.expand': (v) => `展开${v?.name ?? ''}`,
-  'trajectory.collapse': (v) => `折叠${v?.name ?? ''}`,
+  'trajectory.expand': (v) => `展开${v?.['name'] ?? ''}`,
+  'trajectory.collapse': (v) => `折叠${v?.['name'] ?? ''}`,
   'trajectory.parentUnresolved': '父调用未定位',
   'trajectory.contextRow': '上下文',
   'trajectory.inspector.hiddenByCollapse': '记录所在分组已折叠。',
@@ -4067,8 +4215,20 @@ export const ZH: Messages = {
   'trajectory.overview.lane.subagents': '子代理请求',
   'status.contextUsed': (v) => `上下文已用 ${v?.pct ?? '0.0'}%`,
   'status.disconnected': '断开连接',
-  'stream.cancel': 'esc 取消',
+  'stream.cancel': '按 Esc 取消',
   'stream.cancelArmed': '再按一次 Esc 停止',
+  'stream.duration': (v) => {
+    const hours = Number(v?.hours ?? 0);
+    const minutes = Number(v?.minutes ?? 0);
+    const seconds = Number(v?.seconds ?? 0);
+    let text = '';
+    if (hours > 0) text += `${hours}小时`;
+    if (minutes > 0) text += `${minutes}分`;
+    if (seconds > 0 || text === '') text += `${seconds}秒`;
+    return text;
+  },
+  'stream.tokensEstimate':
+    '估算的输出 token，按流式字符折算，含工具参数与子代理用量。',
   'waitingGame.title': 'Juust Relax',
   'waitingGame.activityTitle': '问答热度',
   'waitingGame.usageTitle': 'Token 消耗',
@@ -4356,13 +4516,13 @@ export const ZH: Messages = {
   'workflow.history.compared': '对比运行',
   'workflow.history.current': '当前运行',
   'workflow.history.status': '状态',
-  'workflow.history.agents': 'Agents',
+  'workflow.history.agents': '智能体',
   'workflow.approvalNeeded': '等待审批',
   'workflow.respondInChat': '请在对话中处理',
-  'workflow.metric.agents': 'Agents',
+  'workflow.metric.agents': '智能体',
   'workflow.metric.running': '运行中',
   'workflow.metric.queued': '排队中',
-  'workflow.metric.tokens': 'Tokens',
+  'workflow.metric.tokens': 'Token',
   'workflow.dispatch.queued': '排队中',
   'workflow.dispatch.running': '运行中',
   'workflow.dispatch.completed': '已完成',
@@ -4433,7 +4593,7 @@ export const ZH: Messages = {
   'tasks.detail.lastEvent': '最近事件',
   'tasks.detail.droppedCount': '丢弃行数',
   'tasks.detail.exitCode': '退出码',
-  'tasks.detail.tokenCount': 'Tokens',
+  'tasks.detail.tokenCount': 'Token 数',
   'tasks.detail.toolCallCount': '工具数量',
   'tasks.detail.tokens': (v) => `${v?.count ?? 0} tokens`,
   'tasks.detail.toolCalls': (v) => `${v?.count ?? 0} 次工具调用`,
@@ -4555,18 +4715,18 @@ export const ZH: Messages = {
   'sessionsOverview.filter.running': '运行中',
   'sessionsOverview.filter.idle': '空闲',
   'sessionsOverview.status.idle': '空闲',
-  'sessionsOverview.details': (v) => `${v?.name ?? ''}的详情`,
+  'sessionsOverview.details': (v) => `${v?.['name'] ?? ''}的详情`,
   'sessionsOverview.sessionCount': (v) => `${v?.total ?? 0} 个会话`,
   'sessionsOverview.confirmArchiveTitle': '归档会话？',
   'sessionsOverview.confirmArchive': (v) =>
-    `“${v?.name ?? ''}” 将移至已归档会话。`,
+    `“${v?.['name'] ?? ''}” 将移至已归档会话。`,
   'sessionsOverview.confirmArchiveBulkTitle': (v) =>
     `归档 ${v?.count ?? 0} 个会话？`,
   'sessionsOverview.confirmArchiveBulk': (v) =>
     `选中的 ${v?.count ?? 0} 个会话将移至已归档会话。`,
   'sessionsOverview.confirmDeleteTitle': '删除会话？',
   'sessionsOverview.confirmDelete': (v) =>
-    `"${v?.name ?? ''}" 及其对话记录将被永久删除，此操作无法撤销。`,
+    `"${v?.['name'] ?? ''}" 及其对话记录将被永久删除，此操作无法撤销。`,
   'sessionsOverview.deleteFailed': '删除会话失败',
   'sessionsOverview.archiveFailed': '归档会话失败',
   'sessionsOverview.actionUnavailable': '所选会话或工作区不支持此操作',
@@ -4580,7 +4740,7 @@ export const ZH: Messages = {
     `删除 ${v?.count ?? 0} 个会话？`,
   'sessionsOverview.confirmDeleteBulk': (v) =>
     `选中的 ${v?.count ?? 0} 个会话及其对话记录将被永久删除，此操作无法撤销。`,
-  'sessionsOverview.selectSession': (v) => `选择 ${v?.name ?? ''}`,
+  'sessionsOverview.selectSession': (v) => `选择 ${v?.['name'] ?? ''}`,
   'sessionsOverview.status.askUserQuestion': '需要用户输入',
   'sessionsOverview.status.needsApproval': '待审批',
   'sessionsOverview.status.running': '运行中',
@@ -4696,7 +4856,7 @@ export const ZH: Messages = {
   'channels.action.delete': '删除',
   'channels.action.deleteNamed': (v) => `删除${v?.name ?? '频道'}`,
   'channels.action.startWithServeNamed': (v) =>
-    `让 ${v?.name ?? ''} 随服务启动`,
+    `让 ${v?.['name'] ?? ''} 随服务启动`,
   'channels.delete.title': (v) => `删除${v?.name ?? '频道'}？`,
   'channels.delete.description':
     '该频道将停止运行，并从当前工作区移除。此操作无法撤销。',
@@ -4920,6 +5080,9 @@ export const ZH: Messages = {
     '仅当 review/verify 绑定会话对该 PR 持有活跃监视（/autofix-pr 监视或 /verify-pr --watch）时才投递事件。一次性的 /review 与 /verify-pr 会话保持绑定但不接收任何事件；没有合格会话的事件私下退役，不做公开回复。需开启「投递到 PR 绑定会话」。监视状态未知（检测失败）时照常投递。',
   'channels.editor.field.github.requireBoundWatch.disabledHint':
     '开启上方「投递到 PR 绑定会话」后即可要求活跃监视。',
+  'channels.editor.field.github.prCommentWatch': 'PR 评论监视',
+  'channels.editor.field.github.prCommentWatch.description':
+    '轮询绑定 PR 上同账号的会话评论与行内评审评论，并把每条新评论投递给未发布它的每个绑定会话。默认开启；关闭即禁用。需开启「投递到 PR 绑定会话」。',
   'channels.editor.field.github.prWatchEvents': 'PR 状态监视事件',
   'channels.editor.field.github.prWatchEvents.description':
     '已弃用。PR 状态跃迁现由 daemon 检测：请在 daemon 设置里配置 serve.sessionPrWatch。为兼容保留一个 minor 版本：当该设置未配置且已开启"投递到 PR 绑定会话"时，本键按 host 作为别名，用于本渠道 web host 上的 PR。',
@@ -5201,8 +5364,10 @@ export const ZH: Messages = {
   'localControl.disabledHint':
     '本地控制未开启。请在设置中开启后，配对同一网络下的手机。',
   'localControl.openSettings': '打开设置',
+  'welcome.exitShellForSuggestion': '退出 Shell 模式后即可使用任务建议。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
   'welcome.prompt': '你想构建什么？',
+  'welcome.taskSuggestions': '任务建议',
   'welcome.titlePrefix': '欢迎使用',
   'welcome.tipLabel': '提示：',
   ...BROWSER_NOTIFICATION_MESSAGES_ZH,
@@ -5222,4 +5387,5 @@ export const ZH: Messages = {
   ...TRAJECTORY_FILTER_MESSAGES_ZH,
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
+  ...PR_ATTENTION_MESSAGES_ZH,
 };

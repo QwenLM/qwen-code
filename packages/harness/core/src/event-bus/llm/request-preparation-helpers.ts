@@ -39,7 +39,6 @@ export function prepareRequestConversation(
 ) {
   const { state, pendingTurnMessages, startupMemoryPrefix } = options;
   const projectionOptions = options.projectionOptions ?? {};
-  const startedAt = Date.now();
   const history = getRequestBaseHistory(state, pendingTurnMessages);
   const prefixMessages = state.preProjectedMessages ? [] : startupMemoryPrefix;
   let runtimeMessages: readonly Message[];
@@ -66,7 +65,6 @@ export function prepareRequestConversation(
     // is ephemeral and never stored in conversation history.
     messages = normalizeMessagesForAPI(runtimeMessages, projectionOptions);
   }
-  const messagesBuildDurationMs = Date.now() - startedAt;
   const tokenCount = countRequestTokens({
     model: options.model,
     systemPrompt: options.systemPrompt,
@@ -81,7 +79,6 @@ export function prepareRequestConversation(
     prefixMessages,
     messages,
     tokenCount,
-    messagesBuildDurationMs,
   };
 }
 
@@ -156,7 +153,7 @@ export function buildInterTurnExternalContext(
   toolRegistryOverride?: ToolRegistry,
 ): AttachmentExternalContext | undefined {
   const mgr = config?.getMemoryContextManager?.();
-  const mcpClientManager = config?.getMcpClientManager?.();
+  const mcpClientManager = config?.getSessionMcpManager?.();
   const toolRegistry = toolRegistryOverride ?? config?.getToolRegistry?.();
   const agentRegistry = config?.getAgentRegistry?.();
   if (!mgr && !mcpClientManager && !toolRegistry && !agentRegistry)

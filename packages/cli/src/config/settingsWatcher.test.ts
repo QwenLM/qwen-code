@@ -264,13 +264,6 @@ describe('SettingsWatcher', () => {
       expect(mockWatchers[0].instance.close).toHaveBeenCalledTimes(1);
     });
 
-    it('should never create missing directories', () => {
-      mockExistsSync.mockReturnValue(false);
-      watcher.startWatching();
-
-      expect(mockMkdirSync).not.toHaveBeenCalled();
-    });
-
     it('should register error handler on each watcher', () => {
       watcher.startWatching();
 

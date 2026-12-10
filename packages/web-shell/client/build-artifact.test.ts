@@ -570,6 +570,43 @@ describe('build artifact — package boundary', () => {
     expect(unscoped).toEqual([]);
   });
 
+  it('disables vaul drawer and overlay animations under prefers-reduced-motion inside the Web Shell scope', () => {
+    const matched: Rule[] = [];
+    postcss.parse(readInjectedCss()).walkAtRules('media', (atRule) => {
+      if (!/prefers-reduced-motion:\s*reduce/.test(atRule.params)) return;
+      atRule.walkRules((rule) => {
+        if (
+          hasWebShellScope(enclosingScope(rule)) &&
+          rule.selector.includes('[data-vaul-drawer]') &&
+          rule.selector.includes('[data-vaul-overlay]')
+        ) {
+          matched.push(rule);
+        }
+      });
+    });
+
+    expect(matched.length).toBeGreaterThan(0);
+    expect(
+      matched.some(
+        (rule) =>
+          rule.nodes.some(
+            (node) =>
+              node.type === 'decl' &&
+              node.prop === 'animation' &&
+              node.value === 'none' &&
+              node.important,
+          ) &&
+          rule.nodes.some(
+            (node) =>
+              node.type === 'decl' &&
+              node.prop === 'transition' &&
+              node.value === 'none' &&
+              node.important,
+          ),
+      ),
+    ).toBe(true);
+  });
+
   it('ships the ::selection highlight for message content in the lib bundle (#8214)', () => {
     // The defensive ::selection rule must reach embedded deployments -
     // i.e. it must be in the component-scoped CSS injected into dist/index.js,
@@ -779,12 +816,13 @@ describe('build artifact — transcript entry (#11031)', () => {
     }
   });
 
-  it('keeps Token Usage copy and lookups in the interactive entry only', () => {
+  it('keeps Usage & Time copy and lookups in the interactive entry only', () => {
     expect(readTranscriptBundle()).not.toMatch(/["'`]tokenUsage\./);
     const interactive = readPackageJavascript();
     expect(interactive).toContain('tokenUsage.inputWithCacheRate');
-    expect(interactive).toContain('Failed to load token usage.');
-    expect(interactive).toContain('Token 消耗加载失败。');
+    expect(interactive).toContain('Failed to load usage.');
+    expect(interactive).toContain('用量加载失败。');
+    expect(interactive).toContain('الاستخدام والوقت');
     expect(interactive).toContain('نسبة التخزين المؤقت:');
   });
 

@@ -10,8 +10,13 @@ import {
   enableDetachedProcessGuard,
   setPkillSelfProtectionEnabled,
   StartupDiagnostics,
+  startupProfiler,
 } from '@qwen-code/core';
-import { gracefulExit, runExitCleanupWithTimeout } from '../../utils/cleanup.js';
+import {
+  gracefulExit,
+  runExitCleanupWithTimeout,
+} from '../../utils/cleanup.js';
+import { endCliStartup } from '../../utils/processStartClock.js';
 import { logRouteEntered } from '../route/routeLogging.js';
 import type { StartupCoordinator } from '../startupCoordinator.js';
 import type { ConfiguredStartupContext } from '../startupContext.js';
@@ -21,6 +26,10 @@ export async function runSdkOption(
   startupCoordinator: StartupCoordinator,
 ): Promise<void> {
   logRouteEntered(context, 'daemon');
+  // This route returns before the root command reports startup; emit the same
+  // entry event here so daemon is comparable with every other start mode.
+  endCliStartup();
+
   setPkillSelfProtectionEnabled(true);
   enableDetachedProcessGuard();
   const { config, framework } = context;
@@ -35,6 +44,7 @@ export async function runSdkOption(
     (await framework.appPlugins!.whenCreated()).markHostReady();
     // TUI 入口已重定向 process.stdout.write；协议 NDJSON 必须绕过该补丁。
     const { stdout } = createWorkingStdio();
+    const createServerHandle = startupProfiler.start('daemon.create_server');
     const server = await diagnostics.phase('daemon.create_server', async () =>
       framework.createSdkServer({
         input: process.stdin,
@@ -43,6 +53,7 @@ export async function runSdkOption(
         framework,
       }),
     );
+    createServerHandle?.end();
     await server.run();
   } finally {
     // Common cleanup owns the root Config; the product server disposes its workers/auth.
