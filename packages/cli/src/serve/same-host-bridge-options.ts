@@ -280,7 +280,8 @@ export function createSameHostBridgeOptions(
     string,
     { signature: string; tasks: ServeSessionWorkflowTaskStatus[] }
   >();
-  const workflowDirWarnings = new Map<string, string | undefined>();
+  // Each retained key is one unrecovered (directory, errno) pair.
+  const workflowDirWarnings = new Map<string, string>();
 
   const readLocalTranscriptPage = async (
     req: BridgeSessionTranscriptPageRequest,
@@ -427,30 +428,36 @@ export function createSameHostBridgeOptions(
         anchorCwd,
         resolvedBaseDir,
       ).getWorkflowRunsDir();
-      const sig = await computeWorkflowDirSignature(dir, (error) => {
+      let directoryReadFailed = false;
+      const reportDirectoryReadError = (error: unknown) => {
         const code = (error as NodeJS.ErrnoException).code;
-        if (
-          workflowDirWarnings.has(dir) &&
-          workflowDirWarnings.get(dir) === code
-        ) {
-          return;
-        }
-        if (
-          workflowDirWarnings.size >= MAX_WORKFLOW_HISTORY_CACHE_DIRS &&
-          !workflowDirWarnings.has(dir)
-        ) {
+        if (code === 'ENOENT' || code === 'ENOTDIR') return;
+        directoryReadFailed = true;
+        const key = JSON.stringify([dir, code]);
+        if (workflowDirWarnings.has(key)) return;
+        if (workflowDirWarnings.size >= MAX_WORKFLOW_HISTORY_CACHE_DIRS) {
           const oldest = workflowDirWarnings.keys().next().value;
           if (oldest !== undefined) workflowDirWarnings.delete(oldest);
         }
-        workflowDirWarnings.set(dir, code);
+        // The directory is the value so recovery can clear all its pairs.
+        workflowDirWarnings.set(key, dir);
         daemonLog?.warn('skipping unreadable workflow dir', {
           directory: dir,
           ...(code ? { errno: code } : {}),
           error: error instanceof Error ? error.message : String(error),
         });
-      });
-      if (sig.status !== 'error') workflowDirWarnings.delete(dir);
+      };
+      const clearDirectoryWarnings = () => {
+        for (const [key, directory] of workflowDirWarnings) {
+          if (directory === dir) workflowDirWarnings.delete(key);
+        }
+      };
+      const sig = await computeWorkflowDirSignature(
+        dir,
+        reportDirectoryReadError,
+      );
       if (sig.status === 'missing') {
+        clearDirectoryWarnings();
         workflowHistoryCache.delete(dir);
         return [];
       }
@@ -458,14 +465,21 @@ export function createSameHostBridgeOptions(
         return workflowHistoryCache.get(dir)?.tasks ?? [];
       }
       if (sig.signature === '') {
+        clearDirectoryWarnings();
         workflowHistoryCache.delete(dir);
         return [];
       }
       const cached = workflowHistoryCache.get(dir);
       if (cached && cached.signature === sig.signature) {
+        clearDirectoryWarnings();
         return cached.tasks;
       }
-      const listing = await deps.listWorkflowSnapshotsInDirDetailed(dir);
+      const listing = await deps.listWorkflowSnapshotsInDirDetailed(
+        dir,
+        reportDirectoryReadError,
+      );
+      // Unresolved directory errors must not be re-armed by the healthy scan.
+      if (!directoryReadFailed) clearDirectoryWarnings();
       const tasks = listing.snapshots.map((snapshot) =>
         deps.serializeWorkflowSnapshot(snapshot),
       );

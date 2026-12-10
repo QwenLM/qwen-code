@@ -820,6 +820,75 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
     }
   });
 
+  it('does not count a candidate swapped to a foreign link during prune', async () => {
+    if (process.platform === 'win32') return;
+    const external = await fs.mkdtemp(path.join(os.tmpdir(), 'wf-external-'));
+    try {
+      const cap = MAX_RETAINED_SNAPSHOTS;
+      const externalConfig = fakeConfig(external);
+      await writeWorkflowSnapshot(
+        externalConfig,
+        task({ runId: 'wf_external' }),
+      );
+      const foreignSnapshot =
+        externalConfig.storage.getWorkflowRunSnapshotPath('wf_external');
+      for (let i = 0; i < cap; i++) {
+        const runId = `wf_p${i.toString(16)}`;
+        await write({ runId });
+        await fs.utimes(
+          snapshotPath(runId),
+          new Date(100_000 + i * 1_000),
+          new Date(100_000 + i * 1_000),
+        );
+      }
+      const foreignLink = path.join(runsDir(), 'wf_link.json');
+      await fs.symlink(foreignSnapshot, foreignLink);
+
+      const candidate = snapshotPath('wf_p1');
+      let swapped = false;
+      const swapCandidate = async () => {
+        if (swapped) return;
+        swapped = true;
+        await fs.unlink(candidate);
+        await fs.symlink(foreignSnapshot, candidate);
+      };
+      const originalLstat = fs.lstat;
+      const originalOpen = fs.open;
+      const lstatSpy = vi
+        .spyOn(fs, 'lstat')
+        .mockImplementation(async (...args) => {
+          const stat = await originalLstat(...args);
+          if (args[0] === candidate) await swapCandidate();
+          return stat;
+        });
+      const openSpy = vi
+        .spyOn(fs, 'open')
+        .mockImplementation(async (...args) => {
+          if (args[0] === candidate) await swapCandidate();
+          return originalOpen(...args);
+        });
+      try {
+        await write({ runId: 'wf_new' });
+
+        expect(swapped).toBe(true);
+        expect((await fs.lstat(candidate)).isSymbolicLink()).toBe(true);
+        // A link replacing an entry after its type check must not use the cap
+        // and evict an otherwise retained local snapshot.
+        await expect(fs.access(snapshotPath('wf_p0'))).resolves.toBeUndefined();
+        for (let i = 2; i < cap; i++) {
+          await expect(
+            fs.access(snapshotPath(`wf_p${i.toString(16)}`)),
+          ).resolves.toBeUndefined();
+        }
+      } finally {
+        lstatSpy.mockRestore();
+        openSpy.mockRestore();
+      }
+    } finally {
+      await fs.rm(external, { recursive: true, force: true });
+    }
+  });
+
   it('prunes the oldest beyond MAX_RETAINED_SNAPSHOTS, journal dirs too', async () => {
     const dir = runsDir();
     const total = MAX_RETAINED_SNAPSHOTS + 4;
@@ -1117,6 +1186,29 @@ describe('listWorkflowSnapshotsInDirDetailed failure logging', () => {
       });
     } finally {
       lstatSpy.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('passes the raw directory error to an optional observer', async () => {
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qws-dir-observer-'));
+    const error = Object.assign(new Error('simulated directory failure'), {
+      code: 'EIO',
+    });
+    const readdirSpy = vi.spyOn(fs, 'readdir').mockRejectedValueOnce(error);
+    try {
+      const observer = vi.fn();
+      expect(await listWorkflowSnapshotsInDirDetailed(dir, observer)).toEqual({
+        snapshots: [],
+        readErrors: 1,
+        invalid: 0,
+      });
+      expect(observer).toHaveBeenCalledExactlyOnceWith(error);
+    } finally {
+      readdirSpy.mockRestore();
       await fs.rm(dir, { recursive: true, force: true });
     }
   });

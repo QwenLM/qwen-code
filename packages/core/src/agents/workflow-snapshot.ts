@@ -24,6 +24,7 @@ import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { openNoFollow } from '../utils/no-follow-open.js';
 import { deleteInlineWorkflowScript } from './runtime/workflow-saved.js';
 import type { WorkflowMeta } from './runtime/workflow-sandbox.js';
 import {
@@ -357,6 +358,7 @@ export interface WorkflowSnapshotListing {
  */
 export async function listWorkflowSnapshotsInDirDetailed(
   dir: string,
+  onDirectoryReadError?: (error: unknown) => void,
 ): Promise<WorkflowSnapshotListing> {
   let files: string[];
   try {
@@ -367,6 +369,7 @@ export async function listWorkflowSnapshotsInDirDetailed(
     // would pin every workflow out of the task list until a rewrite. Warn on
     // real I/O failures, but keep the genuinely-absent dir silent (the
     // signature stage already maps ENOENT/ENOTDIR to 'missing').
+    onDirectoryReadError?.(e);
     const code = (e as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT' && code !== 'ENOTDIR') {
       debugLogger.warn(`skipping unreadable workflow dir ${dir}: ${e}`);
@@ -744,36 +747,33 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
     candidates.map(async (f) => {
       try {
         const entryPath = path.join(dir, f);
-        const stat = await fs.lstat(entryPath);
-        if (!stat.isFile()) {
-          debugLogger.warn(`prune skipped non-file snapshot ${f}`);
-          return undefined;
+        const handle = await openNoFollow(entryPath, { nonBlocking: true });
+        try {
+          const stat = await handle.stat();
+          if (!stat.isFile()) {
+            debugLogger.warn(`prune skipped non-file snapshot ${f}`);
+            return undefined;
+          }
+          const parsed: unknown = JSON.parse(await handle.readFile('utf8'));
+          return isWorkflowSnapshot(parsed)
+            ? { f, mtime: stat.mtimeMs }
+            : undefined;
+        } finally {
+          await handle.close();
         }
-        const parsed: unknown = JSON.parse(
-          await fs.readFile(entryPath, 'utf8'),
-        );
-        return isWorkflowSnapshot(parsed) ? f : undefined;
       } catch (e) {
         debugLogger.warn(`prune skipped unreadable snapshot ${f}: ${e}`);
         return undefined;
       }
     }),
   );
-  const files = settled.filter((f): f is string => f !== undefined);
+  const files = settled.filter(
+    (f): f is { f: string; mtime: number } => f !== undefined,
+  );
   if (files.length <= MAX_RETAINED_SNAPSHOTS) return;
   // Sort by mtime ascending (oldest first) and unlink the overflow.
-  const stats = await Promise.all(
-    files.map(async (f) => {
-      try {
-        const s = await fs.stat(`${dir}/${f}`);
-        return { f, mtime: s.mtimeMs };
-      } catch {
-        return { f, mtime: 0 };
-      }
-    }),
-  );
-  stats.sort((a, b) => a.mtime - b.mtime);
-  const toPrune = stats.slice(0, stats.length - MAX_RETAINED_SNAPSHOTS);
+  files.sort((a, b) => a.mtime - b.mtime);
+  const toPrune = files.slice(0, files.length - MAX_RETAINED_SNAPSHOTS);
   const registry = config.getWorkflowRunRegistry?.();
   const protectedRunIds = new Set([
     ...(registry?.list() ?? [])

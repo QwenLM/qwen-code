@@ -6,6 +6,8 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { promises as fs } from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import { comparableBridgeOptions } from '@qwen-code/serve/support/test-utils/bridge-options.js';
@@ -19,6 +21,7 @@ import {
 import type { WorkspaceRegistry } from './workspace-registry.js';
 import type { WorkspaceFileSystemFactory } from './fs/workspace-file-system.js';
 import { Storage } from '@qwen-code/qwen-code-core';
+import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import { MAX_SESSION_RESTORE_TIMEOUT_MS } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import { createChildHeapPolicy } from '@qwen-code/acp-bridge/childHeapPolicy';
@@ -92,6 +95,73 @@ describe('createServeApp default bridge wiring', () => {
     vi.resetModules();
     vi.restoreAllMocks();
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'forwards daemonLog to the embedded workflow-history reader',
+    async () => {
+      const workspaceCwd = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-embedded-ws-')),
+      );
+      const runtimeBaseDir = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-embedded-rt-')),
+      );
+      let bridgeOptions: BridgeOptions | undefined;
+      let lifecycle: ReturnType<typeof getServeAppLifecycle> | undefined;
+      const runtimeBaseDirSpy = vi
+        .spyOn(Storage, 'getRuntimeBaseDir')
+        .mockReturnValue(runtimeBaseDir);
+      try {
+        const workflowDir = new Storage(
+          workspaceCwd,
+          runtimeBaseDir,
+        ).getWorkflowRunsDir();
+        await fs.mkdir(path.dirname(workflowDir), { recursive: true });
+        await fs.symlink(workflowDir, workflowDir, 'dir');
+        const daemonLog = { warn: vi.fn() };
+        vi.doMock('./acp-session-bridge.js', async () => {
+          const actual = await vi.importActual<
+            typeof import('./acp-session-bridge.js')
+          >('./acp-session-bridge.js');
+          return {
+            ...actual,
+            createAcpSessionBridge: vi.fn((opts: BridgeOptions) => {
+              bridgeOptions = opts;
+              return makeBridge();
+            }),
+          };
+        });
+
+        const { createServeApp } = await import('./server.js');
+        const app = createServeApp(
+          {
+            port: 0,
+            hostname: '127.0.0.1',
+            workspace: workspaceCwd,
+          } as Parameters<typeof createServeApp>[0],
+          undefined,
+          { daemonLog, primaryWorkspaceTrusted: true },
+        );
+        lifecycle = getServeAppLifecycle(app);
+        expect(bridgeOptions).toBeDefined();
+        expect(
+          await bridgeOptions!.readLocalWorkflowHistory!({
+            workspaceCwd,
+            effectiveCwd: workspaceCwd,
+            anchor: 'workspace',
+          }),
+        ).toEqual([]);
+        expect(daemonLog.warn).toHaveBeenCalledExactlyOnceWith(
+          'skipping unreadable workflow dir',
+          expect.objectContaining({ directory: workflowDir, errno: 'ELOOP' }),
+        );
+      } finally {
+        await lifecycle?.close();
+        runtimeBaseDirSpy.mockRestore();
+        await fs.rm(workspaceCwd, { recursive: true, force: true });
+        await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('wires the internally-created bridge lifecycle into the workspace registry', async () => {
     let sessionLifecycle: BridgeOptions['sessionLifecycle'];

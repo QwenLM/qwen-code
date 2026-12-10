@@ -210,17 +210,28 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   Directory signatures likewise use `lstat` on each entry, so modifying a
   skipped symlink's target cannot invalidate the cache while replacing the
   directory entry itself remains visible through its own metadata.
-  Pruning likewise treats a link to a foreign snapshot as a non-file entry:
-  it cannot consume local retention budget or evict an otherwise retained
-  local snapshot by following valid JSON elsewhere.
+  Retention pruning opens each candidate with the repository's
+  `openNoFollow` non-blocking helper, verifies the opened handle is a regular
+  file, reads and schema-validates through that same handle, and sorts using
+  its mtime instead of a second followed path `stat`. Handles close in
+  `finally`. A candidate replaced by a foreign symlink after a prior type
+  check cannot enter the local retention budget by following valid JSON
+  elsewhere. Unreadable, non-regular, or schema-invalid candidates are still
+  skipped individually without stopping best-effort pruning.
 - Workflow directory `readdir` failures are reported at the daemon decision
-  point, with the directory and errno in its existing log. Each bridge reader
-  keeps a bounded map, capped like the history cache, of reported
-  `(directory, errno)` pairs: an unrecovered pair does not produce the same
-  warning on every poll, while another directory or error kind still reports.
-  A successful or missing-directory read re-arms that directory's warning.
-  ENOENT/ENOTDIR stay silent for ordinary absent-directory handling. No
-  session-local error log is promised for this daemon-level route.
+  point, with the directory and errno in its existing log. The optional
+  raw-error callback of `listWorkflowSnapshotsInDirDetailed` forwards the
+  actual list read failure as well as the signature-scan failure through one
+  per-poll reporter. Each bridge reader keeps at most 64 retained
+  `(directory, errno)` pairs, not only the last errno per directory. An
+  already reported, unrecovered pair is suppressed while a different pair
+  still reports. A new pair is evicted oldest-first once the bound is reached.
+  A completed empty-directory, listing, or cache-hit read clears all
+  retained pairs for that directory; a missing directory also clears them
+  and stays silent. Unresolved
+  failures during the actual list read must not be re-armed by a healthy
+  signature alone. No session-local error log is promised for this daemon
+  route.
 - The daemon uses the entry captured before the `sessionTasks` round trip
   after that request completes, so if `session/cd` changes the session cwd in
   place while the RPC is in flight, the local history read for this poll uses
