@@ -69,6 +69,9 @@ export function SessionTreeToggleButton({
         tree.onToggle();
       }}
       onDoubleClick={(event) => event.stopPropagation()}
+      // Enter/Space on this button must not reach the row's own keydown, which
+      // opens the session: one keypress would both toggle the tree and
+      // navigate away.
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.stopPropagation();

@@ -8130,6 +8130,11 @@ export function WebShellSidebar({
   );
 
   const { body, primaryVisibleSessions } = useMemo(() => {
+    // Rename only has to reveal the edited row. Expanding the whole catalog —
+    // or even the whole section — mounted hundreds of rows exactly when the
+    // rename editor opened, which is what made typing lag. The index test below
+    // is measured in root space, matching every caller's slice budget: one
+    // top-level root per slot, its expanded children riding along.
     const editingIndexBeyond = (index: number, bound: number): boolean =>
       !pinnedSectionHostsEditing &&
       editingSessionIdentity !== null &&
@@ -8183,6 +8188,9 @@ export function WebShellSidebar({
         ),
       };
     };
+    // Gate notices on the resource, not the filtered view: background
+    // refreshes set loading/error while retaining the settled page, so a
+    // filter-empty or empty-but-settled view must not flash or swap to retry.
     if (loading && sessionsPage === undefined) {
       return { body: null, primaryVisibleSessions: [] };
     }
