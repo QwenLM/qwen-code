@@ -3919,14 +3919,37 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
     collapsedScenario,
     testInfo,
   );
-  await page.goto(
-    `/e2e/composer-layout-harness.html?defaultMobileComposerCollapsed=true&sidebar=true&tags=false&sessionId=${collapsedScenario.sessionId}`,
+  // Gate the initial /load response so we prove first-paint collapsed
+  // rendering *during* async transcript load (zero expand->collapse flicker).
+  let markInitialLoadSeen!: () => void;
+  const initialLoadSeen = new Promise<void>((resolve) => {
+    markInitialLoadSeen = resolve;
+  });
+  let releaseInitialLoad!: () => void;
+  const initialLoadGate = new Promise<void>((resolve) => {
+    releaseInitialLoad = resolve;
+  });
+  await page.route(
+    `**/session/${collapsedScenario.sessionId}/load`,
+    async (route) => {
+      markInitialLoadSeen();
+      await initialLoadGate;
+      await route.fallback();
+    },
+    { times: 1 },
   );
-  await completeReplay(page, collapsedDaemon, collapsedScenario.sessionId);
-
   const expandButton = page.locator(
     '[data-web-shell-collapsed-composer-expand]',
   );
+  await page.goto(
+    `/e2e/composer-layout-harness.html?defaultMobileComposerCollapsed=true&sidebar=true&tags=false&sessionId=${collapsedScenario.sessionId}`,
+  );
+  await initialLoadSeen;
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+  releaseInitialLoad();
+  await completeReplay(page, collapsedDaemon, collapsedScenario.sessionId);
+
   await expect(expandButton).toBeVisible();
   await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
   const collapsedMessageListHeight = (await page
@@ -3979,10 +4002,21 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
 
   // Empty welcome view with defaultMobileComposerCollapsed=true starts expanded.
   const emptyScenario = createWebShellDaemonScenario({ events: [] });
-  await installScenario(page, emptyScenario, testInfo);
+  const emptyDaemon = await installScenario(page, emptyScenario, testInfo);
   await page.goto(
     '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&defaultMobileComposerCollapsed=true&tags=false',
   );
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+
+  // Existing session whose transcript loads empty settles into expanded once
+  // replay completes.
+  await page.goto(
+    `/e2e/composer-layout-harness.html?defaultMobileComposerCollapsed=true&tags=false&sessionId=${emptyScenario.sessionId}`,
+  );
+  await completeReplay(page, emptyDaemon, emptyScenario.sessionId);
   await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
   await expect(
     page.locator('[data-web-shell-collapsed-composer-fab]'),

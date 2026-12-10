@@ -47,6 +47,10 @@ import {
   isCoarsePointerDevice,
   useIsTouchComposer,
 } from './hooks/useIsTouchComposer';
+import {
+  useMobileComposerCollapseController,
+  useMobileComposerCollapseState,
+} from './hooks/useMobileComposerCollapse';
 import { isWebShellPage, type WebShellPage } from './utils/navigationUrl';
 import { getSourceEntries } from './components/sources/sourceEntries';
 import { openSourceEntry } from './components/panels/SourcesSection';
@@ -384,10 +388,7 @@ import {
 } from './config/daemon-target';
 import { useFanoutOrigins, useHostFanout } from './config/host-fanout';
 import { SplitView } from './components/SplitView';
-import {
-  CollapsedComposerBar,
-  useCollapsedComposerVoice,
-} from './components/composer/CollapsedComposerBar';
+import { CollapsedComposerBar } from './components/composer/CollapsedComposerBar';
 import { ChevronLeftIcon, GaugeIcon, LayersIcon } from 'lucide-react';
 import type { PaneHeaderActionsRenderer } from './components/ChatPane';
 import type { RemoteSessionTarget } from './components/artifacts/SessionPanel';
@@ -2108,10 +2109,6 @@ const SESSION_AGENTS_MAX_RETRY_INTERVAL_MS = 30_000;
 const SESSION_AGENTS_FEATURE = 'session_agents';
 const SESSION_AGENT_TRACE_FEATURE = 'session_agent_trace';
 const SESSION_ATTACHMENT_LIST_FEATURE = 'session_attachment_list';
-const BOTTOM_PANEL_GAP_PX = 6;
-const BOTTOM_PANEL_FALLBACK_INSET_PX = 40;
-const COLLAPSED_COMPOSER_INSET_PX = 56;
-const COLLAPSED_SCROLL_CLEARANCE_PX = 42;
 
 // One preview tab per image, keyed by its content, so opening several images
 // keeps a tab each while re-clicking the same image just focuses its tab.
@@ -9926,23 +9923,18 @@ export function App({
   const floatingBottomStatusItems =
     bottomStatusItems ?? EMPTY_BOTTOM_STATUS_ITEMS;
   const isTouchComposer = useIsTouchComposer();
-  const defaultMobileComposerCollapsedEnabled = Boolean(
-    defaultMobileComposerCollapsed,
-  );
-  const collapseMobileComposerOnEmpty =
-    defaultMobileComposerCollapsed === 'always';
-  const [mobileComposerCollapsed, setMobileComposerCollapsed] = useState(
-    defaultMobileComposerCollapsedEnabled,
-  );
+  const composerTextRef = useRef('');
+  const [hasComposerText, setHasComposerText] = useState(false);
   const effectiveComposerCollapsedRef = useRef(false);
-  const collapseMobileComposer = useCallback(() => {
-    setHasComposerText(composerTextRef.current.trim().length > 0);
-    setMobileComposerCollapsed(true);
-  }, []);
-  const expandMobileComposerIfCollapsed = useCallback(() => {
-    effectiveComposerCollapsedRef.current = false;
-    setMobileComposerCollapsed(false);
-  }, []);
+  const mobileComposerCollapseState = useMobileComposerCollapseState({
+    defaultMobileComposerCollapsed,
+    composerTextRef,
+    hasComposerText,
+    setHasComposerText,
+    effectiveComposerCollapsedRef,
+  });
+  const { collapseMobileComposer, expandMobileComposerIfCollapsed } =
+    mobileComposerCollapseState;
   const showBottomPanels =
     showFloatingTodos || floatingBottomStatusItems.length > 0;
   const footerRef = useRef<HTMLDivElement>(null);
@@ -10580,8 +10572,6 @@ export function App({
       editorRef.current?.insertText(suggestion);
     },
   });
-  const composerTextRef = useRef('');
-  const [hasComposerText, setHasComposerText] = useState(false);
   const [hasComposerAttachments, setHasComposerAttachments] = useState<
     boolean | null
   >(null);
@@ -22672,13 +22662,6 @@ export function App({
         },
       ) => {
         if (!daemonAvailableRef.current) return false;
-        // Submitting from a visibly expanded composer (for example an empty
-        // session that already has a sessionId) must not collapse when the
-        // first user message arrives. Collapsed voice direct-send keeps
-        // effectiveComposerCollapsedRef true and stays collapsed.
-        if (!effectiveComposerCollapsedRef.current) {
-          expandMobileComposerIfCollapsed();
-        }
         const admissionAttachment = {
           current: sessionOwnerGuard.capture(),
         };
@@ -24215,7 +24198,6 @@ export function App({
       effectiveSessionContext,
       updateFailedPrompt,
       isGoalGateBlocked,
-      expandMobileComposerIfCollapsed,
     ],
   );
 
@@ -25992,231 +25974,50 @@ export function App({
       }
       editor.saveCurrentDraftToHistory();
       editor.setText(prompt);
-      expandMobileComposerIfCollapsed();
     },
   );
   const hasCollapsibleChatContent =
     displayMessages.length > 0 || showFloatingTodos || Boolean(btwMessage);
-  const canCollapseMobileComposer =
-    isTouchComposer &&
-    mainView === 'chat' &&
-    (collapseMobileComposerOnEmpty ||
-      (!isChatEmptyState && hasCollapsibleChatContent)) &&
-    composerVariant !== 'simple';
-  const effectiveComposerCollapsed =
-    canCollapseMobileComposer &&
-    mobileComposerCollapsed &&
-    !approvalOverlayActive &&
-    !projectHooksApprovalActive;
-  effectiveComposerCollapsedRef.current = effectiveComposerCollapsed;
-  useLayoutEffect(() => {
-    if (effectiveComposerCollapsed) {
-      setHasComposerText(composerTextRef.current.trim().length > 0);
-    }
-  }, [effectiveComposerCollapsed]);
-  const collapsedComposerVoice = useCollapsedComposerVoice({
+  const {
+    canCollapseMobileComposer,
     effectiveComposerCollapsed,
-    liveVoiceSlot,
-    liveVoicePageSlot,
-    onTranscriptInserted: expandMobileComposerIfCollapsed,
-  });
-  const collapsedComposerInset = effectiveComposerCollapsed
-    ? COLLAPSED_COMPOSER_INSET_PX
-    : 0;
-  const hasComposerDraft =
-    hasComposerText ||
-    Boolean(hasComposerAttachments) ||
-    queuedPrompts.length > 0;
-  const collapsedComposerRunning =
-    streamingState !== 'idle' || sessionHasActivePrompt;
-  const collapsedComposerExpandLabel = collapsedComposerRunning
-    ? hasComposerDraft
-      ? t('composerMobile.expandComposerRunningWithDraft')
-      : t('composerMobile.expandComposerRunning')
-    : hasComposerDraft
-      ? t('composerMobile.expandComposerWithDraft')
-      : t('composerMobile.expandComposer');
-  const composerRecoveryActionable =
-    connection.status === 'connected' &&
-    !connection.loadingTranscript &&
-    !connection.catchingUp &&
-    Boolean(connection.sessionId) &&
-    connection.context?.sessionId === connection.sessionId &&
-    streamingState === 'idle' &&
-    Boolean(
-      connection.context?.recovery &&
-        connection.context.recovery.kind !== 'clean' &&
-        (connection.context.recovery.canContinue ||
-          connection.context.recovery.kind === 'degraded_history'),
-    );
-  const composerBlockingAlertActive =
-    Boolean(connection.runtimeStopped) ||
-    standaloneWriterBlocked ||
-    Boolean(standaloneCreationRecovery) ||
-    standaloneDirectoryErrorCode === 'working_directory_missing' ||
-    standaloneDirectoryErrorCode === 'working_directory_compromised' ||
-    (sessionLimitReached && workspaceContextActive) ||
-    composerRecoveryActionable;
-  const prevMobileComposerSessionRef = useRef(connection.sessionId);
-  const prevIsChatEmptyStateRef = useRef(isChatEmptyState);
-  const prevHasCollapsibleChatContentRef = useRef(hasCollapsibleChatContent);
-  const prevDefaultMobileComposerCollapsedRef = useRef(
+    collapsedComposerVoice,
+    hasComposerDraft,
+    collapsedComposerRunning,
+    collapsedComposerExpandLabelKey,
+    bottomPanelInset,
+    contentStyle,
+    mobileWelcomeContentStyle,
+  } = useMobileComposerCollapseController({
+    state: mobileComposerCollapseState,
     defaultMobileComposerCollapsed,
-  );
-  useLayoutEffect(() => {
-    const prevSessionId = prevMobileComposerSessionRef.current;
-    prevMobileComposerSessionRef.current = connection.sessionId;
-    const prevIsChatEmptyState = prevIsChatEmptyStateRef.current;
-    prevIsChatEmptyStateRef.current = isChatEmptyState;
-    const prevHasCollapsibleContent = prevHasCollapsibleChatContentRef.current;
-    prevHasCollapsibleChatContentRef.current = hasCollapsibleChatContent;
-    const prevDefaultCollapsed = prevDefaultMobileComposerCollapsedRef.current;
-    prevDefaultMobileComposerCollapsedRef.current =
-      defaultMobileComposerCollapsed;
-
-    const sessionChanged = prevSessionId !== connection.sessionId;
-    const enteredEmptyState = !prevIsChatEmptyState && isChatEmptyState;
-
-    if (isChatEmptyState) {
-      if (!collapseMobileComposerOnEmpty) {
-        expandMobileComposerIfCollapsed();
-      } else if (
-        (sessionChanged ||
-          enteredEmptyState ||
-          prevDefaultCollapsed !== defaultMobileComposerCollapsed) &&
-        !composerBlockingAlertActive
-      ) {
-        setMobileComposerCollapsed(true);
-      }
-      return;
-    }
-
-    if (sessionChanged) {
-      const materializedFromDraft =
-        connection.sessionId !== undefined &&
-        connection.sessionId === composerMaterializedSessionRef.current;
-      if (
-        defaultMobileComposerCollapsedEnabled &&
-        !materializedFromDraft &&
-        !composerBlockingAlertActive
-      ) {
-        setMobileComposerCollapsed(true);
-      } else {
-        expandMobileComposerIfCollapsed();
-      }
-      return;
-    }
-
-    if (
-      prevDefaultCollapsed !== defaultMobileComposerCollapsed &&
-      defaultMobileComposerCollapsedEnabled &&
-      (collapseMobileComposerOnEmpty || hasCollapsibleChatContent) &&
-      !composerBlockingAlertActive
-    ) {
-      setMobileComposerCollapsed(true);
-      return;
-    }
-
-    // Expand only on a same-session falling edge (such as /clear) when empty
-    // chats cannot stay collapsed; do not clear the collapsed default while an
-    // existing session's transcript is still loading asynchronously.
-    if (
-      !collapseMobileComposerOnEmpty &&
-      prevHasCollapsibleContent &&
-      !hasCollapsibleChatContent
-    ) {
-      expandMobileComposerIfCollapsed();
-    }
-  }, [
-    connection.sessionId,
+    isTouchComposer,
+    mainView,
+    composerVariant,
+    connection,
+    materializedSessionIdRef: composerMaterializedSessionRef,
     isChatEmptyState,
     hasCollapsibleChatContent,
-    defaultMobileComposerCollapsed,
-    defaultMobileComposerCollapsedEnabled,
-    collapseMobileComposerOnEmpty,
-    composerBlockingAlertActive,
-    expandMobileComposerIfCollapsed,
-  ]);
-  const prevComposerBlockingAlertRef = useRef(false);
-  useLayoutEffect(() => {
-    const wasActive = prevComposerBlockingAlertRef.current;
-    prevComposerBlockingAlertRef.current = composerBlockingAlertActive;
-    if (!wasActive && composerBlockingAlertActive) {
-      expandMobileComposerIfCollapsed();
-    }
-  }, [composerBlockingAlertActive, expandMobileComposerIfCollapsed]);
-  const hasBtwMessage = Boolean(btwMessage);
-  const [bottomPanelInset, setBottomPanelInset] = useState(0);
-  const [bottomPanelHeight, setBottomPanelHeight] = useState(0);
-  useLayoutEffect(() => {
-    if (!showBottomPanels) {
-      setBottomPanelInset(hasBtwMessage ? 0 : collapsedComposerInset);
-      setBottomPanelHeight(0);
-      return;
-    }
-    const node = bottomPanelsRef.current;
-    const fallbackInset =
-      BOTTOM_PANEL_FALLBACK_INSET_PX + collapsedComposerInset;
-    if (!node) {
-      setBottomPanelInset(fallbackInset);
-      setBottomPanelHeight(0);
-      return;
-    }
-    const updateInset = () => {
-      const footer = footerRef.current;
-      const panelRect = node.getBoundingClientRect();
-      const footerRect = footer?.getBoundingClientRect();
-      const panelHeight = Math.ceil(panelRect.height);
-      const overlapAboveFooter = footerRect
-        ? Math.max(0, footerRect.top - panelRect.top)
-        : panelHeight + BOTTOM_PANEL_GAP_PX + collapsedComposerInset;
-      setBottomPanelHeight(panelHeight);
-      setBottomPanelInset(
-        Math.max(fallbackInset, Math.ceil(overlapAboveFooter)),
-      );
-    };
-    updateInset();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(updateInset);
-    observer.observe(node);
-    if (footerRef.current) observer.observe(footerRef.current);
-    return () => observer.disconnect();
-  }, [showBottomPanels, collapsedComposerInset, hasBtwMessage]);
-  const collapsedScrollClearance =
-    effectiveComposerCollapsed &&
-    canScrollMessageListToBottom &&
-    !showBottomPanels
-      ? COLLAPSED_SCROLL_CLEARANCE_PX
-      : 0;
-  const contentStyle = useMemo(
-    () =>
-      ({
-        '--web-shell-bottom-panel-inset': `${bottomPanelInset}px`,
-        '--web-shell-bottom-panel-height': `${bottomPanelHeight}px`,
-        '--web-shell-bottom-panel-gap': `${BOTTOM_PANEL_GAP_PX}px`,
-        '--web-shell-collapsed-composer-inset': `${collapsedComposerInset}px`,
-        '--web-shell-collapsed-scroll-clearance': `${collapsedScrollClearance}px`,
-      }) as CSSProperties,
-    [
-      bottomPanelHeight,
-      bottomPanelInset,
-      collapsedComposerInset,
-      collapsedScrollClearance,
-    ],
-  );
-  // When mobileWelcomeFooterMiddle renders the welcome footer below the header
-  // inside .mobileWelcomeGroup, the bottom clearance belongs on the outer group
-  // rather than on MessageList between welcomeHeader and welcomeFooter.
-  const mobileWelcomeContentStyle = useMemo(
-    () =>
-      effectiveComposerCollapsed
-        ? ({
-            ...contentStyle,
-            '--web-shell-bottom-panel-inset': '0px',
-          } as CSSProperties)
-        : contentStyle,
-    [contentStyle, effectiveComposerCollapsed],
-  );
+    approvalOverlayActive,
+    projectHooksApprovalActive,
+    streamingState,
+    sessionHasActivePrompt,
+    standaloneWriterBlocked,
+    standaloneCreationRecovery,
+    standaloneDirectoryErrorCode,
+    sessionLimitReached,
+    workspaceContextActive,
+    hasComposerAttachments,
+    queuedPromptsCount: queuedPrompts.length,
+    liveVoiceSlot,
+    liveVoicePageSlot,
+    showBottomPanels,
+    hasBtwMessage: Boolean(btwMessage),
+    canScrollMessageListToBottom,
+    bottomPanelsRef,
+    footerRef,
+  });
+  const collapsedComposerExpandLabel = t(collapsedComposerExpandLabelKey);
   const handleEditQueuedPrompt = useCallback(
     (id: number) => {
       if (queuedPrompts.some((prompt) => prompt.id === id)) {

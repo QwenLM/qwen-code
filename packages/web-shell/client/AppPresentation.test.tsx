@@ -6212,21 +6212,32 @@ describe('App mobile composer collapse', () => {
     expect(editorFocus).not.toHaveBeenCalled();
     first.unmount();
 
-    // Async transcript replay: opening an existing sessionId whose messages
-    // arrive asynchronously must land collapsed once messages populate.
+    // Async transcript replay: opening an existing sessionId whose transcript
+    // is still loading must render collapsed from first paint (no expand->collapse
+    // flicker) and stay collapsed once messages populate.
     mockConnection.sessionId = 'session-async-replay';
+    mockConnection.status = 'connecting';
+    mockConnection.loadingTranscript = true;
     testState.messages = [];
     const asyncView = renderApp({ defaultMobileComposerCollapsed: true });
-    await flush();
-    expect(composerWrapper(asyncView.container).className).not.toContain(
+    expect(composerWrapper(asyncView.container).className).toContain(
       'composerHidden',
     );
     expect(
       asyncView.container.querySelector(
-        '[data-web-shell-collapsed-composer-fab]',
+        '[data-web-shell-collapsed-composer-expand]',
       ),
-    ).toBeNull();
+    ).not.toBeNull();
+    // Stay collapsed through SSE catchingUp before replay_complete arrives.
+    mockConnection.status = 'connected';
+    mockConnection.loadingTranscript = false;
+    mockConnection.catchingUp = true;
+    asyncView.rerender();
+    expect(composerWrapper(asyncView.container).className).toContain(
+      'composerHidden',
+    );
     seedPopulatedMessages();
+    mockConnection.catchingUp = false;
     asyncView.rerender();
     await flush();
     expect(composerWrapper(asyncView.container).className).toContain(
@@ -6238,6 +6249,64 @@ describe('App mobile composer collapse', () => {
       ),
     ).not.toBeNull();
     asyncView.unmount();
+
+    // Tapping Expand while an existing session's transcript is still loading
+    // expands immediately and stays expanded once replay finishes.
+    mockConnection.sessionId = 'session-async-expand-during-load';
+    mockConnection.status = 'connecting';
+    mockConnection.loadingTranscript = true;
+    testState.messages = [];
+    const expandDuringLoad = renderApp({
+      defaultMobileComposerCollapsed: true,
+    });
+    expect(composerWrapper(expandDuringLoad.container).className).toContain(
+      'composerHidden',
+    );
+    act(() => {
+      expandDuringLoad.container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-collapsed-composer-expand]',
+        )!
+        .click();
+    });
+    expect(composerWrapper(expandDuringLoad.container).className).not.toContain(
+      'composerHidden',
+    );
+    seedPopulatedMessages();
+    mockConnection.status = 'connected';
+    mockConnection.loadingTranscript = false;
+    expandDuringLoad.rerender();
+    await flush();
+    expect(composerWrapper(expandDuringLoad.container).className).not.toContain(
+      'composerHidden',
+    );
+    expandDuringLoad.unmount();
+
+    // Existing session that finishes loading with zero messages settles into
+    // the expanded state and stays expanded when first content arrives from
+    // any path (e.g. /plan or another client).
+    mockConnection.sessionId = 'session-async-empty';
+    mockConnection.status = 'connecting';
+    mockConnection.loadingTranscript = true;
+    testState.messages = [];
+    const asyncEmptyView = renderApp({ defaultMobileComposerCollapsed: true });
+    expect(composerWrapper(asyncEmptyView.container).className).toContain(
+      'composerHidden',
+    );
+    mockConnection.status = 'connected';
+    mockConnection.loadingTranscript = false;
+    asyncEmptyView.rerender();
+    await flush();
+    expect(composerWrapper(asyncEmptyView.container).className).not.toContain(
+      'composerHidden',
+    );
+    seedPopulatedMessages();
+    asyncEmptyView.rerender();
+    await flush();
+    expect(composerWrapper(asyncEmptyView.container).className).not.toContain(
+      'composerHidden',
+    );
+    asyncEmptyView.unmount();
 
     // Empty chat (no sessionId) starts expanded even when defaultMobileComposerCollapsed is true.
     mockConnection.sessionId = undefined;
@@ -6410,6 +6479,16 @@ describe('App mobile composer collapse', () => {
     expect(composerWrapper(stoppedView.container).className).toContain(
       'composerHidden',
     );
+    // Manually collapsing on a stopped session and then switching to another
+    // stopped session must still expand so the blocking alert is visible on
+    // entry (guards the session-switch !composerBlockingAlertActive check even
+    // when the alert flag itself did not have a rising edge).
+    mockConnection.sessionId = 'session-stopped-2';
+    stoppedView.rerender();
+    await flush();
+    expect(composerWrapper(stoppedView.container).className).not.toContain(
+      'composerHidden',
+    );
     stoppedView.unmount();
 
     // Pending approval on mount suspends collapsed UI and resumes collapsed
@@ -6451,9 +6530,9 @@ describe('App mobile composer collapse', () => {
     ).not.toBeNull();
     approvalView.unmount();
 
-    // Submitting a first message from a visibly expanded empty session that
-    // already carries a sessionId keeps the composer expanded instead of
-    // snapping shut when the first message renders.
+    // Submitting a first message (or /plan) from a visibly expanded empty
+    // session that already carries a sessionId keeps the composer expanded
+    // instead of snapping shut when the first message renders.
     mockConnection.sessionId = 'session-empty-submit';
     testState.messages = [];
     const emptySubmitView = renderApp({ defaultMobileComposerCollapsed: true });
@@ -6462,7 +6541,7 @@ describe('App mobile composer collapse', () => {
       'composerHidden',
     );
     await act(async () => {
-      testState.latestChatEditorProps?.onSubmit('hello from empty session');
+      testState.latestChatEditorProps?.onSubmit('/plan hello from empty');
       await Promise.resolve();
     });
     seedPopulatedMessages();
@@ -6472,9 +6551,32 @@ describe('App mobile composer collapse', () => {
       'composerHidden',
     );
     emptySubmitView.unmount();
+
+    // Runtime prop updates work symmetrically in both enable and disable
+    // directions on populated sessions.
+    mockConnection.sessionId = 'session-runtime-prop';
+    seedPopulatedMessages();
+    const runtimePropView = renderApp({
+      defaultMobileComposerCollapsed: true,
+    });
+    await flush();
+    expect(composerWrapper(runtimePropView.container).className).toContain(
+      'composerHidden',
+    );
+    runtimePropView.rerender({ defaultMobileComposerCollapsed: false });
+    await flush();
+    expect(composerWrapper(runtimePropView.container).className).not.toContain(
+      'composerHidden',
+    );
+    runtimePropView.rerender({ defaultMobileComposerCollapsed: true });
+    await flush();
+    expect(composerWrapper(runtimePropView.container).className).toContain(
+      'composerHidden',
+    );
+    runtimePropView.unmount();
   });
 
-  it('supports defaultMobileComposerCollapsed="always" on empty/welcome touch views, anchors collapsed empty footer, auto-expands on welcome suggestion, and preserves desktop/simple/alert guards', async () => {
+  it('supports defaultMobileComposerCollapsed="always" on empty/welcome touch views, anchors collapsed empty footer, auto-expands on explicit composer writes such as Use skill, preserves /clear collapse, and supports runtime prop switches', async () => {
     enableTouchComposer();
     mockConnection.sessionId = undefined;
     testState.messages = [];
@@ -6543,6 +6645,20 @@ describe('App mobile composer collapse', () => {
     expect(composerWrapper(welcomeView.container).className).toContain(
       'composerHidden',
     );
+    // Same-session /clear under 'always' keeps the composer collapsed (unlike
+    // `true`, which expands when collapsible content is cleared).
+    testState.messages = [];
+    welcomeView.rerender();
+    await flush();
+    expect(composerWrapper(welcomeView.container).className).toContain(
+      'composerHidden',
+    );
+    seedPopulatedMessages();
+    welcomeView.rerender();
+    await flush();
+    expect(composerWrapper(welcomeView.container).className).toContain(
+      'composerHidden',
+    );
     act(() => {
       welcomeView.container
         .querySelector<HTMLButtonElement>(
@@ -6558,6 +6674,40 @@ describe('App mobile composer collapse', () => {
     welcomeView.rerender();
     await flush();
     expect(composerWrapper(welcomeView.container).className).toContain(
+      'composerHidden',
+    );
+
+    // Switching defaultMobileComposerCollapsed at runtime from 'always' to
+    // true or false on an empty welcome view expands symmetrically, and
+    // switching back to 'always' re-collapses.
+    welcomeView.rerender({
+      defaultMobileComposerCollapsed: true,
+      mobileWelcomeFooterMiddle: true,
+      renderWelcomeFooter: () => <div data-testid="always-welcome-footer" />,
+      renderFooter: customFooter,
+    });
+    await flush();
+    expect(composerWrapper(welcomeView.container).className).not.toContain(
+      'composerHidden',
+    );
+    welcomeView.rerender({
+      defaultMobileComposerCollapsed: 'always',
+      mobileWelcomeFooterMiddle: true,
+      renderWelcomeFooter: () => <div data-testid="always-welcome-footer" />,
+      renderFooter: customFooter,
+    });
+    await flush();
+    expect(composerWrapper(welcomeView.container).className).toContain(
+      'composerHidden',
+    );
+    welcomeView.rerender({
+      defaultMobileComposerCollapsed: false,
+      mobileWelcomeFooterMiddle: true,
+      renderWelcomeFooter: () => <div data-testid="always-welcome-footer" />,
+      renderFooter: customFooter,
+    });
+    await flush();
+    expect(composerWrapper(welcomeView.container).className).not.toContain(
       'composerHidden',
     );
     welcomeView.unmount();
