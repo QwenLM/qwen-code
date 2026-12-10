@@ -1838,10 +1838,15 @@ public class HarnessCoordinator {
                     .attribute("managed_agent.turn_id", claimed.turnId())
                     .attribute("managed_agent.recovery_kind", "runtime_recovery")
                     .start()) {
-                harness.discardManagedRecovery(claimed.tenantId(),
-                        claimed.sessionId());
-                fail(claimed, "managed_runtime_recovery_blocked",
-                        recoveryDiagnostic(claimed));
+                try {
+                    harness.discardManagedRecovery(claimed.tenantId(),
+                            claimed.sessionId());
+                    fail(claimed, "managed_runtime_recovery_blocked",
+                            recoveryDiagnostic(claimed));
+                } catch (RuntimeException error) {
+                    span.recordError(error);
+                    throw error;
+                }
             }
         } catch (RuntimeException error) {
             LOG.warn("Managed runtime recovery recheck failed tenant={}"

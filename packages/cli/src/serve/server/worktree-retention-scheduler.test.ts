@@ -42,6 +42,27 @@ const captureBarrier = vi.hoisted(() => ({
   delayMs: 0,
 }));
 
+const readdirObserver = vi.hoisted(() => ({
+  targetDir: undefined as string | undefined,
+  count: 0,
+}));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    readdir: ((...args: Parameters<typeof actual.readdir>) => {
+      if (
+        readdirObserver.targetDir !== undefined &&
+        path.resolve(String(args[0])) === readdirObserver.targetDir
+      ) {
+        readdirObserver.count += 1;
+      }
+      return (actual.readdir as (...a: unknown[]) => unknown)(...args);
+    }) as typeof actual.readdir,
+  };
+});
+
 vi.mock(
   '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js',
   async (importOriginal) => {
@@ -193,12 +214,33 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
         { timeout: 15_000, interval: 25 },
       );
 
-      // Wait for at least one more idle interval tick to verify scope log dedup.
-      await new Promise((resolve) => setTimeout(resolve, 120));
+      // Wait for at least two full discovery cycles (3 workspaces * 2 = 6 calls)
+      // after initial evictions while scope configuration is unchanged:
+      // dedup must hold scopeLines at 1 (kills the always-log mutant).
+      const callsAfterEviction = repoTopSpy.mock.calls.length;
+      await vi.waitFor(
+        () => {
+          expect(repoTopSpy.mock.calls.length).toBeGreaterThanOrEqual(
+            callsAfterEviction + 6,
+          );
+        },
+        { timeout: 10_000, interval: 25 },
+      );
 
       expect(captureBarrier.calls).toBe(3);
       expect(captureBarrier.maxActive).toBe(1);
       expect(scopeLines).toHaveLength(1);
+
+      // Mutating a workspace's retention limit changes the scope signature and
+      // must emit a second `retention scopes=` log line.
+      configureRetention(w1, 2);
+      await vi.waitFor(
+        () => {
+          expect(scopeLines).toHaveLength(2);
+        },
+        { timeout: 10_000, interval: 25 },
+      );
+
       // Stopping one workspace preserves the shared timer for remaining ones.
       await c1.stop();
       expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(1);
@@ -206,7 +248,6 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
       expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(1);
       await c3.stop();
       expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(0);
-      expect(repoTopSpy).toHaveBeenCalled();
     } finally {
       await Promise.all([c1.stop(), c2.stop(), c3.stop()]);
       stderrSpy.mockRestore();
@@ -339,6 +380,67 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
         'utf8',
       ),
     ).toBe('dirty-overlay\n');
+
+    // Verify anchor ref exists prior to deletion and is unanchored when the
+    // retained session is deleted without an explicit runtimeWorkspaceCwd.
+    const anchorRef = `refs/qwen-worktree-snapshots/${old.id}`;
+    expect(
+      git(target.repo, target.home, 'rev-parse', '--verify', anchorRef),
+    ).toMatch(/^[0-9a-f]{40,64}$/);
+    const secondEviction = await runWithWorkspaceRuntimeStorage(
+      target.runtime,
+      () => sweepWorktreeRetentionOnce(target.runtime, registry, coordinator),
+    );
+    expect(secondEviction.removed).toEqual([old.id]);
+    const service = createWorkspaceRuntimeSessionService(target.runtime);
+    const deleted = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
+      deleteDaemonSessions({
+        sessionIds: [old.id],
+        service,
+        bridge: {
+          closeSession: async () => {},
+          deleteSessionAttachments: async () => {},
+        },
+        coordinator,
+      }),
+    );
+    expect(deleted.removed).toEqual([old.id]);
+    expect(() =>
+      git(target.repo, target.home, 'rev-parse', '--verify', anchorRef),
+    ).toThrow();
+  });
+
+  it('uses the O(S) sidecar index in collectEligible even when chats/archive/ does not exist yet', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 10);
+    const sessions = [];
+    for (let i = 0; i < 5; i++) {
+      sessions.push(
+        await makeRetainedSession(target, {
+          slug: `indexed-${i}`,
+          activity: `2026-01-0${i + 1}T00:00:00.000Z`,
+        }),
+      );
+    }
+    const chatsDir = path.resolve(path.dirname(sessions[0]!.sidecarPath));
+    // Confirm chats/archive/ does not exist so the test pins the ENOENT sibling dir path.
+    expect(fs.existsSync(path.join(chatsDir, 'archive'))).toBe(false);
+
+    readdirObserver.targetDir = chatsDir;
+    readdirObserver.count = 0;
+    try {
+      const registry = createWorkspaceRegistry([target.runtime]);
+      const report = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
+        sweepWorktreeRetentionOnce(target.runtime, registry, coordinator),
+      );
+      expect(report.removed).toEqual([]);
+      // Once in collectEligible directory listing + once in buildWorktreeSidecarIndex
+      // (NOT 2 + 5 = 7 from falling back to unindexed ownership scans per candidate).
+      expect(readdirObserver.count).toBe(2);
+    } finally {
+      readdirObserver.targetDir = undefined;
+      readdirObserver.count = 0;
+    }
   });
 });
 

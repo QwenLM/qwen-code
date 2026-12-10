@@ -5,6 +5,7 @@
  */
 
 import type { AuthType, ProviderSetupInputs } from '@qwen-code/qwen-code-core';
+import type { ChannelWebhookConfigRuntime } from './deferred-channel-webhook-auth.js';
 import type { ServeAuthProviderInstallRequest, ServeOptions } from './types.js';
 
 export type CoreRuntime = typeof import('./core-runtime.js');
@@ -14,10 +15,6 @@ export type LoadedSettingsAdapterRuntime =
   typeof import('../config/loadedSettingsAdapter.js');
 export type TrustedFoldersRuntime =
   typeof import('../config/trustedFolders.js');
-export type ChannelWebhookConfigRuntime = {
-  loadChannelsConfig: typeof import('../commands/channel/runtime.js').loadChannelsConfig;
-  parseChannelWebhookConfig: typeof import('../commands/channel/config-utils.js').parseChannelWebhookConfig;
-};
 type ProviderConfig = NonNullable<ReturnType<CoreRuntime['findProviderById']>>;
 
 let settingsRuntimePromise:

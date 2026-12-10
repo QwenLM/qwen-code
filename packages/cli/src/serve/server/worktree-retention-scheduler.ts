@@ -77,6 +77,7 @@ interface SharedRetentionScheduler<
   initialCycleScheduled: boolean;
   effectiveIntervalMs: number;
   inFlightCycle: Promise<void> | undefined;
+  initialMicrotaskQueued: boolean;
   rerunRequested: boolean;
   lastScopeLogSignature: string | undefined;
 }
@@ -270,7 +271,10 @@ async function runSchedulerCycle<
       break;
     }
   }
-  if (!anyEnabled) return;
+  if (!anyEnabled) {
+    scheduler.lastScopeLogSignature = undefined;
+    return;
+  }
 
   let preloadedScopes: TScope[] | undefined;
   for (const reg of initialRegs) scheduler.discoveringRegs.add(reg);
@@ -318,13 +322,10 @@ async function runSchedulerCycle<
       holders.every((holder) => isRegisteredActiveRuntime(holder.runtime)),
   };
 
-  // Snapshot current registrations after scope discovery so workspaces added
-  // synchronously on the same startup tick share this single discovery pass,
+  // Sweep only registrations captured in `initialRegs` so workspaces added
+  // mid-discovery receive a fresh `discoverScopes` pass via `rerunRequested`,
   // and group siblings sharing a repository to run contiguously in serial.
-  const targets = orderTargetsByRepoTop(
-    [...scheduler.registrations],
-    preloadedScopes,
-  );
+  const targets = orderTargetsByRepoTop(initialRegs, preloadedScopes);
   for (const reg of targets) {
     if (reg.stopped) continue;
     const now = Date.now();
@@ -391,6 +392,7 @@ export function registerWorkspaceRetention<
       initialCycleScheduled: false,
       effectiveIntervalMs: 0,
       inFlightCycle: undefined,
+      initialMicrotaskQueued: false,
       rerunRequested: false,
       lastScopeLogSignature: undefined,
     };
@@ -432,7 +434,16 @@ export function registerWorkspaceRetention<
     clearInitialDelayTimer(scheduler);
     scheduler.initialCycleScheduled = true;
     reconcileSchedulerTimer(scheduler);
-    scheduleSchedulerCycle(scheduler, { coalesceIfBusy: true });
+    // Coalesce synchronous startup registrations on the same tick into a single
+    // `discoverScopes` pass while guaranteeing mid-cycle additions re-run fresh.
+    if (!scheduler.initialMicrotaskQueued) {
+      scheduler.initialMicrotaskQueued = true;
+      const targetScheduler = scheduler;
+      queueMicrotask(() => {
+        targetScheduler.initialMicrotaskQueued = false;
+        scheduleSchedulerCycle(targetScheduler, { coalesceIfBusy: true });
+      });
+    }
   }
 
   return {
