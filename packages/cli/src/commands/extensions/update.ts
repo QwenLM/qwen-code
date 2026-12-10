@@ -5,6 +5,7 @@
  */
 
 import type { CommandModule } from 'yargs';
+import { loadSettings } from '../../config/settings.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { getExtensionUpdateErrorMessage } from './update-error.js';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
@@ -14,7 +15,7 @@ import {
   type ExtensionUpdateInfo,
 } from '@qwen-code/qwen-code-core';
 import { getExtensionManager } from './utils.js';
-import { t } from '../../i18n/index.js';
+import { initializeI18n, resolveLanguageSetting, t } from '../../i18n/index.js';
 
 interface UpdateArgs {
   name?: string;
@@ -43,6 +44,10 @@ const updateWarningOutput = (info: ExtensionUpdateInfo) =>
     .join('\n');
 
 export async function handleUpdate(args: UpdateArgs) {
+  const settings = loadSettings();
+  await initializeI18n(
+    resolveLanguageSetting(settings.merged.general?.language as string),
+  );
   const extensionManager = await getExtensionManager();
   const extensions = extensionManager.getLoadedExtensions();
 
