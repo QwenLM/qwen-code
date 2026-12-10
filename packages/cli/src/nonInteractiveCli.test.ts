@@ -9631,6 +9631,60 @@ describe('runNonInteractive', () => {
       });
     });
 
+    it.each([
+      [FinishReason.STOP, FinishReason.MAX_TOKENS, 1],
+      [FinishReason.MAX_TOKENS, FinishReason.STOP, 0],
+    ])(
+      'uses the final Goal segment for truncation (first=%s, final=%s, exit=%s)',
+      async (initial, final, expected) => {
+        setupMetricsMock();
+        await prepareGoalState('active');
+        let host: Parameters<typeof goalRuntime.bindHost>[0] | undefined;
+        vi.mocked(mockConfig.bindGoalTurnHost).mockImplementation((bound) => {
+          host = bound;
+          return goalRuntime.bindHost(bound);
+        });
+        vi.spyOn(goalRuntime, 'finishTurn')
+          .mockImplementationOnce(async () => {
+            const goal = goalRuntime.getSnapshot().goal!;
+            await host!.startGoalTurn({
+              permit: {
+                goalId: goal.goalId,
+                revision: goal.revision,
+                turnId: 'goal-next',
+              },
+              continuationContext: 'existing goal',
+            });
+          })
+          .mockResolvedValue(undefined);
+        const stream = (reason: FinishReason, text: string) => {
+          const turn = new Turn({} as LlmChat, 'goal-review-19785');
+          turn.finishReason = reason;
+          return createStreamFromEvents(
+            [
+              { type: LlmEventType.Content, value: text },
+              {
+                type: LlmEventType.Finished,
+                value: { reason, usageMetadata: undefined },
+              },
+            ],
+            turn,
+          );
+        };
+        mockLlmClient.sendMessageStream
+          .mockReturnValueOnce(stream(initial, 'First segment'))
+          .mockReturnValueOnce(stream(final, 'Final segment'));
+        const actual = await runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'A real user update',
+          'goal-review-19785',
+        );
+        expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
+        expect(actual).toBe(expected);
+      },
+    );
+
     it('ends the person’s Goal turn before a Goal continuation runs', async () => {
       setupMetricsMock();
       await prepareGoalState('active');
@@ -12609,6 +12663,53 @@ describe('runNonInteractive', () => {
         ? block.tool_use_id
         : undefined;
     };
+
+    it('reports output truncation when a post-tool hook ends the round', async () => {
+      useSharedLoopWithModToolHooks();
+      setupMetricsMock();
+      const turn = new Turn({} as LlmChat, 'prompt-truncated-hook');
+      turn.finishReason = FinishReason.MAX_TOKENS;
+      mockCoreExecuteToolCall.mockResolvedValue({
+        responseParts: [{ text: 'tool result' }],
+        hookStopReason: 'stop after this tool',
+      });
+      mockLlmClient.sendMessageStream.mockReturnValueOnce(
+        createStreamFromEvents(
+          [
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'truncated-hook-tool',
+                name: 'read_file',
+                args: { file_path: 'input.txt' },
+                isClientInitiated: false,
+                prompt_id: 'prompt-truncated-hook',
+                wasOutputTruncated: true,
+              },
+            },
+            {
+              type: LlmEventType.Finished,
+              value: {
+                reason: FinishReason.MAX_TOKENS,
+                usageMetadata: undefined,
+              },
+            },
+          ],
+          turn,
+        ),
+      );
+
+      await expect(
+        runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'Read the input',
+          'prompt-truncated-hook',
+        ),
+      ).resolves.toBe(1);
+      expect(mockCoreExecuteToolCall).toHaveBeenCalledOnce();
+      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
+    });
 
     it('reports truncation when structured_output succeeds in the truncated foreground round', async () => {
       useSharedLoopWithModToolHooks();

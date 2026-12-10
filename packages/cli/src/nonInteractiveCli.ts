@@ -2638,21 +2638,27 @@ export async function runNonInteractive(
               tracksPreview: true,
             },
           );
-          // A truncated tool call can be repaired into schema-valid JSON.
+          // Each completed Goal segment may replace the previous answer.
+          // Keep tool rounds and background notifications out of the decision.
           if (
             (result.reason === 'completed' ||
-              result.reason === 'surface_ended') &&
+              result.reason === 'surface_ended' ||
+              result.reason === 'hook_stopped' ||
+              result.reason === 'tool_ended_turn') &&
             ownsAdapter &&
             initialSendType === SendMessageType.UserQuery &&
-            !teammateTurnActive &&
-            goalTurn?.origin !== 'runtime' &&
-            result.turn?.finishReason === FinishReason.MAX_TOKENS
+            !teammateTurnActive
           ) {
-            truncationError = 'Response truncated due to token limits.';
-            endActiveInteraction('error', {
-              errorMessage: truncationError,
-              errorType: 'max_tokens',
-            });
+            truncationError =
+              result.turn?.finishReason === FinishReason.MAX_TOKENS
+                ? 'Response truncated due to token limits.'
+                : undefined;
+            if (truncationError !== undefined) {
+              endActiveInteraction('error', {
+                errorMessage: truncationError,
+                errorType: 'max_tokens',
+              });
+            }
           }
           switch (result.reason) {
             case 'surface_ended':
