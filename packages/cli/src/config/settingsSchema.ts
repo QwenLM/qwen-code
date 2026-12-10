@@ -1662,7 +1662,6 @@ const SETTINGS_SCHEMA = {
       },
     },
   },
-
   privacy: {
     type: 'object',
     label: 'Privacy',
