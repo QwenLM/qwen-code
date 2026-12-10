@@ -4,7 +4,7 @@
   "pins": {
     "packages/acp-bridge/src/session-control-plane.ts": 18396,
     "packages/channels/base/src/ChannelBase.ts": 8599,
-    "packages/channels/github/src/GithubAdapter.ts": 8459,
+    "packages/channels/github/src/GithubAdapter.ts": 8331,
     "packages/channels/qqbot/src/QQChannel.ts": 7130,
     "packages/cli/src/acp-integration/acpAgent.ts": 19615,
     "packages/cli/src/acp-integration/session/Session.ts": 22021,

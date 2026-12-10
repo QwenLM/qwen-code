@@ -322,91 +322,107 @@ describe('worktree-initial-cwd helpers', () => {
     }
   });
 
-  it('names the checkout when relocation rollback removal fails', async () => {
-    const warn = vi.fn();
-    const daemonLog = { warn } as unknown as DaemonLogger;
-    const wtDir = path.join(tmpRoot, 'wt-reloc-fail');
-    await fs.mkdir(wtDir, { recursive: true });
-    let statusCode = 0;
-    const res = {
-      status: (code: number) => {
-        statusCode = code;
-        return { json: () => {} };
-      },
-    };
+  it.each([
+    {
+      label: 'reports { success: false }',
+      rejects: false,
+      expectedError: 'index.lock held',
+    },
+    { label: 'rejects', rejects: true, expectedError: 'index.lock held' },
+  ])(
+    'names the checkout when relocation rollback removal $label',
+    async ({ rejects, expectedError }) => {
+      const warn = vi.fn();
+      const daemonLog = { warn } as unknown as DaemonLogger;
+      const wtDir = path.join(tmpRoot, 'wt-reloc-fail');
+      await fs.mkdir(wtDir, { recursive: true });
+      let statusCode = 0;
+      const res = {
+        status: (code: number) => {
+          statusCode = code;
+          return { json: () => {} };
+        },
+      };
 
-    const result = await finalizeWorktreeEntryAfterSpawn({
-      bridge: {
-        changeSessionCwd: vi.fn(async () => {
-          throw new Error('cd timed out');
+      const result = await finalizeWorktreeEntryAfterSpawn({
+        bridge: {
+          changeSessionCwd: vi.fn(async () => {
+            throw new Error('cd timed out');
+          }),
+          setSessionWorktree: vi.fn(),
+        },
+        session: { sessionId: 'sess-reloc-fail', workspaceCwd: tmpRoot },
+        workspaceCwd: tmpRoot,
+        worktreeMeta: {
+          slug: 'wt-reloc-fail',
+          path: wtDir,
+          branch: 'worktree-x',
+        },
+        allowedRoots: [tmpRoot],
+        deleteOrphanSession: async () => true,
+        removeWorktree: async () => {
+          if (rejects) throw new Error('index.lock held');
+          return { success: false as const, error: 'index.lock held' };
+        },
+        res,
+        daemonLog,
+      });
+
+      expect(result).toBeUndefined();
+      expect(statusCode).toBe(500);
+      expect(warn).toHaveBeenCalledWith(
+        'worktree removal failed during relocation rollback',
+        expect.objectContaining({
+          sessionId: 'sess-reloc-fail',
+          slug: 'wt-reloc-fail',
+          path: wtDir,
+          branch: 'worktree-x',
+          error: expectedError,
         }),
-        setSessionWorktree: vi.fn(),
-      },
-      session: { sessionId: 'sess-reloc-fail', workspaceCwd: tmpRoot },
-      workspaceCwd: tmpRoot,
-      worktreeMeta: {
-        slug: 'wt-reloc-fail',
-        path: wtDir,
-        branch: 'worktree-x',
-      },
-      allowedRoots: [tmpRoot],
-      deleteOrphanSession: async () => true,
-      removeWorktree: async () => ({
-        success: false as const,
-        error: 'index.lock held',
-      }),
-      res,
-      daemonLog,
-    });
+      );
+    },
+  );
 
-    expect(result).toBeUndefined();
-    expect(statusCode).toBe(500);
-    expect(warn).toHaveBeenCalledWith(
-      'worktree removal failed during relocation rollback',
-      expect.objectContaining({
-        sessionId: 'sess-reloc-fail',
-        slug: 'wt-reloc-fail',
-        path: wtDir,
-        branch: 'worktree-x',
-        error: 'index.lock held',
-      }),
-    );
-  });
-
-  it('names the checkout when a post-spawn rollback removal fails', async () => {
-    const warn = vi.fn();
-    const worktreeMeta = {
-      slug: 'wt-post',
-      path: '/repo/.qwen/worktrees/wt-post',
-      branch: 'worktree-wt-post',
-      sessionId: 'sess-post',
-    };
-
-    await cleanupOrPreservePostSpawnWorktree({
-      worktreeMeta,
-      enteredWorktreeDuringSpawn: true,
-      removedSession: true,
-      removeWorktree: async () => ({
-        success: false as const,
-        error: 'permission denied',
-      }),
-      preserveMessage: 'preserving worktree',
-      removalFailureMessage:
-        'worktree removal failed during post-spawn rollback',
-      daemonLog: { warn } as unknown as DaemonLogger,
-    });
-
-    expect(warn).toHaveBeenCalledWith(
-      'worktree removal failed during post-spawn rollback',
-      expect.objectContaining({
-        sessionId: 'sess-post',
+  it.each([
+    { label: 'reports { success: false }', rejects: false },
+    { label: 'rejects', rejects: true },
+  ])(
+    'names the checkout when a post-spawn rollback removal $label',
+    async ({ rejects }) => {
+      const warn = vi.fn();
+      const worktreeMeta = {
         slug: 'wt-post',
         path: '/repo/.qwen/worktrees/wt-post',
         branch: 'worktree-wt-post',
-        error: 'permission denied',
-      }),
-    );
-  });
+        sessionId: 'sess-post',
+      };
+
+      await cleanupOrPreservePostSpawnWorktree({
+        worktreeMeta,
+        enteredWorktreeDuringSpawn: true,
+        removedSession: true,
+        removeWorktree: async () => {
+          if (rejects) throw new Error('permission denied');
+          return { success: false as const, error: 'permission denied' };
+        },
+        preserveMessage: 'preserving worktree',
+        removalFailureMessage:
+          'worktree removal failed during post-spawn rollback',
+        daemonLog: { warn } as unknown as DaemonLogger,
+      });
+
+      expect(warn).toHaveBeenCalledWith(
+        'worktree removal failed during post-spawn rollback',
+        expect.objectContaining({
+          sessionId: 'sess-post',
+          slug: 'wt-post',
+          path: '/repo/.qwen/worktrees/wt-post',
+          branch: 'worktree-wt-post',
+          error: 'permission denied',
+        }),
+      );
+    },
+  );
 
   it('treats a rejected teardown settlement as inconclusive and preserves the checkout', async () => {
     const removeWorktree = vi.fn(async () => {});
