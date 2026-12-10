@@ -43,10 +43,21 @@ Vary: Origin
 Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
 Access-Control-Allow-Headers: Authorization, Content-Type, X-Qwen-Client-Id, Last-Event-ID, X-Qwen-Event-Epoch, If-None-Match
 Access-Control-Max-Age: 86400
-Access-Control-Expose-Headers: Retry-After, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id
+Access-Control-Expose-Headers: Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id
 ```
 
-`Access-Control-Allow-Origin` echoes the request's origin verbatim (lowercase / uppercase as the browser sent it) rather than the literal `*`, even under the `*` pattern — browser caches key responses on it paired with `Vary: Origin`, and echoing leaves room to add `Access-Control-Allow-Credentials` in a later release without a schema change. The exposed headers let browser clients honor retry hints, retain the SSE epoch, and correlate accepted physical streams. `Access-Control-Allow-Credentials` is **NOT** sent today: configured daemon credentials use bearer-in-`Authorization`, which works cross-origin without `credentials: 'include'`; trusted-loopback authority needs no browser credential.
+`Access-Control-Allow-Origin` echoes the request's origin verbatim (lowercase / uppercase as the browser sent it) rather than the literal `*`, even under the `*` pattern — browser caches key responses on it paired with `Vary: Origin`, and echoing leaves room to add `Access-Control-Allow-Credentials` in a later release without a schema change. The exposed headers let browser clients honor retry hints, read the `ETag` validator needed for conditional GET revalidation (see below), retain the SSE epoch, and correlate accepted physical streams. On remote-access listeners and managed-web gateways (`includeAcpHeaders: true`), the same middleware appends `Acp-Connection-Id` to the exposed list (and `Acp-Connection-Id, Acp-Session-Id` to the allowed request headers), so a gateway must preserve both the base list above and that augmented variant. `Access-Control-Allow-Credentials` is **NOT** sent today: configured daemon credentials use bearer-in-`Authorization`, which works cross-origin without `credentials: 'include'`; trusted-loopback authority needs no browser credential.
+
+### Conditional GET revalidation (ETag / If-None-Match / 304)
+
+Read-only catalog surfaces publish a validator so clients can revalidate instead of re-downloading an unchanged payload:
+
+- `GET /capabilities` returns `ETag` with `Cache-Control: no-cache`.
+- `GET /workspace/:id/sessions` and `GET /workspaces/:workspace/sessions` return a weak `ETag` (`W/"sl-…"`) with `Cache-Control: private, no-cache` on both the `200` and the `304` response.
+
+A client that retained a payload and its validator sends `If-None-Match: <etag>` on the next read. When the validator still matches, the daemon answers `304 Not Modified` with an empty body and the same `Cache-Control` directive; the client must reuse its retained payload rather than treat the empty body as an empty catalog. When the catalog changed, the daemon answers `200` with a fresh body and a new validator. `private, no-cache` means a shared cache must not store the response and any cache must revalidate before reuse — it does not forbid the client from keeping its own copy for `If-None-Match`.
+
+`ETag` is exposed through CORS (above) and `If-None-Match` is an allowed request header, so cross-origin browser clients can implement this contract. A gateway that strips `ETag` from `Access-Control-Expose-Headers` makes `response.headers.get('etag')` return `null` in the browser: the client then cannot retain a validator, every read stays a full `200`, and conditional revalidation silently never happens. Gateways must therefore forward the exposed-header list verbatim, including the ACP-augmented variant.
 
 OPTIONS preflight requests (OPTIONS with `Access-Control-Request-Method` or `Access-Control-Request-Headers`) short-circuit with `204 No Content` plus the headers above. This is the conventional CORS pattern and is safe — the preflight only confirms which methods/headers the daemon will accept; the actual subsequent request still runs the Host gate and then either bearer/listener authority or the channel webhook shared-secret gate before any state is read or mutated. Plain OPTIONS requests from matched origins keep flowing downstream with CORS headers attached.
 
