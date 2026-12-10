@@ -129,9 +129,11 @@ export function clearAutofixPrWatchesCacheForTesting(): void {
  * A `.qwen/tmp` that is not there, as distinct from one that is there and holds
  * no watch. Collapsing the two hides a worktree whose directory disappeared:
  * `git worktree move` rewrites the admin entry's `gitdir` without touching the
- * admin directory's own signature, so the disappearance is the only signal that
- * the cached worktree list went stale. No name join can equal this — file names
- * are non-empty and cannot contain NUL.
+ * admin directory's own signature, so for a worktree that had a `.qwen/tmp` the
+ * disappearance is the only signal that the cached worktree list went stale. A
+ * worktree that never had one stays absent across a move and is not caught here;
+ * that shape is bounded by the ceiling and disclosed in the design. No name join
+ * can equal this — file names are non-empty and cannot contain NUL.
  */
 const TMP_DIR_ABSENT = '\u0000absent';
 
@@ -214,18 +216,6 @@ async function scanCloneWatchesAsync(
     session: null,
     preVouched: true,
   });
-  // Every selected sibling held at least one watch state file at pre-scan, so a
-  // successful read records at least one signature under its tmp directory. A
-  // sibling that contributes none was not read — it vanished or became
-  // unlistable mid-read — and leaves nothing to invalidate against when it comes
-  // back. Refuse to cache rather than hide its watch until the ceiling.
-  for (const root of candidateRoots.slice(1)) {
-    if (!tmpNamesOk) break;
-    const prefix = join(root, '.qwen', 'tmp') + sep;
-    if (!snapshot.observedFileSigs.some((s) => s.path.startsWith(prefix))) {
-      tmpNamesOk = false;
-    }
-  }
   return {
     snapshot,
     tmpWatchNames: tmpNamesOk ? tmpWatchNames : null,

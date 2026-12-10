@@ -479,13 +479,15 @@ export async function runStatusAsync(args: {
       const code = (err as NodeJS.ErrnoException | undefined)?.code;
       if (code === 'ENOENT') {
         names = [];
+        // A non-primary root is handed in only because the caller saw watch
+        // state there. Its disappearance means this snapshot no longer matches
+        // that observation, and it carries no signature to invalidate against
+        // when the directory comes back.
+        if (root !== primary) cacheable = false;
       } else if (root === primary) {
         throw err;
       } else {
-        // This root was handed in as worth reading and could not be observed.
-        // It contributes no watch and no file signature, so a caller that
-        // caches this snapshot would have nothing to invalidate against when
-        // the directory becomes readable again.
+        // Same reasoning for a root that is there but cannot be listed.
         cacheable = false;
         continue;
       }

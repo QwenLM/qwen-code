@@ -1813,6 +1813,40 @@ describe('autofix-pr watch routes', () => {
     }
   });
 
+  // Selection matches the file name; the reader additionally requires a safe
+  // integer PR number. A sibling holding only a name the reader filters out is
+  // read successfully and legitimately contributes no watch — that must not be
+  // mistaken for a failed read and disable the clone's cache for good.
+  it('keeps caching when a selected sibling holds only a state file the reader filters out', async () => {
+    const linked = join(dirname(root), `${basename(root)}-unsafe-pr`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const linkedTmp = join(linked, '.qwen', 'tmp');
+    mkdirSync(linkedTmp, { recursive: true });
+    writeFileSync(
+      join(linkedTmp, 'autofix-pr-9007199254740992-state.json'),
+      JSON.stringify(
+        watchState({
+          prNumber: 7,
+          branch: autofixPrPaths(linked, 7).branch,
+          worktreePath: autofixPrPaths(linked, 7).worktreePath,
+        }),
+      ),
+    );
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      const second = await listAutofixPrWatches(root);
+      expect(second.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
   // A shared clone's siblings write unrelated scratch into their own
   // `.qwen/tmp`. Directory-mtime validation treated every such write as a
   // watch change and rescanned the whole clone; name validation must not.
