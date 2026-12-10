@@ -2279,7 +2279,7 @@ export class ChatRecordingService {
         if (
           existing &&
           !existing.managed &&
-          existing.prefixSha256 &&
+          (existing.prefixSha256 || existing.prefixChunkDigest) &&
           existing.prefixUuidBloom &&
           stats.ino !== 0 &&
           existing.fileIdentity.dev === stats.dev &&
@@ -2287,6 +2287,10 @@ export class ChatRecordingService {
           existing.firstRecordOwner.sessionId === record.sessionId &&
           existing.snapshotSize < stats.size
         ) {
+          // A digest-only record's bloom covers [0, snapshotSize) only, so
+          // re-stamping its digest at the new size without extending the bloom
+          // would hide UUIDs in the gap. Leave it to the reader's tail extension.
+          if (!existing.prefixSha256) return;
           const catchUp = await this.catchUpPrefixStateFromSidecarAsync(
             transcriptPath,
             {
