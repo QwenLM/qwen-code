@@ -167,16 +167,17 @@ in any of its 229 samples, and at most 28 concurrent test processes on the host:
 | `48544931297` | `50ba252ebef` | `149153409692` | `ecs-qwen-hz7-13` | 0.76        | 0.95             | 1681.00s | 2.15s     | 546.16s  | 37.2 min  | 37 min 53 s     |
 
 Same suite shape as the contended rows below (821 CLI files, 12 serve, 556 core),
-zero failed tests and zero `##[error]` lines. At 37 min 53 s (37.9 min) the
-current healthy lane is **cheaper** than the two-leg anchor, so 55 leaves
-**17.1 min** over it and the ten-minute rule the floor encodes holds on the
+zero failed tests in this step and zero `##[error]` lines. At 37 min 53 s
+(37.9 min) the current healthy lane is **cheaper** than the two-leg anchor, so 55
+leaves **17.1 min** over it and the ten-minute rule the floor encodes holds on the
 current shape too; 41.1 min remains the conservative anchor.
 
 **Current shape under contention.** The four contended samples in the historical
 table below were killed at 45 and never reported a full lane cost, so that table
 carries only a breach. These three coverage-bearing `push` runs from 2026-12-10,
-all on shard 2/2 with the same suite shape, completed with zero failed tests and
-zero `##[error]` lines, so the record now carries whole-lane contended costs:
+all on shard 2/2 with the same suite shape, completed with zero failed tests in
+these steps and zero `##[error]` lines, so the record now carries whole-lane
+contended costs:
 
 | Run           | Commit        | Job            | Host               | Entry ratio | Peak 5-min ratio | Peak host tests | CLI leg  | serve leg | core leg | Main lane | Step wall clock |
 | ------------- | ------------- | -------------- | ------------------ | ----------- | ---------------- | --------------- | -------- | --------- | -------- | --------- | --------------- |

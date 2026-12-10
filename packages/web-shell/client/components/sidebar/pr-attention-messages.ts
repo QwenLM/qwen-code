@@ -15,6 +15,15 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionPrCiFailedCount': (v) => `CI failing (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} more`,
   'sidebar.sessionPrCiPending': 'Checks pending',
+  'sidebar.sessionPrRefresh': 'Refresh',
+  'sidebar.sessionPrRefreshing': 'Refreshing…',
+  'sidebar.sessionPrRefreshFor': (v) => `Refresh PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshingFor': (v) =>
+    `Refreshing PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshFailed':
+    'Refresh failed. Showing the previous snapshot.',
+  'sidebar.sessionPrCiPendingCount': (v) =>
+    `Checks pending (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
     v?.['count'] === 1
       ? '1 unresolved review thread'
@@ -48,6 +57,14 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrCiFailedCount': (v) => `CI 失败（${v?.['count'] ?? 0}）`,
   'sidebar.sessionPrCiFailedMore': (v) => `另有 ${v?.['count'] ?? 0} 项`,
   'sidebar.sessionPrCiPending': '检查待完成',
+  'sidebar.sessionPrRefresh': '刷新',
+  'sidebar.sessionPrRefreshing': '正在刷新…',
+  'sidebar.sessionPrRefreshFor': (v) => `刷新 PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshingFor': (v) =>
+    `正在刷新 PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshFailed': '刷新失败，仍显示上一份快照。',
+  'sidebar.sessionPrCiPendingCount': (v) =>
+    `检查待完成（${v?.['count'] ?? 0}）`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
     `${v?.['count'] ?? 0} 条未解决行内评论`,
   'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
@@ -77,6 +94,15 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.sessionPrCiFailedCount': (v) => `Ошибка CI (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `и ещё ${v?.['count'] ?? 0}`,
   'sidebar.sessionPrCiPending': 'Проверки ожидаются',
+  'sidebar.sessionPrRefresh': 'Обновить',
+  'sidebar.sessionPrRefreshing': 'Обновление…',
+  'sidebar.sessionPrRefreshFor': (v) => `Обновить PR №${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshingFor': (v) =>
+    `Обновление PR №${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshFailed':
+    'Не удалось обновить. Показан предыдущий снимок.',
+  'sidebar.sessionPrCiPendingCount': (v) =>
+    `Проверки ожидаются (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
     `Неразрешённых веток ревью: ${v?.['count'] ?? 0}`,
   'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
