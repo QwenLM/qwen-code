@@ -433,7 +433,7 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
       activity: '2026-01-02T00:00:00.000Z',
     });
 
-    const registry = createWorkspaceRegistry([first.runtime, second.runtime]);
+    const registry = createWorkspaceRegistry([first.runtime]);
     const actualGetRepoTop = GitWorktreeService.prototype.getRepoTopLevel;
     let releaseDiscovery!: () => void;
     const discoveryBarrier = new Promise<void>((resolve) => {
@@ -446,9 +446,13 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
         return actualGetRepoTop.call(this);
       });
     const scopeLines: string[] = [];
+    const staleScopeAttempts: string[] = [];
     vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
       const text = String(chunk);
       if (text.includes('retention scopes=')) scopeLines.push(text);
+      if (text.includes('management root cannot be uniquely attested')) {
+        staleScopeAttempts.push(text);
+      }
       return true;
     });
     const firstController = startWorktreeRetention(
@@ -461,6 +465,7 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
     try {
       await Promise.resolve();
       expect(repoTopSpy).toHaveBeenCalledTimes(1);
+      registry.add(second.runtime);
       secondController = startWorktreeRetention(
         second.runtime,
         registry,
@@ -475,9 +480,15 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
             callsBeforeRelease,
           );
           expect(fs.existsSync(secondOld.worktreePath)).toBe(false);
+          expect(
+            scopeLines.some((line) =>
+              line.includes(`"id":"${second.runtime.workspaceId}"`),
+            ),
+          ).toBe(true);
         },
         { timeout: 10_000, interval: 25 },
       );
+      expect(staleScopeAttempts).toEqual([]);
     } finally {
       releaseDiscovery();
       await Promise.all([
