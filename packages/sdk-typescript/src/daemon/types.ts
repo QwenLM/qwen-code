@@ -1952,6 +1952,8 @@ export interface DaemonSessionSummary {
   /** Recorded ISO time of the latest real user input on the active main branch.
    * Absent when unavailable; never substitute createdAt or updatedAt. */
   lastUserPromptAt?: string;
+  /** Persisted start time of the latest logical turn, independent of maintenance writes. */
+  recencyAt?: string;
   displayName?: string;
   titleSource?: 'manual' | 'auto';
   /** Id of the session that spawned this one (via `create_sub_session`), or
@@ -2217,8 +2219,8 @@ export type DaemonSessionGroupFilter =
   | (string & {});
 
 export interface DaemonSessionListPageOptions {
-  /** Descending order; question sort requires session_last_user_prompt_sort. Unknown times sort last. */
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  /** Descending order. Recency sort requires session_recency_sort; question sort requires session_last_user_prompt_sort. */
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   pageSize?: number;
   cursor?: string;
   archiveState?: DaemonSessionArchiveState;
@@ -2333,6 +2335,8 @@ export interface DaemonSessionLiveState {
    * treat it as recency for ordering only.
    */
   updatedAt?: string;
+  /** Persisted logical turn start used for recent-session ordering. */
+  recencyAt?: string;
 }
 
 export interface DaemonWorkspaceSessionLiveState {

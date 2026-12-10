@@ -18,6 +18,10 @@ final class RuntimeProvisionTracing {
         this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
+    ManagedTracer tracer() {
+        return tracer;
+    }
+
     <T> CompletionStage<T> trace(RuntimeBindingRecord record, RuntimeProvisionRequest request,
             Supplier<CompletionStage<T>> provision) {
         ManagedTracer.SpanHandle span = tracer.spanBuilder("managed_agent.runtime.provision")
