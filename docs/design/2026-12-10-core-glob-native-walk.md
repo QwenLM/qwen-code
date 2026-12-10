@@ -19,7 +19,7 @@ While `RipGrepTool` (`grep_search`) already offloads file traversal to the bundl
 ## Goals
 
 1. Accelerate default core `GlobTool` directory traversal by offloading directory walking and `.gitignore` pruning to the already-shipped Rust `ripgrep` binary (`rg --files`), cutting repository-wide query latency by **~15x–30x** and reducing main-thread event-loop stalls from hundreds of milliseconds to single-digit milliseconds.
-2. Preserve exact behavioral parity with `glob@14` (`globStream`) and `FileDiscoveryService` for pattern syntax (`nocase`, `dot`, brace expansion, literal special-character escaping, `#`/`!` leading characters), `.gitignore` (root-anchored rules, nested `.gitignore`, negation re-inclusion, `.git/info/exclude`, non-git directories, external search paths), `.qwenignore` / custom ignore files, `mtimeMs` sorting, `AbortSignal` cancellation, and `MAX_GLOB_COLLECTED_ENTRIES` truncation.
+2. Preserve behavioral parity with `glob@14` (`globStream`) and `FileDiscoveryService` for the enumerated shapes: pattern syntax (`nocase`, `dot`, brace expansion, literal special-character escaping, `#`/`!` leading characters), `.gitignore` (root-anchored rules, nested `.gitignore`, negation re-inclusion, `.git/info/exclude`, non-git directories, external search paths), `.qwenignore` / custom ignore files, `mtimeMs` sorting, `AbortSignal` cancellation, and the `MAX_GLOB_COLLECTED_ENTRIES` boundary and `hitLimit` flag. Parity is scoped to those shapes, not claimed as bit-for-bit equivalence for every input; the declared divergences are listed under Constraints and Risks.
 3. Fall back transparently to the existing JavaScript `globStream` (or worker-isolated) implementation whenever `tools.useRipgrep` is disabled, `rg` is unavailable or fails unexpectedly, or an edge-case query requires semantics `rg --files` cannot provide.
 
 ## Non-Goals
@@ -82,6 +82,8 @@ Rather than passing `--iglob` to `rg` (which in `ripgrep` acts as an override th
 - **Symlink entries in non-`containmentRoot` walks:** Consistent with `RipGrepTool` (`grep_search`) and `packages/harness` `glob`, `rg --files` without `--follow` does not descend into symlinked directories and omits symlink entries during wildcard walks. Literal symlink targets (`pattern = 'link.ts'`), symlinked search roots, and literal symlinked directory prefixes (`pattern = 'peek/*.ts'`) are detected and fall back to JS `globStream`.
 - **Managed Sessions (`containmentRoot` + `executionTimeoutMs`):** Continue to run through `glob-search-worker` + JS `globStream` to preserve outward symlink visibility and worker-isolation guarantees. A future persistent native helper (`#19608` Phase 2) that emits symlink dirents without following them could extend native acceleration to `containmentRoot` paths as well.
 - **Root-only depth-1 queries (`*.json`):** Incur ~7 ms fixed child-process spawn overhead compared to in-process JS (~11.6 ms vs ~4.7 ms), while keeping event-loop lag lower (1.4 ms vs 2.5 ms).
+- **Negated character classes in ignore files (declared divergence):** For `.gitignore` rules such as `[!a]x.ts` or `[^a]x.ts`, `rg` and `git` read a negated class, while `ignore@7` (used by `GitIgnoreParser`) reads `[!a]` as a class containing `!` and `a`, inverting the rule. The native walk follows git — with `[!a]x.ts` it keeps `ax.ts` and drops `bx.ts`/`cx.ts`, whereas the JS reference does the opposite. Aligning `GitIgnoreParser` would change existing repo-wide behavior and is out of scope; a test pins the native arm to the git semantics and records the JS difference. No tracked ignore file in this repository uses a negated class.
+- **Subset identity at the collection cap:** When matches exceed `MAX_GLOB_COLLECTED_ENTRIES`, both arms return a nondeterministic subset (parallel `rg` workers; the JS walk was already unstable). The parity contract covers the collected count, the `hitLimit` flag, and the truncation message — not an identical subset across arms or across runs.
 
 ## Validation Plan and Acceptance Criteria
 
@@ -108,3 +110,53 @@ Measured on Linux x64 (Node.js v26.12.1) against the `qwen-code` worktree (~21,7
 | `packages/core/src/**/*.ts` | `native->js` |               240.4 ms |              130.4 ms |            54.8 ms |                    7.3 ms |    4.4x |                    17.9x |  2,264 / 2,264 EXACT  |
 | `*.json`                    | `js->native` |                 4.7 ms |                2.5 ms |            11.6 ms |                    1.4 ms |    0.4x |                     1.8x |      4 / 4 EXACT      |
 | `**/*.tsx`                  | —            |                      — |                     — |                  — |                         — |       — |                        — |  1,869 / 1,869 EXACT  |
+
+## Real-Environment Verification (2026-12-10, after merging `main`)
+
+Two independent real-environment harnesses were run on Linux x64 against the merged tree. Neither uses a mock filesystem, a mock ripgrep, or a stubbed tool registry.
+
+### 1. Shipped CLI end-to-end (`dist/cli.js`)
+
+A real `git init` fixture repository (87 matching `.ts` files plus ignored ones, root `.gitignore` with `build/**` + `!build/keep.ts`, a `.qwenignore`, and a nested `sub/.gitignore`) was searched by the **bundled CLI binary** in headless mode (`--approval-mode yolo -o json`). Only the model was scripted, through the repository's own `integration-tests/fake-openai-server.ts`, to emit one `glob` tool call; the tool result was read back from the follow-up model request body, so the assertion observes the real tool output rather than a harness-side reconstruction. A `rg` shim on `PATH` recorded every invocation and delegated to the vendored binary, with `tools.useBuiltinRipgrep: false` selecting it.
+
+| Assertion                                          | Result               |
+| -------------------------------------------------- | -------------------- |
+| Native arm CLI exit code 0                         | PASS                 |
+| JS arm (`tools.useRipgrep: false`) CLI exit code 0 | PASS                 |
+| Native arm really spawned `rg --files`             | PASS (1 invocation)  |
+| JS arm never spawned `rg --files`                  | PASS (0 invocations) |
+| Native file set equals the expected 87-file set    | PASS                 |
+| JS file set equals the expected 87-file set        | PASS                 |
+| Native and JS file sets identical                  | PASS                 |
+
+Recorded native argv: `--files --hidden --null --no-messages --path-separator / --threads 4 --no-ignore-global --no-ignore-dot --glob=!.git --glob=!.git/** --ignore-file <root>/.qwenignore -- .`
+
+### 2. Shared-process control-plane latency (the issue's central claim)
+
+A real HTTP server on a real `127.0.0.1` socket stood in for the daemon control plane while four repository-wide `**/*.ts` `GlobTool` calls ran in the same process against `qwen-code`. A real HTTP client polled the endpoint every 10 ms. Each arm ran in its own process so a destroyed JS `globStream` could not perturb the other arm. This run was measured under concurrent machine load, so absolute numbers are higher than the quiet benchmark above; both arms saw the same host.
+
+| Metric                  | JS `globStream` | Native `rg` | Improvement |
+| ----------------------- | --------------: | ----------: | ----------: |
+| Control-plane p50       |        640.2 ms |      2.5 ms |        256x |
+| Control-plane p95 / max |      2,013.7 ms |     42.3 ms |       47.6x |
+| Event-loop max stall    |      1,629.5 ms |     38.7 ms |       42.1x |
+| Event-loop p99          |      1,629.5 ms |     19.9 ms |       81.9x |
+| Collected matches       |           1,000 |       1,000 |   identical |
+
+### 3. Guard pinning after this round
+
+Five previously unpinned guards now have isolated fixtures, each killed by exactly its own named test (1 failed / 117 passed per row), with a deliberately invalid `rg` flag as the positive control (20 failed):
+
+| Guard                                         | Witness                                                                           |
+| --------------------------------------------- | --------------------------------------------------------------------------------- |
+| `--glob=!.git` / `!.git/**` (git-root branch) | `never lists .git internals on the git-root branch`                               |
+| `--no-ignore-global`                          | `ignores the host global git excludes file`                                       |
+| `--no-ignore` on the non-git branch           | `does not apply .ignore in a non-git directory`                                   |
+| `--no-ignore` for external search dirs        | `does not apply an external search directory own gitignore`                       |
+| `--max-depth` (walk-bound optimization)       | `bounds the ripgrep walk for fixed-depth patterns and leaves globstars unbounded` |
+
+The teardown `error` listener remains unpinned: it guards a race that 170 early-destroy and stress runs could not reproduce, so no deterministic fixture exists for it.
+
+### 4. Adversarial ignore-precedence sweep
+
+Ten adversarial cells crossed `.gitignore` negation with directory-only `.qwenignore` / `.agentignore` rules, deeper `.gitignore` re-inclusion inside a qwen-ignored directory, a search root that is itself qwen-ignored, trailing-slash patterns, bare `**`, and `entryLimit = 0`. All ten returned identical native and JS sets (0 divergences).

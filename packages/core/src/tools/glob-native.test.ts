@@ -29,6 +29,25 @@ vi.mock('../utils/ripgrepUtils.js', async (importOriginal) => {
   };
 });
 
+const { spawnArgv } = vi.hoisted(() => ({ spawnArgv: [] as string[][] }));
+
+// Record the argv of every real ripgrep spawn and delegate unchanged, so the
+// walk-bound optimization can be pinned without stubbing the walk itself.
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...actual,
+    spawn: (
+      command: string,
+      args: readonly string[],
+      options: Parameters<typeof actual.spawn>[2],
+    ) => {
+      spawnArgv.push([...args]);
+      return actual.spawn(command, args, options);
+    },
+  };
+});
+
 const DEFAULT_FILTERING: FileFilteringOptions = {
   respectGitIgnore: true,
   respectQwenIgnore: true,
@@ -469,6 +488,153 @@ describe('searchGlobDirectoryNative', () => {
     );
     expect(res).not.toBeNull();
     expect(sortedPaths(res!.entries)).toEqual([file]);
+  });
+
+  // ripgrep applies `.ignore` even outside a git repository, so this fixture —
+  // not the `.gitignore` one above — is what pins `--no-ignore` on that branch.
+  it('does not apply .ignore in a non-git directory', async () => {
+    const plain = path.join(tmpDir, 'non-git-dot-ignore');
+    await put(plain, '.ignore', 'drop.ts\n');
+    const dropped = await put(plain, 'drop.ts');
+    const kept = await put(plain, 'keep.ts');
+
+    const opts: GlobDirectorySearch = {
+      searchDir: plain,
+      pattern: '*.ts',
+      entryLimit: 1000,
+      projectRoot: plain,
+      fileFilteringOptions: DEFAULT_FILTERING,
+    };
+    const fds = new FileDiscoveryService(plain);
+    const signal = new AbortController().signal;
+    const native = await searchGlobDirectoryNative(opts, fds, signal);
+    const js = await searchGlobDirectory(opts, fds, signal);
+
+    expect(native).not.toBeNull();
+    expect(sortedPaths(native!.entries)).toEqual([dropped, kept].sort());
+    expect(sortedPaths(native!.entries)).toEqual(sortedPaths(js.entries));
+  });
+
+  it('never lists .git internals on the git-root branch', async () => {
+    const gitHead = await put(repoDir, '.git/HEAD', 'ref: refs/heads/main\n');
+    await put(repoDir, '.git/info/exclude', '*.excluded\n');
+    const visible = await put(repoDir, 'visible.ts');
+
+    const native = await searchGlobDirectoryNative(
+      makeSearch({ pattern: '**/*' }),
+      new FileDiscoveryService(repoDir),
+      new AbortController().signal,
+    );
+
+    expect(native).not.toBeNull();
+    expect(sortedPaths(native!.entries)).toContain(visible);
+    expect(sortedPaths(native!.entries)).not.toContain(gitHead);
+    expect(
+      native!.entries.some((entry) =>
+        entry.fullpath().includes(`${path.sep}.git${path.sep}`),
+      ),
+    ).toBe(false);
+  });
+
+  it('ignores the host global git excludes file', async () => {
+    const globalConfigHome = path.join(tmpDir, 'global-config-home');
+    await put(globalConfigHome, 'git/ignore', 'global-drop.ts\n');
+    const dropped = await put(repoDir, 'global-drop.ts');
+    const kept = await put(repoDir, 'keep.ts');
+
+    const previousXdg = process.env['XDG_CONFIG_HOME'];
+    process.env['XDG_CONFIG_HOME'] = globalConfigHome;
+    try {
+      const opts = makeSearch({ pattern: '*.ts' });
+      const fds = new FileDiscoveryService(repoDir);
+      const signal = new AbortController().signal;
+      const native = await searchGlobDirectoryNative(opts, fds, signal);
+      const js = await searchGlobDirectory(opts, fds, signal);
+
+      expect(native).not.toBeNull();
+      expect(sortedPaths(native!.entries)).toEqual([dropped, kept].sort());
+      expect(sortedPaths(native!.entries)).toEqual(sortedPaths(js.entries));
+    } finally {
+      if (previousXdg === undefined) {
+        delete process.env['XDG_CONFIG_HOME'];
+      } else {
+        process.env['XDG_CONFIG_HOME'] = previousXdg;
+      }
+    }
+  });
+
+  it('does not apply an external search directory own gitignore', async () => {
+    const external = path.join(tmpDir, 'external-repo');
+    await fs.mkdir(path.join(external, '.git'), { recursive: true });
+    await put(external, '.gitignore', '*.ts\n!keep.ts\n');
+    const files = [await put(external, 'keep.ts')];
+    for (let i = 0; i < 4; i++) {
+      files.push(await put(external, `f${i}.ts`));
+    }
+
+    const opts: GlobDirectorySearch = {
+      searchDir: external,
+      pattern: '*.ts',
+      entryLimit: 1000,
+      projectRoot: repoDir,
+      fileFilteringOptions: DEFAULT_FILTERING,
+    };
+    const fds = new FileDiscoveryService(repoDir);
+    const signal = new AbortController().signal;
+    const native = await searchGlobDirectoryNative(opts, fds, signal);
+    const js = await searchGlobDirectory(opts, fds, signal);
+
+    expect(native).not.toBeNull();
+    expect(sortedPaths(native!.entries)).toEqual(files.sort());
+    expect(sortedPaths(native!.entries)).toEqual(sortedPaths(js.entries));
+  });
+
+  // `--max-depth` is a walk-bound optimization: Minimatch decides correctness,
+  // so removing it changes no result set. Pin the argv that carries it.
+  it('bounds the ripgrep walk for fixed-depth patterns and leaves globstars unbounded', async () => {
+    await put(repoDir, 'root.json');
+    await put(repoDir, 'sub/deep/nested.json');
+    const fds = new FileDiscoveryService(repoDir);
+    const signal = new AbortController().signal;
+
+    spawnArgv.length = 0;
+    await searchGlobDirectoryNative(
+      makeSearch({ pattern: '*.json' }),
+      fds,
+      signal,
+    );
+    const depthIndex = spawnArgv[0].indexOf('--max-depth');
+    expect(depthIndex).toBeGreaterThan(-1);
+    expect(spawnArgv[0][depthIndex + 1]).toBe('1');
+
+    spawnArgv.length = 0;
+    await searchGlobDirectoryNative(
+      makeSearch({ pattern: '**/*.json' }),
+      fds,
+      signal,
+    );
+    expect(spawnArgv[0]).not.toContain('--max-depth');
+  });
+
+  // `ignore@7` reads `[!a]` as a class containing `!` and `a`, inverting the
+  // rule; ripgrep and git read it as a negated class. The native walk follows
+  // git, so this is a declared divergence from the JS reference, not parity.
+  it('follows git for negated character classes in ignore files', async () => {
+    await put(repoDir, '.gitignore', '[!a]x.ts\n');
+    const kept = await put(repoDir, 'ax.ts');
+    const droppedB = await put(repoDir, 'bx.ts');
+    const droppedC = await put(repoDir, 'cx.ts');
+
+    const opts = makeSearch({ pattern: '*.ts' });
+    const fds = new FileDiscoveryService(repoDir);
+    const signal = new AbortController().signal;
+    const native = await searchGlobDirectoryNative(opts, fds, signal);
+    const js = await searchGlobDirectory(opts, fds, signal);
+
+    expect(native).not.toBeNull();
+    expect(sortedPaths(native!.entries)).toEqual([kept]);
+    // The JS reference keeps exactly the files git ignores.
+    expect(sortedPaths(js.entries)).toEqual([droppedB, droppedC].sort());
   });
 
   it('includes gitignored files and .git entries when respectGitIgnore is false while still enforcing .qwenignore', async () => {

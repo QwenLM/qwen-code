@@ -19,7 +19,7 @@
 ## 目标
 
 1. 复用项目已随包分发的 Rust `ripgrep` 二进制（`rg --files`）为默认 core `GlobTool` 引入原生文件遍历与 `.gitignore` 剪枝快路径，将全仓查询延迟降低 **~15x–30x**，并将主线程事件循环最大卡顿从数百毫秒降至个位数毫秒级。
-2. 保持与 `glob@14`（`globStream`）及 `FileDiscoveryService` 的精确行为一致：包括匹配语法（`nocase`、`dot`、花括号展开、字面特殊字符转义、前导 `#`/`!`）、`.gitignore`（根锚定规则、嵌套 `.gitignore`、否定反排除、`.git/info/exclude`、非 git 目录、外部搜索目录）、`.qwenignore` / 自定义忽略文件、`mtimeMs` 排序、`AbortSignal` 取消和 `MAX_GLOB_COLLECTED_ENTRIES` 截断。
+2. 在列举的形态上保持与 `glob@14`（`globStream`）及 `FileDiscoveryService` 的行为一致：匹配语法（`nocase`、`dot`、花括号展开、字面特殊字符转义、前导 `#`/`!`）、`.gitignore`（根锚定规则、嵌套 `.gitignore`、否定反排除、`.git/info/exclude`、非 git 目录、外部搜索目录）、`.qwenignore` / 自定义忽略文件、`mtimeMs` 排序、`AbortSignal` 取消，以及 `MAX_GLOB_COLLECTED_ENTRIES` 的边界与 `hitLimit` 标志。一致性仅限这些形态，不声称对任意输入逐位等价；已声明的分歧列在「约束与风险」中。
 3. 当 `tools.useRipgrep` 关闭、`rg` 不可用或运行时异常，以及命中 `rg --files` 无法精确覆盖的边缘场景时，透明回退到现有 JavaScript `globStream`（或 Worker 隔离）实现。
 
 ## 非目标
@@ -82,6 +82,8 @@
 - **非 `containmentRoot` 通配遍历中的符号链接条目：** 与 `RipGrepTool`（`grep_search`）及 `packages/harness` `glob` 行为一致，不带 `--follow` 的 `rg --files` 既不进入符号链接目录，也不会在通配遍历中输出符号链接条目本身。字面符号链接（如 `pattern = 'link.ts'`）、符号链接搜索根目录以及字面符号链接目录前缀（如 `pattern = 'peek/*.ts'`）会被检测并自动回退到 JS `globStream`。
 - **Managed Sessions（`containmentRoot` + `executionTimeoutMs`）：** 维持现有 `glob-search-worker` + JS `globStream` 路径，以保留外指软链可见性与 Worker 强隔离契约。后续若 `#19608` 阶段二的常驻原生助手提供“列出软链但不跟随目录软链”的遍历操作，可平滑扩展覆盖该路径。
 - **根级单层模式（`*.json`）：** 相比进程内 JS 多出约 7 ms 的子进程启动固定开销（约 11.6 ms vs 约 4.7 ms），但绝对耗时很低且主线程阻塞更小（1.4 ms vs 2.5 ms）。
+- **忽略文件中的否定字符类（已声明分歧）：** 对 `[!a]x.ts`、`[^a]x.ts` 这类 `.gitignore` 规则，`rg` 与 `git` 按否定字符类解释，而 `GitIgnoreParser` 使用的 `ignore@7` 把 `[!a]` 读成包含 `!` 和 `a` 的字符类，语义正好相反。原生路径跟随 git——配 `[!a]x.ts` 时保留 `ax.ts`、丢弃 `bx.ts`/`cx.ts`，JS 参考实现则相反。对齐 `GitIgnoreParser` 会改变全仓既有行为，超出本次范围；已用测试把原生臂钉在 git 语义上并记录 JS 侧差异。本仓库已跟踪的忽略文件中没有使用否定字符类。
+- **命中上限时的子集一致性：** 当匹配数超过 `MAX_GLOB_COLLECTED_ENTRIES` 时，两臂返回的子集都不确定（`rg` 并行 worker；JS 遍历本身也不稳定）。一致性契约覆盖收集条数、`hitLimit` 标志与截断提示，不覆盖跨臂或跨轮的相同子集。
 
 ## 验证计划与验收标准
 
@@ -108,3 +110,53 @@
 | `packages/core/src/**/*.ts` | `native->js` |                 240.4 ms |          130.4 ms |              54.8 ms |                7.3 ms |   4.4x |          17.9x |  2,264 / 2,264 EXACT  |
 | `*.json`                    | `js->native` |                   4.7 ms |            2.5 ms |              11.6 ms |                1.4 ms |   0.4x |           1.8x |      4 / 4 EXACT      |
 | `**/*.tsx`                  | —            |                        — |                 — |                    — |                     — |      — |              — |  1,869 / 1,869 EXACT  |
+
+## 真实环境验证（2026-12-10，合并 `main` 之后）
+
+在 Linux x64 上对合并后的树跑了两套独立的真实环境夹具，均不使用 mock 文件系统、mock ripgrep 或桩化的工具注册表。
+
+### 1. 已打包 CLI 端到端（`dist/cli.js`）
+
+用真实 `git init` 的夹具仓库（87 个匹配的 `.ts` 文件加若干被忽略文件，根 `.gitignore` 含 `build/**` 与 `!build/keep.ts`、一个 `.qwenignore`、以及嵌套的 `sub/.gitignore`），由**已打包的 CLI 二进制**以 headless 模式（`--approval-mode yolo -o json`）执行搜索。只有模型被脚本化——通过仓库自带的 `integration-tests/fake-openai-server.ts` 发出一次 `glob` 工具调用；工具结果从后续模型请求体中读回，因此断言观察的是真实工具输出，而非夹具侧的重构结果。`PATH` 上的 `rg` shim 记录每次调用并转发给内置二进制，配合 `tools.useBuiltinRipgrep: false` 选中它。
+
+| 断言                                           | 结果         |
+| ---------------------------------------------- | ------------ |
+| 原生臂 CLI 退出码 0                            | PASS         |
+| JS 臂（`tools.useRipgrep: false`）CLI 退出码 0 | PASS         |
+| 原生臂确实派生了 `rg --files`                  | PASS（1 次） |
+| JS 臂从未派生 `rg --files`                     | PASS（0 次） |
+| 原生文件集合等于预期的 87 文件集合             | PASS         |
+| JS 文件集合等于预期的 87 文件集合              | PASS         |
+| 原生与 JS 文件集合完全一致                     | PASS         |
+
+记录到的原生 argv：`--files --hidden --null --no-messages --path-separator / --threads 4 --no-ignore-global --no-ignore-dot --glob=!.git --glob=!.git/** --ignore-file <root>/.qwenignore -- .`
+
+### 2. 共享进程内的控制面延迟（issue 的核心主张）
+
+用真实 `127.0.0.1` socket 上的真实 HTTP 服务器模拟 daemon 控制面，同时在同一进程内对 `qwen-code` 执行四次全仓 `**/*.ts` 的 `GlobTool` 调用，真实 HTTP 客户端每 10 ms 轮询一次。两臂各自独立进程，避免被销毁的 JS `globStream` 干扰另一臂。本轮是在机器有并发负载时测得，绝对数值高于上面的安静基准；两臂面对同一台宿主。
+
+| 指标             | JS `globStream` | 原生 `rg` |  改善 |
+| ---------------- | --------------: | --------: | ----: |
+| 控制面 p50       |        640.2 ms |    2.5 ms |  256x |
+| 控制面 p95 / max |      2,013.7 ms |   42.3 ms | 47.6x |
+| 事件循环最大阻塞 |      1,629.5 ms |   38.7 ms | 42.1x |
+| 事件循环 p99     |      1,629.5 ms |   19.9 ms | 81.9x |
+| 收集条数         |           1,000 |     1,000 |  一致 |
+
+### 3. 本轮之后的守卫钉住情况
+
+五条此前未被钉住的守卫现在各有隔离夹具，且每条都恰好被自己的具名用例击杀（每行 1 failed / 117 passed），并以一个刻意非法的 `rg` 参数作为正对照（20 failed）：
+
+| 守卫                                      | 见证用例                                                                          |
+| ----------------------------------------- | --------------------------------------------------------------------------------- |
+| `--glob=!.git` / `!.git/**`（git 根分支） | `never lists .git internals on the git-root branch`                               |
+| `--no-ignore-global`                      | `ignores the host global git excludes file`                                       |
+| 非 git 分支的 `--no-ignore`               | `does not apply .ignore in a non-git directory`                                   |
+| 外部搜索目录的 `--no-ignore`              | `does not apply an external search directory own gitignore`                       |
+| `--max-depth`（遍历范围优化）             | `bounds the ripgrep walk for fixed-depth patterns and leaves globstars unbounded` |
+
+销毁路径的 `error` 监听器仍未被钉住：它防的是 170 次早停与压力运行都无法复现的竞态，因此不存在确定性夹具。
+
+### 4. 忽略规则优先级对抗扫描
+
+十个对抗格交叉了 `.gitignore` 否定规则与目录级 `.qwenignore` / `.agentignore` 规则、被 qwen 忽略目录内更深层 `.gitignore` 的反排除、搜索根本身被 qwen 忽略、结尾斜杠模式、裸 `**` 以及 `entryLimit = 0`。十格的原生与 JS 集合全部一致（0 分歧）。
