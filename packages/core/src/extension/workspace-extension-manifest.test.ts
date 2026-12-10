@@ -1966,7 +1966,7 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect((await mgr.getExtensionStoreSnapshot()).extensions).toEqual({});
   });
 
-  it('does not re-prompt or write a host-local workspace override on reinstall when declared defaults already supply the setting', async () => {
+  it('does not re-prompt a declared default on reinstall but still prompts for an unsupplied setting', async () => {
     const { sourcesDir, wsMain, makeManager } = await setupHarness();
     const srcV1 = path.join(sourcesDir, 'prompt-ext-v1');
     const srcV2 = path.join(sourcesDir, 'prompt-ext-v2');
@@ -1985,6 +1985,12 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
               name: 'Base URL',
               description: 'API base',
               envVar: 'API_BASE_URL',
+              sensitive: false,
+            },
+            {
+              name: 'Mode',
+              description: 'Runtime mode',
+              envVar: 'MODE',
               sensitive: false,
             },
           ],
@@ -2020,7 +2026,10 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       },
     );
 
-    expect(requestSetting).not.toHaveBeenCalled();
+    expect(requestSetting).toHaveBeenCalledTimes(1);
+    expect(requestSetting).toHaveBeenCalledWith(
+      expect.objectContaining({ envVar: 'MODE' }),
+    );
     expect(
       readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['prompt-ext']
         ?.settings,
@@ -2032,5 +2041,6 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       mgr.getExtensionSettingsPathOptions(v2),
     );
     expect(workspaceOnly['API_BASE_URL']).toBeUndefined();
+    expect(workspaceOnly['MODE']).toBe('prompted-override');
   });
 });
