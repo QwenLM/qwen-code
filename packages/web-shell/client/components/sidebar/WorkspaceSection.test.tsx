@@ -156,6 +156,8 @@ function renderSection(
     renderSessions: boolean;
     excludePinned: boolean;
     limitSessions: boolean;
+    activeSessionId: string;
+    isSessionUnread: (session: DaemonSessionSummary) => boolean;
     editingSessionId: string;
     searchQuery: string;
     gitBranchWanted: boolean;
@@ -202,6 +204,8 @@ function renderSection(
             sessionLiveStateEnabled={overrides.sessionLiveStateEnabled}
             excludePinned={overrides.excludePinned}
             limitSessions={overrides.limitSessions}
+            activeSessionId={overrides.activeSessionId}
+            isSessionUnread={overrides.isSessionUnread}
             editingSessionId={overrides.editingSessionId}
             searchQuery={overrides.searchQuery}
             sourceType={overrides.sourceType}
@@ -3349,6 +3353,81 @@ describe('WorkspaceSection session tree', () => {
     expect(rows()).toHaveLength(15);
     expect(container.querySelector('[data-session-id="s-13"]')).not.toBeNull();
     expect(expandButton()).toBeDefined();
+  });
+
+  it('reveals children of the 5th root without clipping and counts Show more by remaining roots', async () => {
+    const roots = Array.from({ length: 4 }, (_, index) => ({
+      sessionId: `r-${index}`,
+      displayName: `Root ${index}`,
+      sourceType: 'default',
+      updatedAt: `2026-01-1${index}T00:00:00.000Z`,
+    })) as DaemonSessionSummary[];
+    const fifthParent = {
+      sessionId: 'r-4',
+      displayName: 'Fifth Parent',
+      sourceType: 'default',
+      updatedAt: '2026-01-05T00:00:00.000Z',
+    } as DaemonSessionSummary;
+    const fifthChildren = [
+      {
+        sessionId: 'c-4a',
+        displayName: 'Fifth Child A',
+        parentSessionId: 'r-4',
+        sourceType: 'default',
+        updatedAt: '2026-01-06T00:00:00.000Z',
+      },
+      {
+        sessionId: 'c-4b',
+        displayName: 'Fifth Child B',
+        parentSessionId: 'r-4',
+        sourceType: 'default',
+        updatedAt: '2026-01-07T00:00:00.000Z',
+      },
+    ] as DaemonSessionSummary[];
+    const sixthRoot = {
+      sessionId: 'r-5',
+      displayName: 'Sixth Root',
+      sourceType: 'default',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    } as DaemonSessionSummary;
+
+    renderSection({
+      client: treeClient([...roots, fifthParent, ...fifthChildren, sixthRoot]),
+      expanded: true,
+      sourceType: 'default',
+      renderSession: treeRow,
+    });
+    await flush();
+
+    expect(container.textContent).toContain('Show 1 more');
+    await act(async () => {
+      container
+        .querySelector<HTMLElement>('[aria-label="toggle r-4"]')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+
+    expect(container.textContent).toContain('Fifth Child A');
+    expect(container.textContent).toContain('Fifth Child B');
+    expect(container.textContent).toContain('Show 1 more');
+    expect(container.textContent).not.toContain('Sixth Root');
+  });
+
+  it('auto-expands the active child parent in a secondary workspace', async () => {
+    renderSection({
+      client: treeClient([parent, child]),
+      expanded: true,
+      sourceType: 'default',
+      activeSessionId: 'child',
+      renderSession: treeRow,
+    });
+    await flush();
+
+    expect(container.textContent).toContain('Derived session');
+    expect(
+      container
+        .querySelector('[data-session-id="child"]')
+        ?.getAttribute('data-tree-depth'),
+    ).toBe('1');
   });
 });
 

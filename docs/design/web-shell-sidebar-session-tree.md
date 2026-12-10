@@ -170,3 +170,88 @@ rows. The E2E plan and results live under `.qwen/e2e-tests/`.
 
 None blocking. A later change could replace the page-scoped children count with
 an exact count if the daemon ever exposes a child total per summary.
+
+## Follow-up: visual hierarchy, root-based preview, collapsed status rollup, and parent navigation
+
+### Gaps observed after initial landing
+
+1. **Flat-looking expanded rows.** Both parent and child rows shared a single
+   `.sessionTreeRow` rule (`padding-inline-start: 40px`) with no depth-1 CSS
+   indentation, guide rail, or status-slot shift. Expanded children aligned
+   flush with their parent and with any adjacent parent below them.
+2. **Preview clipping swallowed expanded children.** Flat lists and
+   `SessionGroupSection` sliced rendered rows against
+   `SIDEBAR_SESSION_PREVIEW_LIMIT` (5). Expanding a parent in the 5th slot
+   flipped its chevron while clipping every revealed child out of view; group
+   header counts also jumped when toggling a parent.
+3. **Hidden collapsed counts and child attention states.** The child count lived
+   only in `title`/`aria-label` (invisible on touch), collapsed parents hid
+   child approval/input/error/running/unread states, and the Activity bell
+   excluded all unpinned child sessions even when blocked on approval, input,
+   or a turn error.
+4. **Lost orientation when viewing a child session.** Opening a child session
+   via link, composer chip, or URL did not auto-expand its parent in the
+   sidebar, and neither `ChatContextHeader` nor `SessionDetailsTooltip` /
+   `SessionActionSheet` surfaced a back-to-parent link.
+5. **Undersized touch target for the chevron.** `.sessionTreeToggle` stayed at
+   `14px × 14px` under coarse pointers / mobile drawers while neighboring row
+   actions were enlarged to `36px × 36px`.
+
+### Follow-up design
+
+- **Distinct depth-1 presentation.** Give `[data-session-tree-depth='1']` an
+  extra logical indent (`padding-inline-start`), a subtle vertical guide rail
+  aligned to the parent chevron center (trimmed on the last child via
+  `data-session-tree-last-child='true'`), a shifted `.sessionStatusSlot`, and a
+  slightly softer resting text tone that restores on hover/active. All spacing
+  uses CSS logical properties for RTL parity.
+- **Root-based preview slicing and group counts.** Add pure helpers in
+  `sessionTree.ts` (`countSessionTreeRoots`, `sliceSessionTreeRows`,
+  `findSessionTreeRootIndex`) so `SIDEBAR_SESSION_PREVIEW_LIMIT`, "Show more",
+  editing-row reveal bounds, selection-all visible sets, and group header counts
+  all count top-level roots (`depth === 0`) while keeping every child attached
+  to an expanded visible root intact.
+- **Visible child count badge and collapsed state rollup.** Summarize each
+  parent's direct children in `sessionTree.ts` (`approval` > `input` > `error`
+  > `running` > `unread` > `null`). Render a compact count badge on the parent
+  > row; when collapsed and a child carries an actionable/active/unread state,
+  > highlight the badge with a status dot and append the status to the toggle's
+  > accessible label and tooltip. In `activity-model.ts`, let unpinned child
+  > sessions that require intervention (`isWaitingForPermission`,
+  > `isWaitingForUserQuestion`, or `hasTurnError`) pass `isActivityEligible`
+  > while keeping idle/running/unread children filtered as before.
+- **Auto-expand active child's parent without polluting storage.** Accept
+  `activeSessionId` in `useSessionTree`: when the active session is a child
+  whose parent is present in the list, temporarily expand that parent without
+  writing to `localStorage`; if the user explicitly collapses it while staying
+  on the same child, honor the collapse until `activeSessionId` changes.
+- **Touch-friendly toggle target.** Under `@media (pointer: coarse)` and
+  `.sidebar.mobileOpen`, enlarge `.sessionTreeToggle` to a comfortable touch
+  hit area while preserving the narrow-drawer `top: 12px` contract pinned by
+  `WebShellSidebar.css.test.ts`.
+- **In-chat back-to-parent breadcrumb and details lineage.** Add an optional
+  `parentSession` breadcrumb button to `ChatContextHeader` (resolved from
+  `currentSessionSummary.parentSessionId` and `peekSessionCatalogSummary`,
+  supporting cross-workspace cached lookups) and surface parent/child lineage
+  in `SessionDetailsContent` (shared by desktop `SessionDetailsTooltip` and
+  mobile `SessionActionSheet`).
+
+### Additional acceptance criteria
+
+- Depth-1 child rows visibly indent beyond their parent with a guide rail and
+  shifted status slot in both LTR and RTL.
+- Expanding a parent at the 5th preview slot reveals all of its children
+  immediately, and group header counts remain stable on toggle.
+- A collapsed parent displays a visible child count badge; when a child needs
+  approval, input, hits an error, runs, or has unread completion, the collapsed
+  parent badge and accessible label reflect the highest-priority child state.
+- Unpinned child sessions waiting for approval/input or hitting a turn error
+  appear in Activity attention, while idle/active/unread unpinned children stay
+  excluded.
+- Viewing a child session auto-expands its parent in the sidebar without
+  persisting the auto-expansion, and manual collapse still works.
+- Viewing a child session shows a clickable parent breadcrumb in
+  `ChatContextHeader` (and lineage info in session details/action sheet) that
+  navigates back to the parent session.
+- Touch drawers give `.sessionTreeToggle` an enlarged hit target without
+  overlapping the status slot or session title.

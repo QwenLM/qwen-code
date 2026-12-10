@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import {
   CalendarClockIcon,
+  CornerUpLeftIcon,
   FolderClosedIcon,
   GaugeIcon,
   LayoutListIcon,
@@ -19,8 +20,15 @@ import {
   TooltipTrigger,
 } from './ui/tooltip';
 
+export interface ChatContextHeaderParentSession {
+  label: string;
+  onOpen: () => void;
+}
+
 interface ChatContextHeaderProps {
   content: ReactNode;
+  /** Parent session breadcrumb for derived child sessions; hidden when omitted. */
+  parentSession?: ChatContextHeaderParentSession;
   /** Names where the chat runs, beside the actions; hidden when omitted. */
   location?: ReactNode;
   /**
@@ -75,6 +83,7 @@ interface ChatContextHeaderProps {
 
 export function ChatContextHeader({
   content,
+  parentSession,
   location,
   workspaceName,
   workspacePath,
@@ -163,7 +172,38 @@ export function ChatContextHeader({
           </Tooltip>
         </TooltipProvider>
       )}
-      <div className={styles.content}>{content}</div>
+      <div className={styles.content}>
+        {parentSession && content ? (
+          <div className={styles.titleLine}>
+            <button
+              type="button"
+              className={styles.parentBreadcrumb}
+              data-testid="chat-header-parent-session"
+              aria-label={t('chatHeader.backToParentSession', {
+                name: parentSession.label,
+              })}
+              title={t('chatHeader.backToParentSession', {
+                name: parentSession.label,
+              })}
+              onClick={parentSession.onOpen}
+            >
+              <CornerUpLeftIcon
+                className="rtl:-scale-x-100"
+                aria-hidden="true"
+              />
+              <span className={styles.parentBreadcrumbLabel}>
+                {parentSession.label}
+              </span>
+            </button>
+            <span className={styles.breadcrumbSeparator} aria-hidden="true">
+              /
+            </span>
+            <span className={styles.titleText}>{content}</span>
+          </div>
+        ) : (
+          content
+        )}
+      </div>
       {location && (
         <div className="me-2 flex min-w-0 max-w-[40%] shrink items-center">
           {location}

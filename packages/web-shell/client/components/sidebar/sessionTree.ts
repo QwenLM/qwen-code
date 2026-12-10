@@ -5,16 +5,39 @@
  */
 
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { hasLiveWork } from '../../session-catalog/session-live-work';
 
 const STORAGE_PREFIX = 'qwen.web-shell.sidebar.session-tree-expanded:';
+
+export type SessionTreeChildStatus =
+  | 'approval'
+  | 'input'
+  | 'error'
+  | 'running'
+  | 'unread'
+  | null;
+
+const CHILD_STATUS_RANK: Record<
+  Exclude<SessionTreeChildStatus, null>,
+  number
+> = {
+  approval: 0,
+  input: 1,
+  error: 2,
+  running: 3,
+  unread: 4,
+};
 
 export interface SessionTreeOptions {
   expandedParentIds?: ReadonlySet<string>;
   /**
-   * Parent ids rendered expanded regardless of the stored toggle. A search
-   * uses this so a matched child is never hidden behind a collapsed parent.
+   * Parent ids rendered expanded regardless of the stored toggle. A search or
+   * an active child session uses this so the target row is never hidden behind
+   * a collapsed parent.
    */
   forceExpandedParentIds?: ReadonlySet<string>;
+  /** Reports whether a child session has an unread completed turn. */
+  isSessionUnread?: (session: DaemonSessionSummary) => boolean;
 }
 
 export interface SessionTreeRow {
@@ -22,14 +45,41 @@ export interface SessionTreeRow {
   depth: 0 | 1;
   childCount: number;
   expanded: boolean;
+  isLastChild: boolean;
+  childStatus: SessionTreeChildStatus;
 }
 
-/** Tree state a session row needs to render its chevron and indentation. */
+/** Tree state a session row needs to render its chevron, badge, and indent. */
 export interface SessionTreeRenderOptions {
   depth: 0 | 1;
   childCount: number;
   expanded: boolean;
+  isLastChild: boolean;
+  childStatus: SessionTreeChildStatus;
   onToggle: () => void;
+}
+
+export function summarizeSessionTreeChildStatus(
+  children: readonly DaemonSessionSummary[],
+  isSessionUnread?: (session: DaemonSessionSummary) => boolean,
+): SessionTreeChildStatus {
+  let best: Exclude<SessionTreeChildStatus, null> | null = null;
+  for (const child of children) {
+    let status: Exclude<SessionTreeChildStatus, null> | null = null;
+    if (child.isWaitingForPermission) status = 'approval';
+    else if (child.isWaitingForUserQuestion) status = 'input';
+    else if (child.hasTurnError) status = 'error';
+    else if (hasLiveWork(child)) status = 'running';
+    else if (isSessionUnread?.(child)) status = 'unread';
+    if (
+      status !== null &&
+      (best === null || CHILD_STATUS_RANK[status] < CHILD_STATUS_RANK[best])
+    ) {
+      best = status;
+      if (best === 'approval') return best;
+    }
+  }
+  return best;
 }
 
 /**
@@ -45,6 +95,7 @@ export function buildSessionTree(
 ): SessionTreeRow[] {
   const expandedParentIds = options.expandedParentIds;
   const forceExpandedParentIds = options.forceExpandedParentIds;
+  const isSessionUnread = options.isSessionUnread;
   const rootIds = new Set<string>();
   for (const session of sessions) {
     if (!session.parentSessionId) rootIds.add(session.sessionId);
@@ -67,15 +118,28 @@ export function buildSessionTree(
         children.length > 0 &&
         (expandedParentIds?.has(session.sessionId) === true ||
           forceExpandedParentIds?.has(session.sessionId) === true);
+      const childStatus =
+        children.length > 0
+          ? summarizeSessionTreeChildStatus(children, isSessionUnread)
+          : null;
       rows.push({
         session,
         depth: 0,
         childCount: children.length,
         expanded,
+        isLastChild: false,
+        childStatus,
       });
       if (!expanded) continue;
-      for (const child of children) {
-        rows.push({ session: child, depth: 1, childCount: 0, expanded: false });
+      for (let i = 0; i < children.length; i += 1) {
+        rows.push({
+          session: children[i]!,
+          depth: 1,
+          childCount: 0,
+          expanded: false,
+          isLastChild: i === children.length - 1,
+          childStatus: null,
+        });
       }
       continue;
     }
@@ -84,9 +148,63 @@ export function buildSessionTree(
     // the loaded page — the child keeps a flat row so it stays reachable: no
     // other sidebar list would show an unarchived child of an archived parent.
     if (rootIds.has(parentId)) continue;
-    rows.push({ session, depth: 0, childCount: 0, expanded: false });
+    rows.push({
+      session,
+      depth: 0,
+      childCount: 0,
+      expanded: false,
+      isLastChild: false,
+      childStatus: null,
+    });
   }
   return rows;
+}
+
+export function countSessionTreeRoots(rows: readonly SessionTreeRow[]): number {
+  let count = 0;
+  for (const row of rows) {
+    if (row.depth === 0) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Slices a tree sequence by top-level root budget so expanding a visible parent
+ * reveals its children instead of clipping them at the preview limit.
+ */
+export function sliceSessionTreeRows(
+  rows: readonly SessionTreeRow[],
+  rootLimit: number,
+): SessionTreeRow[] {
+  if (rootLimit <= 0) return [];
+  const sliced: SessionTreeRow[] = [];
+  let roots = 0;
+  for (const row of rows) {
+    if (row.depth === 0) {
+      if (roots >= rootLimit) break;
+      roots += 1;
+      sliced.push(row);
+    } else if (roots > 0) {
+      sliced.push(row);
+    }
+  }
+  return sliced;
+}
+
+/**
+ * Returns the 0-based root index that owns the first matching row (its own
+ * root index for depth 0, or its parent's root index for depth 1), or -1.
+ */
+export function findSessionTreeRootIndex(
+  rows: readonly SessionTreeRow[],
+  predicate: (session: DaemonSessionSummary) => boolean,
+): number {
+  let rootIndex = -1;
+  for (const row of rows) {
+    if (row.depth === 0) rootIndex += 1;
+    if (predicate(row.session)) return rootIndex;
+  }
+  return -1;
 }
 
 export function readSessionTreeExpanded(storageId: string): Set<string> {

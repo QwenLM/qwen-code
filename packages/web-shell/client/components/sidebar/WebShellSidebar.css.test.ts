@@ -259,6 +259,30 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(reduceMedia).toMatch(
       /\.sessionDetailsStatusDot\s+\.sessionStatusDot\s*\{[^}]*animation:\s*none;/,
     );
+    expect(reduceMedia).toMatch(
+      /\.sessionTreeCountBadge\[data-child-status='running'\]\s+\.sessionTreeCountBadgeDot\s*\{[^}]*animation:\s*none;/,
+    );
+  });
+
+  it('indents depth-1 child rows with a vertical guide rail, shifted status slot, and enlarged touch toggle', () => {
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\s*\{[^}]*padding-inline-start:\s*52px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]::before\s*\{[^}]*inset-inline-start:\s*31px;[^}]*width:\s*1px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\[data-session-tree-last-child='true'\]::before\s*\{[^}]*inset-block-end:\s*6px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\s+\.sessionStatusSlot\s*\{[^}]*inset-inline-start:\s*34px;/,
+    );
+    expect(touchMedia).toMatch(
+      /\.sidebar:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\.sessionTreeRow\s+\.sessionTreeToggle\s*\{[^}]*width:\s*32px;[^}]*height:\s*36px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.mobileOpen:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\.sessionTreeRow\s+\.sessionTreeToggle\s*\{[^}]*width:\s*32px;[^}]*height:\s*36px;/,
+    );
   });
 });
 

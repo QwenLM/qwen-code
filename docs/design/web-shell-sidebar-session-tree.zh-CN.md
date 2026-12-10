@@ -127,3 +127,63 @@ task、隔离的定时任务派发）。每个派生会话都是一个完整的�
 ## 待决问题
 
 无阻塞项。若将来 daemon 在摘要中暴露子会话总数，可把「按页计数」升级为精确计数。
+
+## 后续增强：视觉层级、按根截断、折叠态状态聚合与父会话导航
+
+### 落地后暴露的缺口
+
+1. **展开后父子行视觉齐平。** 父行与子行共用同一条 `.sessionTreeRow` 规则
+   （`padding-inline-start: 40px`），没有针对 `depth = 1` 的额外缩进、引导线或状态点右移；
+   展开后子行标题与父行及相邻父行完全左对齐，难以辨识边界。
+2. **预览上限裁剪会吞掉刚展开的子会话。** 平铺列表与 `SessionGroupSection` 都在建树后
+   按渲染行数截断（`SIDEBAR_SESSION_PREVIEW_LIMIT = 5`）。排在第 5 位的父会话点击展开后
+   箭头翻转但子行被全部裁掉；展开父会话也会导致分组标题计数跳动。
+3. **折叠态计数不可见且子会话告警被隐藏。** 子会话数只放在 `title` / `aria-label` 里
+   （移动端不可见）；父行收起时不聚合子会话的审批/提问/错误/运行/未读状态；同时 Activity
+   铃铛默认排除所有未置顶子会话，即使子会话正卡在等待审批、提问或报错也不会提醒。
+4. **查看子会话时缺乏定位与返回路径。** 通过链接、输入框 Chip 或 URL 打开子会话时，侧栏
+   不会自动展开其父节点；`ChatContextHeader` 与 `SessionDetailsTooltip` /
+   `SessionActionSheet` 也都没有提供父会话信息或返回入口。
+5. **移动端展开箭头热区过小。** 在粗指针 / 移动端抽屉下，普通行操作按钮放大到了
+   `36px × 36px`，但 `.sessionTreeToggle` 仍停留在 `14px × 14px`，容易误触打开父会话。
+
+### 后续增强方案
+
+- **清晰的二级视觉层级。** 为 `[data-session-tree-depth='1']` 增加额外逻辑缩进
+  （`padding-inline-start`）、对齐父行箭头中心的细竖向引导线（末位子行通过
+  `data-session-tree-last-child='true'` 收口）、右移 `.sessionStatusSlot`，并在静止态略微
+  弱化子行字色（悬停/选中恢复高亮）。全部使用 CSS 逻辑属性以保证 RTL 镜像一致。
+- **按顶层会话（depth 0）截断与计数。** 在 `sessionTree.ts` 新增纯函数
+  `countSessionTreeRoots`、`sliceSessionTreeRows`、`findSessionTreeRootIndex`，让预览上限、
+  「显示更多」、重命名越界展开、多选可见集合以及分组标题计数统一按顶层会话计算，同时完整
+  保留已展开可见父行下的全部子行。
+- **可见子会话计数角标与折叠态状态冒泡。** 在 `sessionTree.ts` 汇总每个父行下直接子会话的
+  最高优先级状态（`approval` > `input` > `error` > `running` > `unread` > `null`）。
+  父行标题旁展示紧凑计数角标；收起且存在上述状态时高亮角标与状态圆点，并在展开按钮的
+  `aria-label` / `title` 中补充状态说明。在 `activity-model.ts` 中对需要人工介入或报错的
+  未置顶子会话（`isWaitingForPermission` / `isWaitingForUserQuestion` / `hasTurnError`）
+  放行，保持空闲/运行/未读子会话的既有过滤语义不变。
+- **自动展开当前子会话的父节点且不污染持久化偏好。** `useSessionTree` 接收可选
+  `activeSessionId`：当前会话为列表内某父行的子会话时临时展开该父行而不写入
+  `localStorage`；若用户停留在同一子会话时手动收起该父行，则尊重手动收起直到切换会话。
+- **扩大移动端触控热区。** 在 `@media (pointer: coarse)` 与 `.sidebar.mobileOpen` 下放大
+  `.sessionTreeToggle` 的触控区域，同时完整保留 `WebShellSidebar.css.test.ts` 锁定的窄抽屉
+  `top: 12px` 契约。
+- **会话页内返回父会话面包屑与详情族谱信息。** 在 `ChatContextHeader` 新增可选
+  `parentSession` 面包屑按钮（基于 `currentSessionSummary.parentSessionId` 与
+  `peekSessionCatalogSummary` 解析，支持跨工作区已缓存目录查找），并在桌面
+  `SessionDetailsTooltip` 与移动端 `SessionActionSheet` 共用的 `SessionDetailsContent` 中
+  展示父会话（可点击跳转）与子会话数量。
+
+### 补充验收标准
+
+- LTR 与 RTL 下，depth 1 子行相对父行有明确额外缩进、左侧引导线与右移后的状态点。
+- 第 5 个预览位的父会话点击展开后可立即看到全部子行，分组标题计数在展开/收起时保持稳定。
+- 父行展示可见的子会话计数角标；父行收起且子会话处于审批/提问/报错/运行/未读状态时，
+  角标样式与按钮无障碍标签反映最高优先级子会话状态。
+- 等待审批、等待输入或报错的未置顶子会话进入 Activity 提醒；空闲/运行/未读的未置顶子会话
+  维持原有过滤行为。
+- 打开子会话时侧栏自动展开其父节点且不写入持久展开存储，用户仍可手动收起。
+- 查看子会话时，`ChatContextHeader` 展示可点击的父会话面包屑（会话详情与移动端操作抽屉
+  同步展示父子信息），点击即可返回父会话。
+- 移动端抽屉中 `.sessionTreeToggle` 具备放大后的触控热区，且不与状态点或标题重叠。

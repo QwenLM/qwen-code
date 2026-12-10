@@ -3,13 +3,18 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
   buildSessionTree,
+  countSessionTreeRoots,
+  findSessionTreeRootIndex,
   readSessionTreeExpanded,
+  sliceSessionTreeRows,
+  summarizeSessionTreeChildStatus,
   writeSessionTreeExpanded,
 } from './sessionTree';
 
 function session(
   sessionId: string,
   parentSessionId?: string,
+  patch: Partial<DaemonSessionSummary> = {},
 ): DaemonSessionSummary {
   return {
     sessionId,
@@ -18,6 +23,7 @@ function session(
     updatedAt: '2026-01-01T00:00:00.000Z',
     displayName: sessionId,
     ...(parentSessionId ? { parentSessionId } : {}),
+    ...patch,
   };
 }
 
@@ -107,6 +113,106 @@ describe('buildSessionTree', () => {
     ]);
 
     expect(ids(rows)).toEqual(['middle:0', 'leaf:0']);
+  });
+
+  it('marks only the trailing child of each expanded parent with isLastChild', () => {
+    const rows = buildSessionTree(
+      [
+        session('parent'),
+        session('child-1', 'parent'),
+        session('child-2', 'parent'),
+        session('single-parent'),
+        session('single-child', 'single-parent'),
+      ],
+      { expandedParentIds: new Set(['parent', 'single-parent']) },
+    );
+
+    expect(rows.map((row) => [row.session.sessionId, row.isLastChild])).toEqual(
+      [
+        ['parent', false],
+        ['child-1', false],
+        ['child-2', true],
+        ['single-parent', false],
+        ['single-child', true],
+      ],
+    );
+  });
+
+  it('summarizes child status with precedence approval > input > error > running > unread > null', () => {
+    const unread = (s: DaemonSessionSummary) => s.sessionId === 'unread-child';
+    const idleChild = session('idle', 'p');
+    const unreadChild = session('unread-child', 'p');
+    const runningChild = session('running', 'p', { hasActivePrompt: true });
+    const bgRunningChild = session('bg', 'p', {
+      hasRunningBackgroundTasks: true,
+    });
+    const errorChild = session('err', 'p', { hasTurnError: true });
+    const inputChild = session('input', 'p', {
+      isWaitingForUserQuestion: true,
+    });
+    const approvalChild = session('approval', 'p', {
+      isWaitingForPermission: true,
+    });
+
+    expect(summarizeSessionTreeChildStatus([idleChild], unread)).toBeNull();
+    expect(
+      summarizeSessionTreeChildStatus([idleChild, unreadChild], unread),
+    ).toBe('unread');
+    expect(
+      summarizeSessionTreeChildStatus([unreadChild, bgRunningChild], unread),
+    ).toBe('running');
+    expect(
+      summarizeSessionTreeChildStatus([unreadChild, runningChild], unread),
+    ).toBe('running');
+    expect(
+      summarizeSessionTreeChildStatus([runningChild, errorChild], unread),
+    ).toBe('error');
+    expect(
+      summarizeSessionTreeChildStatus([errorChild, inputChild], unread),
+    ).toBe('input');
+    expect(
+      summarizeSessionTreeChildStatus([inputChild, approvalChild], unread),
+    ).toBe('approval');
+
+    const rows = buildSessionTree([session('p'), unreadChild, inputChild], {
+      isSessionUnread: unread,
+    });
+    expect(rows[0]!.childStatus).toBe('input');
+  });
+
+  it('counts, slices, and indexes expanded trees by top-level root budget', () => {
+    const rows = buildSessionTree(
+      [
+        session('r0'),
+        session('r1'),
+        session('r2'),
+        session('r3'),
+        session('r4'),
+        session('c4-1', 'r4'),
+        session('c4-2', 'r4'),
+        session('r5'),
+      ],
+      { expandedParentIds: new Set(['r4']) },
+    );
+
+    expect(countSessionTreeRoots(rows)).toBe(6);
+    expect(ids(sliceSessionTreeRows(rows, 5))).toEqual([
+      'r0:0',
+      'r1:0',
+      'r2:0',
+      'r3:0',
+      'r4:0',
+      'c4-1:1',
+      'c4-2:1',
+    ]);
+    expect(sliceSessionTreeRows(rows, 0)).toEqual([]);
+    expect(findSessionTreeRootIndex(rows, (s) => s.sessionId === 'c4-2')).toBe(
+      4,
+    );
+    expect(findSessionTreeRootIndex(rows, (s) => s.sessionId === 'r5')).toBe(5);
+    expect(
+      findSessionTreeRootIndex(rows, (s) => s.sessionId === 'missing'),
+    ).toBe(-1);
   });
 });
 

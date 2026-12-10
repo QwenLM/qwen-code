@@ -2592,4 +2592,95 @@ describe('SessionDetailsTooltip', () => {
     act(() => root.unmount());
     vi.useRealTimers();
   });
+
+  it('shows parent navigation and child session count in details', async () => {
+    vi.useFakeTimers();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onOpenParent = vi.fn();
+
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'child-1',
+                workspaceCwd: '/work/qwen-code',
+                parentSessionId: 'parent-1',
+              }}
+              label="Child session"
+              time=""
+              completedUnread={false}
+              parentSession={{ label: 'Parent task', onOpen: onOpenParent }}
+              childSessionCount={3}
+            >
+              <button type="button">Child session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        );
+      });
+
+      await openDetails(container);
+      const details = document.querySelector('[role="dialog"]');
+      const parentButton = details?.querySelector<HTMLButtonElement>(
+        'button[data-web-shell-session-details-parent]',
+      );
+      expect(parentButton?.textContent).toContain('Parent: Parent task');
+      expect(
+        details?.querySelector('[data-web-shell-session-details-children]')
+          ?.textContent,
+      ).toContain('3 sub-sessions');
+
+      act(() => parentButton?.click());
+      expect(onOpenParent).toHaveBeenCalledOnce();
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('renders read-only parent lineage when navigation is unavailable', async () => {
+    vi.useFakeTimers();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'child-ro',
+                workspaceCwd: '/work/untrusted',
+                parentSessionId: 'parent-1',
+              }}
+              label="Child ro"
+              time=""
+              completedUnread={false}
+              readOnly
+              parentSession={{ label: 'Untrusted parent' }}
+            >
+              <button type="button">Child ro</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        );
+      });
+
+      await openDetails(container);
+      const details = document.querySelector('[role="dialog"]');
+      expect(
+        details?.querySelector('button[data-web-shell-session-details-parent]'),
+      ).toBeNull();
+      expect(
+        details?.querySelector('[data-web-shell-session-details-parent]')
+          ?.textContent,
+      ).toContain('Parent: Untrusted parent');
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
 });

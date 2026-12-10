@@ -2506,3 +2506,40 @@ describe('SessionCatalogStore live-session snapshots (#9487)', () => {
     unsubscribe();
   });
 });
+
+describe('SessionCatalogStore.peekSessionSummary', () => {
+  it('peeks a cached session summary from the preferred workspace and falls back across workspaces', async () => {
+    const parentInA = {
+      sessionId: 'parent-a',
+      workspaceCwd: '/ws-a',
+      displayName: 'Parent A',
+      updatedAt: '2026-01-02T00:00:00.000Z',
+    };
+    const childInB = {
+      sessionId: 'child-b',
+      workspaceCwd: '/ws-b',
+      parentSessionId: 'parent-a',
+      displayName: 'Child B',
+      updatedAt: '2026-01-03T00:00:00.000Z',
+    };
+    const client = {
+      listWorkspaceSessionsPage: vi.fn(async (cwd: string) => ({
+        sessions: cwd === '/ws-a' ? [parentInA] : [childInB],
+        hasMore: false,
+        total: 1,
+      })),
+    } as unknown as DaemonClient;
+    const localStore = new SessionCatalogStore(client);
+
+    await localStore.loadOnce(query('/ws-a'), { fresh: true });
+    await localStore.loadOnce(query('/ws-b'), { fresh: true });
+
+    expect(
+      localStore.peekSessionSummary('parent-a', '/ws-a')?.displayName,
+    ).toBe('Parent A');
+    const cross = localStore.peekSessionSummary('parent-a', '/ws-b');
+    expect(cross?.displayName).toBe('Parent A');
+    expect(cross?.workspaceCwd).toBe('/ws-a');
+    expect(localStore.peekSessionSummary('missing', '/ws-b')).toBeUndefined();
+  });
+});

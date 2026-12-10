@@ -448,4 +448,33 @@ describe('ChatContextHeader', () => {
       empty.querySelector('[data-web-shell-scheduled-tasks-entry]'),
     ).toBeNull();
   });
+
+  it('renders a clickable parent session breadcrumb when parentSession and content are present', () => {
+    const onOpen = vi.fn();
+    const view = mount({
+      content: 'Child task',
+      parentSession: { label: 'Main session', onOpen },
+    });
+
+    const breadcrumb = view.querySelector<HTMLButtonElement>(
+      '[data-testid="chat-header-parent-session"]',
+    );
+    expect(breadcrumb).not.toBeNull();
+    expect(breadcrumb?.textContent).toContain('Main session');
+    expect(breadcrumb?.getAttribute('aria-label')).toBe(
+      'Back to parent session: Main session',
+    );
+    expect(view.textContent).toContain('Child task');
+    act(() => breadcrumb?.click());
+    expect(onOpen).toHaveBeenCalledOnce();
+
+    // Hidden when the header suppresses its content (e.g. empty state).
+    const noContent = mount({
+      content: null,
+      parentSession: { label: 'Main session', onOpen },
+    });
+    expect(
+      noContent.querySelector('[data-testid="chat-header-parent-session"]'),
+    ).toBeNull();
+  });
 });

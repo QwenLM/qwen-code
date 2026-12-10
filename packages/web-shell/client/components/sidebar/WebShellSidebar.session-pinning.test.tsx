@@ -2410,4 +2410,152 @@ describe('WebShellSidebar session tree', () => {
 
     expect(container.textContent).toContain('Derived session');
   });
+
+  it('shows a visible child count badge and rolls up collapsed child status until expanded', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      makeSession('child-running', {
+        displayName: 'Running child',
+        parentSessionId: 'parent',
+        hasActivePrompt: true,
+      }),
+      makeSession('child-approval', {
+        displayName: 'Blocked child',
+        parentSessionId: 'parent',
+        isWaitingForPermission: true,
+      }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await flushSidebar();
+
+    const badge = container.querySelector<HTMLElement>(
+      '[data-web-shell-session-tree-count]',
+    );
+    expect(badge?.textContent).toBe('2');
+    expect(badge?.getAttribute('data-child-status')).toBe('approval');
+    expect(toggleOf('Parent session')?.getAttribute('aria-label')).toBe(
+      '2 sub-sessions · Waiting for approval',
+    );
+
+    act(() => click(toggleOf('Parent session')!));
+    await flushSidebar();
+
+    const expandedBadge = container.querySelector<HTMLElement>(
+      '[data-web-shell-session-tree-count]',
+    );
+    expect(expandedBadge?.textContent).toBe('2');
+    expect(expandedBadge?.getAttribute('data-child-status')).toBeNull();
+    expect(toggleOf('Parent session')?.getAttribute('aria-label')).toBe(
+      '2 sub-sessions',
+    );
+  });
+
+  it('reveals all children when expanding the 5th root without clipping', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    active.sessions = [
+      makeSession('r1', { displayName: 'Root 1' }),
+      makeSession('r2', { displayName: 'Root 2' }),
+      makeSession('r3', { displayName: 'Root 3' }),
+      makeSession('r4', { displayName: 'Root 4' }),
+      makeSession('r5', { displayName: 'Root 5 Parent' }),
+      makeSession('c5-1', {
+        displayName: 'Fifth Child A',
+        parentSessionId: 'r5',
+      }),
+      makeSession('c5-2', {
+        displayName: 'Fifth Child B',
+        parentSessionId: 'r5',
+      }),
+      makeSession('r6', { displayName: 'Root 6' }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await flushSidebar();
+
+    expect(container.textContent).toContain('Root 5 Parent');
+    expect(container.textContent).not.toContain('Fifth Child A');
+    expect(container.textContent).toContain('Show 1 more');
+
+    act(() => click(toggleOf('Root 5 Parent')!));
+    await flushSidebar();
+
+    expect(container.textContent).toContain('Fifth Child A');
+    expect(container.textContent).toContain('Fifth Child B');
+    expect(container.textContent).toContain('Show 1 more');
+    const childB = [
+      ...container.querySelectorAll<HTMLElement>('[role="button"]'),
+    ].find((candidate) => candidate.textContent?.includes('Fifth Child B'));
+    expect(childB?.getAttribute('data-session-tree-depth')).toBe('1');
+    expect(childB?.getAttribute('data-session-tree-last-child')).toBe('true');
+  });
+
+  it('keeps organized group counts equal to root sessions when toggling a parent', async () => {
+    workspaceActions.listSessionGroups.mockResolvedValue({
+      groups: [
+        {
+          id: 'g1',
+          name: 'Work',
+          color: 'blue',
+          order: 0,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      colorOptions: ['red', 'orange', 'yellow', 'green', 'blue', 'purple'],
+    });
+    active.sessions = [
+      makeSession('gp', { displayName: 'Group Parent', groupId: 'g1' }),
+      makeSession('gc1', {
+        displayName: 'Group Child 1',
+        groupId: 'g1',
+        parentSessionId: 'gp',
+      }),
+      makeSession('gc2', {
+        displayName: 'Group Child 2',
+        groupId: 'g1',
+        parentSessionId: 'gp',
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+
+    const groupBefore = container.querySelector('section[aria-label="Work"]');
+    expect(groupBefore?.textContent).toContain('· 1');
+    act(() =>
+      click(
+        groupBefore!.querySelector<HTMLElement>(
+          '[class*="sessionTreeToggle"]',
+        )!,
+      ),
+    );
+    await flushSidebar();
+    const groupAfter = container.querySelector('section[aria-label="Work"]');
+    expect(groupAfter?.textContent).toContain('Group Child 2');
+    expect(groupAfter?.textContent).toContain('· 1');
+  });
+
+  it('auto-expands the active child session parent without persisting it', async () => {
+    primeDerived();
+    connection.sessionId = 'child';
+    renderSidebar();
+    await flushSidebar();
+
+    expect(container.textContent).toContain('Derived session');
+    expect(
+      window.localStorage.getItem(
+        'qwen.web-shell.sidebar.session-tree-expanded:primary:/tmp/project',
+      ),
+    ).toBeNull();
+
+    act(() => click(toggleOf('Parent session')!));
+    await flushSidebar();
+    expect(container.textContent).not.toContain('Derived session');
+  });
 });

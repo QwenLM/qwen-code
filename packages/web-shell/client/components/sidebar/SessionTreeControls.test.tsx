@@ -1,0 +1,295 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { I18nProvider, getTranslator } from '../../i18n';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
+import {
+  SessionTreeCountBadge,
+  SessionTreeToggleButton,
+  resolveHeaderParentSession,
+} from './SessionTreeControls';
+import { useSessionTree } from './useSessionTree';
+import {
+  readSessionTreeExpanded,
+  writeSessionTreeExpanded,
+} from './sessionTree';
+
+function makeSession(
+  sessionId: string,
+  patch: Partial<DaemonSessionSummary> = {},
+): DaemonSessionSummary {
+  return {
+    sessionId,
+    workspaceCwd: '/w',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    displayName: sessionId,
+    ...patch,
+  };
+}
+
+let root: Root | null = null;
+let container: HTMLDivElement | null = null;
+
+afterEach(() => {
+  if (root) {
+    act(() => root?.unmount());
+    root = null;
+  }
+  container?.remove();
+  container = null;
+  window.localStorage.clear();
+});
+
+function mount(element: React.ReactElement) {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => {
+    root!.render(<I18nProvider language="en">{element}</I18nProvider>);
+  });
+  return container;
+}
+
+describe('useSessionTree active child auto-expansion', () => {
+  const sessions = [
+    makeSession('parent', { displayName: 'Parent' }),
+    makeSession('child', { displayName: 'Child', parentSessionId: 'parent' }),
+    makeSession('other', { displayName: 'Other' }),
+  ];
+
+  function Harness({ activeSessionId }: { activeSessionId?: string }) {
+    const tree = useSessionTree('ws-1', sessions, false, { activeSessionId });
+    const rows = tree.buildRows(sessions);
+    return (
+      <div>
+        {rows.map((row) => {
+          const opts = tree.renderOptions(row);
+          return (
+            <div
+              key={row.session.sessionId}
+              data-row={row.session.sessionId}
+              data-depth={row.depth}
+            >
+              <SessionTreeToggleButton tree={opts} className="toggle" />
+              <SessionTreeCountBadge
+                tree={opts}
+                className="badge"
+                dotClassName="dot"
+              />
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  it('auto-expands the active child parent without writing storage and still lets manual collapse work', () => {
+    mount(<Harness activeSessionId="child" />);
+
+    expect(container!.querySelector('[data-row="child"]')).not.toBeNull();
+    expect([...readSessionTreeExpanded('ws-1')]).toEqual([]);
+
+    const toggle = container!.querySelector<HTMLButtonElement>('.toggle')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    // Manual collapse while staying on the same child holds immediately.
+    act(() => toggle.click());
+    expect(container!.querySelector('[data-row="child"]')).toBeNull();
+    expect([...readSessionTreeExpanded('ws-1')]).toEqual([]);
+
+    // Re-opening persists the explicit user toggle.
+    act(() => container!.querySelector<HTMLButtonElement>('.toggle')!.click());
+    expect(container!.querySelector('[data-row="child"]')).not.toBeNull();
+    expect([...readSessionTreeExpanded('ws-1')]).toEqual(['parent']);
+  });
+
+  it('re-expands when navigating away and back to the child after manual collapse', () => {
+    mount(<Harness activeSessionId="child" />);
+    act(() => container!.querySelector<HTMLButtonElement>('.toggle')!.click());
+    expect(container!.querySelector('[data-row="child"]')).toBeNull();
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <Harness activeSessionId="other" />
+        </I18nProvider>,
+      );
+    });
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <Harness activeSessionId="child" />
+        </I18nProvider>,
+      );
+    });
+    expect(container!.querySelector('[data-row="child"]')).not.toBeNull();
+  });
+
+  it('collapses a stored-expanded parent when toggled while viewing its child', () => {
+    writeSessionTreeExpanded('ws-1', new Set(['parent']));
+    mount(<Harness activeSessionId="child" />);
+    expect(container!.querySelector('[data-row="child"]')).not.toBeNull();
+
+    act(() => container!.querySelector<HTMLButtonElement>('.toggle')!.click());
+    expect(container!.querySelector('[data-row="child"]')).toBeNull();
+    expect([...readSessionTreeExpanded('ws-1')]).toEqual([]);
+  });
+});
+
+describe('resolveHeaderParentSession', () => {
+  const t = getTranslator('en');
+
+  async function seedCatalog(
+    client: DaemonClient,
+    workspaceCwd: string,
+    sessions: DaemonSessionSummary[],
+  ) {
+    await getSessionCatalogStore(client).loadOnce(
+      { routeKind: 'legacy', workspaceCwd, options: { pageSize: 200 } },
+      { fresh: true },
+    );
+    return sessions;
+  }
+
+  it('resolves parent across cached workspaces and respects trust and locked workspace guards', async () => {
+    const parent = makeSession('parent-a', {
+      workspaceCwd: '/ws-a',
+      displayName: 'Workspace A Parent',
+      artifactCount: 3,
+    });
+    const child = makeSession('child-b', {
+      workspaceCwd: '/ws-b',
+      parentSessionId: 'parent-a',
+      displayName: 'Child in B',
+    });
+    const client = {
+      listWorkspaceSessionsPage: vi.fn(async (cwd: string) => ({
+        sessions: cwd === '/ws-a' ? [parent] : [child],
+      })),
+    } as unknown as DaemonClient;
+
+    await seedCatalog(client, '/ws-a', [parent]);
+    await seedCatalog(client, '/ws-b', [child]);
+
+    const onOpen = vi.fn();
+    const resolved = resolveHeaderParentSession({
+      enabled: true,
+      sessionId: 'child-b',
+      sessionContextKind: undefined,
+      currentSessionSummary: child,
+      workspaceCwd: '/ws-b',
+      client,
+      lockedWorkspaceCwd: undefined,
+      ordinaryWorkspaces: [
+        { cwd: '/ws-a', trusted: true },
+        { cwd: '/ws-b', trusted: true },
+      ],
+      t,
+      onOpen,
+    });
+    expect(resolved?.label).toBe('Workspace A Parent');
+    resolved?.onOpen();
+    expect(onOpen).toHaveBeenCalledWith('parent-a', '/ws-a', 3);
+
+    // Locked workspace must block jumping to a parent in another workspace.
+    expect(
+      resolveHeaderParentSession({
+        enabled: true,
+        sessionId: 'child-b',
+        sessionContextKind: undefined,
+        currentSessionSummary: child,
+        workspaceCwd: '/ws-b',
+        client,
+        lockedWorkspaceCwd: '/ws-b',
+        ordinaryWorkspaces: [
+          { cwd: '/ws-a', trusted: true },
+          { cwd: '/ws-b', trusted: true },
+        ],
+        t,
+        onOpen,
+      }),
+    ).toBeUndefined();
+
+    // Untrusted parent workspace must block direct header navigation.
+    expect(
+      resolveHeaderParentSession({
+        enabled: true,
+        sessionId: 'child-b',
+        sessionContextKind: undefined,
+        currentSessionSummary: child,
+        workspaceCwd: '/ws-b',
+        client,
+        lockedWorkspaceCwd: undefined,
+        ordinaryWorkspaces: [
+          { cwd: '/ws-a', trusted: false },
+          { cwd: '/ws-b', trusted: true },
+        ],
+        t,
+        onOpen,
+      }),
+    ).toBeUndefined();
+
+    // Standalone and live contexts never render a workspace parent breadcrumb.
+    expect(
+      resolveHeaderParentSession({
+        enabled: true,
+        sessionId: 'child-b',
+        sessionContextKind: 'standalone',
+        currentSessionSummary: child,
+        workspaceCwd: '/ws-b',
+        client,
+        lockedWorkspaceCwd: undefined,
+        ordinaryWorkspaces: [{ cwd: '/ws-a', trusted: true }],
+        t,
+        onOpen,
+      }),
+    ).toBeUndefined();
+  });
+
+  it('falls back to a generic parent label when the parent is outside cached catalogs', () => {
+    const child = makeSession('child', {
+      workspaceCwd: '/ws-a',
+      parentSessionId: 'uncached-parent',
+    });
+    const onOpen = vi.fn();
+    const resolved = resolveHeaderParentSession({
+      enabled: true,
+      sessionId: 'child',
+      sessionContextKind: undefined,
+      currentSessionSummary: child,
+      workspaceCwd: '/ws-a',
+      client: undefined,
+      lockedWorkspaceCwd: undefined,
+      ordinaryWorkspaces: [{ cwd: '/ws-a', trusted: true }],
+      t,
+      onOpen,
+    });
+    expect(resolved?.label).toBe('Parent session');
+    resolved?.onOpen();
+    expect(onOpen).toHaveBeenCalledWith('uncached-parent', '/ws-a', undefined);
+  });
+
+  it('ignores a stale currentSessionSummary belonging to a previous session id', () => {
+    const previousChild = makeSession('prev-child', {
+      workspaceCwd: '/ws-a',
+      parentSessionId: 'prev-parent',
+    });
+    expect(
+      resolveHeaderParentSession({
+        enabled: true,
+        sessionId: 'new-root-session',
+        sessionContextKind: undefined,
+        currentSessionSummary: previousChild,
+        workspaceCwd: '/ws-a',
+        client: undefined,
+        lockedWorkspaceCwd: undefined,
+        ordinaryWorkspaces: [{ cwd: '/ws-a', trusted: true }],
+        t,
+        onOpen: vi.fn(),
+      }),
+    ).toBeUndefined();
+  });
+});

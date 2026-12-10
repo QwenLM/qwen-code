@@ -2351,6 +2351,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
       `${v?.['count']} جلسة فرعية`,
       `${v?.['count']} جلسة فرعية`,
     ),
+  'sidebar.parentSession': 'الجلسة الأصلية',
+  'sidebar.parentSessionNamed': (v) => `الأصلية: ${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': 'خطأ',
   'sidebar.collapseProject': 'طي مساحة العمل',
   'sidebar.expandProject': 'توسيع مساحة العمل',
   'sidebar.search': 'البحث في الجلسات',
@@ -3775,6 +3778,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'status.mode': 'وضع الموافقة',
   'chat.scrollToBottom': 'التمرير إلى الأسفل',
   'chatHeader.toggleEnvironment': 'تبديل معلومات البيئة',
+  'chatHeader.backToParentSession': (v) =>
+    `العودة إلى الجلسة الأصلية: ${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': 'تبديل اللوحة الجانبية',
   'environment.title': 'البيئة',
   'environment.changes': 'التغييرات',
