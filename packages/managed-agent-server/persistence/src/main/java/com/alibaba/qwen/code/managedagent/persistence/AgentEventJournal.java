@@ -224,14 +224,14 @@ final class AgentEventJournal {
                         + " gmt_modified = ?, version = version + 1 WHERE"
                         + " tenant_id = ? AND session_id = ?",
                 eventEpoch, lastSourceId, now, tenantId, sessionId);
-        jdbc.update(
-                "UPDATE ma_event_stream SET last_sequence = ?, gmt_modified = ? WHERE tenant_id = ?"
-                    + " AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''",
-                next,
-                now,
-                tenantId,
-                sessionId);
         if (!records.isEmpty()) {
+            jdbc.update(
+                    "UPDATE ma_event_stream SET last_sequence = ?, gmt_modified = ? WHERE tenant_id = ?"
+                        + " AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''",
+                    next,
+                    now,
+                    tenantId,
+                    sessionId);
             jdbc.batchUpdate(INSERT_EVENT, records, records.size(),
                     (statement, event) -> {
                         statement.setString(1, event.tenantId());
