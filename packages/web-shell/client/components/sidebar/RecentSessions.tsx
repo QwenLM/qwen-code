@@ -22,6 +22,8 @@ import styles from './WebShellSidebar.module.css';
 
 const LIMIT = 20;
 const PAGE_SIZE = 50;
+const LIVE_STATE_IDLE_POLL_INTERVAL_MS = 60_000;
+const NO_LIVE_STATE_WORKSPACES: readonly string[] = [];
 export const RECENT_POLL_INTERVAL_MS = 10_000;
 export const RECENT_CATALOG_BATCH_MAX_WORKSPACES = 20;
 
@@ -308,6 +310,8 @@ interface RecentSessionsProps {
   organizationEnabled: boolean;
   batchCatalogEnabled?: boolean;
   pollIntervalMs?: number;
+  liveStateEnabled?: boolean;
+  liveStateWorkspaceCwds?: readonly string[];
   currentSessionId?: string;
   refreshKey: number;
   refreshPaused?: boolean;
@@ -326,6 +330,8 @@ export function RecentSessions({
   organizationEnabled,
   batchCatalogEnabled = false,
   pollIntervalMs,
+  liveStateEnabled = false,
+  liveStateWorkspaceCwds = NO_LIVE_STATE_WORKSPACES,
   currentSessionId,
   refreshKey,
   refreshPaused = false,
@@ -370,16 +376,25 @@ export function RecentSessions({
     if (!expanded) setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
   }, [expanded]);
 
+  const liveStateCoversWorkspaces =
+    liveStateEnabled &&
+    workspaces.some((workspace) => workspace.trusted) &&
+    workspaces.every(
+      (workspace) =>
+        !workspace.trusted || liveStateWorkspaceCwds.includes(workspace.cwd),
+    );
+
   useEffect(() => {
     if (!expanded || refreshPaused) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let inFlight = false;
     let pendingVisibleReload = false;
-    const effectivePollIntervalMs =
-      pollIntervalMs !== undefined &&
-      Number.isFinite(pollIntervalMs) &&
-      pollIntervalMs > 0
+    const effectivePollIntervalMs = liveStateCoversWorkspaces
+      ? LIVE_STATE_IDLE_POLL_INTERVAL_MS
+      : pollIntervalMs !== undefined &&
+          Number.isFinite(pollIntervalMs) &&
+          pollIntervalMs > 0
         ? pollIntervalMs
         : RECENT_POLL_INTERVAL_MS;
     const isHidden = () => typeof document !== 'undefined' && document.hidden;
@@ -536,6 +551,7 @@ export function RecentSessions({
     sourceMetadataEnabled,
     organizationEnabled,
     pollIntervalMs,
+    liveStateCoversWorkspaces,
     sortBy,
     expanded,
     refreshPaused,

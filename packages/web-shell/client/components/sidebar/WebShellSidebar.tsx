@@ -300,7 +300,6 @@ const SIDEBAR_COLLAPSE_DRAG_WIDTH =
   SIDEBAR_DRAG_VISUAL_MIN_WIDTH - SIDEBAR_COLLAPSE_DRAG_THRESHOLD;
 const ACTIVE_SESSION_POLL_INTERVAL_MS = 2000;
 const IDLE_SESSION_POLL_INTERVAL_MS = 30_000;
-const RECENT_LIVE_STATE_IDLE_POLL_INTERVAL_MS = 60_000;
 const DIALOG_SESSION_LABEL_MAX_LENGTH = 96;
 const RECENT_SESSION_SECTION_ID = 'recent';
 const GROUP_MENU_WIDTH = 240;
@@ -1949,8 +1948,7 @@ export function WebShellSidebar({
     ) && typeof workspace.client.getSessionsLiveState === 'function',
   );
   const sessionCatalogBatchSupported = Boolean(
-    connection.capabilities?.features?.includes('session_catalog_batch') &&
-      typeof workspace.client.listSessionsCatalog === 'function',
+    connection.capabilities?.features?.includes('session_catalog_batch'),
   );
   const sessionCatalogRequestsEnabled =
     sessionContent === undefined && connection.capabilities !== undefined;
@@ -2966,12 +2964,7 @@ export function WebShellSidebar({
     currentRowIdentity,
     pendingRecentCreation,
   ]);
-  const [liveStateCatalogChangeToken, setLiveStateCatalogChangeToken] =
-    useState(0);
-  const handleLiveStateCatalogVersionChange = useCallback(
-    () => setLiveStateCatalogChangeToken((count) => count + 1),
-    [],
-  );
+  const [catalogChangeToken, setCatalogChangeToken] = useState(0);
   const liveStateGroupCatalogs = useWorkspaceSessionLiveState(
     workspace.client,
     {
@@ -2980,7 +2973,7 @@ export function WebShellSidebar({
       pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
       workspaceCwds: liveStateWorkspaceCwds,
       groupWorkspaceCwds: liveStateGroupWorkspaceCwds,
-      onCatalogVersionChange: handleLiveStateCatalogVersionChange,
+      onCatalogVersionChange: () => setCatalogChangeToken((count) => count + 1),
     },
   );
   const primaryLiveStateGroupCatalog = primaryWorkspaceCwd
@@ -11949,23 +11942,14 @@ export function WebShellSidebar({
                     sourceMetadataEnabled={sourceMetadataEnabled}
                     organizationEnabled={organizationEnabled}
                     batchCatalogEnabled={sessionCatalogBatchSupported}
-                    pollIntervalMs={
-                      workspaceSessionLiveStateEnabled &&
-                      projectWorkspaces.some((entry) => entry.trusted) &&
-                      projectWorkspaces
-                        .filter((entry) => entry.trusted)
-                        .every((entry) =>
-                          liveStateWorkspaceCwdSet.has(entry.cwd),
-                        )
-                        ? RECENT_LIVE_STATE_IDLE_POLL_INTERVAL_MS
-                        : undefined
-                    }
+                    liveStateEnabled={workspaceSessionLiveStateEnabled}
+                    liveStateWorkspaceCwds={liveStateWorkspaceCwds}
                     currentSessionId={connection.sessionId}
                     refreshKey={
                       standaloneRefreshKey +
                       standaloneSessionsReloadToken +
                       workspaceSessionsReloadToken +
-                      liveStateCatalogChangeToken
+                      catalogChangeToken
                     }
                     renderSession={(entry) => {
                       const isStandalone = entry.workspaceCwd === undefined;
