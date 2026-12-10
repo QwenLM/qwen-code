@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PR_BINDING_ROLES } from '@qwen-code/channel-base';
 import {
   createBatchDedupeApplier,
   evictDispatchedComments,
@@ -150,6 +151,83 @@ describe('inbound-task-helpers', () => {
       expect(isInboundTaskRecord({ ...valid, version: 2 })).toBe(false);
       expect(isInboundTaskRecord({ ...valid, state: 'unknown' })).toBe(false);
       expect(isInboundTaskRecord(null)).toBe(false);
+    });
+
+    it('fails closed on nested delivery, fanout and envelope corruption', () => {
+      const valid = {
+        version: 1,
+        id: 'task-1',
+        createdAt: '2026-12-09T00:00:00.000Z',
+        updatedAt: '2026-12-09T00:00:00.000Z',
+        state: 'accepted',
+        issueNumber: 42,
+        source: { chatId: 'owner/repo', threadId: 'issue:42' },
+        dedupe: { dispatchedBodies: ['owner/repo|issue:42'] },
+      };
+      const role = PR_BINDING_ROLES[0];
+      const envelope = {
+        channelName: 'test-github',
+        senderId: 'alice',
+        senderName: 'alice',
+        chatId: 'owner/repo',
+        text: 'hello',
+        isGroup: true,
+        isMentioned: true,
+        isReplyToBot: false,
+      };
+      // Positive controls: a vocabulary role and a boolean completion mark
+      // must load, so the rejections below cannot pass by rejecting everything.
+      expect(
+        isInboundTaskRecord({
+          ...valid,
+          delivery: { kind: 'bound-session', sessionId: 'S_1', role },
+        }),
+      ).toBe(true);
+      expect(
+        isInboundTaskRecord({
+          ...valid,
+          fanout: [{ sessionId: 'S_1', role, completed: true }],
+        }),
+      ).toBe(true);
+      expect(isInboundTaskRecord({ ...valid, envelope })).toBe(true);
+      // Out-of-vocabulary roles fail closed: an admitted 'reviw' role would
+      // never match markFanoutSlotCompleted, leaving the slot reconstructable.
+      expect(
+        isInboundTaskRecord({
+          ...valid,
+          delivery: { kind: 'bound-session', sessionId: 'S_1', role: 'reviw' },
+        }),
+      ).toBe(false);
+      expect(
+        isInboundTaskRecord({
+          ...valid,
+          fanout: [{ sessionId: 'S_1', role: 'reviw' }],
+        }),
+      ).toBe(false);
+      expect(
+        isInboundTaskRecord({
+          ...valid,
+          fanout: [{ sessionId: 'S_1', completed: 'yes' }],
+        }),
+      ).toBe(false);
+      expect(
+        isInboundTaskRecord({
+          ...valid,
+          delivery: { kind: 'bound-session', sessionId: 7 },
+        }),
+      ).toBe(false);
+      expect(
+        isInboundTaskRecord({
+          ...valid,
+          envelope: { channelName: 'test-github' },
+        }),
+      ).toBe(false);
+      expect(
+        isInboundTaskRecord({
+          ...valid,
+          envelope: { ...envelope, isGroup: 'yes' },
+        }),
+      ).toBe(false);
     });
   });
 });

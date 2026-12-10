@@ -11711,6 +11711,128 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
       release();
     });
 
+    it('does not flush or enqueue recovery work after disconnect retires the generation mid-pass', async () => {
+      // disconnect() is synchronous and can fire from an IPC handler while
+      // a production-size pass is suspended at a recovery yield. The
+      // end-of-loop generation gate must skip the final flush and the
+      // enqueue hand-off; otherwise a fresh runner executes public turns
+      // for a channel the operator just disconnected.
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      const taskCount = 260;
+      writeInboundTasks(
+        Array.from({ length: taskCount }, (_, index) => {
+          const issueNumber = index + 1;
+          return makeInboundTaskRecord({
+            id: `public-${issueNumber}`,
+            issueNumber,
+            source: {
+              chatId: 'owner/repo',
+              threadId: `issue:${issueNumber}`,
+              messageId: `pub-msg-${issueNumber}`,
+            },
+            envelope: {
+              channelName: 'test-github',
+              senderId: 'alice',
+              senderName: 'alice',
+              chatId: 'owner/repo',
+              threadId: `issue:${issueNumber}`,
+              messageId: `pub-msg-${issueNumber}`,
+              text: 'x'.repeat(4096),
+              isGroup: true,
+              isMentioned: true,
+              isReplyToBot: false,
+            },
+            dedupe: { dispatchedBodies: [`owner/repo|issue:${issueNumber}`] },
+          });
+        }),
+      );
+
+      const enqueueSpy = vi.spyOn(
+        channel as unknown as { enqueuePublicTask: (task: unknown) => void },
+        'enqueuePublicTask',
+      );
+      // Queued before the pass starts, so it fires in the check phase ahead
+      // of the recovery yield at iteration 256 — the pass is suspended
+      // mid-loop when the generation is retired.
+      setImmediate(() => channel.disconnect());
+      let enqueueCalls = 0;
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await new Promise((resolve) => setImmediate(resolve));
+        enqueueCalls = enqueueSpy.mock.calls.length;
+      } finally {
+        enqueueSpy.mockRestore();
+      }
+
+      expect(enqueueCalls).toBe(0);
+      expect(readInboundTasks()).toHaveLength(taskCount);
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+    });
+
+    it('stops bound deliveries when disconnect retires the generation mid-recovery', async () => {
+      // The loop-top break must stop the pass under the retired generation:
+      // without it the remaining bound tasks keep delivering and writing
+      // the store after the operator disconnected.
+      await initChannel(
+        {
+          deliverToBoundSessions: true,
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      const taskCount = 30;
+      writeInboundTasks(
+        Array.from({ length: taskCount }, (_, index) =>
+          makeInboundTaskRecord({
+            id: `bound-${index + 1}`,
+            issueNumber: 42,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `bound-msg-${index + 1}`,
+            },
+            envelope: {
+              channelName: 'test-github',
+              senderId: 'alice',
+              senderName: 'alice',
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `bound-msg-${index + 1}`,
+              text: `bound comment ${index + 1}`,
+              isGroup: true,
+              isMentioned: true,
+              isExplicitMention: true,
+              isReplyToBot: false,
+              metadata: 'Trigger: mention.',
+            },
+            delivery: { kind: 'bound-session', sessionId: 'bound-session' },
+            dedupe: { dispatchedComments: [`IC_bound_${index + 1}`] },
+          }),
+        ),
+      );
+
+      // The first bound task suspends at its deliverPrompt await; the
+      // disconnect immediate (queued first) fires at the post-task yield,
+      // so exactly one delivery may complete before the break.
+      setImmediate(() => channel.disconnect());
+      await (
+        channel as unknown as { recoverInboundTasks: () => Promise<void> }
+      ).recoverInboundTasks();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+      expect(readInboundTasks()).toHaveLength(taskCount - 1);
+    });
+
     it('recovery does not retarget a task the runner is executing', async () => {
       await initChannel({ deliverToBoundSessions: true }, { boundSessions });
       // A non-empty partial snapshot parks the PR event as backpressure
@@ -11952,6 +12074,170 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
       expect(immediateFiredMidDrain).toBe(true);
       expect(timerFiredMidDrain).toBe(true);
       expect(existsSync(inboundTaskPath())).toBe(false);
+    });
+
+    it('yields between retired deliveredAt tasks so probes fire before the 256-iteration budget', async () => {
+      // The production incident went through the recovery-side per-branch
+      // yields, not the runner: a large backlog of accepted-then-retired
+      // tasks does a full-file read+write per task. The probes are armed
+      // BEFORE the pass and must fire while tasks remain — and before the
+      // index % 256 budget yield could fire them, so deleting the
+      // per-branch yield is killed even with the budget yield intact.
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      const taskCount = 300;
+      writeInboundTasks(
+        Array.from({ length: taskCount }, (_, index) => {
+          const issueNumber = index + 1;
+          return makeInboundTaskRecord({
+            id: `retired-${issueNumber}`,
+            issueNumber,
+            deliveredAt: Date.now(),
+            source: {
+              chatId: 'owner/repo',
+              threadId: `issue:${issueNumber}`,
+              messageId: `retired-msg-${issueNumber}`,
+            },
+            envelope: {
+              channelName: 'test-github',
+              senderId: 'alice',
+              senderName: 'alice',
+              chatId: 'owner/repo',
+              threadId: `issue:${issueNumber}`,
+              messageId: `retired-msg-${issueNumber}`,
+              text: 'x'.repeat(2048),
+              isGroup: true,
+              isMentioned: true,
+              isReplyToBot: false,
+            },
+            dedupe: { dispatchedBodies: [`owner/repo|issue:${issueNumber}`] },
+          });
+        }),
+      );
+
+      const removeSpy = vi.spyOn(
+        channel as unknown as { removeInboundTask: (id: string) => void },
+        'removeInboundTask',
+      );
+      let recoveryInFlight = false;
+      let timerRemovedAtFire = -1;
+      let immediateRemovedAtFire = -1;
+      const timer = setTimeout(() => {
+        if (recoveryInFlight) timerRemovedAtFire = removeSpy.mock.calls.length;
+      }, 1);
+      setImmediate(() => {
+        if (recoveryInFlight) {
+          immediateRemovedAtFire = removeSpy.mock.calls.length;
+        }
+      });
+      recoveryInFlight = true;
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+      } finally {
+        recoveryInFlight = false;
+        clearTimeout(timer);
+        removeSpy.mockRestore();
+      }
+
+      // The immediate is queued before the pass, so it fires at the first
+      // per-branch yield — exactly one task retired. The timer needs the
+      // 1ms floor crossed by the first full-file rewrite; it must fire
+      // before the budget yield at iteration 256 could.
+      expect(immediateRemovedAtFire).toBe(1);
+      expect(timerRemovedAtFire).toBeGreaterThan(0);
+      expect(timerRemovedAtFire).toBeLessThan(256);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+    });
+
+    it('yields every 256 public recovery iterations so probes fire before the pass ends', async () => {
+      // Public tasks take the no-await enqueue branch, so the only yields
+      // inside the loop are the index % 256 budget. 600 tasks cross the
+      // budget twice (256, 512): the pass completes within the check-phase
+      // turn of its LAST yield, so a single-yield fixture would clear the
+      // probe timer before any timers phase ran with the flag set. Two
+      // yields guarantee a timers phase between them while the pass is
+      // still in flight.
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      const taskCount = 600;
+      writeInboundTasks(
+        Array.from({ length: taskCount }, (_, index) => {
+          const issueNumber = index + 1;
+          return makeInboundTaskRecord({
+            id: `public-${issueNumber}`,
+            issueNumber,
+            source: {
+              chatId: 'owner/repo',
+              threadId: `issue:${issueNumber}`,
+              messageId: `pub-msg-${issueNumber}`,
+            },
+            envelope: {
+              channelName: 'test-github',
+              senderId: 'alice',
+              senderName: 'alice',
+              chatId: 'owner/repo',
+              threadId: `issue:${issueNumber}`,
+              messageId: `pub-msg-${issueNumber}`,
+              text: 'x'.repeat(4096),
+              isGroup: true,
+              isMentioned: true,
+              isReplyToBot: false,
+            },
+            dedupe: { dispatchedBodies: [`owner/repo|issue:${issueNumber}`] },
+          });
+        }),
+      );
+
+      // No-op the hand-off so the runner never starts: this test pins the
+      // recovery-side budget yield, not the drain. A live runner would keep
+      // rewriting the multi-MB store in the background after the test body
+      // returns and block teardown.
+      const enqueueSpy = vi
+        .spyOn(
+          channel as unknown as { enqueuePublicTask: (task: unknown) => void },
+          'enqueuePublicTask',
+        )
+        .mockImplementation(() => {});
+      let recoveryInFlight = false;
+      let timerFiredMidPass = false;
+      let immediateFiredMidPass = false;
+      const timer = setTimeout(() => {
+        if (recoveryInFlight) timerFiredMidPass = true;
+      }, 1);
+      setImmediate(() => {
+        if (recoveryInFlight) immediateFiredMidPass = true;
+      });
+      recoveryInFlight = true;
+      let enqueueCalls = 0;
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        enqueueCalls = enqueueSpy.mock.calls.length;
+      } finally {
+        recoveryInFlight = false;
+        clearTimeout(timer);
+        enqueueSpy.mockRestore();
+      }
+
+      expect(timerFiredMidPass).toBe(true);
+      expect(immediateFiredMidPass).toBe(true);
+      expect(enqueueCalls).toBe(taskCount);
+      // Recovery only enqueues public tasks; with the hand-off stubbed the
+      // store is untouched and every task stays durable for the next connect.
+      expect(readInboundTasks()).toHaveLength(taskCount);
     });
   });
 
@@ -12340,8 +12626,17 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         .mockImplementation(() => {
           throw new Error('disk full');
         });
+      // The name promises "without enqueueing public tasks": a wrongly
+      // enqueued task would die at the runner's first write (the spy throws
+      // on every write) before handleInbound, so inboundEnvelopes alone
+      // cannot observe the enqueue — spy on the hand-off itself.
+      const enqueueSpy = vi.spyOn(
+        channel as unknown as { enqueuePublicTask: (task: unknown) => void },
+        'enqueuePublicTask',
+      );
       const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
       let stderrLines: string[] = [];
+      let enqueueCalls = 0;
       try {
         await expect(
           (
@@ -12349,11 +12644,14 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
           ).recoverInboundTasks(),
         ).rejects.toThrow('disk full');
         stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+        enqueueCalls = enqueueSpy.mock.calls.length;
       } finally {
         writeSpy.mockRestore();
+        enqueueSpy.mockRestore();
         stderr.mockRestore();
       }
 
+      expect(enqueueCalls).toBe(0);
       expect(channel.inboundEnvelopes).toHaveLength(0);
       expect(
         stderrLines.filter((line) => line.includes('pruned')),
@@ -12463,6 +12761,109 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         reason: 'group_not_allowlisted',
         detail: { filtered: pairCount - 20 },
       });
+    });
+
+    it('exempts privateOnly tasks from the recovery prune and retires them privately', async () => {
+      // A mention-waived task persisted while its repository was admitted,
+      // recovered after the repository left the allowlist: the privateOnly
+      // exemption must keep it out of the groupPolicy prune so it leaves
+      // through the private-only retire path with its own journal row.
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/allowed': {} },
+        },
+        { boundSessions },
+      );
+      writeInboundTasks([
+        makeInboundTaskRecord({
+          id: 'private-only-1',
+          issueNumber: 7,
+          privateOnly: true,
+          source: {
+            chatId: 'noise/archive',
+            threadId: 'issue:7',
+            messageId: '7001',
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'alice',
+            senderName: 'alice',
+            chatId: 'noise/archive',
+            threadId: 'issue:7',
+            messageId: '7001',
+            text: 'mention-waived comment',
+            isGroup: true,
+            isMentioned: false,
+            isReplyToBot: false,
+            metadata: 'Trigger: comment-watch.',
+          },
+          dedupe: { dispatchedComments: ['C_7001'] },
+        }),
+        makeInboundTaskRecord({
+          id: 'noise-public-1',
+          issueNumber: 8,
+          source: {
+            chatId: 'noise/archive',
+            threadId: 'issue:8',
+            messageId: 'issue-body-8',
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'bob',
+            senderName: 'bob',
+            chatId: 'noise/archive',
+            threadId: 'issue:8',
+            messageId: 'issue-body-8',
+            text: 'overheard body',
+            isGroup: true,
+            isMentioned: false,
+            isReplyToBot: false,
+            metadata: 'Trigger: subscribed.',
+          },
+          dedupe: { dispatchedBodies: ['noise/archive|issue:8'] },
+        }),
+      ]);
+
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+      const events = readChannelEvents();
+      const denied = events.filter(
+        (event) => event['reason'] === 'group_not_allowlisted',
+      );
+      expect(denied).toHaveLength(1);
+      expect(denied[0]).toMatchObject({ messageId: 'issue-body-8' });
+      const privateRows = events.filter(
+        (event) => event['reason'] === 'private_only_no_target',
+      );
+      expect(privateRows).toHaveLength(1);
+      expect(privateRows[0]).toMatchObject({
+        type: 'task',
+        outcome: 'retired',
+        messageId: '7001',
+      });
+      expect(
+        stderrLines.some((line) =>
+          line.includes('retiring without public fallback'),
+        ),
+      ).toBe(true);
+      expect(
+        stderrLines.filter((line) =>
+          line.includes('pruned 1 persisted inbound task(s)'),
+        ),
+      ).toHaveLength(1);
     });
   });
 
