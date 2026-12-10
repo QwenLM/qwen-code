@@ -342,22 +342,18 @@ export async function readWorkflowSnapshot(
   }
 }
 
-/**
- * Load all persisted snapshots from a workflow runs directory, newest-first
- * by `startTime`. Tolerates a missing directory and skips unparseable files.
- */
 export interface WorkflowSnapshotListing {
   snapshots: WorkflowSnapshot[];
-  /** Files the read itself failed on; a later poll can still succeed. */
+  /** Files whose stat or read failed; a later poll can still succeed. */
   readErrors: number;
-  /** Files read fine but unparseable or schema-invalid; retry cannot converge. */
+  /** Permanent skips: a non-file entry, bad JSON, or a schema mismatch. */
   invalid: number;
 }
 
 /**
- * Same listing as {@link listWorkflowSnapshotsInDir}, but separates skips a
- * retry could recover from (unreadable file) from permanent ones (bad JSON or
- * schema), so callers can decide whether caching a short list is safe.
+ * Load all persisted snapshots from a workflow runs directory, newest-first
+ * by `startTime`. Reports transient read errors separately from permanent
+ * skips so callers can decide whether caching a short listing is safe.
  */
 export async function listWorkflowSnapshotsInDirDetailed(
   dir: string,
@@ -383,7 +379,16 @@ export async function listWorkflowSnapshotsInDirDetailed(
   for (const file of files) {
     let raw: string;
     try {
-      raw = await fs.readFile(path.join(dir, file), 'utf8');
+      const filePath = path.join(dir, file);
+      const stat = await fs.lstat(filePath);
+      if (!stat.isFile()) {
+        invalid += 1;
+        debugLogger.warn(`skipping non-file snapshot ${file}`);
+        continue;
+      }
+      // A dangling symlink and a concurrently removed file both give ENOENT.
+      // Classify the entry itself before reading, not the resulting errno.
+      raw = await fs.readFile(filePath, 'utf8');
     } catch (e) {
       readErrors += 1;
       debugLogger.warn(`skipping unreadable snapshot ${file}: ${e}`);

@@ -185,7 +185,7 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
 - Add optional `readLocalWorkflowHistory` to `AcpBridgeOptions` (wired only for
   local, non-SSH `qwen serve` runtimes). The daemon reads persisted
   `wf_*.json` snapshots directly from `Storage(anchorCwd, runtimeBaseDir)` via
-  a shared `listWorkflowSnapshotsInDir` helper with a lightweight
+  the shared `listWorkflowSnapshotsInDirDetailed` helper with a lightweight
   directory-entry `(name, ino, mtimeNs, size)` cache, serializes them with the
   shared `serializeWorkflowSnapshot` helper in `packages/acp-bridge/src/workflow-history.ts`,
   filters child-reported `deletedWorkflowRunIds` tombstones, deduplicates
@@ -195,16 +195,21 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   matching the bound the channel RPC it replaces had; expiry rejects with
   `workflow_history_timeout` instead of pinning the ~4 s tasks poll and the
   HTTP request behind it on a hung mount.
-- A listing that skipped an **unreadable** `wf_*.json` is never cached: a
-  permission flip need not move `ino`/`mtimeNs`/`size`, so caching that short
-  list would hide the run until the file is rewritten. Skips that a retry
-  cannot recover from — bad JSON or a schema-invalid snapshot — are counted
+  The `listWorkflowSnapshotsInDir` wrapper retains the existing array-shaped
+  contract for other callers.
+- A listing that skipped a stat/read failure on an otherwise eligible regular
+  file is never cached: a permission flip need not move
+  `ino`/`mtimeNs`/`size`, so caching that short list would hide the run until
+  the file is rewritten. Permanent skips — a non-file entry (including a
+  symlink or directory), bad JSON, or a schema-invalid snapshot — are counted
   separately (`listWorkflowSnapshotsInDirDetailed` returns `readErrors` and
   `invalid`) and do **not** bypass the cache, so a persistently invalid entry
-  cannot force a full directory re-parse on every poll.
+  cannot force a full directory re-parse on every poll. Entry type is checked
+  with `lstat` before reading, rather than inferring permanence from `ENOENT`
+  or `EISDIR`; deletion of a regular file during a read remains retryable.
 - The daemon samples the session entry **after** the `sessionTasks` round
-  trip, so a session registered (or `cd`-ed) while the RPC was in flight still
-  anchors that poll's local history read to its own cwd.
+  trip, so if `session/cd` changes the session cwd while that RPC is in flight,
+  the local history read for this poll uses the updated cwd.
 - The child ships at most `MAX_REPORTED_WORKFLOW_TOMBSTONES` (64) deletion
   tombstones per poll — the most recent ones, ordered by deletion sequence
   rather than Map insertion order (re-deleting a re-run id keeps its Map

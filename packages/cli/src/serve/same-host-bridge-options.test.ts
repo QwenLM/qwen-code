@@ -10,7 +10,11 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const workflowReadGate = vi.hoisted(() => ({ hang: false }));
-const listingGate = vi.hoisted(() => ({ failDir: '', failOnce: false }));
+const listingGate = vi.hoisted(() => ({
+  failDir: '',
+  failOnce: false,
+  entered: undefined as (() => void) | undefined,
+}));
 vi.mock(
   '@qwen-code/qwen-code-core/agents/workflow-snapshot.js',
   async (importOriginal) => {
@@ -23,6 +27,7 @@ vi.mock(
       listWorkflowSnapshotsInDirDetailed: ((
         ...args: Parameters<typeof actual.listWorkflowSnapshotsInDirDetailed>
       ) => {
+        listingGate.entered?.();
         if (workflowReadGate.hang) return new Promise<never>(() => {});
         if (listingGate.failOnce && args[0] === listingGate.failDir) {
           listingGate.failOnce = false;
@@ -646,6 +651,18 @@ describe('local workflow history read bound', () => {
         isWorkspaceTrusted: () => true,
         sessionRuntimeBaseDir: runtimeBaseDir,
       });
+      // Warm the lazy imports before controlling time so this test does not
+      // depend on an earlier test having loaded them.
+      await opts.readLocalWorkflowHistory!({
+        workspaceCwd: path.join(workspaceCwd, 'unrelated-path'),
+        effectiveCwd: workspaceCwd,
+        anchor: 'workspace',
+      });
+      let markEntered!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        markEntered = resolve;
+      });
+      listingGate.entered = markEntered;
       workflowReadGate.hang = true;
       vi.useFakeTimers();
       try {
@@ -657,6 +674,10 @@ describe('local workflow history read bound', () => {
         }).catch((error: unknown) => {
           captured = error;
         });
+        // The fake clock must not reject until the production listing call is
+        // actually wedged; otherwise simply arming the timer passes this test.
+        await entered;
+        expect(captured).toBeUndefined();
         await vi.advanceTimersByTimeAsync(60_000);
         await pending;
         expect(captured).toMatchObject({
@@ -665,6 +686,7 @@ describe('local workflow history read bound', () => {
       } finally {
         vi.useRealTimers();
         workflowReadGate.hang = false;
+        listingGate.entered = undefined;
       }
     } finally {
       await fs.rm(workspaceCwd, { recursive: true, force: true });
@@ -805,6 +827,49 @@ describe('local workflow history cache vs permanently invalid entries', () => {
       expect(first.map((t) => t.id)).toEqual(['wf_aa000002']);
       const second = await read();
       expect(second).toBe(first);
+    } finally {
+      await fs.rm(workspaceCwd, { recursive: true, force: true });
+      await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('local workflow history cache vs non-file entries', () => {
+  it('does not permanently bypass the cache for JSON directories or symlinks', async () => {
+    const workspaceCwd = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-nonfile-ws-')),
+    );
+    const runtimeBaseDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-nonfile-rt-')),
+    );
+    const wfDir = new Storage(
+      workspaceCwd,
+      runtimeBaseDir,
+    ).getWorkflowRunsDir();
+    await fs.mkdir(wfDir, { recursive: true });
+    await fs.mkdir(path.join(wfDir, 'directory.json'));
+    if (process.platform !== 'win32') {
+      await fs.symlink(
+        'missing-target.json',
+        path.join(wfDir, 'dangling.json'),
+      );
+    }
+    await fs.writeFile(
+      path.join(wfDir, 'wf_aa000006.json'),
+      wfSnapshotFixture('wf_aa000006'),
+      'utf8',
+    );
+    const opts = makeWorkflowOptions(workspaceCwd, runtimeBaseDir);
+    const read = () =>
+      opts.readLocalWorkflowHistory!({
+        workspaceCwd,
+        effectiveCwd: workspaceCwd,
+        anchor: 'workspace',
+      });
+    try {
+      const first = await read();
+      expect(first.map((task) => task.id)).toEqual(['wf_aa000006']);
+      expect(await read()).toBe(first);
     } finally {
       await fs.rm(workspaceCwd, { recursive: true, force: true });
       await fs.rm(runtimeBaseDir, { recursive: true, force: true });

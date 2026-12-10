@@ -1026,4 +1026,57 @@ describe('listWorkflowSnapshotsInDirDetailed failure logging', () => {
       await fs.rm(dirPath, { recursive: true, force: true });
     }
   });
+
+  it('distinguishes permanent non-file and JSON skips from read errors', async () => {
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qws-skip-taxonomy-'));
+    try {
+      await fs.mkdir(path.join(dir, 'directory.json'));
+      await fs.writeFile(path.join(dir, 'malformed.json'), '{', 'utf8');
+      let invalidExpected = 2;
+      // Windows can require an additional privilege to create symlinks.
+      if (process.platform !== 'win32') {
+        await fs.symlink(
+          'missing-target.json',
+          path.join(dir, 'dangling.json'),
+        );
+        invalidExpected += 1;
+      }
+      expect(await listWorkflowSnapshotsInDirDetailed(dir)).toEqual({
+        snapshots: [],
+        readErrors: 0,
+        invalid: invalidExpected,
+      });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps vanishing during a regular-file read retryable', async () => {
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qws-file-vanishes-'));
+    const file = path.join(dir, 'vanished.json');
+    const realLstat = fs.lstat.bind(fs);
+    const lstatSpy = vi.spyOn(fs, 'lstat');
+    try {
+      await fs.writeFile(file, '{}', 'utf8');
+      lstatSpy.mockImplementationOnce(async (filePath) => {
+        const stat = await realLstat(filePath);
+        await fs.unlink(filePath);
+        return stat;
+      });
+      expect(await listWorkflowSnapshotsInDirDetailed(dir)).toEqual({
+        snapshots: [],
+        readErrors: 1,
+        invalid: 0,
+      });
+    } finally {
+      lstatSpy.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

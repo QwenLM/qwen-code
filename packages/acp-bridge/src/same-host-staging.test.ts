@@ -512,6 +512,19 @@ describe('same-host staging shutdown with a hung creation', () => {
     }
   });
 
+  it('clears the creation expiry timer when creation fails', async () => {
+    mkdtempGate.mode = 'fail';
+    const manager = createSameHostStagingManager(true);
+    vi.useFakeTimers();
+    try {
+      expect(await manager.getCapability()).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await manager.cleanup();
+    }
+  });
+
   it('removes a directory that materialises after the 10s give-up', async () => {
     // The detached creation.then arm is the only remover once the manager
     // has abandoned staging; the disposed arm cannot fire here.
@@ -566,7 +579,8 @@ describe('session tasks cwd sampling', () => {
     const status = await resolveSessionTasksStatus({
       includeWorkflows: true,
       request: async () => {
-        // The session registers while the RPC is in flight.
+        // Drive the helper's late-arriving entry independently of bridge
+        // lifecycle guarantees; the real bridge discriminates by cd.
         entry = { workspaceCwd: '/late/ws', effectiveCwd: '/late/eff' };
         return {
           v: 1,
@@ -592,6 +606,51 @@ describe('session tasks cwd sampling', () => {
     expect(status.tasks).toEqual([]);
     expect(seen).toEqual([
       { workspaceCwd: '/late/ws', effectiveCwd: '/late/eff' },
+    ]);
+  });
+
+  it('falls back per field when the entry is absent or incomplete', async () => {
+    const entries: Array<
+      | {
+          workspaceCwd?: string;
+          effectiveCwd?: string;
+        }
+      | undefined
+    > = [
+      undefined,
+      { workspaceCwd: '/workspace' },
+      { effectiveCwd: '/effective' },
+    ];
+    const seen: Array<{ workspaceCwd: string; effectiveCwd: string }> = [];
+    for (const [index, entry] of entries.entries()) {
+      await resolveSessionTasksStatus({
+        includeWorkflows: true,
+        request: async () =>
+          ({
+            v: 1,
+            sessionId: `s-fallback-${index}`,
+            now: 1,
+            tasks: [],
+            workflowHistoryAnchor: 'workspace',
+          }) as never,
+        readLocalWorkflowHistory: async (p: {
+          workspaceCwd: string;
+          effectiveCwd: string;
+        }) => {
+          seen.push({
+            workspaceCwd: p.workspaceCwd,
+            effectiveCwd: p.effectiveCwd,
+          });
+          return [];
+        },
+        lookupEntry: () => entry,
+        fallbackCwd: '/bound',
+      });
+    }
+    expect(seen).toEqual([
+      { workspaceCwd: '/bound', effectiveCwd: '/bound' },
+      { workspaceCwd: '/workspace', effectiveCwd: '/bound' },
+      { workspaceCwd: '/bound', effectiveCwd: '/effective' },
     ]);
   });
 });
