@@ -834,16 +834,24 @@ export function McpManagerPage({
               ? ['user', 'workspace']
               : [configScopeForServer(server)];
           let activation: 'applied' | 'deferred' | 'reconciling' = 'deferred';
+          let firstError: unknown;
+          let hasError = false;
           for (const scope of scopes) {
-            const result = await mcp.setConfigServerEnabled(
-              server.name,
-              scope,
-              action.id === 'enable',
-            );
-            if (result.activation !== 'deferred') {
-              activation = result.activation;
+            try {
+              const result = await mcp.setConfigServerEnabled(
+                server.name,
+                scope,
+                action.id === 'enable',
+              );
+              if (result.activation !== 'deferred') {
+                activation = result.activation;
+              }
+            } catch (error) {
+              if (!hasError) firstError = error;
+              hasError = true;
             }
           }
+          if (hasError) throw firstError;
           if (!mountedRef.current) return;
           if (activation === 'deferred') {
             setNotice({

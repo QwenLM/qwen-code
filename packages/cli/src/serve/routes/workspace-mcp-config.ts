@@ -339,12 +339,12 @@ function registerFor(
               )?.trusted === false;
             const isWildcardExempt =
               isWildcardExemptFirstPartyMcpServer(serverName);
-            const evaluationTargets: McpConfigTarget[] = runtimes.map(
-              (runtime) => ({
-                workspaceCwd: runtime.workspaceCwd,
-                runtime,
-              }),
-            );
+            const evaluationTargets: McpConfigTarget[] = isWildcardExempt
+              ? runtimes.map((runtime) => ({
+                  workspaceCwd: runtime.workspaceCwd,
+                  runtime,
+                }))
+              : [];
             if (
               action === 'enable' &&
               !evaluationTargets.some(
@@ -400,7 +400,9 @@ function registerFor(
                   ];
                   const blockingScopes = [
                     ...globalScopes,
-                    SettingScope.Workspace,
+                    ...(settingScope === SettingScope.Workspace
+                      ? [SettingScope.Workspace]
+                      : []),
                   ];
                   const blockingPatterns = new Set<string>();
                   const blockedScopes = new Set<SettingScope>();
@@ -426,13 +428,13 @@ function registerFor(
                         evalSettings = undefined;
                       }
                     }
-                    const liveStatusKnown = mcpStatus?.initialized === true;
+                    const liveStatusKnown = mcpStatus !== undefined;
                     const hasLiveNonFirstPartyDefinition =
-                      liveStatusKnown &&
-                      (mcpStatus.nonFirstPartyWildcardExemptServers?.includes(
+                      Boolean(mcpStatus?.initialized) &&
+                      (mcpStatus?.nonFirstPartyWildcardExemptServers?.includes(
                         serverName,
                       ) ??
-                        mcpStatus.servers?.some(
+                        mcpStatus?.servers?.some(
                           (server) => server.name === serverName,
                         ));
                     const effectiveSettings = evalSettings ?? settings;
@@ -461,13 +463,8 @@ function registerFor(
                               serverName,
                             ))));
                     for (const candidateScope of blockingScopes) {
-                      if (
-                        !trustedTarget &&
-                        candidateScope === SettingScope.Workspace
-                      )
-                        continue;
                       const excluded =
-                        effectiveSettings.forScope(candidateScope).settings.mcp
+                        settings.forScope(candidateScope).settings.mcp
                           ?.excluded ?? [];
                       const patterns = findBlockingMcpExcludedPatterns(
                         serverName,

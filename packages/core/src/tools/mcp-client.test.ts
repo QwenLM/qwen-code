@@ -3421,63 +3421,76 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
     const closableClient = (transport: Obj, extra: Obj = {}) =>
       mockStdioClient({ close: vi.fn(), ...extra }, transport);
 
-    it.each(['transport creation', 'SDK handshake'])(
-      'aborts connection when disconnect runs during %s',
-      async (phase) => {
-        let resume!: () => void;
-        const pause = new Promise<void>((resolve) => {
-          resume = resolve;
-        });
-        const sdk = mockClient({
-          close: vi.fn(),
-          connect: vi.fn(async () => {
-            if (phase === 'SDK handshake') await pause;
-          }),
-        });
-        const name = 'cancelled-oauth-connect';
-        const client = clientInWorkspace(name, {
-          httpUrl: 'http://localhost/mcp',
-        });
-        const transport = {
-          start: vi.fn(),
-          send: vi.fn(),
-          close: vi.fn().mockResolvedValue(undefined),
-        };
-        vi.spyOn(
-          client as unknown as { createTransport(): Promise<Transport> },
-          'createTransport',
-        ).mockImplementation(async () => {
-          if (phase === 'transport creation') await pause;
-          return transport;
-        });
+    it.each([
+      'transport creation',
+      'SDK handshake',
+      'SDK handshake rejected with 401',
+    ])('aborts connection when disconnect runs during %s', async (phase) => {
+      let resume!: () => void;
+      const pause = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      const sdk = mockClient({
+        close: vi.fn(),
+        connect: vi.fn(async () => {
+          await pause;
+          if (phase === 'SDK handshake rejected with 401') throw unauthorized();
+        }),
+      });
+      const name = `cancelled-oauth-connect: ${phase}`;
+      const config = { httpUrl: 'http://localhost/mcp' };
+      const client = clientInWorkspace(name, config);
+      const fetch = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 401 }));
+      const transport = {
+        start: vi.fn(),
+        send: vi.fn(),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      vi.spyOn(
+        client as unknown as { createTransport(): Promise<Transport> },
+        'createTransport',
+      ).mockImplementation(async () => {
+        if (phase === 'transport creation') await pause;
+        return transport;
+      });
 
-        const connecting = client.connect();
-        try {
-          if (phase === 'SDK handshake') {
-            await vi.waitFor(() => expect(sdk.connect).toHaveBeenCalledOnce());
-          }
-          await client.disconnect();
-          resume();
-
-          await expect
-            .soft(connecting)
-            .rejects.toThrow(
-              `MCP server '${name}' disconnected before transport connected`,
-            );
-          expect
-            .soft(sdk.connect)
-            .toHaveBeenCalledTimes(phase === 'transport creation' ? 0 : 1);
-          expect
-            .soft(transport.close)
-            .toHaveBeenCalledTimes(phase === 'transport creation' ? 1 : 2);
-          expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
-        } finally {
-          resume();
-          await connecting.catch(() => {});
-          removeMCPServerStatus(name);
+      const connecting = client.connect();
+      try {
+        if (phase !== 'transport creation') {
+          await vi.waitFor(() => expect(sdk.connect).toHaveBeenCalledOnce());
         }
-      },
-    );
+        await client.disconnect();
+        resume();
+
+        await expect
+          .soft(connecting)
+          .rejects.toThrow(
+            phase === 'SDK handshake rejected with 401'
+              ? 'unauthorized'
+              : `MCP server '${name}' disconnected before transport connected`,
+          );
+        expect
+          .soft(sdk.connect)
+          .toHaveBeenCalledTimes(phase === 'transport creation' ? 0 : 1);
+        expect
+          .soft(transport.close)
+          .toHaveBeenCalledTimes(phase === 'SDK handshake' ? 2 : 1);
+        expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+        expect.soft(mcpServerRequiresOAuth.get(name)).toBeUndefined();
+        await expect
+          .soft(probeMcpServerForOAuth(name, config))
+          .resolves.toBe(false);
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        resume();
+        await connecting.catch(() => {});
+        fetch.mockRestore();
+        client.clearOAuthState();
+        removeMCPServerStatus(name);
+      }
+    });
 
     it('a stale status update from an in-flight connect cannot resurrect a removed server', async () => {
       // Race scenario from PR review: `disableMcpServer` removes the entry,

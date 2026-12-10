@@ -749,7 +749,15 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     const conn = this.connection;
     if (!conn || !this.isConnected) return;
     if (wasBound) {
-      await this.removeChannelLoopMcpServer(conn, sessionId);
+      const removeError = await this.removeChannelLoopMcpServer(
+        conn,
+        sessionId,
+      );
+      if (removeError !== null) {
+        process.stderr.write(
+          `[AcpBridge] Failed to remove channel loop MCP server from session ${sanitizeLogText(sessionId, 128)}: ${sanitizeLogText(removeError, 512)}\n`,
+        );
+      }
     }
     await conn.extMethod('qwen/control/session/close', { sessionId });
   }
@@ -1158,17 +1166,18 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
   ): Promise<false> {
     if (this.channelLoopMcpBindClaims.get(sessionId) !== claim) return false;
     this.channelLoopMcpRollbackPendingSessions.add(sessionId);
-    const removed = await this.removeChannelLoopMcpServer(conn, sessionId);
+    const removeError = await this.removeChannelLoopMcpServer(conn, sessionId);
     if (this.channelLoopMcpBindClaims.get(sessionId) !== claim) return false;
-    if (removed) this.channelLoopMcpRollbackPendingSessions.delete(sessionId);
+    if (removeError === null)
+      this.channelLoopMcpRollbackPendingSessions.delete(sessionId);
     this.warnChannelLoopMcpBindFailure(
       sessionId,
       claim,
-      removed
+      removeError === null
         ? CHANNEL_LOOP_SHADOWED_CONFLICT_REASON
-        : CHANNEL_LOOP_ROLLBACK_FAILED_REASON,
+        : `${CHANNEL_LOOP_ROLLBACK_FAILED_REASON}: ${sanitizeLogText(removeError, 256)}`,
     );
-    if (!removed) this.channelLoopMcpBoundSessions.add(sessionId);
+    if (removeError !== null) this.channelLoopMcpBoundSessions.add(sessionId);
     return false;
   }
 
@@ -1202,7 +1211,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
   private async removeChannelLoopMcpServer(
     conn: ClientSideConnection,
     sessionId: string,
-  ): Promise<boolean> {
+  ): Promise<string | null> {
     try {
       await withTimeout(
         conn.extMethod(SESSION_MCP_RUNTIME_REMOVE_METHOD, {
@@ -1214,12 +1223,9 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
         CHANNEL_TOOL_BIND_TIMEOUT_MS,
         `channel loop MCP unbind timed out after ${CHANNEL_TOOL_BIND_TIMEOUT_MS}ms`,
       );
-      return true;
+      return null;
     } catch (error) {
-      process.stderr.write(
-        `[AcpBridge] Failed to remove channel loop MCP server from session ${sanitizeLogText(sessionId, 128)}: ${sanitizeLogText(formatBindError(error), 512)}\n`,
-      );
-      return false;
+      return formatBindError(error);
     }
   }
 

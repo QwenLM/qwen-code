@@ -185,15 +185,9 @@ export class McpTransportPool {
    * (defensive) are skipped so a stray bad key in `spawnInFlight`
    * can't crash the rollback path.
    */
-  private hasNameSibling(serverName: string, activeOnly = false): boolean {
+  private hasNameSibling(serverName: string): boolean {
     for (const e of this.entries.values()) {
-      if (
-        e.serverName === serverName &&
-        (!activeOnly ||
-          (!e.isTerminated() &&
-            (e.refs.size > 0 || e.currentState !== 'draining')))
-      )
-        return true;
+      if (e.serverName === serverName) return true;
     }
     for (const id of this.spawnInFlight.keys()) {
       try {
@@ -209,8 +203,16 @@ export class McpTransportPool {
     return this.hasNameSibling(serverName);
   }
 
-  hasActiveNameHolder(serverName: string): boolean {
-    return this.hasNameSibling(serverName, true);
+  evictDrainingEntriesByName(serverName: string): void {
+    for (const [id, entry] of [...this.entries.entries()]) {
+      if (entry.serverName !== serverName || entry.refs.size !== 0) continue;
+      if (entry.currentState === 'draining') {
+        void entry.forceShutdown('manual');
+      } else if (!entry.isTerminated()) {
+        continue;
+      }
+      this.evictEntry(id, entry);
+    }
   }
 
   /**
@@ -899,7 +901,7 @@ export class McpTransportPool {
     if (
       this.opts.budget !== undefined &&
       reservationResult !== undefined &&
-      !this.hasActiveNameHolder(serverName) &&
+      !this.hasNameSibling(serverName) &&
       !hasSdkBudgetHolders(this.opts.budget, serverName)
     ) {
       this.opts.budget.release(serverName);
@@ -937,6 +939,7 @@ export class McpTransportPool {
     const current = this.entries.get(id);
     if (current !== entry) return;
     this.entries.delete(id);
+    this.unpooledIds.delete(id);
     if (this.opts.budget !== undefined) {
       if (
         !this.hasNameSibling(entry.serverName) &&
@@ -1204,27 +1207,7 @@ export class McpTransportPool {
       client,
       this.cliConfig,
       entryOpts,
-      // release the
-      // budget slot when this unpooled entry closes. Pre-fix
-      // unpooled connections (HTTP/SSE not in `pooledTransports`,
-      // SDK MCP) bypassed budget enforcement entirely AND skipped
-      // budget release on close — the slot was never reserved
-      // either, but this hook makes the close-path symmetric for
-      // when budget is now reserved at acquire (follow-on).
-      // Same-named pool entries, pending spawns, and SDK clients
-      // can independently keep the slot reserved.
-      (closedId) => {
-        this.entries.delete(closedId);
-        this.unpooledIds.delete(closedId);
-        if (this.opts.budget !== undefined) {
-          if (
-            !this.hasActiveNameHolder(serverName) &&
-            !hasSdkBudgetHolders(this.opts.budget, serverName)
-          ) {
-            this.opts.budget.release(serverName);
-          }
-        }
-      },
+      (closedId) => this.evictEntry(closedId, entry),
       // aggregator
       // delegates to McpClient.getStatus() instead of hardcoded
       // CONNECTED. After `forceShutdown` flips client to

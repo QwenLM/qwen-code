@@ -701,14 +701,17 @@ describe('AcpBridge', () => {
       bridge.connection = {
         extMethod,
         newSession: vi.fn().mockResolvedValue({ sessionId: 's-1' }),
-        prompt: vi.fn().mockResolvedValue({ stopReason: 'end_turn' }),
+        prompt: vi.fn(async () => {
+          await bridge.channelLoopMcpBindings.get('s-1');
+          return { stopReason: 'end_turn' };
+        }),
       };
       bridge.channelLoopMcpServer = {};
       const notice = vi.fn();
       bridge.on('turnNotice', notice);
       const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
       const expectedWarning =
-        'Warning: Channel loop tools are unavailable for this session (failed: conflicts with a configured MCP server (rollback failed)).';
+        'Warning: Channel loop tools are unavailable for this session (failed: conflicts with a configured MCP server (rollback failed): rollback unavailable).';
       try {
         await bridge.newSession('/tmp');
         expect(bridge.pendingChannelLoopMcpNoticeBySession.get('s-1')).toBe(
@@ -725,13 +728,40 @@ describe('AcpBridge', () => {
             cancel: vi.fn(),
           });
         } else if (action === 'prompt') {
+          extMethod.mockRejectedValueOnce(new Error('rollback unavailable'));
           await expect(bridge.prompt('s-1', 'hello')).resolves.toBe(
             expectedWarning,
           );
+          extMethod.mockRejectedValueOnce(new Error('rollback unavailable'));
+          await expect(bridge.prompt('s-1', 'again')).resolves.toBe('');
+          const removalFailures = () =>
+            stderr.mock.calls.filter(([line]) =>
+              String(line).includes('rollback '),
+            );
+          expect(removalFailures()).toEqual([
+            [expect.stringContaining('rollback unavailable')],
+          ]);
           expect(notice).toHaveBeenCalledExactlyOnceWith(
             's-1',
             expectedWarning,
           );
+          extMethod.mockRejectedValueOnce(new Error('rollback timed out'));
+          const timeoutWarning = expectedWarning.replace(
+            'rollback unavailable',
+            'rollback timed out',
+          );
+          await expect(bridge.prompt('s-1', 'retry')).resolves.toBe(
+            timeoutWarning,
+          );
+          expect(removalFailures()).toEqual([
+            [expect.stringContaining('rollback unavailable')],
+            [expect.stringContaining('rollback timed out')],
+          ]);
+          expect(notice.mock.calls).toEqual([
+            ['s-1', expectedWarning],
+            ['s-1', timeoutWarning],
+          ]);
+          await bridge.prompt('s-1', 'finish rollback');
         } else {
           await bridge.discardSession('s-1');
         }
@@ -745,7 +775,7 @@ describe('AcpBridge', () => {
           methods.filter(
             (method) => method === SESSION_MCP_RUNTIME_REMOVE_METHOD,
           ),
-        ).toHaveLength(2);
+        ).toHaveLength(action === 'prompt' ? 5 : 2);
         expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(false);
       } finally {
         stderr.mockRestore();

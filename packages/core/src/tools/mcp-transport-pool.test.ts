@@ -1447,7 +1447,7 @@ describe('McpTransportPool', () => {
       expect(budget.getReservedSlots()).toEqual(['srvA']);
     });
 
-    it('releases the failed spawn reservation when only a draining sibling remains', async () => {
+    it('keeps the failed spawn reservation until its draining sibling closes', async () => {
       const budget = enforceBudget(1);
       const client = mockMcpSuccess();
       const pool = mkPool({ budget, drainDelayMs: 30_000 });
@@ -1463,6 +1463,29 @@ describe('McpTransportPool', () => {
       expect(pool.getSnapshot().byName['srv'].entrySummary).toEqual([
         expect.objectContaining({ refs: 0 }),
       ]);
+      expect(budget.getReservedSlots()).toEqual(['srv']);
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(budget.getReservedSlots()).toEqual([]);
+    });
+
+    it('keeps the slot after an unpooled close while a pooled sibling drains', async () => {
+      const budget = enforceBudget(1);
+      mockMcpSuccess();
+      const pool = mkPool({ budget, drainDelayMs: 30_000 });
+      const pooled = await acquire(pool, 'srv', argCfg('-a'), 's1');
+      const unpooled = await acquire(
+        pool,
+        'srv',
+        { httpUrl: 'http://localhost/mcp' },
+        's2',
+      );
+      pooled.release();
+      unpooled.release();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(pool.getSnapshot().byName['srv'].entryCount).toBe(1);
+      expect(budget.getReservedSlots()).toEqual(['srv']);
+      await vi.advanceTimersByTimeAsync(30_001);
       expect(budget.getReservedSlots()).toEqual([]);
     });
 

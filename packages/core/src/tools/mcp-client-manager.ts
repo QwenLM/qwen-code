@@ -1466,6 +1466,7 @@ export class McpClientManager {
     // marker only spans the current discoverMcpToolsForServerInternal
     // invocation.
     this.pendingTerminationRollback.delete(serverName);
+    this.stopTimedOut = false;
     const expectedEpoch = this.bumpServerMutationEpoch(serverName);
     const expectedStopGeneration = this.stopGeneration;
     if (weReservedSlot) {
@@ -3130,6 +3131,7 @@ export class McpClientManager {
         ? this.sendSdkMcpMessage
         : undefined;
 
+      this.stopTimedOut = false;
       client = new McpClient(
         serverName,
         serverConfig,
@@ -3164,6 +3166,7 @@ export class McpClientManager {
 
     if (client.getStatus() !== MCPServerStatus.CONNECTED) {
       const timeoutMs = this.discoveryTimeoutFor(serverConfig);
+      const expectedStopGeneration = this.stopGeneration;
       try {
         // wrap the
         // lazy-spawn `client.connect()` in the same discovery
@@ -3276,6 +3279,7 @@ export class McpClientManager {
         serverName,
         client,
         timeoutMs,
+        expectedStopGeneration,
       );
       const pooledReplacement = this.pooledConnections.get(serverName);
       if (pooledReplacement) {
@@ -3316,6 +3320,7 @@ export class McpClientManager {
     serverName: string,
     client: McpClient,
     timeoutMs: number,
+    expectedStopGeneration: number,
   ): Promise<void> {
     try {
       await runWithTimeout(
@@ -3324,7 +3329,8 @@ export class McpClientManager {
           shouldCommit: () =>
             this.clients.get(serverName) === client &&
             !this.pooledConnections.has(serverName) &&
-            !this.stopTimedOut,
+            !this.stopTimedOut &&
+            this.stopGeneration === expectedStopGeneration,
         }),
         timeoutMs,
         `discovery after lazy spawn of '${serverName}'`,
@@ -3523,6 +3529,7 @@ export class McpClientManager {
     // Release existing connection for this name (if replacing with
     // different fingerprint)
     this.pendingTerminationRollback.delete(name);
+    this.stopTimedOut = false;
     this.bumpServerMutationEpoch(name);
     const replaced = this.pooledConnections.has(name) || this.clients.has(name);
     if (existingConn) {
@@ -3770,6 +3777,7 @@ export class McpClientManager {
         this.pooledConnections.delete(name);
       }
     }
+    this.pool?.evictDrainingEntriesByName?.(name);
 
     // Disconnect standalone client
     const client = this.clients.get(name);
@@ -3805,7 +3813,7 @@ export class McpClientManager {
       if (
         !hasSdkBudgetHolders(budget, name) &&
         !this.pooledConnections.has(name) &&
-        !(this.pool?.hasActiveNameHolder?.(name) ?? false)
+        !(this.pool?.hasNameHolder?.(name) ?? false)
       ) {
         budget.release(name);
       }

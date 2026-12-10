@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act } from 'react';
+import { act, useState, type Dispatch, type SetStateAction } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
@@ -14,12 +14,16 @@ import {
   type LoadedSettings,
 } from '../../../config/settings.js';
 import { RadioButtonSelect } from '../shared/RadioButtonSelect.js';
+import { DisableScopeSelectStep } from './steps/DisableScopeSelectStep.js';
 import { ServerListStep } from './steps/ServerListStep.js';
 import { MCPManagementDialog } from './MCPManagementDialog.js';
+import { MCP_MANAGEMENT_STEPS } from './types.js';
 import { renderWithProviders } from '../../../test-utils/render.js';
 
 vi.mock('../shared/RadioButtonSelect.js', { spy: true });
+vi.mock('./steps/DisableScopeSelectStep.js', { spy: true });
 vi.mock('./steps/ServerListStep.js', { spy: true });
+vi.mock('react', { spy: true });
 
 vi.mock('../../../config/mcpApprovals.js', () => ({
   loadMcpApprovals: vi.fn(() => ({
@@ -82,9 +86,17 @@ describe('MCPManagementDialog', () => {
       userDefinition: false,
       targetScope: SettingScope.Workspace,
     },
+    {
+      scope: 'project',
+      runtime: false,
+      userDefinition: false,
+      targetScope: SettingScope.Workspace,
+      explicitScope: true,
+    },
   ] as const)(
-    'adds an exact exclusion when disabling a $scope channel_loop under a wildcard (runtime: $runtime, user definition: $userDefinition)',
-    async ({ scope, runtime, userDefinition, targetScope }) => {
+    'adds an exact exclusion when disabling a $scope channel_loop under a wildcard (runtime: $runtime, user definition: $userDefinition, explicit picker: $explicitScope)',
+    async (scenario) => {
+      const { scope, runtime, userDefinition, targetScope } = scenario;
       const setValue = vi.fn();
       const forScope = vi.fn((settingScope: SettingScope) => ({
         settings: {
@@ -108,6 +120,22 @@ describe('MCPManagementDialog', () => {
           runtime ? { channel_loop: { type: 'sdk' } } : {},
         getToolRegistry: () => ({ getAllTools: () => [], disableMcpServer }),
       });
+      const useRealState = (
+        await vi.importActual<typeof import('react')>('react')
+      ).useState;
+      let setNavigationStack!: Dispatch<SetStateAction<string[]>>;
+      if ('explicitScope' in scenario) {
+        vi.mocked(useState).mockImplementation(((initial: unknown) => {
+          const state = useRealState(initial);
+          if (
+            Array.isArray(initial) &&
+            initial[0] === MCP_MANAGEMENT_STEPS.SERVER_LIST
+          ) {
+            setNavigationStack = state[1];
+          }
+          return state;
+        }) as typeof useState);
+      }
       const { lastFrame, unmount } = renderWithProviders(
         <MCPManagementDialog onClose={vi.fn()} />,
         { config },
@@ -120,8 +148,23 @@ describe('MCPManagementDialog', () => {
           .mock.calls.at(-1)![0];
         await act(async () => selectServer(0));
         await vi.waitFor(() => expect(lastFrame()).toContain('Disable'));
-        const { onSelect } = vi.mocked(RadioButtonSelect).mock.calls.at(-1)![0];
-        await act(async () => onSelect('toggle-disable'));
+        if ('explicitScope' in scenario) {
+          // The regular Disable action picks a scope automatically.
+          await act(async () =>
+            setNavigationStack((stack) => [
+              ...stack,
+              MCP_MANAGEMENT_STEPS.DISABLE_SCOPE_SELECT,
+            ]),
+          );
+          const { onSelectScope } = vi.mocked(DisableScopeSelectStep).mock
+            .lastCall![0];
+          await act(async () => onSelectScope('workspace'));
+        } else {
+          const { onSelect } = vi
+            .mocked(RadioButtonSelect)
+            .mock.calls.at(-1)![0];
+          await act(async () => onSelect('toggle-disable'));
+        }
 
         expect(forScope).toHaveBeenCalledWith(targetScope);
         expect(setValue).toHaveBeenCalledExactlyOnceWith(
@@ -133,6 +176,7 @@ describe('MCPManagementDialog', () => {
       } finally {
         unmount();
         getCredentials.mockRestore();
+        if ('explicitScope' in scenario) vi.mocked(useState).mockReset();
       }
     },
   );

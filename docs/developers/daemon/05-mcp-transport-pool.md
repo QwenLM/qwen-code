@@ -227,7 +227,7 @@ sequenceDiagram
 - `drainDelayMs` (default 30s) is reset to cancellation on attach.
 - `maxIdleMs` (default 5 min) is **never** reset by attach/detach — it starts ticking at the FIRST idle and only stops when the entry actually closes or attaches before the deadline. Defense against thrashing clients.
 - `nextIndexByName` is monotonic. Old entries keep their assigned index even after newer ones appear, so dashboards reading `entryIndex` do not reshuffle.
-- Spawn failure releases the budget slot when no _active_ same-name holder (`hasActiveNameHolder`) or SDK holder remains; a draining `refs: 0` sibling does not retain the slot here (unlike the entry `closed`/eviction path, which checks `hasNameSibling`). This includes an `already_held` spawn if its original holder exited during the spawn.
+- Pool eviction, unpooled close, and spawn-failure rollback use `hasNameSibling` to retain the budget slot while any same-name entry (including a draining entry) or spawn remains. An SDK holder also retains the slot. After releasing its connection, `removeRuntimeMcpServer` calls `evictDrainingEntriesByName` to evict draining or terminal entries with the same name and zero references. Draining entries start shutdown first. Terminal entries can be evicted while their transport disconnect is pending.
 
 ## Dependencies
 
