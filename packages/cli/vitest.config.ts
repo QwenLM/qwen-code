@@ -118,6 +118,11 @@ export default defineConfig({
         find: /^@qwen-code\/serve\/(.*)$/,
         replacement: `${path.resolve(__dirname, '../serve/src')}/$1`,
       },
+      // The same for `"@qwen-code/settings/*": ["../settings/src/*"]`.
+      {
+        find: /^@qwen-code\/settings\/(.*)$/,
+        replacement: `${path.resolve(__dirname, '../settings/src')}/$1`,
+      },
       ...toAliases({
         // cli's daemon-status-provider.test.ts imports `FakeAgent` /
         // `makeChannel` from acp-bridge's package-private

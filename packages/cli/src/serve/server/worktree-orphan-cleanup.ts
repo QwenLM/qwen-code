@@ -30,6 +30,7 @@ import type {
   WorktreeSession,
 } from '@qwen-code/qwen-code-core';
 import {
+  WorktreeSnapshotBoundExceededError,
   anchorDetachedSnapshotCommit,
   selectWorktreeSnapshot,
   verifyRestoredWorktreeSnapshot,
@@ -948,9 +949,13 @@ export async function executeWorktreeCleanup(
       checkoutMatchesCapture = snapshot.checkoutMatchesCapture;
       logWorktreeCleanupSnapshot(sessionId, snapshot.snapshotPath);
     } catch (error) {
+      const label =
+        error instanceof WorktreeSnapshotBoundExceededError
+          ? 'snapshot bound exceeded'
+          : 'snapshot failed';
       logWorktreeCleanupPreserve(
         sessionId,
-        `snapshot failed: ${error instanceof Error ? error.message : String(error)}`,
+        `${label}: ${error instanceof Error ? error.message : String(error)}`,
       );
       return preserved(undefined, true);
     }

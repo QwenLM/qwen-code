@@ -668,8 +668,9 @@ export async function deleteDaemonSessions(params: {
         [sessionId],
         mutateSession,
       );
-      if (result.kind === 'removed' && runtimeWorkspaceCwd) {
-        await unanchorDetachedSnapshotCommit(runtimeWorkspaceCwd, sessionId);
+      const repoDir = runtimeWorkspaceCwd ?? service.getProjectRoot?.();
+      if (result.kind === 'removed' && repoDir) {
+        await unanchorDetachedSnapshotCommit(repoDir, sessionId);
       }
       return result;
     }
@@ -686,14 +687,24 @@ export async function deleteDaemonSessions(params: {
         [sessionId],
         mutateSession,
       );
-      if (ownership.ok && result.kind === 'removed') {
-        try {
-          assertCanMutate?.();
-          await executeWorktreeCleanup(cleanupPlan);
-        } catch (error) {
-          logWorktreeCleanupPreserve(
+      if (result.kind === 'removed') {
+        let keepAnchor = false;
+        if (ownership.ok) {
+          try {
+            assertCanMutate?.();
+            const outcome = await executeWorktreeCleanup(cleanupPlan);
+            keepAnchor = outcome.snapshot !== undefined;
+          } catch (error) {
+            logWorktreeCleanupPreserve(
+              sessionId,
+              `cleanup execution failed: ${errorMessage(error)}`,
+            );
+          }
+        }
+        if (!keepAnchor) {
+          await unanchorDetachedSnapshotCommit(
+            cleanupPlan.sidecar.originalCwd,
             sessionId,
-            `cleanup execution failed: ${errorMessage(error)}`,
           );
         }
       }

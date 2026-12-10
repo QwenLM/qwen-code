@@ -16,7 +16,15 @@ import {
 
 /** Fast cadence while the PR Watches or Scheduled Tasks page is visible. */
 export const AUTOFIX_PR_WATCHES_RELOAD_MS = 15_000;
-/** Slower ambient cadence for sidebar/hover badges while chatting elsewhere. */
+/**
+ * Slower ambient cadence for sidebar/hover badges while chatting elsewhere.
+ * The daemon's watch-cache ceiling is sized against this value
+ * (`AUTOFIX_PR_WATCHES_CACHE_TTL_MS` in
+ * `packages/cli/src/serve/routes/autofix-pr-watches.ts`). This hook is browser
+ * code, so cli's composite TypeScript program must not list it; that route's
+ * parity arm reads these exported literals from source instead and fails when
+ * either cadence or the ceiling relation drifts.
+ */
 export const AUTOFIX_PR_WATCHES_BACKGROUND_RELOAD_MS = 60_000;
 
 /** The key a workspace's list is under: its id, or '' for the primary. */
