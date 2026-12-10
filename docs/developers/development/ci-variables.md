@@ -114,18 +114,22 @@ other workspace, `scripts/tests`, and — on shard 1 only —
 `max(main lane, side lane)` plus the pre-lane setup, **not** the main lane
 alone.
 
-Current shape, measured on `a95c13c2b4e` (three-leg main lane, both shards):
+Current shape, measured on `a95c13c2b4e` (jobs `148780887265` and
+`148780887224`, three-leg main lane, both shards):
 
 | Shard | CLI leg | serve leg | core leg | Main lane | Step wall clock |
 | ----- | ------- | --------- | -------- | --------- | --------------- |
 | 1/2   | 968.9s  | 12.6s     | 404.7s   | 23.1 min  | 23 min 19 s     |
 | 2/2   | 1137.8s | 1.4s      | 382.1s   | 25.4 min  | 25 min 33 s     |
 
-On that head both side lanes had already finished when the main lane ended
-(the replay printed and `Side lane exited with 0` within a second), so the
-step clock equalled the main lane. That is an observation on one head, not a
-bound: a shard-1 side lane carrying the standalone regression can outlast the
-main lane, and the table below never recorded the side lane at all.
+On that head neither side lane outlasted the main lane by more than a second:
+the replay of the side log and its `Side lane exited with 0.` line are 0.9 s
+apart on shard 1 and 0.6 s on shard 2, and `tail --pid` only keeps waiting for
+a process that is still alive. The step clock was therefore the main lane plus
+its pre-lane setup — 12.7 s and 11.9 s over the sums above, not the main lane
+alone. That is an observation on one head, not a bound: a shard-1 side lane
+carrying the standalone regression can outlast the main lane, and the table
+below never recorded the side lane at all.
 
 Why 45 was too low — four samples from 2026-12-09, when the main lane still had
 **two** legs (`serve` joined it later in #19554), all on shard 2/2:
@@ -152,7 +156,9 @@ Three things follow, and all three matter to anyone re-pricing this cap:
   event gives 34.5 × 1.145–1.263 = 39.5–43.6 min, both _below_ the 45 that row
   4 already breached. So there is no measured whole-lane contended figure
   here; the pull_request tail is priced from row 4's observed **> 45 min**
-  breach, not from a composed product.
+  breach, not from a composed product. 55 buys ten minutes over the cap that
+  breached; because the killed runs never reported a full lane cost, that is
+  headroom rather than a proven fit.
 - **The margin's derivation, stated plainly.** `job cap − step cap` is 20
   minutes, which assumes the pre-step steps consume well under that. Measured
   on a warm host: job `148373469245` started 14:26:34Z and reached this step at

@@ -370,7 +370,7 @@ it('gives the shared Linux test lane one ceiling on both pools', () => {
   expect(ci.jobs.test.strategy.matrix.shard).toEqual([1, 2]);
 });
 
-it('prices the test step above the contended main lane on either event', () => {
+it('prices the test step above the measured lane cost on either event', () => {
   // The measurements behind these numbers are recorded in
   // docs/developers/development/ci-variables.md. The step blocks on BOTH lanes
   // (`wait "$side_pid"`), so its clock is max(main lane, side lane); the main
