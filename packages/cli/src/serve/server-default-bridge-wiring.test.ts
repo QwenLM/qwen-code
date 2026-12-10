@@ -21,6 +21,7 @@ import {
 import type { WorkspaceRegistry } from './workspace-registry.js';
 import type { WorkspaceFileSystemFactory } from './fs/workspace-file-system.js';
 import { Storage } from '@qwen-code/qwen-code-core';
+import type { DaemonLogger } from './daemon-logger.js';
 import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import { MAX_SESSION_RESTORE_TIMEOUT_MS } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
@@ -117,7 +118,25 @@ describe('createServeApp default bridge wiring', () => {
         ).getWorkflowRunsDir();
         await fs.mkdir(path.dirname(workflowDir), { recursive: true });
         await fs.symlink(workflowDir, workflowDir, 'dir');
-        const daemonLog = { warn: vi.fn() };
+        const daemonLog: DaemonLogger = {
+          info: vi.fn(),
+          warn: vi.fn(),
+          error: vi.fn(),
+          raw: vi.fn(),
+          setPort: vi.fn(),
+          getLogPath: () => '',
+          getDaemonId: () => 'test-daemon',
+          getStatus: () => ({
+            runId: '00000000000000000000000000000000',
+            mode: 'stderr-only',
+            health: 'ok',
+            issues: [],
+            droppedRecords: 0,
+            droppedBytes: 0,
+          }),
+          flush: vi.fn(async () => {}),
+          close: vi.fn(async () => {}),
+        };
         vi.doMock('./acp-session-bridge.js', async () => {
           const actual = await vi.importActual<
             typeof import('./acp-session-bridge.js')
