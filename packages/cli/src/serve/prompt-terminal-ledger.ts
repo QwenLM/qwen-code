@@ -31,6 +31,7 @@ import {
 import type { PromptLedgerSink } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { BridgeRestoredSession } from '@qwen-code/acp-bridge/bridgeTypes';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { notifyRestartRecoveryLedgerChanged } from './restart-recovery-cache.js';
 
 /**
  * Serve-layer assembly of the bridge's ledger sink: the bridge only calls
@@ -46,10 +47,9 @@ export function createPromptLedgerSink(
   });
   return {
     appendSync(sessionId, record) {
-      appendPromptLedgerRecord(
-        sessionService.getPromptLedgerPath(sessionId),
-        record,
-      );
+      const ledgerPath = sessionService.getPromptLedgerPath(sessionId);
+      appendPromptLedgerRecord(ledgerPath, record);
+      notifyRestartRecoveryLedgerChanged(ledgerPath);
     },
     transcriptTailUuid(sessionId) {
       return readTranscriptTailUuid(
@@ -447,6 +447,7 @@ export async function reconcileDanglingPromptTerminals(
       };
   try {
     appendPromptLedgerRecord(ledgerPath, record);
+    notifyRestartRecoveryLedgerChanged(ledgerPath);
   } catch {
     // Best-effort: the dangling prompt stays unknown.
   }

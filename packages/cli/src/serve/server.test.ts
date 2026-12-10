@@ -271,7 +271,7 @@ import { getSseOccupancy } from './sse-occupancy.js';
 import { EventBus } from '@qwen-code/acp-bridge/eventBus';
 import { TEST_TLS_CERT, TEST_TLS_KEY } from './test-tls-cert.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
-import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
+import { expectWithinLatencyBudget } from '@qwen-code/serve/support/test-utils/latency-budget.js';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import { createChildHeapPolicy } from '@qwen-code/acp-bridge/childHeapPolicy';
 import { resolveDaemonMemoryBudget } from '@qwen-code/acp-bridge/daemonMemoryBudget';
@@ -894,6 +894,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'unstable_session_resume',
   'session_list',
   'session_last_user_prompt_sort',
+  'session_recency_sort',
   'session_catalog_batch',
   'session_info',
   'session_source_metadata',

@@ -308,6 +308,8 @@ export type {
   DaemonChannelObservedContacts,
   /** Internal workspace context value (client + actions + status + error). */
   DaemonWorkspaceContextValue,
+  /** Synchronous, `baseUrl`-scoped bootstrap capabilities snapshot. */
+  DaemonInitialCapabilities,
   /** Props accepted by `<DaemonWorkspaceProvider>`. */
   DaemonWorkspaceProviderProps,
   /** Workspace connection lifecycle: `'idle' | 'connecting' | 'connected' | 'error'`. */
@@ -364,6 +366,8 @@ export type {
 export type {
   /** Session list entry: id, title, timestamps, client count, active prompt flag. */
   DaemonSessionSummary,
+  /** Capabilities envelope returned by `GET /capabilities`. */
+  DaemonCapabilities,
   /** Daemon status report envelope from `GET /daemon/status`. */
   DaemonStatusReport,
   /** Status report detail level: `'summary' | 'full'`. */
