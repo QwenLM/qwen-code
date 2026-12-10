@@ -88,25 +88,40 @@ class ManagedTelemetryIntegrationTest {
         String validParent = "00-" + TRACE_ID + "-" + SPAN_ID + "-01";
         assertThat(TraceContext.parse(validParent, "123@tenant=val 1 , vendor_a=ok/2").tracestate())
                 .isEqualTo("123@tenant=val 1 , vendor_a=ok/2");
+        for (String preservedEmptyMemberState : List.of("a=1,", ",a=1", "a=1,,b=2", "a=1, \t ,b=2")) {
+            assertThat(TraceContext.parse(validParent, preservedEmptyMemberState).tracestate())
+                    .as("empty/OWS list members preserved per W3C §3.3.1: %s", preservedEmptyMemberState)
+                    .isEqualTo(preservedEmptyMemberState);
+        }
         for (String malformedState : List.of(
                 "not-a-list", "UPPER=val", "vendor=", "=val", "a=1,a=2",
-                "a=1,", ",a=1", "a=1,,b=2", "a=1=2", "a=1\n", "a=val\t1")) {
+                ",", ", ,", "a=1=2", "a=1\n", "a=val\t1")) {
             TraceContext parsed = TraceContext.parse(validParent, malformedState);
             assertThat(parsed).as("valid traceparent kept for %s", malformedState).isNotNull();
             assertThat(parsed.tracestate()).as("malformed tracestate dropped: %s", malformedState).isNull();
         }
+        String maxMembers = java.util.stream.IntStream.range(0, 32)
+                .mapToObj(i -> "k" + i + "=v")
+                .collect(java.util.stream.Collectors.joining(","));
+        assertThat(TraceContext.parse(validParent, maxMembers).tracestate()).isEqualTo(maxMembers);
         String tooManyMembers = java.util.stream.IntStream.range(0, 33)
                 .mapToObj(i -> "k" + i + "=v")
                 .collect(java.util.stream.Collectors.joining(","));
         assertThat(TraceContext.parse(validParent, tooManyMembers).tracestate()).isNull();
+        assertThat(TraceContext.parse(validParent, "a=1" + ",".repeat(32)).tracestate()).isNull();
+
+        String maxValue = "k=" + "x".repeat(256);
+        assertThat(TraceContext.parse(validParent, maxValue).tracestate()).isEqualTo(maxValue);
+        assertThat(TraceContext.parse(validParent, maxValue + "x").tracestate()).isNull();
 
         String future = "01-" + TRACE_ID + "-" + SPAN_ID + "-01-";
         String longest = future + "x".repeat(TraceContext.MAX_TRACEPARENT_LENGTH - future.length());
         assertThat(TraceContext.parse(longest, null)).isNotNull();
         assertThat(TraceContext.parse(longest + "x", null)).isNull();
-        String state = "a=" + "x".repeat(TraceContext.MAX_TRACESTATE_BYTES - 2);
+        String state = "a=" + "x".repeat(256) + ",b=" + "y".repeat(TraceContext.MAX_TRACESTATE_BYTES - 261);
+        assertThat(state).hasSize(TraceContext.MAX_TRACESTATE_BYTES);
         assertThat(TraceContext.parse(longest, state).tracestate()).isEqualTo(state);
-        assertThat(TraceContext.parse(longest, state + "x").tracestate()).isNull();
+        assertThat(TraceContext.parse(longest, state + "y").tracestate()).isNull();
     }
 
     @Test

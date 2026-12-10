@@ -94,6 +94,8 @@ class HarnessCoordinatorTraceTest {
         assertThat(recorder.spans("managed_agent.turn.recover")).hasSize(1);
         SpanData span = recorder.spans("managed_agent.turn.recover").getFirst();
         assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+        assertThat(span.getStatus().getDescription()).isEmpty();
+        assertThat(span.getEvents()).isEmpty();
         assertThat(SpanRecorder.attribute(span, "error.type")).isEqualTo("IllegalStateException");
         assertThat(SpanRecorder.attribute(span, "managed_agent.recovery_kind")).isEqualTo("runtime_recovery");
         assertThat(SpanRecorder.links(span)).containsExactly(ADMITTED.spanId());
