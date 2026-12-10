@@ -2213,7 +2213,7 @@ jobs:
           files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[].filename')"
           # Only drive the app for PRs that touch a user-facing/TUI surface;
           # otherwise a real-user test has nothing to exercise (e.g. CI-only PRs).
-          if printf '%s\n' "$files" | grep -qE 'packages/cli/src/ui/|packages/cli/.*\.tsx$|windowTitle|packages/web-shell/client/'; then
+          if printf '%s\n' "$files" | grep -qE 'packages/cli/src/ui/|packages/cli/.*\.tsx$|windowTitle|packages/web-shell/client/|packages/serve/src/support/utils/escape-ansi-ctrl-codes'; then
             echo "decision=run" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::PR #${PR_NUMBER} touches no TUI surface; tmux testing is not applicable."

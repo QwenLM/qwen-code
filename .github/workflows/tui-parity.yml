@@ -76,7 +76,7 @@ jobs:
             const groups = {
               render: [
                 /^packages\/cli\/src\/ui\/.*(status.?line|footer|header|viewport|transcript|messages|markdown|theme|colors|layout|textUtils|HistoryItemDisplay|useGitBranchName|hooksCommand|contexts\/SessionContext|model\/)/i,
-                /^packages\/serve\/src\/support\/utils\/escape-ansi-ctrl-codes\.ts/i,
+                /^packages\/serve\/src\/support\/utils\/escape-ansi-ctrl-codes/i,
                 /^packages\/core\/src\/telemetry\/uiTelemetry/i,
                 /^integration-tests\/(renderer-matrix|interactive\/(tui-migration|tui-dialog-bounds|interactive-session-viewport|statusline-parity))/i,
               ],
