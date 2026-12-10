@@ -7,7 +7,7 @@
 
 ## 问题
 
-`packages/core/vendor/session-scan/src/qwen-session-scan.rs` 中有三个函数都要遍历单个顶层 JSON 对象以触达其深度 1 的键：
+`packages/core/vendor/session-scan` crate 中有三个函数都要遍历单个顶层 JSON 对象以触达其深度 1 的键。本 PR 开放时它们同在 `src/qwen-session-scan.rs`；#19611 已把该文件拆成模块，因此它们现在分别位于 `src/search.rs`（`verify_disqualified_tail`）与 `src/usage.rs`（`line_fork_check`、`scan_usage_line_fast`）：
 
 - `verify_disqualified_tail` —— 拒绝尾部粘连、或带有转义/重复顶层 `"type"` 的已失格搜索行。
 - `line_fork_check` —— 检测原始的顶层 `forkedFrom` 键。
@@ -22,6 +22,8 @@
 - `StringToken` + `scan_string_token(b, i)` 零分配地定位一个字符串 token，给出 `token_start`、`str_end`、`next` 与 `has_escape`。返回 `None` 表示缺闭引号——各调用方本来就把这种情况当作畸形行。
 - `Depth1` 持有 `brace`、`bracket` 与 `expect_key`。`step(c)` 返回 `Continue`、`Closed` 或 `Malformed`；`at_key()`、`at_depth1()` 与 `clean_close(next, len)` 暴露调用方分支所需的谓词。
 
+两者都以 `pub(crate)` 放在 `src/json.rs`，紧挨它们所依赖的字符串扫描原语。那是两个调用方本就都在引用的唯一模块，因此这次拆分不需要新增模块，也不需要放宽任何可见性。
+
 ### 合并 #19618 之后共享的是什么
 
 本 PR 开放期间 `origin/main` 合入了 #19618。它把 `scan_non_telemetry_usage_line` 重命名为 `scan_usage_line_fast(trimmed, check_top_forked)`，把顶层 `forkedFrom` 检测与 `subtype` 去重并入其中，并且——对本次重构最关键——把它的字符串扫描改为 `find_quote_backslash_or_e2`，从而也拒绝字符串值内的裸 U+2028/U+2029。因此该遍历的字符串扫描**已不再与另两处是同一机制**，另两处仍用 `find_quote_or_backslash`。
@@ -33,7 +35,7 @@
 
 让三者共享字符串扫描，意味着要么教另两个遍历也拒绝 U+2028/U+2029（这是它们不该有的行为改动，因为对它们而言 JS 恢复仍是权威），要么给 helper 参数化一个扫描器与拒绝开关——为一个调用方在最热路径上引入间接派发。两者都不成立，因此把这处分叉显式留下。
 
-文件里另有两处遍历各自带内联字符串处理：`has_trailing_after_first_object` 只问第一个对象之后是否还有内容，记账是纯 brace；以及自 #19613 起的 `line_has_complete_top_level_object`，它是在带符号深度上跑的整行 `in_string`/`escape` 状态机。两者都不定位 token 边界，也都不判定 depth-1 键位置，因此都不属于本 PR 覆盖的键遍历。把它们的字符串处理并入 `scan_string_token` 是另一处改动，此处是有意留在范围之外，而非疏漏。
+crate 里另有两处遍历各自带内联字符串处理：`has_trailing_after_first_object` 只问第一个对象之后是否还有内容，记账是纯 brace；以及自 #19613 起的 `line_has_complete_top_level_object`，它是在带符号深度上跑的整行 `in_string`/`escape` 状态机。两者都不定位 token 边界，也都不判定 depth-1 键位置，因此都不属于本 PR 覆盖的键遍历。把它们的字符串处理并入 `scan_string_token` 是另一处改动，此处是有意留在范围之外，而非疏漏。
 
 每个函数保留自己的循环、自己的键策略，以及自己对畸形或粘连行的返回值。`verify_disqualified_tail` 在闭合处仍返回布尔值而非直接 bail；`line_fork_check` 仍返回 `ForkCheck`；`scan_usage_line_fast` 仍返回 `Result<FastUsageLine, ()>`，且仍在其键分支内经 `JsonParser` 推进 `i`。
 
@@ -49,7 +51,7 @@
 
 行为必须保持不变，因此证据是差分的而非断言式的。
 
-- Rust 单测：39 passed、0 failed（`rustc --edition=2021 -O -D warnings --test`）——与 #19623、#19613 合并前为 30，两者分别带来 4 条与 5 条。覆盖由**按合项**枚举的变异扫描判定，覆盖两个面，并且**按判定结果**枚举：每一处 bail 都同时变异它返回的值与跳过它的遍历。helper 面（24 格）：字符串起始偏移、转义跳进长度、转义标记、key 切片边界、游标推进；`at_key` 的三个合项各自及两个深度合项同时去除；`at_depth1` 的两个合项各自；`clean_close` 的两个合项各自；逗号臂的两个深度合项各自、整个守卫、以及其赋值极性；孤立 `]` 守卫的下溢与跳过两形；闭合守卫的跳过；花括号/方括号的自增与自减。接线面（28 格）：各调用方 `clean_close` 返回值的三种变体、初始 `expect_key`、`Malformed` 映射的改返回值与跳过 bail 两形、`Continue` 与 `Closed` 两臂上的游标推进，以及两个共享扫描调用方各自的 `None`（未闭合字符串）映射与键消耗复位。**52 格全部击杀，无一存活。**
+- Rust 单测：44 passed、0 failed（`RUSTFLAGS="-D warnings" cargo test`）——#19611 拆分后 crate 自带 29 条，本 PR 增加 15 条。这 15 条就是本 PR 写的十条用例按模块分区的结果：其中五条跨两个调用方断言，因此各拆成 `search.rs` 半侧与 `usage.rs` 半侧，每条断言逐字保留——拆分前 27 条断言，拆分后仍是 27 条。没有为了把跨模块用例留在一起而放宽可见性。覆盖由**按合项**枚举的变异扫描判定，覆盖两个面，并且**按判定结果**枚举：每一处 bail 都同时变异它返回的值与跳过它的遍历。helper 面（24 格）：字符串起始偏移、转义跳进长度、转义标记、key 切片边界、游标推进；`at_key` 的三个合项各自及两个深度合项同时去除；`at_depth1` 的两个合项各自；`clean_close` 的两个合项各自；逗号臂的两个深度合项各自、整个守卫、以及其赋值极性；孤立 `]` 守卫的下溢与跳过两形；闭合守卫的跳过；花括号/方括号的自增与自减。接线面（28 格）：各调用方 `clean_close` 返回值的三种变体、初始 `expect_key`、`Malformed` 映射的改返回值与跳过 bail 两形、`Continue` 与 `Closed` 两臂上的游标推进，以及两个共享扫描调用方各自的 `None`（未闭合字符串）映射与键消耗复位。**52 格全部击杀，无一存活。** #19611 拆分后该扫描按模块执行——`json.rs` 24 格、`search.rs` 10 格、`usage.rs` 18 格——且运行前每个锚点都重新解析为唯一的（文件，出现序号）对：其中十一个原本按单文件编号、如今出现在两个模块里，另两个因 helper 方法加上 `pub(crate)` 而位移。十二格会被 `-D warnings` 在任何测试跑起来之前拒绝；每格都消掉对应 lint 后重测，均被击杀。
 - 该枚举被更正过五次，四次来自评审而非扫描自身，一次来自合并。第一次它只覆盖共享谓词，漏掉每个调用点的接线——评审者指出 `verify_disqualified_tail` 只有负向夹具，使 `clean_close(i, len)` → `bracket == 0` 与 → `false` 都能存活，前者接受粘连尾并丢掉第二条记录，后者杀掉 ~95% 快路径。第二次它仍只变异了 `at_key` 的 `expect_key` 合项：另一位评审者指出其两个**深度**合项从未变异，去掉任一个都会让嵌套开括号内的键形 token 被当成顶层键——`{{"timestamp":"t"}}` 会报出它并不具有的结构性 timestamp。补扫其余合项时又暴露出逗号臂的 bracket 合项。第三次，一位沙箱验证者把孤立 `]` 的 bail 改成**跳过**（而非改其返回值）重跑扫描，四格存活：所有孤立 `]` 夹具都在其后重新打开一个方括号，于是即使 bail 从不触发，`clean_close` 也会拒绝该行。此前的扫描只让深度下溢或改了返回值，从未让遍历在孤立 `]` 之后保持良构。一条不再开括号的姊妹测试击杀这四格；随后又把同一维度扫到其余判定点（闭合守卫、逗号极性）与各调用方的游标推进。三条新测试覆盖这些缺口暴露的格。第四次更正来自合并本身而非评审：usage 遍历保留自己的字符串扫描后，把 `shared_string_scan_skips_the_escaped_byte` 路由到它，就让该夹具离开了共享 helper，转义跳进长度与转义标记两格重新存活。现将夹具钉在仍使用 `scan_string_token` 的两个调用方 `line_fork_check` 与 `verify_disqualified_tail` 上。抓到这一点靠的是合并后重跑扫描——当时断言仍全绿。第五次，评审者指出两个共享扫描调用方各有两处接线未被钉住——`None` 映射与键消耗复位——探针确认四个变异体都保持套件全绿却翻转可观察行为。我此前的枚举覆盖了 `Malformed` 映射与闭合接线，却从未覆盖这两类。现由一条测试经调用方本身钉住这四格。
 - 若干变异体在任何测试跑起来之前就被 `-D warnings` 在编译期拒绝（dead code、未用赋值、无意义自赋值、未用变量、未用参数）。编译错误不等于测试覆盖：逐一在屏蔽该 lint、把参数下划线化、或把变异改写成删除而非自赋值之后重测，它们也都被测试击杀。不推进游标的跳过是非终止变异体而非行为候选，因此跳过格都前进一字节。每条新断言还各自单独对其守卫的变异体做过隔离核验，均承重。两条孤立 `]` 测试刻意互补：重开方括号的夹具击杀回绕减法变异体（否则它会落回零并通过 `clean_close`），不再开括号的夹具击杀跳过变异体（重开的方括号会让 `clean_close` 替它拒绝该行）。
 - 消费该扫描器的 core 套件，在与 `origin/main` 合并后的树上重跑：八个套件合计 `496 / 496`。最初测量的六个——`session-scanner`、`usage-scanner`、`usageHistoryService`、`tokenUsageService`、`usage-dashboard-service`、`session-search-scanner`——现合计 467，因为 #19613 新增了四条搜索用例；另外 29 条来自 #19623 的两个 prompt-time 套件（25 + 4）。两组都消费同一份 helper。`session-scanner.test.ts` 含源码摘要漂移守卫，因此它同时证明重编后的 helper 与改后的源码一致。
@@ -64,4 +66,4 @@
 
 ## 平台二进制
 
-每个目标的已提交 helper 都必须携带新的源码摘要，否则 `Verify Session Scan helper` 工作流会报其过期。`session-scanner.test.ts` 的摘要校验只解析并执行宿主平台那一份二进制，因此在 x64 上 core 套件全绿并不说明另外三份的状态——riscv64 根本不在该测试覆盖内，因为没有 riscv64 runner 会跑 vitest。`x64-linux` 与 `riscv64-linux` 由 `scripts/build_session_scan.mjs` 本地构建。`arm64-linux` 与 `arm64-darwin` 无法在本机交叉链接——前者需要具备 AArch64 能力的链接器（由 x86_64 的 `cc` 驱动时 `rust-lld` 拒绝 `--fix-cortex-a53-843419`），后者需要 macOS SDK。`Verify Session Scan helper` 车道在这两个目标各自的原生 runner（`ubuntu-24.04-arm`、`macos-15`）上构建并上传 `qwen-session-scan-<target>` 产物；这两份二进制已从该车道同步并在本次提交中，各自核过携带新源码摘要且与此前已提交的构建不同。逐目标的覆盖并不一致：`x64-linux`、`arm64-linux` 与 `arm64-darwin` 还会在原生环境跑那 39 条 Rust 单测，而 `riscv64-linux` 在 `ubuntu-24.04` 上交叉构建、一条也不跑。四条腿仍都会执行已提交的那份二进制——riscv64 经 `qemu-riscv64`——并把它的输出与新构建对比，其中包括触达被重构遍历的 `search-sessions` 与 `summarize-usage` 两个子命令。该对比就是本次改动的跨架构行为证据；上文的本地 A/B 只覆盖 x64。由于摘要覆盖整个 `.rs`，此后对它的任何改动——包括注释或单测——都会让四份 helper 再次失效，因此重编与同步必须是推送前的最后一步。
+每个目标的已提交 helper 都必须携带新的源码摘要，否则 `Verify Session Scan helper` 工作流会报其过期。`session-scanner.test.ts` 的摘要校验只解析并执行宿主平台那一份二进制，因此在 x64 上 core 套件全绿并不说明另外三份的状态——riscv64 根本不在该测试覆盖内，因为没有 riscv64 runner 会跑 vitest。`x64-linux` 与 `riscv64-linux` 由 `scripts/build_session_scan.mjs` 本地构建。`arm64-linux` 与 `arm64-darwin` 无法在本机交叉链接——前者需要具备 AArch64 能力的链接器（由 x86_64 的 `cc` 驱动时 `rust-lld` 拒绝 `--fix-cortex-a53-843419`），后者需要 macOS SDK。`Verify Session Scan helper` 车道在这两个目标各自的原生 runner（`ubuntu-24.04-arm`、`macos-15`）上构建并上传 `qwen-session-scan-<target>` 产物；这两份二进制已从该车道同步并在本次提交中，各自核过携带新源码摘要且与此前已提交的构建不同。逐目标的覆盖并不一致：`x64-linux`、`arm64-linux` 与 `arm64-darwin` 还会在原生环境跑那 44 条 Rust 单测，而 `riscv64-linux` 在 `ubuntu-24.04` 上交叉构建、一条也不跑。四条腿仍都会执行已提交的那份二进制——riscv64 经 `qemu-riscv64`——并把它的输出与新构建对比，其中包括触达被重构遍历的 `search-sessions` 与 `summarize-usage` 两个子命令。该对比就是本次改动的跨架构行为证据；上文的本地 A/B 只覆盖 x64。自 #19611 起构建改由 `cargo` 驱动，摘要覆盖 **crate 内每一个 `.rs`**，因此对任一模块的改动——包括注释或单测——都会让四份 helper 再次失效，重编与同步必须是推送前的最后一步。
