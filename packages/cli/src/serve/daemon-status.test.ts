@@ -34,6 +34,7 @@ import {
   type DaemonMetricsBucket,
 } from './daemon-status.js';
 import type { ChannelWorkerSnapshot } from './channel-worker-supervisor.js';
+import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
 import type { RateLimiterInstance, RateLimitTier } from './rate-limit.js';
 import type { DaemonWorkspaceService } from './workspace-service/index.js';
 import type { DaemonLogger } from './daemon-logger.js';
@@ -1327,6 +1328,81 @@ describe('buildDaemonStatusResponse', () => {
     const response = await buildDaemonStatusResponse('summary', makeOptions());
 
     expect(response.runtime.loadAdmission).toBeUndefined();
+    expect(response.runtime.diskSpace).toBeUndefined();
+  });
+
+  it('projects runtime.diskSpace and raises warning/error issues on low and critical mounts', async () => {
+    const GIB = 1024 ** 3;
+    const baseMount = {
+      deviceKey: 'dev:1',
+      probePath: '/home/dev',
+      paths: ['/home/dev/.qwen', '/home/dev/repo'],
+      roles: ['qwen_home', 'workspace'] as const,
+      freeBytes: 2 * GIB,
+      totalBytes: 200 * GIB,
+      freeRatio: 0.01,
+      freeInodes: 400_000,
+      totalInodes: 2_000_000,
+      freeInodeRatio: 0.2,
+      warnEnterBytes: 5 * GIB,
+      warnExitBytes: 6 * GIB,
+      critEnterBytes: 1 * GIB,
+      critExitBytes: 1.5 * GIB,
+      warnEnterInodes: 50_000,
+      warnExitInodes: 60_000,
+      critEnterInodes: 10_000,
+      critExitInodes: 15_000,
+    };
+
+    const warnSnapshot: DiskSpaceSnapshot = {
+      enabled: true,
+      level: 'warning',
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [{ ...baseMount, level: 'warning', reason: 'bytes' }],
+    };
+    const warnRes = await buildDaemonStatusResponse(
+      'summary',
+      makeOptions({ diskSpaceSnapshot: warnSnapshot }),
+    );
+    expect(warnRes.runtime.diskSpace).toEqual(warnSnapshot);
+    expect(warnRes.status).toBe('warning');
+    expect(warnRes.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'daemon_disk_low',
+          severity: 'warning',
+        }),
+      ]),
+    );
+
+    const critSnapshot: DiskSpaceSnapshot = {
+      enabled: true,
+      level: 'critical',
+      sampledAtMs: 1_700_000_001_000,
+      mounts: [
+        {
+          ...baseMount,
+          level: 'critical',
+          reason: 'bytes',
+          freeBytes: 512 * 1024 ** 2,
+          freeRatio: 0.0025,
+        },
+      ],
+    };
+    const critRes = await buildDaemonStatusResponse(
+      'summary',
+      makeOptions({ diskSpaceSnapshot: critSnapshot }),
+    );
+    expect(critRes.runtime.diskSpace).toEqual(critSnapshot);
+    expect(critRes.status).toBe('error');
+    expect(critRes.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'daemon_disk_critical',
+          severity: 'error',
+        }),
+      ]),
+    );
   });
 
   it('uses total admission live count for total session capacity warnings', async () => {
@@ -2678,6 +2754,7 @@ interface MakeOptionsInput {
   totalAdmissionLiveCount?: number;
   totalAdmissionInFlight?: number;
   loadAdmissionSnapshot?: LoadAdmissionSnapshot;
+  diskSpaceSnapshot?: DiskSpaceSnapshot;
   daemonLog?: DaemonLogger;
   writerIdleTimeoutMs?: number;
 }
@@ -2804,6 +2881,9 @@ function makeOptions(input: MakeOptionsInput = {}): BuildDaemonStatusOptions {
         }),
     ...(input.loadAdmissionSnapshot
       ? { getLoadAdmissionSnapshot: () => input.loadAdmissionSnapshot! }
+      : {}),
+    ...(input.diskSpaceSnapshot
+      ? { getDiskSpaceSnapshot: () => input.diskSpaceSnapshot! }
       : {}),
   };
 }
