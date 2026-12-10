@@ -280,6 +280,11 @@ vi.mock('./ChatPane', () => ({
             goals
           </button>
         )}
+        {props.onOpenInChat && (
+          <button data-testid="pane-open-in-chat" onClick={props.onOpenInChat}>
+            chat
+          </button>
+        )}
         {props.onToggleMaximize && (
           <button data-testid="pane-maximize" onClick={props.onToggleMaximize}>
             max
@@ -2520,5 +2525,163 @@ describe('SplitView', () => {
       expect(panes()).toHaveLength(1);
       expect(workspaceOfX1()).toBe('/wsB');
     });
+  });
+
+  it('renders toolbarActions once in the toolbar instead of repeating per pane', () => {
+    render({
+      sessionIds: ['s1', 's2', 's3'],
+      toolbarActions: <button data-testid="global-qr">QR</button>,
+    });
+    expect(panes()).toHaveLength(3);
+    expect(
+      container!.querySelectorAll('[data-testid="global-qr"]'),
+    ).toHaveLength(1);
+    expect(
+      container!.querySelector(
+        '[data-testid="split-toolbar-actions"] [data-testid="global-qr"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('forwards onOpenSessionInChat with each pane session ID and workspace cwd', async () => {
+    connectionState.capabilities = MULTI_WORKSPACE_CAPS;
+    setOtherWorkspace({
+      sessions: {
+        '/wsB': [
+          { sessionId: 'b1', workspaceCwd: '/wsB', displayName: 'Beta' },
+        ],
+      },
+      queriedCwds: ['/wsB'],
+      notReadyCwds: [],
+    });
+    const onOpenSessionInChat = vi.fn();
+    render({ sessionIds: ['s1', 'b1'], onOpenSessionInChat });
+    await flushAsync();
+
+    const openButtons = container!.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="pane-open-in-chat"]',
+    );
+    expect(openButtons).toHaveLength(2);
+    act(() => openButtons[0]!.click());
+    expect(onOpenSessionInChat).toHaveBeenLastCalledWith('s1', '/w');
+    act(() => openButtons[1]!.click());
+    expect(onOpenSessionInChat).toHaveBeenLastCalledWith('b1', '/wsB');
+  });
+
+  it('shows the maximized pane tab strip and switches maximized panes directly while keeping drafts', () => {
+    waitingSessions = new Set(['s2']);
+    sessionsState = [
+      { sessionId: 's1', workspaceCwd: '/w', displayName: 'One' },
+      { sessionId: 's2', workspaceCwd: '/w', displayName: 'Two' },
+      {
+        sessionId: 's3',
+        workspaceCwd: '/w',
+        displayName: 'Three',
+        hasActivePrompt: true,
+      },
+    ];
+    render({ sessionIds: ['s1', 's2', 's3'] });
+    expect(
+      container!.querySelector('[data-testid="split-maximized-tabs"]'),
+    ).toBeNull();
+
+    const draft = panes()[0].querySelector('input')!;
+    draft.value = 'keep maximized draft';
+    act(() =>
+      panes()[0]
+        .querySelector<HTMLButtonElement>('[data-testid="pane-maximize"]')!
+        .click(),
+    );
+
+    const tabStrip = container!.querySelector(
+      '[data-testid="split-maximized-tabs"]',
+    );
+    expect(tabStrip).not.toBeNull();
+    const tabs = Array.from(
+      tabStrip!.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    );
+    expect(tabs).toHaveLength(3);
+    expect(tabs[0]?.getAttribute('aria-selected')).toBe('true');
+    expect(
+      tabs[1]
+        ?.querySelector('[data-pane-tab-status]')
+        ?.getAttribute('data-pane-tab-status'),
+    ).toBe('approval');
+    expect(
+      tabs[2]
+        ?.querySelector('[data-pane-tab-status]')
+        ?.getAttribute('data-pane-tab-status'),
+    ).toBe('running');
+
+    // Click tab for s3: directly switches maximized pane without restoring.
+    act(() => tabs[2]!.click());
+    expect(panes()[2].getAttribute('data-maximized')).toBe('true');
+    expect(panes()[0].getAttribute('data-hidden')).toBe('true');
+    expect(panes()[0].querySelector('input')).toBe(draft);
+    expect(draft.value).toBe('keep maximized draft');
+  });
+
+  it('cycles pending and mounted panes via Alt+Shift+P and Alt+Shift+]/[ without stealing input keys', () => {
+    waitingSessions = new Set(['s2']);
+    render({ sessionIds: ['s1', 's2', 's3'] });
+    expect(panes()[0].hasAttribute('data-pane-active')).toBe(true);
+
+    // Alt+Shift+] moves active focus from s1 -> s2.
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          altKey: true,
+          shiftKey: true,
+          code: 'BracketRight',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(panes()[1].hasAttribute('data-pane-active')).toBe(true);
+
+    // Alt+Shift+[ moves back to s1.
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          altKey: true,
+          shiftKey: true,
+          code: 'BracketLeft',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(panes()[0].hasAttribute('data-pane-active')).toBe(true);
+
+    // Alt+Shift+P jumps to pending s2 without confirming approval.
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          altKey: true,
+          shiftKey: true,
+          code: 'KeyP',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(panes()[1].hasAttribute('data-pane-active')).toBe(true);
+    expect(confirmApproval).not.toHaveBeenCalled();
+
+    // Shortcuts do not fire from inside an input field.
+    const input = panes()[1].querySelector('input')!;
+    const blocked = new KeyboardEvent('keydown', {
+      altKey: true,
+      shiftKey: true,
+      code: 'BracketRight',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      input.dispatchEvent(blocked);
+    });
+    expect(blocked.defaultPrevented).toBe(false);
+    expect(panes()[1].hasAttribute('data-pane-active')).toBe(true);
   });
 });

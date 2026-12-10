@@ -3759,11 +3759,114 @@ describe('ChatPane', () => {
     ).toHaveLength(0);
   });
 
-  it('surfaces a connection-loss banner when the pane connection drops', () => {
+  it('surfaces a connection-loss banner with a working Reconnect button', async () => {
     connectionState.error = 'socket closed';
-    render();
+    connectionState.sessionId = undefined;
+    connectionState.sessionContext = undefined;
+    render({ sessionId: 'pane-retry-1', workspaceCwd: '/ws-retry' });
     expect(container!.textContent).toContain('Connection lost');
     expect(container!.textContent).toContain('socket closed');
+
+    const reconnect = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="pane-reconnect"]',
+    );
+    expect(reconnect).not.toBeNull();
+    expect(reconnect?.disabled).toBe(false);
+
+    await act(async () => {
+      reconnect!.click();
+      await Promise.resolve();
+    });
+    expect(loadSession).toHaveBeenCalledWith('pane-retry-1', {
+      sessionContext: { kind: 'workspace', cwd: '/ws-retry' },
+    });
+  });
+
+  it('shows compact header status dots with error > approval > running precedence and reports live status', () => {
+    const onStatusChange = vi.fn();
+    connectionState.sessionId = 's-status';
+    render({ sessionId: 's-status', onStatusChange });
+    expect(
+      container!.querySelector('[data-testid="pane-status-dot"]'),
+    ).toBeNull();
+    expect(onStatusChange).toHaveBeenLastCalledWith('s-status', 'idle');
+
+    streamingStateValue = 'responding';
+    rerender({ sessionId: 's-status', onStatusChange });
+    expect(
+      container!
+        .querySelector('[data-testid="pane-status-dot"]')
+        ?.getAttribute('data-web-shell-pane-status'),
+    ).toBe('running');
+    expect(onStatusChange).toHaveBeenLastCalledWith('s-status', 'running');
+
+    pendingPermission = { id: 'perm-1', toolName: 'write_file', rawInput: {} };
+    rerender({ sessionId: 's-status', onStatusChange });
+    expect(
+      container!
+        .querySelector('[data-testid="pane-status-dot"]')
+        ?.getAttribute('data-web-shell-pane-status'),
+    ).toBe('approval');
+    expect(onStatusChange).toHaveBeenLastCalledWith('s-status', 'approval');
+
+    // Even when initial load failed before connection.sessionId populated,
+    // explicit sessionId prop still reports error status upward.
+    connectionState.error = 'disconnected';
+    connectionState.sessionId = undefined;
+    rerender({ sessionId: 's-status', onStatusChange });
+    expect(
+      container!
+        .querySelector('[data-testid="pane-status-dot"]')
+        ?.getAttribute('data-web-shell-pane-status'),
+    ).toBe('error');
+    expect(onStatusChange).toHaveBeenLastCalledWith('s-status', 'error');
+  });
+
+  it('renders read-only branch and PR meta chips and the Open in chat action', () => {
+    const onOpenInChat = vi.fn();
+    render({
+      title: 'Split Feature',
+      onOpenInChat,
+      sessionSummary: {
+        sessionId: 's-meta',
+        createdAt: '2026-01-01T00:00:00Z',
+        worktree: { branch: 'feat/split-ux', slug: 'split-ux', path: '/wt' },
+        prs: [
+          {
+            number: 101,
+            url: 'https://github.com/o/r/pull/101',
+            state: 'merged',
+          },
+          {
+            number: 202,
+            url: 'https://github.com/o/r/pull/202',
+            state: 'open',
+          },
+        ],
+      },
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-meta-branch"]')?.textContent,
+    ).toBe('feat/split-ux');
+    expect(
+      container!.querySelector('[data-testid="pane-meta-pr"]')?.textContent,
+    ).toBe('#202');
+
+    const openBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="pane-open-in-chat"]',
+    );
+    expect(openBtn).not.toBeNull();
+    act(() => {
+      openBtn!.click();
+    });
+    expect(onOpenInChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits the Open in chat button when onOpenInChat is not provided', () => {
+    render();
+    expect(
+      container!.querySelector('[data-testid="pane-open-in-chat"]'),
+    ).toBeNull();
   });
 
   it('shows no connection banner when the connection is healthy', () => {

@@ -1972,6 +1972,57 @@ describe('App view navigation shortcuts (#13175)', () => {
     expect(container.querySelector(SPLIT_VIEW_PAGE)).not.toBeNull();
   });
 
+  it('toggles split view off on a second Cmd/Ctrl+\\ press and returns to chat', async () => {
+    stubLargeScreen(true);
+    const { container } = renderViewApp();
+    await flush();
+    const openEvent = await press(SPLIT_CHORD);
+    expect(openEvent.defaultPrevented).toBe(true);
+    expect(container.querySelector(SPLIT_VIEW_PAGE)).not.toBeNull();
+
+    const closeEvent = await press(SPLIT_CHORD);
+    expect(closeEvent.defaultPrevented).toBe(true);
+    expect(container.querySelector(SPLIT_VIEW_PAGE)).toBeNull();
+    expect(container.querySelector(OVERVIEW_PANEL)).toBeNull();
+  });
+
+  it('toggles split view back to Session Overview when Cmd/Ctrl+\\ was pressed there', async () => {
+    stubLargeScreen(true);
+    const { container } = renderViewApp();
+    await flush();
+    await press(OVERVIEW_CHORD);
+    expect(container.querySelector(OVERVIEW_PANEL)).not.toBeNull();
+
+    await press(SPLIT_CHORD);
+    expect(container.querySelector(SPLIT_VIEW_PAGE)).not.toBeNull();
+    expect(container.querySelector(OVERVIEW_PANEL)).toBeNull();
+
+    await press(SPLIT_CHORD);
+    expect(container.querySelector(SPLIT_VIEW_PAGE)).toBeNull();
+    expect(container.querySelector(OVERVIEW_PANEL)).not.toBeNull();
+  });
+
+  it('does not toggle split view off while a modal dialog is open', async () => {
+    stubLargeScreen(true);
+    const { container } = renderViewApp();
+    await flush();
+    await press(SPLIT_CHORD);
+    expect(container.querySelector(SPLIT_VIEW_PAGE)).not.toBeNull();
+
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('data-slot', 'dialog-content');
+    dialog.setAttribute('data-state', 'open');
+    document.body.appendChild(dialog);
+    try {
+      const event = await press(SPLIT_CHORD);
+      expect(event.defaultPrevented).toBe(false);
+      expect(container.querySelector(SPLIT_VIEW_PAGE)).not.toBeNull();
+    } finally {
+      dialog.remove();
+    }
+  });
+
   it('leaves the split chord to the browser on a narrow viewport', async () => {
     // The sidebar withholds its split button below the large-screen
     // breakpoint, so the chord is inert and must not consume the key —
