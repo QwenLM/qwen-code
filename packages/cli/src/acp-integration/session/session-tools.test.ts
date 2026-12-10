@@ -27,6 +27,7 @@ import {
   mockConfirmingTool,
   agentMessageChunks,
   setTestSession,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -3650,6 +3651,7 @@ describe('Session', () => {
     });
 
     it('keeps a full-turn model selected across parallel tool images', async () => {
+      pinLegacyLoop();
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
       const execute = vi.fn().mockResolvedValue({
         llmContent: [
@@ -3702,6 +3704,7 @@ describe('Session', () => {
     });
 
     it('keeps a full-turn model selected in a Stop hook continuation', async () => {
+      pinLegacyLoop();
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
       const runtimeView = {
         contentGenerator: {},

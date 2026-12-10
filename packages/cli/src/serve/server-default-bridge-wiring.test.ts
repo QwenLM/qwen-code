@@ -1085,4 +1085,75 @@ describe('createServeApp load admission with injected workspace registry', () =>
       DISABLED_LOAD_ADMISSION_SNAPSHOT,
     );
   });
+
+  it('wires the disk space monitor factory into /daemon/status and disposes it on app drain', async () => {
+    const GIB = 1024 ** 3;
+    const dispose = vi.fn();
+    const diskSnapshot = {
+      enabled: true,
+      level: 'critical' as const,
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [
+        {
+          deviceKey: 'dev:1',
+          probePath: '/work/bound',
+          paths: ['/work/bound'],
+          roles: ['workspace' as const],
+          level: 'critical' as const,
+          reason: 'bytes' as const,
+          freeBytes: 500 * 1024 ** 2,
+          totalBytes: 100 * GIB,
+          freeRatio: 0.005,
+          freeInodes: null,
+          totalInodes: null,
+          freeInodeRatio: null,
+          warnEnterBytes: 5 * GIB,
+          warnExitBytes: 6 * GIB,
+          critEnterBytes: 1 * GIB,
+          critExitBytes: 1.5 * GIB,
+          warnEnterInodes: null,
+          warnExitInodes: null,
+          critEnterInodes: null,
+          critExitInodes: null,
+        },
+      ],
+    };
+    const diskFactory = vi.fn(() => ({
+      snapshot: () => diskSnapshot,
+      refresh: async () => diskSnapshot,
+      dispose,
+    }));
+
+    const { createServeApp } = await import('./server.js');
+    const app = createServeApp(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        workspace: WS_BOUND,
+        loadAdmission: false,
+      } as Parameters<typeof createServeApp>[0],
+      () => 0,
+      { createDiskSpaceMonitor: diskFactory },
+    );
+    expect(diskFactory).toHaveBeenCalledTimes(1);
+
+    const res = await request(app)
+      .get('/daemon/status')
+      .set('Host', '127.0.0.1:0');
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('error');
+    expect(res.body.runtime.diskSpace).toEqual(diskSnapshot);
+    expect(res.body.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'daemon_disk_critical',
+          severity: 'error',
+        }),
+      ]),
+    );
+
+    const { getServeAppLifecycle } = await import('./serve-app-lifecycle.js');
+    await getServeAppLifecycle(app).close();
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
 });
