@@ -2,7 +2,7 @@
 
 [English](2026-12-09-serve-polling-endpoint-caching.md) | [简体中文](2026-12-09-serve-polling-endpoint-caching.zh-CN.md)
 
-- **状态：** 已实现
+- **状态：** 已由 [#19609](https://github.com/QwenLM/qwen-code/pull/19609)（`4de99ef4384`）合入 `main`；评审跟进见 [#19670](https://github.com/QwenLM/qwen-code/pull/19670)。独立会话列表切片仍延后。
 - **日期：** 2026-12-09
 - **跟踪 Issue：** [#19597](https://github.com/QwenLM/qwen-code/issues/19597)
 - **相关路由 / 模块：**
