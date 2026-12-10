@@ -305,6 +305,7 @@ describe('settings presentation aliases', () => {
       'setting:mods': 'experimental.mods',
       'setting:unified-agent-loop': 'experimental.unifiedAgentLoop',
       'setting:event-bus-agent-loop': 'experimental.eventBusAgentLoop',
+      'setting:streaming-tool-dispatch': 'experimental.streamingToolDispatch',
       'setting:model-availability-tracking':
         'experimental.modelAvailabilityTracking',
       'setting:voice-model': 'voiceModel',

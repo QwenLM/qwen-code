@@ -727,6 +727,7 @@ function reportRejectedSettingsEnv(
   for (const key of [
     'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
     'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+    'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
   ]) {
     const entry = Object.entries(env).find(
       ([candidate, value]) =>

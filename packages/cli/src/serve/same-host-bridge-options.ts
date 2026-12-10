@@ -39,7 +39,7 @@ type LocalTranscriptDeps = {
 
 type LocalWorkflowDeps = {
   Storage: typeof import('@qwen-code/qwen-code-core/config/storage.js').Storage;
-  listWorkflowSnapshotsInDir: typeof import('@qwen-code/qwen-code-core/agents/workflow-snapshot.js').listWorkflowSnapshotsInDir;
+  listWorkflowSnapshotsInDirDetailed: typeof import('@qwen-code/qwen-code-core/agents/workflow-snapshot.js').listWorkflowSnapshotsInDirDetailed;
   serializeWorkflowSnapshot: typeof import('@qwen-code/acp-bridge/workflowHistory').serializeWorkflowSnapshot;
   RequestError: typeof import('@agentclientprotocol/sdk').RequestError;
 };
@@ -107,7 +107,8 @@ function loadLocalWorkflowDeps(): Promise<LocalWorkflowDeps> {
       const sdkMod = await import('@agentclientprotocol/sdk');
       return {
         Storage: storageMod.Storage,
-        listWorkflowSnapshotsInDir: snapshotMod.listWorkflowSnapshotsInDir,
+        listWorkflowSnapshotsInDirDetailed:
+          snapshotMod.listWorkflowSnapshotsInDirDetailed,
         serializeWorkflowSnapshot: workflowHistoryMod.serializeWorkflowSnapshot,
         RequestError: sdkMod.RequestError,
       };
@@ -119,7 +120,7 @@ function loadLocalWorkflowDeps(): Promise<LocalWorkflowDeps> {
 type WorkflowDirSignatureResult =
   | { status: 'missing' }
   | { status: 'error' }
-  | { status: 'ok'; signature: string; entryCount: number };
+  | { status: 'ok'; signature: string };
 
 async function computeWorkflowDirSignature(
   dir: string,
@@ -137,7 +138,7 @@ async function computeWorkflowDirSignature(
     return { status: 'error' };
   }
   if (entries.length === 0) {
-    return { status: 'ok', signature: '', entryCount: 0 };
+    return { status: 'ok', signature: '' };
   }
   const parts = await Promise.all(
     entries.map(async (name) => {
@@ -149,11 +150,7 @@ async function computeWorkflowDirSignature(
       }
     }),
   );
-  return {
-    status: 'ok',
-    signature: parts.join('|'),
-    entryCount: entries.length,
-  };
+  return { status: 'ok', signature: parts.join('|') };
 }
 
 export function mapLocalTranscriptReadError(
@@ -430,14 +427,15 @@ export function createSameHostBridgeOptions(
       if (cached && cached.signature === sig.signature) {
         return cached.tasks;
       }
-      const snapshots = await deps.listWorkflowSnapshotsInDir(dir);
-      const tasks = snapshots.map((snapshot) =>
+      const listing = await deps.listWorkflowSnapshotsInDirDetailed(dir);
+      const tasks = listing.snapshots.map((snapshot) =>
         deps.serializeWorkflowSnapshot(snapshot),
       );
-      // A per-file read failure is swallowed by the listing, and a permission
-      // flip need not move any stat field on coarse-timestamp filesystems.
-      // Never cache a partial listing, so the next poll retries it.
-      if (snapshots.length < sig.entryCount) return tasks;
+      // Only a read failure can converge on retry, and a permission flip need
+      // not move any stat field on coarse-timestamp filesystems, so those
+      // listings must not be cached. Schema-invalid files are permanent:
+      // bypassing the cache for them would re-parse the directory every poll.
+      if (listing.readErrors > 0) return tasks;
       if (
         !workflowHistoryCache.has(dir) &&
         workflowHistoryCache.size >= MAX_WORKFLOW_HISTORY_CACHE_DIRS

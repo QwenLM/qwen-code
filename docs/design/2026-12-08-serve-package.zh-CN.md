@@ -99,8 +99,9 @@ bundle 里只有一份；这些条目要改时，两个文件一起改。
 bridge，同样不需要先构建。配置层的包（块 T）也可以这样接入。
 
 `acp-integration` 继续通过旧路径上的 re-export 引用搬走的模块。它来自 #8084 的 lint
-规则拒绝任何带 `serve` 路径段的 specifier，`@qwen-code/serve/...` 也在内，所以要从那里
-直接引用这个包，得先给 `support/` 开一个例外。
+规则拒绝任何带 `serve` 路径段的 specifier，但放行从 `@qwen-code/serve/support/` 的静态
+引用和 re-export，所以 serve 需要的 `acp-integration` 模块和其他模块一样搬，re-export
+留在那个目录里。
 
 ### 工作顺序
 
