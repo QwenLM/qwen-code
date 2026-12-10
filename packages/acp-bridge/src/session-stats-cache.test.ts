@@ -372,4 +372,81 @@ describe('bridge getSessionStatsStatus caching', () => {
       await bridge.shutdown();
     }
   });
+
+  // Non-prompt settlement sites own no prompt slot, so nothing else would
+  // invalidate what their work changed: each must detach the fresh snapshot.
+  it.each([{ site: 'side-request' }, { site: 'automatic-turn' }])(
+    'invalidates cached stats immediately after a $site settles',
+    async ({ site }) => {
+      let promptCount = 1;
+      const handle = makeChannel({
+        extMethodImpl: async (method, params) => {
+          const sessionId =
+            typeof params['sessionId'] === 'string'
+              ? params['sessionId']
+              : 'unknown';
+          if (method === SERVE_STATUS_EXT_METHODS.sessionStats) {
+            return makeStats(
+              sessionId,
+              promptCount,
+              promptCount * 100,
+            ) as unknown as Record<string, unknown>;
+          }
+          if (method === SERVE_CONTROL_EXT_METHODS.sessionRecap) {
+            promptCount = 2;
+            return { sessionId, recap: 'settled' };
+          }
+          return {};
+        },
+      });
+      // Freeze the clock BEFORE the bridge exists: SessionStatsCache binds
+      // `now` in its constructor, so a later spy would not reach it. Without
+      // this, a host stall past the TTL would satisfy the RPC-count assertion
+      // by plain expiry and the witness would silently stop biting.
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      const countStatsCalls = () =>
+        handle.agent.extMethodCalls.filter(
+          ({ method }) => method === SERVE_STATUS_EXT_METHODS.sessionStats,
+        ).length;
+
+      try {
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        const { sessionId } = session;
+
+        const before = await bridge.getSessionStatsStatus(sessionId);
+        expect(before.promptCount).toBe(1);
+        await expect(bridge.getSessionStatsStatus(sessionId)).resolves.toEqual(
+          before,
+        );
+        expect(countStatsCalls()).toBe(1);
+
+        if (site === 'side-request') {
+          await bridge.generateSessionRecap(sessionId);
+        } else {
+          await handle.agentConnection.extNotification('_qwencode/start_turn', {
+            sessionId,
+            source: 'goal',
+          });
+          promptCount = 2;
+          await handle.agentConnection.extNotification('_qwencode/end_turn', {
+            sessionId,
+            source: 'goal',
+            reason: '',
+            promptId: `${sessionId}########1`,
+          });
+        }
+
+        // The frozen clock pins `expiresAt`, so expiry cannot produce this
+        // RPC at any wall-clock delay: settlement invalidation is the only
+        // possible cause. No stall is needed or meaningful here.
+        const after = await bridge.getSessionStatsStatus(sessionId);
+        expect(countStatsCalls()).toBe(2);
+        expect(after.promptCount).toBe(2);
+      } finally {
+        nowSpy.mockRestore();
+        await bridge.shutdown();
+      }
+    },
+  );
 });

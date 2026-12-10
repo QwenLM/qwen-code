@@ -244,4 +244,54 @@ describe('Collapsed composer FAB contract', () => {
       '--status-running-fg',
     );
   });
+
+  it('styles the multi-slot collapsed voice/live capsule without clipping overlays and stacks scroll-to-bottom + /btw up to 560px', () => {
+    const capsule = findRules(appCss, '.collapsedComposerBarCapsule');
+    expect(capsule.length).toBeGreaterThan(0);
+    expect(capsule[0]!.get('height')).toBe('48px');
+    expect(capsule[0]!.get('bottom')).toBe('calc(100% + 8px)');
+    expect(capsule[0]!.get('overflow')).toBeUndefined();
+    expect(capsule[0]!.get('border-radius')).toBe('999px');
+
+    const emptySlot = findRules(appCss, '.collapsedComposerSlot:empty');
+    expect(emptySlot.length).toBeGreaterThan(0);
+    expect(emptySlot[0]!.get('display')).toBe('none');
+
+    const hideInactiveLive = findRules(
+      appCss,
+      ".collapsedComposerBarVoiceActive [data-web-shell-collapsed-live-trigger][data-active='false']",
+    );
+    expect(hideInactiveLive.length).toBeGreaterThan(0);
+    expect(hideInactiveLive[0]!.get('display')).toBe('none');
+
+    const hideIdleVoiceDuringLive = findRules(
+      appCss,
+      '.collapsedComposerBarLiveActive [data-web-shell-collapsed-voice-trigger]',
+    );
+    expect(hideIdleVoiceDuringLive.length).toBeGreaterThan(0);
+    expect(hideIdleVoiceDuringLive[0]!.get('display')).toBe('none');
+
+    let stackedScrollRule: Map<string, string> | undefined;
+    let stackedBtwRule: Map<string, string> | undefined;
+    appCss.walkAtRules('media', (atRule) => {
+      if (!atRule.params.includes('max-width: 560px')) return;
+      atRule.walkRules((rule) => {
+        const selectors = rule.selectors.map(tidy);
+        if (selectors.includes('.scrollToBottomLayerCollapsedStacked')) {
+          stackedScrollRule = declarations(rule);
+        }
+        if (selectors.includes('.btwPanelCollapsedStacked')) {
+          stackedBtwRule = declarations(rule);
+        }
+      });
+    });
+    expect(stackedScrollRule).toBeDefined();
+    expect(stackedScrollRule!.get('bottom')).toContain(
+      '--web-shell-collapsed-composer-inset',
+    );
+    expect(stackedBtwRule).toBeDefined();
+    expect(stackedBtwRule!.get('padding-bottom')).toContain(
+      '--web-shell-collapsed-scroll-clearance',
+    );
+  });
 });
