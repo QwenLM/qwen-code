@@ -58,10 +58,6 @@ import {
   type WarmPromptPrefixState,
 } from './session-prompt-time-scanner.js';
 import {
-  PREFIX_CHUNK_SIZE,
-  Sha256Incremental,
-} from './session-transcript-prefix-hash.js';
-import {
   buildPromptUuidBloom,
   readSessionPromptTimeSidecarAsync,
   sessionPromptTimeSidecarPath,
@@ -72,7 +68,11 @@ import {
   setSessionScannerExecFileForTesting,
   type SessionScannerExecFile,
 } from './session-scanner.js';
-import { OpenSslPrefixChunkHasher } from './session-transcript-prefix-hash.js';
+import {
+  OpenSslPrefixChunkHasher,
+  PREFIX_CHUNK_SIZE,
+  Sha256Incremental,
+} from './session-transcript-prefix-hash.js';
 import {
   SessionTranscriptPageTooLargeError,
   SessionTranscriptReader,

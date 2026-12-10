@@ -551,6 +551,7 @@ export async function writeSessionPromptTimeSidecarIfFreshAsync(
   transcriptPath: string,
   pending: Omit<SessionPromptTimeSidecar, 'version'>,
 ): Promise<'written' | 'skipped' | 'failed'> {
+  onSidecarWriteEnqueueHookForTest?.(sidecarPath, pending.snapshotSize);
   return serializeFileOperation(path.resolve(sidecarPath), async () => {
     // Read inside the serialized section so the decision cannot be made
     // against a snapshot that another write already superseded.
@@ -582,10 +583,14 @@ export async function writeSessionPromptTimeSidecarIfFreshAsync(
   });
 }
 
+// Unconditional serialized writer for callers without a transcript path (e.g.
+// test fixtures). Production writers use writeSessionPromptTimeSidecarIfFreshAsync
+// so recency and transcript dev/ino/size are verified inside the same queue.
 export async function writeSessionPromptTimeSidecarAsync(
   filePath: string,
   data: Omit<SessionPromptTimeSidecar, 'version'>,
 ): Promise<boolean> {
+  onSidecarWriteEnqueueHookForTest?.(filePath, data.snapshotSize);
   return serializeFileOperation(path.resolve(filePath), () =>
     writeSidecarPayloadAsync(filePath, data),
   );
@@ -594,11 +599,16 @@ export async function writeSessionPromptTimeSidecarAsync(
 let beforeSidecarWriteHookForTest:
   | ((sidecarPath: string) => Promise<void> | void)
   | undefined;
+let onSidecarWriteEnqueueHookForTest:
+  | ((sidecarPath: string, snapshotSize: number) => void)
+  | undefined;
 
 export function setPromptTimeSidecarBeforeWriteHookForTest(
   hook: ((sidecarPath: string) => Promise<void> | void) | undefined,
+  onEnqueue?: (sidecarPath: string, snapshotSize: number) => void,
 ): void {
   beforeSidecarWriteHookForTest = hook;
+  onSidecarWriteEnqueueHookForTest = onEnqueue;
 }
 
 async function writeSidecarPayloadAsync(

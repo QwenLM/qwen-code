@@ -34,6 +34,7 @@ import {
 import {
   readSessionPromptTimeSidecarAsync,
   sessionPromptTimeSidecarPath,
+  setPromptTimeSidecarBeforeWriteHookForTest,
   writeSessionPromptTimeSidecarAsync,
 } from './session-prompt-time-sidecar.js';
 import { OpenSslPrefixChunkHasher } from './session-transcript-prefix-hash.js';
@@ -661,5 +662,114 @@ describe('ChatRecordingService - list title sidecar', () => {
     expect(
       await readSessionPromptTimeSidecarAsync(promptSidecarPath),
     ).toStrictEqual(digestOnly);
+  });
+
+  it('does not regress a newer reader-healed sidecar when recording a prompt captures an older transcript size', async () => {
+    service.recordUserMessage([{ text: 'first prompt' }]);
+    await service.flush();
+    const promptSidecarPath = sessionPromptTimeSidecarPath(
+      path.join(projectDir, 'chats'),
+      SESSION_ID,
+    );
+    const sizeAfterFirst = statSync(transcriptPath).size;
+    const firstSidecar =
+      await readSessionPromptTimeSidecarAsync(promptSidecarPath);
+    expect(firstSidecar).toBeDefined();
+
+    // Hold the per-path write queue with a parked write so ChatRecordingService
+    // appends the second prompt (S1), captures stats.size = S1, and queues its
+    // sidecar persist behind the parked entry.
+    let hookEntered = false;
+    let releaseQueue!: () => void;
+    const queueGate = new Promise<void>((resolve) => {
+      releaseQueue = resolve;
+    });
+    let resolveRecorderEnqueued!: (snapshotSize: number) => void;
+    const recorderEnqueued = new Promise<number>((resolve) => {
+      resolveRecorderEnqueued = resolve;
+    });
+    let enqueueCount = 0;
+    let newerSize = 0;
+    const newerLeaf = 'reader-newer-leaf';
+    setPromptTimeSidecarBeforeWriteHookForTest(
+      async () => {
+        if (hookEntered) return;
+        hookEntered = true;
+        await queueGate;
+        // Simulate a reader healing the sidecar at S2 > S1 right before the
+        // queued ChatRecordingService write gets its turn, then abort the
+        // placeholder write so only the newer checkpoint is on disk.
+        const latestSt = statSync(transcriptPath);
+        newerSize = latestSt.size;
+        writeFileSync(
+          promptSidecarPath,
+          `${JSON.stringify(
+            {
+              ...firstSidecar,
+              fileIdentity: { dev: latestSt.dev, ino: latestSt.ino },
+              snapshotSize: newerSize,
+              lastUpdated: new Date(latestSt.mtimeMs).toISOString(),
+              leafUuid: newerLeaf,
+            },
+            null,
+            2,
+          )}\n`,
+          'utf8',
+        );
+        throw new Error('abort placeholder write');
+      },
+      (_p, snapshotSize) => {
+        enqueueCount += 1;
+        if (enqueueCount === 2) {
+          resolveRecorderEnqueued(snapshotSize);
+        }
+      },
+    );
+
+    try {
+      const placeholder = writeSessionPromptTimeSidecarAsync(
+        promptSidecarPath,
+        {
+          fileIdentity: firstSidecar!.fileIdentity,
+          snapshotSize: firstSidecar!.snapshotSize,
+          lastUpdated: firstSidecar!.lastUpdated,
+          lastUserPromptAt: firstSidecar!.lastUserPromptAt,
+          leafUuid: firstSidecar!.leafUuid,
+          firstRecordOwner: firstSidecar!.firstRecordOwner,
+        },
+      );
+      while (!hookEntered) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+
+      service.recordUserMessage([{ text: 'second prompt' }]);
+      const flushPromise = service.flush();
+      const capturedByRecorder = await recorderEnqueued;
+      expect(capturedByRecorder).toBeGreaterThan(sizeAfterFirst);
+      // Grow the transcript past S1 after the recorder has captured S1 and
+      // enqueued its sidecar persist.
+      appendFileSync(
+        transcriptPath,
+        `${JSON.stringify({
+          uuid: newerLeaf,
+          parentUuid: firstSidecar!.leafUuid,
+          sessionId: SESSION_ID,
+          timestamp: '2026-12-10T10:00:00.000Z',
+          type: 'assistant',
+          cwd: projectDir,
+        })}\n`,
+      );
+      expect(statSync(transcriptPath).size).toBeGreaterThan(capturedByRecorder);
+
+      releaseQueue();
+      expect(await placeholder).toBe(false);
+      await flushPromise;
+
+      const final = await readSessionPromptTimeSidecarAsync(promptSidecarPath);
+      expect(final?.snapshotSize).toBe(newerSize);
+      expect(final?.leafUuid).toBe(newerLeaf);
+    } finally {
+      setPromptTimeSidecarBeforeWriteHookForTest(undefined);
+    }
   });
 });
