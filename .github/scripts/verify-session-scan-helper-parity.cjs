@@ -19,11 +19,56 @@ const runHelper = (bin, args, opts = {}) =>
   execPrefix
     ? execFileSync(execPrefix, [bin, ...args], opts)
     : execFileSync(bin, args, opts);
-const srcPath = 'packages/core/vendor/session-scan/src/qwen-session-scan.rs';
-const expectedSha = crypto
-  .createHash('sha256')
-  .update(fs.readFileSync(srcPath))
-  .digest('hex');
+const crateDir = 'packages/core/vendor/session-scan';
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const srcFiles = ['Cargo.toml', 'Cargo.lock'];
+for (const manifest of srcFiles) {
+  const mst = fs.lstatSync(path.join(crateDir, manifest));
+  assert.equal(
+    mst.isSymbolicLink() || !mst.isFile(),
+    false,
+    `non-regular manifest ${manifest}`,
+  );
+}
+const srcRoot = path.join(crateDir, 'src');
+const srcRootSt = fs.lstatSync(srcRoot);
+assert.equal(
+  srcRootSt.isSymbolicLink() || !srcRootSt.isDirectory(),
+  false,
+  'src/ must be a regular directory',
+);
+const walkSrc = (absDir, relDir) => {
+  for (const entry of fs.readdirSync(absDir).sort(cmp)) {
+    const absPath = path.join(absDir, entry);
+    const relPath = `${relDir}/${entry}`;
+    const st = fs.lstatSync(absPath);
+    assert.equal(
+      st.isSymbolicLink(),
+      false,
+      `symlink not allowed in ${relPath}`,
+    );
+    if (st.isDirectory()) walkSrc(absPath, relPath);
+    else if (st.isFile() && entry.endsWith('.rs')) srcFiles.push(relPath);
+  }
+};
+walkSrc(srcRoot, 'src');
+srcFiles.sort(cmp);
+assert.ok(srcFiles.includes('src/main.rs'), 'missing src/main.rs');
+assert.ok(
+  srcFiles.filter((f) => f.endsWith('.rs')).length > 1,
+  'expected modular Rust sources',
+);
+const shaHash = crypto.createHash('sha256');
+for (const relPath of srcFiles) {
+  const content = fs.readFileSync(path.join(crateDir, relPath));
+  shaHash.update(relPath, 'utf8');
+  shaHash.update('\0');
+  shaHash.update(String(content.byteLength), 'utf8');
+  shaHash.update('\0');
+  shaHash.update(content);
+  shaHash.update('\0');
+}
+const expectedSha = shaHash.digest('hex');
 
 const rebuiltSha = runHelper(rebuilt, ['--source-sha256'], {
   encoding: 'utf8',
@@ -1195,7 +1240,7 @@ try {
     'utf8',
   );
   const rsSchemaSrc = fs.readFileSync(
-    'packages/core/vendor/session-scan/src/qwen-session-scan.rs',
+    'packages/core/vendor/session-scan/src/ledger.rs',
     'utf8',
   );
   const tsSchemaMatch = tsSchemaSrc.match(/const SCHEMA_VERSION\s*=\s*(\d+);/);
@@ -2211,6 +2256,104 @@ try {
     JSON.parse(peLinkC.slice(2)),
     { status: 'fallback', reason: 'not_regular' },
     'symlinked transcript must fall back as not_regular, not be read',
+  );
+
+  // project-export parity: active-chain projection, identity/size guards, byte budgets.
+  const expId = '33333333-3333-4333-8333-333333333301';
+  const expPath = path.join(tmp, `${expId}.jsonl`);
+  fs.writeFileSync(
+    expPath,
+    [
+      JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: expId,
+        cwd: tmp,
+        timestamp: '2026-12-09T00:00:00.000Z',
+        version: '0.29.7',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'export parity' }] },
+      }),
+      JSON.stringify({
+        uuid: 'a1',
+        parentUuid: 'u1',
+        sessionId: expId,
+        cwd: tmp,
+        timestamp: '2026-12-09T00:00:01.000Z',
+        version: '0.29.7',
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'reply' }] },
+      }),
+      JSON.stringify({
+        uuid: 't1',
+        parentUuid: 'a1',
+        sessionId: expId,
+        cwd: tmp,
+        timestamp: '2026-12-09T00:00:02.000Z',
+        version: '0.29.7',
+        type: 'system',
+        subtype: 'ui_telemetry',
+        systemPayload: { uiEvent: { 'event.name': 'qwen-code.api_response' } },
+      }),
+    ].join('\n') + '\n',
+  );
+  const expSize = fs.statSync(expPath).size;
+  const expRaw = (bin, args) => {
+    try {
+      return {
+        status: 0,
+        stdout: runHelper(bin, args, {
+          encoding: 'utf8',
+          timeout: helperTimeout,
+        }),
+        stderr: '',
+      };
+    } catch (e) {
+      return {
+        status: e.status ?? null,
+        stdout: e.stdout ?? '',
+        stderr: String(e.stderr ?? '').replace(/qwen-session-scan/g, 'helper'),
+      };
+    }
+  };
+  const expVariants = [
+    ['project-export', expPath],
+    [
+      'project-export',
+      expPath,
+      '--expected-session-id',
+      expId,
+      '--expected-size',
+      String(expSize),
+    ],
+    ['project-export', expPath, '--expected-session-id', 'mismatch'],
+    ['project-export', expPath, '--expected-size', String(expSize + 1)],
+    ['project-export', expPath, '--max-bytes', '64'],
+    ['project-export', expPath, '--max-line-bytes', '32'],
+  ];
+  for (const args of expVariants) {
+    assert.deepEqual(
+      expRaw(committed, args),
+      expRaw(rebuilt, args),
+      `project-export parity diverges for ${args.slice(2).join(' ')}`,
+    );
+  }
+  const expOk = expRaw(committed, [
+    'project-export',
+    expPath,
+    '--expected-session-id',
+    expId,
+    '--expected-size',
+    String(expSize),
+  ]);
+  assert.equal(expOk.status, 0, 'project-export happy path must exit 0');
+  assert.ok(
+    expOk.stdout.includes('export parity'),
+    'active-chain user text must survive export',
+  );
+  assert.ok(
+    !expOk.stdout.includes('ui_telemetry'),
+    'internal telemetry must be stripped from export',
   );
 
   // scan-prompt-time parity: active-chain/rewind/reanchor, offset normalization, SHA-256, Bloom, managed/empty/mismatch/fallback/symlink/FIFO, budgets, and >=4 MiB MT parity

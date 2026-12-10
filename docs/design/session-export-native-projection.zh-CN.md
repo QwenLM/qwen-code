@@ -39,7 +39,7 @@
 
 ### 1. 原生两遍流式投影（`qwen-session-scan project-export`）
 
-在 `packages/core/vendor/session-scan/src/qwen-session-scan.rs` 新增 `project-export` 子命令：
+在 `packages/core/vendor/session-scan/src/export.rs` 新增 `project-export` 子命令：
 
 - **安全打开与预检：** 通过 `open_regular_nofollow` 打开转录文件，记录读前 `(len, mtime, dev, ino)`，校验可选参数 `--expected-size` / `--expected-dev` / `--expected-ino`（不符返回 `changed`）及 `--max-bytes`（超限返回 `too_large`）。
 - **Pass 1（流式建索引，RSS 约 20–30 MiB）：** 按 256 KiB 分块流式读取文件，不驻留原始 JSON 载荷。使用 `p_parse_object_members_with_stack` 严格校验 UTF-8 与 RFC 8259 顶层对象语法，仅记录轻量元数据（`offset`、`len`、`uuid`、`parentUuid`、`is_droppable_internal_system`），并按与 `selectTranscriptLeaf` + `walkTranscriptUuidChain` 完全一致的规则解析主链（`NON_CONVERSATION_RECORD_SUBTYPES` 不参与选叶与走链）。
@@ -85,6 +85,6 @@
 
 ## 约束、风险与后续事项
 
-- **跨平台预编译二进制：** 四个平台的预编译辅助二进制（`x64-linux`、`riscv64-linux`、`arm64-linux`、`arm64-darwin`）均按同一 `qwen-session-scan.rs` 源码摘要构建并由 `verify-session-scan-helper.yml` 校验，Windows 编译已通过 `rustc --target x86_64-pc-windows-msvc --emit=metadata` 验证。该车道在每个目标上断言内嵌摘要，并对该 helper 暴露的**每一个**子命令比对 committed 与 rebuilt 的输出——包括 `scan-catalog`、`scan-project-ids`、`prune-transcript`、`scan-pr-commands` 与 `project-export`——因此导出投影本身在四个平台都被原生校验，而不只是摘要钉住。
-- **子类型表同步：** `qwen-session-scan.rs` 镜像了 `KNOWN_RECORD_SUBTYPES`、`NON_CONVERSATION_RECORD_SUBTYPES` 与 `ARTIFACT_RECORD_SUBTYPES`。未来新增未知子类型时默认 fail-closed 回退 JS oracle（绝不静默丢弃），且 `session-export-scanner.test.ts` 直接导入这些权威集合进行校验，任何漂移都会在单元测试阶段立即失败。
-- **后续演进：** `qwen-session-scan` 的多模块 Cargo 拆分与常驻原生 Worker 另由 `#19608` 跟踪。
+- **跨平台预编译二进制：** 四个平台的预编译辅助二进制（`x64-linux`、`riscv64-linux`、`arm64-linux`、`arm64-darwin`）均按同一 Cargo 源码树 SHA-256（`Cargo.toml`、`Cargo.lock`、`src/**/*.rs`）构建并由 `verify-session-scan-helper.yml` 校验，Windows 编译已通过交叉目标 `cargo check` 验证。该车道在每个目标上断言内嵌摘要，并对该 helper 暴露的**每一个**子命令比对 committed 与 rebuilt 的输出——包括 `scan-catalog`、`scan-project-ids`、`prune-transcript`、`scan-pr-commands` 与 `project-export`——因此导出投影本身在四个平台都被原生校验，而不只是摘要钉住。
+- **子类型表同步：** `src/export.rs` 镜像了 `KNOWN_RECORD_SUBTYPES`、`NON_CONVERSATION_RECORD_SUBTYPES` 与 `ARTIFACT_RECORD_SUBTYPES`。未来新增未知子类型时默认 fail-closed 回退 JS oracle（绝不静默丢弃），且 `session-export-scanner.test.ts` 直接导入这些权威集合进行校验，任何漂移都会在单元测试阶段立即失败。
+- **后续演进：** 多模块 Cargo 拆分已落地（`#19611`）；常驻原生 Worker 仍由 `#19608` 跟踪。
