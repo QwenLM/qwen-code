@@ -1,0 +1,200 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import type {
+  DaemonSessionTurnChapter,
+  DaemonSessionTurnIndexEntry,
+} from '@qwen-code/sdk/daemon';
+import type { DaemonHistoryNavigationStore } from '../daemon/session/turn-navigation-store';
+import { WEB_SHELL_TURN_INDEX_PAGE_SIZE } from '../constants/sessions';
+import { useI18n } from '../i18n';
+import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
+import styles from './MessageList.module.css';
+
+export function TurnChapterMarker({
+  chapter,
+  entries,
+  store,
+  buttonProps,
+  onSelect,
+}: {
+  chapter: DaemonSessionTurnChapter;
+  entries: ReadonlyMap<number, DaemonSessionTurnIndexEntry>;
+  store: DaemonHistoryNavigationStore;
+  buttonProps: ComponentProps<'button'>;
+  onSelect: (ordinal: number) => void;
+}) {
+  const { t, language, isRtl } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [chapterTitle, setChapterTitle] = useState<{
+    revision: number;
+    title: string;
+  }>();
+  const revision = store.getViewportSnapshot().revision;
+  const title =
+    chapterTitle?.revision === revision ? chapterTitle.title : undefined;
+  const { closed, firstTurnId, lastTurnId } = chapter;
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const openedByKeyboard = useRef(false);
+  const time = new Intl.DateTimeFormat(language, {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  const date = new Intl.DateTimeFormat(language, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
+  const first = Date.parse(chapter.startTime ?? '');
+  const last = Date.parse(chapter.endTime ?? '');
+  const heading = Number.isFinite(first)
+    ? date.format(first)
+    : t('timeline.chapter');
+  const startTime = Number.isFinite(first) ? time.format(first) : undefined;
+  const endTime = Number.isFinite(last) ? time.format(last) : undefined;
+  const range =
+    startTime && endTime && startTime !== endTime
+      ? `${startTime} – ${endTime}`
+      : startTime;
+  const count = chapter.endExclusive - chapter.start;
+  const turnCount = t('timeline.chapterTurns', { count });
+  const missingPages = new Set<number>();
+  if (open) {
+    for (
+      let ordinal = chapter.start;
+      ordinal < chapter.endExclusive;
+      ordinal++
+    ) {
+      if (!entries.has(ordinal))
+        missingPages.add(
+          Math.floor(ordinal / WEB_SHELL_TURN_INDEX_PAGE_SIZE) *
+            WEB_SHELL_TURN_INDEX_PAGE_SIZE,
+        );
+    }
+  }
+  const missing = [...missingPages].join(',');
+  useEffect(() => {
+    if (!missing) return;
+    void Promise.all(
+      missing.split(',').map((ordinal) => store.loadOrdinal(Number(ordinal))),
+    ).catch(() => {});
+  }, [missing, store]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(() => {
+    if (!open || !closed || title !== undefined) return;
+    let current = true;
+    const delay = setTimeout(() => {
+      void store.getChapterTitle(firstTurnId, lastTurnId).then(
+        (generated) => {
+          if (current && generated)
+            setChapterTitle({ revision, title: generated });
+        },
+        () => {},
+      );
+    }, 250);
+    return () => {
+      current = false;
+      clearTimeout(delay);
+    };
+  }, [closed, firstTurnId, lastTurnId, open, revision, store, title]);
+
+  const openPreview = (keyboard: boolean) => {
+    clearTimeout(timer.current);
+    openedByKeyboard.current = keyboard;
+    setOpen(true);
+  };
+  const closePreview = () => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setOpen(false), 180);
+  };
+  const select = (ordinal: number) => {
+    setOpen(false);
+    onSelect(ordinal);
+  };
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          {...buttonProps}
+          aria-label={[title ?? heading, range, turnCount]
+            .filter(Boolean)
+            .join(' · ')}
+          data-turn-chapter={chapter.firstTurnId}
+          onPointerEnter={(event) => {
+            if (event.pointerType === 'mouse') openPreview(false);
+          }}
+          onPointerLeave={closePreview}
+          onClick={(event) => {
+            event.preventDefault();
+            select(chapter.start);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === (isRtl ? 'ArrowLeft' : 'ArrowRight')) {
+              event.preventDefault();
+              openPreview(true);
+            } else buttonProps.onKeyDown?.(event);
+          }}
+        >
+          <span className={styles.sessionTimelineChapter} aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        side={isRtl ? 'left' : 'right'}
+        sideOffset={8}
+        collisionPadding={12}
+        className="pointer-events-auto w-80 max-w-[calc(100vw-2rem)] gap-1.5"
+        aria-label={title ?? heading}
+        data-turn-chapter-preview
+        onPointerEnter={() => clearTimeout(timer.current)}
+        onPointerLeave={() => {
+          if (!openedByKeyboard.current) closePreview();
+        }}
+        onOpenAutoFocus={(event) => {
+          if (!openedByKeyboard.current) event.preventDefault();
+        }}
+        onCloseAutoFocus={(event) => {
+          if (!openedByKeyboard.current) event.preventDefault();
+        }}
+      >
+        <div className="font-semibold">{title ?? heading}</div>
+        <div className="text-xs text-muted-foreground">
+          {[title ? heading : undefined, range, turnCount]
+            .filter(Boolean)
+            .join(' · ')}
+        </div>
+        <ul className="m-0 max-h-56 list-none overflow-y-auto p-0">
+          {Array.from({ length: count }, (_, index) => {
+            const ordinal = chapter.start + index;
+            const entry = entries.get(ordinal);
+            const timestamp = Date.parse(entry?.timestamp ?? '');
+            return (
+              <li key={ordinal}>
+                <button
+                  type="button"
+                  data-chapter-turn-ordinal={ordinal}
+                  className="flex w-full min-w-0 gap-2 rounded-sm px-1.5 py-1 text-start hover:bg-muted focus-visible:bg-muted"
+                  onClick={() => select(ordinal)}
+                >
+                  {Number.isFinite(timestamp) && (
+                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                      {time.format(timestamp)}
+                    </span>
+                  )}
+                  <span className="truncate">
+                    {entry?.label ??
+                      t('timeline.turnPrefix', { index: ordinal + 1 })}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </PopoverContent>
+    </Popover>
+  );
+}

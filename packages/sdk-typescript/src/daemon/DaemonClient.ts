@@ -116,6 +116,7 @@ import type {
   DaemonSessionToolCalls,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
   DaemonSessionTurnHooksPageOptions,
@@ -4147,6 +4148,18 @@ export class DaemonClient {
       `/session/${urlEncode(sessionId)}/turn-index${turnIndexPageSuffix(opts)}`,
       'GET /session/:id/turn-index',
       { clientId: opts.clientId, mode: 'rest' },
+    );
+  }
+
+  getSessionTurnChapterTitle(
+    sessionId: string,
+    chapter: DaemonSessionTurnChapterTitleRequest,
+    clientId?: string,
+  ): Promise<{ title: string | null }> {
+    return this.jsonRequest(
+      `/session/${urlEncode(sessionId)}/turn-chapter-title`,
+      'POST /session/:id/turn-chapter-title',
+      { method: 'POST', body: chapter, clientId, mode: 'rest' },
     );
   }
 

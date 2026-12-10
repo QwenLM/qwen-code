@@ -2113,6 +2113,7 @@ export interface DaemonSessionTurnIndexPageOptions {
   start?: number;
   limit?: number;
   clientId?: string;
+  chapterTimeZone?: string;
 }
 
 export interface DaemonSessionTurnIndexEntry {
@@ -2134,8 +2135,25 @@ export interface DaemonSessionTurnIndexPage {
   totalTurns: number;
   start: number;
   turns: DaemonSessionTurnIndexEntry[];
+  chapters?: DaemonSessionTurnChapter[];
   startTime?: string;
   lastUpdated?: string;
+}
+
+export interface DaemonSessionTurnChapter {
+  start: number;
+  endExclusive: number;
+  firstTurnId: string;
+  lastTurnId: string;
+  startTime?: string;
+  endTime?: string;
+  closed: boolean;
+}
+
+export interface DaemonSessionTurnChapterTitleRequest {
+  firstTurnId: string;
+  lastTurnId: string;
+  chapterTimeZone: string;
 }
 
 export interface DaemonSubagentSessionResolution {

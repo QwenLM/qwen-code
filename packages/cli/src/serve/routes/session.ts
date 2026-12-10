@@ -145,6 +145,7 @@ import {
   parseTranscriptDirectionQuery,
   parseTranscriptSnapshotQuery,
   parseTranscriptStartQuery,
+  parseChapterTimeZoneQuery,
   parseTranscriptRecordBoundaryQuery,
   parseTranscriptTurnAnchorQuery,
 } from './session-transcript-query.js';
@@ -8526,6 +8527,11 @@ export function registerSessionRoutes(
     if (snapshot === null) return;
     const start = parseTranscriptStartQuery(req.query['start'], res);
     if (start === null) return;
+    const chapterTimeZone = parseChapterTimeZoneQuery(
+      req.query['chapterTimeZone'],
+      res,
+    );
+    if (chapterTimeZone === null) return;
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -8599,6 +8605,7 @@ export function registerSessionRoutes(
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
                   ...(limit !== undefined ? { limit } : {}),
+                  chapterTimeZone,
                   signal,
                 });
                 assertRuntimeGenerationOpen?.();
@@ -8657,6 +8664,11 @@ export function registerSessionRoutes(
     if (snapshot === null) return;
     const start = parseTranscriptStartQuery(req.query['start'], res);
     if (start === null) return;
+    const chapterTimeZone = parseChapterTimeZoneQuery(
+      req.query['chapterTimeZone'],
+      res,
+    );
+    if (chapterTimeZone === null) return;
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -8716,6 +8728,7 @@ export function registerSessionRoutes(
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
                   ...(limit !== undefined ? { limit } : {}),
+                  chapterTimeZone,
                   signal,
                 });
                 assertRuntimeGenerationOpen?.();
@@ -10781,6 +10794,97 @@ export function registerSessionRoutes(
         });
       },
       { promptAdmission: true },
+    ),
+  );
+
+  app.post(
+    '/session/:id/turn-chapter-title',
+    mutate(),
+    withOwnerReadSession(
+      'POST /session/:id/turn-chapter-title',
+      async (req, res, sessionId, runtime) => {
+        const body = safeBody(req);
+        const firstTurnId = parseTranscriptTurnAnchorQuery(
+          body['firstTurnId'],
+          res,
+        );
+        if (firstTurnId === null) return;
+        const lastTurnId = parseTranscriptTurnAnchorQuery(
+          body['lastTurnId'],
+          res,
+        );
+        if (lastTurnId === null) return;
+        const chapterTimeZone = parseChapterTimeZoneQuery(
+          body['chapterTimeZone'],
+          res,
+        );
+        if (chapterTimeZone === null) return;
+        if (!firstTurnId || !lastTurnId || !chapterTimeZone) {
+          res
+            .status(400)
+            .json({ error: 'Chapter turn IDs and time zone are required' });
+          return;
+        }
+        const clientId = parseClientIdHeader(req, res);
+        if (clientId === null) return;
+        const generateTitle = runtime.bridge.generateSessionChapterTitle;
+        if (!runtime.trusted || !generateTitle) {
+          res.json({ title: null });
+          return;
+        }
+        const assertOpen = captureRuntimeGenerationAssertion(runtime);
+        assertOpen?.();
+        runtime.bridge.getSessionSummary(sessionId);
+        const title = await withRequestAbortSignal(req, res, async (signal) => {
+          const dialogue = await runWithWorkspaceRuntimeStorage(runtime, () =>
+            archiveCoordinator.runSharedMany([sessionId], async () => {
+              assertOpen?.();
+              const reader = new SessionTranscriptReader(runtime.workspaceCwd);
+              const head = await reader.readTurnIndexPage(sessionId, {
+                limit: 1,
+                chapterTimeZone,
+                signal,
+              });
+              const chapter = head.chapters?.find(
+                (item) =>
+                  item.closed &&
+                  item.firstTurnId === firstTurnId &&
+                  item.lastTurnId === lastTurnId,
+              );
+              if (!chapter) return undefined;
+              const { turns } = await reader.readTurnIndexPage(sessionId, {
+                snapshot: head.snapshot,
+                start: chapter.start,
+                limit: chapter.endExclusive - chapter.start,
+                signal,
+              });
+              return JSON.stringify(
+                turns.map(({ label, detail }) => ({
+                  user: label,
+                  ...(detail ? { reply: detail } : {}),
+                })),
+              );
+            }),
+          );
+          if (!dialogue) return null;
+          signal.throwIfAborted();
+          assertOpen?.();
+          const cacheKey = crypto
+            .createHash('sha256')
+            .update(JSON.stringify([firstTurnId, lastTurnId, dialogue]))
+            .digest('hex');
+          const generated = await generateTitle.call(
+            runtime.bridge,
+            sessionId,
+            { cacheKey, dialogue },
+            clientId ? { clientId } : undefined,
+          );
+          assertOpen?.();
+          return generated;
+        });
+        if (title !== undefined && !res.destroyed)
+          res.set('Cache-Control', 'no-store').json({ title });
+      },
     ),
   );
 

@@ -12,6 +12,7 @@ import {
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
+import { generateChapterTitle } from './chapter-title.js';
 import {
   proposeMemoryImport,
   type MemoryImportModelInput,
@@ -14465,6 +14466,25 @@ class QwenAgent implements Agent {
         }
 
         return { language: resolvedLanguage, sessions, failed };
+      }
+      case SERVE_CONTROL_EXT_METHODS.sessionChapterTitle: {
+        const sessionId = params['sessionId'];
+        const dialogue = params['dialogue'];
+        if (
+          typeof sessionId !== 'string' ||
+          typeof dialogue !== 'string' ||
+          dialogue.length === 0 ||
+          Buffer.byteLength(dialogue, 'utf8') > 48 * 1024
+        ) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Invalid chapter excerpt',
+          );
+        }
+        const session = this.sessionOrThrow(sessionId);
+        return {
+          title: await generateChapterTitle(session.getConfig(), dialogue),
+        };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionRecap: {
         // Generate a one-sentence "where did I leave off" summary.

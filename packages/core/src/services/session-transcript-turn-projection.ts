@@ -307,6 +307,7 @@ function estimateCompactProjectionBytes(
     bytes +=
       256 +
       estimateStringBytes(turn.turnId) +
+      estimateStringBytes(turn.timestamp) +
       estimateStringBytes(turn.promptId) +
       estimateStringBytes(turn.historyPromptId) +
       estimateStringBytes(turn.finalAssistantRecordId) +
@@ -776,6 +777,7 @@ export function serializePersistedTurnHookProjection(
     t.finalAssistantSegments
       ? encodeFlatSegments(t.finalAssistantSegments)
       : null,
+    ...(t.timestamp === undefined ? [] : [t.timestamp]),
   ]);
 
   const hk: unknown[] = [];
@@ -936,7 +938,8 @@ function parsePersistedTurnHookProjectionBody(
   if (!Array.isArray(rawNav)) return undefined;
   const navigationTurns: CompactProjectionTurn[] = [];
   for (const row of rawNav) {
-    if (!Array.isArray(row) || row.length !== 8) return undefined;
+    if (!Array.isArray(row) || (row.length !== 8 && row.length !== 9))
+      return undefined;
     const [
       turnId,
       replayPosition,
@@ -946,6 +949,7 @@ function parsePersistedTurnHookProjectionBody(
       historyPromptId,
       rawTurnSegs,
       rawAsstSegs,
+      timestamp,
     ] = row;
     if (
       !isNonEmptyString(turnId) ||
@@ -958,7 +962,8 @@ function parsePersistedTurnHookProjectionBody(
       (promptId !== null && typeof promptId !== 'string') ||
       (finalAssistantRecordId !== null &&
         !isNonEmptyString(finalAssistantRecordId)) ||
-      (historyPromptId !== null && typeof historyPromptId !== 'string')
+      (historyPromptId !== null && typeof historyPromptId !== 'string') ||
+      (timestamp !== undefined && typeof timestamp !== 'string')
     ) {
       return undefined;
     }
@@ -975,6 +980,7 @@ function parsePersistedTurnHookProjectionBody(
       turnId,
       replayPosition,
       kind: NAV_KINDS[kindCode]!,
+      ...(timestamp !== undefined ? { timestamp } : {}),
       ...(promptId !== null ? { promptId } : {}),
       ...(finalAssistantRecordId !== null ? { finalAssistantRecordId } : {}),
       ...(historyPromptId !== null ? { historyPromptId } : {}),
@@ -1376,6 +1382,7 @@ export function managedNavigationTurns(
         turnId: record.uuid,
         replayPosition: position,
         kind: navigationKind,
+        timestamp: record.timestamp ?? '',
         ...(typeof record.daemonPromptId === 'string' && record.daemonPromptId
           ? { promptId: record.daemonPromptId }
           : {}),
@@ -1705,6 +1712,7 @@ async function tryExtendCompactTurnHookProjection(params: {
         turnId: record.uuid,
         replayPosition: position,
         kind: classified.navigationKind,
+        timestamp: record.timestamp ?? '',
         ...(classified.daemonPromptId
           ? { promptId: classified.daemonPromptId }
           : {}),

@@ -50,6 +50,8 @@ export function turnIndexPageSuffix(
   if (opts.snapshot !== undefined) query.set('snapshot', opts.snapshot);
   if (opts.start !== undefined) query.set('start', String(opts.start));
   if (opts.limit !== undefined) query.set('limit', String(opts.limit));
+  if (opts.chapterTimeZone !== undefined)
+    query.set('chapterTimeZone', opts.chapterTimeZone);
   const value = query.toString();
   return value ? `?${value}` : '';
 }

@@ -1894,12 +1894,26 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     if (connection.loadingTranscript) return;
     const configureTurnNavigation = () => {
       if (sessionRef.current !== connectedSession) return;
+      const chapterTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       turnNavigationStore.configure({
         ...navigationSession,
         client: {
           owner: connectedSession,
           getTurnIndexPage: (options) =>
-            connectedSession.getTurnIndexPage(options),
+            connectedSession.getTurnIndexPage({
+              ...options,
+              ...(options.snapshot === undefined && options.start === undefined
+                ? { chapterTimeZone }
+                : {}),
+            }),
+          getChapterTitle: async (firstTurnId, lastTurnId) => {
+            const result = await connectedSession.getTurnChapterTitle({
+              firstTurnId,
+              lastTurnId,
+              chapterTimeZone,
+            });
+            return result.title;
+          },
           getTranscriptPage: (options) =>
             connectedSession.getTranscriptPage({
               ...options,

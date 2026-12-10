@@ -3245,6 +3245,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     context?: BridgeClientRequestContext,
   ): Promise<{ sessionId: string; recap: string | null }>;
 
+  generateSessionChapterTitle?(
+    sessionId: string,
+    chapter: { cacheKey: string; dialogue: string },
+    context?: BridgeClientRequestContext,
+  ): Promise<string | null>;
+
   /**
    * Ask a live session's Mods for a transcript row the client draws,
    * through `qwen/control/session/mod_row`. The child builds the row's

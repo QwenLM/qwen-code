@@ -290,7 +290,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   margin-block: 0;
   margin-inline: 0 32px;
   padding: 32px 0;
@@ -299,17 +299,17 @@
 
 .sessionTimelineItem {
   position: relative;
-  height: 3px;
+  height: 2px;
 }
 
 .sessionTimelineButton {
   position: relative;
-  top: -6.5px;
+  top: -4px;
   display: flex;
   align-items: center;
   width: 100%;
   pointer-events: auto;
-  height: 16px;
+  height: 10px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -322,29 +322,45 @@
   outline: none;
 }
 
-.sessionTimelineButton:focus-visible .sessionTimelineTick {
+.sessionTimelineButton:focus-visible
+  :is(.sessionTimelineTick, .sessionTimelineChapter) {
   box-shadow:
     0 0 0 2px var(--background),
     0 0 0 4px color-mix(in srgb, var(--foreground) 82%, transparent);
 }
 
-.sessionTimelineTick {
+.sessionTimelineTick,
+.sessionTimelineChapter {
   display: block;
   pointer-events: none;
-  width: 10px;
-  height: 3px;
-  border-radius: 1px;
+  width: 8px;
   background: color-mix(in srgb, var(--muted-foreground) 30%, transparent);
-  transform-origin: left center;
   transition:
     background-color 160ms cubic-bezier(0.25, 1, 0.5, 1),
     transform 180ms cubic-bezier(0.25, 1, 0.5, 1);
 }
 
+.sessionTimelineTick {
+  height: 2px;
+  border-radius: 1px;
+  transform-origin: left center;
+}
+
 .sessionTimelineButton:hover .sessionTimelineTick,
 .sessionTimelineButton:focus-visible .sessionTimelineTick {
-  background: color-mix(in srgb, var(--foreground) 94%, transparent);
   transform: scaleX(2.8);
+}
+
+.sessionTimelineChapter {
+  height: 6px;
+  border-radius: 0;
+}
+
+.sessionTimelineButton:hover .sessionTimelineTick,
+.sessionTimelineButton:focus-visible .sessionTimelineTick,
+.sessionTimelineButton:is(:hover, :focus-visible, [data-state='open'])
+  .sessionTimelineChapter {
+  background: color-mix(in srgb, var(--foreground) 94%, transparent);
 }
 
 @supports (selector(:has(*))) {
@@ -529,7 +545,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sessionTimelineTick {
+  .sessionTimelineTick,
+  .sessionTimelineChapter {
     transition-duration: 0.01ms;
   }
 
