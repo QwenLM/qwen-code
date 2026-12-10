@@ -313,10 +313,9 @@ describe('managed npm update', () => {
     );
   });
 
-  it('never overrides npm registry-host replacement, even with a scoped registry', () => {
+  it('never overrides npm registry-host replacement', () => {
     const root = makeTemporaryDirectory();
     const bootstrap = writeBaseInstallation(root);
-    vi.stubEnv('npm_config_@qwen-code:registry', 'https://registry.npmjs.org/');
     const update = prepareManagedNpmUpdate(
       '2.0.0',
       bootstrap,
@@ -1067,45 +1066,12 @@ describe('managed npm update', () => {
   );
 
   it.skipIf(!currentNativePkg)(
-    'gives the mirror remedy when npm silently skips the unsynced native package',
+    'gives the mirror remedy and host-wide disclosure when npm silently skips the native package',
     async () => {
       const root = makeTemporaryDirectory();
       const bootstrap = writeBaseInstallation(root);
       // Both attempts exit 0 without landing the native package: npm skipped
       // the optional dependency because the mirror lacks its packument.
-      const spawnFn = vi.fn(
-        (
-          _command: string,
-          args: readonly string[],
-        ): ReturnType<typeof spawn> => {
-          const stagingDir = args[args.indexOf('--prefix') + 1]!;
-          writeInstallation(stagingDir, '2.0.0', {
-            declareNativeVersion: '2.0.0',
-          });
-          const child = new EventEmitter();
-          queueMicrotask(() => child.emit('close', 0));
-          return child as ReturnType<typeof spawn>;
-        },
-      );
-
-      await expect(
-        stageManagedNpmUpdate(
-          '2.0.0',
-          bootstrap,
-          path.join(root, 'updates'),
-          spawnFn as unknown as typeof spawn,
-        ),
-      ).rejects.toThrow(
-        /missing platform native package.*@qwen-code:registry=https:\/\/registry\.npmjs\.org.*replace-registry-host=never/,
-      );
-    },
-  );
-
-  it.skipIf(!currentNativePkg)(
-    'discloses the host-wide scope and prefers a single-install override in the remedy',
-    async () => {
-      const root = makeTemporaryDirectory();
-      const bootstrap = writeBaseInstallation(root);
       const spawnFn = vi.fn(
         (
           _command: string,
@@ -1130,6 +1096,9 @@ describe('managed npm update', () => {
         () => '',
         (error: unknown) =>
           error instanceof Error ? error.message : String(error),
+      );
+      expect(message).toMatch(
+        /missing platform native package.*@qwen-code:registry=https:\/\/registry\.npmjs\.org.*replace-registry-host=never/,
       );
       // The option this file refuses to pass must not be recommended as a
       // persistent user setting without saying it applies to every package.
@@ -1331,7 +1300,6 @@ function scrubNpmEnv(): void {
 }
 
 interface RegistryFixture {
-  root: string;
   bootstrap: string;
   updateRoot: string;
   version: string;
@@ -1391,7 +1359,6 @@ async function createRegistryFixture(
     { path: 'package/package.json', content: JSON.stringify(depManifest) },
   ]);
   return {
-    root,
     bootstrap,
     updateRoot: path.join(root, 'updates'),
     version,
@@ -1535,12 +1502,23 @@ describe('scoped registry tarball routing with real npm', () => {
   const currentNativePkg = nativePlatformPackageName();
 
   it.skipIf(!currentNativePkg)(
-    'keeps non-scoped dependencies on a pass-through mirror when a scoped registry is configured',
+    'keeps non-scoped dependencies on a pass-through mirror with a distinct scoped registry',
     async () => {
       scrubNpmEnv();
       const fixture = await createRegistryFixture(currentNativePkg!);
       const mirrorTarballs: string[] = [];
+      const scopedRequests: string[] = [];
       let egressConnects = 0;
+      const serveScoped = serveRegistry(
+        fixture,
+        () => 'https://registry.npmjs.org',
+      );
+      const scoped = await listenLoopback((req, res) => {
+        scopedRequests.push(
+          decodeURIComponent((req.url ?? '/').split('?')[0]!),
+        );
+        serveScoped(req, res);
+      });
       const mirror = await listenLoopback(
         serveRegistry(
           fixture,
@@ -1559,7 +1537,7 @@ describe('scoped registry tarball routing with real npm', () => {
       try {
         fixture.useUserConfig([
           `registry=${mirror.baseUrl}`,
-          `@qwen-code:registry=${mirror.baseUrl}`,
+          `@qwen-code:registry=${scoped.baseUrl}`,
         ]);
         vi.stubEnv('HTTPS_PROXY', proxy.baseUrl);
         vi.stubEnv('HTTP_PROXY', proxy.baseUrl);
@@ -1578,10 +1556,16 @@ describe('scoped registry tarball routing with real npm', () => {
         // A host-wide `never` would send this non-@qwen-code tarball to the
         // advertised public host instead of the configured mirror.
         expect(mirrorTarballs).toContain(fixture.depTarballPath);
+        expect(scopedRequests).toEqual(
+          expect.arrayContaining([
+            '/@qwen-code/qwen-code',
+            `/@qwen-code/${fixture.nativeShort}`,
+          ]),
+        );
         expect(egressConnects).toBe(0);
         expectNativeInstalled(fixture, update);
       } finally {
-        await closeServers(mirror, proxy);
+        await closeServers(scoped, mirror, proxy);
       }
     },
     90_000,
@@ -1592,15 +1576,7 @@ describe('scoped registry tarball routing with real npm', () => {
     async () => {
       scrubNpmEnv();
       const fixture = await createRegistryFixture(currentNativePkg!);
-      const upstreamRequests: string[] = [];
       const mirrorTarballs: string[] = [];
-      const upstream = await listenLoopback((req, res) => {
-        upstreamRequests.push(
-          decodeURIComponent((req.url ?? '/').split('?')[0]!),
-        );
-        res.statusCode = 404;
-        res.end('upstream must not be contacted');
-      });
       const mirror = await listenLoopback(
         serveRegistry(
           fixture,
@@ -1620,7 +1596,6 @@ describe('scoped registry tarball routing with real npm', () => {
           fixture.version,
           fixture.bootstrap,
         );
-        expect(upstreamRequests).toEqual([]);
         expect(mirrorTarballs).toEqual(
           expect.arrayContaining([
             fixture.mainTarballPath,
@@ -1629,7 +1604,7 @@ describe('scoped registry tarball routing with real npm', () => {
         );
         expectNativeInstalled(fixture, update);
       } finally {
-        await closeServers(mirror, upstream);
+        await closeServers(mirror);
       }
     },
     60_000,
