@@ -1,0 +1,2836 @@
+// Copyright 2026 Qwen Team
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::{self, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::thread;
+
+use crate::json::{
+    JsonParser, contains_bytes_anchored, find_line_break, find_quote_backslash_or_e2, find_quote_or_backslash, has_unicode_line_sep, parse_strict_iso8601_ms, trim_js_line_bytes, write_json_f64, write_json_str,
+};
+use crate::platform::{file_stamp, open_regular_nofollow, FileStamp, SafeOpen};
+#[cfg(not(unix))]
+use crate::platform::system_time_to_ms;
+
+// ---------- Usage replay & token ledger aggregation ----------
+
+const MAX_USAGE_LINE_BYTES: usize = 64 * 1024 * 1024;
+
+const USAGE_READ_BUF_SIZE: usize = 256 * 1024;
+const MAX_TRACKED_EXECUTION_IDS: usize = 10_000;
+
+fn is_js_object_prototype_prop(name: &str) -> bool {
+    matches!(
+        name,
+        "__proto__"
+            | "constructor"
+            | "hasOwnProperty"
+            | "isPrototypeOf"
+            | "propertyIsEnumerable"
+            | "toLocaleString"
+            | "toString"
+            | "valueOf"
+            | "__defineGetter__"
+            | "__defineSetter__"
+            | "__lookupGetter__"
+            | "__lookupSetter__"
+    )
+}
+
+/// Outcome of the depth-1 `forkedFrom` pre-check for one transcript line.
+enum ForkCheck {
+    /// No raw `"forkedFrom"` substring at all — the common case.
+    Clean,
+    /// A single well-formed object carries a raw top-level `forkedFrom` key.
+    /// JS `retainTranscriptRows` drops exactly this row; skip it, keep the file.
+    Forked,
+    /// The substring sits inside a string/nested payload (JS re-stringifies the
+    /// retained row, which this scan cannot reproduce), or the line is malformed
+    /// or `}{`-glued (JS recovers multiple records). Defer to the JS authority.
+    Fallback,
+}
+
+/// Detects a raw top-level `forkedFrom` key without JSON-parsing the payload.
+/// Mirrors the depth-1 rule of JS `hasTopLevelForkedFrom` / `Object.hasOwn`:
+/// only an unescaped key directly under the root object counts, never the
+/// string `"forkedFrom"` quoted inside a tool output. Glued or malformed lines
+/// fall back so JS recovery stays authoritative.
+fn line_fork_check(trimmed: &[u8]) -> ForkCheck {
+    if !contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 7) {
+        return ForkCheck::Clean;
+    }
+    if trimmed.len() < 2 || trimmed[0] != b'{' || trimmed[trimmed.len() - 1] != b'}' {
+        return ForkCheck::Fallback;
+    }
+    let len = trimmed.len();
+    let mut i = 1usize;
+    let mut brace_depth: usize = 1;
+    let mut bracket_depth: usize = 0;
+    let mut expect_key = true;
+    let mut forked = false;
+    while i < len {
+        let c = trimmed[i];
+        if c == b'"' {
+            let token_start = i;
+            let str_start = i + 1;
+            i += 1;
+            let mut has_escape = false;
+            let mut closed = false;
+            while i < len {
+                i = find_quote_or_backslash(trimmed, i);
+                if i >= len {
+                    break;
+                }
+                if trimmed[i] == b'"' {
+                    closed = true;
+                    break;
+                }
+                has_escape = true;
+                i += 2;
+            }
+            if !closed {
+                return ForkCheck::Fallback;
+            }
+            let str_end = i;
+            i += 1;
+            if brace_depth == 1 && bracket_depth == 0 && expect_key {
+                expect_key = false;
+                if !has_escape && &trimmed[str_start..str_end] == b"forkedFrom" {
+                    // Match JS hasTopLevelForkedFrom strictly: preceded by `{`
+                    // or `,` (with optional spaces/tabs) and followed by `:`.
+                    // A malformed >64 KiB line failing this check is kept by
+                    // JS, so fall back rather than dropping it.
+                    let mut before = token_start;
+                    while before > 0 && matches!(trimmed[before - 1], b' ' | b'\t') {
+                        before -= 1;
+                    }
+                    let mut after = i;
+                    while after < len && matches!(trimmed[after], b' ' | b'\t') {
+                        after += 1;
+                    }
+                    if before > 0
+                        && matches!(trimmed[before - 1], b'{' | b',')
+                        && after < len
+                        && trimmed[after] == b':'
+                    {
+                        forked = true;
+                    } else {
+                        return ForkCheck::Fallback;
+                    }
+                }
+            }
+            continue;
+        }
+        match c {
+            b'{' => {
+                brace_depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                brace_depth -= 1;
+                i += 1;
+                if brace_depth == 0 {
+                    if bracket_depth != 0 || i != len {
+                        return ForkCheck::Fallback;
+                    }
+                    return if forked {
+                        ForkCheck::Forked
+                    } else {
+                        ForkCheck::Fallback
+                    };
+                }
+            }
+            b'[' => {
+                bracket_depth += 1;
+                i += 1;
+            }
+            b']' => {
+                if bracket_depth == 0 {
+                    return ForkCheck::Fallback;
+                }
+                bracket_depth -= 1;
+                i += 1;
+            }
+            b',' if brace_depth == 1 && bracket_depth == 0 => {
+                expect_key = true;
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    ForkCheck::Fallback
+}
+
+/// Mirrors JS `extractJsonStringField(line, 'timestamp')`: the FIRST raw
+/// `"timestamp"` substring followed by `:` (spaces/tabs allowed) and a closed
+/// JSON string value, anywhere in the line (depth-blind, exactly like the JS
+/// raw scan). A nested payload timestamp preceding the top-level one therefore
+/// wins, matching JS. `Err` on a matched value that cannot be strictly
+/// unescaped: JS keeps the raw text, which then fails strict-ISO and falls back
+/// here too, so deferring to JS preserves parity.
+fn first_timestamp_field(trimmed: &[u8]) -> Result<Option<String>, ()> {
+    const NEEDLE: &[u8] = b"\"timestamp\"";
+    let len = trimmed.len();
+    let mut search_from = 0usize;
+    while search_from + NEEDLE.len() <= len {
+        let Some(rel) = trimmed[search_from..]
+            .windows(NEEDLE.len())
+            .position(|w| w == NEEDLE)
+        else {
+            break;
+        };
+        let key_offset = search_from + rel;
+        let mut i = key_offset + NEEDLE.len();
+        while i < len && (trimmed[i] == b' ' || trimmed[i] == b'\t') {
+            i += 1;
+        }
+        if i >= len || trimmed[i] != b':' {
+            search_from = key_offset + 1;
+            continue;
+        }
+        i += 1;
+        while i < len && (trimmed[i] == b' ' || trimmed[i] == b'\t') {
+            i += 1;
+        }
+        if i >= len || trimmed[i] != b'"' {
+            search_from = key_offset + 1;
+            continue;
+        }
+        let mut j = i + 1;
+        let mut closed = false;
+        while j < len {
+            match trimmed[j] {
+                b'\\' => {
+                    if j + 1 >= len {
+                        break;
+                    }
+                    j += 2;
+                }
+                b'"' => {
+                    closed = true;
+                    break;
+                }
+                _ => j += 1,
+            }
+        }
+        if !closed {
+            return Ok(None);
+        }
+        let mut p = JsonParser {
+            b: trimmed,
+            i,
+            hit_depth_limit: false,
+        };
+        return Ok(Some(p.parse_string()?));
+    }
+    Ok(None)
+}
+
+/// Result of parsing a single transcript line for usage replay.
+struct ParsedUsageLine {
+    /// Structural top-level `"timestamp"` (`JSON.parse` / `extractLastTopLevelTimestamp`
+    /// semantics), used for the session end timestamp.
+    top_timestamp: Option<String>,
+    /// True when a `"timestamp"` substring precedes the top-level key (or
+    /// appears with no top-level key), meaning JS `extractJsonStringField`'s
+    /// first raw match can differ and must be read via `first_timestamp_field`.
+    row_ts_differs: bool,
+    /// Parsed `ui_telemetry` event, if this line is a `system/ui_telemetry` row.
+    ui_event: Option<ParsedUiTelemetryEvent>,
+}
+
+const FORK_PARSE_UTF8_BOUND: usize = 64 * 1024 * 3;
+
+#[derive(Debug, PartialEq)]
+enum FastUsageLine {
+    NonTelemetry {
+        top_timestamp: Option<String>,
+        row_ts_differs: bool,
+    },
+    NeedsTelemetry,
+    Forked,
+}
+
+/// Verifies a transcript JSON object line in a single SWAR-accelerated pass
+/// without building a DOM, combining raw `U+2028`/`U+2029` detection,
+/// top-level `forkedFrom` detection (for lines exceeding JS's 64 KiB UTF-16
+/// `parseLineTolerant` threshold), top-level `subtype: "ui_telemetry"` routing,
+/// glued-object (`}{`) rejection, escaped top-level key rejection, and
+/// top-level `"timestamp"` extraction.
+fn scan_usage_line_fast(trimmed: &[u8], check_top_forked: bool) -> Result<FastUsageLine, ()> {
+    if trimmed.len() < 2 || trimmed[0] != b'{' || trimmed[trimmed.len() - 1] != b'}' {
+        return Err(());
+    }
+    let len = trimmed.len();
+    let mut i = 1usize;
+    let mut brace_depth: usize = 1;
+    let mut bracket_depth: usize = 0;
+    let mut expect_key = true;
+    let mut top_timestamp: Option<String> = None;
+    let mut row_ts_differs = false;
+    let mut seen_subtype = false;
+    let mut seen_top_forked = false;
+
+    while i < len {
+        let c = trimmed[i];
+        if c == b'"' {
+            let token_start = i;
+            let str_start = i + 1;
+            i += 1;
+            let mut has_escape = false;
+            let mut closed = false;
+            while i < len {
+                i = find_quote_backslash_or_e2(trimmed, i);
+                if i >= len {
+                    break;
+                }
+                let ch = trimmed[i];
+                if ch == b'"' {
+                    closed = true;
+                    break;
+                }
+                if ch == 0xE2 {
+                    if i + 2 < len
+                        && trimmed[i + 1] == 0x80
+                        && (trimmed[i + 2] == 0xA8 || trimmed[i + 2] == 0xA9)
+                    {
+                        return Err(());
+                    }
+                    i += 1;
+                    continue;
+                }
+                has_escape = true;
+                i += 2;
+            }
+            if !closed {
+                return Err(());
+            }
+            let str_end = i;
+            i += 1;
+
+            if brace_depth == 1 && bracket_depth == 0 && expect_key {
+                expect_key = false;
+                if has_escape {
+                    return Err(());
+                }
+                let key = &trimmed[str_start..str_end];
+                if key == b"timestamp" {
+                    if top_timestamp.is_some() {
+                        return Err(());
+                    }
+                    row_ts_differs =
+                        contains_bytes_anchored(&trimmed[..token_start], b"\"timestamp\"", 3);
+                    let mut p = JsonParser {
+                        b: trimmed,
+                        i,
+                        hit_depth_limit: false,
+                    };
+                    p.expect_byte(b':')?;
+                    p.skip_ws();
+                    if p.peek() != Some(b'"') {
+                        return Err(());
+                    }
+                    let val = p.parse_string()?;
+                    p.skip_ws();
+                    if !matches!(p.peek(), Some(b',') | Some(b'}')) {
+                        return Err(());
+                    }
+                    top_timestamp = Some(val);
+                    i = p.i;
+                    continue;
+                } else if key == b"subtype" {
+                    if seen_subtype {
+                        return Err(());
+                    }
+                    seen_subtype = true;
+                    let mut p = JsonParser {
+                        b: trimmed,
+                        i,
+                        hit_depth_limit: false,
+                    };
+                    p.expect_byte(b':')?;
+                    p.skip_ws();
+                    if p.peek() == Some(b'"') {
+                        let val_start = p.i;
+                        p.skip_string()?;
+                        let raw_val = &trimmed[val_start..p.i];
+                        if raw_val.contains(&b'\\') || has_unicode_line_sep(raw_val) {
+                            return Err(());
+                        }
+                        if raw_val == b"\"ui_telemetry\"" {
+                            return Ok(FastUsageLine::NeedsTelemetry);
+                        }
+                        p.skip_ws();
+                        if !matches!(p.peek(), Some(b',') | Some(b'}')) {
+                            return Err(());
+                        }
+                        i = p.i;
+                        continue;
+                    }
+                } else if check_top_forked && key == b"forkedFrom" {
+                    let mut before = token_start;
+                    while before > 0 && matches!(trimmed[before - 1], b' ' | b'\t') {
+                        before -= 1;
+                    }
+                    let mut after = i;
+                    while after < len && matches!(trimmed[after], b' ' | b'\t') {
+                        after += 1;
+                    }
+                    if before > 0
+                        && matches!(trimmed[before - 1], b'{' | b',')
+                        && after < len
+                        && trimmed[after] == b':'
+                    {
+                        seen_top_forked = true;
+                    } else {
+                        return Err(());
+                    }
+                }
+            } else if brace_depth == 1 && bracket_depth == 0 && !has_escape {
+                let key = &trimmed[str_start..str_end];
+                if key == b"timestamp" || (check_top_forked && key == b"forkedFrom") {
+                    // Corrupt depth-1 `"timestamp":` or `"forkedFrom":`
+                    // appearing where no key is expected (e.g. missing comma):
+                    // JS raw scanners still match it, so fall back for parity.
+                    let mut k = i;
+                    while k < len && matches!(trimmed[k], b' ' | b'\t') {
+                        k += 1;
+                    }
+                    if k < len && trimmed[k] == b':' {
+                        return Err(());
+                    }
+                }
+            }
+            continue;
+        }
+        if c >= 0x80 {
+            return Err(());
+        }
+        match c {
+            b'{' => {
+                brace_depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                brace_depth -= 1;
+                i += 1;
+                if brace_depth == 0 {
+                    if bracket_depth != 0 || i != len {
+                        return Err(());
+                    }
+                    if seen_top_forked {
+                        return Ok(FastUsageLine::Forked);
+                    }
+                    if top_timestamp.is_none() {
+                        row_ts_differs = contains_bytes_anchored(trimmed, b"\"timestamp\"", 3);
+                    } else if row_ts_differs && trimmed.len() <= FORK_PARSE_UTF8_BOUND {
+                        // When a nested `"timestamp"` precedes the top-level
+                        // one and the line can fall within JS's 64 KiB UTF-16
+                        // parse threshold (at most 3 UTF-8 bytes per UTF-16
+                        // code unit), JS `parseLineTolerant` rejects syntax
+                        // errors elsewhere on the line and falls back to
+                        // `lastTsFallback`. Verify full JSON syntax so corrupt
+                        // lines defer to JS instead of diverging on endTs.
+                        let mut vp = JsonParser::new(trimmed);
+                        vp.skip_value(0)?;
+                        vp.ensure_eof()?;
+                    }
+                    return Ok(FastUsageLine::NonTelemetry {
+                        top_timestamp,
+                        row_ts_differs,
+                    });
+                }
+            }
+            b'[' => {
+                bracket_depth += 1;
+                i += 1;
+            }
+            b']' => {
+                if bracket_depth == 0 {
+                    return Err(());
+                }
+                bracket_depth -= 1;
+                i += 1;
+            }
+            b',' if brace_depth == 1 && bracket_depth == 0 => {
+                expect_key = true;
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    Err(())
+}
+
+struct UsageHeader {
+    session_id: String,
+    cwd: String,
+    timestamp: Option<String>,
+}
+
+fn parse_usage_header_line(trimmed: &[u8]) -> Result<Option<UsageHeader>, ()> {
+    let mut p = JsonParser::new(trimmed);
+    p.expect_byte(b'{')?;
+    p.skip_ws();
+    if p.peek() == Some(b'}') {
+        p.i += 1;
+        p.ensure_eof()?;
+        return Ok(None);
+    }
+    let mut session_id: Option<String> = None;
+    let mut seen_session_id = false;
+    let mut cwd: Option<String> = None;
+    let mut seen_cwd = false;
+    let mut timestamp: Option<String> = None;
+    let mut seen_timestamp = false;
+
+    loop {
+        p.skip_ws();
+        let key_start = p.i;
+        let key = p.parse_key()?;
+        let key_escaped = trimmed[key_start..p.i].contains(&b'\\');
+        p.expect_byte(b':')?;
+        p.skip_ws();
+        match key.as_str() {
+            "forkedFrom" => return Err(()),
+            "sessionId" => {
+                if seen_session_id || key_escaped {
+                    return Err(());
+                }
+                seen_session_id = true;
+                if p.peek() == Some(b'"') {
+                    session_id = Some(p.parse_string()?);
+                } else if p.b[p.i..].starts_with(b"null") {
+                    p.i += 4;
+                    session_id = None;
+                } else {
+                    return Err(());
+                }
+            }
+            "cwd" => {
+                if seen_cwd || key_escaped {
+                    return Err(());
+                }
+                seen_cwd = true;
+                if p.peek() == Some(b'"') {
+                    cwd = Some(p.parse_string()?);
+                } else {
+                    return Err(());
+                }
+            }
+            "timestamp" => {
+                if seen_timestamp || key_escaped {
+                    return Err(());
+                }
+                seen_timestamp = true;
+                if p.peek() == Some(b'"') {
+                    timestamp = Some(p.parse_string()?);
+                } else if p.b[p.i..].starts_with(b"null") {
+                    p.i += 4;
+                    timestamp = None;
+                } else {
+                    return Err(());
+                }
+            }
+            _ => p.skip_value(1)?,
+        }
+        p.skip_ws();
+        match p.peek() {
+            Some(b',') => p.i += 1,
+            Some(b'}') => {
+                p.i += 1;
+                break;
+            }
+            _ => return Err(()),
+        }
+    }
+    p.ensure_eof()?;
+
+    match session_id {
+        Some(sid) if !sid.is_empty() => {
+            let cwd_str = cwd.ok_or(())?;
+            Ok(Some(UsageHeader {
+                session_id: sid,
+                cwd: cwd_str,
+                timestamp,
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+#[derive(Default)]
+struct UsageModelCounters {
+    requests: f64,
+    errors: f64,
+    input_tokens: f64,
+    output_tokens: f64,
+    cached_tokens: f64,
+    thoughts_tokens: f64,
+    total_tokens: f64,
+    total_latency_ms: f64,
+    error_latency_ms: f64,
+}
+
+#[derive(Default)]
+struct UsageToolCounters {
+    count: f64,
+    success: f64,
+    fail: f64,
+    total_duration_ms: f64,
+}
+
+struct PostRunApiEvent {
+    is_error: bool,
+    execution_id: String,
+    effective_time: i64,
+    model: String,
+    duration_ms: f64,
+    input_tokens: f64,
+    output_tokens: f64,
+    cached_tokens: f64,
+    thoughts_tokens: f64,
+    total_tokens: f64,
+}
+
+const MAX_POST_RUN_API_EVENTS: usize = 20_000;
+
+#[derive(Default)]
+struct FileUsageAccum {
+    has_events: bool,
+    has_unreadable_time: bool,
+    max_observed_time: Option<i64>,
+    first_event_time: Option<i64>,
+    latest_event_time: Option<i64>,
+    model_order: Vec<String>,
+    models: BTreeMap<String, UsageModelCounters>,
+    tool_total_calls: f64,
+    tool_total_success: f64,
+    tool_total_fail: f64,
+    tool_order: Vec<String>,
+    tools_by_name: BTreeMap<String, UsageToolCounters>,
+    lines_added: f64,
+    lines_removed: f64,
+    exec_ids_overflowed: bool,
+    seen_exec_id_events: usize,
+    request_execution_ids: HashSet<String>,
+    successful_request_execution_ids: HashSet<String>,
+    post_run_api_events: Vec<PostRunApiEvent>,
+}
+
+impl FileUsageAccum {
+    fn observe_time(&mut self, t: i64) {
+        self.max_observed_time = Some(match self.max_observed_time {
+            Some(prev) => prev.max(t),
+            None => t,
+        });
+    }
+
+    fn record_execution_id(&mut self, id: Option<&str>, successful: bool) {
+        let Some(id_str) = id else { return };
+        if id_str.is_empty() || self.exec_ids_overflowed {
+            return;
+        }
+        if !self.request_execution_ids.contains(id_str)
+            && self.request_execution_ids.len() >= MAX_TRACKED_EXECUTION_IDS
+        {
+            self.exec_ids_overflowed = true;
+            self.request_execution_ids.clear();
+            self.successful_request_execution_ids.clear();
+            return;
+        }
+        self.request_execution_ids.insert(id_str.to_string());
+        if successful {
+            if !self.successful_request_execution_ids.contains(id_str)
+                && self.successful_request_execution_ids.len() >= MAX_TRACKED_EXECUTION_IDS
+            {
+                self.exec_ids_overflowed = true;
+                self.request_execution_ids.clear();
+                self.successful_request_execution_ids.clear();
+                return;
+            }
+            self.successful_request_execution_ids
+                .insert(id_str.to_string());
+        }
+    }
+
+    fn all_counters_finite(&self) -> bool {
+        if !(self.tool_total_calls.is_finite()
+            && self.tool_total_success.is_finite()
+            && self.tool_total_fail.is_finite()
+            && self.lines_added.is_finite()
+            && self.lines_removed.is_finite())
+        {
+            return false;
+        }
+        for m in self.models.values() {
+            if !(m.requests.is_finite()
+                && m.errors.is_finite()
+                && m.input_tokens.is_finite()
+                && m.output_tokens.is_finite()
+                && m.cached_tokens.is_finite()
+                && m.thoughts_tokens.is_finite()
+                && m.total_tokens.is_finite()
+                && m.total_latency_ms.is_finite()
+                && m.error_latency_ms.is_finite())
+            {
+                return false;
+            }
+        }
+        for t in self.tools_by_name.values() {
+            if !(t.count.is_finite()
+                && t.success.is_finite()
+                && t.fail.is_finite()
+                && t.total_duration_ms.is_finite())
+            {
+                return false;
+            }
+        }
+        for ev in &self.post_run_api_events {
+            if !(ev.duration_ms.is_finite()
+                && ev.input_tokens.is_finite()
+                && ev.output_tokens.is_finite()
+                && ev.cached_tokens.is_finite()
+                && ev.thoughts_tokens.is_finite()
+                && ev.total_tokens.is_finite())
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+struct ParsedUiTelemetryEvent {
+    event_name: Option<String>,
+    event_timestamp: Option<String>,
+    execution_id: Option<String>,
+    has_non_empty_execution_id: bool,
+    model: Option<String>,
+    duration_ms: Option<f64>,
+    input_token_count: Option<f64>,
+    output_token_count: Option<f64>,
+    cached_content_token_count: Option<f64>,
+    thoughts_token_count: Option<f64>,
+    total_token_count: Option<f64>,
+    function_name: Option<String>,
+    success: Option<bool>,
+    model_added_lines: Option<f64>,
+    model_removed_lines: Option<f64>,
+}
+
+fn parse_tool_metadata_lines(p: &mut JsonParser<'_>) -> Result<(Option<f64>, Option<f64>), ()> {
+    p.skip_ws();
+    if p.b[p.i..].starts_with(b"null") {
+        p.i += 4;
+        return Ok((None, None));
+    }
+    if p.peek() != Some(b'{') {
+        p.skip_value(3)?;
+        return Ok((None, None));
+    }
+    p.i += 1;
+    p.skip_ws();
+    if p.peek() == Some(b'}') {
+        p.i += 1;
+        return Ok((None, None));
+    }
+    let mut added: Option<f64> = None;
+    let mut seen_added = false;
+    let mut removed: Option<f64> = None;
+    let mut seen_removed = false;
+    loop {
+        let key = p.parse_str_cow()?;
+        p.expect_byte(b':')?;
+        p.skip_ws();
+        match key.as_ref() {
+            "model_added_lines" => {
+                if seen_added {
+                    return Err(());
+                }
+                seen_added = true;
+                if p.b[p.i..].starts_with(b"null") {
+                    p.i += 4;
+                } else {
+                    added = Some(p.parse_number_f64()?);
+                }
+            }
+            "model_removed_lines" => {
+                if seen_removed {
+                    return Err(());
+                }
+                seen_removed = true;
+                if p.b[p.i..].starts_with(b"null") {
+                    p.i += 4;
+                } else {
+                    removed = Some(p.parse_number_f64()?);
+                }
+            }
+            _ => p.skip_value(4)?,
+        }
+        p.skip_ws();
+        match p.peek() {
+            Some(b',') => p.i += 1,
+            Some(b'}') => {
+                p.i += 1;
+                break;
+            }
+            _ => return Err(()),
+        }
+    }
+    Ok((added, removed))
+}
+
+fn parse_ui_event_object(
+    p: &mut JsonParser<'_>,
+    need_execution_id: bool,
+) -> Result<Option<ParsedUiTelemetryEvent>, ()> {
+    p.skip_ws();
+    if p.peek() != Some(b'{') {
+        p.skip_value(2)?;
+        return Ok(None);
+    }
+    p.i += 1;
+    p.skip_ws();
+    if p.peek() == Some(b'}') {
+        p.i += 1;
+        return Ok(Some(ParsedUiTelemetryEvent::default()));
+    }
+    let mut ev = ParsedUiTelemetryEvent::default();
+    let mut seen_mask: u32 = 0;
+    let mut is_lifecycle = false;
+
+    loop {
+        let key = p.parse_str_cow()?;
+        p.expect_byte(b':')?;
+        p.skip_ws();
+        let bit: u32 = match key.as_ref() {
+            "event.name" => 1 << 0,
+            "event.timestamp" => 1 << 1,
+            "execution_id" => 1 << 2,
+            "model" => 1 << 3,
+            "duration_ms" => 1 << 4,
+            "input_token_count" => 1 << 5,
+            "output_token_count" => 1 << 6,
+            "cached_content_token_count" => 1 << 7,
+            "thoughts_token_count" => 1 << 8,
+            "total_token_count" => 1 << 9,
+            "function_name" => 1 << 10,
+            "success" => 1 << 11,
+            "metadata" => 1 << 12,
+            _ => 0,
+        };
+        if bit != 0 {
+            if (seen_mask & bit) != 0 {
+                return Err(());
+            }
+            seen_mask |= bit;
+        }
+
+        if is_lifecycle {
+            p.skip_value(3)?;
+        } else {
+            match key.as_ref() {
+                "event.name" => {
+                    if p.peek() == Some(b'"') {
+                        let name = p.parse_str_cow()?;
+                        if matches!(
+                            name.as_ref(),
+                            "request_lifecycle" | "tool_lifecycle" | "hook_lifecycle"
+                        ) {
+                            is_lifecycle = true;
+                        } else {
+                            ev.event_name = Some(name.into_owned());
+                        }
+                    } else {
+                        p.skip_value(3)?;
+                    }
+                }
+                "event.timestamp" => {
+                    if p.peek() == Some(b'"') {
+                        ev.event_timestamp = Some(p.parse_string()?);
+                    } else if p.b[p.i..].starts_with(b"null") {
+                        p.i += 4;
+                    } else {
+                        return Err(());
+                    }
+                }
+                "execution_id" => {
+                    if p.peek() == Some(b'"') {
+                        if need_execution_id {
+                            let s = p.parse_string()?;
+                            ev.has_non_empty_execution_id = !s.is_empty();
+                            ev.execution_id = Some(s);
+                        } else {
+                            let s = p.parse_str_cow()?;
+                            ev.has_non_empty_execution_id = !s.is_empty();
+                        }
+                    } else if p.b[p.i..].starts_with(b"null") {
+                        p.i += 4;
+                    } else {
+                        return Err(());
+                    }
+                }
+                "model" => {
+                    if p.peek() == Some(b'"') {
+                        ev.model = Some(p.parse_string()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
+                }
+                "duration_ms" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        ev.duration_ms = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
+                }
+                "input_token_count" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        ev.input_token_count = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
+                }
+                "output_token_count" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        ev.output_token_count = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
+                }
+                "cached_content_token_count" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        ev.cached_content_token_count = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
+                }
+                "thoughts_token_count" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        ev.thoughts_token_count = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
+                }
+                "total_token_count" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        ev.total_token_count = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
+                }
+                "function_name" => {
+                    if p.peek() == Some(b'"') {
+                        ev.function_name = Some(p.parse_string()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
+                }
+                "success" => {
+                    if matches!(p.peek(), Some(b't' | b'f')) {
+                        ev.success = Some(p.parse_bool()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
+                }
+                "metadata" => {
+                    let (added, removed) = parse_tool_metadata_lines(p)?;
+                    ev.model_added_lines = added;
+                    ev.model_removed_lines = removed;
+                }
+                _ => p.skip_value(3)?,
+            }
+        }
+        p.skip_ws();
+        match p.peek() {
+            Some(b',') => p.i += 1,
+            Some(b'}') => {
+                p.i += 1;
+                break;
+            }
+            _ => return Err(()),
+        }
+    }
+    if is_lifecycle {
+        return Ok(None);
+    }
+    Ok(Some(ev))
+}
+
+/// Returns the top-level `timestamp`, the parsed `uiEvent` (when this is a
+/// `system/ui_telemetry` row), and `row_ts_differs` (see
+/// `scan_usage_line_fast`). Fork rows are pre-filtered by
+/// `line_fork_check`; an escaped top-level `forkedFrom` key still errs here.
+fn parse_usage_telemetry_line(
+    trimmed: &[u8],
+    need_execution_id: bool,
+) -> Result<ParsedUsageLine, ()> {
+    let mut p = JsonParser::new(trimmed);
+    p.expect_byte(b'{')?;
+    p.skip_ws();
+    if p.peek() == Some(b'}') {
+        p.i += 1;
+        p.ensure_eof()?;
+        return Ok(ParsedUsageLine {
+            top_timestamp: None,
+            row_ts_differs: false,
+            ui_event: None,
+        });
+    }
+
+    let mut is_system_type = false;
+    let mut seen_type = false;
+    let mut is_ui_telemetry_subtype = false;
+    let mut seen_subtype = false;
+    let mut timestamp: Option<String> = None;
+    let mut seen_timestamp = false;
+    let mut ts_key_offset: usize = 0;
+    let mut ui_event: Option<ParsedUiTelemetryEvent> = None;
+    let mut seen_payload = false;
+
+    loop {
+        p.skip_ws();
+        let key_start = p.i;
+        let key = p.parse_str_cow()?;
+        let key_escaped = trimmed[key_start..p.i].contains(&b'\\');
+        p.expect_byte(b':')?;
+        p.skip_ws();
+        match key.as_ref() {
+            "forkedFrom" => return Err(()),
+            "type" => {
+                if seen_type || key_escaped {
+                    return Err(());
+                }
+                seen_type = true;
+                if p.peek() == Some(b'"') {
+                    is_system_type = p.parse_str_cow()?.as_ref() == "system";
+                } else {
+                    p.skip_value(1)?;
+                }
+            }
+            "subtype" => {
+                if seen_subtype || key_escaped {
+                    return Err(());
+                }
+                seen_subtype = true;
+                if p.peek() == Some(b'"') {
+                    is_ui_telemetry_subtype = p.parse_str_cow()?.as_ref() == "ui_telemetry";
+                } else {
+                    p.skip_value(1)?;
+                }
+            }
+            "timestamp" => {
+                if seen_timestamp || key_escaped {
+                    return Err(());
+                }
+                seen_timestamp = true;
+                ts_key_offset = key_start;
+                if p.peek() == Some(b'"') {
+                    timestamp = Some(p.parse_string()?);
+                } else {
+                    return Err(());
+                }
+            }
+            "systemPayload" => {
+                if seen_payload || key_escaped {
+                    return Err(());
+                }
+                seen_payload = true;
+                if p.peek() == Some(b'{') {
+                    p.i += 1;
+                    p.skip_ws();
+                    if p.peek() == Some(b'}') {
+                        p.i += 1;
+                    } else {
+                        let mut seen_ui_event = false;
+                        loop {
+                            let sk = p.parse_str_cow()?;
+                            p.expect_byte(b':')?;
+                            p.skip_ws();
+                            if sk.as_ref() == "uiEvent" {
+                                if seen_ui_event {
+                                    return Err(());
+                                }
+                                seen_ui_event = true;
+                                ui_event = parse_ui_event_object(&mut p, need_execution_id)?;
+                            } else {
+                                p.skip_value(2)?;
+                            }
+                            p.skip_ws();
+                            match p.peek() {
+                                Some(b',') => p.i += 1,
+                                Some(b'}') => {
+                                    p.i += 1;
+                                    break;
+                                }
+                                _ => return Err(()),
+                            }
+                        }
+                    }
+                } else {
+                    p.skip_value(1)?;
+                }
+            }
+            _ => p.skip_value(1)?,
+        }
+        p.skip_ws();
+        match p.peek() {
+            Some(b',') => p.i += 1,
+            Some(b'}') => {
+                p.i += 1;
+                break;
+            }
+            _ => return Err(()),
+        }
+    }
+    p.ensure_eof()?;
+
+    let row_ts_differs = if timestamp.is_some() {
+        contains_bytes_anchored(&trimmed[..ts_key_offset], b"\"timestamp\"", 3)
+    } else {
+        contains_bytes_anchored(trimmed, b"\"timestamp\"", 3)
+    };
+    let is_ui_telemetry = is_system_type && is_ui_telemetry_subtype;
+    Ok(ParsedUsageLine {
+        top_timestamp: timestamp,
+        row_ts_differs,
+        ui_event: if is_ui_telemetry { ui_event } else { None },
+    })
+}
+
+struct UsageFileMeta {
+    path: String,
+    is_regular_entry: bool,
+    size: u64,
+    mtime_ms: f64,
+    mtime_secs: i64,
+    mtime_nanos: i64,
+}
+
+enum UsageFileResult {
+    Ok {
+        idx: usize,
+        header: UsageHeader,
+        end_timestamp: Option<String>,
+        last_ts_fallback: Option<String>,
+        accum: FileUsageAccum,
+        omit_exec_ids: bool,
+    },
+    Empty {
+        idx: usize,
+    },
+    Skip {
+        idx: usize,
+    },
+    Fallback {
+        idx: usize,
+    },
+}
+
+fn apply_ui_telemetry_event(
+    accum: &mut FileUsageAccum,
+    ev: ParsedUiTelemetryEvent,
+    row_time: Option<i64>,
+    after_ms: Option<i64>,
+    collect_exec_ids: bool,
+) -> Result<(), ()> {
+    let event_name = ev.event_name.as_deref().unwrap_or("");
+    if matches!(
+        event_name,
+        "request_lifecycle" | "tool_lifecycle" | "hook_lifecycle"
+    ) {
+        return Ok(());
+    }
+
+    let event_time = match ev.event_timestamp.as_deref() {
+        Some("") | None => None,
+        Some(ts) => Some(parse_strict_iso8601_ms(ts).ok_or(())?),
+    };
+    let effective_time = event_time.or(row_time);
+    match effective_time {
+        Some(t) => accum.observe_time(t),
+        None => accum.has_unreadable_time = true,
+    }
+
+    match event_name {
+        "qwen-code.api_response" => {
+            let model = ev.model.ok_or(())?;
+            if is_js_object_prototype_prop(&model) {
+                return Err(());
+            }
+            let duration_ms = ev.duration_ms.ok_or(())?;
+            let input = ev.input_token_count.ok_or(())?;
+            let output = ev.output_token_count.ok_or(())?;
+            let cached = ev.cached_content_token_count.ok_or(())?;
+            let thoughts = ev.thoughts_token_count.ok_or(())?;
+            let total = ev.total_token_count.ok_or(())?;
+
+            if let (Some(after), Some(et), Some(eid)) =
+                (after_ms, effective_time, ev.execution_id.as_deref())
+            {
+                if !eid.is_empty() && et > after {
+                    if accum.post_run_api_events.len() >= MAX_POST_RUN_API_EVENTS {
+                        return Err(());
+                    }
+                    accum.post_run_api_events.push(PostRunApiEvent {
+                        is_error: false,
+                        execution_id: eid.to_string(),
+                        effective_time: et,
+                        model: model.clone(),
+                        duration_ms,
+                        input_tokens: input,
+                        output_tokens: output,
+                        cached_tokens: cached,
+                        thoughts_tokens: thoughts,
+                        total_tokens: total,
+                    });
+                }
+            }
+
+            if collect_exec_ids {
+                accum.record_execution_id(ev.execution_id.as_deref(), true);
+            } else if ev.has_non_empty_execution_id {
+                accum.seen_exec_id_events += 1;
+                if accum.seen_exec_id_events > MAX_TRACKED_EXECUTION_IDS {
+                    return Err(());
+                }
+            }
+            if !accum.models.contains_key(&model) {
+                accum.model_order.push(model.clone());
+            }
+            let m = accum.models.entry(model).or_default();
+            m.requests += 1.0;
+            m.total_latency_ms += duration_ms;
+            m.input_tokens += input;
+            m.output_tokens += output;
+            m.cached_tokens += cached;
+            m.thoughts_tokens += thoughts;
+            m.total_tokens += total;
+            accum.has_events = true;
+            if let Some(t) = effective_time {
+                accum.first_event_time = Some(accum.first_event_time.map_or(t, |p| p.min(t)));
+                accum.latest_event_time = Some(accum.latest_event_time.map_or(t, |p| p.max(t)));
+            }
+        }
+        "qwen-code.api_error" => {
+            let model = ev.model.ok_or(())?;
+            if is_js_object_prototype_prop(&model) {
+                return Err(());
+            }
+            let duration_ms = ev.duration_ms.ok_or(())?;
+
+            if let (Some(after), Some(et), Some(eid)) =
+                (after_ms, effective_time, ev.execution_id.as_deref())
+            {
+                if !eid.is_empty() && et > after {
+                    if accum.post_run_api_events.len() >= MAX_POST_RUN_API_EVENTS {
+                        return Err(());
+                    }
+                    accum.post_run_api_events.push(PostRunApiEvent {
+                        is_error: true,
+                        execution_id: eid.to_string(),
+                        effective_time: et,
+                        model: model.clone(),
+                        duration_ms,
+                        input_tokens: 0.0,
+                        output_tokens: 0.0,
+                        cached_tokens: 0.0,
+                        thoughts_tokens: 0.0,
+                        total_tokens: 0.0,
+                    });
+                }
+            }
+
+            if collect_exec_ids {
+                accum.record_execution_id(ev.execution_id.as_deref(), false);
+            } else if ev.has_non_empty_execution_id {
+                accum.seen_exec_id_events += 1;
+                if accum.seen_exec_id_events > MAX_TRACKED_EXECUTION_IDS {
+                    return Err(());
+                }
+            }
+            if !accum.models.contains_key(&model) {
+                accum.model_order.push(model.clone());
+            }
+            let m = accum.models.entry(model).or_default();
+            m.requests += 1.0;
+            m.errors += 1.0;
+            m.total_latency_ms += duration_ms;
+            m.error_latency_ms += duration_ms;
+            accum.has_events = true;
+            if let Some(t) = effective_time {
+                accum.first_event_time = Some(accum.first_event_time.map_or(t, |p| p.min(t)));
+                accum.latest_event_time = Some(accum.latest_event_time.map_or(t, |p| p.max(t)));
+            }
+        }
+        "qwen-code.tool_call" => {
+            if let (Some(after), Some(et)) = (after_ms, effective_time) {
+                if et >= after {
+                    return Ok(());
+                }
+            }
+            let fn_name = ev.function_name.ok_or(())?;
+            if is_js_object_prototype_prop(&fn_name) {
+                return Err(());
+            }
+            let duration_ms = ev.duration_ms.ok_or(())?;
+            let success = ev.success.ok_or(())?;
+
+            accum.tool_total_calls += 1.0;
+            if success {
+                accum.tool_total_success += 1.0;
+            } else {
+                accum.tool_total_fail += 1.0;
+            }
+            if !accum.tools_by_name.contains_key(&fn_name) {
+                accum.tool_order.push(fn_name.clone());
+            }
+            let tstats = accum.tools_by_name.entry(fn_name).or_default();
+            tstats.count += 1.0;
+            tstats.total_duration_ms += duration_ms;
+            if success {
+                tstats.success += 1.0;
+            } else {
+                tstats.fail += 1.0;
+            }
+            if let Some(added) = ev.model_added_lines {
+                accum.lines_added += added;
+            }
+            if let Some(removed) = ev.model_removed_lines {
+                accum.lines_removed += removed;
+            }
+            accum.has_events = true;
+            if let Some(t) = effective_time {
+                accum.first_event_time = Some(accum.first_event_time.map_or(t, |p| p.min(t)));
+                accum.latest_event_time = Some(accum.latest_event_time.map_or(t, |p| p.max(t)));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+struct UsageWorkerScratch {
+    read_buf: Vec<u8>,
+    line_buf: Vec<u8>,
+}
+
+impl UsageWorkerScratch {
+    fn new() -> Self {
+        Self {
+            read_buf: vec![0u8; USAGE_READ_BUF_SIZE],
+            line_buf: Vec::with_capacity(64 * 1024),
+        }
+    }
+}
+
+fn scan_one_usage_file(
+    idx: usize,
+    path_str: &str,
+    after_ms: Option<i64>,
+    omit_exec_ids_default: bool,
+    force_keep_exec_ids: bool,
+    keep_exec_id_sessions: Option<&HashSet<String>>,
+    stop: &AtomicBool,
+    scratch: &mut UsageWorkerScratch,
+) -> UsageFileResult {
+    let mut file = match open_regular_nofollow(Path::new(path_str)) {
+        SafeOpen::Opened(f, _) => f,
+        SafeOpen::Skip => return UsageFileResult::Skip { idx },
+        SafeOpen::Fallback => return UsageFileResult::Fallback { idx },
+    };
+
+    let mut header: Option<UsageHeader> = None;
+    let mut collect_exec_ids = !omit_exec_ids_default || force_keep_exec_ids;
+    let mut accum = FileUsageAccum::default();
+    let mut last_line_ts: Option<String> = None;
+    let mut last_ts_fallback: Option<String> = None;
+    let mut pending_cr = false;
+    scratch.line_buf.clear();
+
+    let process_line = |line_bytes: &[u8],
+                        header: &mut Option<UsageHeader>,
+                        collect_exec_ids: &mut bool,
+                        accum: &mut FileUsageAccum,
+                        last_line_ts: &mut Option<String>,
+                        last_ts_fallback: &mut Option<String>|
+     -> Result<bool, ()> {
+        let fast_object_bounds = line_bytes.len() >= 2
+            && line_bytes[0] == b'{'
+            && line_bytes[line_bytes.len() - 1] == b'}';
+        let trimmed = if fast_object_bounds {
+            line_bytes
+        } else {
+            if has_unicode_line_sep(line_bytes) {
+                return Err(());
+            }
+            match trim_js_line_bytes(line_bytes) {
+                Some(t) => t,
+                None => return Ok(true),
+            }
+        };
+
+        let is_first = header.is_none();
+        let parsed = if is_first {
+            if fast_object_bounds && has_unicode_line_sep(trimmed) {
+                return Err(());
+            }
+            match line_fork_check(trimmed) {
+                ForkCheck::Forked => return Ok(true),
+                ForkCheck::Fallback => return Err(()),
+                ForkCheck::Clean => {}
+            }
+            match parse_usage_header_line(trimmed)? {
+                Some(h) => {
+                    if !*collect_exec_ids
+                        && keep_exec_id_sessions
+                            .is_some_and(|set| set.contains(h.session_id.as_str()))
+                    {
+                        *collect_exec_ids = true;
+                    }
+                    *header = Some(h);
+                }
+                None => return Ok(false),
+            }
+            let need_execution_id = *collect_exec_ids || after_ms.is_some();
+            if contains_bytes_anchored(trimmed, b"\"ui_telemetry\"", 3) {
+                parse_usage_telemetry_line(trimmed, need_execution_id)?
+            } else {
+                match scan_usage_line_fast(trimmed, false)? {
+                    FastUsageLine::NonTelemetry {
+                        top_timestamp,
+                        row_ts_differs,
+                    } => ParsedUsageLine {
+                        top_timestamp,
+                        row_ts_differs,
+                        ui_event: None,
+                    },
+                    FastUsageLine::NeedsTelemetry => {
+                        parse_usage_telemetry_line(trimmed, need_execution_id)?
+                    }
+                    FastUsageLine::Forked => return Ok(true),
+                }
+            }
+        } else {
+            let check_top_forked = if trimmed.len() <= FORK_PARSE_UTF8_BOUND {
+                if contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 7) {
+                    if fast_object_bounds && has_unicode_line_sep(trimmed) {
+                        return Err(());
+                    }
+                    match line_fork_check(trimmed) {
+                        ForkCheck::Forked => return Ok(true),
+                        ForkCheck::Fallback => return Err(()),
+                        ForkCheck::Clean => {}
+                    }
+                }
+                false
+            } else {
+                true
+            };
+            match scan_usage_line_fast(trimmed, check_top_forked)? {
+                FastUsageLine::Forked => return Ok(true),
+                FastUsageLine::NonTelemetry {
+                    top_timestamp,
+                    row_ts_differs,
+                } => ParsedUsageLine {
+                    top_timestamp,
+                    row_ts_differs,
+                    ui_event: None,
+                },
+                FastUsageLine::NeedsTelemetry => {
+                    if fast_object_bounds && has_unicode_line_sep(trimmed) {
+                        return Err(());
+                    }
+                    let need_execution_id = *collect_exec_ids || after_ms.is_some();
+                    parse_usage_telemetry_line(trimmed, need_execution_id)?
+                }
+            }
+        };
+
+        // Borrow `parsed.top_timestamp` on the common path so we only clone it
+        // once (into `*last_ts_fallback`) and move the original into
+        // `*last_line_ts`, avoiding an extra per-line allocation. When
+        // `row_ts_differs` is true, move `row_ts_owned` directly into
+        // `*last_ts_fallback` while keeping `*last_line_ts` distinct.
+        let mut row_ts_owned = if parsed.row_ts_differs {
+            first_timestamp_field(trimmed)?
+        } else {
+            None
+        };
+        let row_ts_ref = if parsed.row_ts_differs {
+            row_ts_owned.as_deref()
+        } else {
+            parsed.top_timestamp.as_deref()
+        };
+
+        let row_time = match row_ts_ref {
+            Some(ts) => Some(parse_strict_iso8601_ms(ts).ok_or(())?),
+            None => None,
+        };
+        match row_time {
+            Some(t) => {
+                accum.observe_time(t);
+                *last_ts_fallback = if parsed.row_ts_differs {
+                    row_ts_owned.take()
+                } else {
+                    parsed.top_timestamp.clone()
+                };
+            }
+            None => {
+                accum.has_unreadable_time = true;
+            }
+        }
+        *last_line_ts = parsed.top_timestamp;
+
+        if let Some(ev) = parsed.ui_event {
+            apply_ui_telemetry_event(accum, ev, row_time, after_ms, *collect_exec_ids)?;
+        }
+        Ok(true)
+    };
+
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return UsageFileResult::Fallback { idx };
+        }
+        let n = match file.read(&mut scratch.read_buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return UsageFileResult::Fallback { idx },
+        };
+
+        let mut i = 0usize;
+        if pending_cr {
+            pending_cr = false;
+            if scratch.read_buf[0] == b'\n' {
+                i = 1;
+            }
+        }
+
+        while i < n {
+            let seg_start = i;
+            i = find_line_break(&scratch.read_buf[..n], i);
+            let term = if i < n { Some(scratch.read_buf[i]) } else { None };
+            let seg = &scratch.read_buf[seg_start..i];
+            if scratch.line_buf.len() + seg.len() > MAX_USAGE_LINE_BYTES {
+                return UsageFileResult::Fallback { idx };
+            }
+            if let Some(t) = term {
+                let line_slice = if scratch.line_buf.is_empty() {
+                    seg
+                } else {
+                    scratch.line_buf.extend_from_slice(seg);
+                    scratch.line_buf.as_slice()
+                };
+                match process_line(
+                    line_slice,
+                    &mut header,
+                    &mut collect_exec_ids,
+                    &mut accum,
+                    &mut last_line_ts,
+                    &mut last_ts_fallback,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => return UsageFileResult::Empty { idx },
+                    Err(()) => return UsageFileResult::Fallback { idx },
+                }
+                scratch.line_buf.clear();
+
+                let mut delim_len = 1usize;
+                if t == b'\r' {
+                    if i + 1 < n {
+                        if scratch.read_buf[i + 1] == b'\n' {
+                            delim_len = 2;
+                        }
+                    } else {
+                        pending_cr = true;
+                    }
+                }
+                i += delim_len;
+            } else {
+                scratch.line_buf.extend_from_slice(seg);
+            }
+        }
+    }
+
+    if !scratch.line_buf.is_empty() {
+        match process_line(
+            &scratch.line_buf,
+            &mut header,
+            &mut collect_exec_ids,
+            &mut accum,
+            &mut last_line_ts,
+            &mut last_ts_fallback,
+        ) {
+            Ok(true) => {}
+            Ok(false) => return UsageFileResult::Empty { idx },
+            Err(()) => return UsageFileResult::Fallback { idx },
+        }
+    }
+
+    match header {
+        Some(h) => {
+            if !accum.all_counters_finite() {
+                return UsageFileResult::Fallback { idx };
+            }
+            UsageFileResult::Ok {
+                idx,
+                header: h,
+                end_timestamp: last_line_ts,
+                last_ts_fallback,
+                accum,
+                omit_exec_ids: !collect_exec_ids,
+            }
+        }
+        None => UsageFileResult::Empty { idx },
+    }
+}
+
+fn write_usage_meta_fields<W: Write>(w: &mut W, meta: &UsageFileMeta) -> io::Result<()> {
+    w.write_all(b",\"path\":")?;
+    write_json_str(w, &meta.path)?;
+    write!(
+        w,
+        ",\"reg\":{},\"size\":{},\"mtimeMs\":",
+        meta.is_regular_entry, meta.size
+    )?;
+    if meta.mtime_ms.is_finite() {
+        write_json_f64(w, meta.mtime_ms)?;
+    } else {
+        w.write_all(b"0")?;
+    }
+    write!(w, ",\"ms\":{},\"mn\":{}", meta.mtime_secs, meta.mtime_nanos)
+}
+
+fn write_usage_file_result<W: Write>(
+    w: &mut W,
+    res: &UsageFileResult,
+    meta: Option<&UsageFileMeta>,
+) -> io::Result<()> {
+    match res {
+        UsageFileResult::Empty { idx } => {
+            write!(w, "{{\"type\":\"file\",\"idx\":{}", idx)?;
+            if let Some(m) = meta {
+                write_usage_meta_fields(w, m)?;
+            }
+            w.write_all(b",\"status\":\"empty\"}\n")
+        }
+        UsageFileResult::Skip { idx } => {
+            write!(w, "{{\"type\":\"file\",\"idx\":{}", idx)?;
+            if let Some(m) = meta {
+                write_usage_meta_fields(w, m)?;
+            }
+            w.write_all(b",\"status\":\"skip\"}\n")
+        }
+        UsageFileResult::Fallback { idx } => {
+            write!(w, "{{\"type\":\"file\",\"idx\":{}", idx)?;
+            if let Some(m) = meta {
+                write_usage_meta_fields(w, m)?;
+            }
+            w.write_all(b",\"status\":\"fallback\"}\n")
+        }
+        UsageFileResult::Ok {
+            idx,
+            header,
+            end_timestamp,
+            last_ts_fallback,
+            accum,
+            omit_exec_ids,
+        } => {
+            write!(w, "{{\"type\":\"file\",\"idx\":{}", idx)?;
+            if let Some(m) = meta {
+                write_usage_meta_fields(w, m)?;
+            }
+            w.write_all(b",\"status\":\"ok\",\"sessionId\":")?;
+            write_json_str(w, &header.session_id)?;
+            w.write_all(b",\"cwd\":")?;
+            write_json_str(w, &header.cwd)?;
+            w.write_all(b",\"headerTimestamp\":")?;
+            match &header.timestamp {
+                Some(ts) => write_json_str(w, ts)?,
+                None => w.write_all(b"null")?,
+            }
+            w.write_all(b",\"endTimestamp\":")?;
+            match end_timestamp {
+                Some(ts) => write_json_str(w, ts)?,
+                None => w.write_all(b"null")?,
+            }
+            w.write_all(b",\"lastTsFallback\":")?;
+            match last_ts_fallback {
+                Some(ts) => write_json_str(w, ts)?,
+                None => w.write_all(b"null")?,
+            }
+            write!(
+                w,
+                ",\"hasEvents\":{},\"hasUnreadableTime\":{}",
+                accum.has_events, accum.has_unreadable_time
+            )?;
+            w.write_all(b",\"maxObservedTime\":")?;
+            match accum.max_observed_time {
+                Some(t) => write!(w, "{}", t)?,
+                None => w.write_all(b"null")?,
+            }
+            w.write_all(b",\"firstEventTime\":")?;
+            match accum.first_event_time {
+                Some(t) => write!(w, "{}", t)?,
+                None => w.write_all(b"null")?,
+            }
+            w.write_all(b",\"latestEventTime\":")?;
+            match accum.latest_event_time {
+                Some(t) => write!(w, "{}", t)?,
+                None => w.write_all(b"null")?,
+            }
+            w.write_all(b",\"models\":[")?;
+            for (mi, name) in accum.model_order.iter().enumerate() {
+                let m = &accum.models[name];
+                if mi > 0 {
+                    w.write_all(b",")?;
+                }
+                w.write_all(b"[")?;
+                write_json_str(w, name)?;
+                w.write_all(b",[")?;
+                write_json_f64(w, m.requests)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.errors)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.input_tokens)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.output_tokens)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.cached_tokens)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.thoughts_tokens)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.total_tokens)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.total_latency_ms)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.error_latency_ms)?;
+                w.write_all(b"]]")?;
+            }
+            w.write_all(b"],\"tools\":[")?;
+            write_json_f64(w, accum.tool_total_calls)?;
+            w.write_all(b",")?;
+            write_json_f64(w, accum.tool_total_success)?;
+            w.write_all(b",")?;
+            write_json_f64(w, accum.tool_total_fail)?;
+            w.write_all(b",[")?;
+            for (ti, name) in accum.tool_order.iter().enumerate() {
+                let t = &accum.tools_by_name[name];
+                if ti > 0 {
+                    w.write_all(b",")?;
+                }
+                w.write_all(b"[")?;
+                write_json_str(w, name)?;
+                w.write_all(b",[")?;
+                write_json_f64(w, t.count)?;
+                w.write_all(b",")?;
+                write_json_f64(w, t.success)?;
+                w.write_all(b",")?;
+                write_json_f64(w, t.fail)?;
+                w.write_all(b",")?;
+                write_json_f64(w, t.total_duration_ms)?;
+                w.write_all(b"]]")?;
+            }
+            w.write_all(b"]],\"files\":[")?;
+            write_json_f64(w, accum.lines_added)?;
+            w.write_all(b",")?;
+            write_json_f64(w, accum.lines_removed)?;
+            w.write_all(b"]")?;
+
+            if *omit_exec_ids {
+                w.write_all(b",\"executionIdsOmitted\":true")?;
+                if accum.seen_exec_id_events > 0 {
+                    w.write_all(b",\"hasRequestExecutionIds\":true")?;
+                }
+            } else if !accum.exec_ids_overflowed && !accum.request_execution_ids.is_empty() {
+                let mut ids: Vec<&str> = accum
+                    .request_execution_ids
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect();
+                ids.sort_unstable();
+                w.write_all(b",\"requestExecutionIds\":[")?;
+                for (ii, id) in ids.iter().enumerate() {
+                    if ii > 0 {
+                        w.write_all(b",")?;
+                    }
+                    write_json_str(w, id)?;
+                }
+                w.write_all(b"]")?;
+                let succ_len = accum.successful_request_execution_ids.len();
+                if succ_len == ids.len() {
+                    w.write_all(b",\"allExecutionIdsSuccessful\":true")?;
+                } else if succ_len > 0 {
+                    let failed_len = ids.len() - succ_len;
+                    if failed_len < succ_len {
+                        w.write_all(b",\"failedRequestExecutionIds\":[")?;
+                        let mut first = true;
+                        for id in &ids {
+                            if !accum.successful_request_execution_ids.contains(*id) {
+                                if !first {
+                                    w.write_all(b",")?;
+                                }
+                                first = false;
+                                write_json_str(w, id)?;
+                            }
+                        }
+                        w.write_all(b"]")?;
+                    } else {
+                        let mut succ_ids: Vec<&str> = accum
+                            .successful_request_execution_ids
+                            .iter()
+                            .map(|s| s.as_str())
+                            .collect();
+                        succ_ids.sort_unstable();
+                        w.write_all(b",\"successfulRequestExecutionIds\":[")?;
+                        for (ii, id) in succ_ids.iter().enumerate() {
+                            if ii > 0 {
+                                w.write_all(b",")?;
+                            }
+                            write_json_str(w, id)?;
+                        }
+                        w.write_all(b"]")?;
+                    }
+                }
+            }
+            if !accum.post_run_api_events.is_empty() {
+                w.write_all(b",\"postRunApiEvents\":[")?;
+                for (ei, ev) in accum.post_run_api_events.iter().enumerate() {
+                    if ei > 0 {
+                        w.write_all(b",")?;
+                    }
+                    write!(w, "[{},", if ev.is_error { 1 } else { 0 })?;
+                    write_json_str(w, &ev.execution_id)?;
+                    write!(w, ",{},", ev.effective_time)?;
+                    write_json_str(w, &ev.model)?;
+                    w.write_all(b",")?;
+                    write_json_f64(w, ev.duration_ms)?;
+                    w.write_all(b",")?;
+                    write_json_f64(w, ev.input_tokens)?;
+                    w.write_all(b",")?;
+                    write_json_f64(w, ev.output_tokens)?;
+                    w.write_all(b",")?;
+                    write_json_f64(w, ev.cached_tokens)?;
+                    w.write_all(b",")?;
+                    write_json_f64(w, ev.thoughts_tokens)?;
+                    w.write_all(b",")?;
+                    write_json_f64(w, ev.total_tokens)?;
+                    w.write_all(b"]")?;
+                }
+                w.write_all(b"]")?;
+            }
+            w.write_all(b"}\n")
+        }
+    }
+}
+
+fn emit_usage_file_result<W: Write>(
+    w: &mut W,
+    res: &UsageFileResult,
+    meta: Option<&UsageFileMeta>,
+) -> io::Result<()> {
+    write_usage_file_result(w, res, meta)?;
+    w.flush()
+}
+
+enum CachedMtime {
+    Exact { secs: i64, nanos: i64 },
+    Ms(f64),
+}
+
+struct CachedFingerprint {
+    size: u64,
+    mtime: CachedMtime,
+}
+
+#[derive(Default)]
+struct UsageDiscoveryManifest {
+    selected_sessions: HashSet<String>,
+    keep_exec_id_sessions: HashSet<String>,
+    deferred_sessions: HashSet<String>,
+    exempt_paths: HashSet<String>,
+    after_ms_by_path: HashMap<String, i64>,
+    cached_fingerprints: HashMap<String, CachedFingerprint>,
+}
+
+fn parse_usage_discovery_manifest(stdin_buf: &str) -> UsageDiscoveryManifest {
+    let mut manifest = UsageDiscoveryManifest::default();
+    for line in stdin_buf
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .filter(|l| !l.is_empty())
+    {
+        let mut parts = line.split('\t');
+        let Some(tag) = parts.next() else {
+            continue;
+        };
+        match tag {
+            "S" => {
+                if let Some(sid) = parts.next() {
+                    if !sid.is_empty() {
+                        manifest.selected_sessions.insert(sid.to_string());
+                    }
+                }
+            }
+            "K" => {
+                if let Some(sid) = parts.next() {
+                    if !sid.is_empty() {
+                        manifest.keep_exec_id_sessions.insert(sid.to_string());
+                    }
+                }
+            }
+            "D" => {
+                if let Some(sid) = parts.next() {
+                    if !sid.is_empty() {
+                        manifest.deferred_sessions.insert(sid.to_string());
+                    }
+                }
+            }
+            "E" => {
+                if let Some(p) = parts.next() {
+                    if !p.is_empty() {
+                        manifest.exempt_paths.insert(p.to_string());
+                    }
+                }
+            }
+            "A" => {
+                let (Some(p), Some(after_str)) = (parts.next(), parts.next()) else {
+                    eprintln!("invalid A manifest row");
+                    std::process::exit(2);
+                };
+                let Ok(after_val) = after_str.parse::<i64>() else {
+                    eprintln!("invalid afterMs in manifest: {}", after_str);
+                    std::process::exit(2);
+                };
+                manifest.after_ms_by_path.insert(p.to_string(), after_val);
+            }
+            "C" => {
+                let (Some(p), Some(size_str), Some(t1)) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    eprintln!("invalid C manifest row");
+                    std::process::exit(2);
+                };
+                let Ok(size) = size_str.parse::<u64>() else {
+                    eprintln!("invalid size in manifest: {}", size_str);
+                    std::process::exit(2);
+                };
+                let mtime = match parts.next() {
+                    Some(t2) => {
+                        let (Ok(secs), Ok(nanos)) = (t1.parse::<i64>(), t2.parse::<i64>()) else {
+                            eprintln!("invalid exact mtime in manifest");
+                            std::process::exit(2);
+                        };
+                        CachedMtime::Exact { secs, nanos }
+                    }
+                    None => {
+                        let Ok(ms) = t1.parse::<f64>() else {
+                            eprintln!("invalid mtimeMs in manifest: {}", t1);
+                            std::process::exit(2);
+                        };
+                        if !ms.is_finite() {
+                            eprintln!("non-finite mtimeMs in manifest: {}", t1);
+                            std::process::exit(2);
+                        }
+                        CachedMtime::Ms(ms)
+                    }
+                };
+                manifest
+                    .cached_fingerprints
+                    .insert(p.to_string(), CachedFingerprint { size, mtime });
+            }
+            _ => {
+                eprintln!("unknown manifest tag: {}", tag);
+                std::process::exit(2);
+            }
+        }
+    }
+    manifest
+}
+
+fn meta_mtime_ms(meta: &fs::Metadata, stamp: &FileStamp) -> f64 {
+    #[cfg(unix)]
+    {
+        let _ = meta;
+        (stamp.mtime_secs as f64) * 1000.0 + (stamp.mtime_nanos as f64) / 1_000_000.0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = stamp;
+        meta.modified().ok().map(system_time_to_ms).unwrap_or(0.0)
+    }
+}
+
+enum DiscoveredRawEntry {
+    File {
+        session_id: String,
+        meta: UsageFileMeta,
+    },
+    NonRegular {
+        path: String,
+        is_regular_entry: bool,
+    },
+    StatErr {
+        path: String,
+        is_regular_entry: bool,
+        err: String,
+    },
+}
+
+enum DiscoveredChatsDir {
+    Ok(Vec<DiscoveredRawEntry>),
+    Err { dir: String, err: String },
+    NonUtf8,
+}
+
+fn cmd_summarize_usage_projects_dir(
+    projects_dir: &str,
+    since_ms: Option<f64>,
+    omit_execution_ids: bool,
+    manifest_stdin: bool,
+    threads: usize,
+) -> io::Result<()> {
+    let manifest = if manifest_stdin {
+        let mut stdin_buf = String::new();
+        io::stdin().read_to_string(&mut stdin_buf)?;
+        parse_usage_discovery_manifest(&stdin_buf)
+    } else {
+        UsageDiscoveryManifest::default()
+    };
+
+    let proj_entries = fs::read_dir(projects_dir)?;
+    let mut proj_dirs: Vec<PathBuf> = Vec::new();
+    for entry_res in proj_entries {
+        let entry = entry_res?;
+        proj_dirs.push(entry.path());
+    }
+    proj_dirs.sort_unstable_by(|a, b| a.file_name().cmp(&b.file_name()));
+
+    let out = Mutex::new(BufWriter::with_capacity(64 * 1024, io::stdout()));
+    {
+        let mut guard = out.lock().unwrap();
+        if let Err(e) = guard
+            .write_all(b"{\"version\":1,\"type\":\"header\"}\n")
+            .and_then(|()| guard.flush())
+        {
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(e);
+        }
+    }
+
+    let dir_count = proj_dirs.len();
+    let dir_results: Vec<Mutex<Option<DiscoveredChatsDir>>> =
+        (0..dir_count).map(|_| Mutex::new(None)).collect();
+    let next_dir = AtomicUsize::new(0);
+    let disc_workers = threads.max(1).min(dir_count.max(1));
+
+    thread::scope(|s| {
+        for _ in 0..disc_workers {
+            let proj_dirs_ref = &proj_dirs;
+            let dir_results_ref = &dir_results;
+            let next_dir_ref = &next_dir;
+            let selected_ref = &manifest.selected_sessions;
+            s.spawn(move || loop {
+                let d_idx = next_dir_ref.fetch_add(1, Ordering::Relaxed);
+                if d_idx >= dir_count {
+                    break;
+                }
+                let chats_dir = proj_dirs_ref[d_idx].join("chats");
+                let Some(chats_dir_str) = chats_dir.to_str() else {
+                    *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::NonUtf8);
+                    continue;
+                };
+                let read_res = match fs::read_dir(&chats_dir) {
+                    Ok(rd) => rd,
+                    Err(e) => {
+                        *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::Err {
+                            dir: chats_dir_str.to_string(),
+                            err: e.to_string(),
+                        });
+                        continue;
+                    }
+                };
+                let mut entries: Vec<DiscoveredRawEntry> = Vec::new();
+                let mut non_utf8 = false;
+                for ent_res in read_res {
+                    let ent = match ent_res {
+                        Ok(e) => e,
+                        Err(_) => continue,
+                    };
+                    let os_name = ent.file_name();
+                    let Some(name) = os_name.to_str() else {
+                        non_utf8 = true;
+                        break;
+                    };
+                    if !name.ends_with(".jsonl") || name.ends_with(".ledger.jsonl") {
+                        continue;
+                    }
+                    let file_session_id = &name[..name.len() - 6];
+                    if !selected_ref.is_empty() && !selected_ref.contains(file_session_id) {
+                        continue;
+                    }
+                    let file_path = chats_dir.join(name);
+                    let Some(path_str) = file_path.to_str() else {
+                        non_utf8 = true;
+                        break;
+                    };
+                    let is_regular_entry =
+                        ent.file_type().map(|ft| ft.is_file()).unwrap_or(false);
+                    match fs::metadata(&file_path) {
+                        Ok(meta) => {
+                            if !meta.is_file() {
+                                entries.push(DiscoveredRawEntry::NonRegular {
+                                    path: path_str.to_string(),
+                                    is_regular_entry,
+                                });
+                            } else {
+                                let stamp = file_stamp(&meta);
+                                let mtime_ms = meta_mtime_ms(&meta, &stamp);
+                                entries.push(DiscoveredRawEntry::File {
+                                    session_id: file_session_id.to_string(),
+                                    meta: UsageFileMeta {
+                                        path: path_str.to_string(),
+                                        is_regular_entry,
+                                        size: stamp.size,
+                                        mtime_ms,
+                                        mtime_secs: stamp.mtime_secs,
+                                        mtime_nanos: stamp.mtime_nanos,
+                                    },
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            entries.push(DiscoveredRawEntry::StatErr {
+                                path: path_str.to_string(),
+                                is_regular_entry,
+                                err: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                if non_utf8 {
+                    *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::NonUtf8);
+                } else {
+                    entries.sort_unstable_by(|a, b| {
+                        let pa = match a {
+                            DiscoveredRawEntry::File { meta, .. } => meta.path.as_str(),
+                            DiscoveredRawEntry::NonRegular { path, .. }
+                            | DiscoveredRawEntry::StatErr { path, .. } => path.as_str(),
+                        };
+                        let pb = match b {
+                            DiscoveredRawEntry::File { meta, .. } => meta.path.as_str(),
+                            DiscoveredRawEntry::NonRegular { path, .. }
+                            | DiscoveredRawEntry::StatErr { path, .. } => path.as_str(),
+                        };
+                        pa.cmp(pb)
+                    });
+                    *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::Ok(entries));
+                }
+            });
+        }
+    });
+
+    // Flatten in deterministic directory order and count paths per sessionId so
+    // duplicate-session transcripts keep execution IDs automatically.
+    let mut flat_entries: Vec<DiscoveredRawEntry> = Vec::new();
+    let mut dir_errors: Vec<(String, String)> = Vec::new();
+    let mut session_path_counts: HashMap<String, usize> = HashMap::new();
+    for slot in dir_results {
+        match slot.into_inner().unwrap() {
+            Some(DiscoveredChatsDir::NonUtf8) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "non-utf8 path under projectsDir",
+                ));
+            }
+            Some(DiscoveredChatsDir::Err { dir, err }) => {
+                dir_errors.push((dir, err));
+            }
+            Some(DiscoveredChatsDir::Ok(entries)) => {
+                for entry in entries {
+                    if let DiscoveredRawEntry::File { ref session_id, .. } = entry {
+                        *session_path_counts.entry(session_id.clone()).or_insert(0) += 1;
+                    }
+                    flat_entries.push(entry);
+                }
+            }
+            None => {}
+        }
+    }
+
+    struct ScanTask {
+        idx: usize,
+        meta: UsageFileMeta,
+        after_ms: Option<i64>,
+        force_keep_exec_ids: bool,
+    }
+
+    let total_discovered = flat_entries.len();
+    let mut scan_tasks: Vec<ScanTask> = Vec::new();
+    {
+        let mut guard = out.lock().unwrap();
+        let emit_discovery_res: io::Result<()> = (|| {
+            for (dir, err) in &dir_errors {
+                guard.write_all(b"{\"type\":\"dir_err\",\"dir\":")?;
+                write_json_str(&mut *guard, dir)?;
+                guard.write_all(b",\"err\":")?;
+                write_json_str(&mut *guard, err)?;
+                guard.write_all(b"}\n")?;
+            }
+            for (idx, entry) in flat_entries.into_iter().enumerate() {
+                match entry {
+                    DiscoveredRawEntry::StatErr {
+                        path,
+                        is_regular_entry,
+                        err,
+                    } => {
+                        write!(guard, "{{\"type\":\"disc\",\"idx\":{},\"path\":", idx)?;
+                        write_json_str(&mut *guard, &path)?;
+                        write!(guard, ",\"reg\":{},\"st\":\"stat_err\",\"err\":", is_regular_entry)?;
+                        write_json_str(&mut *guard, &err)?;
+                        guard.write_all(b"}\n")?;
+                    }
+                    DiscoveredRawEntry::NonRegular {
+                        path,
+                        is_regular_entry,
+                    } => {
+                        write!(guard, "{{\"type\":\"disc\",\"idx\":{},\"path\":", idx)?;
+                        write_json_str(&mut *guard, &path)?;
+                        write!(
+                            guard,
+                            ",\"reg\":{},\"st\":\"non_regular\"}}\n",
+                            is_regular_entry
+                        )?;
+                    }
+                    DiscoveredRawEntry::File { session_id, meta } => {
+                        let outside_window = since_ms.is_some_and(|s| meta.mtime_ms < s)
+                            && !manifest.exempt_paths.contains(&meta.path);
+                        if outside_window {
+                            write!(guard, "{{\"type\":\"disc\",\"idx\":{}", idx)?;
+                            write_usage_meta_fields(&mut *guard, &meta)?;
+                            guard.write_all(b",\"st\":\"old\"}\n")?;
+                            continue;
+                        }
+                        if manifest.deferred_sessions.contains(&session_id) {
+                            write!(guard, "{{\"type\":\"disc\",\"idx\":{}", idx)?;
+                            write_usage_meta_fields(&mut *guard, &meta)?;
+                            guard.write_all(b",\"st\":\"deferred\"}\n")?;
+                            continue;
+                        }
+                        if let Some(fp) = manifest.cached_fingerprints.get(&meta.path) {
+                            let mtime_match = match fp.mtime {
+                                CachedMtime::Exact { secs, nanos } => {
+                                    meta.mtime_secs == secs && meta.mtime_nanos == nanos
+                                }
+                                CachedMtime::Ms(ms) => meta.mtime_ms == ms,
+                            };
+                            if fp.size == meta.size && mtime_match {
+                                write!(guard, "{{\"type\":\"disc\",\"idx\":{}", idx)?;
+                                write_usage_meta_fields(&mut *guard, &meta)?;
+                                guard.write_all(b",\"st\":\"unchanged\"}\n")?;
+                                continue;
+                            }
+                        }
+                        let after_ms = manifest.after_ms_by_path.get(&meta.path).copied();
+                        let force_keep_exec_ids = !omit_execution_ids
+                            || session_path_counts.get(&session_id).copied().unwrap_or(0) > 1
+                            || manifest.keep_exec_id_sessions.contains(&session_id);
+                        scan_tasks.push(ScanTask {
+                            idx,
+                            meta,
+                            after_ms,
+                            force_keep_exec_ids,
+                        });
+                    }
+                }
+            }
+            guard.flush()
+        })();
+        if let Err(e) = emit_discovery_res {
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(e);
+        }
+    }
+
+    let task_count = scan_tasks.len();
+    let next_task = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
+    let scan_workers = threads.max(1).min(task_count.max(1));
+
+    if task_count > 0 {
+        thread::scope(|s| {
+            for _ in 0..scan_workers {
+                let tasks_ref = &scan_tasks;
+                let next_ref = &next_task;
+                let stop_ref = &stop;
+                let out_ref = &out;
+                let err_ref = &write_error;
+                let keep_ref = &manifest.keep_exec_id_sessions;
+                s.spawn(move || {
+                    let mut scratch = UsageWorkerScratch::new();
+                    loop {
+                        if stop_ref.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let ti = next_ref.fetch_add(1, Ordering::Relaxed);
+                        if ti >= task_count {
+                            break;
+                        }
+                        let task = &tasks_ref[ti];
+                        let res = scan_one_usage_file(
+                            task.idx,
+                            &task.meta.path,
+                            task.after_ms,
+                            omit_execution_ids,
+                            task.force_keep_exec_ids,
+                            Some(keep_ref),
+                            stop_ref,
+                            &mut scratch,
+                        );
+                        if stop_ref.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let mut guard = out_ref.lock().unwrap();
+                        if let Err(e) =
+                            emit_usage_file_result(&mut *guard, &res, Some(&task.meta))
+                        {
+                            stop_ref.store(true, Ordering::Relaxed);
+                            if e.kind() != io::ErrorKind::BrokenPipe {
+                                let mut eg = err_ref.lock().unwrap();
+                                if eg.is_none() {
+                                    *eg = Some(e);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    if let Some(err) = write_error.into_inner().unwrap() {
+        return Err(err);
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let mut guard = out.lock().unwrap();
+    if let Err(e) = write!(
+        guard,
+        "{{\"type\":\"done\",\"discovered\":{}}}\n",
+        total_discovered
+    )
+    .and_then(|()| guard.flush())
+    {
+        if e.kind() == io::ErrorKind::BrokenPipe {
+            return Ok(());
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+pub(crate) fn cmd_summarize_usage(
+    threads: usize,
+    files_stdin: bool,
+    projects_dir: Option<&str>,
+    since_ms: Option<f64>,
+    omit_execution_ids: bool,
+    manifest_stdin: bool,
+) -> io::Result<()> {
+    if let Some(dir) = projects_dir {
+        if files_stdin {
+            eprintln!("summarize-usage cannot combine --projects-dir with --files-stdin");
+            std::process::exit(2);
+        }
+        return cmd_summarize_usage_projects_dir(
+            dir,
+            since_ms,
+            omit_execution_ids,
+            manifest_stdin,
+            threads,
+        );
+    }
+    if !files_stdin {
+        eprintln!("summarize-usage requires --files-stdin or --projects-dir");
+        std::process::exit(2);
+    }
+    let mut stdin_buf = String::new();
+    io::stdin().read_to_string(&mut stdin_buf)?;
+    let mut inputs: Vec<(&str, Option<i64>, bool)> = Vec::new();
+    for line in stdin_buf
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .filter(|l| !l.is_empty())
+    {
+        let mut parts = line.split('\t');
+        let p = parts.next().unwrap_or("");
+        let after_ms = match parts.next() {
+            None | Some("") => None,
+            Some(after_str) => {
+                let Ok(after_val) = after_str.parse::<i64>() else {
+                    eprintln!("invalid afterMs on stdin: {}", after_str);
+                    std::process::exit(2);
+                };
+                Some(after_val)
+            }
+        };
+        let force_keep_ids = match parts.next() {
+            None | Some("") => false,
+            Some("k") => true,
+            Some(other) => {
+                eprintln!("invalid file flag on stdin: {}", other);
+                std::process::exit(2);
+            }
+        };
+        inputs.push((p, after_ms, force_keep_ids));
+    }
+
+    let out = Mutex::new(BufWriter::with_capacity(64 * 1024, io::stdout()));
+    {
+        let mut guard = out.lock().unwrap();
+        if let Err(e) = guard
+            .write_all(b"{\"version\":1,\"type\":\"header\"}\n")
+            .and_then(|()| guard.flush())
+        {
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(e);
+        }
+    }
+
+    let total = inputs.len();
+    let next_idx = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
+    let worker_count = threads.max(1).min(total.max(1));
+
+    thread::scope(|s| {
+        for _ in 0..worker_count {
+            let inputs_ref = &inputs;
+            let next_ref = &next_idx;
+            let stop_ref = &stop;
+            let out_ref = &out;
+            let err_ref = &write_error;
+            s.spawn(move || {
+                let mut scratch = UsageWorkerScratch::new();
+                loop {
+                    if stop_ref.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if idx >= total {
+                        break;
+                    }
+                    let (path_str, after_ms, force_keep_ids) = inputs_ref[idx];
+                    let res = scan_one_usage_file(
+                        idx,
+                        path_str,
+                        after_ms,
+                        omit_execution_ids,
+                        force_keep_ids,
+                        None,
+                        stop_ref,
+                        &mut scratch,
+                    );
+                    if stop_ref.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let mut guard = out_ref.lock().unwrap();
+                    if let Err(e) = emit_usage_file_result(&mut *guard, &res, None) {
+                        stop_ref.store(true, Ordering::Relaxed);
+                        if e.kind() != io::ErrorKind::BrokenPipe {
+                            let mut eg = err_ref.lock().unwrap();
+                            if eg.is_none() {
+                                *eg = Some(e);
+                            }
+                        }
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    if let Some(err) = write_error.into_inner().unwrap() {
+        return Err(err);
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let mut guard = out.lock().unwrap();
+    if let Err(e) = guard
+        .write_all(b"{\"type\":\"done\"}\n")
+        .and_then(|()| guard.flush())
+    {
+        if e.kind() == io::ErrorKind::BrokenPipe {
+            return Ok(());
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::RecordingWriter;
+
+    #[test]
+    fn emit_usage_file_result_flushes_every_frame() {
+        let mut recorder = RecordingWriter::new();
+        let mut buffered = BufWriter::with_capacity(64 * 1024, &mut recorder);
+        let fixtures = [
+            UsageFileResult::Empty { idx: 0 },
+            UsageFileResult::Skip { idx: 1 },
+            UsageFileResult::Fallback { idx: 2 },
+            UsageFileResult::Ok {
+                idx: 3,
+                header: UsageHeader {
+                    session_id: "s1".to_string(),
+                    cwd: "/proj".to_string(),
+                    timestamp: Some("2026-12-01T10:00:00.000Z".to_string()),
+                },
+                end_timestamp: Some("2026-12-01T10:01:00.000Z".to_string()),
+                last_ts_fallback: Some("2026-12-01T10:01:00.000Z".to_string()),
+                accum: FileUsageAccum::default(),
+                omit_exec_ids: false,
+            },
+        ];
+
+        for res in &fixtures {
+            emit_usage_file_result(&mut buffered, res, None).unwrap();
+        }
+        drop(buffered);
+
+        assert_eq!(recorder.flushed_frames.len(), fixtures.len());
+        assert_eq!(
+            recorder.flushed_frames[0],
+            "{\"type\":\"file\",\"idx\":0,\"status\":\"empty\"}\n"
+        );
+        assert_eq!(
+            recorder.flushed_frames[1],
+            "{\"type\":\"file\",\"idx\":1,\"status\":\"skip\"}\n"
+        );
+        assert_eq!(
+            recorder.flushed_frames[2],
+            "{\"type\":\"file\",\"idx\":2,\"status\":\"fallback\"}\n"
+        );
+        assert!(
+            recorder.flushed_frames[3].starts_with("{\"type\":\"file\",\"idx\":3,\"status\":\"ok\"")
+                && recorder.flushed_frames[3].ends_with('\n')
+        );
+    }
+
+    #[test]
+
+    fn fork_check_matches_js_depth_one_rule() {
+        // No raw substring -> Clean (the common fast path).
+        assert!(matches!(
+            line_fork_check(br#"{"type":"user","timestamp":"t"}"#),
+            ForkCheck::Clean
+        ));
+        // Raw top-level key, string or object value -> Forked (JS drops the row).
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"parent","type":"user"}"#),
+            ForkCheck::Forked
+        ));
+        assert!(matches!(
+            line_fork_check(br#"{"type":"user","forkedFrom":{"sessionId":"p"}}"#),
+            ForkCheck::Forked
+        ));
+        // Nested payload key -> Fallback (JS keeps + re-stringifies the row).
+        assert!(matches!(
+            line_fork_check(br#"{"payload":{"forkedFrom":"p"}}"#),
+            ForkCheck::Fallback
+        ));
+        // Escaped \"forkedFrom\" inside a string value is NOT a contiguous raw
+        // substring (a backslash sits between the word and the closing quote),
+        // so JS line.includes('"forkedFrom"') is false and the row is kept raw:
+        // Clean, exactly like JS.
+        assert!(matches!(
+            line_fork_check(r#"{"text":"quote \"forkedFrom\" here"}"#.as_bytes()),
+            ForkCheck::Clean
+        ));
+        // Glued objects in either order -> Fallback (JS recovers the non-forked record).
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"p"}{"type":"user"}"#),
+            ForkCheck::Fallback
+        ));
+        assert!(matches!(
+            line_fork_check(br#"{"type":"user"}{"forkedFrom":"p"}"#),
+            ForkCheck::Fallback
+        ));
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"p"} {"type":"user"}"#),
+            ForkCheck::Fallback
+        ));
+        // Malformed / unterminated / missing delimiters -> Fallback.
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"p""#),
+            ForkCheck::Fallback
+        ));
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom","timestamp":"2026-01-01T00:00:00.000Z"}"#),
+            ForkCheck::Fallback
+        ));
+        assert!(matches!(
+            line_fork_check(br#"{"a":1, x "forkedFrom":"p"}"#),
+            ForkCheck::Fallback
+        ));
+    }
+
+    #[test]
+    fn first_timestamp_field_mirrors_js_raw_first_match() {
+        let ts = |b: &[u8]| first_timestamp_field(b).unwrap();
+        assert_eq!(
+            ts(br#"{"timestamp":"2026-01-01T00:00:00.000Z"}"#),
+            Some("2026-01-01T00:00:00.000Z".to_string())
+        );
+        // A nested payload timestamp BEFORE the top-level one wins (depth-blind).
+        assert_eq!(
+            ts(br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"},"timestamp":"2026-01-01T00:00:00.000Z"}"#),
+            Some("2020-01-01T00:00:00.000Z".to_string())
+        );
+        // Escaped \"timestamp\" inside a string is not a match (backslash before colon).
+        assert_eq!(
+            ts(r#"{"text":"\"timestamp\":\"2020\"","timestamp":"2026-01-01T00:00:00.000Z"}"#.as_bytes()),
+            Some("2026-01-01T00:00:00.000Z".to_string())
+        );
+        // Non-string top-level value is skipped; the next string match wins.
+        assert_eq!(
+            ts(br#"{"timestamp":123,"payload":{"timestamp":"2020-01-01T00:00:00.000Z"}}"#),
+            Some("2020-01-01T00:00:00.000Z".to_string())
+        );
+        // Spaces/tabs around the colon are tolerated.
+        assert_eq!(
+            ts(br#"{"timestamp" : "2026-01-01T00:00:00.000Z"}"#),
+            Some("2026-01-01T00:00:00.000Z".to_string())
+        );
+        assert_eq!(ts(br#"{"type":"user"}"#), None);
+        // Invalid escape in the first raw match must return Err (so the file
+        // falls back to JS rather than advancing to a later top-level timestamp).
+        assert!(first_timestamp_field(
+            br#"{"payload":{"timestamp":"\qbad"},"timestamp":"2026-01-01T00:00:00.000Z"}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn non_telemetry_accepts_nested_timestamp_but_keeps_structural_end() {
+        let scan = |b: &[u8]| scan_usage_line_fast(b, false);
+        // Common line: top-level ts is the first match -> row_ts_differs = false,
+        // so the caller skips the extra raw scan.
+        assert_eq!(
+            scan(br#"{"type":"user","timestamp":"2026-01-01T00:00:00.000Z"}"#),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: Some("2026-01-01T00:00:00.000Z".to_string()),
+                row_ts_differs: false,
+            })
+        );
+        assert_eq!(
+            scan(br#"{"type":"user"}"#),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: None,
+                row_ts_differs: false,
+            })
+        );
+        // Nested-before-top: accepted; returns the TOP-LEVEL ts for the end
+        // timestamp and flags that the raw row time differs.
+        assert_eq!(
+            scan(
+                br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"},"timestamp":"2026-01-01T00:00:00.000Z"}"#
+            ),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: Some("2026-01-01T00:00:00.000Z".to_string()),
+                row_ts_differs: true,
+            })
+        );
+        // Nested-only (no top-level ts): accepted with None, raw row time differs.
+        assert_eq!(
+            scan(br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"}}"#),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: None,
+                row_ts_differs: true,
+            })
+        );
+        // Top-level subtype: "ui_telemetry" routes straight to telemetry parsing.
+        assert_eq!(
+            scan(br#"{"type":"system","subtype":"ui_telemetry","timestamp":"2026-01-01T00:00:00.000Z"}"#),
+            Ok(FastUsageLine::NeedsTelemetry)
+        );
+        // Nested "ui_telemetry" string inside non-telemetry payload stays fast.
+        assert_eq!(
+            scan(br#"{"type":"user","text":"mentions \"ui_telemetry\"","timestamp":"2026-01-01T00:00:00.000Z"}"#),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: Some("2026-01-01T00:00:00.000Z".to_string()),
+                row_ts_differs: false,
+            })
+        );
+        // Top-level forkedFrom detected when check_top_forked=true, nested ignored.
+        assert_eq!(
+            scan_usage_line_fast(
+                br#"{"forkedFrom":"parent","type":"user","timestamp":"2026-01-01T00:00:00.000Z"}"#,
+                true
+            ),
+            Ok(FastUsageLine::Forked)
+        );
+        assert_eq!(
+            scan_usage_line_fast(
+                br#"{"payload":{"forkedFrom":"parent"},"timestamp":"2026-01-01T00:00:00.000Z"}"#,
+                true
+            ),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: Some("2026-01-01T00:00:00.000Z".to_string()),
+                row_ts_differs: false,
+            })
+        );
+        // Raw UTF-8 U+2028 / U+2029 inside string triggers fail-closed fallback.
+        assert!(scan("{\"text\":\"a\u{2028}b\",\"timestamp\":\"2026-01-01T00:00:00.000Z\"}".as_bytes()).is_err());
+        assert!(scan("{\"text\":\"a\u{2029}b\",\"timestamp\":\"2026-01-01T00:00:00.000Z\"}".as_bytes()).is_err());
+        // Preserved fail-closed rejections.
+        assert!(scan(
+            br#"{"timestamp":"2026-01-01T00:00:00.000Z","timestamp":"2027-01-01T00:00:00.000Z"}"#
+        )
+        .is_err()); // duplicate top-level timestamp (JSON.parse last-wins divergence)
+        assert!(scan(
+            r#"{"timest\u0061mp":"2026-01-01T00:00:00.000Z"}"#.as_bytes()
+        )
+        .is_err()); // escaped top-level key
+        assert!(scan(
+            br#"{"timestamp":"2026-01-01T00:00:00.000Z"}{"type":"user"}"#
+        )
+        .is_err()); // glued objects
+        // Corrupt <=64 KiB line with nested-before-top timestamp must fail closed
+        // so JS parseLineTolerant decides endTs vs lastTsFallback.
+        assert!(scan(
+            br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"},"timestamp":"2026-01-01T00:00:00.000Z",}"#
+        )
+        .is_err()); // trailing comma
+        // Missing comma before depth-1 `"timestamp":` must fail closed to match
+        // JS extractLastTopLevelTimestamp (including after `"subtype"` value).
+        assert!(scan(
+            br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"} "timestamp":"2026-01-01T00:00:00.000Z"}"#
+        )
+        .is_err());
+        assert!(scan(
+            br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"},"subtype":"timestamp":"2026-01-01T00:00:00.000Z"}"#
+        )
+        .is_err());
+        // Valid `"subtype":"timestamp",` (followed by `,`, not `:`) stays accepted.
+        assert_eq!(
+            scan(br#"{"subtype":"timestamp","timestamp":"2026-01-01T00:00:00.000Z"}"#),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: Some("2026-01-01T00:00:00.000Z".to_string()),
+                row_ts_differs: true,
+            })
+        );
+    }
+
+    #[test]
+    fn write_usage_file_result_compresses_and_omits_execution_ids() {
+        let render = |accum: FileUsageAccum, omit: bool| -> String {
+            let res = UsageFileResult::Ok {
+                idx: 0,
+                header: UsageHeader {
+                    session_id: "s1".to_string(),
+                    cwd: "/proj".to_string(),
+                    timestamp: Some("2026-12-01T10:00:00.000Z".to_string()),
+                },
+                end_timestamp: Some("2026-12-01T10:01:00.000Z".to_string()),
+                last_ts_fallback: Some("2026-12-01T10:01:00.000Z".to_string()),
+                accum,
+                omit_exec_ids: omit,
+            };
+            let mut buf = Vec::new();
+            write_usage_file_result(&mut buf, &res, None).unwrap();
+            String::from_utf8(buf).unwrap()
+        };
+
+        // All successful -> emits allExecutionIdsSuccessful instead of duplicating IDs.
+        let mut all_ok = FileUsageAccum::default();
+        all_ok.record_execution_id(Some("a"), true);
+        all_ok.record_execution_id(Some("b"), true);
+        let out_ok = render(all_ok, false);
+        assert!(out_ok.contains("\"requestExecutionIds\":[\"a\",\"b\"]"));
+        assert!(out_ok.contains("\"allExecutionIdsSuccessful\":true"));
+        assert!(!out_ok.contains("\"successfulRequestExecutionIds\""));
+        assert!(!out_ok.contains("\"failedRequestExecutionIds\""));
+
+        // Few failures -> emits compact failedRequestExecutionIds delta.
+        let mut few_err = FileUsageAccum::default();
+        few_err.record_execution_id(Some("a"), true);
+        few_err.record_execution_id(Some("b"), true);
+        few_err.record_execution_id(Some("c"), false);
+        let out_few = render(few_err, false);
+        assert!(out_few.contains("\"requestExecutionIds\":[\"a\",\"b\",\"c\"]"));
+        assert!(out_few.contains("\"failedRequestExecutionIds\":[\"c\"]"));
+        assert!(!out_few.contains("\"successfulRequestExecutionIds\""));
+
+        // Majority failures -> emits compact successfulRequestExecutionIds.
+        let mut many_err = FileUsageAccum::default();
+        many_err.record_execution_id(Some("a"), true);
+        many_err.record_execution_id(Some("b"), false);
+        many_err.record_execution_id(Some("c"), false);
+        let out_many = render(many_err, false);
+        assert!(out_many.contains("\"requestExecutionIds\":[\"a\",\"b\",\"c\"]"));
+        assert!(out_many.contains("\"successfulRequestExecutionIds\":[\"a\"]"));
+        assert!(!out_many.contains("\"failedRequestExecutionIds\""));
+
+        // Omitted -> emits executionIdsOmitted flag only, plus 1-bit
+        // hasRequestExecutionIds when at least one non-empty execution_id was seen.
+        let out_omit_empty = render(FileUsageAccum::default(), true);
+        assert!(out_omit_empty.contains("\"executionIdsOmitted\":true"));
+        assert!(!out_omit_empty.contains("\"hasRequestExecutionIds\""));
+        assert!(!out_omit_empty.contains("\"requestExecutionIds\""));
+
+        let mut omit_with_id = FileUsageAccum::default();
+        omit_with_id.seen_exec_id_events = 3;
+        let out_omit_id = render(omit_with_id, true);
+        assert!(out_omit_id.contains("\"executionIdsOmitted\":true"));
+        assert!(out_omit_id.contains("\"hasRequestExecutionIds\":true"));
+        assert!(!out_omit_id.contains("\"requestExecutionIds\""));
+    }
+
+    #[test]
+    fn parse_usage_discovery_manifest_parses_all_directives() {
+        let m = parse_usage_discovery_manifest(
+            "S\tsid-1\nK\tsid-2\nD\tsid-3\nE\t/p/exempt.jsonl\nA\t/p/after.jsonl\t123456\nC\t/p/exact.jsonl\t4096\t1700000000\t123456789\nC\t/p/ms.jsonl\t1024\t1700000000123.5\n",
+        );
+        assert!(m.selected_sessions.contains("sid-1"));
+        assert!(m.keep_exec_id_sessions.contains("sid-2"));
+        assert!(m.deferred_sessions.contains("sid-3"));
+        assert!(m.exempt_paths.contains("/p/exempt.jsonl"));
+        assert_eq!(m.after_ms_by_path.get("/p/after.jsonl"), Some(&123456));
+        let exact = m.cached_fingerprints.get("/p/exact.jsonl").unwrap();
+        assert_eq!(exact.size, 4096);
+        assert!(matches!(
+            exact.mtime,
+            CachedMtime::Exact {
+                secs: 1700000000,
+                nanos: 123456789
+            }
+        ));
+        let ms = m.cached_fingerprints.get("/p/ms.jsonl").unwrap();
+        assert_eq!(ms.size, 1024);
+        assert!(matches!(ms.mtime, CachedMtime::Ms(v) if v == 1700000000123.5));
+    }
+}
