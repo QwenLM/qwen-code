@@ -121,6 +121,39 @@ class HarnessRequestChannelTraceTest {
                 });
     }
 
+    @Test
+    void canonicalHarnessRouteTemplatesIdsAcrossAllRoutesAndBoundsUnknownPaths() {
+        assertThat(HarnessRequestChannel.canonicalHarnessRoute("/capabilities")).isEqualTo("/capabilities");
+        assertThat(HarnessRequestChannel.canonicalHarnessRoute("/session")).isEqualTo("/session");
+        assertThat(HarnessRequestChannel.canonicalHarnessRoute("/session/sess-1/prompt"))
+                .isEqualTo("/session/:id/prompt");
+        assertThat(HarnessRequestChannel.canonicalHarnessRoute("/session/sess-1/actions/req-99/resolve"))
+                .isEqualTo("/session/:id/actions/:requestId/resolve");
+        assertThat(HarnessRequestChannel.canonicalHarnessRoute(
+                "/session/sess-1/extensions/skills/archives/prep-42"))
+                .isEqualTo("/session/:id/extensions/skills/archives/:preparationId");
+        assertThat(HarnessRequestChannel.canonicalHarnessRoute(
+                "/session/sess-1/extensions/management/operations/op-7/continue"))
+                .isEqualTo("/session/:id/extensions/management/operations/:operationId/continue");
+        assertThat(HarnessRequestChannel.canonicalHarnessRoute(
+                "/internal/hosted-harness/v1/managed-packages/prepare"))
+                .isEqualTo("/internal/hosted-harness/v1/managed-packages/prepare");
+        assertThat(HarnessRequestChannel.canonicalHarnessRoute(
+                "/internal/hosted-harness/v1/managed-packages/123e4567-e89b-12d3-a456-426614174000/archive"))
+                .isEqualTo("/internal/hosted-harness/v1/managed-packages/:id/archive");
+        assertThat(HarnessRequestChannel.canonicalHarnessRoute(
+                "/internal/hosted-harness/v1/managed-packages/123e4567-e89b-12d3-a456-426614174000"))
+                .isEqualTo("/internal/hosted-harness/v1/managed-packages/:id");
+        assertThat(HarnessRequestChannel.canonicalHarnessRoute("/side-queries/q-1/status"))
+                .isEqualTo("/side-queries/:id/status");
+        assertThat(HarnessRequestChannel.canonicalHarnessRoute("/side-queries")).isEqualTo("/side-queries");
+        assertThat(HarnessRequestChannel.canonicalHarnessRoute("/session/sess-1/future-endpoint/uuid-123"))
+                .isEqualTo("/session/:id/*");
+        assertThat(HarnessRequestChannel.canonicalHarnessRoute("/unknown/uuid-123/extra"))
+                .isEqualTo("/*");
+        assertThat(HarnessRequestChannel.canonicalHarnessRoute(null)).isEmpty();
+    }
+
     @Configuration(proxyBeanMethods = false)
     @EnableConfigurationProperties(ManagedAgentProperties.class)
     static class PropertiesConfiguration {

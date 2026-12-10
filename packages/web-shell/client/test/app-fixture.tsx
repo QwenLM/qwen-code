@@ -1705,6 +1705,9 @@ const overloadPauseStub = vi.hoisted(() => ({
         sampledAtMs: number;
       }
     | undefined,
+  diskSpace: undefined as
+    | import('../daemon/index.js').DaemonDiskSpaceSnapshot
+    | undefined,
   refusalMessage: undefined as string | undefined,
 }));
 
@@ -1719,6 +1722,7 @@ vi.mock('../daemon/workspace/hooks/useDaemonOverloadPause.js', () => ({
       paused: overloadPauseStub.paused || reactiveActive,
       pollOverloaded: overloadPauseStub.pollOverloaded,
       loadAdmission: overloadPauseStub.loadAdmission,
+      diskSpace: overloadPauseStub.diskSpace,
       refusalMessage: refusal?.message ?? overloadPauseStub.refusalMessage,
     };
   },
@@ -2249,6 +2253,8 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenLive?: () => void;
       onOpenDaemonStatus?: () => void;
       onInspectOverload?: () => void;
+      diskSpace?: import('../daemon/index.js').DaemonDiskSpaceSnapshot;
+      onInspectDiskSpace?: () => void;
       onOpenScheduledTasks?: () => void;
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
@@ -2585,6 +2591,16 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
             onClick: props.onInspectOverload,
           },
           'inspect overload',
+        ),
+        React.createElement(
+          'button',
+          {
+            'data-testid': 'inspect-disk-space',
+            type: 'button',
+            'data-disk-level': props.diskSpace?.level ?? '',
+            onClick: props.onInspectDiskSpace,
+          },
+          'inspect disk space',
         ),
         React.createElement(
           'button',
@@ -4303,6 +4319,7 @@ beforeEach(() => {
   overloadPauseStub.paused = false;
   overloadPauseStub.pollOverloaded = false;
   overloadPauseStub.loadAdmission = undefined;
+  overloadPauseStub.diskSpace = undefined;
   overloadPauseStub.refusalMessage = undefined;
   testState.latestPrWatchesProps = null;
   testState.latestGoalsProps = null;

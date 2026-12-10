@@ -8058,6 +8058,37 @@ describe('Server Config (config.ts)', () => {
       });
     });
 
+    describe('isStreamingToolDispatchEnabled', () => {
+      it('defaults to off and honors setting and env overrides', () => {
+        vi.stubEnv('QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH', undefined);
+        expect(makeConfig().isStreamingToolDispatchEnabled()).toBe(false);
+        expect(
+          makeConfig({
+            streamingToolDispatch: true,
+          }).isStreamingToolDispatchEnabled(),
+        ).toBe(true);
+        expect(
+          makeConfig({
+            streamingToolDispatch: false,
+          }).isStreamingToolDispatchEnabled(),
+        ).toBe(false);
+
+        vi.stubEnv('QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH', '1');
+        expect(
+          makeConfig({
+            streamingToolDispatch: false,
+          }).isStreamingToolDispatchEnabled(),
+        ).toBe(true);
+
+        vi.stubEnv('QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH', '0');
+        expect(
+          makeConfig({
+            streamingToolDispatch: true,
+          }).isStreamingToolDispatchEnabled(),
+        ).toBe(false);
+      });
+    });
+
     describe('modelAvailabilityTracking', () => {
       it('defaults to off', () => {
         expect(makeConfig().isModelAvailabilityTrackingEnabled()).toBe(false);
