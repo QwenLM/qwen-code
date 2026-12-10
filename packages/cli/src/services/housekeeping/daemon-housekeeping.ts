@@ -1,0 +1,464 @@
+/**
+ * @license
+ * Copyright 2025 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { join, resolve } from 'node:path';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
+import { getSubagentsRootDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import {
+  cleanupEmptyProjectDirs,
+  DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
+} from '@qwen-code/qwen-code-core/services/project-dir-cleanup.js';
+import type { LoadedSettings } from '../../config/settings.js';
+import { isValidSessionId } from '../../config/session-id.js';
+import {
+  cleanupOldDebugLogs,
+  cleanupOldFileHistoryBackups,
+  cleanupOldSubagentTranscripts,
+  getCutoffDate,
+} from '../../utils/housekeeping/cleanup.js';
+import { runThrottledOnce } from '../../utils/housekeeping/throttledOnce.js';
+import type { ServeAppLifecycleController } from '../../serve/serve-app-lifecycle.js';
+import type { WorkspaceRegistry } from '../../serve/workspace-registry.js';
+import {
+  FILE_HISTORY_MARKER,
+  PSEUDO_DEBUG_SESSION_STEMS,
+  RECURRING_INTERVAL_MS,
+  STARTUP_DELAY_CATCHUP_MS,
+  STARTUP_DELAY_MS,
+  getDebugLogsMarkerPath,
+  getEmptyProjectsMarkerPath,
+  getOpenAILogsMarkerPath,
+  getSubagentMarkerPath,
+  needsCatchUp,
+  resolveOpenAILogCleanupTarget,
+  runOpenAILogCleanup,
+  type OpenAILogCleanupTarget,
+} from './scheduler.js';
+
+const debugLogger = createDebugLogger('HOUSEKEEPING');
+const DEFAULT_CLEANUP_PERIOD_DAYS = 30;
+
+export interface DaemonHousekeepingWorkspace {
+  readonly workspaceCwd: string;
+  readonly trusted: boolean;
+  readonly sessionRuntimeBaseDir: string;
+  readonly liveSessionIds?: () => Iterable<string>;
+}
+
+export interface DaemonHousekeepingOptions {
+  readonly getWorkspaces: () => readonly DaemonHousekeepingWorkspace[];
+  readonly loadSettings: (
+    workspaceCwd: string,
+    options: { workspaceTrusted: boolean; skipLoadEnvironment: boolean },
+  ) => LoadedSettings;
+}
+
+export interface DaemonHousekeepingController {
+  stop(): Promise<void>;
+}
+
+interface RuntimeBaseGroup {
+  readonly runtimeBaseDir: string;
+  readonly projectDirs: Set<string>;
+  readonly projectRoots: Set<string>;
+}
+
+interface SubagentTarget {
+  readonly projectDir: string;
+  cutoffDate: Date;
+}
+
+function safeLoadSettings(
+  loadSettings: DaemonHousekeepingOptions['loadSettings'],
+  workspaceCwd: string,
+  workspaceTrusted: boolean,
+): LoadedSettings | undefined {
+  try {
+    return loadSettings(workspaceCwd, {
+      workspaceTrusted,
+      skipLoadEnvironment: true,
+    });
+  } catch (err) {
+    debugLogger.error(
+      `daemon housekeeping failed to load settings for ${workspaceCwd}`,
+      err,
+    );
+    return undefined;
+  }
+}
+
+function collectRuntimeGroups(
+  workspaces: readonly DaemonHousekeepingWorkspace[],
+): Map<string, RuntimeBaseGroup> {
+  const groups = new Map<string, RuntimeBaseGroup>();
+  for (const ws of workspaces) {
+    const runtimeBaseDir = resolve(ws.sessionRuntimeBaseDir);
+    let group = groups.get(runtimeBaseDir);
+    if (!group) {
+      group = {
+        runtimeBaseDir,
+        projectDirs: new Set<string>(),
+        projectRoots: new Set<string>(),
+      };
+      groups.set(runtimeBaseDir, group);
+    }
+    group.projectDirs.add(
+      new Storage(ws.workspaceCwd, runtimeBaseDir).getProjectDir(),
+    );
+    group.projectRoots.add(ws.workspaceCwd);
+  }
+  return groups;
+}
+
+function collectLiveSessionIds(
+  workspaces: readonly DaemonHousekeepingWorkspace[],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const ws of workspaces) {
+    if (!ws.liveSessionIds) continue;
+    try {
+      for (const id of ws.liveSessionIds()) {
+        if (id) ids.add(id);
+      }
+    } catch (err) {
+      debugLogger.error(
+        `daemon housekeeping failed to read live sessions for ${ws.workspaceCwd}`,
+        err,
+      );
+    }
+  }
+  return ids;
+}
+
+async function getDaemonFirstPassDelay(
+  options: DaemonHousekeepingOptions,
+): Promise<number> {
+  const qwenDir = Storage.getGlobalQwenDir();
+  const markerPaths = new Set<string>([join(qwenDir, FILE_HISTORY_MARKER)]);
+  const workspaces = options.getWorkspaces();
+  const runtimeGroups = collectRuntimeGroups(workspaces);
+
+  for (const group of runtimeGroups.values()) {
+    Storage.runWithResolvedRuntimeBaseDir(group.runtimeBaseDir, () => {
+      markerPaths.add(
+        getDebugLogsMarkerPath(qwenDir, Storage.getGlobalDebugDir()),
+      );
+      markerPaths.add(
+        getEmptyProjectsMarkerPath(qwenDir, Storage.getProjectsDir()),
+      );
+    });
+  }
+
+  for (const ws of workspaces) {
+    const wsSettings = safeLoadSettings(
+      options.loadSettings,
+      ws.workspaceCwd,
+      ws.trusted,
+    );
+    if (!wsSettings) continue;
+    const target = resolveOpenAILogCleanupTarget(wsSettings, ws.workspaceCwd);
+    if (target) {
+      markerPaths.add(getOpenAILogsMarkerPath(qwenDir, target.logDir));
+    }
+  }
+
+  const catchUpStates = await Promise.all([...markerPaths].map(needsCatchUp));
+  return catchUpStates.some(Boolean)
+    ? STARTUP_DELAY_CATCHUP_MS
+    : STARTUP_DELAY_MS;
+}
+
+export async function runDaemonHousekeepingPass(
+  options: DaemonHousekeepingOptions,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) return;
+  const workspaces = options.getWorkspaces();
+  if (workspaces.length === 0) return;
+
+  const qwenDir = Storage.getGlobalQwenDir();
+  const liveSessionIds = collectLiveSessionIds(workspaces);
+  const runtimeGroups = collectRuntimeGroups(workspaces);
+
+  // Global/runtime-base tasks (file-history, shared debug logs, empty project
+  // dirs) use user/system retention only so an untrusted or single workspace
+  // cannot shorten retention across sibling workspaces.
+  const globalSettings = safeLoadSettings(
+    options.loadSettings,
+    workspaces[0]!.workspaceCwd,
+    false,
+  );
+  const globalDays =
+    globalSettings?.merged.general?.cleanupPeriodDays ??
+    DEFAULT_CLEANUP_PERIOD_DAYS;
+  const globalCutoff = getCutoffDate(globalDays);
+
+  if (signal.aborted) return;
+  await runThrottledOnce(
+    {
+      name: 'file-history-cleanup',
+      markerPath: join(qwenDir, FILE_HISTORY_MARKER),
+      lockPath: join(qwenDir, FILE_HISTORY_MARKER + '.lock'),
+    },
+    async () => {
+      const r = await cleanupOldFileHistoryBackups({
+        cutoffDate: globalCutoff,
+        excludeSessionIds: liveSessionIds,
+        signal,
+      });
+      debugLogger.debug(
+        `daemon file-history: removed=${r.removed} errors=${r.errors}`,
+      );
+      return signal.aborted ? false : undefined;
+    },
+  );
+
+  for (const group of runtimeGroups.values()) {
+    if (signal.aborted) return;
+    await Storage.runWithResolvedRuntimeBaseDir(
+      group.runtimeBaseDir,
+      async () => {
+        if (signal.aborted) return;
+        const debugDir = Storage.getGlobalDebugDir();
+        const debugMarkerPath = getDebugLogsMarkerPath(qwenDir, debugDir);
+        await runThrottledOnce(
+          {
+            name: 'debug-logs-cleanup',
+            markerPath: debugMarkerPath,
+            lockPath: debugMarkerPath + '.lock',
+          },
+          async () => {
+            const r = await cleanupOldDebugLogs({
+              cutoffDate: globalCutoff,
+              excludeSessionIds: liveSessionIds,
+              isValidSessionId: (v) =>
+                isValidSessionId(v) || PSEUDO_DEBUG_SESSION_STEMS.has(v),
+              signal,
+            });
+            debugLogger.debug(
+              `daemon debug-logs (${debugDir}): removed=${r.removed} errors=${r.errors}`,
+            );
+            return signal.aborted ? false : undefined;
+          },
+        );
+
+        if (signal.aborted) return;
+        const projectsDir = Storage.getProjectsDir();
+        const emptyProjectsMarkerPath = getEmptyProjectsMarkerPath(
+          qwenDir,
+          projectsDir,
+        );
+        const emptyProjectCutoff = new Date(
+          Math.max(
+            globalCutoff.getTime(),
+            Date.now() - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
+          ),
+        );
+        await runThrottledOnce(
+          {
+            name: 'empty-projects-cleanup',
+            markerPath: emptyProjectsMarkerPath,
+            lockPath: emptyProjectsMarkerPath + '.lock',
+          },
+          async () => {
+            const r = await cleanupEmptyProjectDirs({
+              projectsDir,
+              cutoffDate: emptyProjectCutoff,
+              excludeProjectDirs: [...group.projectDirs],
+              excludeProjectRoots: [...group.projectRoots],
+            });
+            debugLogger.debug(
+              `daemon empty-projects (${projectsDir}): scanned=${r.scanned} removed=${r.removed} skipped=${r.skipped} errors=${r.errors} completed=${r.completed}`,
+            );
+            return !r.completed || signal.aborted ? false : undefined;
+          },
+        );
+      },
+    );
+  }
+
+  const subagentTargets = new Map<string, SubagentTarget>();
+  const openAILogTargets = new Map<string, OpenAILogCleanupTarget>();
+
+  for (const ws of workspaces) {
+    if (signal.aborted) return;
+    const runtimeBaseDir = resolve(ws.sessionRuntimeBaseDir);
+    const projectDir = new Storage(
+      ws.workspaceCwd,
+      runtimeBaseDir,
+    ).getProjectDir();
+    const wsSettings = safeLoadSettings(
+      options.loadSettings,
+      ws.workspaceCwd,
+      ws.trusted,
+    );
+
+    const wsDays = wsSettings?.merged.general?.cleanupPeriodDays ?? globalDays;
+    const wsCutoff = getCutoffDate(wsDays);
+    const existingSubagent = subagentTargets.get(projectDir);
+    if (
+      !existingSubagent ||
+      wsCutoff.getTime() < existingSubagent.cutoffDate.getTime()
+    ) {
+      subagentTargets.set(projectDir, { projectDir, cutoffDate: wsCutoff });
+    }
+
+    if (wsSettings) {
+      const openaiTarget = resolveOpenAILogCleanupTarget(
+        wsSettings,
+        ws.workspaceCwd,
+      );
+      if (openaiTarget) {
+        const key = resolve(openaiTarget.logDir);
+        const existingOpenAI = openAILogTargets.get(key);
+        if (
+          !existingOpenAI ||
+          openaiTarget.retentionDays > existingOpenAI.retentionDays
+        ) {
+          openAILogTargets.set(key, openaiTarget);
+        }
+      }
+    }
+  }
+
+  for (const target of subagentTargets.values()) {
+    if (signal.aborted) return;
+    const markerPath = getSubagentMarkerPath(qwenDir, target.projectDir);
+    await runThrottledOnce(
+      {
+        name: 'subagent-cleanup',
+        markerPath,
+        lockPath: markerPath + '.lock',
+      },
+      async () => {
+        const r = await cleanupOldSubagentTranscripts({
+          cutoffDate: target.cutoffDate,
+          excludeSessionIds: liveSessionIds,
+          subagentsRoot: getSubagentsRootDir(target.projectDir),
+          signal,
+        });
+        debugLogger.debug(
+          `daemon subagents (${target.projectDir}): removed=${r.removed} errors=${r.errors}`,
+        );
+        return signal.aborted ? false : undefined;
+      },
+    );
+  }
+
+  for (const target of openAILogTargets.values()) {
+    if (signal.aborted) return;
+    await runOpenAILogCleanup(
+      target,
+      getOpenAILogsMarkerPath(qwenDir, target.logDir),
+      signal,
+    );
+  }
+}
+
+export function startDaemonHousekeeping(
+  options: DaemonHousekeepingOptions,
+): DaemonHousekeepingController {
+  const abortController = new AbortController();
+  let stopped = false;
+  let timer: NodeJS.Timeout | undefined;
+  let activePassPromise: Promise<void> | undefined;
+  let stopPromise: Promise<void> | undefined;
+
+  const armTimer = (delayMs: number): void => {
+    if (stopped || abortController.signal.aborted) return;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    timer = setTimeout(() => {
+      timer = undefined;
+      triggerPass();
+    }, delayMs);
+    timer.unref();
+  };
+
+  const triggerPass = (): void => {
+    if (stopped || abortController.signal.aborted) return;
+    const pass = sessionIdContext.exit(() =>
+      runDaemonHousekeepingPass(options, abortController.signal)
+        .catch((err) => {
+          debugLogger.error(
+            'daemon housekeeping pass failed; will retry next cycle',
+            err,
+          );
+        })
+        .finally(() => {
+          if (activePassPromise === pass) {
+            activePassPromise = undefined;
+          }
+          if (!stopped && !abortController.signal.aborted) {
+            armTimer(RECURRING_INTERVAL_MS);
+          }
+        }),
+    );
+    activePassPromise = pass;
+  };
+
+  const bootstrapPromise = sessionIdContext.exit(async () => {
+    try {
+      const delayMs = await getDaemonFirstPassDelay(options);
+      if (stopped || abortController.signal.aborted) return;
+      debugLogger.debug(`daemon housekeeping first pass in ${delayMs / 1000}s`);
+      armTimer(delayMs);
+    } catch (err) {
+      debugLogger.error(
+        'daemon housekeeping failed to schedule first pass; retrying with default delay',
+        err,
+      );
+      armTimer(STARTUP_DELAY_MS);
+    }
+  });
+
+  const stop = (): Promise<void> => {
+    if (stopPromise) return stopPromise;
+    stopped = true;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    abortController.abort();
+    stopPromise = Promise.allSettled([
+      bootstrapPromise,
+      activePassPromise,
+    ]).then(() => undefined);
+    return stopPromise;
+  };
+
+  return { stop };
+}
+
+export function attachServeDaemonHousekeeping(
+  app: { locals?: Record<string, unknown> },
+  serveAppLifecycle: Pick<ServeAppLifecycleController, 'addAppDrain'>,
+  workspaceRegistry: Pick<WorkspaceRegistry, 'list'>,
+  loadSettings: DaemonHousekeepingOptions['loadSettings'],
+): DaemonHousekeepingController {
+  const controller = startDaemonHousekeeping({
+    getWorkspaces: () =>
+      workspaceRegistry.list().map((runtime) => ({
+        workspaceCwd: runtime.workspaceCwd,
+        trusted: runtime.trusted,
+        sessionRuntimeBaseDir: runtime.sessionRuntimeBaseDir,
+        liveSessionIds: () => {
+          const snapshot = runtime.bridge.getDaemonStatusSnapshot?.();
+          return snapshot?.sessions?.map((session) => session.sessionId) ?? [];
+        },
+      })),
+    loadSettings,
+  });
+  const stop = () => controller.stop();
+  serveAppLifecycle.addAppDrain(stop);
+  if (app.locals) {
+    app.locals['stopDaemonHousekeeping'] = stop;
+  }
+  return controller;
+}

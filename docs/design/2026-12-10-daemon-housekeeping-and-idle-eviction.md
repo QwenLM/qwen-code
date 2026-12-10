@@ -1,0 +1,138 @@
+# Daemon Background Housekeeping and `maxSessions` Idle LRU Eviction
+
+[English](2026-12-10-daemon-housekeeping-and-idle-eviction.md) | [简体中文](2026-12-10-daemon-housekeeping-and-idle-eviction.zh-CN.md)
+
+**Status:** Implemented (Slice 3; orthogonal to PR #19834 / Slice 1)
+**Date:** 2026-12-10
+
+## 1. Problem Statement
+
+Long-running `qwen serve` daemons currently suffer from two independent resource-accumulation gaps:
+
+1. **Daily storage housekeeping never runs in daemon-only hosts.** `startBackgroundHousekeeping` in `packages/cli/src/services/housekeeping/scheduler.ts` cleans expired `file-history` backups, debug logs, subagent transcripts, OpenAI logs, and stale empty project directories, but it is only invoked from the interactive CLI startup path (`packages/cli/src/startup/startup-prefetch.ts`). A host running `qwen serve` without launching interactive TUI sessions accumulates those auxiliary artifacts indefinitely.
+2. **`maxSessions` hard-rejects at capacity even when idle zero-subscriber sessions occupy slots.** `packages/acp-bridge/src/session-control-plane.ts` enforces per-workspace `maxSessions` (default `32`) by throwing `SessionLimitExceededError` (mapped to HTTP `503 session_limit_exceeded`) as soon as `byId.size + inFlightSpawns.size + inFlightRestores.size + abandonedNewSessionSettlements.size >= maxSessions`. Idle sessions with zero SSE/event-stream subscribers and no active prompts or background tasks remain resident until the 30-minute idle reaper (`DEFAULT_SESSION_IDLE_TIMEOUT_MS`) runs, needlessly blocking new session creation or historical session loads.
+
+## 2. Scope Boundaries and Orthogonality
+
+This slice delivers two orthogonal, self-contained improvements with zero file overlap against Slice 1 (PR #19834, which governs worktree retention, delta snapshots, and snapshot lifecycle pruning) and without touching `packages/core` or `packages/cli/src/serve/server.ts` (which sits at its TypeScript file-size ratchet ceiling of `5001` lines):
+
+- **In scope (Capability A):** A stoppable daemon housekeeping controller wired into `qwen serve` runtime lifecycle (`run-qwen-serve.ts` + `serveAppLifecycle`) that reuses existing housekeeping cleaners, `runThrottledOnce` cross-process locks/markers, and retention settings (`general.cleanupPeriodDays`, `model.openAILogRetentionDays`, `model.openAILoggingDir`).
+- **In scope (Capability B):** Pre-rejection LRU eviction of eligible idle zero-subscriber sessions in `packages/acp-bridge` before throwing `SessionLimitExceededError` on session creation, restore, and branch/side-task admission.
+- **Out of scope:** Worktree retention, snapshot pruning, archive-triggered worktree reclamation (Slice 1 / Slice 2), deleting user `.jsonl` main session transcripts, managed npm update GC, and disk-pressure HTTP endpoints.
+
+## 3. Capability A: Daemon Background Housekeeping
+
+### 3.1 Architecture
+
+A dedicated module `packages/cli/src/services/housekeeping/daemon-housekeeping.ts` exports `startDaemonHousekeeping` and `attachServeDaemonHousekeeping`.
+
+- **Single controller, single timer:** Each daemon instance owns at most one controller and one `.unref()` timer regardless of how many workspaces (`W`) are registered.
+- **Schedule:**
+  - First pass runs after `STARTUP_DELAY_CATCHUP_MS` (`60_000` ms) if any relevant throttle marker is missing or at least `CATCHUP_THRESHOLD_MS` (7 days) old; otherwise after `STARTUP_DELAY_MS` (`10 * 60_000` ms).
+  - Subsequent passes reschedule every `RECURRING_INTERVAL_MS` (24 hours) after the prior pass settles.
+  - All timers call `.unref()` so housekeeping never keeps a shutting-down process alive.
+- **Graceful shutdown (`stop(): Promise<void>`):**
+  - Idempotent; flips `stopped = true`, clears any armed timer, aborts an internal `AbortController`, and awaits both initial delay discovery and any in-flight pass.
+  - `cleanupOldFileHistoryBackups`, `cleanupOldDebugLogs`, `cleanupOldSubagentTranscripts`, and `cleanupOldOpenAILogs` honor `AbortSignal` between batches; aborted tasks return `false` to `runThrottledOnce` so the 24-hour throttle marker is not advanced prematurely.
+- **Lifecycle wiring:**
+  - `packages/cli/src/serve/run-qwen-serve.ts` dynamically imports `daemon-housekeeping.ts` inside `loadServeRuntimeModules()` (preserving the serve fast-path static import boundary verified by `fast-path.test.ts`).
+  - When `opts.profile !== 'hosted-harness'`, `attachServeDaemonHousekeeping` starts the controller, registers `serveAppLifecycle.addAppDrain(() => controller.stop())`, and stores `app.locals.stopDaemonHousekeeping` so `disposeRuntimeAppResources` also tears it down on post-creation startup failures.
+
+### 3.2 Deduplication, Retention Settings, and Safety Boundaries
+
+At each pass, the controller snapshots currently registered workspaces from `workspaceRegistry.list()` (so dynamically registered or removed workspaces are picked up automatically without spawning extra timers) and collects all live `sessionId`s across workspace bridges into `excludeSessionIds`:
+
+| Target               | Deduplication key                                                 | Retention setting scope                                                                                                                                                                            | Marker / lock sharing                                                                                                                   |
+| -------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `file-history`       | Global once per pass (`Storage.getGlobalQwenDir()`)               | User/system `general.cleanupPeriodDays` (default `30`; non-positive clamped to 1 h via `getCutoffDate`)                                                                                            | `.file-history-cleanup` (shared with interactive CLI)                                                                                   |
+| `debug` logs         | Unique resolved `sessionRuntimeBaseDir`                           | User/system `general.cleanupPeriodDays` (default `30`; non-positive clamped to 1 h)                                                                                                                | `getDebugLogsMarkerPath(qwenDir, debugDir)` (shared with interactive CLI)                                                               |
+| Empty project dirs   | Unique resolved `sessionRuntimeBaseDir`                           | User/system `general.cleanupPeriodDays` capped by `DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS`                                                                                                           | `getEmptyProjectsMarkerPath(qwenDir, projectsDir)` (shared with interactive CLI)                                                        |
+| Subagent transcripts | Unique `(runtimeBaseDir, projectDir)`                             | Per-workspace `general.cleanupPeriodDays` (`workspaceTrusted: ws.trusted`, `skipLoadEnvironment: true`)                                                                                            | `getSubagentMarkerPath(qwenDir, projectDir)` (shared with interactive CLI)                                                              |
+| OpenAI logs          | Unique resolved `logDir` (keeps max `retentionDays` on collision) | Same `resolveOpenAILogCleanupTarget` rules as `scheduler.ts` (`model.openAILogRetentionDays`, default `14`, `workspaceTrusted: ws.trusted`, system/user guard for custom `model.openAILoggingDir`) | `getOpenAILogsMarkerPath(qwenDir, logDir)` (shared with interactive CLI and `startNonInteractiveOpenAILogHousekeeping` in ACP children) |
+
+Key safety invariants:
+
+- **Never deletes user `.jsonl` main session transcripts:** Only auxiliary directories (`file-history`, `debug`, `subagents`, OpenAI logs) and empty project directories verified empty of chats by `cleanupEmptyProjectDirs` are cleaned.
+- **No conflict with `startNonInteractiveOpenAILogHousekeeping`:** Because daemon OpenAI log sweeps use the exact same `runThrottledOnce` marker and `.lock` path (`getOpenAILogsMarkerPath`), an ACP child process and the daemon never sweep the same directory simultaneously or twice within 24 hours.
+- **Untrusted workspace isolation:** All `loadSettings` calls pass `skipLoadEnvironment: true`; global/runtime-base tasks always load with `workspaceTrusted: false`, and custom `openAILoggingDir` preserves the existing workspace-retention-override guard.
+- **Live session & registered workspace protection:** Live `sessionId`s are excluded from file-history, debug log, and subagent sweeps (while expired `PSEUDO_DEBUG_SESSION_STEMS` debug logs are included in the debug-log stem predicate just as in `scheduler.ts`); all registered workspaces' `projectDir` and `workspaceCwd` are passed to `cleanupEmptyProjectDirs` as exclusions.
+- **Context hygiene:** Each pass runs inside `sessionIdContext.exit(...)` so housekeeping diagnostics never bleed into any session's log context.
+
+## 4. Capability B: `maxSessions` Idle LRU Eviction
+
+### 4.1 Eligibility Contract
+
+A new helper module `packages/acp-bridge/src/idle-session-eviction.ts` encapsulates candidate selection and serialized capacity eviction so `packages/acp-bridge/src/session-control-plane.ts` stays within its `18396`-line ratchet ceiling.
+
+Before throwing `SessionLimitExceededError`, the bridge searches live sessions in `byId` for an eviction candidate. A session is eligible **only if every condition below holds**:
+
+1. Not excluded (`excludeSessionId`, e.g., the source/parent session of `branchSession` or `createSideTaskSession`) and not already tried in the current admission pass.
+2. Passes `entryIsAutoCloseCandidate(entry, { allowChannelSubscribers: false })`, which verifies:
+   - Still registered in `byId` and not closing / already authorizing close (`!closing && !activeWorkCloseInFlight`);
+   - `!entryHasLocalWork(entry)` (no `mcpAppCalls`, `pendingPromptCount === 0`, `pendingAgentNotificationCount === 0`, `sideRequestCount === 0`, `!backgroundTurn`);
+   - Not pending restore;
+   - Negotiated child active-work hold categories are complete;
+   - **Zero active SSE/event-stream subscribers (`entry.events.subscriberCount === 0`)**;
+   - No active-work retry backoff or `sessionPromptSettledCloseGraceMs` hold;
+   - Child does not report any fresh held work (`!childReportsHeldWork(entry)`).
+3. Additional explicit local-state guards:
+   - `!entry.promptActive`, `!entry.goalTurnActive`, and `entry.hasRunningBackgroundTasks !== true`;
+   - `entry.pendingPermissionIds.size === 0` and `entry.pendingInteractions.size === 0`;
+   - `entry.midTurnMessageQueue.length === 0`;
+   - `!entry.attachments.hasRetirementHold()` and `!retiringSessions.has(entry.sessionId)`.
+4. **Minimum idle grace window (`effectiveMinIdleMs`):**
+   - `lastActiveAt = max(entry.sessionLastSeenAt ?? Date.parse(entry.createdAt), entry.lastSubscriberLeftAt ?? 0, entry.lastTurnEndedAtMs ?? 0)` (unparseable `createdAt` fails closed and is never evicted).
+   - `now - lastActiveAt >= effectiveMinIdleMs`, where `DEFAULT_IDLE_EVICTION_MIN_IDLE_MS = 60_000` ms (2× Web Shell's 30 s heartbeat interval), capped to `sessionIdleTimeoutMs` when `0 < sessionIdleTimeoutMs < 60_000`.
+   - **Rationale:** Freshly created sessions have `subscriberCount === 0` between `POST /session` and `GET /session/:id/events`, and mobile clients can experience brief SSE reconnects. A 60 s minimum idle age protects newly-spawned and recently-disconnected sessions, preserves the `#4175` rapid-spawn amplification backpressure guard, and still reclaims truly idle sessions 29 minutes ahead of the 30-minute idle reaper.
+
+### 4.2 LRU Selection and Child Confirmation
+
+- Eligible candidates are ordered by smallest `lastActiveAt` first (LRU: least recently active first), with deterministic tie-breakers on `createdAt` then `sessionId`.
+- The bridge attempts to close the oldest eligible candidate via `closeIfChildUnheld(candidate, { trigger: 'max_sessions_eviction', closeReason: 'max_sessions_eviction', allowCondemnedOwnerClose: true })`:
+  - Reuses the exact child close-gate verification (`_qwencode/session_close` with `closeIfUnheld: true`) used by the idle reaper, so any background shell, subagent, cron, or goal work running inside the child atomically refuses eviction instead of being killed.
+  - Preserves the on-disk `.jsonl` transcript (closes the in-memory live session only; the session remains restorable via `loadSession`/`resumeSession`).
+  - If the chosen candidate refuses eviction (e.g., child reports held background work) or fails to close, it is recorded in `attemptedIds` and the controller tries the next oldest eligible candidate.
+  - Once one session closes and capacity drops below `maxSessions`, eviction stops immediately (at most 1 live session evicted per admission slot). If no candidate can free a slot, `SessionLimitExceededError(maxSessions)` is thrown as before.
+
+### 4.3 Concurrency & Admission Consistency
+
+All three `maxSessions` admission points (`restoreSession`, `spawnOrAttach`, `branchSession`/`createSideTaskSession`) share `createCapacityEvictionController`:
+
+- **Zero-await fast path under cap:** When `queueDepth === 0 && usedSlots < maxSessions`, `tryReserveSlotSync()` reserves a slot synchronously with zero `await`s, preserving same-tick coalescing semantics for normal traffic.
+- **Serialized at-cap eviction with slot reservations:** `usedSlots` includes `capacityEviction.reservedSlots`. While an eviction is queued or in progress (`queueDepth > 0`), new callers enter the serialized queue instead of racing past `byId.delete` mid-close.
+- **Coalescing without double eviction:** For `restoreSession` and `spawnOrAttach`, the eviction mutex stays held through the synchronous registration of `inFlightRestores` / `inFlightSpawns` and is released immediately in `finally`. Queued waiters re-check `shouldBypass()` (existing `byId`, `inFlightRestores`, `inFlightSpawns`, or `inFlightSessionIdReservations`) before evicting, so concurrent restores for the same `sessionId` or concurrent `single`-scope spawns coalesce without evicting a second session.
+- **Branch/side-task reservation handoff:** `branchSession` / `createSideTaskSession` excludes its source `sessionId`, releases the eviction mutex before its async `extMethod` call while holding its reserved slot (`pendingReservations`), and hands that reservation directly into `restoreSession` (or releases it on error/`persistOnly`) so no concurrent caller can steal the freed slot.
+
+## 5. Constraints, Risks, and Mitigations
+
+| Risk                                                                                         | Mitigation                                                                                                                                                           |
+| -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Evicting a freshly created session before SSE connects, or breaking rapid-burst backpressure | 60 s minimum idle grace (`DEFAULT_IDLE_EVICTION_MIN_IDLE_MS`) plus `lastSubscriberLeftAt` tracking on `EventBus` last-subscriber disconnect                          |
+| Killing an ACP child with silent background tasks                                            | Reuses `closeIfChildUnheld` (`confirmChildUnheld`), failing closed when child reports holds or cannot confirm                                                        |
+| Concurrent `spawnOrAttach`/`loadSession` exceeding `maxSessions` during async eviction       | Serialized eviction mutex + `reservedSlots` counted in `usedSlots` + `finally` release on every error path                                                           |
+| Serve fast-path regression from static imports                                               | `daemon-housekeeping.ts` loaded dynamically inside `loadServeRuntimeModules()`                                                                                       |
+| TypeScript file-size ratchet violation on `server.ts` / `session-control-plane.ts`           | Zero edits to `server.ts`; new logic isolated in `daemon-housekeeping.ts` and `idle-session-eviction.ts`; `session-control-plane.ts` stays at or below `18396` lines |
+| Conflict with Slice 1 PR #19834                                                              | Strict zero file overlap with all 16 files in PR #19834                                                                                                              |
+
+## 6. Validation Plan and Acceptance Criteria
+
+### Validation Plan
+
+1. **Capability A unit tests (`packages/cli/src/services/housekeeping/daemon-housekeeping.test.ts`):**
+   - Delayed first pass (60 s catch-up vs 10 min normal), 24 h recurring schedule, and `.unref()` timers.
+   - Graceful `stop()` before first pass, during an active pass (`AbortSignal` stops batches and prevents premature marker advancement), and idempotent double `stop()`.
+   - Multi-workspace deduplication across shared and distinct `runtimeBaseDir`s, active session exclusion, preservation of user `.jsonl` transcripts, untrusted workspace setting isolation, `cleanupPeriodDays` cutoff handling (default 30 days and 1-hour floor for `0`), cross-process marker/lock sharing with `startNonInteractiveOpenAILogHousekeeping`, and `attachServeDaemonHousekeeping` lifecycle wiring.
+2. **Capability B unit & bridge tests (`packages/acp-bridge/src/idle-session-eviction.test.ts`):**
+   - Pure LRU ordering (`createdAt`, `sessionLastSeenAt`, `lastSubscriberLeftAt`, `lastTurnEndedAtMs`) and minimum idle grace enforcement.
+   - Real `createAcpSessionBridge` tests verifying eviction on `spawnOrAttach`, `loadSession`/`resumeSession`, and `branchSession`/`createSideTaskSession` (excluding source session).
+   - Non-eviction guards: active SSE subscribers, active/queued prompts, goal/background turns, pending permissions/interactions, child-reported background holds (`confirmChildUnheld` fallback to next candidate or 503), and full-busy 503 preservation.
+   - Disk transcript preservation (evicted session restorable) and concurrent burst / coalescing / shutdown / total-session-limit race tests confirming live + in-flight count never exceeds `maxSessions`.
+3. **Regression & static gates:**
+   - Existing housekeeping (`cleanup.test.ts`, `scheduler.test.ts`, `non-interactive-scheduler.test.ts`), serve (`fast-path.test.ts`, `process-env-guard.test.ts`, `run-qwen-serve.test.ts`), and acp-bridge (`bridge.test.ts`, `execution-engines.test.ts`) suites.
+   - Full `npm run build`, `npm run typecheck`, ESLint, Prettier, and `node scripts/ts-file-size-ratchet.mjs`.
+
+### Acceptance Criteria
+
+- `qwen serve` runs daily background housekeeping via a single `.unref()` timer per daemon, cleanly drained on shutdown, without deleting `.jsonl` main session transcripts or conflicting with ACP child OpenAI log housekeeping.
+- At `maxSessions`, creating, loading, or branching a session first evicts at most one LRU eligible idle zero-subscriber session (respecting all local and child active-work holds) and otherwise throws `SessionLimitExceededError` (HTTP 503) without ever exceeding `maxSessions` under concurrency.
+- Zero file conflicts with PR #19834, zero TS file-size ratchet regressions, and all targeted + build/typecheck/lint checks green.

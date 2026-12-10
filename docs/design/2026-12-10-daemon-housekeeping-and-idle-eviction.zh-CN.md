@@ -1,0 +1,138 @@
+# Daemon 后台定时清理与 `maxSessions` 空闲会话 LRU 驱逐
+
+[English](2026-12-10-daemon-housekeeping-and-idle-eviction.md) | [简体中文](2026-12-10-daemon-housekeeping-and-idle-eviction.zh-CN.md)
+
+**状态：** 已实现（切片 3；与 PR #19834 / 切片 1 完全正交）
+**日期：** 2026-12-10
+
+## 1. 问题陈述
+
+长驻运行的 `qwen serve` Daemon 目前存在两处相互独立的资源累积缺口：
+
+1. **纯 Daemon 宿主机从未执行每日存储清理。** `packages/cli/src/services/housekeeping/scheduler.ts` 中的 `startBackgroundHousekeeping` 负责清理过期的 `file-history` 备份、debug 日志、subagent 转录、OpenAI 日志及过期空项目目录，但该入口目前仅在交互式 CLI 启动路径（`packages/cli/src/startup/startup-prefetch.ts`）中调用。只运行 `qwen serve`、不启动交互式 TUI 会话的宿主机，这些附属产物会持续累积。
+2. **`maxSessions` 触顶时即便存在零订阅空闲会话也会直接硬拒绝。** `packages/acp-bridge/src/session-control-plane.ts` 在 `byId.size + inFlightSpawns.size + inFlightRestores.size + abandonedNewSessionSettlements.size >= maxSessions`（默认 `32`）时直接抛出 `SessionLimitExceededError`（映射为 HTTP `503 session_limit_exceeded`）。即使内存里躺着已经完全空闲、零 SSE/事件流订阅且无进行中 prompt 或后台任务的旧会话，也只能干等 30 分钟空闲回收器（`DEFAULT_SESSION_IDLE_TIMEOUT_MS`），导致新建或加载历史会话被不必要地拒绝。
+
+## 2. 范围边界与正交性
+
+本切片交付两项相互正交、职责清晰的改进，与切片 1（PR #19834，负责 worktree 保留、增量快照与快照生命周期回收）保持**零文件重叠**，且不修改 `packages/core` 及卡在 TS 行数棘轮上限（`5001` 行）的 `packages/cli/src/serve/server.ts`：
+
+- **范围内（能力 A）：** 新增可启停的 Daemon housekeeping 控制器并接入 `qwen serve` 运行时生命周期（`run-qwen-serve.ts` + `serveAppLifecycle`），直接复用既有清理器、`runThrottledOnce` 跨进程锁/标记文件以及 `general.cleanupPeriodDays` / `model.openAILogRetentionDays` / `model.openAILoggingDir` 配置。
+- **范围内（能力 B）：** 在 `packages/acp-bridge` 抛出 `SessionLimitExceededError` 之前，按 LRU（最久未活跃优先）查找并安全关闭至多 1 条合格的零订阅空闲会话，覆盖会话新建、恢复及分支/侧任务创建三条准入路径。
+- **范围外：** worktree 保留策略、快照修剪、归档触发 worktree 回收（切片 1 / 切片 2）、自动删除用户 `.jsonl` 主会话记录、托管 npm 更新版本 GC 以及磁盘水位 HTTP 管理端点。
+
+## 3. 能力 A：Daemon 后台定时清理
+
+### 3.1 架构设计
+
+新增独立模块 `packages/cli/src/services/housekeeping/daemon-housekeeping.ts`，导出 `startDaemonHousekeeping` 与 `attachServeDaemonHousekeeping`。
+
+- **单控制器、单定时器：** 无论 Daemon 注册了多少个工作区（`W`），整个 Daemon 进程仅维护 1 个控制器与 1 个 `.unref()` 定时器，不出现 `W` 倍重复定时器。
+- **调度节奏：**
+  - 首轮延迟：若任意相关节流标记缺失或已超过 `CATCHUP_THRESHOLD_MS`（7 天），则按 `STARTUP_DELAY_CATCHUP_MS`（`60_000` ms）执行 catch-up；否则按 `STARTUP_DELAY_MS`（`10 * 60_000` ms）延迟执行。
+  - 周期调度：每轮结束后按 `RECURRING_INTERVAL_MS`（24 小时）重新排程。
+  - 所有定时器均调用 `.unref()`，绝不阻止进程正常退出。
+- **优雅停止（`stop(): Promise<void>`）：**
+  - 幂等可重入；将 `stopped = true`、清除已武装的定时器、触发内部 `AbortController.abort()`，并等待首轮延迟探测及正在运行的 pass 完整排空。
+  - `cleanupOldFileHistoryBackups`、`cleanupOldDebugLogs`、`cleanupOldSubagentTranscripts` 与 `cleanupOldOpenAILogs` 在批次间检查 `AbortSignal`；被中止的任务向 `runThrottledOnce` 返回 `false`，避免在未完成清扫时提前写入 24 小时节流标记。
+- **生命周期挂载：**
+  - `packages/cli/src/serve/run-qwen-serve.ts` 在 `loadServeRuntimeModules()` 中通过动态 `import()` 加载 `daemon-housekeeping.ts`（守住 `fast-path.test.ts` 验证的 serve fast-path 静态导入边界）。
+  - 在 `opts.profile !== 'hosted-harness'` 时调用 `attachServeDaemonHousekeeping` 启动控制器、向 `serveAppLifecycle.addAppDrain(() => controller.stop())` 注册优雅停止钩子，并把 `stopDaemonHousekeeping` 挂到 `app.locals`，确保创建 app 后启动失败走 `disposeRuntimeAppResources` 时也能立即停机零泄漏。
+
+### 3.2 多工作区去重、配置作用域与安全边界
+
+每轮执行时惰性快照 `workspaceRegistry.list()` 当前注册的工作区（自动感知动态增删工作区，无需新增定时器），并汇总所有工作区 bridge 的活跃 `sessionId` 到 `excludeSessionIds`：
+
+| 清理目标       | 去重维度                                              | 保留期配置作用域                                                                                                                                                                                    | 标记/锁文件共享                                                                                                          |
+| -------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `file-history` | 全局每轮一次（`Storage.getGlobalQwenDir()`）          | 用户/系统 `general.cleanupPeriodDays`（默认 `30`；非正数经 `getCutoffDate` 钳位为 1 小时）                                                                                                          | `.file-history-cleanup`（与交互式 CLI 共用）                                                                             |
+| `debug` 日志   | 去重后的规范 `sessionRuntimeBaseDir`                  | 用户/系统 `general.cleanupPeriodDays`（默认 `30`；非正数钳位为 1 小时）                                                                                                                             | `getDebugLogsMarkerPath(qwenDir, debugDir)`（与交互式 CLI 共用）                                                         |
+| 空项目目录     | 去重后的规范 `sessionRuntimeBaseDir`                  | 用户/系统 `general.cleanupPeriodDays`，并受 `DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS` 约束                                                                                                             | `getEmptyProjectsMarkerPath(qwenDir, projectsDir)`（与交互式 CLI 共用）                                                  |
+| Subagent 转录  | 去重后的 `(runtimeBaseDir, projectDir)`               | 按工作区解析 `general.cleanupPeriodDays`（`workspaceTrusted: ws.trusted`、`skipLoadEnvironment: true`）                                                                                             | `getSubagentMarkerPath(qwenDir, projectDir)`（与交互式 CLI 共用）                                                        |
+| OpenAI 日志    | 去重后的规范 `logDir`（冲突时取最大 `retentionDays`） | 复用 `scheduler.ts` 同源 `resolveOpenAILogCleanupTarget` 规则（`model.openAILogRetentionDays` 默认 `14`，`workspaceTrusted: ws.trusted`，自定义 `model.openAILoggingDir` 保留防工作区越权缩短守卫） | `getOpenAILogsMarkerPath(qwenDir, logDir)`（与交互式 CLI 及 ACP 子进程 `startNonInteractiveOpenAILogHousekeeping` 共用） |
+
+核心安全不变量：
+
+- **绝不删除用户 `.jsonl` 主会话记录：** 仅清理附属目录（`file-history`、`debug`、`subagents`、OpenAI 日志）以及经 `cleanupEmptyProjectDirs` 校验无会话记录的过期空项目目录。
+- **不与 `startNonInteractiveOpenAILogHousekeeping` 冲突或重复清扫：** Daemon OpenAI 日志清理使用与 ACP 子进程完全一致的 `runThrottledOnce` 标记及 `.lock` 文件（`getOpenAILogsMarkerPath`），24 小时内同一目录只会清扫一次且跨进程互斥。
+- **非受信任工作区隔离：** 所有 `loadSettings` 均携带 `skipLoadEnvironment: true`；全局与 runtime-base 级清理固定以 `workspaceTrusted: false` 读取保留期；自定义 `openAILoggingDir` 保留既有防越权缩短保留期守卫。
+- **活跃会话与已注册工作区保护：** 全部在线 `sessionId` 均排除在 `file-history` / `debug` / `subagents` 清扫之外（同时与 `scheduler.ts` 一致，将过期的 `PSEUDO_DEBUG_SESSION_STEMS` 纳入 debug 日志清理校验集合）；所有已注册工作区的 `projectDir` 与 `workspaceCwd` 均传入 `cleanupEmptyProjectDirs` 排除列表。
+- **日志上下文隔离：** 每轮在 `sessionIdContext.exit(...)` 中运行，避免清理日志串入任何用户会话上下文。
+
+## 4. 能力 B：`maxSessions` 空闲会话 LRU 驱逐
+
+### 4.1 候选资格契约
+
+新增独立辅助模块 `packages/acp-bridge/src/idle-session-eviction.ts` 封装候选筛选与串行化容量驱逐控制器，确保 `packages/acp-bridge/src/session-control-plane.ts` 不超过 `18396` 行棘轮上限。
+
+在抛出 `SessionLimitExceededError` 之前，bridge 在 `byId` 活跃会话中查找可驱逐候选。会话**必须同时满足以下全部条件**才具备资格：
+
+1. 不在排除集合中（`excludeSessionId`，例如 `branchSession` / `createSideTaskSession` 的源/父会话），且未在本轮准入中尝试过。
+2. 通过 `entryIsAutoCloseCandidate(entry, { allowChannelSubscribers: false })`，校验：
+   - 仍在 `byId` 中且未处于关闭或关闭确认中（`!closing && !activeWorkCloseInFlight`）；
+   - `!entryHasLocalWork(entry)`（无 `mcpAppCalls`、`pendingPromptCount === 0`、`pendingAgentNotificationCount === 0`、`sideRequestCount === 0`、`!backgroundTurn`）；
+   - 不在 pending restore 中；
+   - 子进程协商的 active-work hold 类别完整；
+   - **零活跃 SSE/事件流订阅（`entry.events.subscriberCount === 0`）**；
+   - 不在 active-work 重试退避期或 `sessionPromptSettledCloseGraceMs` 宽限窗内；
+   - 子进程未上报有效活跃 hold（`!childReportsHeldWork(entry)`）。
+3. 显式本地状态守卫：
+   - `!entry.promptActive`、`!entry.goalTurnActive` 且 `entry.hasRunningBackgroundTasks !== true`；
+   - `entry.pendingPermissionIds.size === 0` 且 `entry.pendingInteractions.size === 0`；
+   - `entry.midTurnMessageQueue.length === 0`；
+   - `!entry.attachments.hasRetirementHold()` 且 `!retiringSessions.has(entry.sessionId)`。
+4. **最小空闲宽限窗（`effectiveMinIdleMs`）：**
+   - `lastActiveAt = max(entry.sessionLastSeenAt ?? Date.parse(entry.createdAt), entry.lastSubscriberLeftAt ?? 0, entry.lastTurnEndedAtMs ?? 0)`（若 `createdAt` 无法解析则 fail-closed 绝不驱逐）。
+   - `now - lastActiveAt >= effectiveMinIdleMs`，其中 `DEFAULT_IDLE_EVICTION_MIN_IDLE_MS = 60_000` ms（Web Shell 30 秒心跳间隔的 2 倍）；当 `0 < sessionIdleTimeoutMs < 60_000` 时取 `sessionIdleTimeoutMs`。
+   - **取舍依据：** 刚创建/加载的会话在 `POST /session` 与 `GET /session/:id/events` 之间天然有短暂 `subscriberCount === 0` 窗口，移动端重连也会出现瞬断。60 秒最小空闲门槛既能保护刚创建与刚断线的会话、守住 `#4175` 突发创建回压防线，又能在 30 分钟空闲回收器之前 29 分钟及时释放闲置槽位。
+
+### 4.2 LRU 选择与子进程后台任务原子校验
+
+- 合格候选按 `lastActiveAt` 升序排列（最久未活跃优先），相同时按 `createdAt`、`sessionId` 确定性决胜。
+- 选中最旧候选后调用 `closeIfChildUnheld(candidate, { trigger: 'max_sessions_eviction', closeReason: 'max_sessions_eviction', allowCondemnedOwnerClose: true })`：
+  - 完全复用 idle reaper 的子进程关闭门控契约（`_qwencode/session_close` 携带 `closeIfUnheld: true`），若子进程存在运行中的后台 shell、subagent、cron 或 goal 任务，子进程原子拒绝关闭，绝不误杀运行中任务。
+  - 仅关闭内存活跃会话，**保留磁盘 `.jsonl` 转录**，后续可随时通过 `loadSession` / `resumeSession` 恢复。
+  - 若首条候选因存在子进程后台任务拒绝关闭或关闭失败，将其加入 `attemptedIds` 并顺延尝试下一条最旧合格候选。
+  - 一旦有 1 条会话关闭且占用槽位降到 `maxSessions` 以下即立即停止（每次准入至多关闭 1 条）；若无合格候选可释放槽位，仍按原契约抛出 `SessionLimitExceededError(maxSessions)`（HTTP 503）。
+
+### 4.3 并发控制与准入计数一致性
+
+三条 `maxSessions` 准入路径（`restoreSession`、`spawnOrAttach`、`branchSession`/`createSideTaskSession`）共用 `createCapacityEvictionController`：
+
+- **未满额零 `await` 同步快路径：** 当 `queueDepth === 0 && usedSlots < maxSessions` 时，`tryReserveSlotSync()` 同步预留槽位，零 `await` 开销，完整保留正常流量的同 tick 合并语义。
+- **触顶串行化驱逐 + 槽位预留：** `usedSlots` 计入 `capacityEviction.reservedSlots`。一旦存在排队或进行中的驱逐（`queueDepth > 0`），新到达请求进入串行队列，避免在关闭中途 `byId.delete` 刚执行完时插队突破上限。
+- **并发合并免重复驱逐：** `restoreSession` 与 `spawnOrAttach` 将驱逐互斥锁保持到同步注册 `inFlightRestores` / `inFlightSpawns` 之后的 `finally` 才释放；排队等待者唤醒后先复查 `shouldBypass()`（命中已有 `byId`、`inFlightRestores`、`inFlightSpawns` 或 `inFlightSessionIdReservations`），因此同 `sessionId` 并发恢复或 `single` 作用域并发新建会自动合并，不会多驱逐第二条空闲会话。
+- **分支/侧任务预留交接：** `branchSession` / `createSideTaskSession` 排除源 `sessionId`，在异步 `extMethod` 前释放互斥锁同时保持槽位预留（`pendingReservations`），随后把预留句柄直接交接给 `restoreSession`（或在异常/`persistOnly` 时释放），避免并发请求抢占已腾出的槽位。
+
+## 5. 约束、风险与缓解措施
+
+| 风险                                                   | 缓解措施                                                                                                                                 |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 刚创建会话在连上 SSE 前被误逐，或突发创建绕过 503 回压 | 60 秒最小空闲宽限（`DEFAULT_IDLE_EVICTION_MIN_IDLE_MS`）+ 监听 `EventBus` 末订阅离开时间戳 `lastSubscriberLeftAt`                        |
+| 误杀带有静默后台任务的 ACP 子进程                      | 复用 `closeIfChildUnheld`（`confirmChildUnheld`），子进程报 hold 或无法确认时 fail-closed 保留                                           |
+| 并发新建/加载在异步驱逐期间突破 `maxSessions`          | 串行化驱逐互斥锁 + `reservedSlots` 计入 `usedSlots` + 全错误路径 `finally` 释放                                                          |
+| 静态导入污染 `qwen serve` fast-path                    | 在 `loadServeRuntimeModules()` 中动态导入 `daemon-housekeeping.ts`                                                                       |
+| 触碰 `server.ts` / `session-control-plane.ts` 行数棘轮 | 零修改 `server.ts`；新逻辑独立落于 `daemon-housekeeping.ts` 与 `idle-session-eviction.ts`；`session-control-plane.ts` 保持 `<= 18396` 行 |
+| 与切片 1 PR #19834 产生合并冲突                        | 与 PR #19834 的 16 个文件严格零重叠                                                                                                      |
+
+## 6. 验证计划与验收标准
+
+### 验证计划
+
+1. **能力 A 单元测试（`packages/cli/src/services/housekeeping/daemon-housekeeping.test.ts`）：**
+   - 首轮延迟（60 秒 catch-up vs 10 分钟常规）、24 小时周期调度及定时器 `.unref()`。
+   - 优雅停止 `stop()`：首轮触发前取消、pass 执行中通过 `AbortSignal` 立即中断且不提前写标记、以及幂等重复调用。
+   - 多工作区按 `runtimeBaseDir` 去重（共享与独立目录）、排除在线会话、保留用户 `.jsonl` 主转录、非受信任工作区配置隔离、`cleanupPeriodDays` 保留期截断（默认 30 天及 `0` 钳位 1 小时）、与 `startNonInteractiveOpenAILogHousekeeping` 共享标记/锁免重复清扫，以及 `attachServeDaemonHousekeeping` 生命周期接入。
+2. **能力 B 单元测试与 bridge 集成测试（`packages/acp-bridge/src/idle-session-eviction.test.ts`）：**
+   - 纯 LRU 排序（`createdAt`、`sessionLastSeenAt`、`lastSubscriberLeftAt`、`lastTurnEndedAtMs`）及最小空闲宽限校验。
+   - 基于真实 `createAcpSessionBridge` 验证 `spawnOrAttach`、`loadSession`/`resumeSession` 与 `branchSession`/`createSideTaskSession`（不驱逐源会话）的触顶驱逐。
+   - 保护守卫：活跃 SSE 订阅、活跃/排队 prompt、goal/后台 turn、挂起权限/交互、子进程上报后台 hold（`confirmChildUnheld` 顺延下一候选或返回 503）以及全忙仍抛 `SessionLimitExceededError`。
+   - 保留磁盘转录（被逐会话可重新加载）及高并发创建/同 ID 恢复合并/关闭竞态/总会话上限回滚压测，断言在线 + in-flight 计数始终不突破 `maxSessions`。
+3. **回归与静态门禁：**
+   - 运行既有 housekeeping（`cleanup.test.ts`、`scheduler.test.ts`、`non-interactive-scheduler.test.ts`）、serve（`fast-path.test.ts`、`process-env-guard.test.ts`、`run-qwen-serve.test.ts`）与 acp-bridge（`bridge.test.ts`、`execution-engines.test.ts`）套件。
+   - 运行 `npm run build`、`npm run typecheck`、ESLint、Prettier 及 `node scripts/ts-file-size-ratchet.mjs`。
+
+### 验收标准
+
+- `qwen serve` 通过单进程单 `.unref()` 定时器按日运行后台 housekeeping，关机时优雅排空零泄漏，不删用户 `.jsonl` 主会话记录，且不与 ACP 子进程 OpenAI 日志清理冲突。
+- `maxSessions` 触顶前先按 LRU 安全关闭至多 1 条合格的零订阅空闲会话（尊重全部本地与子进程后台工作守卫），无法腾出槽位时仍按原契约抛出 `SessionLimitExceededError`（HTTP 503），且并发下永不突破 `maxSessions`。
+- 与 PR #19834 零文件冲突、TS 行数棘轮零新增违规、所有目标单测与构建/类型/静态检查全绿。

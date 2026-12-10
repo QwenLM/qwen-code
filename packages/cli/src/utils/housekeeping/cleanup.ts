@@ -31,6 +31,7 @@ export interface CleanupOptions {
   cutoffDate: Date;
   excludeSessionIds?: ReadonlySet<string>;
   removeEmptyRoot?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface SubagentCleanupOptions extends CleanupOptions {
@@ -46,6 +47,7 @@ export interface DebugLogCleanupOptions {
   cutoffDate: Date;
   excludeSessionIds?: ReadonlySet<string>;
   isValidSessionId: (value: string) => boolean;
+  signal?: AbortSignal;
 }
 
 export interface OpenAILogCleanupOptions {
@@ -83,6 +85,7 @@ async function sweepOldSessionDirs(
   opts: CleanupOptions,
 ): Promise<CleanupResult> {
   const result: CleanupResult = { removed: 0, errors: 0 };
+  if (opts.signal?.aborted) return result;
   const excludes = opts.excludeSessionIds ?? new Set<string>();
 
   let entries;
@@ -100,6 +103,7 @@ async function sweepOldSessionDirs(
 
   // Bounded concurrency: fd ulimit-safe for users with thousands of dirs.
   for (let i = 0; i < sessionDirs.length; i += SWEEP_CONCURRENCY) {
+    if (opts.signal?.aborted) break;
     const batch = sessionDirs.slice(i, i + SWEEP_CONCURRENCY);
     await Promise.all(
       batch.map(async (dir) => {
@@ -119,7 +123,7 @@ async function sweepOldSessionDirs(
 
   // Sweep empty roots only for Qwen-owned global storage. Project-local roots
   // such as <projectDir>/subagents/ should remain stable for file watchers.
-  if (opts.removeEmptyRoot !== false) {
+  if (opts.removeEmptyRoot !== false && !opts.signal?.aborted) {
     await rmdir(root).catch(() => {});
   }
   return result;
@@ -235,6 +239,7 @@ export async function cleanupOldDebugLogs(
   opts: DebugLogCleanupOptions,
 ): Promise<CleanupResult> {
   const result: CleanupResult = { removed: 0, errors: 0 };
+  if (opts.signal?.aborted) return result;
   const root = Storage.getGlobalDebugDir();
   const excludes = opts.excludeSessionIds ?? new Set<string>();
 
@@ -259,6 +264,7 @@ export async function cleanupOldDebugLogs(
   });
 
   for (let i = 0; i < logFiles.length; i += SWEEP_CONCURRENCY) {
+    if (opts.signal?.aborted) break;
     const batch = logFiles.slice(i, i + SWEEP_CONCURRENCY);
     await Promise.all(
       batch.map(async (filePath) => {

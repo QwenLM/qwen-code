@@ -126,12 +126,20 @@ import {
 } from './status.js';
 import { SessionStatsCache } from './session-stats-cache.js';
 import {
+  createCapacityEvictionController,
+  createIdleSessionReaper,
+  hasLocalIdleEvictionBlocker,
+  parseMaxSessions,
+  resolveEffectiveIdleEvictionMinIdleMs,
+  resolveIdleSessionTimingOptions,
+  type CapacityEvictionController,
+} from './idle-session-eviction.js';
+import {
   BranchWhilePromptActiveError,
   CdWhilePromptActiveError,
   SessionNotFoundError,
   RestoreInProgressError,
   InvalidSessionScopeError,
-  SessionLimitExceededError,
   PromptQueueFullError,
   WorkspaceMismatchError,
   InvalidClientIdError,
@@ -1121,6 +1129,7 @@ interface SessionEntry {
    * revocation policy. Undefined until the first heartbeat lands.
    */
   sessionLastSeenAt?: number;
+  lastSubscriberLeftAt?: number;
   /**
    * Per-`clientId` last heartbeat (Date.now() epoch ms). Only populated
    * when the heartbeat carried a trusted `X-Qwen-Client-Id`. Entries are
@@ -2541,12 +2550,6 @@ const DEFAULT_PERMISSION_TIMEOUT_MS = 0;
 // the limit being hit. Configurable via
 // `BridgeOptions.maxPendingPermissionsPerSession`.
 const DEFAULT_MAX_PENDING_PER_SESSION = 64;
-const DEFAULT_SESSION_REAP_INTERVAL_MS = 60_000;
-const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 30 * 60_000;
-/** Default grace period for the prompt-settled close deferral. 0 = disabled
- * (original behavior). Poll-based CLI callers opt in via BridgeOptions or the
- * `qwen serve --session-prompt-settled-close-grace-ms` flag. */
-const DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS = 0;
 
 /** Goal and workflow actions that start work rather than stop or record it. */
 const GOAL_ACTIONS_STARTING_WORK: ReadonlySet<string> = new Set([
@@ -2662,24 +2665,7 @@ export function createSessionControlPlane(
   //                    silently disabling the daemon's only resource
   //                    guard is fail-OPEN behavior — we'd rather fail
   //                    boot than serve unbounded.
-  let maxSessions: number;
-  if (opts.maxSessions === undefined) {
-    maxSessions = DEFAULT_MAX_SESSIONS;
-  } else if (Number.isNaN(opts.maxSessions)) {
-    throw new TypeError(
-      `Invalid maxSessions: NaN. Must be a number >= 0 ` +
-        `(0 / Infinity = unlimited).`,
-    );
-  } else if (opts.maxSessions < 0) {
-    throw new TypeError(
-      `Invalid maxSessions: ${opts.maxSessions}. Must be >= 0 ` +
-        `(0 / Infinity = unlimited).`,
-    );
-  } else if (opts.maxSessions === 0 || opts.maxSessions === Infinity) {
-    maxSessions = Infinity;
-  } else {
-    maxSessions = opts.maxSessions;
-  }
+  const maxSessions = parseMaxSessions(opts.maxSessions, DEFAULT_MAX_SESSIONS);
   /**
    * Why a channel refuses fresh sessions, if it does. A paired quarantine
    * outlives its flags — an overdue settlement can still clear, and the flags
@@ -2764,7 +2750,7 @@ export function createSessionControlPlane(
     }
   };
   const assertFreshSessionAdmissionOpen = (): void => {
-    // Paired quarantine is checked after selection so a healthy engine remains usable.
+    if (shuttingDown) throw new Error('AcpSessionBridge is shutting down');
     if (executionEngines) assertRuntimeNotStopping();
     else assertFreshSessionsAvailable(undefined);
   };
@@ -3068,19 +3054,11 @@ export function createSessionControlPlane(
     ServeWorkspaceMcpResourcesStatus
   >();
 
-  const sessionReapIntervalMs = resolvePositiveFiniteMs(
-    opts.sessionReapIntervalMs,
-    DEFAULT_SESSION_REAP_INTERVAL_MS,
-  );
-  const sessionIdleTimeoutMs = resolvePositiveFiniteMs(
-    opts.sessionIdleTimeoutMs,
-    DEFAULT_SESSION_IDLE_TIMEOUT_MS,
-  );
-  const sessionPromptSettledCloseGraceMs = resolvePositiveFiniteMs(
-    opts.sessionPromptSettledCloseGraceMs,
-    DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS,
-  );
-  let sessionReaper: ReturnType<typeof setInterval> | undefined;
+  const {
+    sessionReapIntervalMs,
+    sessionIdleTimeoutMs,
+    sessionPromptSettledCloseGraceMs,
+  } = resolveIdleSessionTimingOptions(opts);
 
   // Tracks the most recent "activity" event for idle-detection by
   // external schedulers. Updated on prompt start/end and session
@@ -3764,16 +3742,6 @@ export function createSessionControlPlane(
       entry.sessionLastSeenAt = Date.now();
       touchActivity(entry);
     }
-  }
-
-  function resolvePositiveFiniteMs(
-    raw: number | undefined,
-    fallback: number,
-  ): number {
-    if (raw === undefined) return fallback;
-    // Clamp to 2^31-1: Node.js treats setInterval delays larger than
-    // this as 1ms, which would cause a tight CPU-burning loop.
-    return raw > 0 && Number.isFinite(raw) ? Math.min(raw, 2_147_483_647) : 0;
   }
 
   function hasNoSessionWork(
@@ -4522,64 +4490,41 @@ export function createSessionControlPlane(
     );
   }
 
-  function startSessionReaper(): void {
-    if (sessionReapIntervalMs <= 0) return;
-    writeStderrLine(
-      `qwen serve: session reaper started ` +
-        `(interval ${sessionReapIntervalMs}ms, ` +
-        `idle threshold ${sessionIdleTimeoutMs}ms)`,
-    );
-    sessionReaper = setInterval(() => {
-      if (shuttingDown || runtimeStop) return;
-      const now = Date.now();
-      for (const [id, entry] of byId) {
-        if (sessionIdleTimeoutMs <= 0) break;
-        // Shared guards first (`pendingPromptCount` rather than `promptActive`,
-        // so queued prompts and the FIFO hand-off gap between two prompts also
-        // block the reap), then the reaper's own TTL policy on top.
-        if (
-          !entryIsAutoCloseCandidate(entry, {
-            allowChannelSubscribers: true,
-          })
-        ) {
-          continue;
-        }
-        // Note: clientIds.size is NOT checked here. Close-on-last-detach
-        // handles the normal path (client sends detach → immediate close).
-        // The reaper covers the crash path where detach was never sent —
-        // clientIds still > 0 but no SSE subscriber and no heartbeat for
-        // the configured TTL.
-        const lastActive =
-          entry.sessionLastSeenAt ?? Date.parse(entry.createdAt);
-        const idle = now - lastActive;
-        if (idle < sessionIdleTimeoutMs) continue;
-        writeStderrLine(
-          `qwen serve: reaping idle session ${JSON.stringify(id)} ` +
-            `(idle for ${Math.round(idle / 1000)}s, ` +
-            `threshold ${Math.round(sessionIdleTimeoutMs / 1000)}s)`,
-        );
-        // The TTL says the *client* stopped caring, which is not the same as
-        // the child having nothing left to run. Ask before destroying, on the
-        // same terms as every other automatic path: an idle-looking cache is
-        // never enough on its own.
-        void closeIfChildUnheld(entry, {
-          trigger: 'idle_timeout',
-          closeReason: 'idle_timeout',
-          allowCondemnedOwnerClose: true,
-        });
-      }
-    }, sessionReapIntervalMs);
-    sessionReaper.unref();
-  }
-
-  function stopSessionReaper(): void {
-    if (sessionReaper !== undefined) {
-      clearInterval(sessionReaper);
-      sessionReaper = undefined;
-    }
-  }
+  const closeUnheldForReason = (entry: SessionEntry, reason: string) =>
+    closeIfChildUnheld(entry, {
+      trigger: reason,
+      closeReason: reason,
+      allowCondemnedOwnerClose: true,
+    });
+  const sessionReaper = createIdleSessionReaper({
+    sessionReapIntervalMs,
+    sessionIdleTimeoutMs,
+    isStopped: () => shuttingDown || Boolean(runtimeStop),
+    getEntries: () => byId,
+    isAutoCloseCandidate: (entry) =>
+      entryIsAutoCloseCandidate(entry, { allowChannelSubscribers: true }),
+    onReap: (entry) => void closeUnheldForReason(entry, 'idle_timeout'),
+    writeLog: writeStderrLine,
+  });
 
   const byId = new Map<string, SessionEntry>();
+  const capacityEviction: CapacityEvictionController =
+    createCapacityEvictionController<SessionEntry>({
+      maxSessions,
+      getUsedSlots: () =>
+        byId.size +
+        inFlightSpawns.size +
+        inFlightRestores.size +
+        abandonedNewSessionSettlements.size +
+        capacityEviction.reservedSlots,
+      getCandidates: () => byId.values(),
+      isEligible: (entry) =>
+        entryIsAutoCloseCandidate(entry, { allowChannelSubscribers: false }) &&
+        !hasLocalIdleEvictionBlocker(entry, retiringSessions),
+      evictCandidate: (entry) =>
+        closeUnheldForReason(entry, 'max_sessions_eviction'),
+      minIdleMs: resolveEffectiveIdleEvictionMinIdleMs(sessionIdleTimeoutMs),
+    });
   const forwardRunningPromptCancel = async (
     entry: SessionEntry,
     pending: PendingPromptEntry,
@@ -7515,6 +7460,7 @@ export function createSessionControlPlane(
         if (shuttingDown) return;
         const entry = byId.get(sessionId);
         if (!entry || entry.events !== bus) return;
+        entry.lastSubscriberLeftAt = Date.now();
         if (isClosingOrAuthorizingClose(entry)) return;
         void maybeCloseIdleSession(entry, 'last_subscriber_disconnected');
         rearmPromptSettledClose(entry);
@@ -8894,6 +8840,7 @@ export function createSessionControlPlane(
     req: BridgeRestoreSessionRequest,
     options: {
       skipFreshSessionAdmission?: boolean;
+      capacityReservation?: () => void;
       suppressRestorePrompt?: boolean;
       deferRestorePrompt?: boolean;
       daemonOwnedStandaloneRestore?: boolean;
@@ -8934,6 +8881,7 @@ export function createSessionControlPlane(
     req: BridgeRestoreSessionRequest,
     options: {
       skipFreshSessionAdmission?: boolean;
+      capacityReservation?: () => void;
       suppressRestorePrompt?: boolean;
       deferRestorePrompt?: boolean;
       daemonOwnedStandaloneRestore?: boolean;
@@ -9293,32 +9241,50 @@ export function createSessionControlPlane(
       };
     }
 
-    assertFreshSessionAdmissionOpen();
-    if (
-      byId.size +
-        inFlightSpawns.size +
-        inFlightRestores.size +
-        abandonedNewSessionSettlements.size >=
-      maxSessions
-    ) {
-      throw new SessionLimitExceededError(maxSessions);
+    let releaseCapacity: () => void;
+    if (options.capacityReservation) {
+      releaseCapacity = options.capacityReservation;
+    } else {
+      assertFreshSessionAdmissionOpen();
+      const syncRelease = capacityEviction.tryReserveSlotSync();
+      if (syncRelease) {
+        releaseCapacity = syncRelease;
+      } else {
+        const acquired = await capacityEviction.acquireSlotWithEviction({
+          beforeCheck: assertFreshSessionAdmissionOpen,
+          shouldBypass: () =>
+            byId.has(req.sessionId) || inFlightRestores.has(req.sessionId),
+          holdMutexUntilRelease: true,
+        });
+        if (acquired.bypassed) {
+          return restoreSessionWithReplay(action, req, options);
+        }
+        releaseCapacity = acquired.release;
+      }
     }
 
-    const restoreEvents = createSessionEventBus(req.sessionId);
+    let restoreEvents: EventBus;
+    let admission: ReturnType<typeof reserveFreshSession> | undefined;
+    try {
+      restoreEvents = createSessionEventBus(req.sessionId);
+      admission =
+        options.skipFreshSessionAdmission === true
+          ? undefined
+          : reserveFreshSession({
+              operation: action,
+              workspaceCwd: workspaceKey,
+              sessionId: req.sessionId,
+            });
+    } catch (error) {
+      releaseCapacity();
+      throw error;
+    }
     let registeredEntry: SessionEntry | undefined;
     let ci: ChannelInfo | undefined;
     // Live counter shared with coalesced waiters (see InFlightRestore
     // doc comment). Mutated synchronously by the coalesce branch above
     // and read once by the IIFE when seeding `entry.attachCount`.
     const coalesceState = { count: 0 };
-    const admission =
-      options.skipFreshSessionAdmission === true
-        ? undefined
-        : reserveFreshSession({
-            operation: action,
-            workspaceCwd: workspaceKey,
-            sessionId: req.sessionId,
-          });
     let admissionReleased = false;
     const releaseAdmissionOnce = () => {
       if (admissionReleased) return;
@@ -10183,6 +10149,7 @@ export function createSessionControlPlane(
       lifecycle: restoreLifecycle,
       coalesceState,
     });
+    releaseCapacity();
     void settlementPromise.finally(() => {
       const current = inFlightRestores.get(req.sessionId);
       if (current?.settlementPromise === settlementPromise) {
@@ -10741,7 +10708,7 @@ export function createSessionControlPlane(
     return operation.promise;
   }
 
-  startSessionReaper();
+  sessionReaper.start();
 
   const rememberMidTurnId = (ring: string[], messageId: string) => {
     ring.push(messageId);
@@ -11688,19 +11655,28 @@ export function createSessionControlPlane(
           );
         }
       }
-      // Cap check: count both registered sessions and in-flight spawns
-      // (a fresh-spawn race that's about to register hasn't hit
-      // `byId` yet but should still count toward the limit). Attaches
-      // returned above bypass this — only NEW children are gated.
       assertFreshSessionAdmissionOpen();
-      if (
-        byId.size +
-          inFlightSpawns.size +
-          inFlightRestores.size +
-          abandonedNewSessionSettlements.size >=
-        maxSessions
-      ) {
-        throw new SessionLimitExceededError(maxSessions);
+      let releaseCapacity = capacityEviction.tryReserveSlotSync();
+      if (!releaseCapacity) {
+        const acquired = await capacityEviction.acquireSlotWithEviction({
+          beforeCheck: assertFreshSessionAdmissionOpen,
+          shouldBypass: () =>
+            (effectiveScope === 'single' &&
+              (defaultEntry !== undefined ||
+                inFlightSpawns.has(workspaceKey))) ||
+            (req.sessionId !== undefined &&
+              ((executionEngines !== undefined && byId.has(req.sessionId)) ||
+                inFlightRestores.has(req.sessionId) ||
+                inFlightSessionIdReservations.has(req.sessionId))),
+          holdMutexUntilRelease: true,
+        });
+        if (acquired.bypassed) {
+          if (trustedStandaloneSpawn) {
+            trustedStandaloneSpawnRequests.set(req, trustedStandaloneSpawn);
+          }
+          return bridgeApi.spawnOrAttach(req);
+        }
+        releaseCapacity = acquired.release;
       }
 
       const requestedSessionRegistrationOwner =
@@ -11746,6 +11722,7 @@ export function createSessionControlPlane(
         });
       } catch (error) {
         releaseRequestedSessionRegistration();
+        releaseCapacity();
         throw error;
       }
       let admissionReleased = false;
@@ -11815,6 +11792,7 @@ export function createSessionControlPlane(
           ? workspaceKey
           : `${workspaceKey}#${randomUUID()}`;
       inFlightSpawns.set(tracker, promise);
+      releaseCapacity();
       try {
         return await promise;
       } finally {
@@ -13218,41 +13196,56 @@ export function createSessionControlPlane(
       const branchResult = (
         concurrentSideTask ? Promise.resolve() : entry.promptQueue
       ).then(async () => {
-        const sourceCi = assertLivePromptEntry(sessionId, entry);
-        if (isClosingOrAuthorizingClose(entry)) {
-          throw new SessionNotFoundError(sessionId, 'The session is closing');
-        }
-        if ((entry.promptActive || entry.backgroundTurn) && !isSideTask) {
-          throw new BranchWhilePromptActiveError(sessionId);
-        }
-
-        assertFreshSessionsAvailable(sourceCi.harness.executionEngine);
-        let admission: ReturnType<typeof reserveFreshSession> | undefined;
+        const assertBranchReady = () => {
+          if (shuttingDown)
+            throw new Error('AcpSessionBridge is shutting down');
+          const ci = assertLivePromptEntry(sessionId, entry);
+          if (isClosingOrAuthorizingClose(entry)) {
+            throw new SessionNotFoundError(sessionId, 'The session is closing');
+          }
+          if ((entry.promptActive || entry.backgroundTurn) && !isSideTask) {
+            throw new BranchWhilePromptActiveError(sessionId);
+          }
+          assertFreshSessionsAvailable(ci.harness.executionEngine);
+          return ci;
+        };
+        let sourceCi = assertBranchReady();
+        let releaseBranchCapacity: (() => void) | undefined;
         if (restoreBranch || req.persistOnly) {
-          if (
-            byId.size +
-              inFlightSpawns.size +
-              inFlightRestores.size +
-              abandonedNewSessionSettlements.size >=
-            maxSessions
-          ) {
-            throw new SessionLimitExceededError(maxSessions);
+          releaseBranchCapacity =
+            capacityEviction.tryReserveSlotSync() ?? undefined;
+          if (!releaseBranchCapacity) {
+            const acquired = await capacityEviction.acquireSlotWithEviction({
+              excludeSessionId: sessionId,
+              beforeCheck: () => {
+                sourceCi = assertBranchReady();
+              },
+              holdMutexUntilRelease: false,
+            });
+            releaseBranchCapacity = acquired.release;
           }
         }
-        if (restoreBranch) {
-          admission = reserveFreshSession({
-            operation: 'branch',
-            workspaceCwd: boundWorkspace,
-            sourceSessionId: sessionId,
-          });
-        }
+        let admission: ReturnType<typeof reserveFreshSession> | undefined;
         let admissionReleased = false;
         const releaseAdmissionOnce = () => {
           if (admissionReleased || !admission) return;
           admissionReleased = true;
           releaseFreshSessionReservation(admission);
         };
-        harness.reserveRuntimeOperation(sourceCi.harness.executionEngine);
+        try {
+          if (restoreBranch) {
+            admission = reserveFreshSession({
+              operation: 'branch',
+              workspaceCwd: boundWorkspace,
+              sourceSessionId: sessionId,
+            });
+          }
+          harness.reserveRuntimeOperation(sourceCi.harness.executionEngine);
+        } catch (error) {
+          releaseBranchCapacity?.();
+          releaseAdmissionOnce();
+          throw error;
+        }
         try {
           // HAZARD: dispatch the source-session mutation on the entry's
           // OWN connection, not `ci.connection` (the current attach
@@ -13415,6 +13408,7 @@ export function createSessionControlPlane(
               },
               {
                 skipFreshSessionAdmission: true,
+                capacityReservation: releaseBranchCapacity,
                 expectedExecutionEngine: sourceCi.harness.executionEngine,
                 // A fork inherits the parent's dangling ask_user_question
                 // tail, but forks cannot run that tool — never fire a
@@ -13514,6 +13508,7 @@ export function createSessionControlPlane(
             ...(sourcePersisted !== undefined ? { sourcePersisted } : {}),
           };
         } finally {
+          releaseBranchCapacity?.();
           releaseAdmissionOnce();
           await harness.releaseRuntimeOperationReservation(
             'session branch',
@@ -18210,7 +18205,10 @@ export function createSessionControlPlane(
       }
       unregisterClient(entry, clientId);
       if (clientId !== undefined && !entry.clientIds.has(clientId)) {
-        entry.events.closeClientSubscribers(clientId);
+        const closed = entry.events.closeClientSubscribers(clientId);
+        if (closed > 0 && entry.events.subscriberCount === 0) {
+          entry.lastSubscriberLeftAt = Date.now();
+        }
       }
       // Last registered client left. Whether that means close, kill, or
       // nothing at all lives in one place now: a pending prompt (active OR
@@ -18239,7 +18237,7 @@ export function createSessionControlPlane(
       // `channel.exited` hasn't fired yet.
       shuttingDown = true;
       harness.cancelIdleTimer();
-      stopSessionReaper();
+      sessionReaper.stop();
       const channels = Array.from(harness.values());
       const entries = Array.from(byId.values());
       defaultEntry = undefined;
@@ -18272,7 +18270,7 @@ export function createSessionControlPlane(
         shuttingDown = true;
         unregisterJournalGrowthSessionLimits?.();
         harness.cancelIdleTimer();
-        stopSessionReaper();
+        sessionReaper.stop();
         const entries = Array.from(byId.values());
         // Snapshot every alive channel (typically 1; up to 2 during a
         // `killSession`-then-`spawnOrAttach` overlap) — entries are

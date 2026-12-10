@@ -36,8 +36,8 @@ const debugLogger = createDebugLogger('HOUSEKEEPING');
 
 // Cadence numbers mirror claude-code's backgroundHousekeeping.ts so the
 // REPL-typing experience stays in the same regime users may already know.
-const STARTUP_DELAY_MS = 10 * 60 * 1000;
-const RECURRING_INTERVAL_MS = 24 * 60 * 60 * 1000;
+export const STARTUP_DELAY_MS = 10 * 60 * 1000;
+export const RECURRING_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const RECENT_INTERACTION_MS = 60 * 1000;
 
 // Catch-up: if the marker is older than this, the user has either not run
@@ -45,13 +45,13 @@ const RECENT_INTERACTION_MS = 60 * 1000;
 // a backlog to sweep, so shorten the first-pass delay. 7 days is "long
 // enough that occasional short sessions don't trigger it, short enough that
 // the typical sporadic user still gets periodic cleanup".
-const CATCHUP_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000;
-const STARTUP_DELAY_CATCHUP_MS = 60 * 1000;
+export const CATCHUP_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000;
+export const STARTUP_DELAY_CATCHUP_MS = 60 * 1000;
 const NON_INTERACTIVE_LOCK_RETRY_MS = 60 * 1000;
 const NON_INTERACTIVE_FAILURE_RETRY_MS = 10 * 60 * 1000;
 const NON_INTERACTIVE_STOP_GRACE_MS = 250;
 
-const FILE_HISTORY_MARKER = '.file-history-cleanup';
+export const FILE_HISTORY_MARKER = '.file-history-cleanup';
 const SUBAGENT_MARKER = '.subagent-cleanup';
 const OPENAI_LOGS_MARKER = '.openai-logs-cleanup';
 const DEBUG_LOGS_MARKER = '.debug-logs-cleanup';
@@ -64,7 +64,7 @@ const EMPTY_PROJECTS_MARKER = '.empty-projects-cleanup';
 // run with no rotation — so they would grow unbounded in exactly the
 // directory this pass keeps bounded. Sweep them by name; the mtime cutoff
 // already protects a file still being appended to.
-const PSEUDO_DEBUG_SESSION_STEMS: ReadonlySet<string> = new Set([
+export const PSEUDO_DEBUG_SESSION_STEMS: ReadonlySet<string> = new Set([
   'transcript-replay',
   'workspace-mcp-discovery',
 ]);
@@ -135,7 +135,7 @@ async function getFirstPassDelay(
     : STARTUP_DELAY_MS;
 }
 
-async function needsCatchUp(markerPath: string): Promise<boolean> {
+export async function needsCatchUp(markerPath: string): Promise<boolean> {
   try {
     const s = await stat(markerPath);
     return Date.now() - s.mtimeMs > CATCHUP_THRESHOLD_MS;
@@ -144,7 +144,10 @@ async function needsCatchUp(markerPath: string): Promise<boolean> {
   }
 }
 
-function getSubagentMarkerPath(qwenDir: string, projectDir: string): string {
+export function getSubagentMarkerPath(
+  qwenDir: string,
+  projectDir: string,
+): string {
   const projectKey = createHash('sha256')
     .update(projectDir)
     .digest('hex')
@@ -155,7 +158,10 @@ function getSubagentMarkerPath(qwenDir: string, projectDir: string): string {
 // OpenAI logs live per-CWD by default but become a single shared dir when
 // openAILoggingDir is configured — key the marker on the resolved log dir
 // so both layouts throttle correctly.
-function getOpenAILogsMarkerPath(qwenDir: string, logDir: string): string {
+export function getOpenAILogsMarkerPath(
+  qwenDir: string,
+  logDir: string,
+): string {
   const logDirKey = createHash('sha256')
     .update(logDir)
     .digest('hex')
@@ -163,7 +169,10 @@ function getOpenAILogsMarkerPath(qwenDir: string, logDir: string): string {
   return join(qwenDir, `${OPENAI_LOGS_MARKER}-${logDirKey}`);
 }
 
-function getDebugLogsMarkerPath(qwenDir: string, debugDir: string): string {
+export function getDebugLogsMarkerPath(
+  qwenDir: string,
+  debugDir: string,
+): string {
   const debugDirKey = createHash('sha256')
     .update(debugDir)
     .digest('hex')
@@ -171,7 +180,7 @@ function getDebugLogsMarkerPath(qwenDir: string, debugDir: string): string {
   return join(qwenDir, `${DEBUG_LOGS_MARKER}-${debugDirKey}`);
 }
 
-function getEmptyProjectsMarkerPath(
+export function getEmptyProjectsMarkerPath(
   qwenDir: string,
   projectsDir: string,
 ): string {
@@ -182,20 +191,19 @@ function getEmptyProjectsMarkerPath(
   return join(qwenDir, `${EMPTY_PROJECTS_MARKER}-${projectsDirKey}`);
 }
 
-interface OpenAILogCleanupTarget {
+export interface OpenAILogCleanupTarget {
   logDir: string;
   retentionDays: number;
 }
 
-function getOpenAILogCleanupTarget(
-  config: Config,
+export function resolveOpenAILogCleanupTarget(
   settings: LoadedSettings,
+  workingDir: string,
+  overrideCustomLogDir?: string,
 ): OpenAILogCleanupTarget | undefined {
   try {
     const customLogDir =
-      config.getContentGeneratorConfig?.()?.openAILoggingDir ??
-      config.getModelsConfig?.()?.getGenerationConfig?.().openAILoggingDir ??
-      settings.merged.model?.openAILoggingDir;
+      overrideCustomLogDir ?? settings.merged.model?.openAILoggingDir;
     const systemRetention =
       settings.system?.settings.model?.openAILogRetentionDays;
     const workspaceRetention = settings.isTrusted
@@ -219,9 +227,31 @@ function getOpenAILogCleanupTarget(
       : (settings.merged.model?.openAILogRetentionDays ??
         DEFAULT_OPENAI_LOG_RETENTION_DAYS);
     return {
-      logDir: resolveOpenAILogDir(customLogDir, config.getWorkingDir()),
+      logDir: resolveOpenAILogDir(customLogDir, workingDir),
       retentionDays,
     };
+  } catch (err) {
+    debugLogger.error(
+      'failed to resolve OpenAI log cleanup target; skipping',
+      err,
+    );
+    return undefined;
+  }
+}
+
+function getOpenAILogCleanupTarget(
+  config: Config,
+  settings: LoadedSettings,
+): OpenAILogCleanupTarget | undefined {
+  try {
+    const overrideCustomLogDir =
+      config.getContentGeneratorConfig?.()?.openAILoggingDir ??
+      config.getModelsConfig?.()?.getGenerationConfig?.().openAILoggingDir;
+    return resolveOpenAILogCleanupTarget(
+      settings,
+      config.getWorkingDir(),
+      overrideCustomLogDir,
+    );
   } catch (err) {
     debugLogger.error(
       'failed to resolve OpenAI log cleanup target; skipping',
@@ -369,7 +399,7 @@ async function drainNonInteractiveQueue(): Promise<void> {
   }
 }
 
-async function runOpenAILogCleanup(
+export async function runOpenAILogCleanup(
   target: OpenAILogCleanupTarget,
   markerPath: string,
   signal?: AbortSignal,
