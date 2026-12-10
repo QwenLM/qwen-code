@@ -3101,8 +3101,161 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
     });
   });
 
+  it('names the real cause in native_scanner_unavailable instead of blaming expectedPackage', async () => {
+    const expectedPackage = '@qwen-code/native-linux-arm64';
+    const overrideHealth = {
+      available: false,
+      disabled: false,
+      sessionScanShipped: true,
+      expectedPackage,
+      unavailableReason: 'env_override' as const,
+    };
+
+    for (const detail of ['summary', 'full'] as const) {
+      const response = await buildDaemonStatusResponse(detail, {
+        ...makeOptions(),
+        getNativeScannerHealth: () => overrideHealth,
+      });
+      expect(response.status).toBe('warning');
+      expect(response.runtime.nativeScanner).toEqual(overrideHealth);
+      const scannerIssue = response.issues.find(
+        (issue) => issue.code === 'native_scanner_unavailable',
+      );
+      expect(scannerIssue).toEqual({
+        code: 'native_scanner_unavailable',
+        severity: 'warning',
+        message:
+          'Native session-scan helper override (QWEN_SESSION_SCAN_BIN) could not be resolved; falling back to JavaScript scanners.',
+      });
+      expect(scannerIssue!.message).not.toContain(expectedPackage);
+    }
+
+    const missingPackageResponse = await buildDaemonStatusResponse('summary', {
+      ...makeOptions(),
+      getNativeScannerHealth: () => ({
+        available: false,
+        disabled: false,
+        sessionScanShipped: true,
+        expectedPackage,
+        unavailableReason: 'missing_package' as const,
+      }),
+    });
+    expect(missingPackageResponse.runtime.nativeScanner).toMatchObject({
+      unavailableReason: 'missing_package',
+    });
+    expect(missingPackageResponse.issues).toContainEqual({
+      code: 'native_scanner_unavailable',
+      severity: 'warning',
+      message:
+        'Native session-scan helper (@qwen-code/native-linux-arm64) is unavailable; falling back to JavaScript scanners.',
+    });
+
+    const retiredWithoutReason = await buildDaemonStatusResponse('summary', {
+      ...makeOptions(),
+      getNativeScannerHealth: () => ({
+        available: false,
+        disabled: false,
+        sessionScanShipped: true,
+        expectedPackage,
+        unavailableReason: 'retired' as const,
+        retired: true as const,
+      }),
+    });
+    const retiredIssue = retiredWithoutReason.issues.find(
+      (issue) => issue.code === 'native_scanner_unavailable',
+    );
+    expect(retiredIssue).toEqual({
+      code: 'native_scanner_unavailable',
+      severity: 'warning',
+      message:
+        'Native session-scan helper was retired at runtime; falling back to JavaScript scanners.',
+    });
+    expect(retiredIssue!.message).not.toContain(expectedPackage);
+
+    // Healthy and disabled states never project a stray unavailableReason.
+    for (const health of [
+      {
+        available: true,
+        disabled: false,
+        sessionScanShipped: true,
+        expectedPackage,
+        unavailableReason: 'env_override' as const,
+      },
+      {
+        available: false,
+        disabled: true,
+        sessionScanShipped: true,
+        expectedPackage,
+        unavailableReason: 'env_override' as const,
+      },
+    ]) {
+      const response = await buildDaemonStatusResponse('summary', {
+        ...makeOptions(),
+        getNativeScannerHealth: () => health,
+      });
+      expect(response.runtime.nativeScanner).not.toHaveProperty(
+        'unavailableReason',
+      );
+    }
+
+    // On an unshipped target, a bad override is projected as env_override
+    // without raising a rollup warning (JS scanning is the normal path there).
+    const unshippedOverride = await buildDaemonStatusResponse('summary', {
+      ...makeOptions(),
+      getNativeScannerHealth: () => ({
+        available: false,
+        disabled: false,
+        sessionScanShipped: false,
+        unavailableReason: 'env_override' as const,
+      }),
+    });
+    expect(unshippedOverride.status).toBe('ok');
+    expect(unshippedOverride.runtime.nativeScanner).toEqual({
+      available: false,
+      disabled: false,
+      sessionScanShipped: false,
+      unavailableReason: 'env_override',
+    });
+    expect(
+      unshippedOverride.issues.filter(
+        (issue) => issue.code === 'native_scanner_unavailable',
+      ),
+    ).toEqual([]);
+  });
+
   it('raises native_scanner_unavailable for a runtime-retired shipped helper', async () => {
     const response = await buildDaemonStatusResponse('summary', {
+      ...makeOptions(),
+      getNativeScannerHealth: () => ({
+        available: false,
+        disabled: false,
+        sessionScanShipped: true,
+        expectedPackage: '@qwen-code/native-linux-x64',
+        unavailableReason: 'retired',
+        retired: true,
+        retiredReason:
+          '2 consecutive empty-stdout SIGKILL exits (scan-catalog)',
+      }),
+    });
+    expect(response.status).toBe('warning');
+    const issue = response.issues.find(
+      (entry) => entry.code === 'native_scanner_unavailable',
+    );
+    expect(issue).toEqual({
+      code: 'native_scanner_unavailable',
+      severity: 'warning',
+      message:
+        'Native session-scan helper was retired at runtime (2 consecutive empty-stdout SIGKILL exits (scan-catalog)); falling back to JavaScript scanners.',
+    });
+    expect(issue!.message).not.toContain('@qwen-code/native-linux-x64');
+    expect(response.runtime.nativeScanner).toMatchObject({
+      unavailableReason: 'retired',
+      retired: true,
+      available: false,
+    });
+
+    // Legacy/synthetic retired inputs without unavailableReason still word as retired.
+    const legacyRetired = await buildDaemonStatusResponse('summary', {
       ...makeOptions(),
       getNativeScannerHealth: () => ({
         available: false,
@@ -3114,17 +3267,7 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
           '2 consecutive empty-stdout SIGKILL exits (scan-catalog)',
       }),
     });
-    expect(response.status).toBe('warning');
-    expect(response.issues).toContainEqual({
-      code: 'native_scanner_unavailable',
-      severity: 'warning',
-      message:
-        'Native session-scan helper (@qwen-code/native-linux-x64) is unavailable; falling back to JavaScript scanners.',
-    });
-    expect(response.runtime.nativeScanner).toMatchObject({
-      retired: true,
-      available: false,
-    });
+    expect(legacyRetired.issues).toContainEqual(issue);
   });
 
   it('wires runtime.nativeScanner through /daemon/status without leaking host paths', async () => {
@@ -3141,6 +3284,7 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
     expect(nativeScanner).toMatchObject({
       available: false,
       disabled: false,
+      unavailableReason: 'env_override',
     });
     expect(nativeScanner).not.toHaveProperty('retired');
     expect(nativeScanner).not.toHaveProperty('retiredReason');
@@ -3157,13 +3301,20 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
     // Expectation comes from the production probe, not from the response under
     // test: branching on the projected flag would pass silently if the route
     // dropped it.
+    const hostHealth = inspectSessionScannerHealth();
     expect(nativeScanner['sessionScanShipped']).toBe(
-      inspectSessionScannerHealth().sessionScanShipped,
+      hostHealth.sessionScanShipped,
     );
-    if (inspectSessionScannerHealth().sessionScanShipped) {
+    if (hostHealth.sessionScanShipped) {
       expect(payload?.['status']).toBe('warning');
       expect(scannerIssues).toHaveLength(1);
+      expect(scannerIssues[0]!.message).toContain('QWEN_SESSION_SCAN_BIN');
       expect(scannerIssues[0]!.message).not.toContain('/nonexistent');
+      if (hostHealth.expectedPackage) {
+        expect(scannerIssues[0]!.message).not.toContain(
+          hostHealth.expectedPackage,
+        );
+      }
     } else {
       expect(scannerIssues).toEqual([]);
     }
@@ -3176,6 +3327,7 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
       sessionScanShipped: true,
       expectedPackage: '@qwen-code/native-darwin-arm64',
       expectedPath: '/secret/home/qwen-session-scan',
+      unavailableReason: 'retired',
       retired: true,
       retiredReason: '2 consecutive empty-stdout SIGKILL exits (scan-catalog)',
     };
@@ -3189,11 +3341,27 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
       disabled: false,
       sessionScanShipped: true,
       expectedPackage: '@qwen-code/native-darwin-arm64',
+      unavailableReason: 'retired',
       retired: true,
       retiredReason: '2 consecutive empty-stdout SIGKILL exits (scan-catalog)',
     });
     expect(retiredNativeScanner).not.toHaveProperty('expectedPath');
     expect(retiredNativeScanner).not.toHaveProperty('resolvedPath');
+    const retiredIssues = (
+      (retired.body?.['issues'] ?? []) as Array<{
+        code: string;
+        message: string;
+      }>
+    ).filter((issue) => issue.code === 'native_scanner_unavailable');
+    expect(retiredIssues).toHaveLength(1);
+    expect(retiredIssues[0]!.message).toContain('retired at runtime');
+    expect(retiredIssues[0]!.message).toContain(
+      '2 consecutive empty-stdout SIGKILL exits (scan-catalog)',
+    );
+    expect(retiredIssues[0]!.message).not.toContain(
+      '@qwen-code/native-darwin-arm64',
+    );
+    expect(retiredIssues[0]!.message).not.toContain('/secret');
   });
 
   // The fixture writes a POSIX script, not a Windows .exe.
@@ -3225,19 +3393,29 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
       );
 
       const { poll } = captureStatusRoute();
-      const scannerIssueCodes = (body: Record<string, unknown>): string[] =>
-        (body['issues'] as Array<{ code: string }>)
-          .map((issue) => issue.code)
-          .filter((code) => code === 'native_scanner_unavailable');
+      const scannerIssuesOf = (
+        body: Record<string, unknown>,
+      ): Array<{ code: string; message: string }> =>
+        (body['issues'] as Array<{ code: string; message: string }>).filter(
+          (issue) => issue.code === 'native_scanner_unavailable',
+        );
 
       vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
       vi.stubEnv('QWEN_SESSION_SCAN_BIN', '');
       expect(inspectSessionScannerHealth().available).toBe(false);
       const degraded = (await poll()).body;
-      expect(scannerIssueCodes(degraded)).toEqual([
-        'native_scanner_unavailable',
-      ]);
+      const degradedIssues = scannerIssuesOf(degraded);
+      expect(degradedIssues).toHaveLength(1);
+      expect(degradedIssues[0]!.message).toContain(expectedPackage);
       expect(degraded['status']).toBe('warning');
+      expect(
+        (degraded['runtime'] as Record<string, unknown>)['nativeScanner'],
+      ).toMatchObject({
+        available: false,
+        disabled: false,
+        expectedPackage,
+        unavailableReason: 'missing_package',
+      });
 
       fs.mkdirSync(nativeRoot, { recursive: true });
       fs.writeFileSync(
@@ -3255,15 +3433,17 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
       fs.writeFileSync(helper, '#!/bin/sh\nexit 0\n');
       fs.chmodSync(helper, 0o755);
       const recovered = (await poll()).body;
-      expect(scannerIssueCodes(recovered)).toEqual([]);
+      expect(scannerIssuesOf(recovered)).toEqual([]);
       expect(recovered['status']).toBe('ok');
-      expect(
-        (recovered['runtime'] as Record<string, unknown>)['nativeScanner'],
-      ).toMatchObject({
+      const recoveredNativeScanner = (
+        recovered['runtime'] as Record<string, unknown>
+      )['nativeScanner'] as Record<string, unknown>;
+      expect(recoveredNativeScanner).toMatchObject({
         available: true,
         disabled: false,
         expectedPackage,
       });
+      expect(recoveredNativeScanner).not.toHaveProperty('unavailableReason');
       expect(inspectSessionScannerHealth().resolvedPath).toBe(
         fs.realpathSync(helper),
       );

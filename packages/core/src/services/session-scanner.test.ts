@@ -203,7 +203,14 @@ describe('session-scanner helper resolution', () => {
     expect(missing.available).toBe(false);
     expect(missing.disabled).toBe(false);
     expect(missing.expectedPath).toBe('/nonexistent/qwen-session-scan');
+    expect(missing.unavailableReason).toBe('env_override');
 
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', 'relative/qwen-session-scan');
+    const relativeOverride = inspectSessionScannerHealth();
+    expect(relativeOverride.available).toBe(false);
+    expect(relativeOverride.unavailableReason).toBe('env_override');
+
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '/nonexistent/qwen-session-scan');
     vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
     const disabled = inspectSessionScannerHealth();
     expect(disabled.available).toBe(false);
@@ -212,6 +219,7 @@ describe('session-scanner helper resolution', () => {
     // only an explicit override, never a probed default path.
     expect(disabled.expectedPath).toBe('/nonexistent/qwen-session-scan');
     expect(disabled.resolvedPath).toBeUndefined();
+    expect(disabled.unavailableReason).toBeUndefined();
     vi.stubEnv('QWEN_SESSION_SCAN_BIN', '');
     expect(inspectSessionScannerHealth().expectedPath).toBeUndefined();
 
@@ -234,6 +242,7 @@ describe('session-scanner helper resolution', () => {
       });
       expect(noPrebuilt.expectedPackage).toBeUndefined();
       expect(noPrebuilt.expectedPath).toBeUndefined();
+      expect(noPrebuilt.unavailableReason).toBeUndefined();
     }
 
     if (hasLocalScanner) {
@@ -242,6 +251,7 @@ describe('session-scanner helper resolution', () => {
       expect(available.disabled).toBe(false);
       expect(available.sessionScanShipped).toBe(true);
       expect(available.resolvedPath).toBeDefined();
+      expect(available.unavailableReason).toBeUndefined();
     }
   });
 
@@ -259,6 +269,9 @@ describe('session-scanner helper resolution', () => {
       const health = inspectSessionScannerHealth(plat, arch);
       expect(health.sessionScanShipped).toBe(true);
       expect(health.expectedPackage).toBe(pkg);
+      expect(health.unavailableReason).toBe(
+        health.available ? undefined : 'missing_package',
+      );
     }
   });
 
@@ -1196,6 +1209,7 @@ describe('session-scanner helper resolution', () => {
         });
         const firstHealth = inspectSessionScannerHealth();
         expect(firstHealth.available).toBe(true);
+        expect(firstHealth.unavailableReason).toBeUndefined();
         expect(firstHealth.retired).toBeUndefined();
         expect(firstHealth.retiredReason).toBeUndefined();
         expect(resolveSessionScanner(bin)).toBeDefined();
@@ -1208,6 +1222,7 @@ describe('session-scanner helper resolution', () => {
         expect(retiredHealth).toMatchObject({
           available: false,
           disabled: false,
+          unavailableReason: 'retired',
           retired: true,
           retiredReason:
             '2 consecutive empty-stdout SIGKILL exits (scan-catalog)',
