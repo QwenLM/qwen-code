@@ -1523,7 +1523,8 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
         declarationOwned: true,
       },
     );
-    // Pre-cache v2 in the shared store via wsThird before A begins its turn.
+    // Pre-cache v2 in the shared store via wsThird as a host-local (non-declared)
+    // install before A begins its turn, so B's adoption must mark it declaration-owned.
     const mgrThird = await makeManager(wsThird, true);
     const v2 = await mgrThird.installExtension(
       { type: 'local', source: srcV2 },
@@ -1535,15 +1536,22 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
         scope: 'workspace',
         workspacePath: wsThird,
         versioned: true,
-        declarationOwned: true,
+        declarationOwned: false,
       },
     );
+    const canonicalWsWorktree = canonicalizeWorkspacePath(wsWorktree);
+    const canonicalWsThird = canonicalizeWorkspacePath(wsThird);
+    expect(
+      (await mgrThird.getExtensionStoreSnapshot()).extensions[v2.id]
+        ?.declarationOwned,
+    ).toBeUndefined();
 
     const mgrALive = await makeManager(wsMain, true);
     const snapshotA = await mgrALive.getExtensionStoreSnapshot();
     const releaseA = await mgrALive.acquireTurnExtensionLease(
       snapshotA.generation,
     );
+    let installedV3Id = '';
     try {
       const mgrB = await makeManager(wsWorktree, true);
       // 1. Workspace B binds already-cached v2 while A holds a turn lease.
@@ -1562,6 +1570,14 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       );
       expect(boundV2.id).toBe(v2.id);
       expect(mgrB.getLoadedExtensions()[0]!.isActive).toBe(true);
+      const afterV2 = await mgrB.getExtensionStoreSnapshot();
+      expect(afterV2.extensions[boundV2.id]?.declarationOwned).toBe(true);
+      expect(
+        afterV2.extensions[boundV2.id]?.workspaceOverrides[canonicalWsWorktree],
+      ).toBeUndefined();
+      expect(
+        afterV2.extensions[boundV2.id]?.workspaceOverrides[canonicalWsThird],
+      ).toBe('enabled');
 
       // 2. Workspace B installs brand-new uncached v3 while A still holds its lease.
       const installedV3 = await mgrB.installExtension(
@@ -1578,9 +1594,17 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
         },
       );
       expect(installedV3.version).toBe('3.0.0');
+      installedV3Id = installedV3.id;
       expect(mgrB.getLoadedExtensions().map((ext) => ext.id)).toEqual([
         installedV3.id,
       ]);
+      const afterV3 = await mgrB.getExtensionStoreSnapshot();
+      expect(afterV3.extensions[installedV3.id]?.declarationOwned).toBe(true);
+      expect(
+        afterV3.extensions[installedV3.id]?.workspaceOverrides[
+          canonicalWsWorktree
+        ],
+      ).toBeUndefined();
 
       // 3. A failed prepare preserves workspace B's existing valid v3 binding.
       await expect(
@@ -1603,6 +1627,23 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
           ?.versionKey,
       ).toBe(installedV3.installMetadata!.versionKey);
 
+      // Workspace A's own turn lease still blocks versioned installs targeting A.
+      await expect(
+        mgrALive.installExtension(
+          { type: 'local', source: srcV3 },
+          undefined,
+          undefined,
+          wsMain,
+          undefined,
+          {
+            scope: 'workspace',
+            workspacePath: wsMain,
+            versioned: true,
+            declarationOwned: true,
+          },
+        ),
+      ).rejects.toThrow(/extension_store_in_use/i);
+
       // Workspace A still runs v1 untouched during its turn.
       expect(mgrALive.getLoadedExtensions().map((ext) => ext.id)).toEqual([
         v1.id,
@@ -1618,6 +1659,15 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     const mgrEmpty = await makeManager(wsEmpty, true);
     const pruneResult = await mgrEmpty.pruneUnusedVersions();
     expect(pruneResult.pruned).toEqual([]);
+    const finalSnapshot = await mgrEmpty.getExtensionStoreSnapshot();
+    expect(finalSnapshot.extensions[v1.id]?.declarationOwned).toBe(true);
+    expect(finalSnapshot.extensions[v2.id]?.declarationOwned).toBe(true);
+    expect(finalSnapshot.extensions[installedV3Id]?.declarationOwned).toBe(
+      true,
+    );
+    expect(finalSnapshot.extensions[installedV3Id]?.workspaceOverrides).toEqual(
+      {},
+    );
   });
 
   it('rejects a host-local workspace install for an already-declared name instead of silently leaving the old version selected', async () => {

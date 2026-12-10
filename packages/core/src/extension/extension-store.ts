@@ -2012,17 +2012,35 @@ export class ExtensionStore {
    * Marks an installed slot as owned by a workspace `.qwen/extensions.json`
    * declaration so `pruneUnusedVersions` never reclaims it from reference
    * counting. Used when a declaration adopts an already-cached artifact.
+   *
+   * When `workspacePath` is provided for a versioned slot, turn-reader checks
+   * are scoped to that workspace because setting `declarationOwned` is additive
+   * and does not alter activation or artifacts for other workspaces.
    */
   async markDeclarationOwned(
     identity: ExtensionIdentity,
+    workspacePath?: string,
   ): Promise<ExtensionStoreSnapshot> {
     const existing = await this.readSnapshot();
     if (existing.extensions[identity.id]?.declarationOwned) {
       return existing;
     }
-    return await this.mutate(identity, (policy) => {
-      policy.declarationOwned = true;
-    });
+    const workspace =
+      workspacePath && existing.extensions[identity.id]?.versionSlot
+        ? canonicalizeWorkspacePath(workspacePath)
+        : undefined;
+    return await this.mutate(
+      identity,
+      (policy) => {
+        if (workspace !== undefined && !policy.versionSlot) {
+          throw new Error(
+            `Cannot scope declaration ownership of non-versioned extension "${policy.name}" to a workspace.`,
+          );
+        }
+        policy.declarationOwned = true;
+      },
+      workspace,
+    );
   }
 
   /**

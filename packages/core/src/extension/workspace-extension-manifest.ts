@@ -798,7 +798,10 @@ export async function commitWorkspaceInstallDeclaration(params: {
   }
   let snapshot = params.snapshot;
   try {
-    snapshot = await extensionStore.markDeclarationOwned(identity);
+    snapshot = await extensionStore.markDeclarationOwned(
+      identity,
+      workspacePath,
+    );
     snapshot = await extensionStore.clearWorkspaceActivation(
       identity,
       workspacePath,
@@ -846,7 +849,10 @@ export async function adoptDeclaredWorkspaceSlots<
         // A copied declaration needs cross-workspace prune protection even
         // before the user explicitly runs sync.
         if (!policy.declarationOwned) {
-          current = await params.extensionStore.markDeclarationOwned(loaded);
+          current = await params.extensionStore.markDeclarationOwned(
+            loaded,
+            params.workspacePath,
+          );
         }
         // A turn lease can block the install-time cleanup, leaving the
         // temporary workspace activation behind. Clear it on a later refresh
@@ -996,7 +1002,10 @@ export async function syncWorkspaceManifestDeclarations<
           );
           continue;
         }
-        await params.extensionStore.markDeclarationOwned(committed.identity);
+        await params.extensionStore.markDeclarationOwned(
+          committed.identity,
+          cwd,
+        );
         await params.extensionStore.clearWorkspaceActivation(
           committed.identity,
           cwd,
@@ -1017,7 +1026,7 @@ export async function syncWorkspaceManifestDeclarations<
       }
       installed.push(extension);
     }
-    await params.extensionStore.markDeclarationOwned(extension);
+    await params.extensionStore.markDeclarationOwned(extension, cwd);
     await params.extensionStore.clearWorkspaceActivation(extension, cwd);
   }
   if (mismatch) throw mismatch;

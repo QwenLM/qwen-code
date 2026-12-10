@@ -4161,6 +4161,32 @@ export class ExtensionManager {
         )
       : () => undefined;
     try {
+      const logMutation = (outcome: 'success' | 'error') => {
+        const telemetryConfig = this.getTelemetryConfig(prepared.currentDir);
+        if (prepared.operation === 'update' && prepared.previousConfig) {
+          logExtensionUpdateEvent(
+            telemetryConfig,
+            new ExtensionUpdateEvent(
+              prepared.identity.name,
+              prepared.identity.id,
+              prepared.version,
+              prepared.previousConfig.version,
+              prepared.installMetadata.type,
+              outcome,
+            ),
+          );
+        } else {
+          logExtensionInstallEvent(
+            telemetryConfig,
+            new ExtensionInstallEvent(
+              prepared.identity.name,
+              prepared.version,
+              redactUrlCredentials(prepared.installMetadata.source),
+              outcome,
+            ),
+          );
+        }
+      };
       let snapshot: ExtensionStoreSnapshot;
       try {
         if (!prepared.idempotentReuse) {
@@ -4243,30 +4269,7 @@ export class ExtensionManager {
         prepared.gitCredentialActivated = true;
         prepared.settingsActivated = true;
       } catch (error) {
-        const telemetryConfig = this.getTelemetryConfig(prepared.currentDir);
-        if (prepared.operation === 'update' && prepared.previousConfig) {
-          logExtensionUpdateEvent(
-            telemetryConfig,
-            new ExtensionUpdateEvent(
-              prepared.identity.name,
-              prepared.identity.id,
-              prepared.version,
-              prepared.previousConfig.version,
-              prepared.installMetadata.type,
-              'error',
-            ),
-          );
-        } else {
-          logExtensionInstallEvent(
-            telemetryConfig,
-            new ExtensionInstallEvent(
-              prepared.identity.name,
-              prepared.version,
-              redactUrlCredentials(prepared.installMetadata.source),
-              'error',
-            ),
-          );
-        }
+        logMutation('error');
         throw error;
       }
       const warnings: NonNullable<CommittedExtensionMutation['warnings']> = [];
@@ -4301,30 +4304,7 @@ export class ExtensionManager {
         });
       }
 
-      const telemetryConfig = this.getTelemetryConfig(prepared.currentDir);
-      if (prepared.operation === 'update' && prepared.previousConfig) {
-        logExtensionUpdateEvent(
-          telemetryConfig,
-          new ExtensionUpdateEvent(
-            prepared.identity.name,
-            prepared.identity.id,
-            prepared.version,
-            prepared.previousConfig.version,
-            prepared.installMetadata.type,
-            'success',
-          ),
-        );
-      } else {
-        logExtensionInstallEvent(
-          telemetryConfig,
-          new ExtensionInstallEvent(
-            prepared.identity.name,
-            prepared.version,
-            redactUrlCredentials(prepared.installMetadata.source),
-            'success',
-          ),
-        );
-      }
+      logMutation('success');
       try {
         await this.refreshTools();
       } catch (error) {
