@@ -635,6 +635,8 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
    * a heartbeat timer.
    */
   manageScheduledTaskSessions?: boolean;
+  /** Optional startup backoff (ms) before the first worktree retention sweep. */
+  worktreeRetentionInitialDelayMs?: number;
   /** Advertise current-session task binding only when every managed daemon
    * runtime installs the private cron-tool callback. */
   currentSessionSchedulingAvailable?: boolean;
@@ -4486,7 +4488,10 @@ export function createServeApp(
       void stopped.then(remove, remove);
       return stopped;
     };
-    const startKeepaliveForWorkspace = (runtime: WorkspaceRuntime) => {
+    const startKeepaliveForWorkspace = (
+      runtime: WorkspaceRuntime,
+      initialDelayMs = 0,
+    ) => {
       if (runtimeStopsClosing) return;
       const trusted = runtime.primary
         ? isPrimaryWorkspaceTrusted()
@@ -4507,7 +4512,9 @@ export function createServeApp(
       });
       retentions.set(
         runtime.workspaceCwd,
-        startWorktreeRetention(runtime, workspaceRegistry, archiveCoordinator),
+        startWorktreeRetention(runtime, workspaceRegistry, archiveCoordinator, {
+          initialDelayMs,
+        }),
       );
       scheduledActivity.set(
         runtime,
@@ -4519,7 +4526,7 @@ export function createServeApp(
       keepaliveStops.set(runtime.workspaceCwd, keepalive.stop);
     };
     for (const runtime of workspaceRegistry.list()) {
-      startKeepaliveForWorkspace(runtime);
+      startKeepaliveForWorkspace(runtime, deps.worktreeRetentionInitialDelayMs);
     }
 
     // Park a combined stop fn on `app.locals` (same pattern as `fsFactory` /

@@ -414,6 +414,11 @@ export interface ServeOptions {
   /** Session idle timeout in ms. 0 = disabled. Default: 1800000 (30 min). */
   sessionIdleTimeoutMs?: number;
   /**
+   * Startup backoff in ms before the first background worktree retention sweep.
+   * Defaults to 30000 (30 s) in `runQwenServe`; `0` triggers immediately.
+   */
+  worktreeRetentionInitialDelayMs?: number;
+  /**
    * Grace period after a prompt settles or the last registered client detaches
    * before an otherwise-idle session may be auto-closed, in ms. `0` = disabled
    * (immediate close). Clients use this window to reconnect without triggering

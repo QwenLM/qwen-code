@@ -8104,8 +8104,11 @@ describe('runQwenServe deployment profiles', () => {
             bridge: makeRuntimeBridge(),
           });
         }
-        if (hosted) expect(chats).not.toHaveBeenCalled();
-        else expect(chats).toHaveBeenCalled();
+        if (hosted) {
+          expect(chats).not.toHaveBeenCalled();
+        } else {
+          await vi.waitFor(() => expect(chats).toHaveBeenCalled());
+        }
       } finally {
         await handle?.close();
         restoreBridge?.();

@@ -55,6 +55,7 @@ import * as jsoncEditor from '../utils/jsonc-editor.js';
 import {
   getSettingsWarnings,
   loadSettings,
+  readGlobalSettingsLayersSnapshot,
   getUserSettingsPath,
   getSystemSettingsPath,
   getSystemDefaultsPath,
@@ -7419,6 +7420,177 @@ describe('Settings Loading and Merging', () => {
         };
         expect(needsMigration(partiallyMigratedWithVersion)).toBe(false);
       });
+    });
+  });
+
+  describe('readGlobalSettingsLayersSnapshot & globalLayersSnapshot reuse', () => {
+    it('matches uncached loadSettings across multiple workspaces while avoiding repeated global file reads', () => {
+      const wsA = '/mock/workspace-a';
+      const wsB = '/mock/workspace-b';
+      const wsC = '/mock/workspace-c';
+      const wsSettingsA = path.join(
+        wsA,
+        SETTINGS_DIRECTORY_NAME,
+        'settings.json',
+      );
+      const wsSettingsB = path.join(
+        wsB,
+        SETTINGS_DIRECTORY_NAME,
+        'settings.json',
+      );
+      const wsSettingsC = path.join(
+        wsC,
+        SETTINGS_DIRECTORY_NAME,
+        'settings.json',
+      );
+      const userPath = getUserSettingsPath();
+
+      const files = new Map<string, string>([
+        [
+          userPath,
+          JSON.stringify({
+            [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+            ui: { theme: 'VS2015' },
+            general: { vimMode: true },
+          }),
+        ],
+        [
+          wsSettingsA,
+          JSON.stringify({
+            [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+            context: { fileName: 'A.md' },
+          }),
+        ],
+        [
+          wsSettingsB,
+          JSON.stringify({
+            [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+            context: { fileName: 'B.md' },
+          }),
+        ],
+        [
+          wsSettingsC,
+          JSON.stringify({
+            [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+            context: { fileName: 'C.md' },
+          }),
+        ],
+      ]);
+
+      (mockFsExistsSync as Mock).mockImplementation((p: fs.PathLike) =>
+        files.has(String(p)),
+      );
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) => {
+          const hit = files.get(String(p));
+          if (hit === undefined) {
+            throw Object.assign(new Error(`ENOENT: ${String(p)}`), {
+              code: 'ENOENT',
+            });
+          }
+          return hit;
+        },
+      );
+
+      const countUserReads = () =>
+        (fs.readFileSync as Mock).mock.calls.filter(
+          ([p]) => String(p) === userPath,
+        ).length;
+
+      // Baseline without snapshot reads userPath for every workspace.
+      (fs.readFileSync as Mock).mockClear();
+      const baseline = [wsA, wsB, wsC].map((ws) =>
+        loadSettings(ws, { skipLoadEnvironment: true, workspaceTrusted: true }),
+      );
+      const readsWithoutSnapshot = countUserReads();
+      expect(readsWithoutSnapshot).toBeGreaterThanOrEqual(3);
+
+      // With snapshot: userPath is read only inside readGlobalSettingsLayersSnapshot().
+      (fs.readFileSync as Mock).mockClear();
+      const globalLayersSnapshot = readGlobalSettingsLayersSnapshot();
+      const readsAfterSnapshot = countUserReads();
+      const reused = [wsA, wsB, wsC].map((ws) =>
+        loadSettings(ws, {
+          skipLoadEnvironment: true,
+          workspaceTrusted: true,
+          globalLayersSnapshot,
+        }),
+      );
+      expect(countUserReads()).toBe(readsAfterSnapshot);
+      expect(countUserReads()).toBeLessThan(readsWithoutSnapshot);
+
+      for (let i = 0; i < baseline.length; i++) {
+        expect(reused[i]!.merged).toEqual(baseline[i]!.merged);
+        expect(reused[i]!.user.settings).toEqual(baseline[i]!.user.settings);
+        expect(reused[i]!.workspace.settings).toEqual(
+          baseline[i]!.workspace.settings,
+        );
+      }
+
+      // Mutation isolation: mutating workspace A's user settings does not leak to B.
+      reused[0]!.user.settings.general = { vimMode: false };
+      expect(reused[1]!.user.settings.general?.vimMode).toBe(true);
+    });
+
+    it('preserves malformed-JSON errors and hot reads when globalLayersSnapshot is omitted', () => {
+      const userPath = getUserSettingsPath();
+      const wsPath = path.join(
+        MOCK_WORKSPACE_DIR,
+        SETTINGS_DIRECTORY_NAME,
+        'settings.json',
+      );
+      let userContent = '{ invalid json';
+      let wsContent: string | undefined;
+      (mockFsExistsSync as Mock).mockImplementation((p: fs.PathLike) => {
+        const key = String(p);
+        return key === userPath || (wsContent !== undefined && key === wsPath);
+      });
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) => {
+          const key = String(p);
+          if (key === userPath) return userContent;
+          if (wsContent !== undefined && key === wsPath) return wsContent;
+          throw Object.assign(new Error(`ENOENT: ${key}`), {
+            code: 'ENOENT',
+          });
+        },
+      );
+
+      // Malformed global JSON fails consistently with loadSettings().
+      expect(() => readGlobalSettingsLayersSnapshot()).toThrow(
+        /Cannot read operator sandbox policy/,
+      );
+
+      // Valid global snapshot still surfaces malformed workspace JSON as FatalConfigError.
+      userContent = JSON.stringify({
+        [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+        general: { vimMode: true },
+      });
+      wsContent = '{ broken workspace json';
+      const validSnapshot = readGlobalSettingsLayersSnapshot();
+      expect(() =>
+        loadSettings(MOCK_WORKSPACE_DIR, {
+          skipLoadEnvironment: true,
+          preserveInvalidWorkspaceSettings: true,
+          globalLayersSnapshot: validSnapshot,
+        }),
+      ).toThrow(FatalConfigError);
+
+      // Default loadSettings() without snapshot sees live updates immediately.
+      wsContent = undefined;
+      expect(
+        loadSettings(MOCK_WORKSPACE_DIR, { skipLoadEnvironment: true }).merged
+          .general?.vimMode,
+      ).toBe(true);
+
+      userContent = JSON.stringify({
+        [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+        general: { vimMode: false },
+      });
+      expect(
+        loadSettings(MOCK_WORKSPACE_DIR, { skipLoadEnvironment: true }).merged
+          .general?.vimMode,
+      ).toBe(false);
     });
   });
 });

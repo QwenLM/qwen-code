@@ -4484,6 +4484,8 @@ export function registerSessionRoutes(
             [runtime.workspaceCwd],
             readRuntimeWorktreeRootForRoute(runtime),
           );
+          await runtime.waitForBranchWorktreeRecovery?.();
+          runtime.generationGuard?.assertOpen();
           const sessionService = createWorkspaceRuntimeSessionService(runtime);
           // The session record must exist (this resolver also normalizes
           // legacy case-variant spellings to the stored id).
@@ -6793,6 +6795,8 @@ export function registerSessionRoutes(
             return;
           }
           const sessionService = createWorkspaceRuntimeSessionService(runtime);
+          await runtime.waitForBranchWorktreeRecovery?.();
+          runtime.generationGuard?.assertOpen();
           if (runtime.bridge.getSessionSummary(sessionId).hasActivePrompt) {
             throw new BranchWhilePromptActiveError(sessionId);
           }

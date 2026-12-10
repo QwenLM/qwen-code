@@ -5,6 +5,7 @@
  */
 
 import * as os from 'node:os';
+import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
@@ -14,6 +15,8 @@ import {
   getSystemSettingsPath,
   getUserSettingsPath,
   loadSettings,
+  readGlobalSettingsLayersSnapshot,
+  type GlobalSettingsLayersSnapshot,
 } from '../../config/settings.js';
 import { getTrustedFoldersPath } from '../../config/trustedFolders.js';
 import {
@@ -30,18 +33,43 @@ interface CachedSetting {
   enabled: boolean;
 }
 
-function settingsFingerprint(workspaceCwd: string): string | null {
+interface CachedGlobalLayers {
+  fingerprint: string;
+  snapshot: GlobalSettingsLayersSnapshot;
+}
+
+function globalSettingsFingerprint(): string | null {
   try {
+    const homeDir = os.homedir();
+    const userSettingsPath = getUserSettingsPath();
     const paths = [
       getSystemSettingsPath(),
       getSystemDefaultsPath(),
-      getUserSettingsPath(),
+      userSettingsPath,
+      path.join(homeDir, '.env'),
+      path.join(path.dirname(userSettingsPath), '.env'),
+    ];
+    return `${realpathOr(homeDir)}\0${paths
+      .map((p) => `${p}=${statSig(p)}`)
+      .join('\n')}`;
+  } catch {
+    return null;
+  }
+}
+
+function settingsFingerprint(
+  workspaceCwd: string,
+  globalFp: string | null,
+): string | null {
+  if (globalFp === null) return null;
+  try {
+    const paths = [
       getTrustedFoldersPath(),
       new Storage(workspaceCwd).getWorkspaceSettingsPath(),
     ];
     const ideTrust = ideContextStore.get()?.workspaceState?.isTrusted;
     const ideScope = ideContextStore.getWorkspaceTrustScope(workspaceCwd);
-    return `${realpathOr(os.homedir())}\0${realpathOr(workspaceCwd)}\0${String(
+    return `${globalFp}\0${realpathOr(workspaceCwd)}\0${String(
       ideTrust,
     )}\0${String(ideScope?.isTrusted)}:${ideScope?.root ?? ''}\0${paths
       .map((p) => `${p}=${statSig(p)}`)
@@ -66,10 +94,12 @@ export function createAgentCollaborationSettingsReader(
 ): (workspaceCwd: string) => boolean {
   const lastKnown = new Map<string, boolean>();
   const cache = new Map<string, CachedSetting>();
+  let cachedGlobal: CachedGlobalLayers | undefined;
 
   return (workspaceCwd: string): boolean => {
     preResolveHomeEnvOverrides();
-    const fingerprint = settingsFingerprint(workspaceCwd);
+    const globalFp = globalSettingsFingerprint();
+    const fingerprint = settingsFingerprint(workspaceCwd, globalFp);
     if (fingerprint !== null) {
       const hit = cache.get(workspaceCwd);
       if (hit && hit.fingerprint === fingerprint) {
@@ -82,11 +112,25 @@ export function createAgentCollaborationSettingsReader(
       // A daemon-level probe, evaluated at boot and per request: its settings
       // diagnostics belong to no session, and writing them into whichever one
       // is ambient breaks untrusted-read log isolation.
-      const settings = runWithoutDebugLogSession(() =>
-        settingsLoader(workspaceCwd, {
+      const settings = runWithoutDebugLogSession(() => {
+        let globalLayersSnapshot: GlobalSettingsLayersSnapshot | undefined;
+        if (settingsLoader === loadSettings && globalFp !== null) {
+          if (cachedGlobal && cachedGlobal.fingerprint === globalFp) {
+            globalLayersSnapshot = cachedGlobal.snapshot;
+          } else {
+            const freshGlobal = readGlobalSettingsLayersSnapshot();
+            cachedGlobal = { fingerprint: globalFp, snapshot: freshGlobal };
+            globalLayersSnapshot = freshGlobal;
+          }
+        }
+        return settingsLoader(workspaceCwd, {
+          skipLoadEnvironment: true,
           preserveInvalidWorkspaceSettings: true,
-        }),
-      );
+          ...(globalLayersSnapshot !== undefined
+            ? { globalLayersSnapshot }
+            : {}),
+        });
+      });
       const enabled = settings.merged.experimental?.agentCollaboration === true;
       lastKnown.set(workspaceCwd, enabled);
       if (fingerprint !== null) {
@@ -102,6 +146,7 @@ export function createAgentCollaborationSettingsReader(
       // Never cache fallback answers: transient read errors or a broken
       // settings/trust file must recover on the next call once cleared.
       cache.delete(workspaceCwd);
+      cachedGlobal = undefined;
       return lastKnown.get(workspaceCwd) ?? false;
     }
   };

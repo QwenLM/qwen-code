@@ -545,28 +545,39 @@ export function createWorkspaceFileSystemFactory(
   }
   assertNoNestedWorkspaces(boundWorkspaces);
   const primaryWorkspace = boundWorkspaces[0]!;
-  const workspaces = boundWorkspaces.map((workspace) => {
-    const ignore =
-      deps.ignore ??
-      loadIgnoreRules({
-        projectRoot: workspace,
-        useGitignore: true,
-        useQwenignore: true,
-        ...(deps.customIgnoreFiles !== undefined
-          ? { customIgnoreFiles: deps.customIgnoreFiles }
-          : {}),
-        ignoreDirs: [],
-      });
-    // Freeze each per-root `Ignore` instance so it cannot be mutated
-    // after the factory builds it. The `Ignore` class exposes a public
-    // `add(patterns): this` method that mutates state in-place; every
-    // `forRequest()` returns a `WorkspaceFileSystemImpl` sharing these
-    // same instances, so a future "ignore this pattern for this
-    // session" feature calling `.add()` would silently corrupt
-    // concurrent requests for that root.
-    Object.freeze(ignore);
-    return { path: workspace, ignore };
-  });
+  if (deps.ignore) {
+    Object.freeze(deps.ignore);
+  }
+  let cachedWorkspaces: readonly WorkspaceRoot[] | undefined;
+  const getWorkspaces = (): readonly WorkspaceRoot[] => {
+    if (cachedWorkspaces) return cachedWorkspaces;
+    const loaded: readonly WorkspaceRoot[] = boundWorkspaces.map(
+      (workspace) => {
+        const ignore =
+          deps.ignore ??
+          loadIgnoreRules({
+            projectRoot: workspace,
+            useGitignore: true,
+            useQwenignore: true,
+            ...(deps.customIgnoreFiles !== undefined
+              ? { customIgnoreFiles: deps.customIgnoreFiles }
+              : {}),
+            ignoreDirs: [],
+          });
+        // Freeze each per-root `Ignore` instance so it cannot be mutated
+        // after the factory builds it. The `Ignore` class exposes a public
+        // `add(patterns): this` method that mutates state in-place; every
+        // `forRequest()` returns a `WorkspaceFileSystemImpl` sharing these
+        // same instances, so a future "ignore this pattern for this
+        // session" feature calling `.add()` would silently corrupt
+        // concurrent requests for that root.
+        Object.freeze(ignore);
+        return { path: workspace, ignore };
+      },
+    );
+    cachedWorkspaces = loaded;
+    return loaded;
+  };
   const audit: AuditPublisher = createAuditPublisher({
     emit: deps.emit,
     boundWorkspace: primaryWorkspace,
@@ -579,7 +590,7 @@ export function createWorkspaceFileSystemFactory(
   const forRequest = (ctx: RequestContext): WorkspaceFileSystem =>
     new WorkspaceFileSystemImpl({
       primaryWorkspace,
-      workspaces,
+      workspaces: getWorkspaces(),
       trusted: deps.trusted,
       audit,
       ctx,
@@ -606,7 +617,7 @@ export function createWorkspaceFileSystemFactory(
       try {
         resolved = await resolveWithinWorkspace(
           request.path,
-          workspaces.map((workspace) => workspace.path),
+          boundWorkspaces,
           'write',
         );
         deps.generationGuard?.assertOpen();

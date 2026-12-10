@@ -1,0 +1,267 @@
+/**
+ * @license
+ * Copyright 2025 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const readFilePaths = vi.hoisted(() => [] as string[]);
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const wrappedReadFileSync = ((
+    ...args: Parameters<typeof actual.readFileSync>
+  ) => {
+    readFilePaths.push(String(args[0]));
+    return actual.readFileSync(...args);
+  }) as typeof actual.readFileSync;
+  return {
+    ...actual,
+    readFileSync: wrappedReadFileSync,
+    default: {
+      ...actual,
+      readFileSync: wrappedReadFileSync,
+    },
+  };
+});
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as branchPreparation from './branch-worktree-preparation.js';
+import * as workspaceSkillsStatus from './workspace-skills-status.js';
+import * as workspaceProvidersStatus from './workspace-providers-status.js';
+import { resetHomeEnvBootstrapForTesting } from '../config/environment.js';
+import { runQwenServe } from './run-qwen-serve.js';
+
+function createDeferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('multi-workspace daemon startup scalability (P1-5)', () => {
+  let tmpRoot: string;
+  let qwenHome: string;
+  let savedEnv: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    readFilePaths.length = 0;
+    tmpRoot = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-multi-perf-')),
+    );
+    qwenHome = path.join(tmpRoot, 'qwen-home');
+    fs.mkdirSync(qwenHome, { recursive: true });
+    savedEnv = {
+      QWEN_HOME: process.env['QWEN_HOME'],
+      QWEN_CODE_SYSTEM_SETTINGS_PATH:
+        process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'],
+      QWEN_CODE_SYSTEM_DEFAULTS_PATH:
+        process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH'],
+      QWEN_RUNTIME_DIR: process.env['QWEN_RUNTIME_DIR'],
+    };
+    process.env['QWEN_HOME'] = qwenHome;
+    process.env['QWEN_RUNTIME_DIR'] = path.join(tmpRoot, 'runtime');
+    process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'] = path.join(
+      tmpRoot,
+      'missing-system.json',
+    );
+    process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH'] = path.join(
+      tmpRoot,
+      'missing-defaults.json',
+    );
+    resetHomeEnvBootstrapForTesting();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    resetHomeEnvBootstrapForTesting();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('keeps global settings reads O(1), emits zero session reaper logs, and skips eager secondary providers across 6 workspaces', async () => {
+    const userSettingsPath = path.join(qwenHome, 'settings.json');
+    fs.writeFileSync(
+      userSettingsPath,
+      JSON.stringify({
+        $version: 3,
+        security: { folderTrust: { enabled: true } },
+        serve: { maxSessions: 8 },
+      }),
+    );
+
+    const workspaces: string[] = [];
+    const trustedFolders: Record<string, string> = {};
+    for (let i = 0; i < 6; i++) {
+      const ws = path.join(tmpRoot, `ws-${i}`);
+      fs.mkdirSync(path.join(ws, '.qwen'), { recursive: true });
+      fs.writeFileSync(
+        path.join(ws, '.qwen', 'settings.json'),
+        JSON.stringify({
+          $version: 3,
+          context: { fileName: `WS_${i}.md` },
+        }),
+      );
+      workspaces.push(ws);
+      trustedFolders[ws] = 'TRUST_FOLDER';
+    }
+    fs.writeFileSync(
+      path.join(qwenHome, 'trustedFolders.json'),
+      JSON.stringify(trustedFolders),
+    );
+
+    const stderrLines: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk: string | Uint8Array) => {
+        stderrLines.push(
+          typeof chunk === 'string'
+            ? chunk
+            : Buffer.from(chunk).toString('utf8'),
+        );
+        return true;
+      });
+
+    const skillsFactorySpy = vi.spyOn(
+      workspaceSkillsStatus,
+      'createWorkspaceSkillsStatusProvider',
+    );
+    const providersFactorySpy = vi.spyOn(
+      workspaceProvidersStatus,
+      'createWorkspaceProvidersStatusProvider',
+    );
+
+    const countUserSettingsReads = () =>
+      readFilePaths.filter((p) => p === userSettingsPath).length;
+
+    // Arm A: 1 workspace baseline
+    readFilePaths.length = 0;
+    const h1 = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: [workspaces[0]!],
+        serveWebShell: false,
+      },
+      {
+        preheatBridge: false,
+        daemonLogBaseDir: path.join(tmpRoot, 'logs-1'),
+      },
+    );
+    await h1.runtimeReady;
+    const readsFor1Ws = countUserSettingsReads();
+    await h1.close();
+
+    // Arm B: 6 workspaces
+    stderrLines.length = 0;
+    skillsFactorySpy.mockClear();
+    providersFactorySpy.mockClear();
+    readFilePaths.length = 0;
+    const h6 = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: workspaces,
+        serveWebShell: false,
+      },
+      {
+        preheatBridge: false,
+        daemonLogBaseDir: path.join(tmpRoot, 'logs-6'),
+      },
+    );
+    await h6.runtimeReady;
+    const readsFor6Ws = countUserSettingsReads();
+    const joinedStderr = stderrLines.join('');
+    await h6.close();
+
+    stderrSpy.mockRestore();
+
+    // Global user settings read count stays O(1) — does not scale linearly with 5 extra workspaces.
+    expect(readsFor6Ws - readsFor1Ws).toBeLessThanOrEqual(2);
+    // Idle multi-workspace startup starts 0 session reapers and writes 0 reaper logs.
+    expect(joinedStderr).not.toContain('session reaper started');
+    // Secondary workspaces lazily construct skills/providers status providers:
+    // only primary (and server.ts's shared config status helpers) construct eagerly,
+    // NOT 5 additional times for the 5 secondary workspaces.
+    expect(providersFactorySpy.mock.calls.length).toBeLessThan(
+      workspaces.length,
+    );
+    expect(skillsFactorySpy.mock.calls.length).toBeLessThan(workspaces.length);
+  });
+
+  it('does not block runtimeReady on recoverBranchWorktreePreparations and aborts/drains cleanly on close', async () => {
+    const ws = path.join(tmpRoot, 'ws-recovery');
+    fs.mkdirSync(ws, { recursive: true });
+
+    const recoveryEntered = createDeferred<void>();
+    const recoveryRelease = createDeferred<void>();
+    let recoveryFinished = false;
+    let observedAssertGenerationOpen: (() => void) | undefined;
+
+    vi.spyOn(
+      branchPreparation,
+      'recoverBranchWorktreePreparations',
+    ).mockImplementation(async (args) => {
+      observedAssertGenerationOpen = args.assertGenerationOpen;
+      recoveryEntered.resolve();
+      await recoveryRelease.promise;
+      args.assertGenerationOpen?.();
+      recoveryFinished = true;
+    });
+
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: ws,
+        serveWebShell: false,
+      },
+      {
+        preheatBridge: false,
+        trustedWorkspace: true,
+        resolveOnListen: true,
+        daemonLogBaseDir: path.join(tmpRoot, 'logs-recovery'),
+      },
+    );
+
+    try {
+      // runtimeReady must resolve even though recoveryRelease has NOT resolved.
+      await handle.runtimeReady;
+      expect(recoveryFinished).toBe(false);
+
+      // Background recovery starts right after runtimeReady.
+      await recoveryEntered.promise;
+      expect(recoveryFinished).toBe(false);
+
+      // Closing the daemon drains in-flight recovery once released and trips assertGenerationOpen.
+      let closeResolved = false;
+      const closePromise = handle.close().then(() => {
+        closeResolved = true;
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(closeResolved).toBe(false);
+
+      recoveryRelease.resolve();
+      await closePromise;
+      expect(closeResolved).toBe(true);
+      expect(recoveryFinished).toBe(false);
+      expect(() => observedAssertGenerationOpen?.()).toThrow();
+    } catch (err) {
+      recoveryRelease.resolve();
+      await handle.close().catch(() => {});
+      throw err;
+    }
+  });
+});

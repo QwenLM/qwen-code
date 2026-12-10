@@ -392,4 +392,48 @@ describe('GET /capabilities caching and ETag / 304', () => {
     expect(flakyReader(ws)).toBe(false);
     expect(flakyLoader).toHaveBeenCalledTimes(2);
   });
+
+  it('invalidates cached global layers across workspaces when user settings change', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qws-collab-global-'));
+    const home = path.join(tmp, 'home');
+    const wsA = path.join(tmp, 'ws-a');
+    const wsB = path.join(tmp, 'ws-b');
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(wsA, { recursive: true });
+    fs.mkdirSync(wsB, { recursive: true });
+    const userSettings = path.join(home, 'settings.json');
+    fs.writeFileSync(
+      userSettings,
+      JSON.stringify({
+        $version: SETTINGS_VERSION,
+        experimental: { agentCollaboration: false },
+      }),
+    );
+
+    const prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = home;
+    try {
+      const readCollab = createAgentCollaborationSettingsReader();
+      expect(readCollab(wsA)).toBe(false);
+      expect(readCollab(wsB)).toBe(false);
+
+      // Update global user settings and bump mtime so statSig changes cleanly.
+      fs.writeFileSync(
+        userSettings,
+        JSON.stringify({
+          $version: SETTINGS_VERSION,
+          experimental: { agentCollaboration: true },
+        }),
+      );
+      const future = new Date(Date.now() + 2_000);
+      fs.utimesSync(userSettings, future, future);
+
+      expect(readCollab(wsA)).toBe(true);
+      expect(readCollab(wsB)).toBe(true);
+    } finally {
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
