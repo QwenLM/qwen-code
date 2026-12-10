@@ -453,5 +453,31 @@ describe('daemon-local transcript routes persisted index cache trust boundary (R
     expect(incHooksRes.body.coverage).toBe('recorded');
     expect(modes.map((e) => e.mode)).toEqual(['memory_hit']);
     expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+
+    // The incremental branch discards writePersistedTurnHookProjection's boolean,
+    // so only a cold re-read proves the appended projection reached disk.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    modes.length = 0;
+    const coldTurnRes = await request(app).get(
+      `/workspaces/primary/session/${sid}/turn-index`,
+    );
+    expect(coldTurnRes.status).toBe(200);
+    expect(coldTurnRes.body.totalTurns).toBe(2);
+    expect(modes.map((e) => e.mode)).toEqual(['disk_hit']);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+
+    // The hooks route builds its own reader per request; querying it first after
+    // a cache clear pins its projection wiring instead of reusing the memory
+    // entry the turn-index request above put there.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    modes.length = 0;
+    const coldHooksRes = await request(app).get(
+      `/workspaces/primary/session/${sid}/turns/${encodeURIComponent(prompt2Id)}/hooks`,
+    );
+    expect(coldHooksRes.status).toBe(200);
+    expect(coldHooksRes.body.totalExecutions).toBe(1);
+    expect(coldHooksRes.body.coverage).toBe('recorded');
+    expect(modes.map((e) => e.mode)).toEqual(['disk_hit']);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
   });
 });

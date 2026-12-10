@@ -661,6 +661,9 @@ describe('SessionService', () => {
         vi.mocked(jsonl.parseLineTolerant).mockImplementation(
           actualJsonl.parseLineTolerant,
         );
+        vi.mocked(jsonl.parseLineTolerantWithIntegrity).mockImplementation(
+          actualJsonl.parseLineTolerantWithIntegrity,
+        );
       }
       if (mode === 'write') {
         vi.mocked(jsonl.writeLineSync).mockImplementation(
@@ -4065,8 +4068,27 @@ describe('SessionService', () => {
   });
 
   describe('readGeneratedUiStates', () => {
+    let realPath: RealDisk['realPath'];
+    let service: SessionService;
+    let cwd: string;
+    useRealDisk(
+      'generated-ui-states-',
+      (disk) => ({ realPath, service, cwd } = disk),
+      'fork',
+    );
     const [sessionId] = realDiskIds;
     const cardId = 'gc_aaaaaaaaaaaaaaaaaaaaaa';
+    const writeTranscript = (records: Line[]) => {
+      const chatsDir = realPath.join(
+        service['storage'].getProjectDir(),
+        'chats',
+      );
+      fs.mkdirSync(chatsDir, { recursive: true });
+      writeJsonl(
+        realPath.join(chatsDir, `${sessionId}.jsonl`),
+        records.map((record) => ({ ...record, cwd })),
+      );
+    };
     const prompt = msgLine(sessionId, 'prompt', null, 'user', 0, 'hello');
     const answer = (uuid: string, parentUuid: string) =>
       msgLine(sessionId, uuid, parentUuid, 'assistant', 2, 'answer');
@@ -4090,20 +4112,16 @@ describe('SessionService', () => {
     ])(
       'reports an active transcript with %s as unavailable',
       async (_, tail) => {
-        vi.mocked(jsonl.readLines).mockResolvedValueOnce([
-          prompt,
-          save('prompt', 1, 'retained'),
-          ...tail,
-        ]);
+        writeTranscript([prompt, save('prompt', 1, 'retained'), ...tail]);
 
-        await expect(
-          sessionService.readGeneratedUiStates(sessionId),
-        ).resolves.toEqual({ unavailable: true });
+        await expect(service.readGeneratedUiStates(sessionId)).resolves.toEqual(
+          { unavailable: true },
+        );
       },
     );
 
     it('restores state after a rewind despite broken abandoned ancestry', async () => {
-      vi.mocked(jsonl.readLines).mockResolvedValueOnce([
+      writeTranscript([
         prompt,
         save('prompt', 1, 'retained'),
         answer('abandoned', 'missing'),
@@ -4114,9 +4132,7 @@ describe('SessionService', () => {
         }),
       ]);
 
-      await expect(
-        sessionService.readGeneratedUiStates(sessionId),
-      ).resolves.toEqual({
+      await expect(service.readGeneratedUiStates(sessionId)).resolves.toEqual({
         states: new Map([[cardId, { revision: 1, value: 'retained' }]]),
         maxRevision: 2,
       });
@@ -4315,12 +4331,6 @@ describe('SessionService', () => {
         states: new Map(),
         maxRevision: 0,
       });
-      const actualJsonl = await vi.importActual<
-        typeof import('../utils/jsonl-utils.js')
-      >('../utils/jsonl-utils.js');
-      vi.mocked(jsonl.readLinesWithIntegrity).mockImplementation(
-        actualJsonl.readLinesWithIntegrity,
-      );
       fs.unlinkSync(file);
       fs.mkdirSync(file);
       await expect(service.readGeneratedUiStates(oldId)).resolves.toEqual({
