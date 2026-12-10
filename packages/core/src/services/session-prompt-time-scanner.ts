@@ -95,6 +95,29 @@ function estimateWarmPromptPrefixStateBytes(
   return 256 + state.chunkState.fullChunkHashes.length;
 }
 
+export interface PromptPrefixDigests {
+  prefixSha256?: string;
+  prefixChunkDigest?: SessionPromptTimeChunkDigest;
+}
+
+export function snapshotPromptPrefixDigests(params: {
+  linearHash?: crypto.Hash;
+  chunkHasher?: OpenSslPrefixChunkHasher;
+  targetSize: number;
+}): PromptPrefixDigests {
+  const { linearHash, chunkHasher, targetSize } = params;
+  const prefixSha256 = linearHash?.copy().digest('hex');
+  const prefixChunkDigest =
+    chunkHasher &&
+    (prefixSha256 === undefined || shouldEmitPromptChunkDigest(targetSize))
+      ? chunkHasher.toSerializedDigest()
+      : undefined;
+  return {
+    ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
+    ...(prefixChunkDigest !== undefined ? { prefixChunkDigest } : {}),
+  };
+}
+
 export function resolvePromptChunkDigestFromIndexState(params: {
   filePath: string;
   fileIdentity: { dev: number; ino: number };

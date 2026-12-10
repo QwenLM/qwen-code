@@ -97,7 +97,8 @@ import {
 } from './session-prompt-time-sidecar.js';
 import {
   seedVerifiedPromptPrefixStateAsync,
-  shouldEmitPromptChunkDigest,
+  snapshotPromptPrefixDigests,
+  type PromptPrefixDigests,
 } from './session-prompt-time-scanner.js';
 import { OpenSslPrefixChunkHasher } from './session-transcript-prefix-hash.js';
 import type {
@@ -1742,22 +1743,6 @@ export class ChatRecordingService {
     this.rejectedSidecarSignature = undefined;
   }
 
-  private snapshotPrefixDigests(targetSize: number): {
-    prefixSha256?: string;
-    prefixChunkDigest?: SessionPromptTimeChunkDigest;
-  } {
-    const prefixSha256 = this.prefixHash?.copy().digest('hex');
-    const prefixChunkDigest =
-      this.prefixChunkHasher &&
-      (prefixSha256 === undefined || shouldEmitPromptChunkDigest(targetSize))
-        ? this.prefixChunkHasher.toSerializedDigest()
-        : undefined;
-    return {
-      ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
-      ...(prefixChunkDigest !== undefined ? { prefixChunkDigest } : {}),
-    };
-  }
-
   private matchesExpectedPrefixFile(stats: fs.Stats | undefined): boolean {
     if (
       this.prefixExpectedSize === 0 &&
@@ -2136,13 +2121,7 @@ export class ChatRecordingService {
   private async advancePrefixHashToAsync(
     transcriptPath: string,
     targetSize: number,
-  ): Promise<
-    | {
-        prefixSha256?: string;
-        prefixChunkDigest?: SessionPromptTimeChunkDigest;
-      }
-    | undefined
-  > {
+  ): Promise<PromptPrefixDigests | undefined> {
     if (
       (!this.prefixHash && !this.prefixChunkHasher) ||
       this.prefixUuidBloomPath !== transcriptPath ||
@@ -2180,7 +2159,11 @@ export class ChatRecordingService {
       }
       this.prefixHashOffset = targetSize;
     }
-    const digests = this.snapshotPrefixDigests(targetSize);
+    const digests = snapshotPromptPrefixDigests({
+      linearHash: this.prefixHash,
+      chunkHasher: this.prefixChunkHasher,
+      targetSize,
+    });
     return digests.prefixSha256 !== undefined ||
       digests.prefixChunkDigest !== undefined
       ? digests
@@ -2314,7 +2297,11 @@ export class ChatRecordingService {
             (this.prefixHash || this.prefixChunkHasher) &&
             this.prefixUuidBloom
           ) {
-            const caughtUpDigests = this.snapshotPrefixDigests(stats.size);
+            const caughtUpDigests = snapshotPromptPrefixDigests({
+              linearHash: this.prefixHash,
+              chunkHasher: this.prefixChunkHasher,
+              targetSize: stats.size,
+            });
             prefixSha256 = caughtUpDigests.prefixSha256;
             prefixChunkDigest = caughtUpDigests.prefixChunkDigest;
             prefixUuidBloom = encodePromptUuidBloom(this.prefixUuidBloom);
