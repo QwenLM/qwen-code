@@ -4,7 +4,7 @@
 
 - **状态：** 已实现（已通过 PR #19167 合入 `4e48cc22f75e`；`x64-linux`、`arm64-linux`、`riscv64-linux` 与 `arm64-darwin` 四平台二进制均由 `.github/workflows/verify-session-scan-helper.yml` 校验）
 - **日期：** 2026-12-04
-- **关联 PR / Issue：** PR #19167（合入提交 `4e48cc22f75e`）、后续跟踪 issue #19200（跟进 PR #19271）、后续性能 issue #19596；PR #19011（`qwen-session-scan` 会话目录扫描器）的后续优化；与 PR #19163（大转录索引加速）业务正交
+- **关联 PR / Issue：** PR #19167（合入提交 `4e48cc22f75e`）、后续跟踪 issue #19200（跟进 PR #19271）、后续性能 issue #19596（由 PR #19613 实现，合入提交 `fceaf5126e9`）；PR #19011（`qwen-session-scan` 会话目录扫描器）的后续优化；与 PR #19163（大转录索引加速）业务正交
 
 ## 背景与问题
 
@@ -33,7 +33,7 @@
 - 不引入落盘倒排索引 / 全文索引库。
 - 不扩展到归档会话搜索（范围保持与现有 `searchSessionContent` 一致，仅 `active`）。
 - 不变更 REST API 协议或摘要裁剪格式。
-- 不修改 `session-scanner.ts` 与 `session-scanner.test.ts`。PR #19167 遵守该约束，以免与 PR #19163 冲突；后续改动只允许以纯新增的只读接口触碰 `session-scanner.ts`，例如 PR #19271 新增的 `isSessionScannerPathRetired`；`session-scanner.test.ts` 仍未改动。
+- 不修改 `session-scanner.ts` 与 `session-scanner.test.ts`。PR #19167 遵守该约束，以免与 PR #19163 冲突；后续改动只允许以纯新增的只读接口触碰 `session-scanner.ts`。PR #19271 现已不再修改它：起初为此新增了一个只读访问器，现改用 `main` 在 #19832 中新增且函数体相同的 `isSessionScannerBinaryRetired`；`session-scanner.test.ts` 仍未改动。
 
 ## 技术方案
 
@@ -178,5 +178,6 @@ qwen-session-scan search-sessions <chats_dir> --query-stdin [--threads N] [--max
 | 高频早停（`session`，上限 20）        |     20 |    57 ms |             31 ms |             30 ms |        1.0x |      1.9x | EXACT  |
 | 非 ASCII 折叠词（`οδυσσευς`，无预筛） |      0 | 6,794 ms |            455 ms |            154 ms |        2.9x |     44.0x | EXACT  |
 
-- **新增测试覆盖（#19596）**：`qwen-session-scan.rs` 新增 5 组 Rust 单元测试（经多次 main 同步后文件合计 29/29 全绿——#19596 的 5 组搜索套件加上合并带入的 artifact/prompt-time/usage/pr-command/export 覆盖，涵盖 1,114,112 码点预筛不变式穷举与独立 `has_i`/`has_k` 断言、AVX2/SWAR/标量边界对齐、孤立代理对与截断行判定以及 `3..=64` 字节步长分块行切分验证）；`session-search-scanner.test.ts` 新增 3 组双轨 Vitest 套件（29/29 全绿，含 >64 MiB 单行丢弃/重同步契约）；`sessionService.search.test.ts` 补齐事件驱动的确定性 mid-scan abort 校验（60/60 全绿）。
-- **多平台二进制同步**：全部四个预编译目标（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）均已对齐至最终源码摘要（`0fe443fc447c`，经与 main 同步至 #19610）。main 从不改动 search-sessions 逻辑——其在搜索分节跨度内的唯一新增是语义等价的 SWAR 共享辅助函数 `find_byte_swar` 与 `find_quote_backslash_or_e2`（#19618），此后分节切片 `5692664f8e02` 在每次后续同步中逐字节不变。Windows（`x86_64-pc-windows-msvc`）元数据检查 0 告警通过。
+- **新增测试覆盖（#19596）**：新增 5 组 Rust 单元测试，原在 `qwen-session-scan.rs`，#19611 之后位于 `session-scan` Cargo crate 各模块（crate 合计 29/29 全绿——#19596 的 5 组搜索套件加上合并带入的 artifact/prompt-time/usage/pr-command/export 覆盖，涵盖 1,114,112 码点预筛不变式穷举与独立 `has_i`/`has_k` 断言、AVX2/SWAR/标量边界对齐、孤立代理对与截断行判定以及 `3..=64` 字节步长分块行切分验证）；`session-search-scanner.test.ts` 新增 3 组双轨 Vitest 套件（29/29 全绿，含 >64 MiB 单行丢弃/重同步契约）；`sessionService.search.test.ts` 补齐事件驱动的确定性 mid-scan abort 校验（60/60 全绿）。
+- **多平台二进制同步**：全部四个预编译目标（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）由 `.github/workflows/verify-session-scan-helper.yml` 按 helper 源码摘要钉住。至 #19610 为止源码是单文件 `qwen-session-scan.rs`（最终摘要 `0fe443fc447c`；搜索分节切片 `5692664f8e02` 在每次 main 同步中逐字节不变，main 在该分节内的唯一新增是 #19618 的语义等价 SWAR 辅助函数 `find_byte_swar` 与 `find_quote_backslash_or_e2`）。自 #19611 起源码为 `session-scan` Cargo crate，摘要覆盖 crate 全部源文件（当前 `904923441fe5cfca`），四个已提交二进制均内嵌该摘要。Windows（`x86_64-pc-windows-msvc`）元数据检查 0 告警通过。
+- **跟进覆盖（已合入 PR #19613 的评审）**：>64 MiB 丢弃/重同步用例新增四条直接 CLI 夹具。两条派发路径对这一形状都在同一 256 KiB 网格上读取：`--threads 1` 时是整文件顺序扫描；helper 默认（`default_threads()` = `available_parallelism()` 夹到 `2..=16`）下，不小于 `SEARCH_PARALLEL_FILE_MIN_BYTES`（8 MiB）的文件被派给 2 MiB 的 `LargeProbe`，其唯一范围门是 `line_start >= range_end`——超长行不会在 probe 范围内终止，故 probe 一路读到上限并自行升级。tail chunk 仅在 probe 返回 `NoMatch` 时才入队，因此这些夹具在任何线程数下都不会进入分块扇出；这正是 `--threads 4` 比对逐字节一致的原因，该比对钉的是 Seq reader 与 Pread probe 的一致性，而非分块对齐。**Case C** 把 needle 放在巨行最开头，使 `current_line_may_match` 在越过上限时已为真，由 mid-buffer 超限分支升级、不进入丢弃状态。**Case D** 在已被丢弃的行内部跨越读缓冲边界，且 tail 长于一个缓冲，由 mid-buffer discard 臂的 `boundary_may_match(&scratch.overlap_tail, seg)` 判定。**Case E** 重复该跨界但 tail 短于一个缓冲，使终止符落在跨界缓冲内，由 terminated-segment discard 臂自己的 `boundary_may_match` 站点判定。**Case F** 让一条刚超上限的行在「越限缓冲」内结束、needle 靠近行尾，由 terminated-segment 超限守卫判定而非其 mid-buffer 孪生分支。跨界夹具把 needle 切在「边界前 `needle.len - 1` 字节」处（Case D 的 20 字节 needle 为 19/1，Case E 的 22 字节为 21/1）——`overlap_bytes()` 为 `bytes.len().max(3) - 1`，保留窗口刚好够用，少保留一字节即丢命中——该切分以**实际写入磁盘的字节**开窗见证，每条夹具的 tail 均对照读缓冲尺寸断言以防判定臂被静默调换，两个尺寸常量均从 helper 源码读取（锚定测试模块而非已解析二进制，后者可能被 `QWEN_SESSION_SCAN_BIN` 指向别处）而非镜像拷贝。Case B 的注释点名它实际走的 discard-state resync 臂（`prefilter.may_match(seg)`）。每条夹具均断言恰好一次回退事件，且 `--threads 4` 输出逐字节一致。

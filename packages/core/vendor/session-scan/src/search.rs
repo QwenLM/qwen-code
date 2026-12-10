@@ -16,8 +16,7 @@ use std::sync::Mutex;
 use std::thread;
 
 use crate::json::{
-    contains_bytes_anchored, find_line_break, find_quote_or_backslash,
-    has_zero_byte, is_js_whitespace, trim_js_line_bytes, write_json_str, JsonParser, SearchTextValue,
+    Depth1, Depth1Step, JsonParser, SearchTextValue, contains_bytes_anchored, find_line_break, find_quote_or_backslash, has_zero_byte, is_js_whitespace, scan_string_token, trim_js_line_bytes, write_json_str,
 };
 #[cfg(unix)]
 use crate::platform::pread_at_unix;
@@ -905,72 +904,31 @@ impl QueryPrefilter {
 fn verify_disqualified_tail(b: &[u8], start: usize) -> bool {
     let mut i = start;
     let len = b.len();
-    let mut brace_depth: usize = 1;
-    let mut bracket_depth: usize = 0;
-    let mut expect_key = false;
+    let mut d = Depth1::new(false);
 
     while i < len {
         let c = b[i];
         if c == b'"' {
-            let str_start = i + 1;
-            i += 1;
-            let mut has_escape = false;
-            let mut closed = false;
-            while i < len {
-                i = find_quote_or_backslash(b, i);
-                if i >= len {
-                    break;
-                }
-                if b[i] == b'"' {
-                    closed = true;
-                    break;
-                }
-                has_escape = true;
-                i += 2;
-            }
-            if !closed {
-                return false;
-            }
-            let str_end = i;
-            i += 1;
-            if brace_depth == 1 && bracket_depth == 0 && expect_key {
-                expect_key = false;
-                if has_escape || &b[str_start..str_end] == b"type" {
+            let tok = match scan_string_token(b, i) {
+                Some(t) => t,
+                None => return false,
+            };
+            i = tok.next;
+            if d.at_key() {
+                d.expect_key = false;
+                if tok.has_escape || tok.key(b) == b"type" {
                     return false;
                 }
             }
             continue;
         }
-        match c {
-            b'{' => {
-                brace_depth += 1;
+        match d.step(c) {
+            Depth1Step::Continue => i += 1,
+            Depth1Step::Closed => {
                 i += 1;
+                return d.clean_close(i, len);
             }
-            b'}' => {
-                brace_depth -= 1;
-                i += 1;
-                if brace_depth == 0 {
-                    return bracket_depth == 0 && i == len;
-                }
-            }
-            b'[' => {
-                bracket_depth += 1;
-                i += 1;
-            }
-            b']' => {
-                if bracket_depth == 0 {
-                    return false;
-                }
-                bracket_depth -= 1;
-                i += 1;
-            }
-            b',' if brace_depth == 1 && bracket_depth == 0 => {
-                expect_key = true;
-                i += 1;
-            }
-            _ => {
-                i += 1;
-            }
+            Depth1Step::Malformed => return false,
         }
     }
     false
@@ -2822,6 +2780,52 @@ pub(crate) fn cmd_search_sessions(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn depth1_rejects_bracket_open_at_root_close_tail() {
+        assert!(!verify_disqualified_tail(br#""x":[1}"#, 4));
+    }
+
+    #[test]
+    fn depth1_rejects_stray_close_bracket_tail() {
+        assert!(!verify_disqualified_tail(br#""a"]:[}"#, 3));
+    }
+
+    #[test]
+    fn depth1_rejects_stray_close_bracket_without_reopen_tail() {
+        assert!(!verify_disqualified_tail(br#""a"]:1}"#, 3));
+    }
+
+    #[test]
+    fn shared_string_scan_skips_the_escaped_byte_tail() {
+        assert!(!verify_disqualified_tail(br#""subtype":"x","a\"b":1}"#, 13));
+        // An escaped top-level key is rejected even when it is not `type`.
+        assert!(!verify_disqualified_tail(br#""subtype":"x","a\u0062":1}"#, 13));
+    }
+
+    #[test]
+    fn shared_scan_callers_pin_none_mapping_and_key_consumption_tail() {
+        assert!(!verify_disqualified_tail(br#""subtype":"x","x":"y}"#, 13));
+        assert!(verify_disqualified_tail(br#""subtype":"x","k":"type"}"#, 13));
+    }
+
+    #[test]
+    fn disqualified_tail_accepts_clean_and_rejects_glued() {
+        // The caller's own close wiring, not just the shared predicate: a clean
+        // tail must be accepted (this is the ~95% fast path the function exists
+        // for), a glued tail must be rejected so JS keeps the second record, and
+        // a duplicate top-level `type` must be rejected as an override.
+        // Offsets start right after the disqualified `"subtype":"x"` value.
+        assert!(verify_disqualified_tail(br#""subtype":"x","message":{"a":1}}"#, 13));
+        assert!(!verify_disqualified_tail(br#""subtype":"x"}{"type":"user"}"#, 13));
+        assert!(!verify_disqualified_tail(br#""subtype":"x","type":"user"}"#, 13));
+        // The walk starts right after a value, so `expect_key` must begin false.
+        // On a malformed missing-comma tail the next string is therefore not a
+        // key and the duplicate-`type` check does not fire. This pins the
+        // behaviour the refactor preserves, not a claim that accepting such a
+        // tail is desirable; changing it is a separate question.
+        assert!(verify_disqualified_tail(br#""subtype":"x" "type":"user"}"#, 13));
+    }
+
     use super::*;
 
     #[test]

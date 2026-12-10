@@ -97,7 +97,7 @@ final class JournalLifecycleAuthorization {
         }
     }
 
-    void authorizeOrdinary(String tenantId, String sessionId, String writerToken,
+    String authorizeOrdinary(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
         JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
         fencing.requireCredential(tenantId, request.workspaceId(), sessionId,
@@ -105,12 +105,21 @@ final class JournalLifecycleAuthorization {
         // Ordinary authorisation fences per Session (drain + head): the
         // tenant-wide guard rows stay with lifecycle/publication paths, or
         // any long holder of them wedges unrelated Sessions (#13800). The
-        // Session root is locked before the drain admission reads the head
-        // row, keeping the root-then-head order of every other writer.
-        ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
-        fencing.requirePlacement(tenantId, request.workspaceId(), sessionId, writerToken, request.writerId(), false);
-        if (!"legacy-close".equals(request.kind()) || !JdbcWorkspaceLifecycleStore.legacyClose(jdbc, tenantId, sessionId)) {
-            fencing.requireOrdinaryAdmission(tenantId, sessionId);
+        // Session root is locked before the head row, keeping the
+        // root-then-head order of every other writer. The root row answers
+        // placement, retirement and status; the single head lock answers both
+        // drain fencing and writer authorization.
+        var root = fencing.lockRegisteredRoot(tenantId, sessionId);
+        fencing.requirePlacement(root, tenantId, request.workspaceId(), sessionId, writerToken, request.writerId());
+        boolean legacyClose = "legacy-close".equals(request.kind())
+                && JdbcWorkspaceLifecycleStore.legacyClose(jdbc, tenantId, sessionId);
+        if (!legacyClose) {
+            fencing.requireNoLifecycleClaim(tenantId, sessionId);
+        }
+        JournalStoreRows.HeadRow head = storeRows.lockHead(tenantId, sessionId, false);
+        if (!legacyClose && head != null && !"OPEN".equals(head.phase())) {
+            throw JournalStoreRows.conflict(
+                    "managed_session_lifecycle_active", "Ordinary execution admission is closed.");
         }
         if (request.kind() != null && request.kind().startsWith("configuration:")) {
             String operation = request.kind().substring("configuration:".length());
@@ -122,9 +131,10 @@ final class JournalLifecycleAuthorization {
         } else {
             ManagedConfigStore.requireOpen(jdbc, tenantId, sessionId);
         }
-        JournalStoreRows.HeadRow head = storeRows.requireHeadForUpdate(tenantId, sessionId);
+        head = fencing.requireHeadUnderRoot(root, head, tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
         fencing.requireWriter(head, request.writerId(), request.writerGeneration(), writerToken, storeRows.databaseNow(), true);
+        return root == null ? null : root.status();
     }
 
     Map<String, Object> approvalSelection(String tenantId, String sessionId, String writerToken,
@@ -135,7 +145,8 @@ final class JournalLifecycleAuthorization {
         authorizeOrdinary(tenantId, sessionId, writerToken, request);
         var rows = jdbc.queryForList("SELECT agent_id, agent_definition_digest, tool_profile, workspace_id,"
                 + " parent_session_id, public_child_agents_version, approval_mode, selected_approval_mode, approval_revision, permission_rules_json FROM ma_session"
-                + " WHERE tenant_id=? AND session_id=? FOR UPDATE", tenantId, sessionId);
+                + " WHERE tenant_id=? AND session_id=?"
+                + (fencing.transactional() ? "" : " FOR UPDATE"), tenantId, sessionId);
         if (rows.size() != 1) {
             throw JournalStoreRows.conflict("managed_session_scope_conflict", "The Managed Session is missing.");
         }

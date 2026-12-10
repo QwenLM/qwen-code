@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import {
   afterAll,
   afterEach,
@@ -155,6 +156,25 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       version: 'test',
       ...overrides,
     };
+  }
+
+  // `search-sessions` stdout is metadata-only (match events carry offsets and
+  // lengths, fallback events a name), so the default maxBuffer is the right
+  // fail-fast ceiling even for oversized-line fixtures.
+  function runSearchCli(query: string, threads: number): string {
+    return execFileSync(
+      resolveSessionScanner()!,
+      [
+        'search-sessions',
+        chatsDir(),
+        '--query-stdin',
+        '--max-files',
+        '20',
+        '--threads',
+        String(threads),
+      ],
+      { input: query, encoding: 'utf8' },
+    );
   }
 
   async function runParity(
@@ -2631,40 +2651,13 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       expect(await runParity('loneBeforeloneAfter')).toEqual([]);
 
       // 5. Direct CLI parity: --threads 1 and --threads 4 must be byte-for-byte identical.
-      const bin = resolveSessionScanner()!;
       for (const q of [
         'multi-chunk-needle',
         'boundary-2m-needle',
         'loneAfter',
         'no-such-token-99999',
       ]) {
-        const out1 = execFileSync(
-          bin,
-          [
-            'search-sessions',
-            chatsDir(),
-            '--query-stdin',
-            '--max-files',
-            '20',
-            '--threads',
-            '1',
-          ],
-          { input: q, encoding: 'utf8' },
-        );
-        const out4 = execFileSync(
-          bin,
-          [
-            'search-sessions',
-            chatsDir(),
-            '--query-stdin',
-            '--max-files',
-            '20',
-            '--threads',
-            '4',
-          ],
-          { input: q, encoding: 'utf8' },
-        );
-        expect(out4).toBe(out1);
+        expect(runSearchCli(q, 4)).toBe(runSearchCli(q, 1));
       }
     },
   );
@@ -2942,6 +2935,13 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         }),
       );
 
+      // Single source of the giant-record shape, shared by every case below so
+      // a future shape edit cannot silently diverge A/B from C-F.
+      const giantPrefix = (uuid: string) =>
+        `{"uuid":"${uuid}","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"`;
+      const giantLine = (uuid: string, text: string) =>
+        `${giantPrefix(uuid)}${text}"}]}}`;
+
       // Case A: a non-matching giant line followed by a matching record. The
       // default parity options pin fallbackEvents == 0 and openCalls == hits,
       // so a resync off-by-one that drops the record right after the discarded
@@ -2950,7 +2950,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         SESSION_1,
         [
           header,
-          `{"uuid":"giant","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"${giantFiller}"}]}}`,
+          giantLine('giant', giantFiller),
           JSON.stringify(
             makeRecord(SESSION_1, {
               uuid: 'after',
@@ -2967,21 +2967,198 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       expect(afterGiant).toHaveLength(1);
       expect(afterGiant[0].snippet).toContain('resync-after-giant-hit');
 
-      // Case B: a matching giant line still need_evals and escalates to a
-      // single-file fallback (JS rescues the hit); pin that the fallback fired.
+      // Case B: the needle sits AFTER the filler, so `current_line_may_match`
+      // is still false at the 64 MiB cap crossing and the scanner enters
+      // `enter_discarding_long_line`. The fallback therefore comes from the
+      // discard-state resync arm (`prefilter.may_match(seg)` over the final
+      // segment), not from the cap-exceeded `need_eval` branches — those
+      // require the needle inside the first 64 MiB, which Case C pins.
       writeRawSession(
         SESSION_1,
-        [
-          header,
-          `{"uuid":"giantm","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"${giantFiller}oversized-match-hit"}]}}`,
-        ].join('\n') + '\n',
+        [header, giantLine('giantm', `${giantFiller}oversized-match-hit`)].join(
+          '\n',
+        ) + '\n',
       );
       const oversized = await runParity('oversized-match-hit', undefined, {
         expectHelperFallback: true,
       });
       expect(oversized).toHaveLength(1);
       expect(oversized[0].snippet).toContain('oversized-match-hit');
+
+      // Cases C-F drive the helper directly. Both dispatch paths read this
+      // shape on the same 256 KiB grid: at `--threads 1` the file is a
+      // whole-file sequential scan, and at the helper's default
+      // (`default_threads()` = available_parallelism clamped to 2..=16) a
+      // >= 8 MiB file goes to the 2 MiB LargeProbe, whose only range gate is
+      // `line_start >= range_end` — the giant line never terminates inside the
+      // probe range, so the probe streams it to the cap and escalates itself.
+      // Tail chunks are queued only when the probe returns NoMatch, so these
+      // fixtures never reach the chunk fan-out at any thread count. That is
+      // why the `--threads 4` comparisons are byte-identical: they pin
+      // Seq-reader vs Pread-probe agreement, not chunk alignment.
+      const fallbackCount = (out: string) =>
+        out
+          .split('\n')
+          .filter(Boolean)
+          .filter(
+            (l) => (JSON.parse(l) as { type?: string }).type === 'fallback',
+          ).length;
+      // Read the two constants from the helper source instead of mirroring
+      // them, so a change to SEARCH_READ_BUF_SIZE moves the grid and the
+      // on-disk straddle check below goes red rather than silently un-testing
+      // the boundary. Anchor to this module, not to the resolved binary:
+      // `QWEN_SESSION_SCAN_BIN` may point outside the vendor tree.
+      const helperSource = fs.readFileSync(
+        path.resolve(
+          path.dirname(fileURLToPath(import.meta.url)),
+          '../../vendor/session-scan/src/search.rs',
+        ),
+        'utf8',
+      );
+      // Accept any factorisation of the literal (`256 * 1024`,
+      // `2 * 1024 * 1024`, …) so re-spelling a constant cannot mask the arm
+      // checks below.
+      const rustProduct = (name: string): number => {
+        const m = new RegExp(`const ${name}: usize = ([0-9\\s*]+);`).exec(
+          helperSource,
+        );
+        expect(m).not.toBeNull();
+        return m![1]
+          .split('*')
+          .reduce((acc, factor) => acc * Number(factor.trim()), 1);
+      };
+      const readBuf = rustProduct('SEARCH_READ_BUF_SIZE');
+      const cap = rustProduct('MAX_SEARCH_LINE_BYTES');
+      const grid = (Math.floor(cap / readBuf) + 1) * readBuf;
+
+      // Case C: needle at the START of the giant line, so
+      // `current_line_may_match` is already true when the line crosses
+      // MAX_SEARCH_LINE_BYTES and the mid-buffer cap-exceeded branch escalates
+      // directly, never entering the discard state.
+      writeRawSession(
+        SESSION_1,
+        [header, giantLine('giante', `early-match-hit${giantFiller}`)].join(
+          '\n',
+        ) + '\n',
+      );
+      const earlyOut = runSearchCli('early-match-hit', 1);
+      expect(fallbackCount(earlyOut)).toBe(1);
+      expect(runSearchCli('early-match-hit', 4)).toBe(earlyOut);
+
+      // Straddle fixture: place the needle so its LAST byte is the first byte
+      // of the next read buffer. `overlap_bytes()` is `bytes.len().max(3) - 1`,
+      // so an `(n-1)/1` split makes the retained window exactly sufficient —
+      // a one-byte retention shortfall loses the hit. A centred split would
+      // leave slack and let that off-by-one survive. `tailBytes` selects which
+      // discard arm decides and is asserted against `readBuf`, so a change to
+      // the helper's buffer size cannot silently swap the arm.
+      const straddleFixture = (
+        uuid: string,
+        needle: string,
+        tailBytes: number,
+        arm: 'mid-buffer' | 'terminated',
+      ) => {
+        const needleBytes = Buffer.byteLength(needle);
+        const textStart =
+          Buffer.byteLength(`${header}\n`) +
+          Buffer.byteLength(giantPrefix(uuid));
+        const before = grid - (needleBytes - 1) - textStart;
+        expect(before).toBeGreaterThan(cap);
+        // Slicing the retained filler avoids a fresh ~64 MiB allocation per
+        // fixture; guard the length because slice would silently truncate.
+        expect(before).toBeLessThanOrEqual(giantFiller.length);
+        if (arm === 'mid-buffer') {
+          expect(tailBytes).toBeGreaterThan(readBuf);
+        } else {
+          expect(tailBytes + 64).toBeLessThan(readBuf);
+        }
+        const file = writeRawSession(
+          SESSION_1,
+          [
+            header,
+            giantLine(
+              uuid,
+              `${giantFiller.slice(0, before)}${needle}${'x'.repeat(tailBytes)}`,
+            ),
+          ].join('\n') + '\n',
+        );
+        // Witness the straddle against the bytes actually on disk rather than
+        // the arithmetic that produced them: read exactly the needle-sized
+        // window ending one byte past the boundary and require it to be the
+        // needle. A drifted prefix moves the needle and this goes red.
+        const fd = fs.openSync(file, 'r');
+        try {
+          const window = Buffer.alloc(needleBytes);
+          const got = fs.readSync(
+            fd,
+            window,
+            0,
+            needleBytes,
+            grid - (needleBytes - 1),
+          );
+          expect(got).toBe(needleBytes);
+          expect(window.toString('utf8')).toBe(needle);
+        } finally {
+          fs.closeSync(fd);
+        }
+      };
+
+      // Case D: straddle inside the already-discarded line, decided by the
+      // mid-buffer discard arm's `boundary_may_match(&overlap_tail, seg)`.
+      // Neither half contains the whole needle, so that check is the only
+      // escalator left: dropping it (or shortening the retained window by one
+      // byte) loses the hit AND drops the fallback count from one to zero —
+      // `fallbackCount` below is what pins this arm.
+      const needleD = 'boundary-discard-hit';
+      straddleFixture('giantb', needleD, 1024 * 1024, 'mid-buffer');
+      const straddleOut = runSearchCli(needleD, 1);
+      expect(fallbackCount(straddleOut)).toBe(1);
+      expect(runSearchCli(needleD, 4)).toBe(straddleOut);
+
+      // Case E: the same straddle with a tail shorter than one read buffer, so
+      // the terminator lands in the straddling buffer and the decision belongs
+      // to the terminated-segment discard arm's own `boundary_may_match` site
+      // — a second check that Case D deliberately does not reach.
+      const needleE = 'terminated-discard-hit';
+      straddleFixture('giantc', needleE, 4096, 'terminated');
+      const termStraddleOut = runSearchCli(needleE, 1);
+      expect(fallbackCount(termStraddleOut)).toBe(1);
+      expect(runSearchCli(needleE, 4)).toBe(termStraddleOut);
+
+      // Case F: a line just over the cap whose needle sits near its end and
+      // whose terminator lands in the cap-crossing buffer, so the
+      // terminated-segment cap-exceeded guard decides rather than its
+      // mid-buffer twin (Case C). Without that guard the whole oversized line
+      // is handed to process_search_line and the per-line memory bound is
+      // unenforced for this shape.
+      const needleF = 'cap-terminated-hit';
+      const capGrid = Math.floor(cap / readBuf) * readBuf;
+      const terminatorAt = capGrid + 100 * 1024;
+      const lineStartF = Buffer.byteLength(`${header}\n`);
+      const textLenF =
+        terminatorAt -
+        lineStartF -
+        Buffer.byteLength(giantPrefix('giantd')) -
+        Buffer.byteLength('"}]}}');
+      const tailF = 64;
+      const beforeF = textLenF - Buffer.byteLength(needleF) - tailF;
+      expect(beforeF).toBeGreaterThan(cap);
+      expect(beforeF).toBeLessThanOrEqual(giantFiller.length);
+      expect(terminatorAt).toBeLessThan(capGrid + readBuf);
+      writeRawSession(
+        SESSION_1,
+        [
+          header,
+          giantLine(
+            'giantd',
+            `${giantFiller.slice(0, beforeF)}${needleF}${'x'.repeat(tailF)}`,
+          ),
+        ].join('\n') + '\n',
+      );
+      const capTermOut = runSearchCli(needleF, 1);
+      expect(fallbackCount(capTermOut)).toBe(1);
+      expect(runSearchCli(needleF, 4)).toBe(capTermOut);
     },
-    120_000,
+    300_000,
   );
 });

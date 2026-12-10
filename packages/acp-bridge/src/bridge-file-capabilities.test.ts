@@ -6,7 +6,7 @@
 
 import * as fs from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
+import { makeBridge, makeChannel, WS_A, WS_B } from './internal/testUtils.js';
 import { SESSION_EXECUTION_ENGINE_META_KEY } from './bridgeOptions.js';
 import type { AcpSessionBridge } from './bridgeTypes.js';
 import {
@@ -373,6 +373,48 @@ describe('ACP bridge file capabilities', () => {
     expect(
       handle.agent.loadSessionCalls[0]?._meta?.[LOAD_REPLAY_PAGE_SIZE_META_KEY],
     ).toBe(10);
+  });
+
+  it('samples the session entry after the in-flight tasks round trip', async () => {
+    const seen: Array<{ workspaceCwd: string; effectiveCwd: string }> = [];
+    let liveSessionId = '';
+    const readLocalWorkflowHistory = vi.fn(
+      async (p: { workspaceCwd: string; effectiveCwd: string }) => {
+        seen.push({
+          workspaceCwd: p.workspaceCwd,
+          effectiveCwd: p.effectiveCwd,
+        });
+        return [];
+      },
+    );
+    const handle = makeChannel({
+      extMethodImpl: async (method: string) => {
+        if (method === SERVE_STATUS_EXT_METHODS.sessionTasks) {
+          // Relocate strictly inside the in-flight tasks handler. A pre-RPC
+          // snapshot of the entry's *field values* would miss this move.
+          await bridge!.changeSessionCwd!(liveSessionId, { path: WS_B });
+          return {
+            v: 1,
+            sessionId: liveSessionId,
+            now: 1,
+            tasks: [],
+            workflowHistoryAnchor: 'workspace',
+          };
+        }
+        return { previousCwd: WS_A, newCwd: WS_B, warnings: [] };
+      },
+    });
+    bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      readLocalWorkflowHistory,
+    });
+    const live = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    liveSessionId = live.sessionId;
+
+    await bridge.getSessionTasksStatus!(liveSessionId, {
+      includeWorkflows: true,
+    });
+    expect(seen).toEqual([{ workspaceCwd: WS_A, effectiveCwd: WS_B }]);
   });
 
   it('bounds the daemon-local transcript read and reports an unavailable snapshot on expiry', async () => {
