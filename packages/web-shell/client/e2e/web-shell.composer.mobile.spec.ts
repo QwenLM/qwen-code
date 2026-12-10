@@ -4005,3 +4005,106 @@ test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, 
     page.locator('[data-web-shell-collapsed-composer-fab]'),
   ).toHaveCount(0);
 });
+
+test('defaultMobileComposerCollapsed="always" starts empty/welcome views collapsed with bottom-right FAB anchored cleanly in standalone and custom-footer layouts @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const emptyScenario = createWebShellDaemonScenario({ events: [] });
+  await installScenario(page, emptyScenario, testInfo);
+
+  // 1) Standalone empty welcome view opens collapsed with FAB anchored to the
+  //    bottom-right corner (not floating over the centered welcome heading).
+  await page.goto(
+    '/e2e/composer-layout-harness.html?emptyChat=true&sidebar=true&defaultMobileComposerCollapsed=always&tags=false',
+  );
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+  await expect
+    .poll(() =>
+      page
+        .getByText('Welcome to')
+        .evaluate((el) => Number(getComputedStyle(el).opacity)),
+    )
+    .toBe(1);
+  const standaloneExpandBox = (await expandButton.boundingBox())!;
+  const headingBox = (await page.getByText('Welcome to').boundingBox())!;
+  expect(standaloneExpandBox.y).toBeGreaterThan(700);
+  expect(
+    standaloneExpandBox.y + standaloneExpandBox.height,
+  ).toBeLessThanOrEqual(844);
+  expect(boxesOverlap(standaloneExpandBox, headingBox)).toBe(false);
+  await page.screenshot({
+    path: testInfo.outputPath(
+      'default-always-welcome-standalone-collapsed.png',
+    ),
+  });
+
+  // Tapping Expand restores the composer on welcome without focusing textarea,
+  // and slot-6 Hide input re-collapses cleanly.
+  await expandButton.tap();
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(textarea).not.toBeFocused();
+  const collapseButton = page.locator(
+    '[data-web-shell-mobile-collapse-composer]',
+  );
+  await expect(collapseButton).toBeVisible();
+  await collapseButton.tap();
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+
+  // 2) Embedded mobile welcome layout (mobileWelcomeFooterMiddle + customFooter
+  //    + bottomStatusItems): FAB stays inside viewport right above customFooter
+  //    and below bottomStatusItems, with zero overlap.
+  await page.goto(
+    '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&customFooter=true&defaultMobileComposerCollapsed=always&tags=false',
+  );
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+  const welcomeHeader = page.locator('[data-e2e-mobile-welcome-header]');
+  const welcomeFooter = page.locator(
+    '[data-e2e-mobile-welcome-footer]:visible',
+  );
+  await expect(welcomeHeader).toBeVisible();
+  await expect(welcomeFooter).toBeVisible();
+  const rectOf = (locator: ReturnType<typeof page.locator>) =>
+    locator.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, width: r.width, height: r.height };
+    });
+  const welcomeHeaderBox = await rectOf(welcomeHeader);
+  const welcomeFooterBox = await rectOf(welcomeFooter);
+  const customFooterBox = await rectOf(
+    page.locator('[data-e2e-custom-footer]'),
+  );
+  const bottomStatusBox = await rectOf(page.getByText('Bottom status item'));
+  const embeddedExpandBox = await rectOf(expandButton);
+  for (const box of [
+    welcomeHeaderBox,
+    welcomeFooterBox,
+    customFooterBox,
+    bottomStatusBox,
+    embeddedExpandBox,
+  ]) {
+    expect(box.width).toBeGreaterThan(0);
+    expect(box.height).toBeGreaterThan(0);
+  }
+  expect(embeddedExpandBox.y).toBeGreaterThan(600);
+  expect(embeddedExpandBox.y + embeddedExpandBox.height).toBeLessThanOrEqual(
+    customFooterBox.y + 1,
+  );
+  expect(bottomStatusBox.y + bottomStatusBox.height).toBeLessThanOrEqual(
+    embeddedExpandBox.y + 1,
+  );
+  expect(boxesOverlap(embeddedExpandBox, welcomeHeaderBox)).toBe(false);
+  expect(boxesOverlap(embeddedExpandBox, welcomeFooterBox)).toBe(false);
+  expect(boxesOverlap(embeddedExpandBox, customFooterBox)).toBe(false);
+  expect(boxesOverlap(embeddedExpandBox, bottomStatusBox)).toBe(false);
+  await page.screenshot({
+    path: testInfo.outputPath('default-always-welcome-collapsed.png'),
+  });
+});

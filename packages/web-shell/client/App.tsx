@@ -1694,12 +1694,15 @@ export interface WebShellProps {
   /** Composer presentation shared by the main chat, split panes, and side tasks. */
   composerVariant?: 'default' | 'simple';
   /**
-   * Start with the mobile touch composer collapsed on populated chat sessions
-   * so reading long conversations takes precedence until the user expands it.
-   * Ignored on empty chats, desktop browsers, and `composerVariant="simple"`.
-   * Defaults to false.
+   * Start with the mobile touch composer collapsed so reading takes precedence
+   * until the user expands it.
+   * - `false` (default): always start expanded.
+   * - `true`: start collapsed on populated chat sessions; empty/welcome chats
+   *   stay expanded.
+   * - `'always'`: also allow and start collapsed on empty/welcome chats.
+   * Ignored on desktop browsers and `composerVariant="simple"`.
    */
-  defaultMobileComposerCollapsed?: boolean;
+  defaultMobileComposerCollapsed?: boolean | 'always';
   /** Show the composer focus glow and typing animation. Defaults to true. */
   composerGlowEnabled?: boolean;
   /** Turn off Up/Down prompt recall for this shell, regardless of the browser preference. */
@@ -9923,8 +9926,13 @@ export function App({
   const floatingBottomStatusItems =
     bottomStatusItems ?? EMPTY_BOTTOM_STATUS_ITEMS;
   const isTouchComposer = useIsTouchComposer();
-  const [mobileComposerCollapsed, setMobileComposerCollapsed] = useState(
+  const defaultMobileComposerCollapsedEnabled = Boolean(
     defaultMobileComposerCollapsed,
+  );
+  const collapseMobileComposerOnEmpty =
+    defaultMobileComposerCollapsed === 'always';
+  const [mobileComposerCollapsed, setMobileComposerCollapsed] = useState(
+    defaultMobileComposerCollapsedEnabled,
   );
   const effectiveComposerCollapsedRef = useRef(false);
   const collapseMobileComposer = useCallback(() => {
@@ -25984,6 +25992,7 @@ export function App({
       }
       editor.saveCurrentDraftToHistory();
       editor.setText(prompt);
+      expandMobileComposerIfCollapsed();
     },
   );
   const hasCollapsibleChatContent =
@@ -25991,8 +26000,8 @@ export function App({
   const canCollapseMobileComposer =
     isTouchComposer &&
     mainView === 'chat' &&
-    !isChatEmptyState &&
-    hasCollapsibleChatContent &&
+    (collapseMobileComposerOnEmpty ||
+      (!isChatEmptyState && hasCollapsibleChatContent)) &&
     composerVariant !== 'simple';
   const effectiveComposerCollapsed =
     canCollapseMobileComposer &&
@@ -26049,6 +26058,7 @@ export function App({
     (sessionLimitReached && workspaceContextActive) ||
     composerRecoveryActionable;
   const prevMobileComposerSessionRef = useRef(connection.sessionId);
+  const prevIsChatEmptyStateRef = useRef(isChatEmptyState);
   const prevHasCollapsibleChatContentRef = useRef(hasCollapsibleChatContent);
   const prevDefaultMobileComposerCollapsedRef = useRef(
     defaultMobileComposerCollapsed,
@@ -26056,6 +26066,8 @@ export function App({
   useLayoutEffect(() => {
     const prevSessionId = prevMobileComposerSessionRef.current;
     prevMobileComposerSessionRef.current = connection.sessionId;
+    const prevIsChatEmptyState = prevIsChatEmptyStateRef.current;
+    prevIsChatEmptyStateRef.current = isChatEmptyState;
     const prevHasCollapsibleContent = prevHasCollapsibleChatContentRef.current;
     prevHasCollapsibleChatContentRef.current = hasCollapsibleChatContent;
     const prevDefaultCollapsed = prevDefaultMobileComposerCollapsedRef.current;
@@ -26063,9 +26075,19 @@ export function App({
       defaultMobileComposerCollapsed;
 
     const sessionChanged = prevSessionId !== connection.sessionId;
+    const enteredEmptyState = !prevIsChatEmptyState && isChatEmptyState;
 
     if (isChatEmptyState) {
-      expandMobileComposerIfCollapsed();
+      if (!collapseMobileComposerOnEmpty) {
+        expandMobileComposerIfCollapsed();
+      } else if (
+        (sessionChanged ||
+          enteredEmptyState ||
+          prevDefaultCollapsed !== defaultMobileComposerCollapsed) &&
+        !composerBlockingAlertActive
+      ) {
+        setMobileComposerCollapsed(true);
+      }
       return;
     }
 
@@ -26074,7 +26096,7 @@ export function App({
         connection.sessionId !== undefined &&
         connection.sessionId === composerMaterializedSessionRef.current;
       if (
-        defaultMobileComposerCollapsed &&
+        defaultMobileComposerCollapsedEnabled &&
         !materializedFromDraft &&
         !composerBlockingAlertActive
       ) {
@@ -26087,18 +26109,22 @@ export function App({
 
     if (
       prevDefaultCollapsed !== defaultMobileComposerCollapsed &&
-      defaultMobileComposerCollapsed &&
-      hasCollapsibleChatContent &&
+      defaultMobileComposerCollapsedEnabled &&
+      (collapseMobileComposerOnEmpty || hasCollapsibleChatContent) &&
       !composerBlockingAlertActive
     ) {
       setMobileComposerCollapsed(true);
       return;
     }
 
-    // Expand only on a same-session falling edge (such as /clear); do not
-    // clear the collapsed default while an existing session's transcript is
-    // still loading asynchronously.
-    if (prevHasCollapsibleContent && !hasCollapsibleChatContent) {
+    // Expand only on a same-session falling edge (such as /clear) when empty
+    // chats cannot stay collapsed; do not clear the collapsed default while an
+    // existing session's transcript is still loading asynchronously.
+    if (
+      !collapseMobileComposerOnEmpty &&
+      prevHasCollapsibleContent &&
+      !hasCollapsibleChatContent
+    ) {
       expandMobileComposerIfCollapsed();
     }
   }, [
@@ -26106,6 +26132,8 @@ export function App({
     isChatEmptyState,
     hasCollapsibleChatContent,
     defaultMobileComposerCollapsed,
+    defaultMobileComposerCollapsedEnabled,
+    collapseMobileComposerOnEmpty,
     composerBlockingAlertActive,
     expandMobileComposerIfCollapsed,
   ]);
@@ -29887,6 +29915,9 @@ export function App({
                   // App.module.css that keeps this wrap relative so the
                   // absolutely-positioned bottom panels keep their anchor.
                   CustomFooter ? styles.chatViewWithCustomFooter : undefined,
+                  isChatEmptyState && effectiveComposerCollapsed
+                    ? styles.chatViewCollapsedEmpty
+                    : undefined,
                   managedMode || activePanel ||
                   mainView !== 'chat' ||
                   artifactPanelFullscreen
@@ -30215,7 +30246,14 @@ export function App({
 
                             if (showMobileWelcomeFooterMiddle) {
                               return (
-                                <div className={styles.mobileWelcomeGroup}>
+                                <div
+                                  style={contentStyle}
+                                  className={
+                                    effectiveComposerCollapsed
+                                      ? `${styles.mobileWelcomeGroup} ${styles.mobileWelcomeGroupCollapsed}`
+                                      : styles.mobileWelcomeGroup
+                                  }
+                                >
                                   <div
                                     style={contentStyle}
                                     className={contentClassName}
@@ -30246,11 +30284,17 @@ export function App({
                         }
                         footerRef={footerRef}
                         footerStyle={contentStyle}
-                        footerClassName={
+                        footerClassName={[
+                          styles.footer,
                           CustomFooter
-                            ? `${styles.footer} ${styles.footerWithCustomFooter}`
-                            : styles.footer
-                        }
+                            ? styles.footerWithCustomFooter
+                            : undefined,
+                          isChatEmptyState && effectiveComposerCollapsed
+                            ? styles.footerCollapsedEmpty
+                            : undefined,
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
                         footerHeader={
                           <>
                       {canScrollMessageListToBottom && (

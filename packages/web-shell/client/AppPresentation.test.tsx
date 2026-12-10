@@ -6473,4 +6473,161 @@ describe('App mobile composer collapse', () => {
     );
     emptySubmitView.unmount();
   });
+
+  it('supports defaultMobileComposerCollapsed="always" on empty/welcome touch views, anchors collapsed empty footer, auto-expands on welcome suggestion, and preserves desktop/simple/alert guards', async () => {
+    enableTouchComposer();
+    mockConnection.sessionId = undefined;
+    testState.messages = [];
+    const customFooter = () => <div data-testid="always-custom-footer" />;
+    const welcomeView = renderApp({
+      defaultMobileComposerCollapsed: 'always',
+      mobileWelcomeFooterMiddle: true,
+      renderWelcomeFooter: () => <div data-testid="always-welcome-footer" />,
+      renderFooter: customFooter,
+    });
+    // Empty welcome view starts collapsed on first paint.
+    expect(composerWrapper(welcomeView.container).className).toContain(
+      'composerHidden',
+    );
+    const expandButton = welcomeView.container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-composer-expand]',
+    );
+    expect(expandButton).not.toBeNull();
+    const footerEl = expandButton!.closest('div[style]') as HTMLElement | null;
+    expect(footerEl).not.toBeNull();
+    expect(footerEl!.className).toContain('footerCollapsedEmpty');
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeDefined();
+    await flush();
+
+    // Tapping Expand restores the composer without focusing; tapping Hide input
+    // re-collapses on the welcome view.
+    editorFocus.mockClear();
+    act(() => {
+      expandButton!.click();
+    });
+    expect(composerWrapper(welcomeView.container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(editorFocus).not.toHaveBeenCalled();
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(welcomeView.container).className).toContain(
+      'composerHidden',
+    );
+
+    // Explicit composer write (e.g. Use skill from welcome) auto-expands.
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit('/skills');
+    });
+    await flush();
+    const useSkillButton =
+      welcomeView.container.querySelector<HTMLButtonElement>(
+        '[data-testid="mock-use-skill"]',
+      );
+    expect(useSkillButton).not.toBeNull();
+    act(() => {
+      useSkillButton!.click();
+    });
+    await flush();
+    expect(composerWrapper(welcomeView.container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // Navigating from a populated expanded session back to an empty welcome
+    // session re-applies the 'always' collapsed default.
+    mockConnection.sessionId = 'session-populated-always';
+    seedPopulatedMessages();
+    welcomeView.rerender();
+    await flush();
+    expect(composerWrapper(welcomeView.container).className).toContain(
+      'composerHidden',
+    );
+    act(() => {
+      welcomeView.container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-collapsed-composer-expand]',
+        )!
+        .click();
+    });
+    expect(composerWrapper(welcomeView.container).className).not.toContain(
+      'composerHidden',
+    );
+    mockConnection.sessionId = undefined;
+    testState.messages = [];
+    welcomeView.rerender();
+    await flush();
+    expect(composerWrapper(welcomeView.container).className).toContain(
+      'composerHidden',
+    );
+    welcomeView.unmount();
+
+    // Initial blocking alert (runtimeStopped=true) on empty welcome still expands.
+    mockConnection.sessionId = undefined;
+    mockConnection.runtimeStopped = true;
+    testState.messages = [];
+    const stoppedEmpty = renderApp({
+      defaultMobileComposerCollapsed: 'always',
+    });
+    await flush();
+    expect(composerWrapper(stoppedEmpty.container).className).not.toContain(
+      'composerHidden',
+    );
+    stoppedEmpty.unmount();
+    mockConnection.runtimeStopped = false;
+
+    // simple variant ignores defaultMobileComposerCollapsed="always".
+    const simpleEmpty = renderApp({
+      composerVariant: 'simple',
+      defaultMobileComposerCollapsed: 'always',
+    });
+    await flush();
+    expect(composerWrapper(simpleEmpty.container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(
+      simpleEmpty.container.querySelector(
+        '[data-web-shell-collapsed-composer-fab]',
+      ),
+    ).toBeNull();
+    simpleEmpty.unmount();
+
+    // Desktop (fine pointer) ignores defaultMobileComposerCollapsed="always"
+    // with zero typing rerenders.
+    vi.mocked(window.matchMedia).mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    const desktopFooter = vi.fn(() => (
+      <div data-testid="desktop-always-footer" />
+    ));
+    const desktopEmpty = renderApp({
+      defaultMobileComposerCollapsed: 'always',
+      renderFooter: desktopFooter,
+    });
+    await flush();
+    expect(composerWrapper(desktopEmpty.container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(
+      desktopEmpty.container.querySelector(
+        '[data-web-shell-collapsed-composer-fab]',
+      ),
+    ).toBeNull();
+    const rendersBeforeTyping = desktopFooter.mock.calls.length;
+    act(() => {
+      testState.latestChatEditorProps?.onInputTextChange?.(
+        'desktop welcome typing',
+      );
+    });
+    await flush();
+    expect(desktopFooter).toHaveBeenCalledTimes(rendersBeforeTyping);
+    desktopEmpty.unmount();
+  });
 });

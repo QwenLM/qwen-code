@@ -4,14 +4,20 @@ import '../styles/standalone.css';
 import { WebShellWithProviders } from '../index';
 
 const params = new URLSearchParams(window.location.search);
+const emptyChat = params.get('emptyChat') === 'true';
 const emptyMobileWelcome = params.get('emptyMobileWelcome') === 'true';
 const includeWelcomeFooter = params.get('welcomeFooter') !== 'false';
 const includeCustomFooter = params.get('customFooter') === 'true';
 const sessionId = params.get('sessionId') ?? 'composer-layout-e2e';
 const composerVariant =
   params.get('composerVariant') === 'simple' ? 'simple' : undefined;
+const defaultMobileComposerCollapsedParam = params.get(
+  'defaultMobileComposerCollapsed',
+);
 const defaultMobileComposerCollapsed =
-  params.get('defaultMobileComposerCollapsed') === 'true';
+  defaultMobileComposerCollapsedParam === 'always'
+    ? 'always'
+    : defaultMobileComposerCollapsedParam === 'true';
 const showSidebar = params.get('sidebar') === 'true';
 const tags = Array.from(
   { length: params.get('tags') === 'false' ? 0 : 18 },
@@ -21,29 +27,33 @@ const tags = Array.from(
     value: `analytics_table_${index + 1}`,
   }),
 );
-const sessionProps = emptyMobileWelcome
-  ? {
-      mobileWelcomeFooterMiddle: true,
-      renderWelcomeHeader: () => (
-        <div data-e2e-mobile-welcome-header>Welcome header</div>
-      ),
-      ...(includeWelcomeFooter
-        ? {
-            renderWelcomeFooter: () => (
-              <div data-e2e-mobile-welcome-footer>Welcome footer</div>
-            ),
-          }
-        : {}),
-      ...(includeCustomFooter
-        ? {
-            renderFooter: () => <div data-e2e-custom-footer>Custom footer</div>,
-            bottomStatusItems: [
-              { id: 'composer-layout-status', label: 'Bottom status item' },
-            ],
-          }
-        : {}),
-    }
-  : { sessionId };
+const sessionProps = emptyChat
+  ? {}
+  : emptyMobileWelcome
+    ? {
+        mobileWelcomeFooterMiddle: true,
+        renderWelcomeHeader: () => (
+          <div data-e2e-mobile-welcome-header>Welcome header</div>
+        ),
+        ...(includeWelcomeFooter
+          ? {
+              renderWelcomeFooter: () => (
+                <div data-e2e-mobile-welcome-footer>Welcome footer</div>
+              ),
+            }
+          : {}),
+        ...(includeCustomFooter
+          ? {
+              renderFooter: () => (
+                <div data-e2e-custom-footer>Custom footer</div>
+              ),
+              bottomStatusItems: [
+                { id: 'composer-layout-status', label: 'Bottom status item' },
+              ],
+            }
+          : {}),
+      }
+    : { sessionId };
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
