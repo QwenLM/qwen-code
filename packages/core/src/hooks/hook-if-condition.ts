@@ -12,7 +12,6 @@ import {
   SHELL_TOOL_NAMES,
   toolMatchesRuleToolName,
 } from '../permissions/rule-parser.js';
-import type { ToolRegistry } from '../tools/tool-registry.js';
 import { HookEventName, type HookConfig } from './types.js';
 
 const IF_EVENTS: ReadonlySet<string> = new Set([
@@ -27,10 +26,6 @@ type HookIfInput = { cwd: string; tool_name?: unknown; tool_input?: unknown };
 
 interface HookIfRuntime {
   getProjectRoot(): string;
-  getToolRegistry?(): Pick<
-    ToolRegistry,
-    'getPermissionAliases' | 'getMcpToolIdentity'
-  >;
 }
 
 /**
@@ -70,10 +65,9 @@ function isRule(condition: string): boolean {
 }
 
 /**
- * Whether a hook with this `if` runs for the event input. The condition
- * matches exactly the tool calls a deny rule with the same text would deny,
- * so compound shell commands, heredocs and wrapper commands are read the same
- * way the permission system reads them.
+ * Whether a hook with this `if` runs for the event input: the condition is
+ * read as a deny rule against the input's tool name and arguments, so compound
+ * shell commands and heredocs are split the way permission rules split them.
  */
 export async function hookIfMatches(
   condition: string,
@@ -93,17 +87,15 @@ export async function hookIfMatches(
     getPermissionsDeny: () => [condition],
     getProjectRoot: () => runtime.getProjectRoot(),
     getCwd: () => input.cwd,
+    // Only a deny matters here; this skips the read-only analysis that
+    // classifies an unmatched shell command as allow or ask.
+    getShellExecutionSandbox: () => true,
   });
   matcher.initialize();
-  const registry = input.tool_name.startsWith('mcp__')
-    ? runtime.getToolRegistry?.()
-    : undefined;
   const ctx = buildPermissionCheckContext(
     input.tool_name,
     toolInput,
     input.cwd,
-    registry?.getPermissionAliases(input.tool_name),
-    registry?.getMcpToolIdentity(input.tool_name),
   );
   // Rules do not look inside command substitutions, so a hook that a
   // substitution might concern runs rather than being skipped.

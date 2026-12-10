@@ -4,13 +4,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   hookIfMatches,
   hookIfProblem,
   hookRunsForIf,
 } from './hook-if-condition.js';
 import { HookEventName, HookType, type HookConfig } from './types.js';
+import {
+  isShellCommandReadOnlyAST,
+  isShellCommandReadOnlyASTInDirectory,
+} from '../utils/shellAstParser.js';
+
+vi.mock('../utils/shellAstParser.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/shellAstParser.js')>();
+  return {
+    ...actual,
+    isShellCommandReadOnlyAST: vi.fn(actual.isShellCommandReadOnlyAST),
+    isShellCommandReadOnlyASTInDirectory: vi.fn(
+      actual.isShellCommandReadOnlyASTInDirectory,
+    ),
+  };
+});
 
 const root = '/repo';
 const runtime = { getProjectRoot: () => root };
@@ -30,6 +46,19 @@ function runs(
 }
 
 describe('hookIfMatches', () => {
+  it('does not classify an unmatched shell command as allow or ask', async () => {
+    expect(
+      await runs('Bash(rm *)', 'run_shell_command', { command: 'git status' }),
+    ).toBe(false);
+    expect(
+      await runs('Bash(rm *)', 'run_shell_command', {
+        command: 'git status && git diff',
+      }),
+    ).toBe(false);
+    expect(isShellCommandReadOnlyAST).not.toHaveBeenCalled();
+    expect(isShellCommandReadOnlyASTInDirectory).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['Bash(git *)', 'FOO=bar git push', true],
     ['Bash(git *)', 'npm test && git push', true],

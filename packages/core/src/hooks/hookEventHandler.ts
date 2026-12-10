@@ -84,7 +84,6 @@ import { approvalModeToPermissionMode } from './permission-mode.js';
 import { randomUUID } from 'node:crypto';
 import {
   assertHookExecutionOwner,
-  getHookExecutionToolRegistry,
   resolveHookExecutionOwner,
 } from './hook-execution-context.js';
 import { promptIdContext } from '../utils/promptIdContext.js';
@@ -1103,7 +1102,6 @@ export class HookEventHandler {
         hasIf && sequential && eventName === HookEventName.PreToolUse;
       const conditionRuntime = {
         getProjectRoot: () => this.config.getProjectRoot(),
-        getToolRegistry: () => getHookExecutionToolRegistry(this.config),
       };
       const runsForIf = (config: HookConfig, hookInput: HookInput) =>
         hookRunsForIf(config, eventName, hookInput, conditionRuntime);

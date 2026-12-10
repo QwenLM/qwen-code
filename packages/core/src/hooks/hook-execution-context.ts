@@ -6,8 +6,6 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Config } from '../config/config.js';
-import type { DiscoveredMCPTool } from '../tools/mcp-tool.js';
-import type { ToolRegistry } from '../tools/tool-registry.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
 
@@ -19,42 +17,9 @@ export interface HookExecutionOwner {
 }
 
 const storage = new AsyncLocalStorage<HookExecutionOwner | undefined>();
-type HookToolRegistry = Pick<
-  ToolRegistry,
-  'getPermissionAliases' | 'getMcpToolIdentity'
->;
-type AppToolIdentity = Pick<
-  DiscoveredMCPTool,
-  'name' | 'permissionAliases' | 'serverName' | 'serverToolName'
->;
-const hookToolRuntimes = new WeakMap<
-  HookExecutionOwner,
-  { config: Config; appTool?: AppToolIdentity }
->();
 
 export function getHookExecutionOwner(): HookExecutionOwner | undefined {
   return storage.getStore();
-}
-
-export function getHookExecutionToolRegistry(config: Config): HookToolRegistry {
-  const owner = storage.getStore();
-  const scope = owner && hookToolRuntimes.get(owner);
-  const registry = (scope?.config ?? config).getToolRegistry();
-  const appTool = scope?.appTool;
-  if (!appTool) return registry;
-  return {
-    getPermissionAliases: (name) =>
-      name === appTool.name
-        ? appTool.permissionAliases
-        : registry.getPermissionAliases(name),
-    getMcpToolIdentity: (name) =>
-      name === appTool.name
-        ? {
-            serverName: appTool.serverName,
-            serverToolName: appTool.serverToolName,
-          }
-        : registry.getMcpToolIdentity(name),
-  };
 }
 
 export function runWithHookExecutionOwner<T>(
@@ -89,23 +54,15 @@ export function resolveHookExecutionOwner(
 export function captureHookExecutionOwner(
   config: Config,
   agentId?: string | null,
-  appTool?: AppToolIdentity,
 ): HookExecutionOwner | undefined {
   const hookSystem = config.getHookSystem?.();
-  if (!hookSystem) return undefined;
-  const owner = resolveHookExecutionOwner(
-    hookSystem.runtimeId,
-    config.getSessionId(),
-    agentId,
-  );
-  const priorScope = hookToolRuntimes.get(owner);
-  if (priorScope?.config === config && priorScope.appTool === appTool) {
-    return owner;
-  }
-  // A derived scheduler can inherit the logical owner and use its own registry.
-  const capturedOwner = Object.freeze({ ...owner });
-  hookToolRuntimes.set(capturedOwner, { config, appTool });
-  return capturedOwner;
+  return hookSystem
+    ? resolveHookExecutionOwner(
+        hookSystem.runtimeId,
+        config.getSessionId(),
+        agentId,
+      )
+    : undefined;
 }
 
 export function assertHookExecutionOwner(

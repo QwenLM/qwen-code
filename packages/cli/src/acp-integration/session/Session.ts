@@ -17682,11 +17682,7 @@ export class Session implements SessionContext {
       onResult: (result: McpAppToolResult) => void;
     },
   ): Promise<RunToolResult> {
-    const hookOwner = captureHookExecutionOwner(
-      this.config,
-      undefined,
-      appExecution?.tool,
-    );
+    const hookOwner = captureHookExecutionOwner(this.config);
     const callId = fc.id ?? generatedCallId ?? `${fc.name}-${Date.now()}`;
     const modelFacingToolName = fc.name ?? 'unknown_tool';
     let questionDeclined = false;
