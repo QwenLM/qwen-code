@@ -21946,6 +21946,12 @@ export class Session implements SessionContext {
       return;
     }
 
+    const invocation = getInvocationContext();
+    const owner =
+      invocation?.sessionId === this.sessionId ? invocation : undefined;
+    const daemonPromptId = owner?.promptId;
+    const promptId = promptIdContext.getStore();
+
     try {
       await this.client.extNotification('qwen/notify/session/artifact-event', {
         v: 1,
@@ -21954,6 +21960,8 @@ export class Session implements SessionContext {
         hookEventName: args.hookEventName,
         toolName: args.toolName,
         toolCallId: args.toolCallId,
+        ...(daemonPromptId ? { daemonPromptId } : {}),
+        ...(promptId ? { promptId } : {}),
         artifacts: args.artifacts,
       });
     } catch (error) {

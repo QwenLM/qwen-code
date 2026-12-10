@@ -2587,6 +2587,30 @@ export type KnownDaemonSessionArtifactPersistenceWarning =
 export type DaemonSessionArtifactPersistenceWarning =
   OpenStringUnion<KnownDaemonSessionArtifactPersistenceWarning>;
 
+export type KnownDaemonSessionArtifactTurnAction =
+  | 'created'
+  | 'updated'
+  | 'referenced'
+  | 'removed';
+export type DaemonSessionArtifactTurnAction =
+  OpenStringUnion<KnownDaemonSessionArtifactTurnAction>;
+
+export interface DaemonSessionArtifactTurnAttribution {
+  turnId: string;
+  action: DaemonSessionArtifactTurnAction;
+  revision: number;
+  updatedAt: string;
+  toolCallId?: string;
+  toolName?: string;
+  source?: DaemonSessionArtifactSource;
+  hookEventName?: string;
+}
+
+export interface DaemonSessionArtifactListFilter {
+  turnId?: string;
+  turnIds?: readonly string[];
+}
+
 export interface DaemonSessionArtifactInput {
   kind?: KnownDaemonSessionArtifactKind;
   storage?: Exclude<KnownDaemonSessionArtifactStorage, 'published'>;
@@ -2600,6 +2624,7 @@ export interface DaemonSessionArtifactInput {
   metadata?: Record<string, string | number | boolean | null>;
   retention?: KnownDaemonSessionArtifactRetention;
   clientRetained?: boolean;
+  turnId?: string;
 }
 
 export interface DaemonSessionArtifact {
@@ -2623,6 +2648,9 @@ export interface DaemonSessionArtifact {
   clientRetained: boolean;
   createdAt: string;
   updatedAt: string;
+  turnId?: string;
+  revision?: number;
+  turnAttributions?: DaemonSessionArtifactTurnAttribution[];
   toolCallId?: string;
   toolName?: string;
   hookEventName?: string;

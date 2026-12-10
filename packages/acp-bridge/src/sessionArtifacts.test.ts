@@ -17,6 +17,7 @@ import {
   type SessionArtifactInput,
 } from './sessionArtifacts.js';
 import {
+  promptIdContext,
   rebuildSessionArtifactSnapshot,
   readArtifactSnapshot,
   retainArtifactSnapshot,
@@ -9970,5 +9971,285 @@ describe('SessionArtifactStore workspace auto-record lifecycle', () => {
       expect.objectContaining({ id: artifacts[0]!.id, status: 'available' }),
       expect.objectContaining({ id: artifacts[1]!.id, status: 'changed' }),
     ]);
+  });
+
+  it('auto-stamps turnId from promptIdContext, tracks cross-turn actions without overwriting earlier turns, and filters by turnId/turnIds', async () => {
+    const store = new SessionArtifactStore({
+      sessionId: 'sess-turns',
+      workspaceCwd: workspace,
+    });
+    await fs.writeFile(path.join(workspace, 'report.md'), 'v1\n', 'utf8');
+
+    // Turn 1: create workspace file via write_file (turnId auto-stamped from promptIdContext)
+    const turn1Create = await promptIdContext.run('turn-1', () =>
+      store.upsertMany([
+        {
+          title: 'report.md',
+          workspacePath: 'report.md',
+          source: 'tool',
+          toolName: 'write_file',
+          toolCallId: 'call-1',
+        },
+      ]),
+    );
+    expect(turn1Create.changes[0]?.artifact).toMatchObject({
+      turnId: 'turn-1',
+      revision: 1,
+      toolCallId: 'call-1',
+      turnAttributions: [
+        expect.objectContaining({
+          turnId: 'turn-1',
+          action: 'created',
+          revision: 1,
+          toolCallId: 'call-1',
+          toolName: 'write_file',
+          source: 'tool',
+        }),
+      ],
+    });
+
+    // Turn 1: explicit record_artifact refines title within the same turn -> stays 'created', revision 2
+    const turn1Refine = await promptIdContext.run('turn-1', () =>
+      store.upsertMany([
+        {
+          title: 'Q1 Report',
+          workspacePath: 'report.md',
+          source: 'tool',
+          toolName: 'record_artifact',
+          toolCallId: 'call-2',
+        },
+      ]),
+    );
+    expect(turn1Refine.changes[0]?.artifact).toMatchObject({
+      title: 'Q1 Report',
+      turnId: 'turn-1',
+      revision: 2,
+      toolCallId: 'call-2',
+      turnAttributions: [
+        expect.objectContaining({
+          turnId: 'turn-1',
+          action: 'created',
+          revision: 2,
+          toolCallId: 'call-2',
+          toolName: 'record_artifact',
+        }),
+      ],
+    });
+
+    // Turn 2: edit updates the same workspace file -> latest turnId/toolCallId advance while Turn 1 attribution stays intact
+    await fs.writeFile(
+      path.join(workspace, 'report.md'),
+      'v2 updated\n',
+      'utf8',
+    );
+    const turn2Edit = await promptIdContext.run('turn-2', () =>
+      store.upsertMany([
+        {
+          title: 'report.md',
+          workspacePath: 'report.md',
+          source: 'tool',
+          toolName: 'edit',
+          toolCallId: 'call-3',
+        },
+      ]),
+    );
+    expect(turn2Edit.changes[0]?.artifact).toMatchObject({
+      title: 'Q1 Report',
+      turnId: 'turn-2',
+      revision: 3,
+      toolCallId: 'call-3',
+      turnAttributions: [
+        expect.objectContaining({
+          turnId: 'turn-1',
+          action: 'created',
+          revision: 2,
+          toolCallId: 'call-2',
+        }),
+        expect.objectContaining({
+          turnId: 'turn-2',
+          action: 'updated',
+          revision: 3,
+          toolCallId: 'call-3',
+          toolName: 'edit',
+        }),
+      ],
+    });
+
+    // Managed artifact created in Turn 1, re-recorded unchanged in Turn 3 -> 'referenced' without bumping revision,
+    // and idempotent replay in Turn 3 produces no spurious change.
+    const managedCreate = await store.upsertMany([
+      {
+        title: 'Task #101',
+        storage: 'managed',
+        managedId: 'task-101',
+        source: 'hook',
+        hookEventName: 'PostToolUse',
+        toolCallId: 'call-m1',
+        turnId: 'turn-1',
+      },
+    ]);
+    expect(managedCreate.changes[0]?.artifact?.revision).toBe(1);
+
+    const managedRef = await store.upsertMany([
+      {
+        title: 'Task #101',
+        storage: 'managed',
+        managedId: 'task-101',
+        source: 'hook',
+        hookEventName: 'PostToolUse',
+        toolCallId: 'call-m2',
+        turnId: 'turn-3',
+      },
+    ]);
+    expect(managedRef.changes).toHaveLength(1);
+    expect(managedRef.changes[0]?.artifact).toMatchObject({
+      turnId: 'turn-3',
+      revision: 1,
+      turnAttributions: [
+        expect.objectContaining({
+          turnId: 'turn-1',
+          action: 'created',
+          revision: 1,
+          toolCallId: 'call-m1',
+        }),
+        expect.objectContaining({
+          turnId: 'turn-3',
+          action: 'referenced',
+          revision: 1,
+          toolCallId: 'call-m2',
+          hookEventName: 'PostToolUse',
+        }),
+      ],
+    });
+
+    const managedReplay = await store.upsertMany([
+      {
+        title: 'Task #101',
+        storage: 'managed',
+        managedId: 'task-101',
+        source: 'hook',
+        hookEventName: 'PostToolUse',
+        toolCallId: 'call-m2',
+        turnId: 'turn-3',
+      },
+    ]);
+    expect(managedReplay.changes).toEqual([]);
+
+    // Querying by Turn 1 returns BOTH artifacts (even though Turn 2 updated report.md and Turn 3 referenced task-101)
+    const turn1List = await store.list({ turnId: 'turn-1' });
+    expect(turn1List.artifacts.map((a) => a.title)).toEqual([
+      'Q1 Report',
+      'Task #101',
+    ]);
+    const turn2List = await store.list({ turnId: 'turn-2' });
+    expect(turn2List.artifacts.map((a) => a.title)).toEqual(['Q1 Report']);
+    const batchList = await store.list({ turnIds: ['turn-2', 'turn-3'] });
+    expect(batchList.artifacts.map((a) => a.title)).toEqual([
+      'Q1 Report',
+      'Task #101',
+    ]);
+    const emptyList = await store.list({ turnId: 'turn-missing' });
+    expect(emptyList.artifacts).toEqual([]);
+
+    await expect(
+      store.list({ turnId: 'bad\u0000turn' }),
+    ).rejects.toBeInstanceOf(SessionArtifactValidationError);
+
+    // Removal inside promptIdContext records 'removed' turn attribution on the emitted change
+    const reportId = turn1Create.changes[0]!.artifactId;
+    const removed = await promptIdContext.run('turn-4', () =>
+      store.remove(reportId),
+    );
+    expect(removed.changes[0]?.artifact).toMatchObject({
+      turnId: 'turn-4',
+      revision: 4,
+      turnAttributions: expect.arrayContaining([
+        expect.objectContaining({ turnId: 'turn-1', action: 'created' }),
+        expect.objectContaining({ turnId: 'turn-2', action: 'updated' }),
+        expect.objectContaining({
+          turnId: 'turn-4',
+          action: 'removed',
+          revision: 4,
+        }),
+      ]),
+    });
+  });
+
+  it('preserves persisted turn attribution on restore without stamping ambient promptIdContext onto legacy snapshots', async () => {
+    const persistedEvents: SessionArtifactEventRecordPayload[] = [];
+    const writer = new SessionArtifactStore({
+      sessionId: 'sess-restore-turns',
+      workspaceCwd: workspace,
+      persistence: {
+        recordEvent: async (payload) => {
+          persistedEvents.push(payload);
+        },
+        recordSnapshot: async () => undefined,
+      },
+    });
+    await writer.upsertMany([
+      {
+        title: 'Attributed Link',
+        url: 'https://example.com/attributed',
+        turnId: 'turn-persisted',
+        source: 'tool',
+        toolCallId: 'call-persisted',
+      },
+    ]);
+    const snapshot = rebuildSessionArtifactSnapshot(
+      persistedEvents.map((systemPayload) => ({
+        type: 'system',
+        subtype: 'session_artifact_event',
+        sessionId: 'sess-restore-turns',
+        systemPayload,
+      })),
+    );
+    // Append a legacy persisted artifact without turnId/revision/turnAttributions
+    const legacyId = stableSessionArtifactId(
+      'sess-restore-turns',
+      'url:https://example.com/legacy',
+    );
+    snapshot!.artifacts.push({
+      id: legacyId,
+      kind: 'link',
+      storage: 'external_url',
+      source: 'tool',
+      status: 'available',
+      title: 'Legacy Link',
+      url: 'https://example.com/legacy',
+      retention: 'restorable',
+      clientRetained: false,
+      createdAt: '2026-04-01T00:00:00.000Z',
+      updatedAt: '2026-04-01T00:00:00.000Z',
+    });
+
+    const reader = new SessionArtifactStore({
+      sessionId: 'sess-restore-turns',
+      workspaceCwd: workspace,
+    });
+    await promptIdContext.run('unrelated-ambient-turn', () =>
+      reader.restore(snapshot),
+    );
+
+    const listed = (await reader.list()).artifacts;
+    const restoredAttributed = listed.find(
+      (a) => a.title === 'Attributed Link',
+    );
+    const restoredLegacy = listed.find((a) => a.title === 'Legacy Link');
+    expect(restoredAttributed).toMatchObject({
+      turnId: 'turn-persisted',
+      revision: 1,
+      turnAttributions: [
+        expect.objectContaining({
+          turnId: 'turn-persisted',
+          action: 'created',
+          revision: 1,
+          toolCallId: 'call-persisted',
+        }),
+      ],
+    });
+    expect(restoredLegacy?.turnId).toBeUndefined();
+    expect(restoredLegacy?.revision).toBeUndefined();
+    expect(restoredLegacy?.turnAttributions).toBeUndefined();
   });
 });

@@ -2851,6 +2851,7 @@ describe('BridgeClient — artifact ingress', () => {
         midTurnMessageQueue: [] as MidTurnQueueEntry[],
         settledMidTurnMessageIds: [] as string[],
         promptActive: true,
+        activePromptId: 'turn-tool-1',
       };
       const client = new BridgeClient(
         ((sid: string) => (sid === sessionId ? fakeEntry : undefined)) as never,
@@ -2892,6 +2893,7 @@ describe('BridgeClient — artifact ingress', () => {
       expect(publish).toHaveBeenCalledWith(
         expect.objectContaining({
           type: 'artifact_changed',
+          promptId: 'turn-tool-1',
           data: {
             sessionId,
             change: expect.objectContaining({
@@ -2900,6 +2902,16 @@ describe('BridgeClient — artifact ingress', () => {
                 title: 'Dashboard',
                 storage: 'published',
                 retention: 'ephemeral',
+                turnId: 'turn-tool-1',
+                revision: 1,
+                turnAttributions: [
+                  expect.objectContaining({
+                    turnId: 'turn-tool-1',
+                    action: 'created',
+                    revision: 1,
+                    toolCallId: 'call-artifact',
+                  }),
+                ],
               }),
             }),
           },
@@ -3275,6 +3287,8 @@ describe('BridgeClient — artifact ingress', () => {
       await client.extNotification('qwen/notify/session/artifact-event', {
         sessionId,
         hookEventName: 'PostToolUse',
+        daemonPromptId: 'turn-hook-1',
+        promptId: `${sessionId}########1`,
         artifacts: [
           {
             title: 'Hook dashboard',
@@ -3287,6 +3301,7 @@ describe('BridgeClient — artifact ingress', () => {
       expect(publish).toHaveBeenCalledWith(
         expect.objectContaining({
           type: 'artifact_changed',
+          promptId: 'turn-hook-1',
           data: {
             sessionId,
             change: expect.objectContaining({
@@ -3296,6 +3311,17 @@ describe('BridgeClient — artifact ingress', () => {
                 hookEventName: 'PostToolUse',
                 title: 'Hook dashboard',
                 retention: 'ephemeral',
+                turnId: 'turn-hook-1',
+                revision: 1,
+                turnAttributions: [
+                  expect.objectContaining({
+                    turnId: 'turn-hook-1',
+                    action: 'created',
+                    revision: 1,
+                    hookEventName: 'PostToolUse',
+                    source: 'hook',
+                  }),
+                ],
               }),
             }),
           },
@@ -3308,9 +3334,55 @@ describe('BridgeClient — artifact ingress', () => {
             hookEventName: 'PostToolUse',
             title: 'Hook dashboard',
             retention: 'ephemeral',
+            turnId: 'turn-hook-1',
+            revision: 1,
           },
         ],
       });
+
+      // When daemonPromptId is absent during an active daemon turn, the
+      // daemon's activePromptId takes precedence over a child-generated
+      // history promptId.
+      publish.mockClear();
+      (fakeEntry as { activePromptId?: string }).activePromptId =
+        'daemon-turn-2';
+      await client.extNotification('qwen/notify/session/artifact-event', {
+        sessionId,
+        hookEventName: 'PostToolUse',
+        promptId: `${sessionId}########2`,
+        artifacts: [
+          {
+            title: 'Hook dashboard',
+            url: 'https://example.com/hook-dashboard',
+            retention: 'ephemeral',
+          },
+        ],
+      });
+      expect(publish).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'artifact_changed',
+          promptId: 'daemon-turn-2',
+          data: {
+            sessionId,
+            change: expect.objectContaining({
+              action: 'updated',
+              artifact: expect.objectContaining({
+                turnId: 'daemon-turn-2',
+                turnAttributions: expect.arrayContaining([
+                  expect.objectContaining({
+                    turnId: 'turn-hook-1',
+                    action: 'created',
+                  }),
+                  expect.objectContaining({
+                    turnId: 'daemon-turn-2',
+                    action: 'referenced',
+                  }),
+                ]),
+              }),
+            }),
+          },
+        }),
+      );
     } finally {
       await fsp.rm(workspace, { recursive: true, force: true });
     }

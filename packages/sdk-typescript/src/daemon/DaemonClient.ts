@@ -307,6 +307,7 @@ import type {
   DaemonSkillMutationResult,
   DaemonSkillScope,
   DaemonSessionArtifactInput,
+  DaemonSessionArtifactListFilter,
   DaemonSessionArtifactMutationResult,
   DaemonSessionArtifactsEnvelope,
   DaemonArtifactLibrarySessionEnvelope,
@@ -8707,9 +8708,18 @@ export class DaemonClient {
   async listSessionArtifacts(
     sessionId: string,
     clientId?: string,
+    filter?: DaemonSessionArtifactListFilter,
   ): Promise<DaemonSessionArtifactsEnvelope> {
+    const query = new URLSearchParams();
+    if (filter?.turnId) {
+      query.set('turnId', filter.turnId);
+    }
+    if (filter?.turnIds && filter.turnIds.length > 0) {
+      query.set('turnIds', filter.turnIds.join(','));
+    }
+    const qs = query.toString();
     return await this.jsonRequest<DaemonSessionArtifactsEnvelope>(
-      `/session/${urlEncode(sessionId)}/artifacts`,
+      `/session/${urlEncode(sessionId)}/artifacts${qs ? `?${qs}` : ''}`,
       'GET /session/:id/artifacts',
       { clientId },
     );
