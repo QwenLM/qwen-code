@@ -1749,7 +1749,9 @@ describe('scoped registry tarball routing with real npm', () => {
           recursive: true,
         });
         expect(
-          entries.filter((entry) => entry.startsWith(`.${fixture.version}-`)),
+          entries.filter((entry) =>
+            entry.toString().startsWith(`.${fixture.version}-`),
+          ),
         ).toEqual([]);
       } finally {
         await closeServers(mirror, proxy);
