@@ -2,8 +2,8 @@
 
 [English](2026-12-09-auto-mode-align-next-review-policy.md) | [简体中文](2026-12-09-auto-mode-align-next-review-policy.zh-CN.md)
 
-**状态：** 已实现  
-**日期：** 2026-12-09
+- **状态** 已实现
+- **日期** 2026-12-09
 
 ## 问题背景
 
@@ -12,7 +12,7 @@ Web Shell（经由 `qwen serve` daemon 以及 `packages/core` / `packages/cli` �
 核心瓶颈并非分类器本身，而是**哪些调用会被送入分类器**：
 
 - `packages/core` 原先采用「白名单优先」策略：只有只读 Shell 命令、工作区内非受保护的 `edit`/`write_file` 以及 14 个内置只读/元数据工具能跳过分类器。所有常规非只读 Shell 命令（`npm test`、`pnpm build`、`git commit`、`git push`、`mkdir`、`cp`、`mv`、`node`、`python`、`echo $(...)`）以及白名单之外的内置非 Shell 工具（`agent`、`skill`、`web_fetch`、`web_search`、`notebook_edit`、`task_create`、`task_update` 等）每次调用都会触发一次同步 LLM 分类请求。
-- 过宽的持久化路径检查（`package.json`、`Makefile`、`.github/workflows/`、项目级 `.qwen/commands/`、`.qwen/agents/`、`.qwen/skills/`）以及粗糙的裸命令正则扫描（`hasRawProtectedWriteCommand` 会将任意含 `$VAR` 或 `https://` URL 的命令送审），会把日常项目修改与常规 Shell 命令重新拉回分类器。
+- 对常规项目文件（`package.json`、`Makefile`、`.github/workflows/`）的持久化路径检查和裸命令正则扫描（`hasRawProtectedWriteCommand` 会将任意含 `$VAR` 或 `https://` URL 的命令送审），会把日常项目修改和常规 Shell 命令送回分类器。
 - 基于字符串的分类器前检查会误伤惰性文本，例如 `git commit -m "--amend"` 或 `echo "git reset --hard"`。
 
 ## 目标
@@ -53,13 +53,13 @@ Web Shell（经由 `qwen serve` daemon 以及 `packages/core` / `packages/cli` �
 ### 3. 非 Shell 快路径、既有核心守卫与受保护路径（`autoMode.ts`）
 
 - `evaluateAutoMode` 判定顺序：
-  1. 非 Shell 工具命中 `pmForcedAsk` 时使用 `ask_rule` 回退，工作区外编辑/写入/Notebook 调用使用 `external_write` 回退。其余调用走 `fast-path:non-shell`，以下情况需要送审。调用本身要求审查、MCP 工具（`mcp__*` 或携带 `ctx.mcpIdentity`）、`send_message`、`cron_create`、`loop_wakeup`、`read_mcp_resource`、`exit_worktree`、`autofix_pr`、`create_sub_session`、`request_shutdown`、`workflow`，或编辑/写入/Notebook 工具命中 `isAutoModeProtectedWritePath`。
+  1. 非 Shell 工具命中 `pmForcedAsk` 时使用 `ask_rule` 回退，工作区外编辑/写入/Notebook 调用使用 `external_write` 回退。调用本身要求审查、MCP 工具（`mcp__*` 或携带 `ctx.mcpIdentity`）、`send_message`、`cron_create`、`loop_wakeup`、`read_mcp_resource`、`exit_worktree`、`autofix_pr`、`create_sub_session`、`request_shutdown`、`workflow`、`skill`、`artifact`，以及编辑/写入/Notebook 工具命中 `isAutoModeProtectedWritePath` 的调用均需送审。其余调用走 `fast-path:non-shell`。
   2. 待审批的 Shell 调用（`run_shell_command`、`monitor`）先按可执行命令头检查破坏性命令和 amend。守卫会忽略引号、注释和纯数据 heredoc 中的惰性文本。显式 `ask` 规则和工作区外工作目录进入人工确认。
   3. 其余需要送审的调用检查 `skipClassifierReason` 后调用 `classifyAction`。
 - 受保护写入路径（`isAutoModeProtectedWritePath`）：
   - 保留 Next 的 `DANGEROUS_FILES`（`.gitconfig`、`.gitmodules`、`.bashrc`、`.bash_profile`、`.zshrc`、`.zprofile`、`.profile`、`.ripgreprc`、`.mcp.json`）加 `.npmrc`，以及 `DANGEROUS_DIRECTORIES`（`.git`、`.vscode`、`.idea`、`.husky`、`.qwen`）。
-  - 继续保护指令/上下文文件（`AGENTS.md`、`QWEN.md`、`QWEN.local.md` 及配置的上下文文件名）和 `.qwen/` 核心配置（`.qwen/settings*.json`、`.qwen/hooks/`、`.qwen/rules/`、`.qwen/fork-profiles/`），并在豁免检查前归一化 `..` 路径段。
-  - 将 `.qwen/{commands,agents,skills,worktrees,memory,agent-memory,agent-memory-local,plans}/`、`.qwen/todo.md` 与 `.qwen/projects/*/memory/` 豁免**仅限定在项目级 `.qwen/`**；全局 `~/.qwen` 与 `QWEN_HOME` 仍继续保护 `settings*.json`、`QWEN.local.md`、`.mcp.json`、`rules/`、`commands/`、`agents/`、`skills/`、`hooks/` 与 `fork-profiles/`。继续保留基于 `fs.realpathSync.native` 的符号链接解析保护。
+  - 继续保护指令/上下文文件（`AGENTS.md`、`QWEN.md`、`QWEN.local.md` 及配置的上下文文件名）和 `.qwen/` 配置（`settings*.json`、`hooks/`、`rules/`、`fork-profiles/`、`commands/`、`agents/` 和 `skills/`），并在豁免检查前归一化 `..` 路径段。
+  - `.qwen/{worktrees,memory,agent-memory,agent-memory-local,plans}/`、`.qwen/todo.md` 与 `.qwen/projects/*/memory/` 中的运行数据可跳过目录级检查。全局 `~/.qwen` 与 `QWEN_HOME` 继续保护 `settings*.json`、`QWEN.local.md`、`.mcp.json`、`rules/`、`commands/`、`agents/`、`skills/`、`hooks/` 与 `fork-profiles/`。继续保留基于 `fs.realpathSync.native` 的符号链接解析保护。
 - 保留 `DiscoveredMCPToolInvocation.requiresAutoReviewOnAllow()`（#19379）。在受信任工作区中，标记为 `trust: true` 的 MCP 服务器工具即使命中工具级 `permissions.allow` 规则，仍会送分类器审查。其他 MCP 服务器的工具命中工具级允许规则时可跳过分类器。
 
 ## 风险与权衡

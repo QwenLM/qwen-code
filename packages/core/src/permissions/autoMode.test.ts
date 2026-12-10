@@ -160,10 +160,10 @@ describe('isAutoModeProtectedWritePath', () => {
     ['/repo/QWEN.md', true],
     ['/repo/AGENTS.md', true],
     ['/repo/QWEN.local.md', true],
-    // Safe carve-outs under project-level .qwen/ (aligned with Next)
-    ['/repo/.qwen/commands/deploy.md', false],
-    ['/repo/.qwen/agents/reviewer.md', false],
-    ['/repo/.qwen/skills/my-skill/SKILL.md', false],
+    // Project-level executable configuration remains protected.
+    ['/repo/.qwen/commands/deploy.md', true],
+    ['/repo/.qwen/agents/reviewer.md', true],
+    ['/repo/.qwen/skills/my-skill/SKILL.md', true],
     ['/repo/.qwen/worktrees/feat/src/index.ts', false],
     ['/repo/.qwen/memory/notes.md', false],
     ['/home/user/.qwen/projects/proj/memory/user.md', false],
@@ -525,7 +525,6 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
       onFile(ToolNames.WRITE_FILE, `${PROJECT}/scratch.txt`),
       onFile(ToolNames.NOTEBOOK_EDIT, `${PROJECT}/analysis.ipynb`),
       { toolName: ToolNames.AGENT },
-      { toolName: ToolNames.SKILL },
       { toolName: ToolNames.WEB_FETCH },
       { toolName: ToolNames.WEB_SEARCH },
       { toolName: ToolNames.TASK_CREATE },
@@ -588,6 +587,8 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
     ToolNames.CREATE_SUB_SESSION,
     ToolNames.REQUEST_SHUTDOWN,
     ToolNames.WORKFLOW,
+    ToolNames.SKILL,
+    ToolNames.ARTIFACT,
   ])(
     'reviews %s when default permissions require approval',
     async (toolName) => {
@@ -600,6 +601,9 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
     for (const filePath of [
       `${PROJECT}/.git/hooks/pre-commit`,
       `${PROJECT}/.qwen/settings.json`,
+      `${PROJECT}/.qwen/commands/review.md`,
+      `${PROJECT}/.qwen/agents/reviewer.md`,
+      `${PROJECT}/.qwen/skills/check/SKILL.md`,
       `${PROJECT}/AGENTS.md`,
       `${PROJECT}/QWEN.md`,
     ]) {
@@ -665,11 +669,16 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
     });
     expect(evalResetDecision.via).toBe('blocked:destructive-command');
 
-    const terraformDecision = await evaluate({
-      toolName: ToolNames.SHELL,
-      command: 'terraform destroy',
-    });
-    expect(terraformDecision.via).toBe('blocked:destructive-command');
+    for (const command of [
+      'terraform destroy',
+      'terraform -chdir=fixture destroy',
+    ]) {
+      const terraformDecision = await evaluate({
+        toolName: ToolNames.SHELL,
+        command,
+      });
+      expect(terraformDecision.via).toBe('blocked:destructive-command');
+    }
 
     const amendDecision = await evaluate({
       toolName: ToolNames.SHELL,

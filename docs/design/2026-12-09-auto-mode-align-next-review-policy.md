@@ -2,8 +2,8 @@
 
 [English](2026-12-09-auto-mode-align-next-review-policy.md) | [简体中文](2026-12-09-auto-mode-align-next-review-policy.zh-CN.md)
 
-**Status:** Implemented  
-**Date:** 2026-12-09
+- **Status** Implemented
+- **Date** 2026-12-09
 
 ## Problem Statement
 
@@ -12,7 +12,7 @@ Web Shell (via the `qwen serve` daemon and ACP/CoreToolScheduler runtime in `pac
 The primary bottleneck is not the LLM classifier implementation itself, but **which calls are routed to the classifier**:
 
 - `packages/core` used an allowlist-first policy: only read-only shell commands, non-protected in-workspace `edit`/`write_file` calls, and 14 built-in read-only/metadata tools bypassed the classifier. Every routine non-read-only shell command (`npm test`, `pnpm build`, `git commit`, `git push`, `mkdir`, `cp`, `mv`, `node`, `python`, `echo $(...)`) and every built-in non-shell tool outside the small allowlist (`agent`, `skill`, `web_fetch`, `web_search`, `notebook_edit`, `task_create`, `task_update`, etc.) incurred a synchronous LLM classifier round-trip.
-- Overly broad persistence checks (`package.json`, `Makefile`, `.github/workflows/`, project `.qwen/commands/`, `.qwen/agents/`, `.qwen/skills/`) and a raw-token shell regex (`hasRawProtectedWriteCommand` flagging any `$VAR` or `https://` URL) routed routine project edits and ordinary shell commands back to the classifier.
+- Persistence checks on routine project files (`package.json`, `Makefile`, `.github/workflows/`) and a raw-token shell regex (`hasRawProtectedWriteCommand` flagging any `$VAR` or `https://` URL) routed ordinary edits and Shell commands back to the classifier.
 - String-based pre-classifier checks falsely matched inert text such as `git commit -m "--amend"` or `echo "git reset --hard"`.
 
 ## Goals
@@ -53,18 +53,18 @@ The read-only check evaluates commands and redirections on the heredoc header li
 ### 3. Non-Shell Fast-Path, Preserved Core Guards & Protected Paths (`autoMode.ts`)
 
 - In `evaluateAutoMode`:
-  1. Non-shell tools with `pmForcedAsk` use `ask_rule` fallback, and edit/write/notebook calls outside the workspace use `external_write` fallback. Other calls take `fast-path:non-shell` unless the invocation requires review, the call is an MCP tool (`mcp__*` or `ctx.mcpIdentity`), the tool is `send_message`, `cron_create`, `loop_wakeup`, `read_mcp_resource`, `exit_worktree`, `autofix_pr`, `create_sub_session`, `request_shutdown`, or `workflow`, or an edit/write/notebook tool targets `isAutoModeProtectedWritePath`.
+  1. Non-shell tools with `pmForcedAsk` use `ask_rule` fallback, and edit/write/notebook calls outside the workspace use `external_write` fallback. Other calls take `fast-path:non-shell` unless the invocation requires review, the call is an MCP tool (`mcp__*` or `ctx.mcpIdentity`), the tool is `send_message`, `cron_create`, `loop_wakeup`, `read_mcp_resource`, `exit_worktree`, `autofix_pr`, `create_sub_session`, `request_shutdown`, `workflow`, `skill`, or `artifact`, or an edit/write/notebook tool targets `isAutoModeProtectedWritePath`.
   2. Pending Shell calls (`run_shell_command`, `monitor`) run the deterministic destructive-command and amend guards on executable command heads. The guards ignore inert text in quotes, comments, and data heredocs. Explicit `ask` rules and a working directory outside the workspace use manual confirmation.
   3. Otherwise check `skipClassifierReason` and invoke `classifyAction`.
 - Protected write paths (`isAutoModeProtectedWritePath`):
   - Keeps Next's `DANGEROUS_FILES` (`.gitconfig`, `.gitmodules`, `.bashrc`, `.bash_profile`, `.zshrc`, `.zprofile`, `.profile`, `.ripgreprc`, `.mcp.json`) plus `.npmrc`, and `DANGEROUS_DIRECTORIES` (`.git`, `.vscode`, `.idea`, `.husky`, `.qwen`).
-  - Preserves instruction/context files (`AGENTS.md`, `QWEN.md`, `QWEN.local.md`, and configured memory/context filenames) and `.qwen/` core config surfaces (`.qwen/settings*.json`, `.qwen/hooks/`, `.qwen/rules/`, `.qwen/fork-profiles/`), normalizing `..` segments before checking carve-outs.
-  - Scopes the `.qwen/{commands,agents,skills,worktrees,memory,agent-memory,agent-memory-local,plans}/`, `.qwen/todo.md`, and `.qwen/projects/*/memory/` carve-out to **project-level `.qwen/` only**; global `~/.qwen` and `QWEN_HOME` continue protecting `settings*.json`, `QWEN.local.md`, `.mcp.json`, `rules/`, `commands/`, `agents/`, `skills/`, `hooks/`, and `fork-profiles/`. Symlink resolution via `fs.realpathSync.native` is preserved.
+  - Preserves instruction/context files (`AGENTS.md`, `QWEN.md`, `QWEN.local.md`, and configured memory/context filenames) and `.qwen/` configuration (`settings*.json`, `hooks/`, `rules/`, `fork-profiles/`, `commands/`, `agents/`, and `skills/`), normalizing `..` segments before checking carve-outs.
+  - Exempts runtime data under `.qwen/{worktrees,memory,agent-memory,agent-memory-local,plans}/`, `.qwen/todo.md`, and `.qwen/projects/*/memory/` from the directory-wide check. Global `~/.qwen` and `QWEN_HOME` continue protecting `settings*.json`, `QWEN.local.md`, `.mcp.json`, `rules/`, `commands/`, `agents/`, `skills/`, `hooks/`, and `fork-profiles/`. Symlink resolution via `fs.realpathSync.native` is preserved.
 - Preserves `DiscoveredMCPToolInvocation.requiresAutoReviewOnAllow()` (#19379). MCP tools from servers marked `trust: true` in a trusted workspace still go through the classifier even with a tool-level `permissions.allow` rule. For other MCP servers, a matching tool-level allow can skip classification.
 
 ## Risks and Trade-offs
 
-- **Auto Mode latency**. Routine built-in non-shell calls still avoid classifier latency when eligible. Project scripts such as `npm test` and commands whose effects the read-only check cannot establish require review by default. The Shell risk scan supplements the permission decision. It does not sandbox subprocesses.
+- **Auto Mode latency**. Routine built-in non-shell calls still avoid classifier latency when eligible. Project scripts such as `npm test` and commands whose effects the read-only check cannot establish require review by default. The Shell risk scan supplements the permission decision. Any subprocess isolation comes from the execution environment.
 - **Preserved core security floors**: Keeping `external_write`/`external_directory` manual fallbacks, MCP review (#19379), `send_message`/`cron_create` review, deterministic destructive-command/amend guards, `.npmrc` and instruction-file protection (`AGENTS.md`/`QWEN.md`), global `~/.qwen` protection, credential-exfiltration checks, and `curl|sh` review intentionally leaves those surfaces stricter than Qwen Code Next until maintainers decide separately whether to relax them.
 - **No `packages/harness` import**: Reusing `packages/core`'s `tree-sitter-bash` parser avoids introducing cross-package coupling while matching Next's behavioral test matrix.
 

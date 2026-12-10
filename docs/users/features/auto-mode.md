@@ -26,20 +26,22 @@ the classifier.
      even with that rule.
    - Delegation and coordination (`create_sub_session`, `send_message`,
      `request_shutdown`), scheduling (`cron_create`, `loop_wakeup`), workflow
-     runs (`workflow`), PR automation (`autofix_pr`), MCP resource reads
+     runs (`workflow`), skill invocation (`skill`), artifact publication
+     (`artifact`), PR automation (`autofix_pr`), MCP resource reads
      (`read_mcp_resource`), and worktree removal (`exit_worktree`) go through
      the classifier when the tool asks for approval and no explicit allow
-     rule applies.
+     rule applies. Cross-workspace `create_sub_session` calls require review
+     even when an explicit allow rule applies.
    - Writes targeting protected configuration, instruction, or persistence
      surfaces (`AGENTS.md`, `QWEN.md`, `QWEN.local.md`, configured context
      filenames, `.git/`, `.husky/`, `.vscode/`, `.idea/`, `.mcp.json`, `.npmrc`,
      `.gitconfig`, `.gitmodules`, `.ripgreprc`, shell rc/profile files, global
      `~/.qwen/` / `QWEN_HOME` config and extensibility directories, and
-     project `.qwen/` config files) route through the classifier. The project
-     `.qwen/` rule exempts `commands/`, `agents/`,
-     `skills/`, `worktrees/`, `memory/`, `agent-memory/`, `agent-memory-local/`,
-     `plans/`, `todo.md`, and `projects/*/memory/`. Symlinks resolving to
-     protected paths are caught too.
+     project `.qwen/` configuration including `commands/`, `agents/`, and
+     `skills/`) route through the classifier. Runtime data in `worktrees/`,
+     `memory/`, `agent-memory/`, `agent-memory-local/`, `plans/`, `todo.md`,
+     and `projects/*/memory/` is exempt from the `.qwen/` directory-wide
+     check. Symlinks resolving to protected paths are caught too.
 2. **Shell risk screening & destructive guards** — Shell commands
    (`run_shell_command` and `monitor`) keep deterministic pre-classifier guards
    for destructive Git/IaC commands (`git reset --hard`, `git checkout -- .`,

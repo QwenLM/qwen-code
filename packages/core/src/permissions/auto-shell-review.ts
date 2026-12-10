@@ -282,7 +282,6 @@ const DANGEROUS_EXECUTABLE_PATTERNS: ReadonlyArray<{
   sql?: true;
 }> = Object.freeze([
   { pattern: /^git\s+reset\s+--hard\b/ },
-  { pattern: /^git\s+push\b[^;&|\n]*[ \t](--force|--force-with-lease|-f)\b/ },
   {
     pattern:
       /^git\s+clean\b(?![^;&|\n]*(?:-[a-zA-Z]*n|--dry-run))[^;&|\n]*-[a-zA-Z]*f/,
@@ -290,14 +289,13 @@ const DANGEROUS_EXECUTABLE_PATTERNS: ReadonlyArray<{
   { pattern: /^git\s+checkout\s+(?:--\s+)?\.(?:$|[ \t;&|\n])/ },
   { pattern: /^git\s+restore\s+(?:--\s+)?\.(?:$|[ \t;&|\n])/ },
   { pattern: /^git\s+stash[ \t]+(drop|clear)\b/ },
-  {
-    pattern:
-      /^git\s+branch\s+(?:-D\b|--delete\s+--force\b|--force\s+--delete\b)/,
-  },
   { pattern: /^git\s+(commit|push|merge)\b[^;&|\n]*--no-verify\b/ },
   { pattern: /^git\s+commit\b[^;&|\n]*--am(?:e(?:n(?:d)?)?)?\b/i },
   { sql: true, pattern: /\b(DROP|TRUNCATE)\s+(TABLE|DATABASE|SCHEMA)\b/i },
-  { sql: true, pattern: /\bDELETE\s+FROM\s+\w+[ \t]*(;|"|'|\n|$)/i },
+  {
+    sql: true,
+    pattern: /\bDELETE\s+FROM\s+\w+(?:\.\w+)*[ \t]*(;|"|'|\n|$)/i,
+  },
   { pattern: /^kubectl\s+delete\b/ },
   { pattern: /^terraform\s+destroy\b/ },
   { pattern: /^pulumi\s+destroy\b/ },
@@ -358,6 +356,15 @@ const TIMEOUT_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '-s',
   '--kill-after',
   '--signal',
+]);
+
+const KUBECTL_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-n',
+  '--namespace',
+  '--context',
+  '--cluster',
+  '--user',
+  '--kubeconfig',
 ]);
 
 const MAX_NESTED_SHELL_DEPTH = 4;
@@ -997,6 +1004,20 @@ function normalizeExecutableName(rawName: string): string {
 
 export function normalizeHead(head: ShellCommandHead): ShellCommandHead {
   const name = normalizeExecutableName(head.name);
+  if (name === 'terraform' && head.args[0]?.startsWith('-chdir=')) {
+    return { name, args: head.args.slice(1) };
+  }
+  if (name === 'kubectl') {
+    let index = 0;
+    while (index < head.args.length) {
+      const arg = head.args[index]!;
+      const separator = arg.indexOf('=');
+      const flag = separator === -1 ? arg : arg.slice(0, separator);
+      if (!KUBECTL_GLOBAL_VALUE_FLAGS.has(flag)) break;
+      index += separator === -1 ? 2 : 1;
+    }
+    return { name, args: head.args.slice(index) };
+  }
   if (name !== 'git') return { name, args: head.args };
   let index = 0;
   while (index < head.args.length && head.args[index]!.startsWith('-')) {
@@ -1086,6 +1107,8 @@ const PROTECTED_WRITE_ARG_COMMANDS: ReadonlySet<string> = new Set([
   'rsync',
   'tee',
   'dd',
+  'zip',
+  'gzip',
 ]);
 
 const PROTECTED_WRITE_FLAG_COMMANDS: ReadonlyMap<
@@ -1094,9 +1117,15 @@ const PROTECTED_WRITE_FLAG_COMMANDS: ReadonlyMap<
 > = new Map([
   ['sort', [{ short: '-o', long: '--output' }]],
   ['patch', [{ short: '-o', long: '--output' }]],
-  ['tar', [{ short: '-C', long: '--directory' }]],
+  [
+    'tar',
+    [
+      { short: '-C', long: '--directory' },
+      { short: '-f', long: '--file' },
+    ],
+  ],
   ['unzip', [{ short: '-d' }]],
-  ['cpio', [{ short: '-D' }]],
+  ['cpio', [{ short: '-D' }, { short: '-F', long: '--file' }]],
   ['curl', [{ short: '-o', long: '--output' }]],
   ['wget', [{ short: '-O', long: '--output-document' }]],
 ]);
@@ -1337,6 +1366,29 @@ function hasDangerousRmFlag(head: ShellCommandHead): boolean {
 
 function matchesDangerousExecutable(head: ShellCommandHead): boolean {
   if (hasDangerousRmFlag(head)) return true;
+  if (head.name === 'git' && ['push', 'branch'].includes(head.args[0] ?? '')) {
+    const separator = head.args.indexOf('--');
+    const options = head.args.slice(
+      1,
+      separator === -1 ? undefined : separator,
+    );
+    const shortFlags = options
+      .filter((arg) => /^-[A-Za-z]+$/.test(arg))
+      .join('');
+    const force =
+      shortFlags.includes('f') ||
+      options.some((arg) => arg.startsWith('--forc'));
+    if (head.args[0] === 'push') {
+      if (force || head.args.slice(1).some((arg) => arg.startsWith('+'))) {
+        return true;
+      }
+    } else if (
+      shortFlags.includes('D') ||
+      (force && (shortFlags.includes('d') || options.includes('--delete')))
+    ) {
+      return true;
+    }
+  }
   const executable = [head.name, ...head.args].join(' ');
   const commandShape = buildCommandShape(head);
 

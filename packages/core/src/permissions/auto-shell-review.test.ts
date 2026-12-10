@@ -11,6 +11,7 @@ import { isAutoModeProtectedWritePath } from './autoMode.js';
 import {
   collectShellCommandHeads,
   evaluateShellAutoReview,
+  normalizeHead,
 } from './auto-shell-review.js';
 
 const CWD = '/Users/test/project';
@@ -321,6 +322,52 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
       reason: 'parse_error',
     });
   });
+
+  it('finds subcommands after recognized runtime selectors', () => {
+    expect(
+      normalizeHead({ name: 'terraform', args: ['-chdir=fixture', 'plan'] }),
+    ).toEqual({ name: 'terraform', args: ['plan'] });
+    expect(
+      normalizeHead({
+        name: 'kubectl',
+        args: ['-n', 'fixture', '--context=fixture', 'get', 'pods'],
+      }),
+    ).toEqual({ name: 'kubectl', args: ['get', 'pods'] });
+  });
+
+  it.each([
+    'git branch -df fixture',
+    'git push -fu fixture preview',
+    'git push fixture +preview',
+    'psql -c "DELETE FROM fixture.records;"',
+  ])(
+    'reviews tokenized dangerous operations under explicit allow: %j',
+    async (command) => {
+      expect(await review(command, { explicitAllow: true })).toEqual({
+        shouldReview: true,
+        reason: 'dangerous_command',
+      });
+    },
+  );
+
+  it.each([
+    'tar -cf fixture.bundle notes.txt',
+    'tar --create --file=fixture.bundle notes.txt',
+    'cpio -o -F fixture.bundle',
+    'zip fixture.bundle notes.txt',
+    'gzip fixture.bundle',
+  ])(
+    'checks a protected archive output under explicit allow: %s',
+    async (command) => {
+      expect(
+        await review(command, {
+          explicitAllow: true,
+          isProtectedWritePath: (filePath) =>
+            /[\\/]fixture\.bundle$/.test(filePath),
+        }),
+      ).toEqual({ shouldReview: true, reason: 'protected_path' });
+    },
+  );
 
   it.each([
     ['C:/Fixture/Profile/marker.txt', 'C:/Fixture/Profile/marker.txt'],

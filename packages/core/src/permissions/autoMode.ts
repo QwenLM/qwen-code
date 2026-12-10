@@ -87,6 +87,8 @@ const NON_SHELL_REVIEW_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   ToolNames.CREATE_SUB_SESSION,
   ToolNames.REQUEST_SHUTDOWN,
   ToolNames.WORKFLOW,
+  ToolNames.SKILL,
+  ToolNames.ARTIFACT,
 ]);
 
 /**
@@ -139,16 +141,8 @@ const DANGEROUS_DIRECTORIES: ReadonlySet<string> = new Set([
   '.qwen',
 ]);
 
-/**
- * Project-level extensible and internal runtime subdirectories under `.qwen/`
- * that are safe to edit without triggering classifier review. Global config
- * directories (`QWEN_HOME` and `~/.qwen`) do not receive the `commands/`,
- * `agents/`, or `skills/` carve-out.
- */
+/** Project runtime data directories that can use the ordinary write path. */
 const SAFE_PROJECT_QWEN_SUBDIRS: ReadonlySet<string> = new Set([
-  'commands',
-  'agents',
-  'skills',
   'worktrees',
   'memory',
   'agent-memory',
