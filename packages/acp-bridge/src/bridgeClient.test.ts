@@ -6186,3 +6186,67 @@ describe('persisted last user prompt metadata', () => {
     expect(local.changed).not.toHaveBeenCalled();
   });
 });
+
+describe('session recency notifications', () => {
+  const sessionId = 'recency-session';
+  const timestamp = '2026-02-02T00:00:00.000Z';
+  const entry = { sessionId } as BridgeClientSessionEntry;
+  function client(owned = true) {
+    const changed = vi.fn();
+    const recorded = vi.fn();
+    const args: ConstructorParameters<typeof BridgeClient> = [
+      (id) => (id === sessionId ? entry : undefined),
+      () => undefined,
+      {
+        request: vi.fn(),
+        cancelForPrompt: vi.fn(),
+        cancelWorkflowApproval: vi.fn(),
+        policy: 'first-responder',
+      },
+      0,
+      Infinity,
+    ];
+    args[9] = () => owned;
+    args[21] = changed;
+    args[30] = recorded;
+    return { bridge: new BridgeClient(...args), changed, recorded };
+  }
+  it('updates the owning session before invalidating the catalog', async () => {
+    const { bridge, changed, recorded } = client();
+    recorded.mockImplementationOnce(() =>
+      expect(changed).not.toHaveBeenCalled(),
+    );
+    await bridge.extNotification('qwen/notify/session/recency', {
+      v: 1,
+      sessionId,
+      timestamp,
+    });
+    expect(recorded).toHaveBeenCalledExactlyOnceWith(entry, timestamp);
+    expect(changed).toHaveBeenCalledOnce();
+  });
+  it('ignores foreign owners and invalid stamps', async () => {
+    const foreign = client(false);
+    await foreign.bridge.extNotification('qwen/notify/session/recency', {
+      v: 1,
+      sessionId,
+      timestamp,
+    });
+    expect(foreign.recorded).not.toHaveBeenCalled();
+    const local = client();
+    for (const invalid of [
+      null,
+      undefined,
+      123,
+      'no',
+      '2026-02-30T00:00:00.000Z',
+    ]) {
+      await local.bridge.extNotification('qwen/notify/session/recency', {
+        v: 1,
+        sessionId,
+        timestamp: invalid,
+      });
+    }
+    expect(local.recorded).not.toHaveBeenCalled();
+    expect(local.changed).not.toHaveBeenCalled();
+  });
+});

@@ -1457,6 +1457,7 @@ describe('App session callbacks', () => {
     });
     await flush();
     expect(testState.latestChatEditorProps?.contextChipPlacement).toBe('below');
+    expect(testState.latestChatEditorProps?.mobileControlsRow).toBe(true);
     expect(
       container.querySelector('[data-testid="chat-header-workspace"]'),
     ).toBeNull();
@@ -1467,6 +1468,7 @@ describe('App session callbacks', () => {
     expect(testState.latestChatEditorProps?.contextChipPlacement).toBe(
       'header',
     );
+    expect(testState.latestChatEditorProps?.mobileControlsRow).toBe(false);
     expect(
       container
         .querySelector('[data-testid="chat-header-workspace"]')
@@ -7160,13 +7162,13 @@ describe('App session callbacks', () => {
     ).toHaveBeenCalledExactlyOnceWith('session-1', 'fork-tool-1');
   });
 
-  it('loads an out-of-band fork after the floating drawer opens with reduced motion', async () => {
+  it('loads an out-of-band fork after the floating drawer opens under default motion', async () => {
     vi.stubGlobal('CSS', { escape: (value: string) => value });
     const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       value: vi.fn().mockImplementation((query: string) => ({
-        matches: query.includes('prefers-reduced-motion'),
+        matches: false,
         media: query,
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
@@ -7224,6 +7226,60 @@ describe('App session callbacks', () => {
       if (drawer) dispatchAnimationEnd(drawer, 'slideFromRight');
       await Promise.resolve();
     });
+    expect(
+      mockWorkspace.client.resolveSubagentSession,
+    ).toHaveBeenCalledExactlyOnceWith('session-1', 'fork-agent-1');
+  });
+
+  it('loads an out-of-band fork immediately in the floating drawer when reduced motion is enabled', async () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value });
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('prefers-reduced-motion'),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+    testState.backgroundTasks = [
+      {
+        kind: 'agent',
+        id: 'fork-agent-1',
+        label: 'Review current changes',
+        description: 'Review current changes',
+        status: 'running',
+        startTime: 1,
+        runtimeMs: 10,
+        isBackgrounded: true,
+      },
+    ];
+    const { container } = renderApp();
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle environment information"]',
+        )
+        ?.click();
+    });
+    const forkButton = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="environment-panel"] ul button',
+      ),
+    ).find((button) => button.textContent?.includes('Review current changes'));
+
+    await act(async () => {
+      forkButton?.click();
+      await Promise.resolve();
+    });
+
+    const drawer = document.querySelector<HTMLElement>(
+      '[data-slot="drawer-content"]',
+    );
+    expect(drawer).not.toBeNull();
+    expect(setTimeoutSpy).not.toHaveBeenCalledWith(expect.any(Function), 700);
     expect(
       mockWorkspace.client.resolveSubagentSession,
     ).toHaveBeenCalledExactlyOnceWith('session-1', 'fork-agent-1');

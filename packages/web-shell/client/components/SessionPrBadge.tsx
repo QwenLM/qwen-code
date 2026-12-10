@@ -13,12 +13,16 @@ import {
 } from 'react';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
+  CircleCheckIcon,
   CircleDotDashedIcon,
   CircleXIcon,
   Clock3Icon,
   FileDiffIcon,
   GitCommitHorizontalIcon,
+  GitCompareArrowsIcon,
   MessageSquareDotIcon,
+  MessageSquareWarningIcon,
+  ShieldAlertIcon,
   TriangleAlertIcon,
   UserCheckIcon,
 } from 'lucide-react';
@@ -74,9 +78,13 @@ export type PrAttentionSignalKind =
   | 'conflict'
   | 'ci'
   | 'ci_pending'
+  | 'unresolved_threads'
   | 'changes_requested'
+  | 'ready_to_merge'
   | 'approved'
   | 'review_required'
+  | 'behind'
+  | 'merge_blocked'
   | 'comment'
   | 'remote';
 
@@ -101,13 +109,40 @@ export interface DescribedPrAttention {
   metaLines: string[];
 }
 
+const PRIMARY_ATTENTION_PRIORITY: PrAttentionSignalKind[] = [
+  'conflict',
+  'ci',
+  'changes_requested',
+  'unresolved_threads',
+  'behind',
+  'merge_blocked',
+  'ci_pending',
+  'review_required',
+  'ready_to_merge',
+  'approved',
+];
+
+export function selectPrimaryPrAttentionItem(
+  described: DescribedPrAttention,
+): PrAttentionDetailItem | undefined {
+  for (const kind of PRIMARY_ATTENTION_PRIORITY) {
+    const item = described.items.find((candidate) => candidate.kind === kind);
+    if (item) return item;
+  }
+  return undefined;
+}
+
 const SIGNAL_ICONS: Record<PrAttentionSignalKind, typeof CircleXIcon> = {
   conflict: TriangleAlertIcon,
   ci: CircleXIcon,
   ci_pending: CircleDotDashedIcon,
+  unresolved_threads: MessageSquareWarningIcon,
   changes_requested: FileDiffIcon,
+  ready_to_merge: CircleCheckIcon,
   approved: UserCheckIcon,
   review_required: Clock3Icon,
+  behind: GitCompareArrowsIcon,
+  merge_blocked: ShieldAlertIcon,
   comment: MessageSquareDotIcon,
   remote: GitCommitHorizontalIcon,
 };
@@ -125,7 +160,9 @@ export function hasVisiblePrAttention(attention: PrAttentionState): boolean {
     attention.hasConflict ||
     attention.hasFailingCi ||
     attention.hasPendingCi ||
+    attention.unresolvedReviewThreadsCount > 0 ||
     attention.reviewDecision === 'changes_requested' ||
+    attention.isMergeReady ||
     attention.reviewDecision === 'approved' ||
     attention.hasNewComment ||
     attention.hasRemoteUpdate
@@ -177,30 +214,90 @@ export function describePrAttention(
       label: ciTitle,
       ...(checksSummary ? { detail: checksSummary } : {}),
     });
-  } else if (attention.hasPendingCi) {
-    const label = t('sidebar.sessionPrCiPending');
-    ariaLabels.push(label);
-    detailLines.push(label);
-    items.push({ kind: 'ci_pending', tone: 'muted', label });
   }
-  if (
-    attention.reviewDecision === 'approved' ||
-    attention.reviewDecision === 'changes_requested'
-  ) {
-    ariaLabels.push(reviewLabel!);
+  if (attention.hasPendingCi || attention.pendingChecksCount > 0) {
+    const ciTitle =
+      attention.pendingChecksCount > 0
+        ? t('sidebar.sessionPrCiPendingCount', {
+            count: attention.pendingChecksCount,
+          })
+        : t('sidebar.sessionPrCiPending');
+    ariaLabels.push(ciTitle);
+    const omittedChecks =
+      attention.pendingChecksCount - attention.pendingChecks.length;
+    const checksSummary =
+      attention.pendingChecks.length > 0
+        ? omittedChecks > 0
+          ? `${attention.pendingChecks.join(', ')} (${t('sidebar.sessionPrCiFailedMore', { count: omittedChecks })})`
+          : attention.pendingChecks.join(', ')
+        : '';
+    detailLines.push(checksSummary ? `${ciTitle}: ${checksSummary}` : ciTitle);
+    items.push({
+      kind: 'ci_pending',
+      tone: 'muted',
+      label: ciTitle,
+      ...(checksSummary ? { detail: checksSummary } : {}),
+    });
   }
-  if (reviewLabel && attention.reviewDecision) {
+  if (attention.unresolvedReviewThreadsCount > 0) {
+    const threadsLabel = attention.unresolvedReviewThreadsTruncated
+      ? t('sidebar.sessionPrUnresolvedThreadsOverflow', {
+          count: attention.unresolvedReviewThreadsCount,
+        })
+      : t('sidebar.sessionPrUnresolvedThreads', {
+          count: attention.unresolvedReviewThreadsCount,
+        });
+    ariaLabels.push(threadsLabel);
+    detailLines.push(threadsLabel);
+    items.push({
+      kind: 'unresolved_threads',
+      tone: 'warning',
+      label: threadsLabel,
+    });
+  }
+  if (attention.reviewDecision === 'changes_requested' && reviewLabel) {
+    ariaLabels.push(reviewLabel);
     detailLines.push(reviewLabel);
     items.push({
-      kind: attention.reviewDecision,
-      tone:
-        attention.reviewDecision === 'approved'
-          ? 'success'
-          : attention.reviewDecision === 'changes_requested'
-            ? 'warning'
-            : 'muted',
+      kind: 'changes_requested',
+      tone: 'warning',
       label: reviewLabel,
     });
+  }
+  if (attention.isMergeReady) {
+    const readyLabel = t('sidebar.sessionPrReadyToMerge');
+    ariaLabels.push(readyLabel);
+    detailLines.push(readyLabel);
+    items.push({ kind: 'ready_to_merge', tone: 'success', label: readyLabel });
+  }
+  if (attention.reviewDecision === 'approved' && reviewLabel) {
+    if (!attention.isMergeReady) {
+      ariaLabels.push(reviewLabel);
+    }
+    detailLines.push(reviewLabel);
+    items.push({
+      kind: 'approved',
+      tone: 'success',
+      label: reviewLabel,
+    });
+  }
+  if (attention.reviewDecision === 'review_required' && reviewLabel) {
+    detailLines.push(reviewLabel);
+    items.push({
+      kind: 'review_required',
+      tone: 'muted',
+      label: reviewLabel,
+    });
+  }
+  if (attention.isBehind) {
+    const behindLabel = t('sidebar.sessionPrBehindBase');
+    detailLines.push(behindLabel);
+    items.push({ kind: 'behind', tone: 'muted', label: behindLabel });
+  }
+  if (attention.isMergeBlocked) {
+    const blockedLabel = t('sidebar.sessionPrMergeBlocked');
+    detailLines.push(blockedLabel);
+    items.push({ kind: 'merge_blocked', tone: 'muted', label: blockedLabel });
   }
   if (attention.hasNewComment) {
     const commentTime = attention.latestComment?.createdAt
@@ -231,6 +328,13 @@ export function describePrAttention(
     ariaLabels.push(remoteLine);
     detailLines.push(remoteLine);
     items.push({ kind: 'remote', tone: 'info', label: remoteLine });
+  }
+  if (attention.headSha && !attention.hasRemoteUpdate) {
+    const headLine = t('sidebar.sessionPrRemoteUpdateSha', {
+      sha: attention.headSha.slice(0, 7),
+    });
+    detailLines.push(headLine);
+    metaLines.push(headLine);
   }
   if (attention.observedAt) {
     const syncedTime =
@@ -263,6 +367,28 @@ export function describePrAttention(
   };
 }
 
+export function PrAttentionSignalRow({
+  item,
+}: {
+  item: PrAttentionDetailItem;
+}) {
+  const Icon = SIGNAL_ICONS[item.kind];
+  return (
+    <div className={styles.attentionDetailRow} data-pr-signal={item.kind}>
+      <Icon
+        className={`${styles.attentionDetailIcon} ${TONE_CLASS[item.tone]}`}
+        aria-hidden="true"
+      />
+      <span className={styles.attentionDetailText}>
+        <span className={styles.attentionDetailLabel}>{item.label}</span>
+        {item.detail ? (
+          <span className={styles.attentionDetailSub}>{item.detail}</span>
+        ) : null}
+      </span>
+    </div>
+  );
+}
+
 export function PrAttentionDetailList({
   described,
   className,
@@ -282,27 +408,9 @@ export function PrAttentionDetailList({
       }
       data-web-shell-pr-attention-details=""
     >
-      {described.items.map((item) => {
-        const Icon = SIGNAL_ICONS[item.kind];
-        return (
-          <div
-            key={item.kind}
-            className={styles.attentionDetailRow}
-            data-pr-signal={item.kind}
-          >
-            <Icon
-              className={`${styles.attentionDetailIcon} ${TONE_CLASS[item.tone]}`}
-              aria-hidden="true"
-            />
-            <span className={styles.attentionDetailText}>
-              <span className={styles.attentionDetailLabel}>{item.label}</span>
-              {item.detail ? (
-                <span className={styles.attentionDetailSub}>{item.detail}</span>
-              ) : null}
-            </span>
-          </div>
-        );
-      })}
+      {described.items.map((item) => (
+        <PrAttentionSignalRow key={item.kind} item={item} />
+      ))}
       {described.metaLines.length > 0 ? (
         <div className={styles.attentionMetaList} data-pr-meta="">
           {described.metaLines.map((line) => (
@@ -325,7 +433,9 @@ export function PrAttentionSignals({
   const ConflictIcon = SIGNAL_ICONS.conflict;
   const CiIcon = SIGNAL_ICONS.ci;
   const CiPendingIcon = SIGNAL_ICONS.ci_pending;
+  const UnresolvedThreadsIcon = SIGNAL_ICONS.unresolved_threads;
   const ChangesRequestedIcon = SIGNAL_ICONS.changes_requested;
+  const ReadyToMergeIcon = SIGNAL_ICONS.ready_to_merge;
   const ApprovedIcon = SIGNAL_ICONS.approved;
   const CommentIcon = SIGNAL_ICONS.comment;
   const RemoteIcon = SIGNAL_ICONS.remote;
@@ -360,6 +470,20 @@ export function PrAttentionSignals({
           data-pr-signal="ci_pending"
         >
           <CiPendingIcon />
+          {attention.pendingChecksCount > 0
+            ? attention.pendingChecksCount
+            : null}
+        </span>
+      ) : null}
+      {attention.unresolvedReviewThreadsCount > 0 ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionWarning}`}
+          data-pr-signal="unresolved_threads"
+        >
+          <UnresolvedThreadsIcon />
+          {attention.unresolvedReviewThreadsTruncated
+            ? `${attention.unresolvedReviewThreadsCount}+`
+            : attention.unresolvedReviewThreadsCount}
         </span>
       ) : null}
       {attention.reviewDecision === 'changes_requested' ? (
@@ -370,7 +494,15 @@ export function PrAttentionSignals({
           <ChangesRequestedIcon />
         </span>
       ) : null}
-      {attention.reviewDecision === 'approved' ? (
+      {attention.isMergeReady ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionSuccess}`}
+          data-pr-signal="ready_to_merge"
+        >
+          <ReadyToMergeIcon />
+        </span>
+      ) : null}
+      {!attention.isMergeReady && attention.reviewDecision === 'approved' ? (
         <span
           className={`${styles.attentionItem} ${styles.attentionSuccess}`}
           data-pr-signal="approved"
@@ -456,7 +588,8 @@ export function SessionPrBadge({
         count: openable.length,
       })
     : t('sidebar.sessionPr', { number: latest.number });
-  const stateSuffix = sessionPrStateLabel(t, latest.state);
+  const attention = derivePrAttention(sessionId, latest);
+  const stateSuffix = sessionPrStateLabel(t, latest.state, attention.isDraft);
   const watchStatus =
     autofixPr && isPrOpenForAutofix(latest.state)
       ? summarizeSessionPrWatchStatus(autofixPr.watchIndex, openable)
@@ -479,7 +612,6 @@ export function SessionPrBadge({
         ? styles.watchDotFixing
         : styles.watchDotAttention
     : undefined;
-  const attention = derivePrAttention(sessionId, latest);
   const described = describePrAttention(attention, t);
   const ariaParts = [
     label,
@@ -547,7 +679,11 @@ export function SessionPrBadge({
               if (event.key === 'Enter') event.stopPropagation();
             }}
           >
-            <SessionPrStateIcon state={latest.state} />#{latest.number}
+            <SessionPrStateIcon
+              state={latest.state}
+              isDraft={attention.isDraft}
+            />
+            #{latest.number}
             {multiple ? ` +${openable.length - 1}` : ''}
             {watchStatus && (
               <span
@@ -574,7 +710,10 @@ export function SessionPrBadge({
             data-web-shell-pr-badge-tooltip=""
           >
             <div className={styles.prTooltipHeader}>
-              <SessionPrStateIcon state={latest.state} />
+              <SessionPrStateIcon
+                state={latest.state}
+                isDraft={attention.isDraft}
+              />
               <span className={styles.prTooltipTitle}>{tooltipHeading}</span>
             </div>
             {!multiple ? (

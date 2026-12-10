@@ -17,12 +17,16 @@ import {
   isReservedStandaloneSessionSource,
   readLoadableLiveConversationMetadata,
 } from '../../runtime/live-session-source.js';
-import { AGENT_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
+import { AGENT_SESSION_SOURCE_TYPE } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import {
   SessionNotFoundError,
   type BridgeRestoredSession,
 } from '../acp-session-bridge.js';
 import type { DaemonLogger } from '../daemon-logger.js';
+import {
+  type DisconnectReleaseOutcome,
+  logDisconnectRelease,
+} from './disconnect-release.js';
 import {
   assertSessionRestorable,
   resolveSessionIdForRestore,
@@ -41,6 +45,7 @@ import {
   WorktreeSessionSupersededError,
 } from './worktree-reset-errors.js';
 import {
+  readDanglingPromptReconciliationTarget,
   readRecentPromptTerminals,
   reconcileDanglingPromptTerminals,
   withPromptTerminals,
@@ -75,6 +80,19 @@ function ownershipLockKeyForWorktree(recordedPath: string): string {
 
 export const ownershipLockKeyForWorktreeForTesting =
   ownershipLockKeyForWorktree;
+
+/**
+ * `isCancelled` is a general predicate — the scheduled-task drain passes
+ * "the runtime is stopping", not a disconnected caller — so these lines
+ * name the cancellation, not its cause, and a refused kill is never
+ * reported as a reap.
+ */
+const RESTORE_CLEANUP_MESSAGES: Record<DisconnectReleaseOutcome, string> = {
+  removed: 'restored session reaped (restore cancelled)',
+  kept: 'restored session kept (restore cancelled)',
+  detached: 'restored session detached (restore cancelled)',
+  failed: 'restored session cleanup failed',
+};
 
 /**
  * Refuses a restore whose worktree checks would act on a checkout this
@@ -128,9 +146,10 @@ interface ReconcileRestoredSessionWorktreeInput {
   assertRuntimeGenerationOpen: (() => void) | undefined;
   /**
    * Releases the restored session, discarding a deferred question first;
-   * awaited before any failure is rethrown.
+   * awaited before any failure is rethrown. The reported outcome is for the
+   * caller's disconnect log — every path here only awaits the release.
    */
-  cleanupRestoredSession: () => Promise<void>;
+  cleanupRestoredSession: () => Promise<unknown>;
   daemonLog: DaemonLogger | undefined;
 }
 
@@ -525,7 +544,10 @@ export async function restoreSessionCore(options: {
   clientId: string | undefined;
   approvalMode: ApprovalMode | undefined;
   restoreSource: { sourceType?: string; sourceId?: string };
-  /** True once the caller no longer wants the result (HTTP: `!res.writable`). */
+  /**
+   * True once the caller no longer wants the result. HTTP callers pass
+   * `isClientDisconnected(res)`; `!res.writable` never flips on a disconnect.
+   */
   isCancelled: () => boolean;
   /** HTTP telemetry sink; an in-process caller has none. */
   onWorkspaceResolved?: (workspaceCwd: string) => void;
@@ -789,6 +811,13 @@ export async function restoreSessionCore(options: {
           liveConversationCwd = await materialize(sessionId);
         }
         assertRuntimeGenerationOpen?.();
+        const promptReconciliationTarget =
+          action === 'load' && runtime.provenance !== 'live-conversation'
+            ? await readDanglingPromptReconciliationTarget(
+                sessionService,
+                restoredStorageSessionId,
+              )
+            : undefined;
         const restored =
           action === 'load'
             ? await runtime.bridge.loadSession({
@@ -811,6 +840,9 @@ export async function restoreSessionCore(options: {
                   : {}),
                 ...(clientId !== undefined ? { clientId } : {}),
                 ...(approvalMode !== undefined ? { approvalMode } : {}),
+                ...(promptReconciliationTarget !== undefined
+                  ? { promptReconciliationTarget }
+                  : {}),
                 ...restoreRequestMetadata,
               })
             : await runtime.bridge.resumeSession({
@@ -900,7 +932,11 @@ export async function restoreSessionCore(options: {
           runtime.provenance !== 'live-conversation'
         ) {
           try {
-            await reconcileDanglingPromptTerminals(sessionService, sessionId);
+            await reconcileDanglingPromptTerminals(
+              sessionService,
+              sessionId,
+              restored.promptTerminalReconciliation,
+            );
           } catch {
             // Best-effort: a failure leaves dangling prompts unknown
             // (fail-closed) and must never fail the load itself.
@@ -909,21 +945,32 @@ export async function restoreSessionCore(options: {
         return restored;
       }),
     );
-    const cleanupRestoredSession = async (): Promise<void> => {
-      if (deferRestoreAskUserQuestionPrompt) {
-        runtime.bridge.discardDeferredRestoreAskUserQuestionPrompt?.(
-          session.sessionId,
-          session.clientId,
-        );
-      }
-      if (session.attached) {
-        await runtime.bridge
-          .detachClient(session.sessionId, session.clientId)
-          .catch(() => {});
-      } else {
-        await runtime.bridge
-          .killSession(session.sessionId, { requireZeroAttaches: true })
-          .catch(() => {});
+    // Returns the outcome instead of swallowing it: the cleanup stays
+    // best-effort (no caller is forced to handle a rejection), but a caller
+    // that logs the result must not report success for a refused kill.
+    const cleanupRestoredSession = async (): Promise<
+      'detached' | 'removed' | 'kept' | 'failed'
+    > => {
+      try {
+        if (deferRestoreAskUserQuestionPrompt) {
+          runtime.bridge.discardDeferredRestoreAskUserQuestionPrompt?.(
+            session.sessionId,
+            session.clientId,
+          );
+        }
+        if (session.attached) {
+          await runtime.bridge.detachClient(
+            session.sessionId,
+            session.clientId,
+          );
+          return 'detached';
+        }
+        const killed = await runtime.bridge.killSession(session.sessionId, {
+          requireZeroAttaches: true,
+        });
+        return killed ? 'removed' : 'kept';
+      } catch {
+        return 'failed';
       }
     };
     try {
@@ -933,15 +980,24 @@ export async function restoreSessionCore(options: {
       throw error;
     }
     // Mirror the `POST /session` disconnect-cleanup path (see the
-    // long comment above the matching `if (!res.writable)` there
-    // for the rationale around `res.writable` vs `req.aborted` /
-    // `req.destroyed`, plus the `requireZeroAttaches` race
+    // long comment above the matching `if (isClientDisconnected(res))`
+    // there for why `res.writable` is the wrong signal and why
+    // `req.aborted` / `req.destroyed` do not work either, plus the
+    // `requireZeroAttaches` race
     // and the attach-rollback case). Restore needs the
     // same cleanup because a client that disconnects during a
     // multi-second `session/load` would otherwise leave a freshly
     // restored session in `byId` with no client holding its id.
     if (isCancelled()) {
-      void cleanupRestoredSession();
+      void cleanupRestoredSession().then((outcome) => {
+        logDisconnectRelease(
+          daemonLog,
+          runtime,
+          RESTORE_CLEANUP_MESSAGES,
+          sessionId,
+          outcome,
+        );
+      });
       return { kind: 'cancelled' };
     }
     if (runtime.provenance !== 'live-conversation') {
@@ -1011,6 +1067,7 @@ export async function restoreSessionCore(options: {
         await reconcileDanglingPromptTerminals(
           createWorkspaceRuntimeSessionService(runtime),
           sessionId,
+          session.promptTerminalReconciliation,
         );
       } catch {
         // Best-effort: a failure leaves dangling prompts unknown

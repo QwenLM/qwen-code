@@ -24,13 +24,19 @@ import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/
 import type { ChannelFactory } from './channel.js';
 import type { PermissionPolicy } from './permission.js';
 import type { PermissionAuditPublisher } from './permissionMediator.js';
-import type { ServePreflightCell, ServeWorkspaceEnvStatus } from './status.js';
+import type {
+  ServePreflightCell,
+  ServeSessionWorkflowTaskStatus,
+  ServeWorkspaceEnvStatus,
+} from './status.js';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
 import type { JournalGrowthSessionLimit } from './replayWindowLimits.js';
 import type { PromptLedgerRecord } from './prompt-ledger.js';
 import type {
   BridgeSpawnRequest,
   BridgeRestoreSessionRequest,
+  BridgeSessionTranscriptPage,
+  BridgeSessionTranscriptPageRequest,
 } from './bridgeTypes.js';
 import type { WorkflowAncestorTrustHandler } from './workflow-ancestor-trust.js';
 
@@ -592,6 +598,33 @@ export interface BridgeOptions {
    */
   fileSystem?: BridgeFileSystem;
   /**
+   * Same-host optimization: when true, the bridge lazily creates a private
+   * `0o700` staging directory, advertises it in `initialize` capabilities,
+   * and accepts staged `fs/write_text_file` and `LOAD_REPLAY` payloads so
+   * >128 KiB transfers stay off the ACP stdio NDJSON pipe. Defaults to
+   * `false`; must never be enabled for remote or SSH workspaces.
+   */
+  stageLargeSameHostWrites?: boolean;
+  /**
+   * Same-host optimization: read and replay a session transcript page
+   * directly in the daemon after flushing the child recorder, avoiding
+   * shipping multi-hundred-KiB transcript pages over ACP stdio.
+   */
+  readLocalTranscriptPage?: (
+    req: BridgeSessionTranscriptPageRequest,
+    options?: { shouldFinalizeDangling?: () => boolean },
+  ) => Promise<BridgeSessionTranscriptPage>;
+  /**
+   * Same-host optimization: read persisted historical workflow snapshots
+   * directly in the daemon so `GET /session/:id/tasks?includeWorkflows=true`
+   * polls do not ship up to 30 historical workflow JSONs over ACP stdio.
+   */
+  readLocalWorkflowHistory?: (params: {
+    workspaceCwd: string;
+    effectiveCwd: string;
+    anchor: 'workspace' | 'effective';
+  }) => Promise<ServeSessionWorkflowTaskStatus[]>;
+  /**
    * -- active permission mediation policy for the
    * `MultiClientPermissionMediator`. When omitted, defaults to
    * `'first-responder'` (the pre-F3 behavior — any validated voter
@@ -674,17 +707,19 @@ export interface BridgeOptions {
    * (e.g. `60_000` for a 12 s poll cycle) defers the close until the
    * reconnecting subscriber can cancel the timer via `subscribeEvents`.
    *
-   * `0` (the default) preserves the original behavior: close fires
-   * immediately when the session is idle at prompt-settle time. Library
-   * consumers embedding the bridge directly are unaffected unless they opt
-   * in by setting this value. For `qwen serve`, pass
-   * `--session-prompt-settled-close-grace-ms 60000` (or similar) to enable
-   * protection for poll-based clients.
+   * `0` (the default for direct bridge embedders) preserves the original
+   * behavior: close fires immediately when the session is idle. Library
+   * consumers embedding the bridge directly are unaffected unless they opt in
+   * by setting this value. `qwen serve` defaults this to `90000` (90 s) for
+   * both prompt-settle and last-client-detach retention (at most four
+   * detached-retained entries per workspace runtime); pass
+   * `--session-prompt-settled-close-grace-ms 0` to restore immediate close.
    *
-   * The grace hold lives in `entryIsAutoCloseCandidate`, which gates every
-   * automatic close path — including `last_client_detached` and
-   * `idle_timeout` — so during the window none of those triggers close the
-   * session either. Only explicit close, kill, and shutdown bypass the hold.
+   * The grace hold lives in `entryIsAutoCloseCandidate`, which gates
+   * automatic close triggers during the window. Explicit close, kill,
+   * shutdown, worktree reset, condemned-channel drain, `maxSessions`
+   * admission eviction, and hard/critical memory-pressure reclamation bypass
+   * the hold for detached-retained entries.
    */
   sessionPromptSettledCloseGraceMs?: number;
   /**

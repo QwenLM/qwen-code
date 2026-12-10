@@ -2410,13 +2410,29 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPr': (v) => `طلب السحب #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `طلب السحب #${v?.['number'] ?? ''} (${v?.['count'] ?? 0} إجمالًا)`,
+  'sidebar.sessionPrStateDraft': 'مسودة',
   'sidebar.sessionPrStateMerged': 'مدمج',
   'sidebar.sessionPrStateClosed': 'مغلق',
   'sidebar.sessionPrConflict': 'تعارض دمج',
   'sidebar.sessionPrCiFailed': 'فشل CI',
   'sidebar.sessionPrCiFailedCount': (v) => `فشل CI (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} المزيد`,
-  'sidebar.sessionPrCiPending': 'CI قيد التشغيل',
+  'sidebar.sessionPrCiPending': 'الفحوصات معلقة',
+  'sidebar.sessionPrRefresh': 'تحديث',
+  'sidebar.sessionPrRefreshing': 'جارٍ التحديث…',
+  'sidebar.sessionPrRefreshFor': (v) => `تحديث PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshingFor': (v) =>
+    `جارٍ تحديث PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshFailed': 'فشل التحديث. يتم عرض اللقطة السابقة.',
+  'sidebar.sessionPrCiPendingCount': (v) =>
+    `الفحوصات معلقة (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrUnresolvedThreads': (v) =>
+    `سلاسل مراجعة غير محلولة: ${v?.['count'] ?? 0}`,
+  'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
+    `سلاسل مراجعة غير محلولة: ${v?.['count'] ?? 0}+`,
+  'sidebar.sessionPrReadyToMerge': 'جاهز للدمج',
+  'sidebar.sessionPrBehindBase': 'الفرع متأخر عن الفرع الأساسي',
+  'sidebar.sessionPrMergeBlocked': 'محظور بقواعد الدمج',
   'sidebar.sessionPrApproved': 'موافق عليه',
   'sidebar.sessionPrChangesRequested': 'مطلوب تعديلات',
   'sidebar.sessionPrReviewRequired': 'مطلوب مراجعة',

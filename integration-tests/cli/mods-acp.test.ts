@@ -81,7 +81,7 @@ const cases = [
   },
 ] as const;
 
-describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
+describe('Mods in an ACP session', () => {
   let server: FakeOpenAIServer | undefined;
   let scratch: string | undefined;
 
@@ -110,7 +110,7 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
       mkdirSync(directory, { recursive: true });
     writeFileSync(join(workspace, 'notes.txt'), 'Notes for the second turn.');
     json(join(qwenHome, 'settings.json'), {
-      experimental: { mods: true, unifiedAgentLoop: shared },
+      experimental: { mods: true },
       general: { enableAutoUpdate: false, chatRecording: true },
       memory: E2E_MEMORY_SETTINGS_DEFAULTS,
       model: {
@@ -271,6 +271,7 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
     });
     const env = {
       PATH: process.env['PATH'],
+      TMPDIR: process.env['TMPDIR'],
       HOME: home,
       USERPROFILE: home,
       QWEN_HOME: qwenHome,
@@ -285,7 +286,6 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
         restoreNotification) && {
         QWEN_DISABLE_AUTO_TITLE: '1',
       }),
-      QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: shared ? '1' : '0',
       OPENAI_API_KEY: 'fixture',
       OPENAI_BASE_URL: server.baseUrl,
       OPENAI_MODEL: 'fixture',

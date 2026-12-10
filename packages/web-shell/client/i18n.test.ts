@@ -1408,6 +1408,7 @@ const TOUCH_FOLLOWUP_KEYS = [
   'composerMobile.caretDown',
   'composerMobile.caretRight',
   'composerMobile.insertSlash',
+  'composerMobile.insertAt',
   'composerMobile.collapseComposer',
   'composerMobile.expandComposer',
   'composerMobile.expandComposerWithDraft',
@@ -1549,17 +1550,19 @@ describe('PR attention catalog parity', () => {
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_RU).toEqual({});
     const varsA = {
       count: 42,
+      number: 42,
       author: 'octocat',
       sha: 'abc1234',
       time: '5m ago',
     };
     const varsB = {
       count: 99,
+      number: 43,
       author: 'hubot',
       sha: 'def5678',
       time: '9m ago',
     };
-    const paramNames = ['count', 'author', 'sha', 'time'] as const;
+    const paramNames = ['count', 'number', 'author', 'sha', 'time'] as const;
     let interpolatedKeyCount = 0;
 
     for (const key of PR_ATTENTION_KEYS) {
@@ -1593,8 +1596,40 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 8 parameterized PR attention keys were exercised.
-    expect(interpolatedKeyCount).toBe(8);
+    // Non-vacuity floor: all 13 parameterized PR attention keys were exercised.
+    expect(interpolatedKeyCount).toBe(13);
+    expect(
+      getTranslator('en')('sidebar.sessionPrUnresolvedThreads', { count: 1 }),
+    ).toBe('1 unresolved review thread');
+    expect(
+      getTranslator('en')('sidebar.sessionPrUnresolvedThreads', { count: 3 }),
+    ).toBe('3 unresolved review threads');
+    expect(
+      getTranslator('en')('sidebar.sessionPrUnresolvedThreadsOverflow', {
+        count: 5,
+      }),
+    ).toBe('5+ unresolved review threads');
+  });
+
+  it('pins exact pending-checks wording and cross-surface dialog alignment across all five locales (R2-1, R1-1)', () => {
+    const expectedPendingLabels = {
+      en: 'Checks pending',
+      'zh-CN': '检查待完成',
+      'zh-TW': '檢查待完成',
+      ru: 'Проверки ожидаются',
+      ar: 'الفحوصات معلقة',
+    } as const;
+    for (const [language, expected] of Object.entries(expectedPendingLabels)) {
+      const sidebarLabel = getTranslator(
+        language as keyof typeof expectedPendingLabels,
+      )('sidebar.sessionPrCiPending');
+      const dialogLabel = getTranslator(
+        language as keyof typeof expectedPendingLabels,
+      )('githubPrs.checksPending');
+      expect(sidebarLabel).toBe(expected);
+      expect(dialogLabel).toBe(expected);
+      expect(sidebarLabel).toBe(dialogLabel);
+    }
   });
 });
 

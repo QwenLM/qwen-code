@@ -9,11 +9,30 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
+  'sidebar.sessionPrStateDraft': 'Draft',
   'sidebar.sessionPrConflict': 'Merge conflict',
   'sidebar.sessionPrCiFailed': 'CI failing',
   'sidebar.sessionPrCiFailedCount': (v) => `CI failing (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} more`,
-  'sidebar.sessionPrCiPending': 'CI running',
+  'sidebar.sessionPrCiPending': 'Checks pending',
+  'sidebar.sessionPrRefresh': 'Refresh',
+  'sidebar.sessionPrRefreshing': 'Refreshing…',
+  'sidebar.sessionPrRefreshFor': (v) => `Refresh PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshingFor': (v) =>
+    `Refreshing PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshFailed':
+    'Refresh failed. Showing the previous snapshot.',
+  'sidebar.sessionPrCiPendingCount': (v) =>
+    `Checks pending (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrUnresolvedThreads': (v) =>
+    v?.['count'] === 1
+      ? '1 unresolved review thread'
+      : `${v?.['count'] ?? 0} unresolved review threads`,
+  'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
+    `${v?.['count'] ?? 0}+ unresolved review threads`,
+  'sidebar.sessionPrReadyToMerge': 'Ready to merge',
+  'sidebar.sessionPrBehindBase': 'Branch behind base',
+  'sidebar.sessionPrMergeBlocked': 'Blocked by merge rules',
   'sidebar.sessionPrApproved': 'Approved',
   'sidebar.sessionPrChangesRequested': 'Changes requested',
   'sidebar.sessionPrReviewRequired': 'Review required',
@@ -32,11 +51,27 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
 };
 
 export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'sidebar.sessionPrStateDraft': '草稿',
   'sidebar.sessionPrConflict': '存在冲突',
   'sidebar.sessionPrCiFailed': 'CI 失败',
   'sidebar.sessionPrCiFailedCount': (v) => `CI 失败（${v?.['count'] ?? 0}）`,
   'sidebar.sessionPrCiFailedMore': (v) => `另有 ${v?.['count'] ?? 0} 项`,
-  'sidebar.sessionPrCiPending': 'CI 运行中',
+  'sidebar.sessionPrCiPending': '检查待完成',
+  'sidebar.sessionPrRefresh': '刷新',
+  'sidebar.sessionPrRefreshing': '正在刷新…',
+  'sidebar.sessionPrRefreshFor': (v) => `刷新 PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshingFor': (v) =>
+    `正在刷新 PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshFailed': '刷新失败，仍显示上一份快照。',
+  'sidebar.sessionPrCiPendingCount': (v) =>
+    `检查待完成（${v?.['count'] ?? 0}）`,
+  'sidebar.sessionPrUnresolvedThreads': (v) =>
+    `${v?.['count'] ?? 0} 条未解决行内评论`,
+  'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
+    `${v?.['count'] ?? 0}+ 条未解决行内评论`,
+  'sidebar.sessionPrReadyToMerge': '可合并',
+  'sidebar.sessionPrBehindBase': '分支落后于目标分支',
+  'sidebar.sessionPrMergeBlocked': '被合并规则阻断',
   'sidebar.sessionPrApproved': '已批准',
   'sidebar.sessionPrChangesRequested': '需要修改',
   'sidebar.sessionPrReviewRequired': '待评审',
@@ -53,11 +88,28 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
+  'sidebar.sessionPrStateDraft': 'Черновик',
   'sidebar.sessionPrConflict': 'Конфликт слияния',
   'sidebar.sessionPrCiFailed': 'Ошибка CI',
   'sidebar.sessionPrCiFailedCount': (v) => `Ошибка CI (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `и ещё ${v?.['count'] ?? 0}`,
-  'sidebar.sessionPrCiPending': 'CI выполняется',
+  'sidebar.sessionPrCiPending': 'Проверки ожидаются',
+  'sidebar.sessionPrRefresh': 'Обновить',
+  'sidebar.sessionPrRefreshing': 'Обновление…',
+  'sidebar.sessionPrRefreshFor': (v) => `Обновить PR №${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshingFor': (v) =>
+    `Обновление PR №${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshFailed':
+    'Не удалось обновить. Показан предыдущий снимок.',
+  'sidebar.sessionPrCiPendingCount': (v) =>
+    `Проверки ожидаются (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrUnresolvedThreads': (v) =>
+    `Неразрешённых веток ревью: ${v?.['count'] ?? 0}`,
+  'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
+    `Неразрешённых веток ревью: ${v?.['count'] ?? 0}+`,
+  'sidebar.sessionPrReadyToMerge': 'Готово к слиянию',
+  'sidebar.sessionPrBehindBase': 'Ветка отстаёт от базовой',
+  'sidebar.sessionPrMergeBlocked': 'Заблокировано правилами слияния',
   'sidebar.sessionPrApproved': 'Одобрено',
   'sidebar.sessionPrChangesRequested': 'Требуются правки',
   'sidebar.sessionPrReviewRequired': 'Требуется ревью',

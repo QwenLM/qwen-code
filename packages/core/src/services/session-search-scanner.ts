@@ -20,8 +20,15 @@ import { projectUserTranscriptForDisplay } from '../utils/transcript-records.js'
 import type { ChatRecord } from './chatRecordingService.js';
 import {
   isRustSessionScanDisabled,
+  isSessionScannerBinaryRetired,
+  recordSessionScannerOutcome,
   resolveSessionScanner,
 } from './session-scanner.js';
+import {
+  admitSessionScan,
+  clearSessionScanGateForBinary,
+  type SessionScanOutcome,
+} from './session-scan-gate.js';
 import type {
   SessionContentSearchHit,
   SessionContentSearchOptions,
@@ -31,6 +38,11 @@ export const RUST_SESSION_SEARCH_DEFAULT_MIN_FILES = 16;
 export const RUST_SESSION_SEARCH_DEFAULT_MIN_BYTES = 1024 * 1024;
 const MAX_SEARCH_LINE_BYTES = 64 * 1024 * 1024;
 const SEARCH_TIMEOUT_MS = 30_000;
+// The inactivity watchdog resets on every line, so a helper that keeps
+// trickling output never trips it. A detached probe has no caller to cancel it
+// either, and a gate entry that owns a probe slot is never evicted — so the
+// probe needs its own total deadline or it can pin the native path off forever.
+const SEARCH_PROBE_MAX_MS = 5 * 60_000;
 const SESSION_SEARCH_CANCEL_YIELD_INTERVAL = 64;
 const SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
 
@@ -47,6 +59,7 @@ const failedSearchBinaryPaths = new Set<string>();
 function retireSearchBinary(binary: string, reason: string): void {
   if (failedSearchBinaryPaths.has(binary)) return;
   failedSearchBinaryPaths.add(binary);
+  clearSessionScanGateForBinary(binary, 'search-sessions');
   debugLogger.warn(
     `Retiring Rust session-search helper ${binary} (${reason}); falling back to JS.`,
   );
@@ -54,6 +67,11 @@ function retireSearchBinary(binary: string, reason: string): void {
 
 export type SessionSearchSpawn = typeof spawn;
 let spawnImpl: SessionSearchSpawn = spawn;
+let searchProbeMaxMs = SEARCH_PROBE_MAX_MS;
+
+export function setSearchProbeDeadlineForTesting(ms: number | undefined): void {
+  searchProbeMaxMs = ms ?? SEARCH_PROBE_MAX_MS;
+}
 
 export function setSessionSearchSpawnForTesting(
   fn: SessionSearchSpawn | undefined,
@@ -64,6 +82,7 @@ export function setSessionSearchSpawnForTesting(
 export function resetSessionSearchScannerForTesting(): void {
   failedSearchBinaryPaths.clear();
   spawnImpl = spawn;
+  searchProbeMaxMs = SEARCH_PROBE_MAX_MS;
 }
 
 export function isRustSessionSearchDisabled(): boolean {
@@ -543,7 +562,7 @@ function killHelperChild(child: ReturnType<SessionSearchSpawn>): void {
   }
 }
 
-export async function searchSessionsWithRust(options: {
+interface SearchSessionsWithRustOptions {
   chatsDir: string;
   lowerQuery: string;
   maxFiles: number;
@@ -551,7 +570,17 @@ export async function searchSessionsWithRust(options: {
   belongsToProject: ProjectMembershipCheck;
   signal?: AbortSignal;
   binaryPath?: string;
-}): Promise<SessionContentSearchHit[] | undefined> {
+}
+
+/**
+ * Runs one native search attempt. `verdict` reports why a failed attempt failed
+ * so the shared gate can decide whether it counts toward a cooldown.
+ */
+async function runSearchSessionsAttempt(
+  binary: string,
+  options: SearchSessionsWithRustOptions,
+  verdict: { outcome: SessionScanOutcome; detail?: string },
+): Promise<SessionContentSearchHit[] | undefined> {
   const {
     chatsDir,
     lowerQuery,
@@ -559,14 +588,8 @@ export async function searchSessionsWithRust(options: {
     maxResults,
     belongsToProject,
     signal,
-    binaryPath,
   } = options;
   signal?.throwIfAborted();
-
-  const binary = resolveSessionScanner(binaryPath);
-  if (!binary || failedSearchBinaryPaths.has(binary)) {
-    return undefined;
-  }
 
   const args = [
     'search-sessions',
@@ -591,6 +614,7 @@ export async function searchSessionsWithRust(options: {
     ) {
       retireSearchBinary(binary, code);
     }
+    recordSessionScannerOutcome(binary, 'healthy');
     return undefined;
   }
 
@@ -619,6 +643,7 @@ export async function searchSessionsWithRust(options: {
     if (helperExited || signal?.aborted) return;
     timeoutTimer = setTimeout(() => {
       timedOut = true;
+      recordSessionScannerOutcome(binary, 'healthy');
       debugLogger.warn(
         `Rust session-search helper ${binary} made no stream progress for ${SEARCH_TIMEOUT_MS}ms; killing and falling back to JS.`,
       );
@@ -690,7 +715,9 @@ export async function searchSessionsWithRust(options: {
       crlfDelay: Infinity,
     });
 
+    let sawStdout = false;
     for await (const rawLine of rl) {
+      sawStdout = true;
       signal?.throwIfAborted();
       if (!rawLine) continue;
       const event = parseRustSearchStreamLine(rawLine);
@@ -769,12 +796,22 @@ export async function searchSessionsWithRust(options: {
     }
 
     clearInactivityTimer();
+    if (stoppedEarly) {
+      recordSessionScannerOutcome(binary, 'healthy');
+    }
     signal?.throwIfAborted();
     if (stoppedEarly) {
       killHelperChild(child);
       return hits;
     }
     if (protocolInvalid || timedOut) {
+      if (timedOut) {
+        verdict.outcome = 'transient';
+        verdict.detail = 'inactivity-timeout';
+      }
+      // Two independent verdicts: 'healthy' here resets only the empty-stdout
+      // SIGKILL retirement streak, while verdict.outcome feeds the cooldown gate.
+      recordSessionScannerOutcome(binary, 'healthy');
       killHelperChild(child);
       return undefined;
     }
@@ -784,8 +821,21 @@ export async function searchSessionsWithRust(options: {
     }
     await exitPromise;
     clearInactivityTimer();
-    signal?.throwIfAborted();
+    if (signal?.aborted) {
+      if (
+        helperExited &&
+        !spawnError &&
+        exitCode === 0 &&
+        exitSignal === null
+      ) {
+        recordSessionScannerOutcome(binary, 'healthy');
+      }
+      signal.throwIfAborted();
+    }
     if (timedOut) {
+      verdict.outcome = 'transient';
+      verdict.detail = 'inactivity-timeout';
+      recordSessionScannerOutcome(binary, 'healthy');
       killHelperChild(child);
       return undefined;
     }
@@ -800,20 +850,41 @@ export async function searchSessionsWithRust(options: {
       ) {
         retireSearchBinary(binary, code);
       }
+      recordSessionScannerOutcome(binary, 'healthy');
       return undefined;
     }
     if (exitCode === 2 || exitCode === 126 || exitCode === 127) {
       retireSearchBinary(binary, `exit code ${exitCode}`);
+      recordSessionScannerOutcome(binary, 'healthy');
       return undefined;
     }
     if (!sawHeader || !sawDone || exitCode !== 0 || exitSignal !== null) {
+      if (exitSignal !== null) {
+        verdict.outcome = 'transient';
+        verdict.detail = exitSignal;
+      }
+      if (exitSignal === 'SIGKILL' && !sawStdout) {
+        recordSessionScannerOutcome(binary, 'sigkill-empty', 'search-sessions');
+      } else {
+        recordSessionScannerOutcome(binary, 'healthy');
+      }
       return undefined;
     }
+    recordSessionScannerOutcome(binary, 'healthy');
     return hits;
   } catch (error) {
     if (signal?.aborted) {
+      if (
+        helperExited &&
+        !spawnError &&
+        exitCode === 0 &&
+        exitSignal === null
+      ) {
+        recordSessionScannerOutcome(binary, 'healthy');
+      }
       throw signal.reason ?? error;
     }
+    recordSessionScannerOutcome(binary, 'healthy');
     return undefined;
   } finally {
     if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
@@ -822,6 +893,80 @@ export async function searchSessionsWithRust(options: {
     child.stdout?.destroy();
     child.stdin?.destroy();
     killHelperChild(child);
+  }
+}
+
+/**
+ * Searches with the native helper when the shared transient gate allows it.
+ *
+ * During a cooldown the caller falls back to JavaScript immediately. When the
+ * cooldown expires, the recovery attempt runs detached: this caller still gets
+ * the JavaScript result, and the attempt only decides whether the native path
+ * may be used again.
+ */
+export async function searchSessionsWithRust(
+  options: SearchSessionsWithRustOptions,
+): Promise<SessionContentSearchHit[] | undefined> {
+  options.signal?.throwIfAborted();
+  const binary = resolveSessionScanner(options.binaryPath);
+  if (!binary || failedSearchBinaryPaths.has(binary)) return undefined;
+
+  const attempt = admitSessionScan(binary, 'search-sessions', options.chatsDir);
+  if (!attempt) return undefined;
+
+  const verdict: { outcome: SessionScanOutcome; detail?: string } = {
+    outcome: 'unclassified',
+  };
+  const isRetired = (): boolean =>
+    failedSearchBinaryPaths.has(binary) ||
+    isSessionScannerBinaryRetired(binary);
+  const settle = (hits: SessionContentSearchHit[] | undefined): void => {
+    // Retiring during the attempt (search-local or global SIGKILL) already
+    // cleared the gate entries. Settling now would re-arm a cooldown for a
+    // binary that can never run again, leaving an orphan entry behind.
+    if (isRetired()) {
+      attempt.release();
+      return;
+    }
+    attempt.settle(
+      hits !== undefined ? 'healthy' : verdict.outcome,
+      verdict.detail,
+    );
+  };
+
+  if (attempt.background) {
+    // No caller signal: a cancelled request must not cancel the probe. Its own
+    // deadline is the only escape hatch, so the slot cannot be pinned forever.
+    const deadline = new AbortController();
+    const deadlineTimer = setTimeout(() => deadline.abort(), searchProbeMaxMs);
+    deadlineTimer.unref?.();
+    void runSearchSessionsAttempt(
+      binary,
+      { ...options, signal: deadline.signal },
+      verdict,
+    )
+      .then(settle)
+      .catch(() => {
+        if (deadline.signal.aborted && !isRetired()) {
+          // Internal probe deadline is not an empty-stdout external SIGKILL;
+          // reset the shared SIGKILL retirement streak just like inactivity timeout.
+          recordSessionScannerOutcome(binary, 'healthy');
+          attempt.settle('transient', 'probe-deadline');
+        } else {
+          attempt.release();
+        }
+      })
+      .finally(() => clearTimeout(deadlineTimer));
+    return undefined;
+  }
+
+  try {
+    const hits = await runSearchSessionsAttempt(binary, options, verdict);
+    settle(hits);
+    return hits;
+  } catch (error) {
+    attempt.release();
+    throw error;
   }
 }
 

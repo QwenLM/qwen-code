@@ -18,6 +18,8 @@ import {
   fetchGitHubPullRequests,
   isGhRepoUnresolvedMessage,
   readSessionPrsDetailed,
+  sameSessionPrActivity,
+  toSessionPrInfo,
   updateSessionPrStates,
   type FetchGitHubPullRequestIssuesResult,
   type FetchGitHubPullRequestsResult,
@@ -71,6 +73,7 @@ import {
 } from './pr-watch-store.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
+  observeWorkspacePrBindings,
   runPrWatchObservationTick,
   type PrWatchObservationTickDeps,
   prWatchIdentityFromUrl,
@@ -93,6 +96,7 @@ import {
 
 export const DEFAULT_SESSION_PR_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const FIRST_RUN_DELAY_MS = 60_000;
+type SessionPrInfo = ReturnType<typeof toSessionPrInfo>;
 
 /**
  * Aggregate deadline for one workspace's capped `mr view` loop. The
@@ -459,8 +463,12 @@ function activityFromWatchState(
       ? { commentsObservedAt: state.commentsObservedAt }
       : {}),
     ...(state.headSha !== undefined ? { headSha: state.headSha } : {}),
+    ...(state.isDraft === true ? { isDraft: true } : {}),
     ...(state.mergeableObserved !== undefined
       ? { mergeable: state.mergeableObserved }
+      : {}),
+    ...(state.mergeStateStatus !== undefined
+      ? { mergeStateStatus: state.mergeStateStatus }
       : {}),
     ...(state.checks !== undefined ? { checks: state.checks } : {}),
     ...(state.failingChecks !== undefined
@@ -469,11 +477,23 @@ function activityFromWatchState(
     ...(state.failingChecksTotal !== undefined
       ? { failingChecksTotal: state.failingChecksTotal }
       : {}),
+    ...(state.pendingChecks !== undefined
+      ? { pendingChecks: [...state.pendingChecks] }
+      : {}),
+    ...(state.pendingChecksTotal !== undefined
+      ? { pendingChecksTotal: state.pendingChecksTotal }
+      : {}),
     ...(state.reviewDecision !== undefined
       ? { reviewDecision: state.reviewDecision }
       : {}),
     ...(state.latestComment !== undefined
       ? { latestComment: { ...state.latestComment } }
+      : {}),
+    ...(state.unresolvedReviewThreads !== undefined
+      ? { unresolvedReviewThreads: state.unresolvedReviewThreads }
+      : {}),
+    ...(state.unresolvedReviewThreadsTruncated === true
+      ? { unresolvedReviewThreadsTruncated: true }
       : {}),
   };
 }
@@ -495,6 +515,8 @@ async function watchProjectionForBinding(
   url: string,
   prWatch: SessionPrRefreshOptions['prWatch'] | undefined,
   sidecarObservedAt?: string,
+  previousActivity?: SessionPrActivity,
+  preserveUnobservedComments = false,
 ): Promise<WatchBindingProjection | undefined> {
   if (!prWatch) return undefined;
   const identity = prWatchIdentityFromUrl(url);
@@ -513,6 +535,22 @@ async function watchProjectionForBinding(
         }
       }
       const activity = activityFromWatchState(read.state);
+      if (activity && previousActivity && preserveUnobservedComments) {
+        if (activity.commentsObservedAt === undefined) {
+          activity.commentsObservedAt = previousActivity.commentsObservedAt;
+        }
+        if (activity.latestComment === undefined) {
+          activity.latestComment = previousActivity.latestComment;
+        }
+        if (activity.unresolvedReviewThreads === undefined) {
+          activity.unresolvedReviewThreads =
+            previousActivity.unresolvedReviewThreads;
+        }
+        if (activity.unresolvedReviewThreadsTruncated === undefined) {
+          activity.unresolvedReviewThreadsTruncated =
+            previousActivity.unresolvedReviewThreadsTruncated;
+        }
+      }
       return {
         ...(read.state.state !== undefined ? { state: read.state.state } : {}),
         ...(activity ? { activity } : {}),
@@ -583,15 +621,13 @@ async function bindingRepoWindow(
       // Stored text, no request in flight: the workspace's own remote is not
       // a trust source here (a non-GitHub remote would receive gh's
       // enterprise credential every tick).
-      // The selector keeps the endpoint spelling (`www.` survives on an
-      // enterprise host); the gate compares identities, where every source
-      // is `normalizeWatchHost`-folded. Fold here, query with `selector`.
-      verdict = await isAllowedPrSelectorHost(
-        normalizeWatchHost(host),
-        cwd,
-        env,
-        { allowWorkspaceRemote: false },
-      );
+      // Pass the endpoint host directly (not `normalizeWatchHost`): keeping
+      // `www.` distinct on enterprise hosts prevents a configured apex from
+      // authorising `www.<appliance>`, where `gh api --hostname` would dial
+      // the `www.` host verbatim with `GH_ENTERPRISE_TOKEN`.
+      verdict = await isAllowedPrSelectorHost(host, cwd, env, {
+        allowWorkspaceRemote: false,
+      });
       verdicts.set(host, verdict);
     }
     if (verdict) allowed.push(selector);
@@ -954,6 +990,7 @@ export async function refreshWorkspaceSessionPrStates(
       if (options.signal?.aborted) return { scanned, updated: 0 };
       if (isStructuralRepoFailure(result)) {
         const window = await ensureWindow();
+        if (options.signal?.aborted) return { scanned, updated: 0 };
         const pick = pickWindowEntry(
           window.allowed,
           repoSweepStart,
@@ -971,8 +1008,15 @@ export async function refreshWorkspaceSessionPrStates(
           result = await fetchPullRequests(
             runtime.workspaceCwd,
             runtime.env.effectiveEnv,
-            { state: 'all', limit: 500, slim: true, repo: pick.selector },
+            {
+              state: 'all',
+              limit: 500,
+              slim: true,
+              repo: pick.selector,
+              ...(options.signal ? { signal: options.signal } : {}),
+            },
           );
+          if (options.signal?.aborted) return { scanned, updated: 0 };
           // A named repository that itself cannot be resolved (renamed,
           // deleted, access revoked) is otherwise indistinguishable from a
           // rate limit: nothing written, nothing logged, slot spent.
@@ -1106,10 +1150,15 @@ export async function refreshWorkspaceSessionPrStates(
       // Call shape stays three-argument when no repository is named, so a
       // healthy workspace's call is indistinguishable from the pre-fallback one.
       let issuesResult: FetchGitHubPullRequestIssuesResult | undefined;
+      let sentIssueNumbers: readonly number[] = [];
       if (knownRepo === undefined && fallbackRepo === undefined) {
+        sentIssueNumbers = issueNumbers;
         issuesResult = await callIssues(issueNumbers);
+        if (options.signal?.aborted) return { scanned, updated: 0 };
       } else if (knownRepo !== undefined && knownNumbers.length > 0) {
+        sentIssueNumbers = knownNumbers;
         issuesResult = await callIssues(knownNumbers, knownRepo);
+        if (options.signal?.aborted) return { scanned, updated: 0 };
         issuesSelector = knownRepo;
         if (issuesResult.kind !== 'ok') {
           fallbackRepoFailed.push({ selector: knownRepo, leg: 'issues' });
@@ -1127,6 +1176,7 @@ export async function refreshWorkspaceSessionPrStates(
         // window entries this leg cannot address (a port-bearing host) and
         // count the skipped slots, so the rotation still moves on.
         const window = await ensureWindow();
+        if (options.signal?.aborted) return { scanned, updated: 0 };
         const pick = pickWindowEntry(
           window.allowed,
           repoSweepStart,
@@ -1152,7 +1202,9 @@ export async function refreshWorkspaceSessionPrStates(
           const scoped = scopeTo(pick.selector);
           if (scoped.length > 0) {
             assertGenerationOpen();
+            sentIssueNumbers = scoped;
             issuesResult = await callIssues(scoped, pick.selector);
+            if (options.signal?.aborted) return { scanned, updated: 0 };
             issuesSelector = pick.selector;
             if (issuesResult.kind !== 'ok') {
               fallbackRepoFailed.push({
@@ -1176,19 +1228,28 @@ export async function refreshWorkspaceSessionPrStates(
             target.issueEntries.some((e) => e.merged && e.issuesDropped),
           )
         ) {
-          const keys = options.signal
-            ? await fetchAttributionRepoKeys(
-                runtime.workspaceCwd,
-                runtime.env.effectiveEnv,
-                { signal: options.signal },
-              )
-            : await fetchAttributionRepoKeys(
-                runtime.workspaceCwd,
-                runtime.env.effectiveEnv,
-              );
-          if (options.signal?.aborted) return { scanned, updated: 0 };
-          lookupRepoKey = keys.resolved;
-          queriedIssueNumbers = new Set(issueNumbers);
+          if (issuesSelector !== undefined) {
+            // The fallback lookup addressed an explicit selector in a
+            // workspace that resolves no checkout repo (`fetchAttributionRepoKeys`
+            // would return `{}` and veto retirement forever). Attest against
+            // that selector and only the numbers actually sent to it.
+            lookupRepoKey = selectorRepoKey(issuesSelector);
+            queriedIssueNumbers = new Set(sentIssueNumbers);
+          } else {
+            const keys = options.signal
+              ? await fetchAttributionRepoKeys(
+                  runtime.workspaceCwd,
+                  runtime.env.effectiveEnv,
+                  { signal: options.signal },
+                )
+              : await fetchAttributionRepoKeys(
+                  runtime.workspaceCwd,
+                  runtime.env.effectiveEnv,
+                );
+            if (options.signal?.aborted) return { scanned, updated: 0 };
+            lookupRepoKey = keys.resolved;
+            queriedIssueNumbers = new Set(sentIssueNumbers);
+          }
         }
         for (const [number, { url, issues }] of issuesResult.pullRequests) {
           // Both queries resolve the same repository, so a number present
@@ -1420,6 +1481,271 @@ export async function refreshWorkspaceSessionPrStates(
   };
 }
 
+export type RefreshBoundSessionPrResult =
+  | { kind: 'ok'; pr: SessionPrInfo }
+  | {
+      kind: 'error';
+      status: 400 | 403 | 404 | 409 | 503;
+      code: string;
+      message: string;
+      retryable: boolean;
+    };
+
+function sessionPrRefreshError(
+  status: 400 | 403 | 404 | 409 | 503,
+  code: string,
+  message: string,
+): RefreshBoundSessionPrResult {
+  return {
+    kind: 'error',
+    status,
+    code,
+    message,
+    retryable: status === 503,
+  };
+}
+
+/**
+ * Observe and publish exactly one persisted binding. The caller serializes
+ * this with periodic work and owns any in-flight request coalescing.
+ */
+export async function refreshBoundSessionPr(
+  runtime: WorkspaceRuntime,
+  sessionId: string,
+  prNumber: number,
+  options: {
+    archiveCoordinator?: SessionPrArchiveLane;
+    prWatch: PrWatchObservationTickDeps;
+    onClaimed: () => void;
+    signal?: AbortSignal;
+    suppressTransitionFiles?: Set<string>;
+    viewFailures?: Map<string, PrWatchViewFailureStreak>;
+    now?: () => number;
+  },
+): Promise<RefreshBoundSessionPrResult> {
+  const service = createWorkspaceRuntimeSessionService(runtime);
+  const location = await service.getSessionLocation(sessionId);
+  if (location === 'conflict' || location === undefined) {
+    return sessionPrRefreshError(
+      404,
+      'session_not_found',
+      'The session does not exist in the selected workspace.',
+    );
+  }
+  const prPath = service.getPrSessionPathForArchiveState(sessionId, location);
+  const sidecar = await readSessionPrsDetailed(prPath);
+  if (sidecar.status === 'absent') {
+    return sessionPrRefreshError(
+      404,
+      'pr_not_bound',
+      'The session does not have this pull request binding.',
+    );
+  }
+  if (sidecar.status !== 'ok') {
+    return sessionPrRefreshError(
+      503,
+      'session_pr_sidecar_unavailable',
+      'The session PR bindings could not be read; the previous snapshot was kept.',
+    );
+  }
+  const candidates = sidecar.prs.filter((pr) => pr.number === prNumber);
+  if (candidates.length !== 1) {
+    return sessionPrRefreshError(
+      404,
+      'pr_not_bound',
+      'Pull request number is not bound to this session.',
+    );
+  }
+  const binding = candidates[0]!;
+  const identity = prWatchIdentityFromUrl(binding.url);
+  if (!identity) {
+    return sessionPrRefreshError(
+      400,
+      'pr_refresh_unsupported',
+      'Only GitHub pull request bindings support on-demand refresh.',
+    );
+  }
+  if (!options.prWatch.allowedHosts.has(normalizeWatchHost(identity.host))) {
+    return sessionPrRefreshError(
+      403,
+      'pr_host_not_allowed',
+      'The pull request host is not allowed for daemon GitHub access.',
+    );
+  }
+  if (binding.state === 'merged') {
+    return sessionPrRefreshError(
+      409,
+      'pr_terminal',
+      'Merged pull requests are terminal and are not refreshed on demand.',
+    );
+  }
+
+  const claim = await claimPrWatchOwnership(
+    options.prWatch.watchDir,
+    options.prWatch.log,
+  );
+  if (claim.kind === 'blocked') {
+    return sessionPrRefreshError(
+      503,
+      'pr_watch_owner_blocked',
+      'The PR watch is owned by another daemon; try again later.',
+    );
+  }
+  options.onClaimed();
+  if (options.signal?.aborted) {
+    return sessionPrRefreshError(
+      503,
+      'pr_refresh_stopped',
+      'The daemon is stopping; the previous snapshot was kept.',
+    );
+  }
+
+  const now = options.now ?? Date.now;
+  let commentsObserved = false;
+  const observation = await observeWorkspacePrBindings(
+    [
+      {
+        sessionId,
+        workspaceCwd: runtime.workspaceCwd,
+        prs: [binding],
+      },
+    ],
+    {
+      watchDir: options.prWatch.watchDir,
+      locks: options.prWatch.locks,
+      allowedHosts: options.prWatch.allowedHosts,
+      eventsForHost: options.prWatch.eventsForHost,
+      env: runtime.env.effectiveEnv,
+      viewPullRequest: options.prWatch.viewPullRequest,
+      ...(options.prWatch.viewCommentActivity
+        ? { viewCommentActivity: options.prWatch.viewCommentActivity }
+        : {}),
+      ...(options.prWatch.language
+        ? { language: options.prWatch.language }
+        : {}),
+      assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
+      now,
+      log: options.prWatch.log,
+    },
+    {
+      ...(options.suppressTransitionFiles
+        ? { suppressTransitionFiles: options.suppressTransitionFiles }
+        : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+      onCommentsObserved: () => {
+        commentsObserved = true;
+      },
+    },
+  );
+  let terminalWatchProjection: WatchBindingProjection | undefined;
+  if (observation.observed !== 1) {
+    if (observation.failed === 0 && !options.signal?.aborted) {
+      const existingWatch = await readPrWatchState(
+        options.prWatch.watchDir,
+        identity,
+      );
+      if (
+        existingWatch.kind === 'state' &&
+        existingWatch.state.state === 'merged'
+      ) {
+        terminalWatchProjection = { state: 'merged' };
+      }
+    }
+    if (!terminalWatchProjection) {
+      return sessionPrRefreshError(
+        503,
+        'pr_view_unavailable',
+        'A fresh pull request view could not be observed; the previous snapshot was kept.',
+      );
+    }
+  }
+  // An explicit user refresh that succeeded clears any periodic backoff streak
+  // so subsequent background sweeps also resume immediately.
+  options.viewFailures?.delete(prWatchFileKey(identity));
+
+  const projection =
+    terminalWatchProjection ??
+    (await watchProjectionForBinding(
+      binding.url,
+      options.prWatch,
+      binding.activity?.observedAt,
+      binding.activity,
+      !commentsObserved,
+    ));
+  const nextState = projection?.state ?? binding.state ?? 'open';
+  if (!projection?.state || (nextState === 'open' && !projection.activity)) {
+    return sessionPrRefreshError(
+      503,
+      'pr_projection_unavailable',
+      'The observed pull request snapshot could not be safely projected.',
+    );
+  }
+  const assertCanCommit = (): void => {
+    runtime.generationGuard?.assertOpen();
+    if (!existsSync(prPath)) {
+      throw new Error('session PR sidecar vanished during refresh');
+    }
+  };
+  const commit = async (): Promise<number> =>
+    updateSessionPrStates(
+      prPath,
+      new Map([
+        [
+          prNumber,
+          {
+            url: binding.url,
+            state: nextState,
+            activity: nextState === 'open' ? projection.activity : null,
+          },
+        ],
+      ]),
+      { assertCanCommit },
+    );
+  const updated = options.archiveCoordinator
+    ? await options.archiveCoordinator.runSharedMany([sessionId], commit)
+    : await commit();
+  const committed = await readSessionPrsDetailed(prPath);
+  const pr =
+    committed.status === 'ok'
+      ? committed.prs.find(
+          (candidate) =>
+            candidate.number === prNumber &&
+            samePullRequest(candidate.url, binding.url),
+        )
+      : undefined;
+  const alreadyCommitted =
+    pr !== undefined &&
+    (nextState === 'open'
+      ? pr.state === 'open' &&
+        sameSessionPrActivity(pr.activity, projection.activity)
+      : pr.state === nextState && !pr.activity);
+  if (updated !== 1 && !alreadyCommitted) {
+    return sessionPrRefreshError(
+      503,
+      'pr_refresh_not_committed',
+      'The fresh pull request snapshot was not committed; the previous snapshot was kept.',
+    );
+  }
+
+  if (updated === 1) {
+    runtime.generationGuard?.assertOpen();
+    invalidateWorkspaceSessionListCache({
+      runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+      workspaceCwd: runtime.workspaceCwd,
+      archiveStates: ['active', 'archived'],
+    });
+    runtime.bridge.markSessionCatalogChanged();
+  }
+  if (!pr) {
+    return sessionPrRefreshError(
+      503,
+      'pr_refresh_readback_failed',
+      'The committed pull request snapshot could not be read back.',
+    );
+  }
+  return { kind: 'ok', pr: toSessionPrInfo(pr) };
+}
+
 /**
  * Low-frequency daemon sweep that keeps bound PR states fresh. Runs off the
  * session-list polling path (its own timer), unref'd so it never keeps the
@@ -1480,6 +1806,12 @@ export function startSessionPrRefreshTimer(deps: {
       stopWatch(): Promise<void>;
       whenIdle(): Promise<void>;
       drainNow(workspaceCwd: string, sessionId?: string): Promise<void>;
+      isRefreshAvailable(): boolean;
+      refreshNow(
+        runtime: WorkspaceRuntime,
+        sessionId: string,
+        prNumber: number,
+      ): Promise<RefreshBoundSessionPrResult>;
     }
   | undefined {
   const intervalMs = resolveSessionPrRefreshIntervalMs(deps.env ?? process.env);
@@ -1500,14 +1832,15 @@ export function startSessionPrRefreshTimer(deps: {
   // sweep that resolves one, so a workspace that regains a remote warns again
   // if it later loses it — and a permanent condition logs once, not every tick.
   const repoUnresolvedWarned = new Set<string>();
-  // A derived repository that was addressed and could not be queried, keyed
-  // `<cwd>\0<selector>`: a rotation that succeeds against a DIFFERENT
-  // repository says nothing about this one, so only that selector's own
-  // success re-arms it. Otherwise a dead repository re-logs every rotation.
-  const fallbackRepoFailedWarned = new Set<string>();
-  // Hosts the trust gate refused, keyed `<cwd>\0<hosts>` so a changed set
-  // warns again while an unchanged one stays quiet.
-  const ignoredHostsWarned = new Set<string>();
+  // Per-workspace sets of `<selector>\0<leg>` that were addressed and could
+  // not be queried: a rotation that succeeds against a DIFFERENT repository
+  // says nothing about this one, so only that selector-and-leg's own success
+  // re-arms it. Keyed by workspace cwd so pruning and clearing never need
+  // composite prefix scans.
+  const fallbackRepoFailedWarned = new Map<string, Set<string>>();
+  // Last warned refused-host list (`ignored.join(',')`) per workspace cwd, so
+  // a changed set warns again while an unchanged one stays quiet.
+  const ignoredHostsWarned = new Map<string, string>();
   // Rotating GitHub view-window offset per workspace for the PR-state watch
   // observation, and a tick counter that rotates the workspace order so a
   // persistent deadline overrun starves no workspace (master design §1).
@@ -1539,9 +1872,14 @@ export function startSessionPrRefreshTimer(deps: {
   /** The directory `pendingSwitchFiles` was computed for; undefined = unbound. */
   let pendingSwitchDir: string | undefined;
   let running = false;
+  const inFlightRefreshes = new Map<
+    WorkspaceRuntime,
+    Map<string, Promise<RefreshBoundSessionPrResult>>
+  >();
   // Latched by stopWatch so an on-demand drain cannot claim the watch
   // directory after the owner record has been handed back.
   let stopped = false;
+  let disposed = false;
   let stopWatchPromise: Promise<void> | undefined;
   const shutdownController = new AbortController();
   // The observation holds the owner record for the whole tick, and the drain
@@ -1785,9 +2123,14 @@ export function startSessionPrRefreshTimer(deps: {
             repoUnresolvedWarned.delete(runtime.workspaceCwd);
           }
           for (const { selector, leg } of result.fallbackRepoFailed ?? []) {
-            const key = `${runtime.workspaceCwd}\0${selector}\0${leg}`;
-            if (!fallbackRepoFailedWarned.has(key)) {
-              fallbackRepoFailedWarned.add(key);
+            const detail = `${selector}\0${leg}`;
+            let warned = fallbackRepoFailedWarned.get(runtime.workspaceCwd);
+            if (!warned?.has(detail)) {
+              if (!warned) {
+                warned = new Set<string>();
+                fallbackRepoFailedWarned.set(runtime.workspaceCwd, warned);
+              }
+              warned.add(detail);
               process.stderr.write(
                 leg === 'list'
                   ? `[serve] PR state refresh: ${selector}, derived from ${runtime.workspaceCwd}'s bindings, could not be queried; its bound PR states stay at their last snapshot.\n`
@@ -1798,42 +2141,30 @@ export function startSessionPrRefreshTimer(deps: {
           for (const { selector, leg } of result.fallbackRepoOk ?? []) {
             // Only this selector-and-leg's own success re-arms its latch: the
             // other leg of the same repository is a separate fact.
-            fallbackRepoFailedWarned.delete(
-              `${runtime.workspaceCwd}\0${selector}\0${leg}`,
-            );
+            const warned = fallbackRepoFailedWarned.get(runtime.workspaceCwd);
+            if (warned) {
+              warned.delete(`${selector}\0${leg}`);
+              if (warned.size === 0) {
+                fallbackRepoFailedWarned.delete(runtime.workspaceCwd);
+              }
+            }
           }
           if (result.fallbackRepo === undefined) {
             // The workspace's own repository served the sweep (or nothing
             // needed a derived one): every derived-repository latch is stale.
-            for (const key of [...fallbackRepoFailedWarned]) {
-              if (key.startsWith(`${runtime.workspaceCwd}\0`)) {
-                fallbackRepoFailedWarned.delete(key);
-              }
-            }
+            fallbackRepoFailedWarned.delete(runtime.workspaceCwd);
           }
           const ignored = result.ignoredHosts;
           if (ignored !== undefined && ignored.length > 0) {
-            const key = `${runtime.workspaceCwd}\0${ignored.join(',')}`;
-            if (!ignoredHostsWarned.has(key)) {
-              ignoredHostsWarned.add(key);
+            const summary = ignored.join(',');
+            if (ignoredHostsWarned.get(runtime.workspaceCwd) !== summary) {
+              ignoredHostsWarned.set(runtime.workspaceCwd, summary);
               process.stderr.write(
                 `[serve] PR state refresh: ${runtime.workspaceCwd} binds PRs on ${ignored.join(', ')}, which gh is not configured to serve; those bindings get no query and stay at their last snapshot.\n`,
               );
             }
-            for (const other of [...ignoredHostsWarned]) {
-              if (
-                other.startsWith(`${runtime.workspaceCwd}\0`) &&
-                other !== key
-              ) {
-                ignoredHostsWarned.delete(other);
-              }
-            }
           } else {
-            for (const other of [...ignoredHostsWarned]) {
-              if (other.startsWith(`${runtime.workspaceCwd}\0`)) {
-                ignoredHostsWarned.delete(other);
-              }
-            }
+            ignoredHostsWarned.delete(runtime.workspaceCwd);
           }
         } catch (error) {
           // A draining daemon rejects every workspace the same way.
@@ -1843,8 +2174,8 @@ export function startSessionPrRefreshTimer(deps: {
           // so the next tick retries the same window.
         }
       }
-      // Prune offsets for workspaces no longer in the registry (removed or
-      // never Aone): the daemon runs indefinitely, so an entry per
+      // Prune per-workspace state for workspaces no longer in the registry
+      // (removed or never Aone): the daemon runs indefinitely, so an entry per
       // ever-seen cwd would grow without bound.
       for (const cwd of [...aoneSweepOffsets.keys()]) {
         if (!liveCwds.has(cwd)) aoneSweepOffsets.delete(cwd);
@@ -1855,17 +2186,11 @@ export function startSessionPrRefreshTimer(deps: {
       for (const cwd of [...repoUnresolvedWarned]) {
         if (!liveCwds.has(cwd)) repoUnresolvedWarned.delete(cwd);
       }
-      // Composite keys are `<cwd>\0<detail>`: match the cwd prefix, or the
-      // entry would be deleted every tick and the latch never hold.
-      for (const key of [...fallbackRepoFailedWarned]) {
-        if (!liveCwds.has(key.slice(0, key.indexOf('\0')))) {
-          fallbackRepoFailedWarned.delete(key);
-        }
+      for (const cwd of [...fallbackRepoFailedWarned.keys()]) {
+        if (!liveCwds.has(cwd)) fallbackRepoFailedWarned.delete(cwd);
       }
-      for (const key of [...ignoredHostsWarned]) {
-        if (!liveCwds.has(key.slice(0, key.indexOf('\0')))) {
-          ignoredHostsWarned.delete(key);
-        }
+      for (const cwd of [...ignoredHostsWarned.keys()]) {
+        if (!liveCwds.has(cwd)) ignoredHostsWarned.delete(cwd);
       }
     } finally {
       endTask?.();
@@ -1883,6 +2208,7 @@ export function startSessionPrRefreshTimer(deps: {
     clearInterval(timer);
   };
   const dispose = (): void => {
+    disposed = true;
     stopTimers();
   };
   return {
@@ -1930,6 +2256,96 @@ export function startSessionPrRefreshTimer(deps: {
         await terminateAndReapActiveGhSubprocesses();
       })();
       return stopWatchPromise;
+    },
+    isRefreshAvailable(): boolean {
+      return (
+        deps.observationEnabled !== false &&
+        !disposed &&
+        !stopped &&
+        !shutdownController.signal.aborted &&
+        Boolean(deps.getPrWatchDeps?.())
+      );
+    },
+    async refreshNow(
+      runtime: WorkspaceRuntime,
+      sessionId: string,
+      prNumber: number,
+    ): Promise<RefreshBoundSessionPrResult> {
+      const disabled = (): RefreshBoundSessionPrResult =>
+        sessionPrRefreshError(
+          503,
+          'pr_refresh_disabled',
+          'On-demand PR refresh is unavailable in this daemon configuration.',
+        );
+      if (
+        deps.observationEnabled === false ||
+        disposed ||
+        stopped ||
+        shutdownController.signal.aborted
+      ) {
+        return disabled();
+      }
+      let forRuntime = inFlightRefreshes.get(runtime);
+      if (!forRuntime) {
+        forRuntime = new Map();
+        inFlightRefreshes.set(runtime, forRuntime);
+      }
+      const key = `${sessionId}\0${prNumber}`;
+      const existing = forRuntime.get(key);
+      if (existing) return existing;
+      const target = forRuntime;
+      const promise = (async (): Promise<RefreshBoundSessionPrResult> => {
+        while (running) await tickIdle();
+        if (disposed || stopped || shutdownController.signal.aborted) {
+          return disabled();
+        }
+        const watchDeps = deps.getPrWatchDeps?.();
+        if (!watchDeps || deps.observationEnabled === false) {
+          return disabled();
+        }
+        if (
+          (lastWatchDir !== undefined && lastWatchDir !== watchDeps.watchDir) ||
+          (activeWatchDir !== undefined &&
+            activeWatchDir !== watchDeps.watchDir)
+        ) {
+          return sessionPrRefreshError(
+            503,
+            'pr_watch_dir_changing',
+            'The PR watch directory is changing; retry after the next observation tick.',
+          );
+        }
+        running = true;
+        const endTask = deps.trackBackgroundTask?.('pr-refresh-manual');
+        try {
+          return await refreshBoundSessionPr(runtime, sessionId, prNumber, {
+            archiveCoordinator: deps.getArchiveCoordinator?.(),
+            prWatch: watchDeps,
+            onClaimed: () => {
+              activeWatchDir = watchDeps.watchDir;
+            },
+            signal: shutdownController.signal,
+            ...(pendingSwitchFiles
+              ? { suppressTransitionFiles: pendingSwitchFiles }
+              : {}),
+            viewFailures: prWatchViewFailures,
+            now: deps.now,
+          });
+        } finally {
+          endTask?.();
+          running = false;
+          for (const resolve of tickWaiters) resolve();
+          tickWaiters.clear();
+        }
+      })();
+      target.set(key, promise);
+      try {
+        return await promise;
+      } finally {
+        if (target.get(key) === promise) {
+          target.delete(key);
+          if (target.size === 0) inFlightRefreshes.delete(runtime);
+        }
+      }
     },
     /**
      * Deliver a just-restored session's pending transitions without waiting for
@@ -2004,4 +2420,39 @@ export function startSessionPrRefreshTimer(deps: {
       }
     },
   };
+}
+
+export function installSessionPrRefreshLocals(
+  locals: Record<string, unknown>,
+  options: {
+    getTimer: () => ReturnType<typeof startSessionPrRefreshTimer>;
+    handle: ReturnType<typeof startSessionPrRefreshTimer>;
+    daemonLog?: Pick<DaemonLogger, 'warn'>;
+    depsReady: Promise<void>;
+    isCurrentGeneration: () => boolean;
+  },
+): Promise<void> {
+  locals['prWatchDrainNow'] = (workspaceCwd: string, sessionId?: string) => {
+    void options
+      .getTimer()
+      ?.drainNow(workspaceCwd, sessionId)
+      .catch((error: unknown) => {
+        options.daemonLog?.warn(
+          `PR watch resume drain failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+  };
+  return options.depsReady.then(() => {
+    if (!options.isCurrentGeneration()) return;
+    Object.assign(locals, {
+      sessionPrRefreshBoot: undefined,
+      sessionPrRefreshBound: options.handle
+        ? Object.assign(
+            (r: WorkspaceRuntime, id: string, n: number) =>
+              options.handle!.refreshNow(r, id, n),
+            { isAvailable: () => options.handle!.isRefreshAvailable() },
+          )
+        : undefined,
+    });
+  });
 }

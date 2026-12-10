@@ -84,11 +84,17 @@ describe('isDaemonSessionPrInfo', () => {
       observedAt: '2026-12-01T10:00:00Z',
       commentsObservedAt: '2026-12-01T10:00:00Z',
       headSha: 'a'.repeat(40),
+      isDraft: false,
       mergeable: 'conflicting' as const,
+      mergeStateStatus: 'blocked' as const,
       checks: 'failing' as const,
       reviewDecision: 'changes_requested' as const,
       failingChecks: ['CI / unit'],
       failingChecksTotal: 8,
+      pendingChecks: ['CI / e2e'],
+      pendingChecksTotal: 3,
+      unresolvedReviewThreads: 3,
+      unresolvedReviewThreadsTruncated: true,
       latestComment: {
         id: 'PRRC_1',
         createdAt: '2026-12-01T09:59:00Z',
@@ -96,6 +102,73 @@ describe('isDaemonSessionPrInfo', () => {
       },
     };
     expect(isDaemonSessionPrInfo({ ...valid, activity })).toBe(true);
+    for (const status of [
+      'behind',
+      'blocked',
+      'clean',
+      'dirty',
+      'draft',
+      'has_hooks',
+      'unknown',
+      'unstable',
+    ] as const) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: {
+            observedAt: activity.observedAt,
+            mergeStateStatus: status,
+          },
+        }),
+      ).toBe(true);
+    }
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          observedAt: activity.observedAt,
+          unresolvedReviewThreads: 3,
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, isDraft: 'yes' },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, mergeStateStatus: 'ready' },
+      }),
+    ).toBe(false);
+    for (const badCount of [0, -1, 1.5, 10_001]) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: { ...activity, unresolvedReviewThreads: badCount },
+        }),
+      ).toBe(false);
+    }
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          observedAt: activity.observedAt,
+          unresolvedReviewThreadsTruncated: true,
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          unresolvedReviewThreadsTruncated: false,
+        },
+      }),
+    ).toBe(false);
     expect(
       isDaemonSessionPrInfo({
         ...valid,
@@ -180,6 +253,26 @@ describe('isDaemonSessionPrInfo', () => {
         isDaemonSessionPrInfo({
           ...valid,
           activity: { ...activity, failingChecksTotal: badTotal },
+        }),
+      ).toBe(false);
+    }
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          pendingChecks: Array.from(
+            { length: MAX_SESSION_PR_FAILING_CHECKS + 1 },
+            (_, i) => `pending-${i + 1}`,
+          ),
+        },
+      }),
+    ).toBe(false);
+    for (const badTotal of [0, -1, 1.5, 10_001]) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: { ...activity, pendingChecksTotal: badTotal },
         }),
       ).toBe(false);
     }

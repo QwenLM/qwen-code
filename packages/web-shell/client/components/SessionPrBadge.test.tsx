@@ -24,6 +24,8 @@ import {
   SessionPrBadge,
   describePrAttention,
   openableSessionPrs,
+  selectPrimaryPrAttentionItem,
+  type DescribedPrAttention,
 } from './SessionPrBadge';
 import badgeStyles from './SessionPrBadge.module.css';
 import styles from './SessionPrStateIcon.module.css';
@@ -803,7 +805,7 @@ describe('SessionPrBadge', () => {
     }
   });
 
-  it('shows a static muted CI running indicator and matching legend entry while checks are pending, including alongside approved', () => {
+  it('shows a static muted Checks pending indicator and matching legend entry while checks are pending, including alongside approved', () => {
     const { container, root } = mountRoot();
     const renderWith = (entry: DaemonSessionPrInfo) => {
       act(() => {
@@ -823,6 +825,8 @@ describe('SessionPrBadge', () => {
         headSha: 'c'.repeat(40),
         mergeable: 'mergeable',
         checks: 'pending',
+        pendingChecks: ['CI / e2e'],
+        pendingChecksTotal: 3,
         reviewDecision: 'approved',
       },
     };
@@ -857,6 +861,7 @@ describe('SessionPrBadge', () => {
         '[data-pr-signal="ci_pending"]',
       );
       expect(pendingSignal).not.toBeNull();
+      expect(pendingSignal?.textContent).toBe('3');
       expect(pendingSignal?.className).toContain(badgeStyles.attentionMuted);
       expect(
         pendingSignal
@@ -867,7 +872,7 @@ describe('SessionPrBadge', () => {
         container.querySelector('[data-pr-signal="approved"]'),
       ).not.toBeNull();
       expect(container.querySelector('[data-pr-signal="ci"]')).toBeNull();
-      expect(anchor.getAttribute('aria-label')).toContain('CI running');
+      expect(anchor.getAttribute('aria-label')).toContain('Checks pending');
       expect(anchor.getAttribute('aria-label')).toContain('Approved');
 
       // Legend tooltip mirrors the exact icon and tone.
@@ -881,7 +886,8 @@ describe('SessionPrBadge', () => {
       const tooltipPendingRow = tooltip?.querySelector<HTMLElement>(
         '[data-pr-signal="ci_pending"]',
       );
-      expect(tooltipPendingRow?.textContent).toContain('CI running');
+      expect(tooltipPendingRow?.textContent).toContain('Checks pending (3)');
+      expect(tooltipPendingRow?.textContent).toContain('CI / e2e (+2 more)');
       expect(
         tooltipPendingRow
           ?.querySelector('svg')
@@ -892,6 +898,7 @@ describe('SessionPrBadge', () => {
           ?.querySelector('svg')
           ?.classList.contains(badgeStyles.attentionMuted),
       ).toBe(true);
+      expect(tooltip?.textContent).toContain('Remote head ccccccc');
       expect(tooltip?.textContent).toContain('Synced 2 min ago');
       act(() => {
         anchor.blur();
@@ -914,6 +921,8 @@ describe('SessionPrBadge', () => {
           ...pendingApproved.activity!,
           observedAt: '2026-12-01T10:10:00Z',
           checks: 'passing',
+          pendingChecks: undefined,
+          pendingChecksTotal: undefined,
         },
       });
       expect(
@@ -927,13 +936,21 @@ describe('SessionPrBadge', () => {
     }
   });
 
-  it('defensively prefers failing over pending CI on a synthetic PrAttentionState (unreachable from derivePrAttention today)', () => {
+  it('keeps compact failing priority while detailing pending checks beside a failure', () => {
     const both = {
+      isDraft: false,
       hasConflict: false,
       hasFailingCi: true,
-      hasPendingCi: true,
+      hasPendingCi: false,
       failingChecksCount: 1,
       failingChecks: ['CI / unit'],
+      pendingChecksCount: 3,
+      pendingChecks: ['CI / e2e'],
+      isMergeReady: false,
+      isBehind: false,
+      isMergeBlocked: false,
+      unresolvedReviewThreadsCount: 0,
+      unresolvedReviewThreadsTruncated: false,
       hasNewComment: false,
       hasRemoteUpdate: false,
       commentsStale: false,
@@ -946,7 +963,72 @@ describe('SessionPrBadge', () => {
     expect(container.querySelector('[data-pr-signal="ci_pending"]')).toBeNull();
 
     const described = describePrAttention(both, (key) => key);
-    expect(described.items.map((item) => item.kind)).toEqual(['ci']);
+    expect(described.items.map((item) => item.kind)).toEqual([
+      'ci',
+      'ci_pending',
+    ]);
+    expect(described.ariaLabels).toEqual([
+      'sidebar.sessionPrCiFailedCount',
+      'sidebar.sessionPrCiPendingCount',
+    ]);
+  });
+
+  it('selects the mobile primary conclusion from described items without a second status derivation', () => {
+    const described: DescribedPrAttention = {
+      ariaLabels: [],
+      detailLines: [],
+      metaLines: [],
+      items: [
+        { kind: 'approved', tone: 'success', label: 'Approved' },
+        { kind: 'ci_pending', tone: 'muted', label: 'Checks pending' },
+        {
+          kind: 'changes_requested',
+          tone: 'warning',
+          label: 'Changes requested',
+        },
+      ],
+    };
+    expect(selectPrimaryPrAttentionItem(described)?.kind).toBe(
+      'changes_requested',
+    );
+    expect(
+      selectPrimaryPrAttentionItem({
+        ...described,
+        items: [
+          ...described.items,
+          { kind: 'ci', tone: 'danger', label: 'CI failing' } as const,
+        ],
+      })?.kind,
+    ).toBe('ci');
+    expect(
+      selectPrimaryPrAttentionItem({
+        ...described,
+        items: [
+          { kind: 'approved', tone: 'success', label: 'Approved' } as const,
+          {
+            kind: 'ready_to_merge',
+            tone: 'success',
+            label: 'Ready to merge',
+          } as const,
+        ],
+      })?.kind,
+    ).toBe('ready_to_merge');
+
+    for (const [priority, lower] of [
+      ['conflict', 'ci'],
+      ['changes_requested', 'unresolved_threads'],
+      ['ci_pending', 'review_required'],
+      ['review_required', 'ready_to_merge'],
+    ] as const) {
+      const ordered: DescribedPrAttention = {
+        ...described,
+        items: [
+          { kind: lower, tone: 'muted', label: lower },
+          { kind: priority, tone: 'muted', label: priority },
+        ],
+      };
+      expect(selectPrimaryPrAttentionItem(ordered)?.kind).toBe(priority);
+    }
   });
 
   it('renders pending CI independently alongside conflict and changes_requested', () => {
@@ -994,11 +1076,288 @@ describe('SessionPrBadge', () => {
     ).toContain('Merge conflict');
     expect(
       tooltip?.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
-    ).toContain('CI running');
+    ).toContain('Checks pending');
     expect(
       tooltip?.querySelector('[data-pr-signal="changes_requested"]')
         ?.textContent,
     ).toContain('Changes requested');
+    act(() => {
+      anchor.blur();
+      root.unmount();
+    });
+  });
+
+  it('renders unresolved review thread counts (exact and overflow) and keeps them after acknowledging new comments', () => {
+    const { container, root } = mountRoot();
+    const sessionId = 'session-unresolved-threads';
+    const initial: DaemonSessionPrInfo = {
+      ...pr(19550, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+        unresolvedReviewThreads: 3,
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[initial]} sessionId={sessionId} />
+        </I18nProvider>,
+      );
+    });
+    const threadsBadge = container.querySelector(
+      '[data-pr-signal="unresolved_threads"]',
+    );
+    expect(threadsBadge?.textContent).toBe('3');
+
+    // Deliver a new comment alongside truncated unresolved threads (12+).
+    const updated: DaemonSessionPrInfo = {
+      ...initial,
+      activity: {
+        ...initial.activity!,
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        unresolvedReviewThreads: 12,
+        unresolvedReviewThreadsTruncated: true,
+        latestComment: {
+          id: 'PRRC_new',
+          createdAt: '2026-12-01T10:04:00Z',
+          author: 'reviewer',
+        },
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[updated]} sessionId={sessionId} />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-pr-signal="unresolved_threads"]')
+        ?.textContent,
+    ).toBe('12+');
+    expect(
+      container.querySelector('[data-pr-signal="comment"]'),
+    ).not.toBeNull();
+
+    const anchor = container.querySelector<HTMLAnchorElement>(
+      'a[data-web-shell-pr-badge]',
+    )!;
+    expect(anchor.getAttribute('aria-label')).toContain(
+      '12+ unresolved review threads',
+    );
+    act(() => {
+      anchor.focus();
+    });
+    const tooltip = document.querySelector<HTMLElement>(
+      '[data-web-shell-pr-badge-tooltip]',
+    )!;
+    expect(
+      tooltip.querySelector('[data-pr-signal="unresolved_threads"]')
+        ?.textContent,
+    ).toContain('12+ unresolved review threads');
+    // Badge and tooltip icons for unresolved_threads match identically.
+    const badgeSvgHtml = container.querySelector(
+      '[data-pr-signal="unresolved_threads"] svg',
+    )?.innerHTML;
+    const tooltipSvgHtml = tooltip.querySelector(
+      '[data-pr-signal="unresolved_threads"] svg',
+    )?.innerHTML;
+    expect(badgeSvgHtml).toBeTruthy();
+    expect(tooltipSvgHtml).toBe(badgeSvgHtml);
+
+    // Clicking the badge acknowledges the unread comment dot, but unresolved threads stay visible.
+    act(() => {
+      anchor.click();
+    });
+    expect(container.querySelector('[data-pr-signal="comment"]')).toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="unresolved_threads"]')
+        ?.textContent,
+    ).toBe('12+');
+    act(() => {
+      anchor.blur();
+      root.unmount();
+    });
+  });
+
+  it('collapses Approved into Ready to merge on the compact badge while keeping both in the legend, and distinguishes Approved + Blocked, Behind, and Draft', () => {
+    const { container, root } = mountRoot();
+
+    // 1. Ready to merge (CLEAN + Approved): badge shows ready_to_merge only; legend shows both.
+    const readyPr: DaemonSessionPrInfo = {
+      ...pr(19551, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        mergeable: 'mergeable',
+        mergeStateStatus: 'clean',
+        checks: 'passing',
+        reviewDecision: 'approved',
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[readyPr]} sessionId="s-ready" />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-pr-signal="ready_to_merge"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-pr-signal="approved"]')).toBeNull();
+    const anchor = container.querySelector<HTMLAnchorElement>(
+      'a[data-web-shell-pr-badge]',
+    )!;
+    expect(anchor.getAttribute('aria-label')).toContain('Ready to merge');
+    expect(anchor.getAttribute('aria-label')).not.toContain('Approved');
+    act(() => {
+      anchor.focus();
+    });
+    const readyTooltip = document.querySelector<HTMLElement>(
+      '[data-web-shell-pr-badge-tooltip]',
+    )!;
+    expect(
+      readyTooltip.querySelector('[data-pr-signal="ready_to_merge"]')
+        ?.textContent,
+    ).toContain('Ready to merge');
+    expect(
+      readyTooltip.querySelector('[data-pr-signal="approved"]')?.textContent,
+    ).toContain('Approved');
+
+    // 2. Approved + BLOCKED: badge shows approved (not ready_to_merge); legend explains merge gate.
+    const blockedPr: DaemonSessionPrInfo = {
+      ...readyPr,
+      activity: { ...readyPr.activity!, mergeStateStatus: 'blocked' },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[blockedPr]} sessionId="s-ready" />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-pr-signal="ready_to_merge"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="approved"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector(
+        '[data-web-shell-pr-badge-tooltip] [data-pr-signal="merge_blocked"]',
+      )?.textContent,
+    ).toContain('Blocked by merge rules');
+
+    // 3. Branch behind base: detail-only signal, no extra compact badge icon.
+    const behindPr: DaemonSessionPrInfo = {
+      ...readyPr,
+      activity: {
+        ...readyPr.activity!,
+        reviewDecision: undefined,
+        mergeStateStatus: 'behind',
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[behindPr]} sessionId="s-ready" />
+        </I18nProvider>,
+      );
+    });
+    expect(container.querySelector('[data-web-shell-pr-attention]')).toBeNull();
+    expect(
+      document.querySelector(
+        '[data-web-shell-pr-badge-tooltip] [data-pr-signal="behind"]',
+      )?.textContent,
+    ).toContain('Branch behind base');
+
+    // 4. Draft PR renders muted draft icon and Draft state suffix.
+    const draftPr: DaemonSessionPrInfo = {
+      ...readyPr,
+      activity: {
+        ...readyPr.activity!,
+        isDraft: true,
+        mergeStateStatus: 'draft',
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[draftPr]} sessionId="s-ready" />
+        </I18nProvider>,
+      );
+    });
+    const draftSvg = container.querySelector(
+      `svg.${styles.sessionPrStateDraft}`,
+    );
+    expect(draftSvg).not.toBeNull();
+    expect(draftSvg?.classList.contains('lucide-git-pull-request-draft')).toBe(
+      true,
+    );
+    expect(anchor.getAttribute('aria-label')).toContain('Draft');
+    expect(
+      container.querySelector('[data-pr-signal="ready_to_merge"]'),
+    ).toBeNull();
+
+    // 5. R1-1: CLEAN + Approved without a comment observation stays conservative
+    // (badge keeps Approved, never flashes Ready to merge, legend notes comments unavailable).
+    const unobservedCommentsPr: DaemonSessionPrInfo = {
+      ...readyPr,
+      activity: {
+        observedAt: readyPr.activity!.observedAt,
+        mergeable: 'mergeable',
+        mergeStateStatus: 'clean',
+        checks: 'passing',
+        reviewDecision: 'approved',
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[unobservedCommentsPr]} sessionId="s-ready" />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-pr-signal="ready_to_merge"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="approved"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector(
+        '[data-web-shell-pr-badge-tooltip] [data-pr-signal="ready_to_merge"]',
+      ),
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-web-shell-pr-badge-tooltip] [data-pr-meta]')
+        ?.textContent,
+    ).toContain('Comments unavailable');
+
+    // 6. R2-1: CLEAN without reviewDecision (repo without required reviews) still shows Ready to merge.
+    const { reviewDecision: _noDecision, ...cleanNoDecisionActivity } =
+      readyPr.activity!;
+    const readyWithoutDecisionPr: DaemonSessionPrInfo = {
+      ...readyPr,
+      activity: cleanNoDecisionActivity,
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[readyWithoutDecisionPr]} sessionId="s-ready" />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-pr-signal="ready_to_merge"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-pr-signal="approved"]')).toBeNull();
+
     act(() => {
       anchor.blur();
       root.unmount();

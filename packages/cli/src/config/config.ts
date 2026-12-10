@@ -1788,7 +1788,15 @@ export async function loadCliConfig(
         denyUnlessAllowed(ToolNames.MONITOR as ToolName);
         break;
       case ApprovalMode.YOLO:
-        // No extra denials for YOLO mode.
+        // One-shot runs do not wait for monitors or send late events to the
+        // model. YOLO skips approval, but does not change that lifecycle.
+        // Unregister Monitor instead of denying it: a gated cron_create task
+        // evaluates its gate as a Monitor command, and a bare deny rule would
+        // refuse that task at every fire.
+        if (!isExplicitlyAllowed(ToolNames.MONITOR as ToolName)) {
+          const name = ToolNames.MONITOR as string;
+          if (!disabledTools.includes(name)) disabledTools.push(name);
+        }
         break;
       default:
         break;
@@ -2478,6 +2486,7 @@ export async function loadCliConfig(
     agentTeamEnabled: settings.experimental?.agentTeam ?? false,
     unifiedAgentLoopEnabled: settings.experimental?.unifiedAgentLoop,
     eventBusAgentLoopEnabled: settings.experimental?.eventBusAgentLoop,
+    streamingToolDispatch: settings.experimental?.streamingToolDispatch,
     modelAvailabilityTracking: settings.experimental?.modelAvailabilityTracking,
     agentCollaborationEnabled:
       settings.experimental?.agentCollaboration ?? false,
