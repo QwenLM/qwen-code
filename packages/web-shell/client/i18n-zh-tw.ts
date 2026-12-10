@@ -6154,6 +6154,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.modifiedIn': (v) => `（已在${v?.scope ?? ''}中修改）`,
   'settings.alsoModifiedIn': (v) => `（同時在${v?.scope ?? ''}中修改）`,
   'settings.invalidNumber': '無效數字',
+  'settings.invalidInteger': '請輸入整數。',
+  'settings.numberOutOfRange': (v) =>
+    `請輸入 ${v?.min ?? ''} 至 ${v?.max ?? ''} 之間的數值。`,
+  'settings.numberTooSmall': (v) => `數值不能小於 ${v?.min ?? ''}。`,
+  'settings.numberTooLarge': (v) => `數值不能大於 ${v?.max ?? ''}。`,
+  'settings.tightenOnlyHint': '工作區僅可收緊使用者級設定，不能放寬。',
   'settings.requiresRestart': '此更改需要重啟後才能生效。',
   'settings.localControl.title': '本地控制',
   'settings.localControl.description':

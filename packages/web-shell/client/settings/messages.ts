@@ -102,6 +102,13 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(Modified in ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Also modified in ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Invalid number',
+  'settings.invalidInteger': 'Value must be a whole number.',
+  'settings.numberOutOfRange': (v) =>
+    `Value must be between ${v?.min ?? ''} and ${v?.max ?? ''}.`,
+  'settings.numberTooSmall': (v) => `Value must be at least ${v?.min ?? ''}.`,
+  'settings.numberTooLarge': (v) => `Value must be at most ${v?.max ?? ''}.`,
+  'settings.tightenOnlyHint':
+    'Workspace can only tighten the user setting, not loosen it.',
   'settings.requiresRestart': 'This change requires a restart to take effect.',
   'settings.localControl.title': 'Local Control',
   'settings.localControl.description':
@@ -239,6 +246,12 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `（已在${v?.scope ?? ''}中修改）`,
   'settings.alsoModifiedIn': (v) => `（同时在${v?.scope ?? ''}中修改）`,
   'settings.invalidNumber': '无效数字',
+  'settings.invalidInteger': '请输入整数。',
+  'settings.numberOutOfRange': (v) =>
+    `请输入 ${v?.min ?? ''} 至 ${v?.max ?? ''} 之间的数值。`,
+  'settings.numberTooSmall': (v) => `数值不能小于 ${v?.min ?? ''}。`,
+  'settings.numberTooLarge': (v) => `数值不能大于 ${v?.max ?? ''}。`,
+  'settings.tightenOnlyHint': '工作区仅可收紧用户级设置，不能放宽。',
   'settings.requiresRestart': '此更改需要重启后才能生效。',
   'settings.localControl.title': '本地控制',
   'settings.localControl.description':
@@ -704,6 +717,15 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(Изменено в ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Также изменено в ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Некорректное число',
+  'settings.invalidInteger': 'Введите целое число.',
+  'settings.numberOutOfRange': (v) =>
+    `Значение должно быть от ${v?.min ?? ''} до ${v?.max ?? ''}.`,
+  'settings.numberTooSmall': (v) =>
+    `Значение должно быть не меньше ${v?.min ?? ''}.`,
+  'settings.numberTooLarge': (v) =>
+    `Значение должно быть не больше ${v?.max ?? ''}.`,
+  'settings.tightenOnlyHint':
+    'Рабочая область может только ужесточить пользовательскую настройку.',
   'settings.requiresRestart': 'Это изменение вступит в силу после перезапуска.',
   'settings.localControl.title': 'Local Control',
   'settings.localControl.description':
@@ -1112,6 +1134,13 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(معدّل في ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(معدّل أيضاً في ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'رقم غير صالح',
+  'settings.invalidInteger': 'يجب أن تكون القيمة عدداً صحيحاً.',
+  'settings.numberOutOfRange': (v) =>
+    `يجب أن تكون القيمة بين ${v?.min ?? ''} و ${v?.max ?? ''}.`,
+  'settings.numberTooSmall': (v) => `يجب ألا تقل القيمة عن ${v?.min ?? ''}.`,
+  'settings.numberTooLarge': (v) => `يجب ألا تزيد القيمة عن ${v?.max ?? ''}.`,
+  'settings.tightenOnlyHint':
+    'يمكن لمساحة العمل تشديد إعداد المستخدم فقط، لا تخفيفه.',
   'settings.requiresRestart': 'يتطلب هذا التغيير إعادة التشغيل لتفعيله.',
   'settings.localControl.title': 'التحكم المحلي',
   'settings.localControl.description':

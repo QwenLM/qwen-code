@@ -11,6 +11,7 @@ import {
   testState,
   rawEnqueuePrompt,
   settingsReload,
+  secondarySettingsReload,
   settingsSetValue,
   rootWorkspaceVoice,
   qualifiedWorkspaceVoice,
@@ -2632,5 +2633,438 @@ describe('App session callbacks', () => {
       'session-1',
       'Reused title',
     );
+  });
+
+  it('routes model sub-dialogs and liveSetup to the selected secondary workspace in Settings', async () => {
+    mockWorkspace.workspaceCwd = '/work/primary';
+    mockConnection.workspaceCwd = '/work/primary';
+    mockConnection.sessionContext = {
+      kind: 'workspace',
+      cwd: '/work/primary',
+    };
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/work/primary',
+      features: [
+        'workspace_settings',
+        'workspace_qualified_rest_core',
+        'workspace_qualified_voice',
+        'live_setup',
+      ],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/work/primary',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'secondary',
+          cwd: '/work/secondary',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+
+    const makeModelSetting = (
+      key: string,
+      workspaceVal: string,
+      userVal?: string,
+    ): DaemonSettingDescriptor => ({
+      key,
+      type: 'string',
+      label: key,
+      category: 'Model',
+      requiresRestart: false,
+      default: '',
+      values: {
+        effective: workspaceVal,
+        workspace: workspaceVal,
+        ...(userVal !== undefined ? { user: userVal } : {}),
+      },
+    });
+
+    testState.settings = [
+      makeModelSetting('fastModel', 'primary-fast'),
+      makeModelSetting('visionModel', 'openai:primary-vision'),
+      makeModelSetting('voiceModel', 'primary-voice'),
+      makeModelSetting('imageModel', 'openai:primary-image'),
+      makeModelSetting('modelFallbacks', 'primary-fb'),
+      makeModelSetting('advisorModel', '', 'openai:user-advisor'),
+    ];
+    testState.settingsByWorkspace['/work/secondary'] = [
+      makeModelSetting('fastModel', 'secondary-fast'),
+      makeModelSetting('visionModel', 'openai:secondary-vision'),
+      makeModelSetting('voiceModel', 'secondary-voice'),
+      makeModelSetting('imageModel', 'openai:secondary-image'),
+      makeModelSetting('modelFallbacks', 'secondary-fb-1,secondary-fb-2'),
+      makeModelSetting('advisorModel', '', 'openai:user-advisor'),
+    ];
+
+    const secondarySetWorkspaceSetting = vi
+      .fn()
+      .mockResolvedValue({ requiresRestart: false });
+    const secondaryImageModelConfigurations = vi.fn().mockResolvedValue({
+      models: [
+        {
+          modelId: 'qwen-image-2',
+          imageModel: 'openai:qwen-image-2',
+          authType: 'openai',
+          name: 'Qwen Image 2',
+        },
+      ],
+    });
+    const baseWorkspaceByCwd =
+      mockWorkspace.client.workspaceByCwd.getMockImplementation();
+    mockWorkspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
+      ...(baseWorkspaceByCwd ? baseWorkspaceByCwd(cwd) : {}),
+      setWorkspaceSetting:
+        cwd === '/work/secondary'
+          ? secondarySetWorkspaceSetting
+          : vi.fn().mockResolvedValue({ requiresRestart: false }),
+      imageModelConfigurations:
+        cwd === '/work/secondary'
+          ? secondaryImageModelConfigurations
+          : vi.fn().mockResolvedValue({ models: [] }),
+    }));
+
+    mockWorkspace.client.modelConfigurations = vi.fn().mockResolvedValue({
+      models: [
+        {
+          key: 'cfg-1',
+          modelId: 'advisor-pro',
+          authType: 'openai',
+          advisorModel: 'openai:advisor-pro',
+        },
+      ],
+    });
+    testState.providers = [
+      {
+        authType: 'openai',
+        models: [
+          {
+            modelId: 'advisor-pro',
+            configurationKey: 'cfg-1',
+          },
+        ],
+      } as unknown as (typeof testState.providers)[number],
+    ];
+
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+
+    // Primary settings panel starts with liveSetup wired.
+    expect(testState.latestSettingsState?.liveSetup).toBeDefined();
+
+    // Switch Settings workspaceControl to /work/secondary.
+    const workspaceSelect =
+      testState.latestSettingsWorkspaceControl as React.ReactElement<{
+        value: string;
+        onValueChange: (cwd: string) => void;
+      }>;
+    act(() => workspaceSelect.props.onValueChange('/work/secondary'));
+    await flush();
+
+    // Secondary bridge must preserve liveSetup instead of dropping it.
+    expect(testState.latestSettingsState?.liveSetup).toBeDefined();
+
+    // 1) fastModel in workspace scope: reads secondary, writes via workspaceByCwd,
+    //    reloads secondary, does NOT close Settings or send /model --fast to chat.
+    mockSessionActions.sendPrompt.mockClear();
+    settingsSetValue.mockClear();
+    secondarySettingsReload.mockClear();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-fast-model"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    const fastPicker = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(fastPicker?.getAttribute('data-current-model-id')).toBe(
+      'secondary-fast',
+    );
+    await act(async () => {
+      fastPicker?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(secondarySetWorkspaceSetting).toHaveBeenCalledWith(
+      'workspace',
+      'fastModel',
+      'fast-model-x',
+    );
+    expect(secondarySettingsReload).toHaveBeenCalledTimes(1);
+    expect(settingsSetValue).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-testid="settings-message"]'),
+    ).not.toBeNull();
+
+    // 2) modelFallbacks in workspace scope: reads secondary, writes secondary, reloads secondary.
+    secondarySetWorkspaceSetting.mockClear();
+    secondarySettingsReload.mockClear();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-modelFallbacks-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    const fallbacksConfirm = container.querySelector<HTMLButtonElement>(
+      '[data-testid="fallbacks-confirm"]',
+    );
+    expect(fallbacksConfirm?.getAttribute('data-current-fallbacks')).toBe(
+      JSON.stringify(['secondary-fb-1', 'secondary-fb-2']),
+    );
+    await act(async () => {
+      fallbacksConfirm?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(secondarySetWorkspaceSetting).toHaveBeenCalledWith(
+      'workspace',
+      'modelFallbacks',
+      'fast-model-x',
+    );
+    expect(secondarySettingsReload).toHaveBeenCalledTimes(1);
+    expect(settingsSetValue).not.toHaveBeenCalled();
+
+    // 3) visionModel in workspace scope: reads secondary, writes secondary, reloads secondary.
+    secondarySetWorkspaceSetting.mockClear();
+    secondarySettingsReload.mockClear();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-visionModel-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    const visionPicker = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(visionPicker?.getAttribute('data-current-model-id')).toBe(
+      'secondary-vision(openai)',
+    );
+    await act(async () => {
+      visionPicker?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(secondarySetWorkspaceSetting).toHaveBeenCalledWith(
+      'workspace',
+      'visionModel',
+      'fast-model-x',
+    );
+    expect(secondarySettingsReload).toHaveBeenCalledTimes(1);
+    expect(settingsSetValue).not.toHaveBeenCalled();
+
+    // 4) imageModel in workspace scope: loads catalog for /work/secondary, reads secondary,
+    //    writes secondary, reloads secondary.
+    secondarySetWorkspaceSetting.mockClear();
+    secondarySettingsReload.mockClear();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-imageModel-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(secondaryImageModelConfigurations).toHaveBeenCalled();
+    const imagePicker = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(imagePicker?.getAttribute('data-current-model-id')).toBe(
+      'openai:secondary-image',
+    );
+    await act(async () => {
+      imagePicker?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(secondarySetWorkspaceSetting).toHaveBeenCalledWith(
+      'workspace',
+      'imageModel',
+      'openai:qwen-image-2',
+    );
+    expect(secondarySettingsReload).toHaveBeenCalledTimes(1);
+    expect(settingsSetValue).not.toHaveBeenCalled();
+
+    // 5) voiceModel in workspace scope: routes through secondary voice target, reads secondary,
+    //    writes secondary via workspaceById, reloads secondary.
+    rootWorkspaceVoice.mockClear();
+    qualifiedWorkspaceVoice.mockClear();
+    qualifiedSetWorkspaceSetting.mockClear();
+    secondarySettingsReload.mockClear();
+    qualifiedWorkspaceVoice.mockResolvedValue(
+      voiceWorkspaceStatus('/work/secondary'),
+    );
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-voice-model"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(mockWorkspace.client.workspaceById).toHaveBeenCalledWith(
+      'secondary',
+    );
+    expect(qualifiedWorkspaceVoice).toHaveBeenCalledWith(undefined, {
+      refreshModels: true,
+    });
+    expect(rootWorkspaceVoice).not.toHaveBeenCalled();
+    const voicePicker = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(voicePicker?.getAttribute('data-current-model-id')).toBe(
+      'secondary-voice',
+    );
+    await act(async () => {
+      voicePicker?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledWith(
+      'workspace',
+      'voiceModel',
+      'qwen3-asr-flash',
+    );
+    expect(secondarySettingsReload).toHaveBeenCalledTimes(1);
+    expect(settingsSetValue).not.toHaveBeenCalled();
+
+    // 6) advisorModel in user scope: writes global user scope and reloads both secondary and primary.
+    settingsSetValue.mockClear();
+    settingsReload.mockClear();
+    secondarySettingsReload.mockClear();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-advisorModel-user"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    const advisorPicker = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(advisorPicker?.getAttribute('data-current-model-id')).toBe(
+      'openai:user-advisor',
+    );
+    await act(async () => {
+      advisorPicker?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'user',
+      'advisorModel',
+      'openai:advisor-pro',
+    );
+    expect(secondarySettingsReload).toHaveBeenCalledTimes(1);
+    expect(settingsReload).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes model sub-dialogs to primary when a secondary session switches Settings to primary', async () => {
+    mockWorkspace.workspaceCwd = '/work/primary';
+    mockConnection.workspaceCwd = '/work/secondary';
+    mockConnection.sessionContext = {
+      kind: 'workspace',
+      cwd: '/work/secondary',
+    };
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/work/primary',
+      features: [
+        'workspace_settings',
+        'workspace_qualified_rest_core',
+        'workspace_qualified_voice',
+      ],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/work/primary',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'secondary',
+          cwd: '/work/secondary',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    testState.settingsByWorkspace['/work/primary'] = [
+      {
+        key: 'voiceModel',
+        type: 'string',
+        label: 'Voice Model',
+        category: 'Model',
+        requiresRestart: false,
+        default: '',
+        values: { effective: 'primary-voice', workspace: 'primary-voice' },
+      },
+    ];
+    rootWorkspaceVoice.mockResolvedValue(voiceWorkspaceStatus('/work/primary'));
+
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+
+    const workspaceSelect =
+      testState.latestSettingsWorkspaceControl as React.ReactElement<{
+        value: string;
+        onValueChange: (cwd: string) => void;
+      }>;
+    act(() => workspaceSelect.props.onValueChange('/work/primary'));
+    await flush();
+
+    rootWorkspaceVoice.mockClear();
+    qualifiedWorkspaceVoice.mockClear();
+    settingsSetValue.mockClear();
+    settingsReload.mockClear();
+    secondarySettingsReload.mockClear();
+    qualifiedSetWorkspaceSetting.mockClear();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-voice-model"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(rootWorkspaceVoice).toHaveBeenCalledWith(undefined, {
+      refreshModels: true,
+    });
+    expect(qualifiedWorkspaceVoice).not.toHaveBeenCalled();
+    const voicePicker = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(voicePicker?.getAttribute('data-current-model-id')).toBe(
+      'primary-voice',
+    );
+    await act(async () => {
+      voicePicker?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'workspace',
+      'voiceModel',
+      'qwen3-asr-flash',
+    );
+    expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+    expect(secondarySettingsReload).toHaveBeenCalledTimes(1);
+    expect(settingsReload).toHaveBeenCalledTimes(1);
   });
 });

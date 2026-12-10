@@ -2010,3 +2010,35 @@ describe('background rounds catalog parity', () => {
     }
   });
 });
+
+describe('settings validation and scope-policy catalog parity', () => {
+  it('ships all settings validation and tighten-only copy across every language', () => {
+    const entries: Array<
+      [string, Record<string, string | number> | undefined]
+    > = [
+      ['settings.invalidInteger', undefined],
+      ['settings.numberOutOfRange', { min: 1, max: 10 }],
+      ['settings.numberTooSmall', { min: 0 }],
+      ['settings.numberTooLarge', { max: 100 }],
+      ['settings.tightenOnlyHint', undefined],
+    ];
+    for (const [key, vars] of entries) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (vars?.min !== undefined) {
+          expect(translated).toContain(String(vars.min));
+        }
+        if (vars?.max !== undefined) {
+          expect(translated).toContain(String(vars.max));
+        }
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});

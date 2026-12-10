@@ -567,6 +567,7 @@ const {
   editorRestoreFiles,
   editorRestoreInputAnnotations,
   settingsReload,
+  secondarySettingsReload,
   settingsSetValue,
   qualifiedWorkspaceSettings,
   rootWorkspaceVoice,
@@ -1191,6 +1192,7 @@ const {
         onOpenMonitor?: (task: DaemonSessionMonitorTaskStatus) => void;
       } | null,
       settings: [] as DaemonSettingDescriptor[],
+      settingsByWorkspace: {} as Record<string, DaemonSettingDescriptor[]>,
       providers: [] as DaemonWorkspaceProviderStatus[],
       settingsLoading: false,
       // A background revalidation: the real resource sets loading:true while
@@ -1224,6 +1226,7 @@ const {
           key: string,
           value: unknown,
         ) => Promise<unknown>;
+        liveSetup?: unknown;
       } | null,
       latestSettingsWorkspaceControl: null as ReactNode,
       latestSettingsWorkspaceDirectoriesSection: null as ReactNode,
@@ -1368,6 +1371,7 @@ const {
     editorRestoreFiles: vi.fn(),
     editorRestoreInputAnnotations: vi.fn(),
     settingsReload: vi.fn().mockResolvedValue(undefined),
+    secondarySettingsReload: vi.fn().mockResolvedValue(undefined),
     settingsSetValue,
     qualifiedWorkspaceSettings,
     rootWorkspaceVoice,
@@ -1474,14 +1478,20 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
       enabled?: boolean;
     }) => {
       testState.latestSettingsHookOptions = options;
+      const scopedSettings = options?.workspaceCwd
+        ? (testState.settingsByWorkspace[options.workspaceCwd] ??
+          testState.settings)
+        : testState.settings;
       return {
-        settings: testState.settings,
+        settings: scopedSettings,
         setValue: settingsSetValue,
-        reload: settingsReload,
+        reload: options?.workspaceCwd
+          ? secondarySettingsReload
+          : settingsReload,
         status:
           testState.settingsLoading || testState.settingsError
             ? undefined
-            : { v: 1, settings: testState.settings },
+            : { v: 1, settings: scopedSettings },
         loading: testState.settingsLoading || testState.settingsReloading,
         error: testState.settingsError,
       };
@@ -2162,7 +2172,12 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
             : {}),
           onClick: () => {
             const id =
-              props.mode === 'voice' ? props.models?.[0]?.id : 'fast-model-x';
+              props.mode === 'voice'
+                ? props.models?.[0]?.id
+                : props.mode === 'image' || props.mode === 'advisor'
+                  ? (props.models?.find((m) => m.id !== '' && !m.disabled)
+                      ?.id ?? props.models?.[0]?.id)
+                  : 'fast-model-x';
             if (id !== undefined) props.onSelect?.(id);
           },
         },
@@ -2174,11 +2189,15 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
 vi.mock('../components/dialogs/ModelFallbacksDialog', async () => {
   const React = await import('react');
   return {
-    ModelFallbacksDialog: (props: { onConfirm: (ids: string[]) => void }) =>
+    ModelFallbacksDialog: (props: {
+      current?: string[];
+      onConfirm: (ids: string[]) => void;
+    }) =>
       React.createElement(
         'button',
         {
           'data-testid': 'fallbacks-confirm',
+          'data-current-fallbacks': JSON.stringify(props.current ?? []),
           type: 'button',
           onClick: () => props.onConfirm(['fast-model-x']),
         },
@@ -4292,6 +4311,7 @@ beforeEach(() => {
   testState.sessionScheduledTasks = undefined;
   testState.latestMonitorDetailsOnOpen = null;
   testState.settings = [];
+  testState.settingsByWorkspace = {};
   testState.settingsLoading = false;
   testState.settingsReloading = false;
   testState.providers = [];
@@ -4330,6 +4350,8 @@ beforeEach(() => {
   mockStore.appendLocalUserMessage.mockReset();
   settingsReload.mockClear();
   settingsReload.mockResolvedValue(undefined);
+  secondarySettingsReload.mockClear();
+  secondarySettingsReload.mockResolvedValue(undefined);
   settingsSetValue.mockReset();
   settingsSetValue.mockResolvedValue(undefined);
   qualifiedWorkspaceSettings.mockReset();
@@ -4682,6 +4704,7 @@ export {
   editorRestoreFiles,
   editorRestoreInputAnnotations,
   settingsReload,
+  secondarySettingsReload,
   settingsSetValue,
   qualifiedWorkspaceSettings,
   rootWorkspaceVoice,

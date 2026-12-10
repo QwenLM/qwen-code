@@ -26,6 +26,7 @@ import {
   validateSettingValue,
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
   WORKSPACE_RESTRICTED_SETTING_KEYS,
+  WORKSPACE_TIGHTEN_ONLY_SETTINGS,
 } from '../../config/settingsUtils.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { SUPPORTED_LANGUAGES } from '../../i18n/languages.js';
@@ -140,6 +141,9 @@ interface SettingDescriptor {
   category: string;
   description?: string;
   requiresRestart: boolean;
+  scopePolicy?: 'user-only' | 'tighten-only';
+  minimum?: number;
+  maximum?: number;
   default: SettingsValue;
   unsetToggleValue?: boolean;
   options?: readonly SettingEnumOption[];
@@ -166,6 +170,12 @@ const WORKSPACE_RESTRICTED_KEYS = new Set<string>([
   ...WORKSPACE_RESTRICTED_SETTING_KEYS,
   ...WORKSPACE_RESTRICTED_ROOT_SETTINGS,
 ]);
+
+const WORKSPACE_TIGHTEN_ONLY_KEYS = new Set<string>(
+  WORKSPACE_TIGHTEN_ONLY_SETTINGS.map(
+    ({ section, key }) => `${section}.${key}`,
+  ),
+);
 
 /**
  * Refuse a workspace-scope write of a setting the merge strips anyway.
@@ -285,6 +295,13 @@ function buildSettingsResponse(
         ? OUTPUT_LANGUAGE_OPTIONS
         : undefined;
 
+    const scopePolicy: SettingDescriptor['scopePolicy'] =
+      WORKSPACE_RESTRICTED_KEYS.has(key)
+        ? 'user-only'
+        : WORKSPACE_TIGHTEN_ONLY_KEYS.has(key)
+          ? 'tighten-only'
+          : undefined;
+
     settings.push({
       key,
       type: def.type,
@@ -292,6 +309,9 @@ function buildSettingsResponse(
       category: def.category,
       ...(def.description ? { description: def.description } : {}),
       requiresRestart: def.requiresRestart,
+      ...(scopePolicy ? { scopePolicy } : {}),
+      ...(def.minimum !== undefined ? { minimum: def.minimum } : {}),
+      ...(def.maximum !== undefined ? { maximum: def.maximum } : {}),
       default: def.default,
       ...(def.unsetToggleValue !== undefined
         ? { unsetToggleValue: def.unsetToggleValue }

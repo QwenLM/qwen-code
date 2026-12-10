@@ -2178,3 +2178,97 @@ describe('unset boolean settings', () => {
     expect(descriptor).not.toHaveProperty('unsetToggleValue');
   });
 });
+
+describe('setting descriptor scopePolicy and numeric bounds', () => {
+  it.each([
+    'general.displayLanguage',
+    'advisorModel',
+    'advisorMaxUses',
+    'tools.workflowsEnabled',
+    'tools.lspEnabled',
+    'goals.modelProposed',
+    'serve.maxSessions',
+  ])(
+    'marks workspace-restricted setting %s as user-only on both settings routes',
+    async (key) => {
+      for (const { app, path } of [
+        { app: makeApp().app, path: '/workspace/settings' },
+        { app: makeQualifiedApp().app, path: '/workspaces/primary/settings' },
+      ]) {
+        const response = await request(app).get(path);
+        expect(response.status).toBe(200);
+        const descriptor = response.body.settings.find(
+          (setting: { key: string }) => setting.key === key,
+        );
+        expect(descriptor).toMatchObject({ key, scopePolicy: 'user-only' });
+      }
+    },
+  );
+
+  it('marks tighten-only settings with scopePolicy tighten-only and omits it on unrestricted settings', async () => {
+    const { app } = makeApp();
+    const response = await request(app).get('/workspace/settings');
+    expect(response.status).toBe(200);
+    const tightenOnly = response.body.settings.find(
+      (setting: { key: string }) => setting.key === 'tools.workflowNameOnly',
+    );
+    expect(tightenOnly).toMatchObject({
+      key: 'tools.workflowNameOnly',
+      scopePolicy: 'tighten-only',
+    });
+
+    const unrestricted = response.body.settings.find(
+      (setting: { key: string }) => setting.key === 'tools.webSearch.timeoutMs',
+    );
+    expect(unrestricted).toBeDefined();
+    expect(unrestricted).not.toHaveProperty('scopePolicy');
+  });
+
+  it('forwards schema minimum and maximum bounds including zero minimums', async () => {
+    const { app } = makeApp();
+    const response = await request(app).get('/workspace/settings');
+    expect(response.status).toBe(200);
+    const byKey = new Map<
+      string,
+      { minimum?: number; maximum?: number; key: string }
+    >(
+      response.body.settings.map(
+        (setting: { key: string; minimum?: number; maximum?: number }) => [
+          setting.key,
+          setting,
+        ],
+      ),
+    );
+
+    expect(byKey.get('tools.webSearch.timeoutMs')).toMatchObject({
+      minimum: 1,
+      maximum: 600000,
+    });
+    expect(byKey.get('tools.webSearch.maxPerSession')).toMatchObject({
+      minimum: 1,
+      maximum: 10000,
+    });
+    expect(byKey.get('general.cleanupPeriodDays')).toMatchObject({
+      minimum: 0,
+    });
+    expect(byKey.get('general.cleanupPeriodDays')).not.toHaveProperty(
+      'maximum',
+    );
+    expect(byKey.get('serve.maxSessions')).toMatchObject({
+      minimum: 0,
+    });
+    expect(byKey.get('worktree.maxRetained')).toMatchObject({
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    });
+    expect(byKey.get('general.sessionRecapAwayThresholdMinutes')).toMatchObject(
+      {
+        minimum: 1,
+      },
+    );
+    expect(byKey.get('visionBridgeTimeoutMs')).toMatchObject({
+      minimum: 1,
+      maximum: 2147483647,
+    });
+  });
+});
