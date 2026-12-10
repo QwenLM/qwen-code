@@ -145,8 +145,14 @@ export function useSessionCatalogQueries(
     stableQueriesRef.current = { key: queriesKey, queries: [...queries] };
   }
   const stableQueries = stableQueriesRef.current.queries;
-  const pollQueriesRef = useRef(pollQueries);
-  pollQueriesRef.current = pollQueries;
+  const pollMask =
+    pollIntervalMs === undefined
+      ? ''
+      : stableQueries
+          .map((query, index) =>
+            (pollQueries?.(query, index) ?? true) ? '1' : '0',
+          )
+          .join('');
   const cachedSnapshots = useRef<readonly SessionCatalogSnapshot[]>([]);
 
   const subscribe = useCallback(
@@ -156,8 +162,7 @@ export function useSessionCatalogQueries(
         store.subscribe(query, listener, {
           autoLoad,
           ...(maxAgeMs !== undefined ? { maxAgeMs } : {}),
-          ...(pollIntervalMs !== undefined &&
-          (pollQueriesRef.current?.(query, index) ?? true)
+          ...(pollIntervalMs !== undefined && pollMask[index] === '1'
             ? { pollIntervalMs }
             : {}),
         }),
@@ -166,7 +171,15 @@ export function useSessionCatalogQueries(
         for (const unsubscribe of unsubscribes) unsubscribe();
       };
     },
-    [autoLoad, enabled, maxAgeMs, pollIntervalMs, stableQueries, store],
+    [
+      autoLoad,
+      enabled,
+      maxAgeMs,
+      pollIntervalMs,
+      pollMask,
+      stableQueries,
+      store,
+    ],
   );
   const getSnapshot = useCallback(() => {
     if (!enabled || stableQueries.length === 0) {
@@ -404,6 +417,37 @@ export function useDaemonActivePromptBridge(
 ): boolean {
   return useDaemonSessionActivityBridge(client, workspaceCwd, sessionId)
     .hasActivePrompt;
+}
+
+export interface WorkspaceLiveStateCoverage {
+  readonly version: number;
+  readonly isEnabled: (workspaceCwd: string) => boolean;
+  readonly getUserCount: (workspaceCwd: string) => number;
+}
+
+export function useWorkspaceLiveStateCoverage(
+  client: DaemonClient,
+): WorkspaceLiveStateCoverage {
+  const store = useMemo(() => getSessionCatalogStore(client), [client]);
+  const subscribe = useCallback(
+    (listener: () => void) => store.subscribeWorkspaceLiveState(listener),
+    [store],
+  );
+  const getSnapshot = useCallback(
+    () => store.getWorkspaceLiveStateVersion(),
+    [store],
+  );
+  const version = useSyncExternalStore(subscribe, getSnapshot, () => 0);
+  return useMemo(
+    () => ({
+      version,
+      isEnabled: (workspaceCwd: string) =>
+        store.isWorkspaceLiveStateEnabled(workspaceCwd),
+      getUserCount: (workspaceCwd: string) =>
+        store.getWorkspaceLiveStateUserCount(workspaceCwd),
+    }),
+    [store, version],
+  );
 }
 
 export function useSessionCatalogPolling(

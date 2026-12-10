@@ -2505,4 +2505,99 @@ describe('SessionCatalogStore live-session snapshots (#9487)', () => {
     await Promise.resolve();
     unsubscribe();
   });
+
+  it('tracks live-state user counts, idempotent releases, and coverage subscriptions', async () => {
+    const listener = vi.fn();
+    const unsubscribe = store.subscribeWorkspaceLiveState(listener);
+    const initialVersion = store.getWorkspaceLiveStateVersion();
+
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(0);
+
+    const releaseFirst = store.retainWorkspaceLiveState('/work');
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(1);
+    expect(store.getWorkspaceLiveStateVersion()).toBe(initialVersion + 1);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    const releaseSecond = store.retainWorkspaceLiveState('/work');
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(2);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    // Calling release twice must be a no-op and must not under-count the other owner.
+    releaseFirst();
+    releaseFirst();
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(1);
+    await Promise.resolve();
+    expect(listener).toHaveBeenCalledTimes(3);
+
+    releaseSecond();
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(0);
+    await Promise.resolve();
+    expect(listener).toHaveBeenCalledTimes(4);
+
+    // Same-tick handoff should not emit a bogus 0-owner transition.
+    const releaseHandoff = store.retainWorkspaceLiveState('/work');
+    const callsBeforeHandoff = listener.mock.calls.length;
+    releaseHandoff();
+    const releaseReplacement = store.retainWorkspaceLiveState('/work');
+    await Promise.resolve();
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(1);
+    expect(listener).toHaveBeenCalledTimes(callsBeforeHandoff + 1);
+
+    // dispose() notifies active subscribers when clearing retained workspaces,
+    // and stale pre-dispose release callbacks must not decrement later retainers.
+    const callsBeforeDispose = listener.mock.calls.length;
+    store.dispose();
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(0);
+    expect(listener).toHaveBeenCalledTimes(callsBeforeDispose + 1);
+    const releasePostDispose = store.retainWorkspaceLiveState('/work');
+    releaseReplacement();
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(1);
+    releasePostDispose();
+    unsubscribe();
+  });
+
+  it('clears armed catalog poll timers on retain and avoids scheduling idle timers while retained', async () => {
+    const listWorkspaceSessionsPage = vi.fn().mockResolvedValue(page('s1'));
+    const localStore = new SessionCatalogStore({
+      listWorkspaceSessionsPage,
+    } as unknown as DaemonClient);
+    try {
+      const targetQuery: SessionCatalogQuery = {
+        routeKind: 'legacy',
+        workspaceCwd: '/work',
+        options: {},
+      };
+      const unsubscribe = localStore.subscribe(targetQuery, vi.fn(), {
+        autoLoad: true,
+        pollIntervalMs: 3000,
+      });
+      await flushMicrotasks();
+      expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(1);
+
+      const release = localStore.retainWorkspaceLiveState('/work');
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Subscribing an additional polled reader while retained must not arm a timer.
+      const unsubscribeSecond = localStore.subscribe(targetQuery, vi.fn(), {
+        autoLoad: true,
+        pollIntervalMs: 3000,
+      });
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(1);
+
+      // Releasing restores fallback polling.
+      release();
+      await flushMicrotasks();
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+
+      unsubscribeSecond();
+      unsubscribe();
+    } finally {
+      localStore.dispose();
+    }
+  });
 });

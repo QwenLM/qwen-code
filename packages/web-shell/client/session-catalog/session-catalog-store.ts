@@ -229,6 +229,9 @@ export class SessionCatalogStore {
     ReturnType<typeof setTimeout>
   >();
   private readonly liveStateWorkspaceUsers = new Map<string, number>();
+  private liveStateWorkspaceVersion = 0;
+  private disposeGeneration = 0;
+  private readonly liveStateWorkspaceListeners = new Set<() => void>();
   private readonly liveStateWorkspaceRefreshRequests = new Map<
     string,
     'interactive' | 'invalidated'
@@ -329,16 +332,30 @@ export class SessionCatalogStore {
   }
 
   retainWorkspaceLiveState(workspaceCwd: string): () => void {
-    this.liveStateWorkspaceUsers.set(
-      workspaceCwd,
-      (this.liveStateWorkspaceUsers.get(workspaceCwd) ?? 0) + 1,
-    );
+    const previous = this.liveStateWorkspaceUsers.get(workspaceCwd) ?? 0;
+    this.liveStateWorkspaceUsers.set(workspaceCwd, previous + 1);
+    if (previous === 0) {
+      for (const entry of this.entries.values()) {
+        if (entry.query.workspaceCwd !== workspaceCwd) continue;
+        this.clearPollTimer(entry);
+        entry.nextPollAt = undefined;
+      }
+    }
+    this.notifyWorkspaceLiveStateListeners();
+    const generation = this.disposeGeneration;
+    let released = false;
     return () => {
+      if (released || this.disposeGeneration !== generation) return;
+      released = true;
       const remaining =
         (this.liveStateWorkspaceUsers.get(workspaceCwd) ?? 1) - 1;
-      if (remaining > 0)
+      if (remaining > 0) {
         this.liveStateWorkspaceUsers.set(workspaceCwd, remaining);
-      else {
+        queueMicrotask(() => {
+          if (!this.liveStateWorkspaceUsers.has(workspaceCwd)) return;
+          this.notifyWorkspaceLiveStateListeners();
+        });
+      } else {
         this.liveStateWorkspaceUsers.delete(workspaceCwd);
         // React releases the old view before retaining its same-commit
         // replacement. Let that handoff keep the authoritative snapshot.
@@ -364,6 +381,7 @@ export class SessionCatalogStore {
               this.requestBackground(entry, 'initial');
             }
           }
+          this.notifyWorkspaceLiveStateListeners();
         });
       }
     };
@@ -371,6 +389,26 @@ export class SessionCatalogStore {
 
   isWorkspaceLiveStateEnabled(workspaceCwd: string): boolean {
     return this.liveStateWorkspaceUsers.has(workspaceCwd);
+  }
+
+  getWorkspaceLiveStateUserCount(workspaceCwd: string): number {
+    return this.liveStateWorkspaceUsers.get(workspaceCwd) ?? 0;
+  }
+
+  getWorkspaceLiveStateVersion(): number {
+    return this.liveStateWorkspaceVersion;
+  }
+
+  subscribeWorkspaceLiveState(listener: () => void): () => void {
+    this.liveStateWorkspaceListeners.add(listener);
+    return () => {
+      this.liveStateWorkspaceListeners.delete(listener);
+    };
+  }
+
+  private notifyWorkspaceLiveStateListeners(): void {
+    this.liveStateWorkspaceVersion += 1;
+    for (const listener of [...this.liveStateWorkspaceListeners]) listener();
   }
 
   consumeWorkspaceLiveStateRefreshRequest(
@@ -1189,6 +1227,8 @@ export class SessionCatalogStore {
     for (const timer of this.trailingRefreshTimers.values())
       clearTimeout(timer);
     this.trailingRefreshTimers.clear();
+    const hadLiveStateUsers = this.liveStateWorkspaceUsers.size > 0;
+    this.disposeGeneration += 1;
     this.liveStateWorkspaceUsers.clear();
     this.liveStateWorkspaceRefreshRequests.clear();
     this.liveStatePendingActivity.clear();
@@ -1201,6 +1241,8 @@ export class SessionCatalogStore {
     this.entries.clear();
     this.queue.length = 0;
     this.removeVisibilityListener();
+    if (hadLiveStateUsers) this.notifyWorkspaceLiveStateListeners();
+    this.liveStateWorkspaceListeners.clear();
   }
 
   private getOrCreateEntry(query: SessionCatalogQuery): CatalogEntry {
@@ -1617,6 +1659,10 @@ export class SessionCatalogStore {
   private schedulePollFromNow(entry: CatalogEntry): void {
     this.clearPollTimer(entry);
     if (this.paused) return;
+    if (this.isWorkspaceLiveStateEnabled(entry.query.workspaceCwd)) {
+      entry.nextPollAt = undefined;
+      return;
+    }
     const now = Date.now();
     if (this.isHidden() && entry.invalidated) {
       entry.nextPollAt = Math.min(entry.nextPollAt ?? now, now);

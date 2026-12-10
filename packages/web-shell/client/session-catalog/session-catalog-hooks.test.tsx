@@ -68,6 +68,7 @@ const {
   useSessionCatalogController,
   useSessionActivePromptState,
   useDaemonActivePromptBridge,
+  useWorkspaceLiveStateCoverage,
   useWebShellSessions,
 } = await import('./session-catalog-hooks');
 
@@ -768,5 +769,75 @@ describe('useSessionActivePromptState (#9487)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('re-subscribes when pollQueries changes which queries should poll', async () => {
+    vi.useFakeTimers();
+    try {
+      legacy.mockResolvedValue({ sessions: [] });
+      const client = mocks.workspace.client as DaemonClient;
+      const queries: SessionCatalogQuery[] = [
+        { routeKind: 'legacy', workspaceCwd: '/a', options: {} },
+        { routeKind: 'legacy', workspaceCwd: '/b', options: {} },
+      ];
+      function Probe({ pollB }: { pollB: boolean }) {
+        useSessionCatalogQueries(client, queries, {
+          autoLoad: true,
+          pollIntervalMs: 3000,
+          pollQueries: (query) => query.workspaceCwd === '/b' && pollB,
+        });
+        return null;
+      }
+      await act(async () => {
+        root.render(<Probe pollB={false} />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      legacy.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000);
+      });
+      expect(legacy).not.toHaveBeenCalled();
+
+      await act(async () => {
+        root.render(<Probe pollB={true} />);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(legacy).toHaveBeenCalledTimes(1);
+      expect(legacy.mock.calls[0]?.[0]).toBe('/b');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('updates useWorkspaceLiveStateCoverage reactively across retain and release', async () => {
+    const client = mocks.workspace.client as DaemonClient;
+    const store = getSessionCatalogStore(client);
+    function CoverageProbe() {
+      const coverage = useWorkspaceLiveStateCoverage(client);
+      return (
+        <span>{`${coverage.isEnabled('/work')}/${coverage.getUserCount('/work')}`}</span>
+      );
+    }
+
+    act(() => {
+      root.render(<CoverageProbe />);
+    });
+    expect(container.textContent).toBe('false/0');
+
+    let release!: () => void;
+    act(() => {
+      release = store.retainWorkspaceLiveState('/work');
+    });
+    expect(container.textContent).toBe('true/1');
+
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toBe('false/0');
   });
 });
