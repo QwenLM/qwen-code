@@ -788,6 +788,18 @@ describe('GitWorktreeService.setupWorktrees() — .worktreeinclude', () => {
       worktreeHasWork(created.worktree!.path, created.carriedEntries),
     ).resolves.toBe(false);
 
+    const newFile = path.join(
+      created.worktree!.path,
+      '.local',
+      'sub',
+      'notes.txt',
+    );
+    await fs.writeFile(newFile, 'only in this worktree');
+    await expect(
+      worktreeHasWork(created.worktree!.path, created.carriedEntries),
+    ).resolves.toBe(true);
+    await fs.unlink(newFile);
+
     await fs.writeFile(
       path.join(created.worktree!.path, '.local', 'top.txt'),
       'edited\n',

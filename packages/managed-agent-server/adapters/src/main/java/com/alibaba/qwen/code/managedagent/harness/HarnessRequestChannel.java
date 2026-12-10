@@ -59,6 +59,64 @@ final class HarnessRequestChannel extends HttpClient {
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
     private static final Pattern SESSION_PATH = Pattern.compile("^/session/([^/]+)(?:/.*)?$");
     private static final String CAPABILITIES = "/capabilities";
+    private static final List<RouteTemplate> ROUTE_TEMPLATES = List.of(
+            "/capabilities",
+            "/session",
+            "/side-queries",
+            "/side-queries/:id/status",
+            "/side-queries/:id/cancel",
+            "/internal/hosted-harness/v1/instance",
+            "/internal/hosted-harness/v1/instance:drain",
+            "/internal/hosted-harness/v1/managed-packages/prepare",
+            "/internal/hosted-harness/v1/managed-packages/inspect",
+            "/internal/hosted-harness/v1/managed-packages/preview",
+            "/internal/hosted-harness/v1/managed-packages/:id/archive",
+            "/internal/hosted-harness/v1/managed-packages/:id",
+            "/session/:id",
+            "/session/:id/load",
+            "/session/:id/prompt",
+            "/session/:id/cancel",
+            "/session/:id/status",
+            "/session/:id/events",
+            "/session/:id/events/push",
+            "/session/:id/transcript",
+            "/session/:id/lifecycle",
+            "/session/:id/detach",
+            "/session/:id/title",
+            "/session/:id/heartbeat",
+            "/session/:id/ownership:release",
+            "/session/:id/managed-runtime/continue",
+            "/session/:id/managed-runtime/cancel",
+            "/session/:id/recovery/recheck",
+            "/session/:id/actions/:requestId/resolve",
+            "/session/:id/client-files",
+            "/session/:id/context/compress",
+            "/session/:id/context/compressions/:operationId",
+            "/session/:id/automations/operations",
+            "/session/:id/children/operations",
+            "/session/:id/messages/operations",
+            "/session/:id/channels/operations",
+            "/session/:id/hooks/operations",
+            "/session/:id/hooks/operations/:operationId",
+            "/session/:id/hooks/operations/:operationId/cancel",
+            "/session/:id/hooks/registrations",
+            "/session/:id/mcp/management",
+            "/session/:id/mcp/management/operations/:operationId",
+            "/session/:id/mcp-catalog",
+            "/session/:id/mcp/configurations",
+            "/session/:id/mcp/operations",
+            "/session/:id/mcp/operations/:operationId",
+            "/session/:id/mcp/operations/:operationId/cancel",
+            "/session/:id/extensions/management",
+            "/session/:id/extensions/management/operations/:operationId",
+            "/session/:id/extensions/management/operations/:operationId/continue",
+            "/session/:id/extensions/management/operations/:operationId/recover-previous",
+            "/session/:id/extensions/skills/candidates",
+            "/session/:id/extensions/skills/snapshot",
+            "/session/:id/extensions/skills/archives/:preparationId",
+            "/session/:id/files/history",
+            "/session/:id/files/rewind")
+            .stream().map(RouteTemplate::of).toList();
     private static final BooleanSupplier UNLEASED = () -> false;
     // The headers the Harness routes read; the holder supplies its own credential.
     private static final Set<String> HEADERS = Set.of("accept", "accept-encoding", "content-type",
@@ -256,16 +314,42 @@ final class HarnessRequestChannel extends HttpClient {
         }
     }
 
-    private static String canonicalHarnessRoute(String rawPath) {
-        if (rawPath == null) {
+    static String canonicalHarnessRoute(String rawPath) {
+        if (rawPath == null || rawPath.isEmpty()) {
             return "";
         }
-        var matcher = SESSION_PATH.matcher(rawPath);
-        if (!matcher.matches()) {
-            return rawPath;
+        String path = rawPath.length() > 1 && rawPath.endsWith("/")
+                ? rawPath.substring(0, rawPath.length() - 1) : rawPath;
+        String[] segments = path.split("/", -1);
+        for (RouteTemplate template : ROUTE_TEMPLATES) {
+            if (template.matches(segments)) {
+                return template.route();
+            }
         }
-        int end = matcher.end(1);
-        return "/session/:id" + rawPath.substring(end);
+        return SESSION_PATH.matcher(path).matches() ? "/session/:id/*" : "/*";
+    }
+
+    private record RouteTemplate(String route, String[] segments) {
+        private static RouteTemplate of(String route) {
+            return new RouteTemplate(route, route.split("/", -1));
+        }
+
+        private boolean matches(String[] actual) {
+            if (actual.length != segments.length) {
+                return false;
+            }
+            for (int i = 0; i < segments.length; i++) {
+                String expected = segments[i];
+                if (expected.startsWith(":")) {
+                    if (actual[i].isEmpty()) {
+                        return false;
+                    }
+                } else if (!expected.equals(actual[i])) {
+                    return false;
+                }
+            }
+            return true;
+        }
     }
 
     /** {@code document}: the holder's polled capabilities, which answered a negotiation instead of the item. */

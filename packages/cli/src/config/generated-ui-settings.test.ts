@@ -5,9 +5,26 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import type { Config, MCPServerConfig } from '@qwen-code/qwen-code-core';
+import { PromptRegistry } from '@qwen-code/qwen-code-core/prompts/prompt-registry.js';
+import { ResourceRegistry } from '@qwen-code/qwen-code-core/resources/resource-registry.js';
+import {
+  MCPServerStatus,
+  populateMcpServerCommand,
+} from '@qwen-code/qwen-code-core/tools/mcp-client.js';
+import { connectionIdOf } from '@qwen-code/qwen-code-core/tools/mcp-pool-key.js';
+import { McpTransportPool } from '@qwen-code/qwen-code-core/tools/mcp-transport-pool.js';
+import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
+import type { WorkspaceContext } from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
 import { prepareBundledGeneratedUi } from './generated-ui-settings.js';
 
 const resolveBundleDir = vi.hoisted(() => vi.fn());
@@ -80,6 +97,7 @@ describe('bundled Generated UI candidate', () => {
       server: {
         command: process.execPath,
         args: [join(assets, 'main.js')],
+        cwd: assets,
         includeTools: ['generated_ui_show'],
         trust: false,
         alwaysLoadTools: true,
@@ -135,9 +153,9 @@ describe('bundled Generated UI candidate', () => {
     resolveBundleDir.mockReturnValue(
       join(fixture, 'packages', 'cli', 'dist', 'src', 'config'),
     );
-    expect(prepareBundledGeneratedUi(true, true).server?.args).toEqual([
-      join(assets, 'bundled-main.js'),
-    ]);
+    const prepared = prepareBundledGeneratedUi(true, true);
+    expect(prepared.server?.args).toEqual([join(assets, 'bundled-main.js')]);
+    expect(prepared.server?.cwd).toBe(assets);
   });
 
   it('locates the built repository assets from its source module ancestry', () => {
@@ -150,8 +168,396 @@ describe('bundled Generated UI candidate', () => {
     resolveBundleDir.mockReturnValue(
       join(fixture, 'packages', 'cli', 'src', 'config'),
     );
-    expect(prepareBundledGeneratedUi(true, true).server?.args).toEqual([
-      join(assets, 'main.js'),
-    ]);
+    const prepared = prepareBundledGeneratedUi(true, true);
+    expect(prepared.server?.args).toEqual([join(assets, 'main.js')]);
+    expect(prepared.server?.cwd).toBe(assets);
+  });
+
+  it('keeps one pool fingerprint across worktree session cwds while isolating implicit stdio servers', () => {
+    const assets = join(fixture, 'generated-ui');
+    populate(assets);
+    const bundledServer = prepareBundledGeneratedUi(true, true).server!;
+    const manualStdioServer: MCPServerConfig = {
+      command: process.execPath,
+      args: [join(assets, 'main.js')],
+    };
+
+    const workspaceRoot = join(fixture, 'repo');
+    const worktreeA = join(workspaceRoot, '.qwen', 'worktrees', 'wt-a');
+    const worktreeB = join(workspaceRoot, '.qwen', 'worktrees', 'wt-b');
+
+    const rootServers = populateMcpServerCommand(
+      { 'generated-ui': bundledServer, 'workspace-stdio': manualStdioServer },
+      undefined,
+      workspaceRoot,
+    );
+    const wtAServers = populateMcpServerCommand(
+      { 'generated-ui': bundledServer, 'workspace-stdio': manualStdioServer },
+      undefined,
+      worktreeA,
+    );
+    const wtBServers = populateMcpServerCommand(
+      { 'generated-ui': bundledServer, 'workspace-stdio': manualStdioServer },
+      undefined,
+      worktreeB,
+    );
+
+    expect(rootServers['generated-ui']?.cwd).toBe(assets);
+    expect(wtAServers['generated-ui']?.cwd).toBe(assets);
+    expect(wtBServers['generated-ui']?.cwd).toBe(assets);
+
+    const rootId = connectionIdOf('generated-ui', rootServers['generated-ui']!);
+    const wtAId = connectionIdOf('generated-ui', wtAServers['generated-ui']!);
+    const wtBId = connectionIdOf('generated-ui', wtBServers['generated-ui']!);
+    expect(wtAId).toBe(rootId);
+    expect(wtBId).toBe(rootId);
+
+    // Negative control: implicit stdio servers (including a manual
+    // generated-ui server without cwd) still bind per worktree.
+    expect(wtAServers['workspace-stdio']?.cwd).toBe(worktreeA);
+    expect(wtBServers['workspace-stdio']?.cwd).toBe(worktreeB);
+    expect(
+      connectionIdOf('workspace-stdio', wtAServers['workspace-stdio']!),
+    ).not.toBe(
+      connectionIdOf('workspace-stdio', wtBServers['workspace-stdio']!),
+    );
+    const manualGeneratedUiA = populateMcpServerCommand(
+      { 'generated-ui': manualStdioServer },
+      undefined,
+      worktreeA,
+    )['generated-ui']!;
+    const manualGeneratedUiB = populateMcpServerCommand(
+      { 'generated-ui': manualStdioServer },
+      undefined,
+      worktreeB,
+    )['generated-ui']!;
+    expect(connectionIdOf('generated-ui', manualGeneratedUiA)).not.toBe(
+      connectionIdOf('generated-ui', manualGeneratedUiB),
+    );
+  });
+
+  it('shares one pooled bundled generated-ui process across worktree sessions and relocations', async () => {
+    const assets = join(fixture, 'generated-ui');
+    populate(assets);
+
+    const serverScript = [
+      "const readline = require('node:readline');",
+      'const rl = readline.createInterface({ input: process.stdin });',
+      'function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }',
+      "rl.on('line', (line) => {",
+      '  if (!line.trim()) return;',
+      '  const req = JSON.parse(line);',
+      '  if (req.id === undefined) return;',
+      "  if (req.method === 'initialize') {",
+      '    send({',
+      "      jsonrpc: '2.0',",
+      '      id: req.id,',
+      '      result: {',
+      "        protocolVersion: (req.params && req.params.protocolVersion) || '2024-11-05',",
+      '        capabilities: { tools: {}, resources: {} },',
+      "        serverInfo: { name: 'test-generated-ui', version: '1.0.0' },",
+      '      },',
+      '    });',
+      "  } else if (req.method === 'tools/list') {",
+      '    send({',
+      "      jsonrpc: '2.0',",
+      '      id: req.id,',
+      '      result: {',
+      '        tools: [{',
+      "          name: 'generated_ui_show',",
+      "          description: 'Test generated UI probe',",
+      "          inputSchema: { type: 'object', properties: {} },",
+      "          _meta: { ui: { resourceUri: 'ui://qwen-code-generated-ui/view-v1.html' } },",
+      '        }],',
+      '      },',
+      '    });',
+      "  } else if (req.method === 'resources/list') {",
+      '    send({',
+      "      jsonrpc: '2.0',",
+      '      id: req.id,',
+      '      result: {',
+      "        resources: [{ uri: 'ui://qwen-code-generated-ui/view-v1.html', name: 'view' }],",
+      '      },',
+      '    });',
+      "  } else if (req.method === 'resources/read') {",
+      '    send({',
+      "      jsonrpc: '2.0',",
+      '      id: req.id,',
+      '      result: {',
+      '        contents: [{',
+      "          uri: 'ui://qwen-code-generated-ui/view-v1.html',",
+      "          mimeType: 'text/html;profile=mcp-app',",
+      "          text: '<div>ok</div>',",
+      '        }],',
+      '      },',
+      '    });',
+      "  } else if (req.method === 'prompts/list') {",
+      "    send({ jsonrpc: '2.0', id: req.id, result: { prompts: [] } });",
+      "  } else if (req.method === 'tools/call') {",
+      '    send({',
+      "      jsonrpc: '2.0',",
+      '      id: req.id,',
+      '      result: {',
+      '        content: [{',
+      "          type: 'text',",
+      '          text: JSON.stringify({ pid: process.pid, cwd: process.cwd() }),',
+      '        }],',
+      '      },',
+      '    });',
+      '  } else {',
+      "    send({ jsonrpc: '2.0', id: req.id, result: {} });",
+      '  }',
+      '});',
+    ].join('\n');
+    writeFileSync(join(assets, 'package.json'), '{"type":"commonjs"}\n');
+    writeFileSync(join(assets, 'main.js'), serverScript);
+
+    const workspaceRoot = join(fixture, 'repo');
+    const worktreeA = join(workspaceRoot, '.qwen', 'worktrees', 'wt-a');
+    const worktreeB = join(workspaceRoot, '.qwen', 'worktrees', 'wt-b');
+    const worktreeC = join(workspaceRoot, '.qwen', 'worktrees', 'wt-c');
+    mkdirSync(worktreeA, { recursive: true });
+    mkdirSync(worktreeB, { recursive: true });
+    mkdirSync(worktreeC, { recursive: true });
+
+    const bundledServer = prepareBundledGeneratedUi(true, true).server!;
+    const implicitStdioServer: MCPServerConfig = {
+      command: process.execPath,
+      args: [join(assets, 'main.js')],
+    };
+
+    const workspaceContext = {
+      getDirectories: () => [workspaceRoot],
+      onDirectoriesChanged: () => () => {},
+    } as unknown as WorkspaceContext;
+    const bootstrapConfig = {
+      getMcpToolIdleTimeoutMs: () => 300_000,
+      getDebugMode: () => false,
+      getWorkspaceContext: () => workspaceContext,
+      isBundledGeneratedUiServer: () => false,
+      getBundledGeneratedUiStatus: () => ({
+        version: 1 as const,
+        enabled: false,
+      }),
+    } as unknown as Config;
+
+    const pool = new McpTransportPool(bootstrapConfig, {
+      workspaceContext,
+      debugMode: false,
+      drainDelayMs: 50,
+    });
+
+    const createSessionHarness = (sessionId: string, initialDir: string) => {
+      let targetDir = initialDir;
+      let generatedUiEnabled = true;
+      const promptRegistry = new PromptRegistry();
+      const resourceRegistry = new ResourceRegistry();
+      const sessionConfig = {
+        getSessionId: () => sessionId,
+        getTargetDir: () => targetDir,
+        getMcpTransportPool: () => pool,
+        getMcpServers: () => ({
+          ...(generatedUiEnabled ? { 'generated-ui': bundledServer } : {}),
+          'workspace-stdio': implicitStdioServer,
+        }),
+        getMcpServerCommand: () => undefined,
+        getBlockedMcpServers: () => [],
+        getDisabledMcpServers: () => [],
+        getDisabledTools: () => new Set<string>(),
+        isMcpServerDisabled: () => false,
+        isMcpServerPendingApproval: () => false,
+        isTrustedFolder: () => true,
+        isBundledGeneratedUiServer: (name: string) =>
+          name === 'generated-ui' && generatedUiEnabled,
+        getBundledGeneratedUiStatus: () => ({
+          version: 1 as const,
+          enabled: generatedUiEnabled,
+        }),
+        getPromptRegistry: () => promptRegistry,
+        getResourceRegistry: () => resourceRegistry,
+        getWorkspaceContext: () => workspaceContext,
+        getDebugMode: () => false,
+        getMcpToolIdleTimeoutMs: () => 300_000,
+        getExcludeTools: () => [],
+        getAllowedTools: () => undefined,
+        getCoreTools: () => undefined,
+        getApprovalMode: () => 'yolo',
+        isInteractive: () => false,
+        isDeferredToolsEnabled: () => false,
+        getExperimentalCodeMode: () => false,
+        getToolInvocationGuard: () => undefined,
+        isOmniEnabled: () => false,
+      } as unknown as Config;
+      const toolRegistry = new ToolRegistry(sessionConfig);
+      (
+        sessionConfig as unknown as { getToolRegistry: () => ToolRegistry }
+      ).getToolRegistry = () => toolRegistry;
+      return {
+        sessionConfig,
+        toolRegistry,
+        manager: toolRegistry.getMcpClientManager()!,
+        setTargetDir: (nextDir: string) => {
+          targetDir = nextDir;
+        },
+        setGeneratedUiEnabled: (enabled: boolean) => {
+          generatedUiEnabled = enabled;
+        },
+      };
+    };
+
+    const invokeProbe = async (
+      registry: ToolRegistry,
+      toolName: string,
+    ): Promise<{
+      pid: number;
+      cwd: string;
+      requiredFeature?: string;
+    }> => {
+      const tool = registry.getTool(toolName);
+      expect(tool, `expected tool ${toolName} to be registered`).toBeDefined();
+      const result = await tool!
+        .build({})
+        .execute(new AbortController().signal);
+      const raw =
+        typeof result.llmContent === 'string'
+          ? result.llmContent
+          : Array.isArray(result.llmContent)
+            ? result.llmContent
+                .map((part) =>
+                  typeof part === 'string'
+                    ? part
+                    : 'text' in part && typeof part.text === 'string'
+                      ? part.text
+                      : '',
+                )
+                .join('')
+            : '';
+      const display =
+        typeof result.returnDisplay === 'object' &&
+        result.returnDisplay !== null &&
+        'type' in result.returnDisplay &&
+        result.returnDisplay.type === 'mcp_app'
+          ? result.returnDisplay
+          : undefined;
+      return {
+        ...(JSON.parse(raw) as { pid: number; cwd: string }),
+        requiredFeature: display?.requiredFeature,
+      };
+    };
+
+    const sessionA = createSessionHarness('session-wt-a', workspaceRoot);
+    const sessionB = createSessionHarness('session-wt-b', worktreeB);
+    const sessionC = createSessionHarness('session-wt-c', worktreeC);
+    const managerA = sessionA.manager;
+    const managerB = sessionB.manager;
+    const managerC = sessionC.manager;
+
+    try {
+      // Session A discovers at workspace root, then relocates into worktreeA
+      // (mirrors cold loadSession followed by relocateWorkingDirectory).
+      await managerA.discoverAllMcpTools(sessionA.sessionConfig);
+      const beforeRelocate = await invokeProbe(
+        sessionA.toolRegistry,
+        'mcp__generated-ui__generated_ui_show',
+      );
+
+      sessionA.setTargetDir(worktreeA);
+      await managerA.discoverAllMcpTools(sessionA.sessionConfig);
+
+      // Session B discovers in a different worktree.
+      await managerB.discoverAllMcpTools(sessionB.sessionConfig);
+
+      const snap = pool.getSnapshot();
+      expect(snap.byName['generated-ui']).toEqual({
+        entryCount: 1,
+        entrySummary: [
+          {
+            entryIndex: 0,
+            refs: 2,
+            status: MCPServerStatus.CONNECTED,
+          },
+        ],
+      });
+
+      const probeA = await invokeProbe(
+        sessionA.toolRegistry,
+        'mcp__generated-ui__generated_ui_show',
+      );
+      const probeB = await invokeProbe(
+        sessionB.toolRegistry,
+        'mcp__generated-ui__generated_ui_show',
+      );
+      expect(probeA.pid).toBe(beforeRelocate.pid);
+      expect(probeB.pid).toBe(beforeRelocate.pid);
+      expect(probeA.requiredFeature).toBe('generated-ui');
+      expect(probeB.requiredFeature).toBe('generated-ui');
+      expect(realpathSync(probeA.cwd)).toBe(realpathSync(assets));
+      expect(realpathSync(probeB.cwd)).toBe(realpathSync(assets));
+
+      // Positive control: implicit stdio server stays isolated per worktree.
+      const stdioA = await invokeProbe(
+        sessionA.toolRegistry,
+        'mcp__workspace-stdio__generated_ui_show',
+      );
+      const stdioB = await invokeProbe(
+        sessionB.toolRegistry,
+        'mcp__workspace-stdio__generated_ui_show',
+      );
+      expect(stdioA.pid).not.toBe(stdioB.pid);
+      expect(stdioA.requiredFeature).toBeUndefined();
+      expect(stdioB.requiredFeature).toBeUndefined();
+      expect(realpathSync(stdioA.cwd)).toBe(realpathSync(worktreeA));
+      expect(realpathSync(stdioB.cwd)).toBe(realpathSync(worktreeB));
+
+      // Disabling generated-ui in Session A drops its ref without affecting Session B.
+      sessionA.setGeneratedUiEnabled(false);
+      await managerA.discoverAllMcpTools(sessionA.sessionConfig);
+      expect(
+        sessionA.toolRegistry.getTool('mcp__generated-ui__generated_ui_show'),
+      ).toBeUndefined();
+      expect(pool.getSnapshot().byName['generated-ui']).toEqual({
+        entryCount: 1,
+        entrySummary: [
+          {
+            entryIndex: 0,
+            refs: 1,
+            status: MCPServerStatus.CONNECTED,
+          },
+        ],
+      });
+
+      // Removing a former session's worktree does not affect the shared
+      // generated-ui process or new worktree sessions attaching to it.
+      await managerA.stop();
+      rmSync(worktreeA, { recursive: true, force: true });
+      await managerC.discoverAllMcpTools(sessionC.sessionConfig);
+      expect(pool.getSnapshot().byName['generated-ui']).toEqual({
+        entryCount: 1,
+        entrySummary: [
+          {
+            entryIndex: 0,
+            refs: 2,
+            status: MCPServerStatus.CONNECTED,
+          },
+        ],
+      });
+      const probeBAfterDisable = await invokeProbe(
+        sessionB.toolRegistry,
+        'mcp__generated-ui__generated_ui_show',
+      );
+      const probeC = await invokeProbe(
+        sessionC.toolRegistry,
+        'mcp__generated-ui__generated_ui_show',
+      );
+      expect(probeBAfterDisable.pid).toBe(beforeRelocate.pid);
+      expect(probeC.pid).toBe(beforeRelocate.pid);
+      expect(probeC.requiredFeature).toBe('generated-ui');
+      expect(realpathSync(probeC.cwd)).toBe(realpathSync(assets));
+    } finally {
+      await managerA.stop();
+      await managerB.stop();
+      await managerC.stop();
+      await pool.drainAll({ timeoutMs: 2_000 });
+    }
   });
 });

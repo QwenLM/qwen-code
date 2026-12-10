@@ -10,12 +10,7 @@ import {
   InvalidExecutionSandboxConfigError,
 } from '../config/execution-sandbox-settings.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '../config/acp-channel-fallback.js';
-import {
-  X509Certificate,
-  createHash,
-  randomUUID,
-  timingSafeEqual,
-} from 'node:crypto';
+import { X509Certificate, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import * as fs from 'node:fs';
@@ -35,6 +30,7 @@ import express, {
   type Response,
 } from 'express';
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
+import { isContainedRelative } from '../utils/path-containment.js';
 import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
 import {
   isHostedHarnessPullMode,
@@ -75,7 +71,7 @@ import type {
 } from '@qwen-code/acp-bridge/ndJsonStream';
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
 import { getDeviceFlowRegistry } from './auth/device-flow.js';
-import { getEnvironmentBeforeLoad } from '../config/environment-snapshot.js';
+import { getEnvironmentBeforeLoad } from '@qwen-code/settings/config/environment-snapshot.js';
 import {
   consumeServeFastPathRejectedLoaderKeys,
   loadServeFastPathSettings,
@@ -114,7 +110,7 @@ import {
   PRIVATE_CONVERSATIONS_RUNTIME_ENV,
 } from '@qwen-code/qwen-code-core/conversationsRuntimeMarker';
 import { MEMORY_PROJECT_SCOPES } from '@qwen-code/qwen-code-core/memoryScopes';
-import { createBridgeFileSystemAdapter } from './bridge-file-system-adapter.js';
+import { createSameHostBridgeOptions } from './same-host-bridge-options.js';
 // Dynamic-imported below (not at module scope) so the serve fast-path bundle
 // closure check doesn't trace create-sub-session's transitive deps through
 // the run-qwen-serve chunk. The launcher is only needed after listen().
@@ -160,10 +156,21 @@ import {
   type DaemonLogger,
 } from './daemon-logger.js';
 import {
+  createDeferredChannelWebhookAuth,
+  isChannelWebhookRequest,
+  type ChannelWebhookConfigRuntime,
+} from './deferred-channel-webhook-auth.js';
+import {
+  applyDiskSpaceToIssues,
+  createManagedDiskSpaceSource,
+  type DiskSpaceSnapshot,
+} from './disk-space-monitor.js';
+import {
   getAdvertisedServeFeatures,
   getServeProtocolVersions,
   SERVE_CAPABILITY_REGISTRY,
 } from './capabilities.js';
+import { reclaimDetachedSessionsUnderMemoryPressure } from './daemon-memory-pressure.js';
 import { isNativeDirectoryPickerAvailable } from './native-directory-picker.js';
 import { isGitAvailable } from './git-availability.js';
 import {
@@ -245,12 +252,14 @@ import {
   resolveWriterIdleBudgetMs,
   sseListenerCapsForStatus,
   sseMaxConnections,
+  summarizeNativeScannerHealth,
   toDaemonStatusMemoryLimits,
   type DaemonStatusIssue,
   type DaemonPerfSnapshot,
   type DaemonStartupSnapshot,
   type DaemonStatusResponse,
 } from './daemon-status.js';
+import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { getSseOccupancy } from './sse-occupancy.js';
 import {
   buildDaemonPerfSnapshot,
@@ -309,7 +318,7 @@ import type {
 import {
   finalizeStartupProfile,
   profileCheckpoint,
-} from '../utils/startupProfiler.js';
+} from '@qwen-code/serve/support/utils/startupProfiler.js';
 import type {
   ServiceInfo,
   ServiceInfoWorker,
@@ -574,7 +583,7 @@ const MAX_EVENT_RING_SIZE = 1_000_000;
 const DEFAULT_MAX_SESSIONS = 32;
 const DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION = 5;
 const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 30 * 60_000;
-const DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS = 0;
+const DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS = 90_000;
 const WORKSPACE_SETTING_SCOPE =
   'Workspace' as import('../config/settings.js').SettingScope;
 
@@ -591,10 +600,6 @@ type PersistUserSkillsActivationResult =
   import('./workspace-service/types.js').PersistUserSkillsActivationResult;
 type ServeWorkspaceSkillStatus =
   import('@qwen-code/acp-bridge/status').ServeWorkspaceSkillStatus;
-type ChannelWebhookConfigRuntime = {
-  loadChannelsConfig: typeof import('../commands/channel/runtime.js').loadChannelsConfig;
-  parseChannelWebhookConfig: typeof import('../commands/channel/config-utils.js').parseChannelWebhookConfig;
-};
 
 function isPositiveIntegerMs(value: number): boolean {
   return Number.isFinite(value) && Number.isInteger(value) && value > 0;
@@ -2244,6 +2249,7 @@ export interface RunQwenServeDeps {
   updateRestartArgv?: readonly string[];
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
   bridge?: AcpSessionBridge;
+  getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   /** Test/embed override for the plain HTTP server constructor. */
   httpServerFactory?: (app: Application) => Server;
   /** Test override for resolving `localhost` before authority is derived. */
@@ -2801,6 +2807,7 @@ function createBootstrapServeApp(input: {
   >;
   getChannelWorkerSnapshots: () => ChannelWorkerGroupSnapshot[];
   getChannelRestoreFailures: () => readonly ChannelRestoreFailure[];
+  getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   onHealthServed?: () => void;
 }): Application {
   const {
@@ -2821,6 +2828,7 @@ function createBootstrapServeApp(input: {
     getChannelWorkerSnapshot,
     getChannelWorkerSnapshots,
     getChannelRestoreFailures,
+    getDiskSpaceSnapshot,
     onHealthServed,
   } = input;
   const app = express();
@@ -2967,11 +2975,21 @@ function createBootstrapServeApp(input: {
           'Daemon file logging is degraded; inspect full status for details.',
       });
     }
+    const nativeScannerStatus = summarizeNativeScannerHealth(
+      inspectSessionScannerHealth(),
+    );
+    if (nativeScannerStatus?.issue) {
+      issues.push(nativeScannerStatus.issue);
+    }
+    const disk = applyDiskSpaceToIssues(issues, getDiskSpaceSnapshot);
     const response: DaemonStatusResponse = {
       v: 1,
       detail: detail.detail,
       generatedAt: new Date().toISOString(),
-      status: runtimeFailed ? 'error' : 'warning',
+      status:
+        runtimeFailed || issues.some((e) => e.severity === 'error')
+          ? 'error'
+          : 'warning',
       issues,
       daemon: {
         pid: process.pid,
@@ -3083,6 +3101,10 @@ function createBootstrapServeApp(input: {
       runtime: {
         loading: runtimeError === undefined,
         ...(runtimeError ? { error: runtimeError } : {}),
+        ...(disk ? { diskSpace: disk } : {}),
+        ...(nativeScannerStatus
+          ? { nativeScanner: nativeScannerStatus.nativeScanner }
+          : {}),
         sessions: { active: 0 },
         permissions: {
           pending: 0,
@@ -3242,108 +3264,6 @@ function isBootstrapServeRoute(req: Request): boolean {
       ? req.path.slice(0, -1)
       : req.path;
   return BOOTSTRAP_SERVE_PATHS.has(path);
-}
-
-function isChannelWebhookRequest(req: Request): boolean {
-  return (
-    req.method === 'POST' &&
-    /^\/channels\/[^/]+\/webhooks\/[^/]+\/?$/u.test(req.path)
-  );
-}
-
-function createDeferredChannelWebhookAuth(
-  resolveSource: (channelName: string) => ChannelWebhookConfigSource,
-  runtime: ChannelWebhookConfigRuntime,
-  daemonLog: Pick<DaemonLogger, 'warn'>,
-): RequestHandler {
-  return (req, res, next) => {
-    const match = /^\/channels\/([^/]+)\/webhooks\/([^/]+)\/?$/u.exec(req.path);
-    const channelName = decodeDeferredWebhookPathSegment(match?.[1]);
-    const source = decodeDeferredWebhookPathSegment(match?.[2]);
-    if (!channelName || !source) {
-      daemonLog.warn('deferred webhook auth failed', {
-        channelName: channelName ?? 'unknown',
-        source: source ?? 'unknown',
-        reason: 'invalid webhook path',
-      });
-      res.status(401).json({ error: 'Invalid webhook secret' });
-      return;
-    }
-
-    const configSource = resolveSource(channelName);
-    const secret = readDeferredWebhookSecret(
-      runtime,
-      configSource.workspaceCwd,
-      channelName,
-      source,
-      configSource.env,
-    );
-    if (!matchesWebhookSecret(req.get('x-qwen-webhook-secret'), secret)) {
-      daemonLog.warn('deferred webhook auth failed', {
-        channelName,
-        source,
-        reason: secret ? 'secret mismatch' : 'source not configured',
-      });
-      res.status(401).json({ error: 'Invalid webhook secret' });
-      return;
-    }
-
-    next();
-  };
-}
-
-function decodeDeferredWebhookPathSegment(
-  segment: string | undefined,
-): string | undefined {
-  if (segment === undefined) return undefined;
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return undefined;
-  }
-}
-
-function readDeferredWebhookSecret(
-  runtime: ChannelWebhookConfigRuntime,
-  workspace: string,
-  channelName: string,
-  source: string,
-  env?: Readonly<Record<string, string | undefined>>,
-): string | undefined {
-  try {
-    const rawConfig = runtime.loadChannelsConfig(workspace)[channelName];
-    if (typeof rawConfig !== 'object' || rawConfig === null) {
-      return undefined;
-    }
-    return runtime.parseChannelWebhookConfig(
-      channelName,
-      rawConfig as Record<string, unknown>,
-      env,
-    )?.sources[source]?.secret;
-  } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    writeStderrLine(
-      `[webhook-secret] failed to read deferred webhook secret for ${sanitizeLogText(channelName, 128)}/${sanitizeLogText(source, 128)}: ${sanitizeLogText(reason, 512)}`,
-    );
-    return undefined;
-  }
-}
-
-function matchesWebhookSecret(
-  candidate: string | undefined,
-  expected: string | undefined,
-): boolean {
-  if (
-    typeof candidate !== 'string' ||
-    typeof expected !== 'string' ||
-    expected.length === 0
-  ) {
-    return false;
-  }
-
-  const expectedDigest = createHash('sha256').update(expected).digest();
-  const candidateDigest = createHash('sha256').update(candidate).digest();
-  return timingSafeEqual(expectedDigest, candidateDigest);
 }
 
 function isCorsPreflightRequest(req: Request): boolean {
@@ -4210,21 +4130,13 @@ async function runQwenServeImpl(
       const second = workspaceInputs[j]!.cwd;
       const firstRel = path.relative(first, second);
       const secondRel = path.relative(second, first);
-      if (
-        firstRel &&
-        !firstRel.startsWith('..') &&
-        !path.isAbsolute(firstRel)
-      ) {
+      if (firstRel && isContainedRelative(firstRel)) {
         throw new Error(
           `Nested --workspace values are not supported: ` +
             `${JSON.stringify(second)} is inside ${JSON.stringify(first)}.`,
         );
       }
-      if (
-        secondRel &&
-        !secondRel.startsWith('..') &&
-        !path.isAbsolute(secondRel)
-      ) {
+      if (secondRel && isContainedRelative(secondRel)) {
         throw new Error(
           `Nested --workspace values are not supported: ` +
             `${JSON.stringify(first)} is inside ${JSON.stringify(second)}.`,
@@ -5142,7 +5054,14 @@ async function runQwenServeImpl(
   // record whose pid is this process and whose process token verifies, so the
   // restarted timer re-adopts it and no second process can overlap.
   let stopPrWatchOnShutdown: (() => Promise<void>) | undefined;
+  let diskRegistry: WorkspaceRegistry | undefined;
+  const diskSpace = createManagedDiskSpaceSource(
+    deps.getDiskSpaceSnapshot,
+    boundWorkspace,
+    () => diskRegistry,
+  );
   serveAppLifecycle.addAppDrain(async () => {
+    diskSpace.dispose();
     await stopPrWatchOnShutdown?.();
   });
   let runtimeStartupError: string | undefined;
@@ -5160,42 +5079,28 @@ async function runQwenServeImpl(
   });
   void runtimeReady.catch(() => {});
   const disposeDaemonEventLoopMonitor = (): void => {
-    const eventLoopMonitor = daemonEventLoopMonitor;
+    const monitors = [
+      ['event loop monitor', daemonEventLoopMonitor],
+      ['metrics sampler', daemonMetricsSampler],
+      ['load admission monitor', loadAdmissionMonitor],
+    ] as const;
     daemonEventLoopMonitor = undefined;
-    const metricsSampler = daemonMetricsSampler;
     daemonMetricsSampler = undefined;
-    const loadMonitor = loadAdmissionMonitor;
     loadAdmissionMonitor = undefined;
     const prRefreshTimer = sessionPrRefreshTimer;
     sessionPrRefreshTimer = undefined;
     sessionPrRefreshGeneration += 1;
     prRefreshTimer?.dispose();
-    try {
-      eventLoopMonitor?.dispose();
-    } catch (err) {
-      daemonLog.warn(
-        `event loop monitor dispose error: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    }
-    try {
-      metricsSampler?.dispose();
-    } catch (err) {
-      daemonLog.warn(
-        `metrics sampler dispose error: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    }
-    try {
-      loadMonitor?.dispose();
-    } catch (err) {
-      daemonLog.warn(
-        `load admission monitor dispose error: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
+    for (const [label, target] of monitors) {
+      try {
+        target?.dispose();
+      } catch (err) {
+        daemonLog.warn(
+          `${label} dispose error: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
     }
   };
   let channelWorkerManager: ChannelWorkerManager | undefined;
@@ -6159,10 +6064,13 @@ async function runQwenServeImpl(
     const statusProvider = runtime.createDaemonStatusProvider({
       env: runtimeEffectiveEnv,
     });
+    const workspaceModelPreferences =
+      opts.profile !== 'hosted-harness' && !opts.experimentalPairedEngines;
     const workspaceProvidersStatusProvider =
       runtime.createWorkspaceProvidersStatusProvider({
         env: runtimeEffectiveEnv,
         workspaceTrusted: trustedWorkspace,
+        workspaceModelPreferences,
       });
     const workspaceSkillsStatusProvider =
       runtime.createWorkspaceSkillsStatusProvider({
@@ -6794,6 +6702,31 @@ async function runQwenServeImpl(
       boundWorkspace,
       primarySessionRuntimeBaseDir,
     );
+    const createPersistApprovalMode =
+      (
+        guard: { assertOpen(): void },
+        isTrusted: () => boolean,
+      ): ((workspace: string, mode: string) => Promise<void>) =>
+      (workspace, mode) =>
+        withSettingsLock(workspace, async () => {
+          guard.assertOpen();
+          if (!isTrusted()) {
+            throw new Error(
+              'Cannot persist approval mode for an untrusted workspace.',
+            );
+          }
+          const fresh = settingsRuntime.settings.loadSettings(workspace, {
+            skipLoadEnvironment: true,
+            workspaceTrusted: isTrusted(),
+          });
+          guard.assertOpen();
+          fresh.setValue(
+            WORKSPACE_SETTING_SCOPE,
+            'tools.approvalMode',
+            mode,
+            () => guard.assertOpen(),
+          );
+        });
     const bridge =
       deps.bridge ??
       runtime.createAcpSessionBridge({
@@ -6883,12 +6816,9 @@ async function runQwenServeImpl(
         ...(opts.sessionIdleTimeoutMs !== undefined
           ? { sessionIdleTimeoutMs: opts.sessionIdleTimeoutMs }
           : {}),
-        ...(opts.sessionPromptSettledCloseGraceMs !== undefined
-          ? {
-              sessionPromptSettledCloseGraceMs:
-                opts.sessionPromptSettledCloseGraceMs,
-            }
-          : {}),
+        sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
+          opts.sessionPromptSettledCloseGraceMs,
+        ),
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -6937,30 +6867,17 @@ async function runQwenServeImpl(
           : {}),
         permissionAudit: permissionAuditPublisher,
         statusProvider,
-        delegateReadTextFileToClient: false,
-        fileSystem: createBridgeFileSystemAdapter(fsFactory, {
+        ...createSameHostBridgeOptions({
+          workspaceCwd: boundWorkspace,
+          fsFactory,
           allowSameHostToolWritesOutsideWorkspace: deps.fsFactory === undefined,
+          isWorkspaceTrusted: () => trustedWorkspace,
+          sessionRuntimeBaseDir: primarySessionRuntimeBaseDir,
         }),
-        persistApprovalMode: (workspace, mode) =>
-          withSettingsLock(workspace, async () => {
-            primaryGenerationGuard.assertOpen();
-            if (!trustedWorkspace) {
-              throw new Error(
-                'Cannot persist approval mode for an untrusted workspace.',
-              );
-            }
-            const fresh = settingsRuntime.settings.loadSettings(workspace, {
-              skipLoadEnvironment: true,
-              workspaceTrusted: trustedWorkspace,
-            });
-            primaryGenerationGuard.assertOpen();
-            fresh.setValue(
-              WORKSPACE_SETTING_SCOPE,
-              'tools.approvalMode',
-              mode,
-              () => primaryGenerationGuard.assertOpen(),
-            );
-          }),
+        persistApprovalMode: createPersistApprovalMode(
+          primaryGenerationGuard,
+          () => trustedWorkspace,
+        ),
       });
     if (!deps.bridge) {
       bridgeRef = bridge;
@@ -7061,6 +6978,7 @@ async function runQwenServeImpl(
       contextFilename: contextFilenameForInit ?? 'QWEN.md',
       statusProvider,
       workspaceProvidersStatusProvider,
+      workspaceModelPreferences,
       workspaceSkillsStatusProvider,
       skillInstallEnv: runtimeEffectiveEnv,
       voiceEnv: runtimeEffectiveEnv,
@@ -7080,8 +6998,8 @@ async function runQwenServeImpl(
           { metadata: primaryRuntimeEnv, replace: replaceRuntimeEffectiveEnv },
           assertGenerationOpen,
         ),
-      queryWorkspaceStatus: (method, idle) =>
-        bridge.queryWorkspaceStatus(method, idle),
+      queryWorkspaceStatus: (method, idle, params) =>
+        bridge.queryWorkspaceStatus(method, idle, params),
       invokeWorkspaceCommand: (method, params, invokeOpts) =>
         bridge.invokeWorkspaceCommand(method, params, invokeOpts),
       refreshExtensionsForAllSessions: (sessionIds) =>
@@ -7553,12 +7471,9 @@ async function runQwenServeImpl(
         ...(opts.sessionIdleTimeoutMs !== undefined
           ? { sessionIdleTimeoutMs: opts.sessionIdleTimeoutMs }
           : {}),
-        ...(opts.sessionPromptSettledCloseGraceMs !== undefined
-          ? {
-              sessionPromptSettledCloseGraceMs:
-                opts.sessionPromptSettledCloseGraceMs,
-            }
-          : {}),
+        sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
+          opts.sessionPromptSettledCloseGraceMs,
+        ),
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -7607,30 +7522,16 @@ async function runQwenServeImpl(
           : {}),
         permissionAudit: permissionAuditPublisher,
         statusProvider: secondaryStatusProvider,
-        delegateReadTextFileToClient: false,
-        fileSystem: createBridgeFileSystemAdapter(secondaryBridgeFsFactory, {
-          allowSameHostToolWritesOutsideWorkspace: true,
+        ...createSameHostBridgeOptions({
+          workspaceCwd: workspaceInput.cwd,
+          fsFactory: secondaryBridgeFsFactory,
+          isWorkspaceTrusted: () => secondaryTrusted,
+          sessionRuntimeBaseDir: secondaryEnv.sessionRuntimeBaseDir,
         }),
-        persistApprovalMode: (workspace, mode) =>
-          withSettingsLock(workspace, async () => {
-            secondaryGenerationGuard.assertOpen();
-            if (!secondaryTrusted) {
-              throw new Error(
-                'Cannot persist approval mode for an untrusted workspace.',
-              );
-            }
-            const fresh = settingsRuntime.settings.loadSettings(workspace, {
-              skipLoadEnvironment: true,
-              workspaceTrusted: secondaryTrusted,
-            });
-            secondaryGenerationGuard.assertOpen();
-            fresh.setValue(
-              WORKSPACE_SETTING_SCOPE,
-              'tools.approvalMode',
-              mode,
-              () => secondaryGenerationGuard.assertOpen(),
-            );
-          }),
+        persistApprovalMode: createPersistApprovalMode(
+          secondaryGenerationGuard,
+          () => secondaryTrusted,
+        ),
       });
       secondaryBridgeRef = secondaryBridge;
       runtimeBridges.push(secondaryBridge);
@@ -7642,10 +7543,12 @@ async function runQwenServeImpl(
         assertGenerationOpen: () => secondaryGenerationGuard.assertOpen(),
         contextFilename: secondaryContextFilename,
         statusProvider: secondaryStatusProvider,
+        workspaceModelPreferences,
         workspaceProvidersStatusProvider:
           runtime.createWorkspaceProvidersStatusProvider({
             env: secondaryEnv.effectiveEnv,
             workspaceTrusted: secondaryTrusted,
+            workspaceModelPreferences,
           }),
         workspaceSkillsStatusProvider:
           runtime.createWorkspaceSkillsStatusProvider({
@@ -7765,8 +7668,8 @@ async function runQwenServeImpl(
             secondaryEnv,
             assertGenerationOpen,
           ),
-        queryWorkspaceStatus: (method, idle) =>
-          secondaryBridge.queryWorkspaceStatus(method, idle),
+        queryWorkspaceStatus: (method, idle, params) =>
+          secondaryBridge.queryWorkspaceStatus(method, idle, params),
         invokeWorkspaceCommand: (method, params, invokeOpts) =>
           secondaryBridge.invokeWorkspaceCommand(method, params, invokeOpts),
         refreshExtensionsForAllSessions: (sessionIds) =>
@@ -7813,6 +7716,7 @@ async function runQwenServeImpl(
         scanUnindexedOwners: deps.bridge !== undefined,
       });
     workspaceRegistryForPersistence.current = workspaceRegistry;
+    diskRegistry = workspaceRegistry;
     subSessionWorkspaces.register(
       workspaceRegistry.primary,
       subSessionLauncher,
@@ -7859,6 +7763,21 @@ async function runQwenServeImpl(
       const eventLoopLagP99Ms = metricsLoopDelay.percentile(99) / 1_000_000;
       try {
         const mem = process.memoryUsage();
+        if (opts.daemonMemoryBudget !== undefined) {
+          reclaimDetachedSessionsUnderMemoryPressure({
+            memoryPressureMode: opts.memoryPressureMode,
+            availableMemoryMb: opts.daemonMemoryBudget.availableMemoryMb,
+            rssBytes: mem.rss,
+            heapUsedBytes: mem.heapUsed,
+            runtimes: workspaceRegistry.listManaged(),
+            onError: (workspaceId, error) => {
+              daemonLog.warn('Detached session reclamation failed', {
+                workspaceId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            },
+          });
+        }
         // CPU%: computeCpuPercent returns 0 (and we leave the baseline
         // untouched) when cpuUsage() throws, so a transient failure can't turn
         // the next successful read's since-start total into one giant spike.
@@ -8627,12 +8546,9 @@ async function runQwenServeImpl(
           ...(opts.sessionIdleTimeoutMs !== undefined
             ? { sessionIdleTimeoutMs: opts.sessionIdleTimeoutMs }
             : {}),
-          ...(opts.sessionPromptSettledCloseGraceMs !== undefined
-            ? {
-                sessionPromptSettledCloseGraceMs:
-                  opts.sessionPromptSettledCloseGraceMs,
-              }
-            : {}),
+          sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
+            opts.sessionPromptSettledCloseGraceMs,
+          ),
           ...(opts.permissionResponseTimeoutMs !== undefined
             ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
             : {}),
@@ -8703,36 +8619,24 @@ async function runQwenServeImpl(
           statusProvider: runtime.createDaemonStatusProvider({
             env: wsEnv.effectiveEnv,
           }),
-          delegateReadTextFileToClient: false,
-          fileSystem: createBridgeFileSystemAdapter(wsFsFactory, {
-            allowSameHostToolWritesOutsideWorkspace: true,
+          ...createSameHostBridgeOptions({
+            workspaceCwd: cwd,
+            fsFactory: wsFsFactory,
+            isWorkspaceTrusted: () => trusted,
+            sessionRuntimeBaseDir: wsEnv.sessionRuntimeBaseDir,
           }),
-          persistApprovalMode: (workspace, mode) =>
-            withSettingsLock(workspace, async () => {
-              generationGuard.assertOpen();
-              if (!trusted) {
-                throw new Error(
-                  'Cannot persist approval mode for an untrusted workspace.',
-                );
-              }
-              const fresh = settingsRuntime.settings.loadSettings(workspace, {
-                skipLoadEnvironment: true,
-                workspaceTrusted: trusted,
-              });
-              generationGuard.assertOpen();
-              fresh.setValue(
-                WORKSPACE_SETTING_SCOPE,
-                'tools.approvalMode',
-                mode,
-                () => generationGuard.assertOpen(),
-              );
-            }),
+          persistApprovalMode: createPersistApprovalMode(
+            generationGuard,
+            () => trusted,
+          ),
         });
       } catch (err) {
         wsSubSessionLauncher.stop();
         throw err;
       }
       wsBridgeRef = wsBridge;
+      const enableWorkspaceModelPreferences =
+        workspaceModelPreferences && provenance !== 'live-conversation';
       let wsService: ReturnType<typeof runtime.createDaemonWorkspaceService>;
       try {
         wsService = runtime.createDaemonWorkspaceService({
@@ -8743,10 +8647,12 @@ async function runQwenServeImpl(
           statusProvider: runtime.createDaemonStatusProvider({
             env: wsEnv.effectiveEnv,
           }),
+          workspaceModelPreferences: enableWorkspaceModelPreferences,
           workspaceProvidersStatusProvider:
             runtime.createWorkspaceProvidersStatusProvider({
               env: wsEnv.effectiveEnv,
               workspaceTrusted: trusted,
+              workspaceModelPreferences: enableWorkspaceModelPreferences,
             }),
           workspaceSkillsStatusProvider:
             runtime.createWorkspaceSkillsStatusProvider({
@@ -8870,8 +8776,8 @@ async function runQwenServeImpl(
               wsEnv,
               assertGenerationOpen,
             ),
-          queryWorkspaceStatus: (method, idle) =>
-            wsBridge.queryWorkspaceStatus(method, idle),
+          queryWorkspaceStatus: (method, idle, params) =>
+            wsBridge.queryWorkspaceStatus(method, idle, params),
           invokeWorkspaceCommand: (method, params, invokeOpts) =>
             wsBridge.invokeWorkspaceCommand(method, params, invokeOpts),
           refreshExtensionsForAllSessions: (sessionIds) =>
@@ -9586,6 +9492,7 @@ async function runQwenServeImpl(
       getLoadAdmissionSnapshot: () =>
         loadAdmissionMonitor?.snapshot() ??
         runtime.DISABLED_LOAD_ADMISSION_SNAPSHOT,
+      getDiskSpaceSnapshot: diskSpace.getSnapshot,
       getChildHeapPolicySnapshot: () => managedChildHeapPolicy?.snapshot(),
       ...(childHeapPolicy
         ? {
@@ -9989,6 +9896,7 @@ async function runQwenServeImpl(
     getChannelWorkerSnapshot,
     getChannelWorkerSnapshots,
     getChannelRestoreFailures: () => channelRestoreFailures.list(),
+    getDiskSpaceSnapshot: diskSpace.getSnapshot,
     onHealthServed: deferRuntimeUntilFirstHealth
       ? () => startRuntimeAfterHealth?.()
       : undefined,
@@ -10728,6 +10636,7 @@ async function runQwenServeImpl(
         daemonLog.error('runtime startup failed', error);
         markRuntimeFailed(error);
         if (closeServerAfterChannelWorkerStartupFailure && server.listening) {
+          diskSpace.dispose();
           server.close((closeErr) => {
             if (closeErr) {
               daemonLog.error(

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isUtf8 } from 'node:buffer';
 import nodeFs from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -37,6 +38,21 @@ import {
   parseWorktreeRoot,
   type ParsedWorktreeRoot,
 } from '../utils/worktree-root.js';
+import {
+  DISPOSABLE_IGNORED_ROOTS,
+  DISPOSABLE_IGNORED_SUBPATHS,
+  disposableSubpathsUnderIgnoredDir,
+  isCollapsedIgnoredDirOnlyDisposable,
+  isDisposableIgnoredEntry,
+} from './worktree-disposable-paths.js';
+
+export {
+  DISPOSABLE_IGNORED_ROOTS,
+  DISPOSABLE_IGNORED_SUBPATHS,
+  disposableSubpathsUnderIgnoredDir,
+  isCollapsedIgnoredDirOnlyDisposable,
+  isDisposableIgnoredEntry,
+};
 
 const debugLogger = createDebugLogger('GIT_WORKTREE_SERVICE');
 
@@ -161,23 +177,6 @@ export class WorktreeDirtyCarryConflictError extends Error {
     this.restoreFailed = options?.restoreFailed ?? false;
   }
 }
-
-/**
- * Ignored directories whose contents are regenerable build or
- * dependency output. They are exempt from the ignored-content check in
- * {@link worktreeHasWork} so a checkout where an agent ran `npm install`
- * or a build stays cleanable; every other ignored entry (agent artifacts
- * like `.qwen/pr-drafts/`) still counts as work. An entry matches when
- * its first path segment is in the set (root output, `node_modules/…`)
- * or when it is an ignored directory whose last segment is in the set
- * (a monorepo's `packages/app/node_modules/`); a nested ignored file
- * outside those trees still counts as work.
- */
-export const DISPOSABLE_IGNORED_ROOTS: ReadonlySet<string> = new Set([
-  'node_modules',
-  'dist',
-  'coverage',
-]);
 
 /**
  * One path of the dirty overlay a creation carried, with the content
@@ -821,7 +820,9 @@ export async function worktreeHasPopulatedGitlink(
 export async function worktreeHasWork(
   worktreePath: string,
   carriedEntries?: readonly CarriedEntry[],
+  options?: { worktreeRoot?: string },
 ): Promise<boolean> {
+  const worktreeRoot = options?.worktreeRoot;
   // A hidden index bit (assume-unchanged / skip-worktree) hides a path's
   // worktree changes from `git status`, so a session edit under such a bit
   // would read clean and be deleted bare. Refuse on any hidden bit before
@@ -845,6 +846,7 @@ export async function worktreeHasWork(
     return hasNonCarriedWork(
       worktreePath,
       new Map(carriedEntries.map((e) => [e.path, e])),
+      worktreeRoot,
     );
   }
   try {
@@ -878,7 +880,16 @@ export async function worktreeHasWork(
           WORKTREE_SESSION_TMP_PATTERN.test(entry))
       ) {
         waived = 'session-marker';
-      } else if (status === '!!' && isDisposableIgnoredEntry(entry)) {
+      } else if (
+        status === '!!' &&
+        (isDisposableIgnoredEntry(entry, worktreeRoot) ||
+          (await isCollapsedIgnoredDirOnlyDisposable(
+            worktreePath,
+            entry,
+            (rel) => isSymlinkEntry(worktreePath, rel),
+            worktreeRoot,
+          )))
+      ) {
         waived = 'disposable-output';
       } else if (
         (status === '!!' || status === '??') &&
@@ -931,6 +942,34 @@ function carriedEntryMatches(
   );
 }
 
+// Git collapses ignored directories into one status row. Check the names on
+// disk as well as the carried identities so a new sibling survives cleanup.
+async function containsOnlyCarriedFiles(
+  worktreePath: string,
+  directory: string,
+  carried: ReadonlyMap<string, CarriedEntry>,
+): Promise<boolean> {
+  if (![...carried.keys()].some((rel) => rel.startsWith(directory))) {
+    return false;
+  }
+  const entries = await fs.readdir(path.join(worktreePath, directory), {
+    withFileTypes: true,
+    encoding: 'buffer',
+  });
+  for (const entry of entries) {
+    if (!isUtf8(entry.name)) return false;
+    const rel = directory + entry.name.toString('utf8');
+    if (entry.isDirectory()) {
+      if (!(await containsOnlyCarriedFiles(worktreePath, rel + '/', carried))) {
+        return false;
+      }
+    } else if (!entry.isFile() || !carried.get(rel)?.hash) {
+      return false;
+    }
+  }
+  return entries.length > 0;
+}
+
 /**
  * Carried-aware variant of {@link worktreeHasWork}: a checkout whose only
  * content is the pristine recorded carried overlay reads clean, while any
@@ -953,6 +992,7 @@ function carriedEntryMatches(
 async function hasNonCarriedWork(
   worktreePath: string,
   carried: ReadonlyMap<string, CarriedEntry>,
+  worktreeRoot?: string,
 ): Promise<boolean> {
   try {
     await fs.access(path.join(worktreePath, '.git'));
@@ -1029,17 +1069,8 @@ async function hasNonCarriedWork(
       } else if (
         status === '!!' &&
         entry.endsWith('/') &&
-        [...carried].some(([rel, stored]) =>
-          rel.startsWith(entry) &&
-          carriedEntryMatches(stored, current.get(rel), '!!'),
-        )
+        (await containsOnlyCarriedFiles(worktreePath, entry, carried))
       ) {
-        // `--ignored=matching` collapses a fully ignored directory into one
-        // `!! dir/` record, while the carried entries are the files inside
-        // it. Without this the directory-shaped include still reads as work,
-        // and the sweep and reaper keep the checkout forever. Only entries
-        // that match their carry-time identity qualify; the loop below still
-        // sees any carried file that drifted.
         waived = 'carried-overlay';
       } else if (
         (status === '!!' || status === '??') &&
@@ -1047,7 +1078,16 @@ async function hasNonCarriedWork(
           WORKTREE_SESSION_TMP_PATTERN.test(entry))
       ) {
         waived = 'session-marker';
-      } else if (status === '!!' && isDisposableIgnoredEntry(entry)) {
+      } else if (
+        status === '!!' &&
+        (isDisposableIgnoredEntry(entry, worktreeRoot) ||
+          (await isCollapsedIgnoredDirOnlyDisposable(
+            worktreePath,
+            entry,
+            (rel) => isSymlinkEntry(worktreePath, rel),
+            worktreeRoot,
+          )))
+      ) {
         waived = 'disposable-output';
       } else if (
         (status === '!!' || status === '??') &&
@@ -1067,28 +1107,6 @@ async function hasNonCarriedWork(
     );
     return true;
   }
-}
-
-/**
- * Disposable build output at the root (`node_modules/`) or as a workspace
- * package's own ignored directory (`packages/app/node_modules/`). That nested
- * rendering depends on how the ignore rule is spelled rather than holding for
- * every monorepo: git collapses the entry to `!! <dir>/` only when a rule
- * matches the *directory* itself (`node_modules/`, or a bare `node_modules`).
- * A rule matching the directory's *contents* instead (a package-local
- * `node_modules/**`) makes git list them individually
- * (`!! packages/app/node_modules/x/`), whose last segment is not in the set,
- * so such a tree still counts as work (the reaper snapshots it before
- * deleting). The snapshot's exclusion matcher reads the same listing, so it
- * archives exactly this content rather than dropping it (R6-1).
- */
-export function isDisposableIgnoredEntry(entry: string): boolean {
-  const segments = entry.replace(/\/$/, '').split('/');
-  if (DISPOSABLE_IGNORED_ROOTS.has(segments[0] ?? '')) return true;
-  return (
-    entry.endsWith('/') &&
-    DISPOSABLE_IGNORED_ROOTS.has(segments[segments.length - 1] ?? '')
-  );
 }
 
 /**
@@ -5379,7 +5397,8 @@ export class GitWorktreeService {
           (candidate) =>
             !candidate.endsWith('/') &&
             matcher.ignores(candidate) &&
-            (worktreesPrefix === null || !candidate.startsWith(worktreesPrefix)),
+            (worktreesPrefix === null ||
+              !candidate.startsWith(worktreesPrefix)),
         )
         .sort();
       const bounded = trimToJournalBudget(selected, maxCarriedBytes);
