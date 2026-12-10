@@ -1022,6 +1022,67 @@ test('explains only the live selection without conversation context', async ({
   ).toEqual([]);
 });
 
+test('approval over an open Explain draft dialog does not take the next keystroke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      userTextEvent(oldUser, { id: 1 }),
+      assistantTextEvent(`${oldSurrounding} **${oldSelection}** here.`, {
+        id: 2,
+      }),
+      turnCompleteEvent('earlier-prompt', { id: 3 }),
+    ],
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto(`/session/${scenario.sessionId}?theme=light&lang=en`);
+  await completeReplay(daemon, scenario.sessionId, scenario.events.length);
+
+  const selection = page
+    .locator('[data-web-shell-message-list] strong')
+    .filter({ hasText: oldSelection });
+  await dragSelection(page, selection, oldSelection);
+  await selectionActions(page).explain.click();
+  const draft = selectionDraft(page, contextual);
+  await expect(draft.input).toBeFocused();
+  await draft.input.fill('Unsent supplement.');
+
+  const permission = page.locator('[data-web-shell-permission-panel]');
+  const allowOnce = permission.getByRole('radio', {
+    name: 'Yes, allow once',
+    exact: true,
+  });
+  const previous = daemon.permissionRequests().length;
+  await daemon.sendEvent(
+    permissionRequestEvent('approval-over-open-draft', {
+      id: 11,
+      sessionId: scenario.sessionId,
+    }),
+  );
+  await expect(draft.dialog).toHaveCount(0);
+  await expect(allowOnce).toBeVisible();
+  // The dismissed draft must not hand its next keystroke to the approval.
+  await expect(permission.locator(':focus')).toHaveCount(0);
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Enter');
+  expect(daemon.permissionRequests()).toHaveLength(previous);
+  await allowOnce.click();
+  await expect
+    .poll(() => daemon.permissionRequests())
+    .toHaveLength(previous + 1);
+  await daemon.sendEvent({
+    v: 1,
+    id: 12,
+    type: 'permission_resolved',
+    data: {
+      requestId: 'approval-over-open-draft',
+      outcome: { outcome: 'selected', optionId: 'allow_once' },
+    },
+  });
+});
+
 test('clears follow-up validation without replacing the explanation to retry', async ({
   page,
 }, testInfo) => {

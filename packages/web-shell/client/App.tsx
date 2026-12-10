@@ -14966,6 +14966,10 @@ export function App({
     !artifactPanelFullscreen
       ? ownedExplanationDraft
       : null;
+  // The draft dialog unmounts in the approval commit, so gate the keyboard
+  // yield on the owned draft, which survives the suspension.
+  const explanationDraftYieldsToApproval =
+    approvalOverlayActive && ownedExplanationDraft !== null;
   useEffect(() => {
     if (explanationDraft && !ownedExplanationDraft) {
       setExplanationDraft((current) =>
@@ -29564,7 +29568,9 @@ export function App({
                         // editable target that would suppress approval autofocus.
                         // Keep its next keystroke from answering the approval.
                         approvalKeyboardActive={
-                          toolApprovalOverlayVisible && !floatingExplainYieldsToApproval
+                          toolApprovalOverlayVisible &&
+                          !floatingExplainYieldsToApproval &&
+                          !explanationDraftYieldsToApproval
                         }
                         questionKeyboardActive={
                           askUserOverlayVisible && !floatingExplainYieldsToApproval
