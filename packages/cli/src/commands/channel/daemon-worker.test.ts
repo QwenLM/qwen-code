@@ -2405,13 +2405,14 @@ describe('runChannelDaemonWorker', () => {
     }
   });
 
-  it('waits for each startup failure report before connecting the next channel', async () => {
+  it('waits for startup failure report acknowledgements before becoming ready while connecting concurrently', async () => {
     const sdk = createSdk();
     let acknowledge!: () => void;
     const reportPending = new Promise<void>((resolve) => {
       acknowledge = resolve;
     });
     const reportStartup = vi.fn(() => reportPending);
+    const sendReady = vi.fn();
     const secondConnect = vi.fn().mockResolvedValue(undefined);
     mockParseConfiguredChannels.mockResolvedValueOnce([
       parsedTelegram,
@@ -2433,15 +2434,21 @@ describe('runChannelDaemonWorker', () => {
         name: 'feishu',
       });
 
+    let settled = false;
     const started = runChannelDaemonWorker({
       daemonUrl: 'http://127.0.0.1:4170',
       workspace: '/workspace',
       selection: { mode: 'names', names: ['telegram', 'feishu'] },
       loadDaemonSdk: async () => sdk,
       reportStartup,
+      sendReady,
+    }).finally(() => {
+      settled = true;
     });
     await vi.waitFor(() => expect(reportStartup).toHaveBeenCalledOnce());
-    expect(secondConnect).not.toHaveBeenCalled();
+    expect(secondConnect).toHaveBeenCalledOnce();
+    expect(sendReady).not.toHaveBeenCalled();
+    expect(settled).toBe(false);
     expect(reportStartup).toHaveBeenCalledWith({
       type: 'channel_startup_failure',
       failure: {
@@ -2454,7 +2461,12 @@ describe('runChannelDaemonWorker', () => {
 
     acknowledge();
     const handle = await started;
-    expect(secondConnect).toHaveBeenCalledOnce();
+    expect(sendReady).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channels: ['feishu'],
+        requestedChannels: ['telegram', 'feishu'],
+      }),
+    );
     await handle.close();
   });
 
@@ -2526,15 +2538,16 @@ describe('runChannelDaemonWorker', () => {
       reportStartup,
       startupSignal: controller.signal,
     });
-    await vi.waitFor(() => expect(secondConnect).toHaveBeenCalledOnce());
-
-    expect(reportStartup).toHaveBeenCalledWith({
-      type: 'channel_startup_failure',
-      failure: {
-        channel: 'telegram',
-        phase: 'connect',
-        message: 'telegram failed',
-      },
+    await vi.waitFor(() => {
+      expect(secondConnect).toHaveBeenCalledOnce();
+      expect(reportStartup).toHaveBeenCalledWith({
+        type: 'channel_startup_failure',
+        failure: {
+          channel: 'telegram',
+          phase: 'connect',
+          message: 'telegram failed',
+        },
+      });
     });
 
     controller.abort();
@@ -2588,9 +2601,16 @@ describe('runChannelDaemonWorker', () => {
     });
   });
 
-  it('stops startup when a failure report cannot be acknowledged', async () => {
+  it('stops startup and rolls back siblings when a failure report cannot be acknowledged', async () => {
     const sdk = createSdk();
-    const secondConnect = vi.fn().mockResolvedValue(undefined);
+    const firstDisconnect = vi.fn();
+    const secondDisconnect = vi.fn();
+    const secondConnect = vi.fn(
+      () =>
+        new Promise<void>(() => {
+          // hangs unless fatal report failure aborts remaining connects
+        }),
+    );
     mockParseConfiguredChannels.mockResolvedValueOnce([
       parsedTelegram,
       parsedFeishu,
@@ -2598,12 +2618,12 @@ describe('runChannelDaemonWorker', () => {
     mockCreateChannel
       .mockResolvedValueOnce({
         connect: vi.fn().mockRejectedValue(new Error('first failed')),
-        disconnect: vi.fn(),
+        disconnect: firstDisconnect,
         name: 'telegram',
       })
       .mockResolvedValueOnce({
         connect: secondConnect,
-        disconnect: vi.fn(),
+        disconnect: secondDisconnect,
         name: 'feishu',
       });
 
@@ -2618,7 +2638,204 @@ describe('runChannelDaemonWorker', () => {
           .mockRejectedValue(new Error('startup report failed')),
       }),
     ).rejects.toThrow('startup report failed');
-    expect(secondConnect).not.toHaveBeenCalled();
+    expect(secondConnect).toHaveBeenCalledOnce();
+    expect(firstDisconnect).toHaveBeenCalled();
+    expect(secondDisconnect).toHaveBeenCalled();
+  });
+
+  it('connects multiple channels concurrently and preserves configured order', async () => {
+    const sdk = createSdk();
+    const names = ['alpha', 'beta', 'gamma'];
+    mockLoadChannelsConfig.mockReturnValueOnce(
+      Object.fromEntries(names.map((name) => [name, { type: 'test' }])),
+    );
+    mockParseConfiguredChannels.mockResolvedValueOnce(
+      names.map((name) => ({
+        name,
+        config: {
+          type: 'test',
+          cwd: '/workspace',
+          sessionScope: 'thread',
+        },
+      })),
+    );
+    const delays: Record<string, number> = {
+      alpha: 220,
+      beta: 200,
+      gamma: 180,
+    };
+    let active = 0;
+    let maxActive = 0;
+    const completionOrder: string[] = [];
+    mockCreateChannel.mockImplementation(async (name: string) => ({
+      connect: vi.fn(async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((resolve) => setTimeout(resolve, delays[name]!));
+        completionOrder.push(name);
+        active -= 1;
+      }),
+      disconnect: vi.fn(),
+      name,
+    }));
+
+    const sendReady = vi.fn();
+    const startedAt = performance.now();
+    const handle = await runChannelDaemonWorker({
+      daemonUrl: 'http://127.0.0.1:4170',
+      workspace: '/workspace',
+      selection: { mode: 'names', names },
+      loadDaemonSdk: async () => sdk,
+      sendReady,
+    });
+    const elapsedMs = performance.now() - startedAt;
+
+    try {
+      expect(maxActive).toBe(3);
+      // 3 channels of ~200ms each run concurrently (~220ms), well below the
+      // 600ms serial sum.
+      expect(elapsedMs).toBeLessThan(500);
+      expect(completionOrder[0]).toBe('gamma');
+      expect(handle.channels).toEqual(['alpha', 'beta', 'gamma']);
+      expect(sendReady).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channels: ['alpha', 'beta', 'gamma'],
+          requestedChannels: ['alpha', 'beta', 'gamma'],
+        }),
+      );
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('serializes concurrent startup failure reports one ack at a time and keeps partial successes ordered', async () => {
+    const sdk = createSdk();
+    const names = [
+      'ok-first',
+      ...Array.from({ length: 65 }, (_, index) => `fail-${index}`),
+      'ok-last',
+    ];
+    mockLoadChannelsConfig.mockReturnValueOnce(
+      Object.fromEntries(names.map((name) => [name, { type: 'test' }])),
+    );
+    mockParseConfiguredChannels.mockResolvedValueOnce(
+      names.map((name) => ({
+        name,
+        config: {
+          type: 'test',
+          cwd: '/workspace',
+          sessionScope: 'thread',
+        },
+      })),
+    );
+    const failedDisconnects: Array<ReturnType<typeof vi.fn>> = [];
+    mockCreateChannel.mockImplementation(async (name: string) => {
+      if (name === 'ok-first') {
+        return {
+          connect: vi.fn(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          }),
+          disconnect: vi.fn(),
+          name,
+        };
+      }
+      if (name === 'ok-last') {
+        return {
+          connect: vi.fn().mockResolvedValue(undefined),
+          disconnect: vi.fn(),
+          name,
+        };
+      }
+      const disconnect = vi.fn();
+      failedDisconnects.push(disconnect);
+      return {
+        connect: vi.fn().mockRejectedValue(new Error(`${name} down`)),
+        disconnect,
+        name,
+      };
+    });
+
+    let reportsInFlight = 0;
+    let maxReportsInFlight = 0;
+    const reportTypes: string[] = [];
+    const reportStartup = vi.fn(async (msg: { type: string }) => {
+      reportsInFlight += 1;
+      maxReportsInFlight = Math.max(maxReportsInFlight, reportsInFlight);
+      reportTypes.push(msg.type);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      reportsInFlight -= 1;
+    });
+
+    const handle = await runChannelDaemonWorker({
+      daemonUrl: 'http://127.0.0.1:4170',
+      workspace: '/workspace',
+      selection: { mode: 'names', names },
+      loadDaemonSdk: async () => sdk,
+      reportStartup,
+    });
+
+    try {
+      expect(maxReportsInFlight).toBe(1);
+      expect(reportTypes).toHaveLength(65);
+      expect(
+        reportTypes.slice(0, 64).every((t) => t === 'channel_startup_failure'),
+      ).toBe(true);
+      expect(reportTypes[64]).toBe('channel_startup_failures_truncated');
+      expect(handle.channels).toEqual(['ok-first', 'ok-last']);
+      for (const disconnect of failedDisconnects) {
+        expect(disconnect).toHaveBeenCalledOnce();
+      }
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('aborts all in-flight concurrent connects when startupSignal aborts', async () => {
+    const sdk = createSdk();
+    const controller = new AbortController();
+    const names = ['alpha', 'beta', 'gamma'];
+    mockLoadChannelsConfig.mockReturnValueOnce(
+      Object.fromEntries(names.map((name) => [name, { type: 'test' }])),
+    );
+    mockParseConfiguredChannels.mockResolvedValueOnce(
+      names.map((name) => ({
+        name,
+        config: {
+          type: 'test',
+          cwd: '/workspace',
+          sessionScope: 'thread',
+        },
+      })),
+    );
+    let startedCount = 0;
+    const disconnects: Array<ReturnType<typeof vi.fn>> = [];
+    mockCreateChannel.mockImplementation(async (name: string) => {
+      const disconnect = vi.fn();
+      disconnects.push(disconnect);
+      return {
+        connect: vi.fn(() => {
+          startedCount += 1;
+          return new Promise<void>(() => {});
+        }),
+        disconnect,
+        name,
+      };
+    });
+
+    const startup = runChannelDaemonWorker({
+      daemonUrl: 'http://127.0.0.1:4170',
+      workspace: '/workspace',
+      selection: { mode: 'names', names },
+      loadDaemonSdk: async () => sdk,
+      startupSignal: controller.signal,
+    });
+    await vi.waitFor(() => expect(startedCount).toBe(3));
+    controller.abort();
+
+    await expect(startup).rejects.toThrow('Daemon worker startup aborted.');
+    for (const disconnect of disconnects) {
+      expect(disconnect).toHaveBeenCalled();
+    }
   });
 
   it('reports at most 64 failures and acknowledges one truncation marker', async () => {

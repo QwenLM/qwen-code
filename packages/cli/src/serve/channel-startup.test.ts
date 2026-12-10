@@ -1,0 +1,233 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import {
+  buildBootChannelRestoreFailures,
+  buildLateChannelRestoreFailures,
+  buildPendingChannelWorkerControl,
+  buildPendingChannelWorkerSnapshot,
+  buildPendingChannelWorkerSnapshots,
+  createBackgroundChannelStarter,
+  handleBackgroundChannelStartupFailure,
+} from './channel-startup.js';
+import type { ChannelWorkerManager } from './channel-worker-manager.js';
+
+describe('channel-startup helpers', () => {
+  it('builds starting snapshots for single and multi-workspace pending selections', () => {
+    const primary = '/work/primary';
+    const secondary = '/work/secondary';
+
+    expect(
+      buildPendingChannelWorkerSnapshot(
+        { mode: 'names', names: ['telegram'] },
+        undefined,
+        primary,
+      ),
+    ).toEqual({
+      enabled: true,
+      state: 'starting',
+      channels: ['telegram'],
+      requestedChannels: ['telegram'],
+    });
+
+    // When only a secondary workspace owns channels, primarySnapshot stays undefined.
+    expect(
+      buildPendingChannelWorkerSnapshot(
+        { mode: 'names', names: ['feishu'] },
+        [
+          {
+            workspaceCwd: secondary,
+            selection: { mode: 'names', names: ['feishu'] },
+          },
+        ],
+        primary,
+      ),
+    ).toBeUndefined();
+
+    const workers = buildPendingChannelWorkerSnapshots(
+      { mode: 'names', names: ['feishu'] },
+      [
+        {
+          workspaceCwd: secondary,
+          selection: { mode: 'names', names: ['feishu'] },
+        },
+      ],
+      primary,
+      undefined,
+    );
+    expect(workers).toEqual([
+      {
+        enabled: true,
+        state: 'starting',
+        channels: ['feishu'],
+        requestedChannels: ['feishu'],
+        workspaceId: secondary,
+        workspaceCwd: secondary,
+        primary: false,
+      },
+    ]);
+
+    expect(
+      buildPendingChannelWorkerControl(
+        { mode: 'names', names: ['feishu'] },
+        workers,
+      ),
+    ).toEqual({
+      enabled: true,
+      selection: null,
+      pendingSelection: { mode: 'names', names: ['feishu'] },
+      transition: 'starting',
+      workers,
+    });
+  });
+
+  it('attributes boot and late restore failures using reported adapter messages', () => {
+    const err = Object.assign(new Error('worker failed'), {
+      startupFailures: [
+        { channel: 'telegram', phase: 'connect', message: 'bad token' },
+      ],
+    });
+    const claimants = new Map([
+      ['telegram', ['/work/a', '/work/b']],
+      ['feishu', ['/work/b']],
+    ]);
+
+    expect(
+      buildBootChannelRestoreFailures(
+        { mode: 'names', names: ['telegram', 'feishu'] },
+        err,
+        claimants,
+        '/work/a',
+      ),
+    ).toEqual([
+      { workspaceCwd: '/work/a', channel: 'telegram', message: 'bad token' },
+      { workspaceCwd: '/work/b', channel: 'telegram', message: 'bad token' },
+      { workspaceCwd: '/work/b', channel: 'feishu', message: 'worker failed' },
+    ]);
+
+    expect(
+      buildBootChannelRestoreFailures(
+        { mode: 'all' },
+        err,
+        claimants,
+        '/work/a',
+      ),
+    ).toEqual([]);
+
+    expect(
+      buildLateChannelRestoreFailures(
+        '/work/b',
+        ['telegram', 'feishu'],
+        ['telegram'],
+        err,
+      ),
+    ).toEqual([
+      { workspaceCwd: '/work/b', channel: 'feishu', message: 'worker failed' },
+    ]);
+  });
+
+  it('skips restore failure recording during shutdown or after operator takeover', () => {
+    const recordRestoreFailures = vi.fn();
+    const clearChannelSelection = vi.fn();
+    const reportFailure = vi.fn();
+    const releaseUnownedLease = vi.fn();
+
+    handleBackgroundChannelStartupFailure({
+      selection: { mode: 'names', names: ['telegram'] },
+      error: new Error('stopped during shutdown'),
+      isDraining: true,
+      isSupersededByOperator: false,
+      managerCreated: false,
+      bootChannelClaimants: new Map(),
+      boundWorkspace: '/work/a',
+      recordRestoreFailures,
+      clearChannelSelection,
+      reportFailure,
+      releaseUnownedLease,
+    });
+    expect(recordRestoreFailures).not.toHaveBeenCalled();
+    expect(reportFailure).not.toHaveBeenCalled();
+    expect(releaseUnownedLease).toHaveBeenCalledTimes(1);
+
+    handleBackgroundChannelStartupFailure({
+      selection: { mode: 'names', names: ['telegram'] },
+      error: Object.assign(new Error('boot failed'), {
+        rollbackError: 'lease release failed',
+      }),
+      isDraining: false,
+      isSupersededByOperator: true,
+      managerCreated: true,
+      bootChannelClaimants: new Map(),
+      boundWorkspace: '/work/a',
+      recordRestoreFailures,
+      clearChannelSelection,
+      reportFailure,
+      releaseUnownedLease,
+    });
+    expect(recordRestoreFailures).not.toHaveBeenCalled();
+    expect(clearChannelSelection).not.toHaveBeenCalled();
+    expect(reportFailure).toHaveBeenCalledTimes(2);
+    expect(releaseUnownedLease).toHaveBeenCalledTimes(1);
+  });
+
+  it('attaches startInitial synchronously when the manager finishes initializing', async () => {
+    let resolveManager!: (manager: ChannelWorkerManager) => void;
+    let resolveInitial!: () => void;
+    const events: string[] = [];
+    const manager = {
+      startInitial: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            events.push('startInitial');
+            resolveInitial = resolve;
+          }),
+      ),
+    } as unknown as ChannelWorkerManager;
+    const onReady = vi.fn();
+    const starter = createBackgroundChannelStarter({
+      getManager: () => undefined,
+      ensureManager: () =>
+        new Promise<ChannelWorkerManager>((resolve) => {
+          resolveManager = resolve;
+        }),
+      getOperatorEpoch: () => 0,
+      isDraining: () => false,
+      bootChannelClaimants: new Map(),
+      boundWorkspace: '/work/a',
+      recordRestoreFailures: vi.fn(),
+      clearChannelSelection: vi.fn(),
+      reportFailure: vi.fn(),
+      releaseUnownedLease: vi.fn(),
+      onReady,
+    });
+
+    starter.launch({ mode: 'names', names: ['telegram'] });
+    expect(starter.activeSelection()).toEqual({
+      mode: 'names',
+      names: ['telegram'],
+    });
+
+    // Simulate ensureChannelWorkerManager attaching pending startup before resolving.
+    starter.attachPending(manager);
+    expect(events).toEqual(['startInitial']);
+    expect(manager.startInitial).toHaveBeenCalledWith(
+      { mode: 'names', names: ['telegram'] },
+      { releaseLeaseOnFailure: true },
+    );
+    resolveManager(manager);
+    await Promise.resolve();
+    expect(starter.activeSelection()).toEqual({
+      mode: 'names',
+      names: ['telegram'],
+    });
+
+    resolveInitial();
+    await starter.waitForSettlement();
+    expect(starter.activeSelection()).toBeUndefined();
+    expect(onReady).toHaveBeenCalledTimes(1);
+  });
+});

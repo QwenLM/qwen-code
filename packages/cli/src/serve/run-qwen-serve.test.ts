@@ -18859,8 +18859,10 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(workerFactory).toHaveBeenCalledOnce();
-      expect(worker.start).toHaveBeenCalledOnce();
+      await vi.waitFor(() => {
+        expect(workerFactory).toHaveBeenCalledOnce();
+        expect(worker.start).toHaveBeenCalledOnce();
+      });
       expect(pidfile.reserveServeServiceInfo).toHaveBeenCalledWith({
         channels: ['telegram'],
         servePid: process.pid,
@@ -18941,7 +18943,9 @@ describe('runQwenServe channel worker supervisor', () => {
     );
     try {
       await handle.runtimeReady;
-      expect(workerFactory).toHaveBeenCalledOnce();
+      await vi.waitFor(() => {
+        expect(workerFactory).toHaveBeenCalledOnce();
+      });
       expect(workerFactory).toHaveBeenCalledWith(
         expect.objectContaining({
           workspace: primary,
@@ -19044,7 +19048,9 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(factory).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => {
+        expect(factory).toHaveBeenCalledTimes(2);
+      });
       expect(factory).toHaveBeenCalledWith(
         expect.objectContaining({
           workspace: canonicalizeWorkspace(primary),
@@ -19123,7 +19129,9 @@ describe('runQwenServe channel worker supervisor', () => {
     );
     try {
       await handle.runtimeReady;
-      expect(factory).toHaveBeenCalledOnce();
+      await vi.waitFor(() => {
+        expect(factory).toHaveBeenCalledOnce();
+      });
       expect(factory).toHaveBeenCalledWith(
         expect.objectContaining({
           workspace: primary,
@@ -19190,7 +19198,9 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(factory).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(factory).toHaveBeenCalledTimes(1);
+      });
       expect(factory).toHaveBeenCalledWith(
         expect.objectContaining({
           workspace: canonicalizeWorkspace(primary),
@@ -19265,19 +19275,21 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      const status = (await (
-        await fetch(`${handle.url}/daemon/status`, {
-          headers: { Authorization: 'Bearer secret' },
-        })
-      ).json()) as { issues: Array<{ code: string; message: string }> };
-      expect(
-        status.issues
-          .filter((issue) => issue.code === 'channel_restore_failed')
-          .map((issue) => issue.message),
-      ).toEqual([
-        `serve.channels for workspace ${canonicalizeWorkspace(primary)} were not restored: telegram (telegram gateway is down).`,
-        `serve.channels for workspace ${canonicalizeWorkspace(other)} were not restored: telegram (telegram gateway is down).`,
-      ]);
+      await vi.waitFor(async () => {
+        const status = (await (
+          await fetch(`${handle.url}/daemon/status`, {
+            headers: { Authorization: 'Bearer secret' },
+          })
+        ).json()) as { issues: Array<{ code: string; message: string }> };
+        expect(
+          status.issues
+            .filter((issue) => issue.code === 'channel_restore_failed')
+            .map((issue) => issue.message),
+        ).toEqual([
+          `serve.channels for workspace ${canonicalizeWorkspace(primary)} were not restored: telegram (telegram gateway is down).`,
+          `serve.channels for workspace ${canonicalizeWorkspace(other)} were not restored: telegram (telegram gateway is down).`,
+        ]);
+      });
     } finally {
       await handle.close();
     }
@@ -19585,7 +19597,9 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(factory).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(factory).toHaveBeenCalledTimes(1);
+      });
       expect(factory).toHaveBeenCalledWith(
         expect.objectContaining({
           workspace: canonicalizeWorkspace(secondary),
@@ -19645,7 +19659,9 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(factory).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(factory).toHaveBeenCalledTimes(1);
+      });
 
       const stop = await fetch(`${handle.url}/workspace/channel`, {
         method: 'DELETE',
@@ -19719,7 +19735,9 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(factory).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(factory).toHaveBeenCalledTimes(1);
+      });
       expect(factory).toHaveBeenCalledWith(
         expect.objectContaining({
           workspace: canonicalizeWorkspace(secondary),
@@ -20377,18 +20395,20 @@ describe('runQwenServe channel worker supervisor', () => {
       // The settings-derived branch keeps the daemon serving without the
       // channels it was configured to host — the shape a single-workspace
       // daemon fails in, and the one the log alone used to carry.
-      const status = (await (
-        await fetch(`${handle.url}/daemon/status`, { headers })
-      ).json()) as { issues: Array<{ code: string; message: string }> };
-      expect(
-        status.issues.filter(
-          (issue) => issue.code === 'channel_restore_failed',
-        ),
-      ).toEqual([
-        expect.objectContaining({
-          message: `serve.channels for workspace ${canonicalizeWorkspace(tmpDir)} were not restored: telegram (telegram adapter rejected connect: token expired).`,
-        }),
-      ]);
+      await vi.waitFor(async () => {
+        const status = (await (
+          await fetch(`${handle.url}/daemon/status`, { headers })
+        ).json()) as { issues: Array<{ code: string; message: string }> };
+        expect(
+          status.issues.filter(
+            (issue) => issue.code === 'channel_restore_failed',
+          ),
+        ).toEqual([
+          expect.objectContaining({
+            message: `serve.channels for workspace ${canonicalizeWorkspace(tmpDir!)} were not restored: telegram (telegram adapter rejected connect: token expired).`,
+          }),
+        ]);
+      });
       const channels = (await (
         await fetch(`${handle.url}/workspace/channels`, { headers })
       ).json()) as {
@@ -20880,12 +20900,14 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(factory).toHaveBeenCalledWith(
-        expect.objectContaining({
-          workspace: canonicalizeWorkspace(hosting),
-          selection: { mode: 'names', names: ['shared'] },
-        }),
-      );
+      await vi.waitFor(() => {
+        expect(factory).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workspace: canonicalizeWorkspace(hosting),
+            selection: { mode: 'names', names: ['shared'] },
+          }),
+        );
+      });
 
       const added = await fetch(`${handle.url}/workspaces`, {
         method: 'POST',
@@ -21180,11 +21202,13 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      expect(workerFactory).toHaveBeenCalledWith(
-        expect.objectContaining({
-          selection: { mode: 'names', names: ['telegram'] },
-        }),
-      );
+      await vi.waitFor(() => {
+        expect(workerFactory).toHaveBeenCalledWith(
+          expect.objectContaining({
+            selection: { mode: 'names', names: ['telegram'] },
+          }),
+        );
+      });
       const written = stderr.mock.calls
         .map(([chunk]) => String(chunk))
         .join('');
@@ -21334,11 +21358,13 @@ describe('runQwenServe channel worker supervisor', () => {
 
     try {
       await handle.runtimeReady;
-      const written = stderr.mock.calls
-        .map(([chunk]) => String(chunk))
-        .join('');
-      expect(written).toContain('Bearer <redacted>');
-      expect(written).not.toContain(leakedCredential);
+      await vi.waitFor(() => {
+        const written = stderr.mock.calls
+          .map(([chunk]) => String(chunk))
+          .join('');
+        expect(written).toContain('Bearer <redacted>');
+        expect(written).not.toContain(leakedCredential);
+      });
       const logPath = path.join(logBaseDir, 'daemon', 'daemon.log');
       await vi.waitFor(() => {
         const logContent = fs.readFileSync(logPath, 'utf8');
@@ -21440,7 +21466,11 @@ describe('runQwenServe channel worker supervisor', () => {
     try {
       expect((await fetch(`${handle.url}/health`)).status).toBe(200);
       expect(pidfile.reserveServeServiceInfo).toHaveBeenCalledOnce();
-      expect(pidfile.removeServeServiceInfo).toHaveBeenCalledWith(process.pid);
+      await vi.waitFor(() => {
+        expect(pidfile.removeServeServiceInfo).toHaveBeenCalledWith(
+          process.pid,
+        );
+      });
     } finally {
       await handle.close();
     }
@@ -21483,12 +21513,16 @@ describe('runQwenServe channel worker supervisor', () => {
       await expect(handle.runtimeReady).resolves.toBeUndefined();
       expect(handle.server.listening).toBe(true);
       expect((await fetch(`${handle.url}/health`)).status).toBe(200);
-      expect(pidfile.removeServeServiceInfo).toHaveBeenCalledOnce();
-      const written = stderr.mock.calls
-        .map(([chunk]) => String(chunk))
-        .join('');
-      expect(written).toContain('manager construction sentinel');
-      expect(written).toContain('Failed to release the channel service lease');
+      await vi.waitFor(() => {
+        expect(pidfile.removeServeServiceInfo).toHaveBeenCalledOnce();
+        const written = stderr.mock.calls
+          .map(([chunk]) => String(chunk))
+          .join('');
+        expect(written).toContain('manager construction sentinel');
+        expect(written).toContain(
+          'Failed to release the channel service lease',
+        );
+      });
     } finally {
       await handle.close();
     }
@@ -21528,12 +21562,14 @@ describe('runQwenServe channel worker supervisor', () => {
       await expect(handle.runtimeReady).resolves.toBeUndefined();
       expect(handle.server.listening).toBe(true);
       expect((await fetch(`${handle.url}/health`)).status).toBe(200);
+      await vi.waitFor(() => {
+        const written = stderr.mock.calls
+          .map(([chunk]) => String(chunk))
+          .join('');
+        expect(written).toContain('worker start failed');
+        expect(written).toContain('worker stop failed');
+      });
       expect(pidfile.removeServeServiceInfo).not.toHaveBeenCalled();
-      const written = stderr.mock.calls
-        .map(([chunk]) => String(chunk))
-        .join('');
-      expect(written).toContain('worker start failed');
-      expect(written).toContain('worker stop failed');
     } finally {
       worker.stop.mockResolvedValue(undefined);
       await handle.close();
@@ -24014,87 +24050,553 @@ describe('runQwenServe channel worker supervisor', () => {
     }
   });
 
-  it.each(['explicit', 'configured'])(
-    'cleans up %s channels after the runtime startup deadline',
-    async (source) => {
-      tmpDir = fs.realpathSync(
-        fs.mkdtempSync(path.join(os.tmpdir(), 'qws-channel-worker-timeout-')),
-      );
-      let releaseStart!: () => void;
-      const worker = makeWorker({
+  it('cleans up explicit channels after the runtime startup deadline', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-channel-worker-timeout-')),
+    );
+    let releaseStart!: () => void;
+    const worker = makeWorker({
+      enabled: true,
+      state: 'running',
+      pid: 1234,
+      channels: ['telegram'],
+    });
+    const pidfile = makePidfileDeps();
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: tmpDir,
+        serveWebShell: false,
+        channelSelection: {
+          mode: 'names' as const,
+          names: ['telegram'],
+        },
+      },
+      {
+        bridge: makeFakeBridge(),
+        bootSettings: { serve: { channels: ['telegram'] } },
+        channelWorkerSupervisorFactory: vi.fn((opts) => {
+          worker.start.mockImplementation(
+            () =>
+              new Promise<void>((resolve) => {
+                releaseStart = () => {
+                  opts.onReady?.(worker.snapshot());
+                  resolve();
+                };
+              }),
+          );
+          return worker;
+        }),
+        channelServicePidfile: pidfile,
+        resolveOnListen: true,
+        runtimeStartupTimeoutMs: 1,
+      },
+    );
+
+    try {
+      await expect(
+        Promise.race([
+          handle.runtimeReady,
+          new Promise((_, reject) =>
+            setTimeout(
+              () => reject(new Error('runtimeReady did not settle')),
+              1000,
+            ),
+          ),
+        ]),
+      ).rejects.toThrow('Daemon runtime startup timed out after 1ms.');
+      await vi.waitFor(() => {
+        expect(handle.server.listening).toBe(false);
+      });
+      releaseStart();
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.waitFor(() => {
+        expect(worker.stop).toHaveBeenCalled();
+        expect(pidfile.removeServeServiceInfo).toHaveBeenCalledWith(
+          process.pid,
+        );
+      });
+      expect(pidfile.writeServeServiceInfo).not.toHaveBeenCalled();
+    } finally {
+      releaseStart?.();
+      await handle.close();
+    }
+  });
+
+  it('decouples configured serve.channels connect from runtimeReady and exposes starting -> running', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-channel-decouple-ready-')),
+    );
+    fs.mkdirSync(path.join(tmpDir, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, '.qwen', 'settings.json'),
+      JSON.stringify({
+        channels: { telegram: { type: 'telegram' } },
+        serve: { channels: ['telegram'] },
+      }),
+    );
+    let releaseStart!: () => void;
+    let currentState: ChannelWorkerSnapshot['state'] = 'starting';
+    const worker = makeWorker({
+      enabled: true,
+      state: 'starting',
+      pid: 4321,
+      channels: ['telegram'],
+      requestedChannels: ['telegram'],
+    });
+    worker.snapshot.mockImplementation(() => ({
+      enabled: true,
+      state: currentState,
+      pid: 4321,
+      channels: ['telegram'],
+      requestedChannels: ['telegram'],
+      ...(currentState === 'running'
+        ? { adapters: [{ name: 'telegram', state: 'connected' as const }] }
+        : {}),
+    }));
+    const pidfile = makePidfileDeps();
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: tmpDir,
+        token: 'secret',
+        serveWebShell: false,
+      },
+      {
+        bridge: makeFakeBridge(),
+        channelWorkerSupervisorFactory: vi.fn((opts) => {
+          worker.start.mockImplementation(
+            () =>
+              new Promise<void>((resolve) => {
+                releaseStart = () => {
+                  currentState = 'running';
+                  opts.onReady?.(worker.snapshot());
+                  resolve();
+                };
+              }),
+          );
+          return worker;
+        }),
+        channelServicePidfile: pidfile,
+        resolveOnListen: true,
+        runtimeStartupTimeoutMs: 50,
+      },
+    );
+    const headers = { Authorization: 'Bearer secret' };
+
+    try {
+      // runtimeReady settles immediately without waiting for channel connect,
+      // and stays healthy past runtimeStartupTimeoutMs.
+      await handle.runtimeReady;
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(handle.server.listening).toBe(true);
+
+      const startingStatus = (await (
+        await fetch(`${handle.url}/daemon/status`, { headers })
+      ).json()) as {
+        status: string;
+        issues: Array<{ code: string }>;
+        runtime: { channelWorker: ChannelWorkerSnapshot };
+      };
+      expect(
+        startingStatus.issues.some((i) => i.code === 'daemon_runtime_starting'),
+      ).toBe(false);
+      expect(startingStatus.runtime.channelWorker).toMatchObject({
         enabled: true,
-        state: 'running',
-        pid: 1234,
+        state: 'starting',
         channels: ['telegram'],
       });
-      const pidfile = makePidfileDeps();
-      const handle = await runQwenServe(
-        {
-          port: 0,
-          hostname: '127.0.0.1',
-          mode: 'http-bridge',
-          workspace: tmpDir,
-          serveWebShell: false,
-          ...(source === 'explicit'
-            ? {
-                channelSelection: {
-                  mode: 'names' as const,
-                  names: ['telegram'],
-                },
-              }
-            : {}),
+
+      await vi.waitFor(() => expect(worker.start).toHaveBeenCalledOnce());
+      releaseStart();
+
+      await vi.waitFor(async () => {
+        const readyStatus = (await (
+          await fetch(`${handle.url}/daemon/status`, { headers })
+        ).json()) as {
+          runtime: { channelWorker: ChannelWorkerSnapshot };
+        };
+        expect(readyStatus.runtime.channelWorker).toMatchObject({
+          enabled: true,
+          state: 'running',
+          pid: 4321,
+          channels: ['telegram'],
+        });
+      });
+      expect(pidfile.writeServeServiceInfo).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channels: ['telegram'],
+          servePid: process.pid,
+          workerPid: 4321,
+        }),
+      );
+    } finally {
+      releaseStart?.();
+      await handle.close();
+    }
+  });
+
+  it('closes promptly without leaking lease or recording restore failure while configured channels are connecting', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-channel-decouple-close-')),
+    );
+    fs.mkdirSync(path.join(tmpDir, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, '.qwen', 'settings.json'),
+      JSON.stringify({
+        channels: { telegram: { type: 'telegram' } },
+        serve: { channels: ['telegram'] },
+      }),
+    );
+    let rejectStart!: (err: Error) => void;
+    const worker = makeWorker({
+      enabled: true,
+      state: 'starting',
+      pid: 5678,
+      channels: ['telegram'],
+    });
+    worker.start.mockImplementation(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectStart = reject;
+        }),
+    );
+    worker.stop.mockImplementation(async () => {
+      rejectStart?.(new Error('Channel worker stopped during startup.'));
+    });
+    const pidfile = makePidfileDeps();
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: tmpDir,
+        serveWebShell: false,
+      },
+      {
+        bridge: makeFakeBridge(),
+        channelWorkerSupervisorFactory: vi.fn(() => worker),
+        channelServicePidfile: pidfile,
+        resolveOnListen: true,
+      },
+    );
+
+    await handle.runtimeReady;
+    await vi.waitFor(() => expect(worker.start).toHaveBeenCalledOnce());
+
+    const closeStart = performance.now();
+    await handle.close();
+    expect(performance.now() - closeStart).toBeLessThan(2000);
+    expect(worker.stop).toHaveBeenCalled();
+    expect(pidfile.removeServeServiceInfo).toHaveBeenCalledWith(process.pid);
+    const written = stderr.mock.calls.map(([chunk]) => String(chunk)).join('');
+    expect(written).not.toContain('configured serve.channels failed to start');
+  });
+
+  it('terminates a real spawned channel worker child process without orphans on immediate close', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-channel-decouple-realproc-')),
+    );
+    fs.mkdirSync(path.join(tmpDir, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, '.qwen', 'settings.json'),
+      JSON.stringify({
+        channels: { telegram: { type: 'telegram' } },
+        serve: { channels: ['telegram'] },
+      }),
+    );
+    const fakeEntry = path.join(tmpDir, 'slow-worker.mjs');
+    // Stays alive without sending IPC `ready` until SIGTERM arrives.
+    fs.writeFileSync(
+      fakeEntry,
+      [
+        "process.on('SIGTERM', () => process.exit(0));",
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+    );
+    const pidfile = makePidfileDeps();
+    let spawnedPid: number | undefined;
+    const { createChannelWorkerSupervisor } = await import(
+      './channel-worker-supervisor.js'
+    );
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: tmpDir,
+        serveWebShell: false,
+      },
+      {
+        bridge: makeFakeBridge(),
+        channelWorkerSupervisorFactory: (workerOpts) => {
+          const supervisor = createChannelWorkerSupervisor({
+            ...workerOpts,
+            cliEntryPath: fakeEntry,
+            startupTimeoutMs: 30_000,
+          });
+          const origStart = supervisor.start.bind(supervisor);
+          return {
+            ...supervisor,
+            start: async () => {
+              const p = origStart();
+              spawnedPid = supervisor.snapshot().pid;
+              return p;
+            },
+          };
         },
-        {
-          bridge: makeFakeBridge(),
-          bootSettings: { serve: { channels: ['telegram'] } },
-          channelWorkerSupervisorFactory: vi.fn((opts) => {
-            worker.start.mockImplementation(
+        channelServicePidfile: pidfile,
+        resolveOnListen: true,
+      },
+    );
+
+    try {
+      await handle.runtimeReady;
+      await vi.waitFor(() => {
+        expect(spawnedPid).toBeTypeOf('number');
+      });
+      // Confirm the child process is actually alive before closing.
+      expect(() => process.kill(spawnedPid!, 0)).not.toThrow();
+
+      await handle.close();
+
+      expect(pidfile.removeServeServiceInfo).toHaveBeenCalledWith(process.pid);
+      // Confirm the real child process exited (no orphan process).
+      let alive = true;
+      try {
+        process.kill(spawnedPid!, 0);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ESRCH') alive = false;
+      }
+      expect(alive).toBe(false);
+    } finally {
+      if (spawnedPid) {
+        try {
+          process.kill(spawnedPid, 'SIGKILL');
+        } catch {
+          // already dead
+        }
+      }
+    }
+  });
+
+  it('serializes concurrent PUT /workspace/channel behind failing background serve.channels without clobbering the new selection', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-channel-decouple-race-')),
+    );
+    fs.mkdirSync(path.join(tmpDir, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, '.qwen', 'settings.json'),
+      JSON.stringify({
+        channels: {
+          telegram: { type: 'telegram' },
+          feishu: { type: 'feishu' },
+        },
+        serve: { channels: ['telegram'] },
+      }),
+    );
+    let failInitial!: (err: Error) => void;
+    const initialWorker = makeWorker({
+      enabled: true,
+      state: 'starting',
+      channels: ['telegram'],
+    });
+    initialWorker.start.mockImplementation(
+      () =>
+        new Promise<void>((_, reject) => {
+          failInitial = reject;
+        }),
+    );
+    const replacementWorker = makeWorker({
+      enabled: true,
+      state: 'running',
+      pid: 9876,
+      channels: ['feishu'],
+      requestedChannels: ['feishu'],
+      adapters: [{ name: 'feishu', state: 'connected' }],
+    });
+    const factory = vi.fn((opts: CreateChannelWorkerSupervisorOptions) => {
+      if (
+        opts.selection.mode === 'names' &&
+        opts.selection.names.includes('telegram')
+      ) {
+        return initialWorker;
+      }
+      replacementWorker.start.mockImplementation(async () => {
+        opts.onReady?.(replacementWorker.snapshot());
+      });
+      return replacementWorker;
+    });
+    const pidfile = makePidfileDeps();
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: tmpDir,
+        token: 'secret',
+        serveWebShell: false,
+      },
+      {
+        bridge: makeFakeBridge(),
+        channelWorkerSupervisorFactory: factory,
+        channelServicePidfile: pidfile,
+        resolveOnListen: true,
+      },
+    );
+    const headers = {
+      Authorization: 'Bearer secret',
+      'Content-Type': 'application/json',
+    };
+
+    try {
+      await handle.runtimeReady;
+      await vi.waitFor(() =>
+        expect(initialWorker.start).toHaveBeenCalledOnce(),
+      );
+
+      const putPromise = fetch(`${handle.url}/workspace/channel`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          selection: { mode: 'names', names: ['feishu'] },
+        }),
+      });
+      // Give PUT a tick to enter the control lane behind startInitial.
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      failInitial(new Error('telegram connect failed'));
+
+      const putRes = await putPromise;
+      expect(putRes.status).toBe(201);
+      expect(replacementWorker.start).toHaveBeenCalledOnce();
+      expect(replacementWorker.stop).not.toHaveBeenCalled();
+
+      const status = (await (
+        await fetch(`${handle.url}/daemon/status`, { headers })
+      ).json()) as {
+        issues: Array<{ code: string }>;
+        runtime: { channelWorker: ChannelWorkerSnapshot };
+      };
+      expect(status.runtime.channelWorker).toMatchObject({
+        enabled: true,
+        state: 'running',
+        channels: ['feishu'],
+      });
+      expect(
+        status.issues.filter((i) => i.code === 'channel_restore_failed'),
+      ).toEqual([]);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('serializes DELETE and reload behind in-flight background serve.channels startup', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-channel-decouple-ctrl-')),
+    );
+    fs.mkdirSync(path.join(tmpDir, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, '.qwen', 'settings.json'),
+      JSON.stringify({
+        channels: { telegram: { type: 'telegram' } },
+        serve: { channels: ['telegram'] },
+      }),
+    );
+    let releaseStart!: () => void;
+    const worker = makeWorker({
+      enabled: true,
+      state: 'running',
+      pid: 7777,
+      channels: ['telegram'],
+      requestedChannels: ['telegram'],
+    });
+    const events: string[] = [];
+    worker.stop.mockImplementation(async () => {
+      events.push('stop');
+    });
+    const pidfile = makePidfileDeps();
+    let launchCount = 0;
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: tmpDir,
+        token: 'secret',
+        serveWebShell: false,
+      },
+      {
+        bridge: makeFakeBridge(),
+        channelWorkerSupervisorFactory: vi.fn((opts) => {
+          launchCount += 1;
+          if (launchCount === 1) {
+            worker.start.mockImplementationOnce(
               () =>
                 new Promise<void>((resolve) => {
+                  events.push('start-begin');
                   releaseStart = () => {
+                    events.push('start-end');
                     opts.onReady?.(worker.snapshot());
                     resolve();
                   };
                 }),
             );
-            return worker;
-          }),
-          channelServicePidfile: pidfile,
-          resolveOnListen: true,
-          runtimeStartupTimeoutMs: 1,
-        },
-      );
+          } else {
+            worker.start.mockImplementationOnce(async () => {
+              events.push('reload-start');
+              opts.onReady?.(worker.snapshot());
+            });
+          }
+          return worker;
+        }),
+        channelServicePidfile: pidfile,
+        resolveOnListen: true,
+      },
+    );
+    const headers = { Authorization: 'Bearer secret' };
 
-      try {
-        await expect(
-          Promise.race([
-            handle.runtimeReady,
-            new Promise((_, reject) =>
-              setTimeout(
-                () => reject(new Error('runtimeReady did not settle')),
-                1000,
-              ),
-            ),
-          ]),
-        ).rejects.toThrow('Daemon runtime startup timed out after 1ms.');
-        await vi.waitFor(() => {
-          expect(handle.server.listening).toBe(false);
-        });
-        releaseStart();
-        await new Promise((resolve) => setImmediate(resolve));
-        await vi.waitFor(() => {
-          expect(worker.stop).toHaveBeenCalled();
-          expect(pidfile.removeServeServiceInfo).toHaveBeenCalledWith(
-            process.pid,
-          );
-        });
-        expect(pidfile.writeServeServiceInfo).not.toHaveBeenCalled();
-      } finally {
-        releaseStart?.();
-        await handle.close();
-      }
-    },
-  );
+    try {
+      await handle.runtimeReady;
+      await vi.waitFor(() => expect(worker.start).toHaveBeenCalledOnce());
+
+      const reloadPromise = fetch(`${handle.url}/workspace/channel/reload`, {
+        method: 'POST',
+        headers,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const deletePromise = fetch(`${handle.url}/workspace/channel`, {
+        method: 'DELETE',
+        headers,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(events).toEqual(['start-begin']);
+      releaseStart();
+
+      const [reloadRes, deleteRes] = await Promise.all([
+        reloadPromise,
+        deletePromise,
+      ]);
+      expect(reloadRes.status).toBe(200);
+      expect(deleteRes.status).toBe(200);
+      expect(events).toEqual([
+        'start-begin',
+        'start-end',
+        'stop',
+        'reload-start',
+        'stop',
+      ]);
+      expect(pidfile.removeServeServiceInfo).toHaveBeenCalledWith(process.pid);
+    } finally {
+      releaseStart?.();
+      await handle.close();
+    }
+  });
 
   it('reports a warning when the ready channel worker exits', async () => {
     tmpDir = fs.realpathSync(
