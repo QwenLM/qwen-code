@@ -3116,10 +3116,10 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
     expect(retiredNativeScanner).not.toHaveProperty('resolvedPath');
   });
 
+  // The fixture writes a POSIX script, not a Windows .exe.
   it.skipIf(
-    !['x64-linux', 'arm64-linux', 'riscv64-linux', 'arm64-darwin'].includes(
-      `${process.arch}-${process.platform}`,
-    ),
+    process.platform === 'win32' ||
+      !inspectSessionScannerHealth().sessionScanShipped,
   )(
     'raises and clears native_scanner_unavailable when the default native package appears',
     async () => {
