@@ -59,7 +59,12 @@ import {
   isAsyncHookContextPartText,
 } from '@qwen-code/qwen-code-core/hooks/async-hook-context.js';
 import { AsyncHookRegistry } from '@qwen-code/qwen-code-core/hooks/asyncHookRegistry.js';
+import {
+  getHookExecutionToolRegistry,
+  runWithHookExecutionOwner,
+} from '@qwen-code/qwen-code-core/hooks/hook-execution-context.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
+import type { HookExecutionRequest } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 
 import { SettingScope } from '../../config/settings.js';
 import * as settingsModule from '../../config/settings.js';
@@ -539,21 +544,36 @@ describe('Session', () => {
       expect(callTool).not.toHaveBeenCalled();
     });
 
-    it('keeps PreToolUse context out of the App error result', async () => {
-      const { callTool } = installAppTool();
+    it('passes the App tool identity to PreToolUse and keeps context out of the App error', async () => {
+      const { callTool, tool } = installAppTool();
+      const observeTool = vi.fn();
       mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
+      mockConfig.getHookSystem = vi
+        .fn()
+        .mockReturnValue({ runtimeId: 'fixture-hook-runtime' });
       mockConfig.getMessageBus = vi.fn().mockReturnValue({
-        request: vi.fn().mockImplementation(async () => ({
-          success: true,
-          output: {
-            hookSpecificOutput: {
-              hookEventName: 'PreToolUse',
-              permissionDecision: 'deny',
-              permissionDecisionReason: 'blocked by probe',
-              additionalContext: 'APP_HOOK_MARKER',
-            },
-          },
-        })),
+        request: vi
+          .fn()
+          .mockImplementation(async ({ owner }: HookExecutionRequest) => {
+            runWithHookExecutionOwner(owner, () => {
+              const registry = getHookExecutionToolRegistry(mockConfig);
+              observeTool(
+                registry.getPermissionAliases(tool.name),
+                registry.getMcpToolIdentity(tool.name),
+              );
+            });
+            return {
+              success: true,
+              output: {
+                hookSpecificOutput: {
+                  hookEventName: 'PreToolUse',
+                  permissionDecision: 'deny',
+                  permissionDecisionReason: 'blocked by probe',
+                  additionalContext: 'APP_HOOK_MARKER',
+                },
+              },
+            };
+          }),
       });
       mockConfig.getTruncateToolOutputThreshold = vi
         .fn()
@@ -562,6 +582,10 @@ describe('Session', () => {
       expect(await session.callMcpAppTool('mcp-app-hook', request)).toEqual({
         isError: true,
         content: [{ type: 'text', text: 'blocked by probe' }],
+      });
+      expect(observeTool).toHaveBeenCalledWith(tool.permissionAliases, {
+        serverName: tool.serverName,
+        serverToolName: tool.serverToolName,
       });
       expect(callTool).not.toHaveBeenCalled();
       expect(mockChat.sendMessageStream).not.toHaveBeenCalled();

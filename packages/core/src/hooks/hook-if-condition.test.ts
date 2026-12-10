@@ -13,18 +13,19 @@ import {
 import { HookEventName, HookType, type HookConfig } from './types.js';
 
 const root = '/repo';
+const runtime = { getProjectRoot: () => root };
 
 function runs(
   condition: string,
   toolName: string,
   toolInput: Record<string, unknown>,
   eventName: string = HookEventName.PreToolUse,
-): boolean {
+): Promise<boolean> {
   return hookIfMatches(
     condition,
     eventName,
     { cwd: root, tool_name: toolName, tool_input: toolInput },
-    root,
+    runtime,
   );
 }
 
@@ -43,55 +44,81 @@ describe('hookIfMatches', () => {
     ['Bash(rm *)', "bash -c 'rm -rf /tmp/x'", false],
     ['Bash', 'ls', true],
     ['Monitor(tail *)', 'tail -f log', true],
-  ])('%s on %j → %s', (condition, command, expected) => {
+  ])('%s on %j → %s', async (condition, command, expected) => {
     const tool = condition.startsWith('Monitor')
       ? 'monitor'
       : 'run_shell_command';
-    expect(runs(condition, tool, { command })).toBe(expected);
+    expect(await runs(condition, tool, { command })).toBe(expected);
   });
 
-  it('runs on a command substitution only for a shell rule', () => {
-    expect(runs('Edit', 'run_shell_command', { command: 'echo $(x)' })).toBe(
-      false,
-    );
+  it('checks a shell pattern against each complete segment', async () => {
+    const condition = 'Bash(echo *second)';
     expect(
-      runs('Monitor(x *)', 'run_shell_command', { command: 'echo $(x)' }),
+      await runs(condition, 'run_shell_command', {
+        command: 'echo first && printf second',
+      }),
     ).toBe(false);
-    expect(runs('Bash(x *)', 'monitor', { command: 'echo $(x)' })).toBe(true);
+    expect(
+      await runs(condition, 'run_shell_command', {
+        command: 'printf first && echo second',
+      }),
+    ).toBe(true);
   });
 
-  it('matches file tools by path', () => {
-    expect(runs('Edit(*.ts)', 'edit', { file_path: '/repo/a.ts' })).toBe(true);
-    expect(runs('Edit(*.ts)', 'edit', { file_path: '/repo/src/a.ts' })).toBe(
-      false,
-    );
+  it('runs on a command substitution only for a shell rule', async () => {
     expect(
-      runs('Edit(**/*.ts)', 'write_file', { file_path: '/repo/src/a.ts' }),
-    ).toBe(true);
-    expect(runs('Edit(src/**)', 'edit', { file_path: '/repo/src/a.md' })).toBe(
+      await runs('Edit', 'run_shell_command', { command: 'echo $(x)' }),
+    ).toBe(false);
+    expect(
+      await runs('Monitor(x *)', 'run_shell_command', { command: 'echo $(x)' }),
+    ).toBe(false);
+    expect(await runs('Bash(x *)', 'monitor', { command: 'echo $(x)' })).toBe(
       true,
     );
-    expect(runs('Edit(src/**)', 'edit', { file_path: '/repo/lib/a.md' })).toBe(
-      false,
-    );
   });
 
-  it('does not match another tool', () => {
-    expect(runs('Bash(git *)', 'edit', { file_path: '/repo/a.ts' })).toBe(
-      false,
+  it('matches file tools by path', async () => {
+    expect(await runs('Edit(*.ts)', 'edit', { file_path: '/repo/a.ts' })).toBe(
+      true,
     );
-    expect(runs('Edit', 'run_shell_command', { command: 'ls' })).toBe(false);
-  });
-
-  it('matches MCP tools by name', () => {
     expect(
-      runs('mcp__github__create_issue', 'mcp__github__create_issue', {}),
+      await runs('Edit(*.ts)', 'edit', { file_path: '/repo/src/a.ts' }),
+    ).toBe(false);
+    expect(
+      await runs('Edit(**/*.ts)', 'write_file', {
+        file_path: '/repo/src/a.ts',
+      }),
     ).toBe(true);
-    expect(runs('mcp__github__*', 'mcp__github__create_issue', {})).toBe(true);
-    expect(runs('mcp__github__*', 'mcp__jira__create_issue', {})).toBe(false);
+    expect(
+      await runs('Edit(src/**)', 'edit', { file_path: '/repo/src/a.md' }),
+    ).toBe(true);
+    expect(
+      await runs('Edit(src/**)', 'edit', { file_path: '/repo/lib/a.md' }),
+    ).toBe(false);
   });
 
-  it('is evaluated on every tool event', () => {
+  it('does not match another tool', async () => {
+    expect(await runs('Bash(git *)', 'edit', { file_path: '/repo/a.ts' })).toBe(
+      false,
+    );
+    expect(await runs('Edit', 'run_shell_command', { command: 'ls' })).toBe(
+      false,
+    );
+  });
+
+  it('matches MCP tools by name', async () => {
+    expect(
+      await runs('mcp__github__create_issue', 'mcp__github__create_issue', {}),
+    ).toBe(true);
+    expect(await runs('mcp__github__*', 'mcp__github__create_issue', {})).toBe(
+      true,
+    );
+    expect(await runs('mcp__github__*', 'mcp__jira__create_issue', {})).toBe(
+      false,
+    );
+  });
+
+  it('is evaluated on every tool event', async () => {
     for (const eventName of [
       HookEventName.PreToolUse,
       HookEventName.PostToolUse,
@@ -100,7 +127,7 @@ describe('hookIfMatches', () => {
       HookEventName.PermissionDenied,
     ]) {
       expect(
-        runs(
+        await runs(
           'Bash(git *)',
           'run_shell_command',
           { command: 'git push' },
@@ -110,9 +137,9 @@ describe('hookIfMatches', () => {
     }
   });
 
-  it('never matches on other events or without a tool', () => {
+  it('never matches on other events or without a tool', async () => {
     expect(
-      runs(
+      await runs(
         'Bash(git *)',
         'run_shell_command',
         { command: 'git push' },
@@ -120,11 +147,11 @@ describe('hookIfMatches', () => {
       ),
     ).toBe(false);
     expect(
-      hookIfMatches(
+      await hookIfMatches(
         'Bash',
         HookEventName.UserPromptSubmit,
         { cwd: root },
-        root,
+        runtime,
       ),
     ).toBe(false);
   });
@@ -139,21 +166,22 @@ describe('hookRunsForIf', () => {
   const hook = (condition: unknown) =>
     ({ type: HookType.Command, command: 'a.sh', if: condition }) as HookConfig;
   const runsOn = (condition: unknown, eventName: string) =>
-    hookRunsForIf(hook(condition), eventName, input, () => root);
+    hookRunsForIf(hook(condition), eventName, input, runtime);
 
   it('runs a hook without a condition or with an empty one', () => {
     expect(runsOn(undefined, HookEventName.Stop)).toBe(true);
     expect(runsOn('', HookEventName.PreToolUse)).toBe(true);
   });
 
-  it('ignores a condition that is not a rule', () => {
-    expect(runsOn('Bash(rm *', HookEventName.PreToolUse)).toBe(true);
-    expect(runsOn(7, HookEventName.PreToolUse)).toBe(true);
+  it('ignores a condition that is not a rule', async () => {
+    expect(await runsOn('Bash(rm *', HookEventName.PreToolUse)).toBe(true);
+    expect(await runsOn(7, HookEventName.PreToolUse)).toBe(true);
+    expect(await runsOn('(notes.md)', HookEventName.PreToolUse)).toBe(true);
   });
 
-  it('applies a rule on tool events and never runs elsewhere', () => {
-    expect(runsOn('Bash(git *)', HookEventName.PreToolUse)).toBe(true);
-    expect(runsOn('Bash(rm *)', HookEventName.PreToolUse)).toBe(false);
+  it('applies a rule on tool events and never runs elsewhere', async () => {
+    expect(await runsOn('Bash(git *)', HookEventName.PreToolUse)).toBe(true);
+    expect(await runsOn('Bash(rm *)', HookEventName.PreToolUse)).toBe(false);
     expect(runsOn('Bash(git *)', HookEventName.Stop)).toBe(false);
   });
 });
@@ -175,6 +203,7 @@ describe('hookIfProblem', () => {
     ['Bash git'],
     ['Bash(git *))'],
     ['Bash(git *) && Bash(rm *)'],
+    ['(notes.md)'],
   ])('rejects %j as invalid', (condition) => {
     expect(hookIfProblem(condition, HookEventName.PreToolUse)).toBe('invalid');
   });

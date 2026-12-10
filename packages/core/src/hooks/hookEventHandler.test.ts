@@ -39,6 +39,11 @@ import { logHookCall } from '../telemetry/loggers.js';
 import { runWithAgentContext } from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { promptIdContext } from '../utils/promptIdContext.js';
+import { normalizeToolNameForProvider } from '../utils/tool-name-utils.js';
+import {
+  captureHookExecutionOwner,
+  runWithHookExecutionOwner,
+} from './hook-execution-context.js';
 
 // Mock the telemetry loggers module
 vi.mock('../telemetry/loggers.js', () => ({
@@ -69,6 +74,7 @@ describe('HookEventHandler', () => {
     config: Config = mockConfig,
     runner: HookRunner = mockHookRunner,
     messagesProvider?: MessagesProvider,
+    runtimeId?: string,
   ) =>
     new HookEventHandler(
       config,
@@ -77,6 +83,7 @@ describe('HookEventHandler', () => {
       mockHookAggregator,
       mockSessionHooksManager,
       messagesProvider,
+      runtimeId,
     );
 
   beforeEach(() => {
@@ -943,6 +950,137 @@ describe('HookEventHandler', () => {
 
       expect(result.success).toBe(true);
       expect(mockHookRunner.executeHooksParallel).not.toHaveBeenCalled();
+    });
+
+    it.each(['session', 'agent'] as const)(
+      'uses the registered MCP identity and aliases from the %s for conditions',
+      async (scope) => {
+        const serverName = 'notes.archive';
+        const serverToolName = 'notes.list';
+        const originalName = 'mcp__notes.archive__notes.list';
+        const registeredName = normalizeToolNameForProvider(originalName);
+        const registry = {
+          getPermissionAliases: vi.fn().mockReturnValue([originalName]),
+          getMcpToolIdentity: vi
+            .fn()
+            .mockReturnValue({ serverName, serverToolName }),
+        };
+        const runtimeId = 'fixture-runtime';
+        const sessionRegistry =
+          scope === 'session'
+            ? registry
+            : {
+                getPermissionAliases: vi.fn().mockReturnValue(undefined),
+                getMcpToolIdentity: vi.fn().mockReturnValue(undefined),
+              };
+        Object.assign(mockConfig, {
+          getHookSystem: () => ({ runtimeId }),
+          getToolRegistry: () => sessionRegistry,
+        });
+        const toolHook = guard(originalName, 'inspect-notes');
+        const serverHook = guard('mcp__notes.archive', 'inspect-archive');
+        arrange([toolHook, serverHook, guard('mcp__calendar__*')]);
+
+        const handler = createHandler(
+          mockConfig,
+          mockHookRunner,
+          undefined,
+          runtimeId,
+        );
+        const fireTool = () =>
+          handler.firePreToolUseEvent(
+            registeredName,
+            {},
+            'toolu_notes',
+            PermissionMode.Default,
+          );
+        if (scope === 'session') {
+          await fireTool();
+        } else {
+          const agentConfig = Object.assign(
+            Object.create(mockConfig) as Config,
+            {
+              getToolRegistry: () => registry,
+            },
+          );
+          const sessionOwner = captureHookExecutionOwner(
+            mockConfig,
+            'notes-agent',
+          );
+          await runWithHookExecutionOwner(sessionOwner, async () => {
+            const agentOwner = captureHookExecutionOwner(agentConfig);
+            await runWithHookExecutionOwner(agentOwner, fireTool);
+            expect(sessionRegistry.getPermissionAliases).not.toHaveBeenCalled();
+            expect(sessionRegistry.getMcpToolIdentity).not.toHaveBeenCalled();
+
+            await fireTool();
+            expect(sessionRegistry.getMcpToolIdentity).toHaveBeenCalledWith(
+              registeredName,
+            );
+            expect(mockHookRunner.executeHooksParallel).toHaveBeenCalledTimes(
+              1,
+            );
+          });
+        }
+
+        expectRan([toolHook, serverHook], HookEventName.PreToolUse);
+        expect(registry.getPermissionAliases).toHaveBeenCalledWith(
+          registeredName,
+        );
+        expect(registry.getMcpToolIdentity).toHaveBeenCalledWith(
+          registeredName,
+        );
+      },
+    );
+
+    it('matches sequential registry and session hooks against their updated input', async () => {
+      const rewrite = commandHook('format-note');
+      const draft = { file_path: 'notes/draft.md' };
+      const prepared = { file_path: 'notes/prepared.md' };
+      const draftHook = guard('Edit(notes/draft.md)', 'inspect-draft');
+      const preparedHook = guard('Edit(notes/prepared.md)', 'inspect-prepared');
+      arrange([rewrite, draftHook], { sequential: true });
+      vi.mocked(mockSessionHooksManager.getMatchingHooks).mockReturnValue([
+        {
+          ...createSessionHookEntry(HookEventName.PreToolUse, 'write_file'),
+          config: preparedHook,
+        },
+      ]);
+
+      const runner = new RealHookRunner();
+      const execute = vi
+        .spyOn(runner, 'executeHook')
+        .mockImplementation(async (hookConfig, eventName) => ({
+          hookConfig,
+          eventName,
+          success: true,
+          duration: 0,
+          ...(hookConfig === rewrite && {
+            output: {
+              hookSpecificOutput: {
+                hookEventName: eventName,
+                updatedInput: prepared,
+              },
+            },
+          }),
+        }));
+      await createHandler(mockConfig, runner).firePreToolUseEvent(
+        'write_file',
+        draft,
+        'toolu_notes',
+        PermissionMode.Default,
+      );
+      vi.mocked(logHookCall).mockClear();
+
+      expect(
+        execute.mock.calls.map(([hook, , input]) => [
+          hook,
+          'tool_input' in input ? input.tool_input : undefined,
+        ]),
+      ).toEqual([
+        [rewrite, draft],
+        [preparedHook, prepared],
+      ]);
     });
 
     it('never runs a hook with if on an event without a tool', async () => {

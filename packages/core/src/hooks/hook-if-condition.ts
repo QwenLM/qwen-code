@@ -12,6 +12,7 @@ import {
   SHELL_TOOL_NAMES,
   toolMatchesRuleToolName,
 } from '../permissions/rule-parser.js';
+import type { ToolRegistry } from '../tools/tool-registry.js';
 import { HookEventName, type HookConfig } from './types.js';
 
 const IF_EVENTS: ReadonlySet<string> = new Set([
@@ -21,6 +22,16 @@ const IF_EVENTS: ReadonlySet<string> = new Set([
   HookEventName.PermissionRequest,
   HookEventName.PermissionDenied,
 ]);
+
+type HookIfInput = { cwd: string; tool_name?: unknown; tool_input?: unknown };
+
+interface HookIfRuntime {
+  getProjectRoot(): string;
+  getToolRegistry?(): Pick<
+    ToolRegistry,
+    'getPermissionAliases' | 'getMcpToolIdentity'
+  >;
+}
 
 /**
  * Why a hook's `if` keeps it from ever running on `eventName`, or undefined
@@ -47,7 +58,9 @@ export function hookIfProblem(
 // those typos as malformed.
 function isRule(condition: string): boolean {
   const rule = parseRule(condition);
-  if (rule.invalid || /[\s()]/.test(rule.toolName)) return false;
+  if (!rule.toolName || rule.invalid || /[\s()]/.test(rule.toolName)) {
+    return false;
+  }
   let depth = 0;
   for (const char of rule.specifier ?? '') {
     if (char === '(') depth++;
@@ -62,12 +75,12 @@ function isRule(condition: string): boolean {
  * so compound shell commands, heredocs and wrapper commands are read the same
  * way the permission system reads them.
  */
-export function hookIfMatches(
+export async function hookIfMatches(
   condition: string,
   eventName: string,
-  input: { cwd: string; tool_name?: unknown; tool_input?: unknown },
-  projectRoot: string,
-): boolean {
+  input: HookIfInput,
+  runtime: HookIfRuntime,
+): Promise<boolean> {
   if (hookIfProblem(condition, eventName) !== undefined) return false;
   if (typeof input.tool_name !== 'string') return false;
   const toolInput =
@@ -78,39 +91,45 @@ export function hookIfMatches(
     getPermissionsAllow: () => [],
     getPermissionsAsk: () => [],
     getPermissionsDeny: () => [condition],
-    getProjectRoot: () => projectRoot,
+    getProjectRoot: () => runtime.getProjectRoot(),
     getCwd: () => input.cwd,
   });
   matcher.initialize();
+  const registry = input.tool_name.startsWith('mcp__')
+    ? runtime.getToolRegistry?.()
+    : undefined;
   const ctx = buildPermissionCheckContext(
     input.tool_name,
     toolInput,
     input.cwd,
+    registry?.getPermissionAliases(input.tool_name),
+    registry?.getMcpToolIdentity(input.tool_name),
   );
-  if (matcher.findMatchingDenyRule(ctx) !== undefined) return true;
   // Rules do not look inside command substitutions, so a hook that a
   // substitution might concern runs rather than being skipped.
   const rule = parseRule(condition);
-  return (
+  if (
     SHELL_TOOL_NAMES.has(rule.toolName) &&
     toolMatchesRuleToolName(rule.toolName, resolveToolName(input.tool_name)) &&
     /\$\(|`/.test(ctx.command ?? '')
-  );
+  ) {
+    return true;
+  }
+  return (await matcher.evaluate(ctx)) === 'deny';
 }
 
 /** Whether a hook runs for the event input once its `if`, if any, is read. */
 export function hookRunsForIf(
   config: HookConfig,
   eventName: string,
-  input: { cwd: string; tool_name?: unknown; tool_input?: unknown },
-  getProjectRoot: () => string,
-): boolean {
+  input: HookIfInput,
+  runtime: HookIfRuntime,
+): boolean | Promise<boolean> {
   if (!('if' in config) || !config.if) return true;
   const problem = hookIfProblem(config.if, eventName);
   // An `if` that is not a rule is ignored, as it was before `if` existed.
   if (problem === 'invalid') return true;
   return (
-    problem === undefined &&
-    hookIfMatches(config.if, eventName, input, getProjectRoot())
+    problem === undefined && hookIfMatches(config.if, eventName, input, runtime)
   );
 }

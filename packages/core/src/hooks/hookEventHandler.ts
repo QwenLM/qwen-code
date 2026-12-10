@@ -84,6 +84,7 @@ import { approvalModeToPermissionMode } from './permission-mode.js';
 import { randomUUID } from 'node:crypto';
 import {
   assertHookExecutionOwner,
+  getHookExecutionToolRegistry,
   resolveHookExecutionOwner,
 } from './hook-execution-context.js';
 import { promptIdContext } from '../utils/promptIdContext.js';
@@ -1020,23 +1021,11 @@ export class HookEventHandler {
         this.runtimeId,
         this.config.getSessionId(),
       );
-      const runsForIf = (config: HookConfig) =>
-        hookRunsForIf(config, eventName, input, () =>
-          this.config.getProjectRoot(),
-        );
-      const plannedHooks = this.hookPlanner.createExecutionPlan(
+      const plan = this.hookPlanner.createExecutionPlan(
         eventName,
         context,
         owner,
       );
-      const plannedRuns = plannedHooks?.hookConfigs.map(runsForIf);
-      const plan = plannedHooks && {
-        ...plannedHooks,
-        hookConfigs: plannedHooks.hookConfigs.filter((_, i) => plannedRuns![i]),
-        hookSources: plannedHooks.hookSources?.filter(
-          (_, i) => plannedRuns![i],
-        ),
-      };
 
       // Get session hooks and merge with registry hooks
       const sessionId = input.session_id;
@@ -1073,7 +1062,7 @@ export class HookEventHandler {
       }
 
       // Merge hook configs from registry plan and session hooks
-      const registryHookConfigs = plan?.hookConfigs || [];
+      const registryHookConfigs = plan?.hookConfigs ?? [];
       const sessionHookConfigs: HookConfig[] = [];
       const skillFailureModes =
         eventName === HookEventName.TodoCreated &&
@@ -1082,7 +1071,6 @@ export class HookEventHandler {
           : undefined;
       for (const entry of sessionHooks) {
         const { config } = entry;
-        if (!runsForIf(config)) continue;
         if (
           skillFailureModes &&
           entry.skillRoot !== undefined &&
@@ -1106,9 +1094,49 @@ export class HookEventHandler {
         }
         sessionHookConfigs.push(config);
       }
-      const allHookConfigs = [...registryHookConfigs, ...sessionHookConfigs];
+      const sequential =
+        (plan?.sequential ?? false) ||
+        sessionHooks.some((entry) => entry.sequential === true);
+      const candidates = [...registryHookConfigs, ...sessionHookConfigs];
+      const hasIf = candidates.some((config) => 'if' in config && config.if);
+      const checkBeforeStart =
+        hasIf && sequential && eventName === HookEventName.PreToolUse;
+      const conditionRuntime = {
+        getProjectRoot: () => this.config.getProjectRoot(),
+        getToolRegistry: () => getHookExecutionToolRegistry(this.config),
+      };
+      const runsForIf = (config: HookConfig, hookInput: HookInput) =>
+        hookRunsForIf(config, eventName, hookInput, conditionRuntime);
+      const initialMatches: Array<boolean | undefined> = [];
+      const timeoutTracking = registerTimeoutOutput
+        ? this.trackHooksForTimeout(
+            eventName,
+            candidates,
+            signal,
+            registerTimeoutOutput,
+            initialMatches,
+          )
+        : undefined;
+      if (hasIf) {
+        await Promise.all(
+          candidates.map(async (config, index) => {
+            if (
+              !checkBeforeStart ||
+              (timeoutTracking && blocksOnFailure(config, eventName))
+            ) {
+              initialMatches[index] = await runsForIf(config, input);
+            }
+          }),
+        );
+      }
+      const selected = candidates.flatMap((config, index) =>
+        checkBeforeStart || initialMatches[index] !== false
+          ? [{ config, index }]
+          : [],
+      );
+      const allHookConfigs = selected.map(({ config }) => config);
 
-      if (allHookConfigs.length === 0) {
+      if (allHookConfigs.length === 0 || (hasIf && signal?.aborted)) {
         return {
           success: true,
           allOutputs: [],
@@ -1116,20 +1144,6 @@ export class HookEventHandler {
           totalDuration: 0,
         };
       }
-
-      const timeoutTracking = registerTimeoutOutput
-        ? this.trackHooksForTimeout(
-            eventName,
-            allHookConfigs,
-            signal,
-            registerTimeoutOutput,
-          )
-        : undefined;
-
-      // Determine execution strategy: sequential if any hook requires it
-      const sequential =
-        (plan?.sequential ?? false) ||
-        sessionHooks.some((entry) => entry.sequential === true);
 
       // Build function hook context with messages from provider
       const messages = this.messagesProvider?.();
@@ -1156,7 +1170,8 @@ export class HookEventHandler {
         ReturnType<typeof startHookLifecycle>
       >();
       const onHookStart = (config: HookConfig, index: number) => {
-        timeoutTracking?.started.add(index);
+        const candidateIndex = selected[index].index;
+        timeoutTracking?.started.add(candidateIndex);
         const lifecycle = signal?.aborted
           ? undefined
           : startHookLifecycle(
@@ -1165,8 +1180,8 @@ export class HookEventHandler {
               eventName,
               config,
               index,
-              index < registryHookConfigs.length
-                ? (plan?.hookSources?.[index] ?? 'unknown')
+              candidateIndex < registryHookConfigs.length
+                ? (plan?.hookSources?.[candidateIndex] ?? 'unknown')
                 : 'session',
             );
         lifecycles.set(index, lifecycle);
@@ -1195,7 +1210,7 @@ export class HookEventHandler {
         result: HookExecutionResult,
         index: number,
       ) => {
-        timeoutTracking?.completed.set(index, result);
+        timeoutTracking?.completed.set(selected[index].index, result);
         const hookName = this.getHookName(config);
         debugLogger.debug(
           `Hook ${hookName} ended for event ${eventName}: ${result.success ? 'success' : 'failed'}`,
@@ -1240,6 +1255,7 @@ export class HookEventHandler {
             onHookEnd,
             signal,
             functionContext,
+            checkBeforeStart ? runsForIf : undefined,
           )
         : await this.hookRunner.executeHooksParallel(
             allHookConfigs,
@@ -1282,6 +1298,7 @@ export class HookEventHandler {
     configs: HookConfig[],
     signal: AbortSignal | undefined,
     registerTimeoutOutput: RegisterHookTimeoutOutput,
+    initialMatches: ReadonlyArray<boolean | undefined>,
   ) {
     const blockingHooks = configs.flatMap((config, index) =>
       blocksOnFailure(config, eventName) ? [{ config, index }] : [],
@@ -1313,12 +1330,14 @@ export class HookEventHandler {
         if (denied) return output;
       }
 
-      // A running once hook has already claimed its key. Check only queued hooks.
+      // Queued hooks can block the original call that the timeout returns to.
+      // A running once hook has already claimed its key.
       const pending = blockingHooks.find(
         ({ config, index }) =>
           !completed.has(index) &&
           (started.has(index) ||
-            !this.hookRunner.hasExecutedOnce(config, eventName)),
+            (initialMatches[index] !== false &&
+              !this.hookRunner.hasExecutedOnce(config, eventName))),
       );
       if (!pending) return undefined;
       return blockOnFailure({
