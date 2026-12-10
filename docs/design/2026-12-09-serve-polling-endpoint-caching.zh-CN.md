@@ -2,7 +2,7 @@
 
 [English](2026-12-09-serve-polling-endpoint-caching.md) | [简体中文](2026-12-09-serve-polling-endpoint-caching.zh-CN.md)
 
-- **状态：** 已由 [#19609](https://github.com/QwenLM/qwen-code/pull/19609)（`4de99ef4384`）合入 `main`；评审跟进见 [#19670](https://github.com/QwenLM/qwen-code/pull/19670)。独立会话列表切片仍延后。
+- **状态：** 已由 [#19609](https://github.com/QwenLM/qwen-code/pull/19609)（`4de99ef4384`）合入 `main`；评审跟进见 [#19670](https://github.com/QwenLM/qwen-code/pull/19670)。监视缓存的周期对齐与抗无关写入跟进（[#19754](https://github.com/QwenLM/qwen-code/issues/19754)）见下方第 4 节，它取代第 3 节中的 TTL 与目录签名两条。独立会话列表切片仍延后。
 - **日期：** 2026-12-09
 - **跟踪 Issue：** [#19597](https://github.com/QwenLM/qwen-code/issues/19597)
 - **相关路由 / 模块：**
@@ -64,22 +64,37 @@
   - 新增 `readFixMarkerAsync` 与 `runStatusAsync`（服务于 daemon `git: false` 列表路径），在读取时同步记录观测到的文件签名以及动态时间字段所需输入（`every`、`lastCheck`、`fixMarker`）。
   - 严格遵守 `scripts/serve-boundary-allowlist.json`，`serve/` 仅从 `commands/autofix-pr/state.ts` 与 `commands/autofix-pr/status.ts` 导入（不从 `serve/` 直接导入 `fix.ts`）。
 - **指纹校验 clone 监视缓存（`packages/cli/src/serve/routes/autofix-pr-watches.ts`）**：
-  - 按规范化 `commonDir` 索引（LRU 上限 64 个 clone，`AUTOFIX_PR_WATCHES_CACHE_TTL_MS = 10_000`）。
+  - 按规范化 `commonDir` 索引（LRU 上限 64 个 clone，`AUTOFIX_PR_WATCHES_CACHE_TTL_MS = 10_000` —— 已由第 4 节取代）。
   - **失效策略**：
     - 对请求的 `realCwd` 返回缓存命中前，依次校验：
       1. `realCwd` 位于已缓存 `realWorktrees` 之内（保持 clone 成员归属校验）。
       2. `statSigAsync(join(commonDir, 'worktrees'), false)` 未变化（立即捕获 `git worktree add/remove/prune`）。
-      3. 每个已缓存 worktree 的 `statSigAsync(join(wt, '.qwen', 'tmp'), true)` 未变化（有界并发 16；立即捕获任意兄弟 worktree 中监视文件的新增、删除、重命名，含软链 `.qwen/tmp`）。
+      3. 每个已缓存 worktree 的 `statSigAsync(join(wt, '.qwen', 'tmp'), true)` 未变化（有界并发 16；立即捕获任意兄弟 worktree 中监视文件的新增、删除、重命名，含软链 `.qwen/tmp`）—— 已由第 4 节取代，改为比对监视状态文件名而非目录签名。
       4. 每条已发现 watch 的 `statePath`、`gatePath`、`checkedPath`、`fixPath`（`lstat` 不跟随软链）以及 `snapshotPath`、`fixSnapshotPath`、`worktreePath`（跟随 `stat`，与各自读取器语义一致）签名均未变化。
     - 任意一项不匹配或出现非 `ENOENT` 错误时 fail-open 回退全量异步扫描。
     - **写入期 TOCTOU 与跨仓库防护**：在 `cloneWorktreesOf` 前捕获 `worktreesDirSig`、在 `readdir` 前捕获 `tmpDirSigs`、在读取各 watch 文件前捕获其文件签名，且写入缓存前二次核对 `worktrees[0]` 仍解析回同一 `commonDir`，确保并发变更或 `.git` 切换绝不会污染克隆缓存。
     - **命中时动态刷新时间字段**：基于缓存的时间输入按当前 `Date.now()` 重算 `now`、`checkedRecently` 与 `fix.fresh`，无需触碰磁盘。
     - **代际与信任边界**：`listAutofixPrWatches` 在入口、缓存命中返回前以及未命中路径的 `cloneWorktreesOf`/`coalesceCloneScan` 之后执行 `assertGenerationOpen()`；`POST /autofix-pr/watches` 在查缓存前后对每个成员执行工作区有效性（currency）与可信度（trust）校验。
 
+### 4. 监视缓存的周期对齐与抗无关写入（`#19754` 跟进）
+
+第 3 节交付的缓存，稳态 Web Shell 轮询一次也命中不了。两个独立成因，均已在真实共享仓上实测（357 个 worktree，其中 51 个含 `.qwen/tmp`，1 个持有监视状态）：
+
+1. **TTL 短于轮询周期。** `AUTOFIX_PR_WATCHES_CACHE_TTL_MS = 10_000` 在任何签名校验之前先按 `now >= entry.expiresAt` 判断，而 `touchLru` 只重排 LRU、不延长 `expiresAt`。Web Shell 环境轮询为 60 s（`AUTOFIX_PR_WATCHES_BACKGROUND_RELOAD_MS`），PR Watches 页可见时为 15 s（`AUTOFIX_PR_WATCHES_RELOAD_MS`），且都在上一次请求完成后才排下一次。两个间隔都严格大于 10 s，因此两种周期下稳态命中率都是 **0%**，每次轮询都付全量冷扫描（实测 15 s 均值 55.5 ms、60 s 均值 52.1 ms，各拉起一次 `git worktree list`；见下方结果表）。
+2. **目录签名校验并不针对监视文件。** 共享仓的兄弟 worktree 会往自己的 `.qwen/tmp` 写无关临时文件。任何这类写入都会改动该目录 mtime，而第 3 节把它当作监视变更，以整仓重扫回应。已直接复现：往某兄弟的 `.qwen/tmp` 写一个无关文件，下一次轮询就重新拉起 `git worktree list`。
+
+**改动：**
+
+- **TTL 对齐周期。** `AUTOFIX_PR_WATCHES_CACHE_TTL_MS = 300_000` —— 最慢环境周期的 5 倍，使稳态轮询落在窗口内而不是每次都过期。它仍是从写入时刻起算的硬上限（非滑动窗口），也仍然只是兜底：每次命中都会重新校验 clone 成员归属、每个 worktree 的监视状态文件名，以及每个监视文件的 stat 签名。
+- **以监视状态文件名取代目录签名。** `observeTmpWatchNames(tmpPath)` 读一次目录，返回按 `STATE_FILE_RE` 过滤后排序、以 `\0` 连接的文件名；`ENOENT`/`ENOTDIR` 读作无名字，其它错误读作不可观测（`null`）。扫描在 vouch 与读取之前为每个 worktree 捕获这些名字（与原先相同的扫描前 TOCTOU 防护），存为 `tmpWatchNames`，并直接复用它挑出值得读取的兄弟目录——取代原先单独的 `hasWatch` `readdir` 遍。命中时重读名字并比对。无关临时文件不再触发失效；任意兄弟目录中监视状态文件的新增、消失或重命名仍立即失效，软链 `.qwen/tmp` 亦然。不可观测的目录仍然拒绝入缓存。
+- **保持不变。** 单次 `git worktree list`、`vouchedScanRootsAsync`、realpath 扇出、写入侧防护、动态时间重算，以及全部代际/信任校验都按第 3 节保留。它们现在只在真正的成员或监视变更时运行，而不是每次轮询。
+
+**改动后的开销形态。** 稳态轮询是一次缓存命中：无 `git` 子进程、无 vouch、无 realpath 扇出。校验仍是 O(worktree) —— 每个 worktree 一次 `readdir`，对数百个不含 `.qwen/tmp` 的目录以 `ENOENT` 失败——因为监视可能出现在原本没有的兄弟目录里，而只有该目录自身能揭示这一点。不读取该目录就想发现这种情形，等于用即时性保证换延迟，本改动不做这种交换。
+
 ## 约束与风险
 
-- **粗粒度文件系统时间戳**：同一毫秒内同 inode 且同字节长度的原地覆盖由 10 s TTL 上限兜底（与 `git-branches-cache.ts`、`session-list-etag.ts` 一致）。
-- **`git worktree move`**：若仅修改 `.git/worktrees/<name>/gitdir` 而未改变 `.git/worktrees` 目录 mtime，变更由 10 s TTL 上限兜底。
+- **粗粒度文件系统时间戳**：同一毫秒内同 inode 且同字节长度的原地覆盖由 TTL 上限兜底。第 3 节设为 10 s（与 `git-branches-cache.ts`、`session-list-etag.ts` 一致）；第 4 节为覆盖 60 s 轮询周期放宽到 300 s，因此在时间戳粗粒度的文件系统上，这类编辑最长可能 5 分钟不可见，而不是 10 秒。纳秒时间戳的文件系统（ext4、XFS、Btrfs、APFS）实际不受影响，其它所有变更类别仍由下一次轮询的签名校验立即捕获。
+- **`git worktree move`**：若仅修改 `.git/worktrees/<name>/gitdir` 而未改变 `.git/worktrees` 目录 mtime，变更由 TTL 上限兜底。第 4 节的名字校验进一步收窄了它：持有监视的 worktree 被移走后，其旧路径上的监视随之消失，下一次轮询会看到名字集合缩小并重扫。
 - **TS 文件行数棘轮**：`packages/acp-bridge/src/session-control-plane.ts` 上限钉死在 18,364 行；将统计缓存实现独立放在 `packages/acp-bridge/src/session-stats-cache.ts` 将 control-plane 净增控制在 +21 行（18,307 / 18,364）。
 
 ## 验证计划与验收标准
@@ -87,7 +102,7 @@
 1. **单元测试**：
    - `packages/acp-bridge/src/session-stats-cache.test.ts`（含单元测试与真实 `createAcpSessionBridge` 集成用例）：验证 TTL 命中与过期、2 s 后卡死子进程错误暴露、单飞合并、错误不缓存、prompt/旁路请求/rewind 结束时的代际失效（不合入陈旧在途 RPC）、已关闭/退出中会话立即抛 `SessionNotFoundError`。
    - `packages/cli/src/serve/routes/workspace-git-ignored.test.ts`：验证缓存命中零 `execFile`、部分批次命中/未命中、根 `.gitignore` / 嵌套 `.gitignore` / `git add -f`（`<gitDir>/index`）/ `.git/info/exclude` / `.git/info/sparse-checkout` / `core.excludesFile` / `[include]` 目标 / worktree `config.worktree` 的即时失效、`HOME` 环境隔离、中断与截断批次不入缓存、TTL 过期重扫。
-   - `packages/cli/src/serve/routes/autofix-pr-watches.test.ts` 及 `packages/cli/src/commands/autofix-pr/status.test.ts`：验证 `runStatusAsync` 与 `runStatus` 行为一致（含 FIFO/软链拒绝与不可读条目）、daemon 路径零 `fs.*Sync` 调用、连续轮询命中缓存零 `git worktree list` 与零 `vouchedScanRootsAsync`、新建/修改/删除监视文件与 `git worktree add/remove` 及 `worktreePath` 增删时的即时失效、缓存命中时 `now`/`checkedRecently`/`fix.fresh` 动态更新、TTL 过期、以及缓存命中路径上的代际关闭拦截。
+   - `packages/cli/src/serve/routes/autofix-pr-watches.test.ts` 及 `packages/cli/src/commands/autofix-pr/status.test.ts`：验证 `runStatusAsync` 与 `runStatus` 行为一致（含 FIFO/软链拒绝与不可读条目）、daemon 路径零 `fs.*Sync` 调用、连续轮询命中缓存零 `git worktree list` 与零 `vouchedScanRootsAsync`、新建/修改/删除监视文件与 `git worktree add/remove` 及 `worktreePath` 增删时的即时失效、缓存命中时 `now`/`checkedRecently`/`fix.fresh` 动态更新、TTL 过期、以及缓存命中路径上的代际关闭拦截。第 4 节新增：兄弟 worktree `.qwen/tmp` 中的无关临时写入不击穿缓存，而同一目录中监视状态文件的出现与消失仍立即失效；两种 Web Shell 周期（15 s 与 60 s）都由缓存应答，且 TTL 上限仍会强制重扫。
 2. **静态门禁**：
    - `npm run build && npm run typecheck`
    - `node scripts/check-serve-boundary.mjs`
@@ -104,3 +119,19 @@
 | `getGitIgnoredPaths`（9 条真实仓库路径）           |        50.49 ms |           2.54 ms |         19.9x | 结果完全一致（4/4 忽略），热命中零 `git` 子进程 |
 | `listAutofixPrWatches`（337 个活跃 worktree）      |        67.31 ms |           6.48 ms |         10.4x | 结果完全一致（1 条 watch），热命中零 `git`/同步 |
 | `SessionStatsCache`（20 次并发 + 20 次热命中调用） |     预计 40 RPC |             1 RPC |         40.0x | 20 次热命中总耗时 `0.05 ms`                     |
+
+## 第 4 节实测结果（`#19754`，Linux x64，同一共享仓，357 个活跃 worktree）
+
+在真实共享仓上对构建后的路由模块测量：用 `PATH` 垫片统计真实 `git` 子进程数（不使用模块 mock），并在两次调用之间推进 `Date.now` 来模拟各轮询周期，因此 60 s 周期的 12 次轮询无需真等 12 分钟。两臂都在同一 worktree、同一 `origin/main`（`70bd0f9087c`）上构建并前后紧接测量，基线臂通过临时还原改动前的路由源码得到。该 clone 与其它活跃会话共用，绝对耗时随负载波动；命中率与子进程计数是确定性的，也是承重证据。
+
+| 臂     | 周期 |    命中率 | 每 12 次轮询的 `git` 子进程 |     均值 |      p50 |       p95 |
+| ------ | ---: | --------: | --------------------------: | -------: | -------: | --------: |
+| 改动前 | 15 s |        0% |                          12 | 55.48 ms | 55.05 ms |  65.05 ms |
+| 改动后 | 15 s |  **100%** |                       **0** | 10.08 ms |  9.84 ms |  13.72 ms |
+| 改动前 | 60 s |        0% |                          12 | 52.06 ms | 51.75 ms |  55.86 ms |
+| 改动后 | 60 s | **83.3%** |                       **2** | 35.71 ms | 14.64 ms | 178.29 ms |
+
+- 负载较轻时重跑改动后臂：15 s 均值 8.91 ms / p50 7.61 ms，60 s 均值 16.10 ms / p50 7.58 ms，命中率与子进程数不变（100% / 83.3%，0 / 2）。60 s 的 p95 就是每个 TTL 上限周期里仍付冷扫描的那一次轮询；负载高时这一次可能超过改动前臂的 p95——这是保留硬上限而非滑动窗口的真实代价。
+- 抗无关写入的测量方式：在两次轮询之间往某兄弟 worktree 的 `.qwen/tmp` 写一个无关文件，改动前的下一次轮询拉起 `git` 并重扫（64.44 ms）；改动后仍是缓存命中、0 子进程（6.66 ms）。
+- 一致性：各臂都返回同一条 watch 且 `available: true`；`autofix-pr-watches.test.ts` 的 32 条用例全绿，含既有的全部失效、TOCTOU、目录不可观测与代际关闭臂。
+- 变异见证：去掉 `observeTmpWatchNames` 中的 `STATE_FILE_RE` 过滤会让抗无关写入用例失败（`parseWorktreePaths` 实际 2 次、期望 1 次）；把 `AUTOFIX_PR_WATCHES_CACHE_TTL_MS` 还原为 `10_000` 会让周期用例以同样方式失败。两条变异均已还原并复跑全绿。

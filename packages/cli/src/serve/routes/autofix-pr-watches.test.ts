@@ -1599,13 +1599,13 @@ describe('autofix-pr watch routes', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => clock);
 
     // checkedPath was touched almost 2 * every (4 minutes) ago: still recent
-    // at baseMs, stale 5 seconds later (within the 10 s cache TTL).
+    // at baseMs, stale 5 seconds later (within the cache TTL).
     writeFileSync(paths.checkedPath, '');
     const checkedTime = new Date(baseMs - (4 * 60_000 - 2_000));
     utimesSync(paths.checkedPath, checkedTime, checkedTime);
 
     // fixPath was refreshed 88 seconds ago (FIX_FRESH_MS = 90 s): fresh at
-    // baseMs, stale 5 seconds later (still within the 10 s cache TTL).
+    // baseMs, stale 5 seconds later (still within the cache TTL).
     writeFileSync(
       paths.fixPath,
       JSON.stringify({
@@ -1626,7 +1626,7 @@ describe('autofix-pr watch routes', () => {
     expect(first.watches[0]?.checkedRecently).toBe(true);
     expect(first.watches[0]?.fix?.fresh).toBe(true);
 
-    // Advance clock by 5 s (still within 10 s cache TTL -> cache hit, 0 git calls).
+    // Advance clock by 5 s (still within the cache TTL -> cache hit, 0 git calls).
     clock = baseMs + 5_000;
     const second = await listAutofixPrWatches(root);
     expect(parseSpy).toHaveBeenCalledTimes(1);
@@ -1674,6 +1674,78 @@ describe('autofix-pr watch routes', () => {
       git(root, 'worktree', 'remove', '--force', linked);
       rmSync(linked, { recursive: true, force: true });
     }
+  });
+
+  // A shared clone's siblings write unrelated scratch into their own
+  // `.qwen/tmp`. Directory-mtime validation treated every such write as a
+  // watch change and rescanned the whole clone; name validation must not.
+  it('ignores unrelated sibling .qwen/tmp churn but invalidates when watch-state membership changes', async () => {
+    const linked = join(dirname(root), `${basename(root)}-tmp-churn`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const linkedTmp = join(linked, '.qwen', 'tmp');
+    mkdirSync(linkedTmp, { recursive: true });
+    const siblingStatePath = join(linkedTmp, 'autofix-pr-42-state.json');
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      // Unrelated scratch moves the sibling directory's mtime without adding a
+      // watch: the cached listing must survive it.
+      writeFileSync(join(linkedTmp, 'unrelated-scratch.log'), 'noise');
+      const afterChurn = await listAutofixPrWatches(root);
+      expect(afterChurn.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      // A watch state file appearing in that same directory invalidates at once.
+      writeFileSync(
+        siblingStatePath,
+        JSON.stringify(
+          watchState({
+            prNumber: 42,
+            branch: autofixPrPaths(linked, 42).branch,
+            worktreePath: autofixPrPaths(linked, 42).worktreePath,
+          }),
+        ),
+      );
+      const afterWatchAdded = await listAutofixPrWatches(root);
+      expect(afterWatchAdded.watches.map((w) => w.pr)).toEqual([7, 42]);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+
+      // Removing it invalidates again, even though the directory still holds
+      // the unrelated scratch file.
+      rmSync(siblingStatePath);
+      const afterWatchRemoved = await listAutofixPrWatches(root);
+      expect(afterWatchRemoved.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  it('serves both Web Shell poll cadences from cache and still expires at the TTL ceiling', async () => {
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    let clock = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+    await listAutofixPrWatches(root);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+
+    // The active-view (15 s) and ambient (60 s) cadences both schedule the next
+    // poll after the previous one completes, so each interval is at least the
+    // cadence; neither may expire the entry.
+    for (const cadenceMs of [15_000, 60_000]) {
+      clock += cadenceMs;
+      const view = await listAutofixPrWatches(root);
+      expect(view.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+    }
+
+    clock += AUTOFIX_PR_WATCHES_CACHE_TTL_MS;
+    await listAutofixPrWatches(root);
+    expect(parseSpy).toHaveBeenCalledTimes(2);
   });
 
   // Paired arms on one fixture: the cacheable arm is the positive control that

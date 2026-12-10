@@ -2,7 +2,7 @@
 
 [English](2026-12-09-serve-polling-endpoint-caching.md) | [简体中文](2026-12-09-serve-polling-endpoint-caching.zh-CN.md)
 
-- **Status:** Landed in `main` via [#19609](https://github.com/QwenLM/qwen-code/pull/19609) (`4de99ef4384`); review follow-ups in [#19670](https://github.com/QwenLM/qwen-code/pull/19670). The standalone-session listing slice remains deferred.
+- **Status:** Landed in `main` via [#19609](https://github.com/QwenLM/qwen-code/pull/19609) (`4de99ef4384`); review follow-ups in [#19670](https://github.com/QwenLM/qwen-code/pull/19670). The watch-cache cadence and churn-immunity follow-up ([#19754](https://github.com/QwenLM/qwen-code/issues/19754)) is specified in Section 4 below and supersedes the TTL and directory-signature bullets of Section 3. The standalone-session listing slice remains deferred.
 - **Date:** 2026-12-09
 - **Tracking Issue:** [#19597](https://github.com/QwenLM/qwen-code/issues/19597)
 - **Related Routes / Modules:**
@@ -64,22 +64,37 @@ A 40-hour production daemon trace (~710k requests across 23 workspaces, ~6 req/s
   - Add `readFixMarkerAsync` and `runStatusAsync` (for daemon `git: false` watch listing), returning both the `StatusOutcome` and the observed file signatures plus time inputs (`every`, `lastCheck`, `fixMarker`) captured while reading.
   - Keep `serve` imports strictly within `scripts/serve-boundary-allowlist.json` (`commands/autofix-pr/state.ts` and `commands/autofix-pr/status.ts` only; no direct `serve` import of `fix.ts`).
 - **Fingerprint-validated clone cache (`packages/cli/src/serve/routes/autofix-pr-watches.ts`)**:
-  - Keyed by canonical `commonDir` (LRU max 64 clones, `AUTOFIX_PR_WATCHES_CACHE_TTL_MS = 10_000`).
+  - Keyed by canonical `commonDir` (LRU max 64 clones, `AUTOFIX_PR_WATCHES_CACHE_TTL_MS = 10_000` — superseded by Section 4).
   - **Invalidation story**:
     - Before serving a cache hit for a request's `realCwd`, verifies:
       1. `realCwd` is contained within cached `realWorktrees` (preserving clone membership verification).
       2. `statSigAsync(join(commonDir, 'worktrees'), false)` matches (catches `git worktree add/remove/prune` immediately).
-      3. `statSigAsync(join(wt, '.qwen', 'tmp'), true)` matches for every cached worktree (bounded concurrency 16; catches newly created/deleted/renamed watch files in any sibling worktree immediately, including symlinked `.qwen/tmp`).
+      3. `statSigAsync(join(wt, '.qwen', 'tmp'), true)` matches for every cached worktree (bounded concurrency 16; catches newly created/deleted/renamed watch files in any sibling worktree immediately, including symlinked `.qwen/tmp`) — superseded by Section 4, which compares watch-state file names instead of the directory signature.
       4. `statSigAsync` matches for every discovered watch's `statePath`, `gatePath`, `checkedPath`, `fixPath` (non-following `lstat`), and `snapshotPath`, `fixSnapshotPath`, `worktreePath` (following `stat` matching their readers).
     - Any mismatch or non-ENOENT stat error fails open to a full async scan.
     - **TOCTOU & cross-repo guard on write**: Captures `worktreesDirSig` before `cloneWorktreesOf`, `tmpDirSigs` before `readdir`, and watch-file sigs before reading each watch's files, and verifies `worktrees[0]` still resolves to the same `commonDir` before storing so concurrent mutations or `.git` swaps can never poison a clone cache entry.
     - **Dynamic time fields on hit**: Recomputes `now`, `checkedRecently`, and `fix.fresh` against the current `Date.now()` using the cached time inputs without touching disk.
     - **Generation & trust boundaries**: `listAutofixPrWatches` checks `assertGenerationOpen()` at entry, before returning on cache hit, and after `cloneWorktreesOf` and `coalesceCloneScan` on cache miss; `POST /autofix-pr/watches` enforces workspace currency and trust checks on every member before and after cache lookup.
 
+### 4. Watch-Cache Cadence and Churn Immunity (`#19754` follow-up)
+
+Section 3 shipped a cache that a steady Web Shell poll could never hit. Two independent causes, both measured on the real shared clone (357 worktrees, 51 with a `.qwen/tmp`, 1 holding watch state):
+
+1. **TTL below the poll cadence.** `AUTOFIX_PR_WATCHES_CACHE_TTL_MS = 10_000` is checked as `now >= entry.expiresAt` before any signature validation, and `touchLru` reorders the LRU without extending `expiresAt`. The Web Shell polls every 60 s ambient (`AUTOFIX_PR_WATCHES_BACKGROUND_RELOAD_MS`) and every 15 s while the PR Watches page is visible (`AUTOFIX_PR_WATCHES_RELOAD_MS`), scheduling the next poll only after the previous one completes. Both intervals strictly exceed 10 s, so the steady-state hit rate was **0%** at either cadence and every poll paid a full cold scan (measured avg 55.5 ms at 15 s and 52.1 ms at 60 s, one `git worktree list` each; see the results table below).
+2. **Directory-signature validation is not watch-specific.** A shared clone's sibling worktrees write unrelated scratch into their own `.qwen/tmp`. Any such write moves that directory's mtime, which Section 3 treated as a watch change and answered with a whole-clone rescan. Reproduced directly: one unrelated file written into a sibling's `.qwen/tmp` forced a fresh `git worktree list` on the next poll.
+
+**Changes:**
+
+- **TTL aligned to the cadence.** `AUTOFIX_PR_WATCHES_CACHE_TTL_MS = 300_000` — five times the slowest ambient cadence, so a steady poll lands inside the window instead of expiring on every poll. It remains a hard ceiling from store time (not a sliding window) and remains only a backstop: every hit still re-validates clone membership, per-worktree watch-state names, and every watch file's stat signature.
+- **Watch-state names instead of directory signatures.** `observeTmpWatchNames(tmpPath)` reads the directory once and returns its sorted `STATE_FILE_RE` names joined by `\0`; `ENOENT`/`ENOTDIR` reads as no names, and any other error reads as unobservable (`null`). The scan captures these names for every worktree before vouching and reading (the same pre-scan TOCTOU guard as before), stores them as `tmpWatchNames`, and reuses them to pick the siblings worth reading — replacing the separate `hasWatch` `readdir` pass. A hit re-reads the names and compares. Unrelated scratch no longer invalidates; a watch state file appearing, disappearing, or being renamed in any sibling still invalidates immediately, including through a symlinked `.qwen/tmp`. An unobservable directory still refuses to cache the scan.
+- **Unchanged.** The single `git worktree list`, `vouchedScanRootsAsync`, the realpath fan-out, the store-side guards, dynamic time recomputation, and every generation/trust check stay as Section 3 specifies. They now run on a genuine membership or watch change rather than on every poll.
+
+**Cost shape after the change.** A steady poll is a cache hit: no `git` subprocess, no vouching, no realpath fan-out. Validation remains O(worktrees) — one `readdir` per worktree, which fails with `ENOENT` for the hundreds that hold no `.qwen/tmp` — because a watch can appear in a sibling that had none, and only that sibling's own directory reveals it. Detecting that case without reading it would trade the immediacy guarantee for latency, which this change does not do.
+
 ## Constraints and Risks
 
-- **Coarse filesystem timestamp granularity**: Same-millisecond, same-inode, same-byte-length in-place edits rely on the 10 s TTL ceiling (matching `git-branches-cache.ts` and `session-list-etag.ts`).
-- **Unlisted `git worktree move`**: Modifying `.git/worktrees/<name>/gitdir` without changing `.git/worktrees` directory mtime is bounded by the 10 s TTL ceiling.
+- **Coarse filesystem timestamp granularity**: Same-millisecond, same-inode, same-byte-length in-place edits rely on the TTL ceiling. Section 3 set it to 10 s (matching `git-branches-cache.ts` and `session-list-etag.ts`); Section 4 widens it to 300 s to cover the 60 s poll cadence, so on a filesystem with coarse timestamps such an edit can stay invisible for up to 5 minutes instead of 10 seconds. Filesystems with nanosecond timestamps (ext4, XFS, Btrfs, APFS) are unaffected in practice, and every other change class is still caught by signature validation on the very next poll.
+- **Unlisted `git worktree move`**: Modifying `.git/worktrees/<name>/gitdir` without changing `.git/worktrees` directory mtime is bounded by the TTL ceiling. Section 4's name validation narrows this further: a moved worktree that held watches loses them from its old path, so the next poll sees the name set shrink and rescans.
 - **TS file-size ratchet**: `packages/acp-bridge/src/session-control-plane.ts` is pinned at 18,364 lines; keeping the stats cache implementation in `packages/acp-bridge/src/session-stats-cache.ts` keeps control-plane growth minimal (+21 net lines, 18,307 / 18,364).
 
 ## Validation Plan and Acceptance Criteria
@@ -87,7 +102,7 @@ A 40-hour production daemon trace (~710k requests across 23 workspaces, ~6 req/s
 1. **Unit tests**:
    - `packages/acp-bridge/src/session-stats-cache.test.ts` (unit + real `createAcpSessionBridge` integration coverage): TTL hit/expiry, stuck-child error surfacing after 2 s TTL, single-flight coalescing, error non-caching, generation invalidation on prompt/side-request/rewind completion (no stale join), dead/dying session immediate `SessionNotFoundError`.
    - `packages/cli/src/serve/routes/workspace-git-ignored.test.ts`: cache hit avoiding `execFile`, partial-batch hit/miss, immediate invalidation on root `.gitignore`, nested `.gitignore`, `git add -f` (`<gitDir>/index`), `.git/info/exclude`, `.git/info/sparse-checkout`, `core.excludesFile`, `[include]` config target, worktree `config.worktree`, env `HOME` isolation, non-caching of aborted/truncated queries, TTL expiry.
-   - `packages/cli/src/serve/routes/autofix-pr-watches.test.ts` + `packages/cli/src/commands/autofix-pr/status.test.ts`: `runStatusAsync` parity with `runStatus` (including FIFO/symlink rejection and unreadable entries), zero `fs.*Sync` usage in daemon scan path, sequential cache hits with zero extra `git worktree list` / `vouchedScanRootsAsync`, immediate invalidation on new/edited/deleted watch files, `git worktree add/remove`, `worktreePath` creation/removal, dynamic `now`/`checkedRecently`/`fix.fresh` updates on cache hit, TTL expiry, and generation-closure rejection on cache hit.
+   - `packages/cli/src/serve/routes/autofix-pr-watches.test.ts` + `packages/cli/src/commands/autofix-pr/status.test.ts`: `runStatusAsync` parity with `runStatus` (including FIFO/symlink rejection and unreadable entries), zero `fs.*Sync` usage in daemon scan path, sequential cache hits with zero extra `git worktree list` / `vouchedScanRootsAsync`, immediate invalidation on new/edited/deleted watch files, `git worktree add/remove`, `worktreePath` creation/removal, dynamic `now`/`checkedRecently`/`fix.fresh` updates on cache hit, TTL expiry, and generation-closure rejection on cache hit. Section 4 adds: unrelated sibling `.qwen/tmp` scratch writes leave the cache intact while a watch state file appearing in or disappearing from that same directory invalidates immediately, and both Web Shell cadences (15 s and 60 s) are served from cache with the TTL ceiling still forcing a rescan.
 2. **Static gates**:
    - `npm run build && npm run typecheck`
    - `node scripts/check-serve-boundary.mjs`
@@ -104,3 +119,19 @@ A 40-hour production daemon trace (~710k requests across 23 workspaces, ~6 req/s
 | `getGitIgnoredPaths` (9 real repo paths)              |        50.49 ms |       2.54 ms |               19.9x | Exact parity (`4/4` ignored), 0 `git` spawns warm |
 | `listAutofixPrWatches` (337 live worktrees)           |        67.31 ms |       6.48 ms |               10.4x | Exact parity (`1` watch), 0 `git` / 0 sync reads  |
 | `SessionStatsCache` (20 concurrent + 20 warm callers) |     40 RPCs est |         1 RPC |               40.0x | 20 warm hits total `0.05 ms`                      |
+
+## Verified Results for Section 4 (`#19754`, Linux x64, Same Shared Clone, 357 Live Worktrees)
+
+Measured against the built route module on the real shared clone: a `PATH` shim counts actual `git` spawns (no module mocks), and each poll cadence is simulated by advancing `Date.now` between calls, so twelve polls of a 60 s cadence are measured without waiting twelve minutes. Both arms were built in the same worktree at `origin/main` `70bd0f9087c` and measured back to back, the baseline arm by temporarily restoring the pre-change route source. The clone is shared with other active sessions, so absolute latency moves with load; hit rate and spawn counts are deterministic and are the load-bearing evidence.
+
+| Arm    | Cadence |  Hit rate | `git` spawns / 12 polls |      avg |      p50 |       p95 |
+| ------ | ------: | --------: | ----------------------: | -------: | -------: | --------: |
+| Before |    15 s |        0% |                      12 | 55.48 ms | 55.05 ms |  65.05 ms |
+| After  |    15 s |  **100%** |                   **0** | 10.08 ms |  9.84 ms |  13.72 ms |
+| Before |    60 s |        0% |                      12 | 52.06 ms | 51.75 ms |  55.86 ms |
+| After  |    60 s | **83.3%** |                   **2** | 35.71 ms | 14.64 ms | 178.29 ms |
+
+- A repeat of the after arm under lighter load measured 15 s avg 8.91 ms / p50 7.61 ms and 60 s avg 16.10 ms / p50 7.58 ms, with the same 100% / 83.3% hit rates and 0 / 2 spawns. The 60 s p95 is the one poll per TTL ceiling that still pays a cold scan; under load that single scan can exceed the before arm's p95, which is the honest cost of keeping a hard ceiling rather than a sliding window.
+- Churn immunity, measured by writing one unrelated file into a sibling worktree's `.qwen/tmp` between two polls: before, the next poll spawned `git` and rescanned (64.44 ms); after, it stayed a cache hit with 0 spawns (6.66 ms).
+- Parity: every arm returned the same single watch and `available: true`; the 32 tests in `autofix-pr-watches.test.ts` pass, including all pre-existing invalidation, TOCTOU, unobservable-directory, and generation-closure arms.
+- Mutation witnesses: dropping the `STATE_FILE_RE` filter from `observeTmpWatchNames` fails the churn test (`parseWorktreePaths` called 2 times, expected 1); restoring `AUTOFIX_PR_WATCHES_CACHE_TTL_MS = 10_000` fails the cadence test the same way. Both mutations were reverted and the suite re-run green.
