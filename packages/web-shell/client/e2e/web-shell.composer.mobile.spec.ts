@@ -3398,16 +3398,36 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   await expect(modeButton).toContainText('完全访问权限');
   await expect(modelButton).toContainText('qwen3.5-plus · 高');
 
-  // The relocated approval-mode trigger must still be live, not just painted:
-  // an engine-specific dead control would otherwise ship green.
+  // The relocated approval-mode trigger must still be live, not just painted.
+  // Opening/counting/Escape would stay green even if an engine-specific
+  // pointer/blur dismissal swallowed the row tap, so complete a real selection
+  // and assert the trigger label actually flips.
   await modeButton.tap();
   const modePopover = page.locator('[data-web-shell-mode-popover]');
   await expect(modePopover).toBeVisible();
   await expect
     .poll(() => modePopover.locator('button').count())
     .toBeGreaterThan(1);
-  await page.keyboard.press('Escape');
+  const labelBefore = (await modeButton.innerText()).trim();
+  await modePopover
+    .locator('button')
+    .filter({ hasNotText: '完全访问权限' })
+    .first()
+    .tap();
   await expect(modePopover).toHaveCount(0);
+  await expect(modeButton).not.toContainText('完全访问权限');
+  expect((await modeButton.innerText()).trim()).not.toBe(labelBefore);
+  // Restore the fixture's mode so the geometry and screenshot cells below keep
+  // measuring the same shape.
+  await modeButton.tap();
+  await expect(modePopover).toBeVisible();
+  await modePopover
+    .locator('button')
+    .filter({ hasText: '完全访问权限' })
+    .first()
+    .tap();
+  await expect(modePopover).toHaveCount(0);
+  await expect(modeButton).toContainText('完全访问权限');
 
   const measureGeometry = async () => {
     const [rowBox, modeBox, modelBox, addBox, sendBox] = await Promise.all([
@@ -3534,6 +3554,9 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   await expect(page.locator('[data-web-shell-mode-button]')).toBeVisible();
   await expect(page.locator('[data-web-shell-mode-button]')).toBeFocused();
   await expect(page.locator('[data-web-shell-model-button]')).toBeVisible();
+  // Label rendering in the wide tier stays space-dependent (the pre-existing
+  // measurement/hysteresis path): measured at 844x390 the toolbar legitimately
+  // collapses to compact triggers, so only presence and focus are pinned here.
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(controlsRow).toBeVisible();

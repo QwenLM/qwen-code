@@ -57,6 +57,10 @@ While `showMobileControlsRow` is true:
   - `.mobileControlsRow .toolBtnText` uses `display: block; min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap` (overriding the default `inline-flex`, which prevents CSS ellipsis on direct text nodes in WebKit and Chromium), while icon and chevron spans set `flex-shrink: 0`.
   - `.mobileControlsRow + .toolbar` removes the redundant `4px` top padding (`padding-top: 0`), and `.container:has(.mobileControlsRow)` lowers `--chat-editor-attachments-max-height` from `136px` to `96px` (-40 px) so the capped composer with attachments stays within the exact vertical budget above an iOS software keyboard, and floors the strip at `min-height: 56px` so pinning the row can never squeeze the strip below one readable attachment card (which would leave the trailing card's remove button unreachable).
 
+## Measured label boundary
+
+Both labels render in full at 375px and above. Below that the approval-mode label ellipsizes rather than disappearing: measured with an ultra-long model selected, the mode span reads client 68 / scroll 78 at 320px and client 30 / scroll 78 at 240px (78/78 at 375px and 390px). The label node stays present, the chevron stays visible and the row never overflows the page, so the degradation is truncation only — the "both labels readable" goal is met at >= 375px and degrades gracefully below it.
+
 ## Constraints and Risks
 
 - `ChatEditor.tsx` and `App.tsx` are governed by `scripts/ts-file-size-ratchet.json` (`6100` and `31414` lines respectively). Extracting `resolveMobileLayoutTier` and `resolveMobileComposerRows` into `toolbarDropdown.ts` keeps both files under their ceilings.
