@@ -42,13 +42,27 @@ const IDE_SERVER_PORT_ENV_VAR = 'QWEN_CODE_IDE_SERVER_PORT';
 const IDE_WORKSPACE_PATH_ENV_VAR = 'QWEN_CODE_IDE_WORKSPACE_PATH';
 const IDE_DIR = 'ide';
 
+// mkdir's mode applies only to directories it creates, so a pre-existing
+// ~/.qwen/ide keeps whatever mode it was first given. Normalize it
+// best-effort so the lock directory is owner-only on every activation.
+async function ensurePrivateDir(dir: string): Promise<void> {
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') {
+    try {
+      await fs.chmod(dir, 0o700);
+    } catch {
+      // Non-fatal: the lock file itself is still written with 0o600 below.
+    }
+  }
+}
+
 async function getGlobalIdeDir(): Promise<string> {
   // Anchored to the global Qwen dir (not the runtime base dir) so the CLI's
   // discovery path matches: the CLI can resolve runtime dirs from settings,
   // but this extension only sees env vars, so settings-based overrides would
   // silently desync the lock-file location.
   const ideDir = path.join(getGlobalQwenDir(), IDE_DIR);
-  await fs.mkdir(ideDir, { recursive: true, mode: 0o700 });
+  await ensurePrivateDir(ideDir);
   return ideDir;
 }
 
@@ -105,7 +119,7 @@ async function writePortAndWorkspace({
   log(`Writing IDE lock file to: ${lockFile}`);
 
   try {
-    await fs.mkdir(path.dirname(lockFile), { recursive: true, mode: 0o700 });
+    await ensurePrivateDir(path.dirname(lockFile));
     await fs.writeFile(lockFile, content, { mode: 0o600 });
     await fs.chmod(lockFile, 0o600);
   } catch (err) {
