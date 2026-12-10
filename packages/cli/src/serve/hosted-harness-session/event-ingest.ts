@@ -49,7 +49,9 @@ export function startHostedEventIngest(options: {
   const retryCapMs = Math.max(intervalMs, RETRY_CAP_MS);
   let cursor = options.afterSequence;
   let renewAfterMs = DEFAULT_RENEW_AFTER_MS;
-  let lastSentAt = 0;
+  // The dispatcher just granted the lease; wait one renewal interval before
+  // sending an empty heartbeat so it does not race the 202 admission reply.
+  let lastSentAt = Date.now();
   let notReadySince: number | undefined;
   let endRefusedThrough: number | undefined;
   let retryDelayMs = intervalMs;
