@@ -62,8 +62,12 @@ interface CreateServeFeaturesDeps {
   persistentWorkspaceRegistrationAvailable: boolean;
   scratchWorkspaceRegistrationAvailable: () => boolean;
   gitWorkspaceCloneAvailable?: boolean;
-  realtimeVoiceEnabled: () => boolean;
+  realtimeVoiceEnabled?: () => boolean;
   realtimeVoiceWebEnabled?: () => boolean;
+  appLocals?: Record<string, unknown>;
+  liveNativeHostAvailable?: boolean;
+  sessionPrRefreshAvailable?: () => boolean;
+  sessionPrRefreshBootPending?: () => boolean;
   standaloneSessionsAvailable?: () => boolean;
   acpHttpEnabled?: boolean;
   workspaceRuntimeRemovalAvailable?: boolean;
@@ -114,6 +118,10 @@ export function createServeFeatures(
     gitWorkspaceCloneAvailable,
     realtimeVoiceEnabled,
     realtimeVoiceWebEnabled,
+    appLocals,
+    liveNativeHostAvailable,
+    sessionPrRefreshAvailable,
+    sessionPrRefreshBootPending,
     standaloneSessionsAvailable,
     acpHttpEnabled,
     workspaceRuntimeRemovalAvailable,
@@ -198,8 +206,35 @@ export function createServeFeatures(
         localTerminalOpenAvailable,
         workspaceTrustHotReloadAvailable,
         acpHttpEnabled: currentAcpHttpEnabled,
-        realtimeVoiceEnabled: realtimeVoiceEnabled(),
-        realtimeVoiceWebEnabled: realtimeVoiceWebEnabled?.() === true,
+        realtimeVoiceEnabled:
+          realtimeVoiceEnabled !== undefined
+            ? realtimeVoiceEnabled()
+            : liveNativeHostAvailable === true &&
+              appLocals?.['liveVoiceEnabled'] === true,
+        realtimeVoiceWebEnabled:
+          realtimeVoiceWebEnabled !== undefined
+            ? realtimeVoiceWebEnabled() === true
+            : appLocals?.['liveVoiceEnabled'] === true,
+        sessionPrRefreshAvailable:
+          sessionPrRefreshAvailable !== undefined
+            ? sessionPrRefreshAvailable() === true
+            : (() => {
+                const bound = appLocals?.['sessionPrRefreshBound'] as
+                  | (((...args: unknown[]) => unknown) & {
+                      isAvailable?: () => boolean;
+                    })
+                  | undefined;
+                if (bound) {
+                  return bound.isAvailable ? bound.isAvailable() : true;
+                }
+                if (sessionPrRefreshBootPending?.() === true) {
+                  const raw = Number(
+                    process.env['QWEN_SESSION_PR_REFRESH_MINUTES'],
+                  );
+                  return !(Number.isFinite(raw) && raw === 0);
+                }
+                return false;
+              })(),
         standaloneSessionsAvailable: standaloneSessionsAvailable?.() === true,
         clientMcpOverWsEnabled: opts.clientMcpOverWs === true,
         cdpTunnelOverWsEnabled: opts.cdpTunnelOverWs === true,

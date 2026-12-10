@@ -8018,6 +8018,7 @@ async function runQwenServeImpl(
       void import('./server/session-pr-refresh.js')
         .then(async (mod) => {
           if (refreshGeneration !== sessionPrRefreshGeneration) return;
+          app.locals['sessionPrRefreshBootPending'] = true;
           // The module and the channel-config loader are async and loaded
           // once; the deps are rebuilt whenever the hosted channels change.
           // Building them only once would freeze the allowed set before the
@@ -8330,41 +8331,33 @@ async function runQwenServeImpl(
           });
           const handle = sessionPrRefreshTimer;
           stopPrWatchOnShutdown = handle ? () => handle.stopWatch() : undefined;
-          (
-            app.locals as {
-              sessionPrRefreshBound?: (
-                runtime: WorkspaceRuntime,
-                sessionId: string,
-                prNumber: number,
-              ) => Promise<
-                import('./server/session-pr-refresh.js').RefreshBoundSessionPrResult
-              >;
-            }
-          ).sessionPrRefreshBound = handle
-            ? (runtime, sessionId, prNumber) =>
-                handle.refreshNow(runtime, sessionId, prNumber)
-            : undefined;
-          // Design §2: a user's resume delivers the session's pending
-          // transitions now instead of at the next tick. Read the timer at call
-          // time so a re-entry that replaced it is honoured, and never await —
-          // the watch's per-PR lock is not re-entrant.
-          (
-            app.locals as {
-              prWatchDrainNow?: (cwd: string, sessionId?: string) => void;
-            }
-          ).prWatchDrainNow = (workspaceCwd, sessionId) => {
-            void sessionPrRefreshTimer
-              ?.drainNow(workspaceCwd, sessionId)
-              .catch((error: unknown) => {
-                daemonLog.warn(
-                  `PR watch resume drain failed: ${
-                    error instanceof Error ? error.message : String(error)
-                  }`,
-                );
-              });
-          };
+          Object.assign(app.locals, {
+            sessionPrRefreshBootPending: false,
+            sessionPrRefreshBootReady: true,
+            sessionPrRefreshBound: handle
+              ? Object.assign(
+                  (r: WorkspaceRuntime, id: string, n: number) =>
+                    handle.refreshNow(r, id, n),
+                  { isAvailable: () => handle.isRefreshAvailable() },
+                )
+              : undefined,
+            prWatchDrainNow: (workspaceCwd: string, sessionId?: string) => {
+              void sessionPrRefreshTimer
+                ?.drainNow(workspaceCwd, sessionId)
+                .catch((error: unknown) => {
+                  daemonLog.warn(
+                    `PR watch resume drain failed: ${error instanceof Error ? error.message : String(error)}`,
+                  );
+                });
+            },
+          });
         })
         .catch((error) => {
+          Object.assign(app.locals, {
+            sessionPrRefreshBootPending: false,
+            sessionPrRefreshBootReady: true,
+            sessionPrRefreshBound: undefined,
+          });
           // Degrade to "no PR-state sweep" instead of leaking an unhandled
           // rejection: the serve fast path installs no process-level
           // unhandledRejection handler before this runs, and Node's default
@@ -8372,9 +8365,7 @@ async function runQwenServeImpl(
           // upgrade replacing dist/ under the running daemon) would take
           // down every runtime, session, and connection the daemon serves.
           daemonLog.warn(
-            `session-pr-refresh load failed: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
+            `session-pr-refresh load failed: ${error instanceof Error ? error.message : String(error)}`,
           );
         });
     }

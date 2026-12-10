@@ -18,6 +18,7 @@ import {
   fetchGitHubPullRequests,
   isGhRepoUnresolvedMessage,
   readSessionPrsDetailed,
+  sameSessionPrActivity,
   toSessionPrInfo,
   updateSessionPrStates,
   type FetchGitHubPullRequestIssuesResult,
@@ -1692,10 +1693,13 @@ export async function refreshBoundSessionPr(
             samePullRequest(candidate.url, binding.url),
         )
       : undefined;
-  if (
-    updated !== 1 &&
-    !(nextState === 'closed' && pr?.state === 'closed' && !pr.activity)
-  ) {
+  const alreadyCommitted =
+    pr !== undefined &&
+    (nextState === 'open'
+      ? pr.state === 'open' &&
+        sameSessionPrActivity(pr.activity, projection.activity)
+      : pr.state === nextState && !pr.activity);
+  if (updated !== 1 && !alreadyCommitted) {
     return sessionPrRefreshError(
       503,
       'pr_refresh_not_committed',
@@ -1782,6 +1786,7 @@ export function startSessionPrRefreshTimer(deps: {
       stopWatch(): Promise<void>;
       whenIdle(): Promise<void>;
       drainNow(workspaceCwd: string, sessionId?: string): Promise<void>;
+      isRefreshAvailable(): boolean;
       refreshNow(
         runtime: WorkspaceRuntime,
         sessionId: string,
@@ -2231,6 +2236,15 @@ export function startSessionPrRefreshTimer(deps: {
         await terminateAndReapActiveGhSubprocesses();
       })();
       return stopWatchPromise;
+    },
+    isRefreshAvailable(): boolean {
+      return (
+        deps.observationEnabled !== false &&
+        !disposed &&
+        !stopped &&
+        !shutdownController.signal.aborted &&
+        Boolean(deps.getPrWatchDeps?.())
+      );
     },
     async refreshNow(
       runtime: WorkspaceRuntime,

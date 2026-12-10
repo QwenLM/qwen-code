@@ -54,8 +54,6 @@ import {
   readSessionPrs,
   toSessionPrInfo,
   upsertSessionPr,
-  isSessionPrRole,
-  SESSION_PR_URL_MAX_LENGTH,
   type SessionPrRole,
   type SessionSourceInput,
   type ApprovalMode,
@@ -166,7 +164,10 @@ import {
   registerAgentTranscriptRoute,
   serializeWorkspaceTranscriptResponse,
 } from './agent-transcript.js';
-import { hydrateSessionPrsForStatus } from './session-pr-bindings.js';
+import {
+  hydrateSessionPrsForStatus,
+  parseSessionPrBody,
+} from './session-pr-bindings.js';
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
 import {
   refuseStaleWorkspaceGeneration,
@@ -2773,69 +2774,6 @@ export function registerSessionRoutes(
       code: 'invalid_request',
     });
     return undefined;
-  };
-
-  // Mirrors the bridge's displayName control-character rule (ESLint forbids
-  // control-char regexes).
-  const hasControlCharacter = (value: string): boolean =>
-    Array.from(value).some((character) => {
-      const code = character.charCodeAt(0);
-      return code <= 31 || code === 127;
-    });
-
-  // Tri-state: absent → undefined (skip); invalid → null (400 already sent);
-  // valid → the PR binding to apply.
-  const parseSessionPrBody = (
-    req: Request,
-    res: Response,
-  ):
-    | {
-        number: number;
-        url: string;
-        state?: 'open' | 'merged' | 'closed';
-        role?: SessionPrRole | null;
-      }
-    | null
-    | undefined => {
-    const raw: unknown = safeBody(req)['pr'];
-    if (raw === undefined) return undefined;
-    const candidate = raw as Record<string, unknown> | null;
-    const number = candidate?.['number'];
-    const url = candidate?.['url'];
-    const state = candidate?.['state'];
-    const role = candidate?.['role'];
-    if (
-      candidate === null ||
-      typeof candidate !== 'object' ||
-      typeof number !== 'number' ||
-      !Number.isInteger(number) ||
-      number <= 0 ||
-      typeof url !== 'string' ||
-      url.length > SESSION_PR_URL_MAX_LENGTH ||
-      !/^https?:\/\//i.test(url) ||
-      // The url lands in the bridge's stderr audit line — control
-      // characters would let a caller forge log lines.
-      hasControlCharacter(url) ||
-      (state !== undefined &&
-        state !== 'open' &&
-        state !== 'merged' &&
-        state !== 'closed') ||
-      // null is the explicit clear; an omitted role preserves the known one.
-      (role !== undefined && role !== null && !isSessionPrRole(role))
-    ) {
-      res.status(400).json({
-        error: `\`pr\` must be an object with a positive integer \`number\` and an http(s) \`url\` of at most ${SESSION_PR_URL_MAX_LENGTH} characters, without control characters, an optional \`state\` that is one of \`open\`, \`merged\`, or \`closed\`, and an optional \`role\` that is one of \`review\`, \`verify\`, \`fix\`, or null to clear`,
-        code: 'invalid_metadata',
-        field: 'pr',
-      });
-      return null;
-    }
-    return {
-      number,
-      url,
-      ...(state ? { state } : {}),
-      ...(role !== undefined ? { role: role as SessionPrRole | null } : {}),
-    };
   };
 
   const serializeSessionErrors = (

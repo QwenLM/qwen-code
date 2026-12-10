@@ -167,7 +167,7 @@ import {
 import { writeClipboardText } from '../../utils/clipboard';
 import { isDesktopShell } from '../../utils/externalOpen';
 import {
-  createSessionPrRefreshAction,
+  useSessionPrRefreshFactory,
   resolveSessionPrWorkspaceScope,
   type SessionPrWorkspaceScope,
 } from './session-pr-refresh';
@@ -3271,6 +3271,7 @@ export function WebShellSidebar({
         workspaceCatalogAdvertised,
         primaryWorkspaceCwd,
         lockedWorkspaceCwd,
+        allowImplicitPrimaryFallback: true,
       }),
     [
       lockedWorkspaceCwd,
@@ -5131,25 +5132,16 @@ export function WebShellSidebar({
     ],
   );
 
-  const getSessionPrRefreshAction = useCallback(
-    (session: DaemonSessionSummary, options: { standalone?: boolean } = {}) =>
-      createSessionPrRefreshAction(
-        {
-          scope: resolveSessionWorkspaceScope(session),
-          client: workspace.client,
-          workspaceQualifiedRestCoreEnabled,
-          standalone: Boolean(options.standalone),
-          refreshWorkspace: sessionCatalogController.refreshWorkspace,
-        },
-        session.sessionId,
-      ),
-    [
-      resolveSessionWorkspaceScope,
-      sessionCatalogController,
-      workspace.client,
-      workspaceQualifiedRestCoreEnabled,
-    ],
-  );
+  const getSessionPrRefreshAction = useSessionPrRefreshFactory({
+    workspaces,
+    workspaceCatalogAdvertised,
+    primaryWorkspaceCwd,
+    lockedWorkspaceCwd,
+    features:
+      connection.capabilities?.features ?? workspace.capabilities?.features,
+    client: workspace.client,
+    refreshWorkspace: sessionCatalogController.refreshWorkspace,
+  });
 
   const handleDeleteSession = useCallback(
     (session: DaemonSessionSummary) => {

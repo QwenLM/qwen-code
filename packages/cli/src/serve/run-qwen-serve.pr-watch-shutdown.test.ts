@@ -116,6 +116,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
         stopWatch,
         whenIdle,
         drainNow,
+        isRefreshAvailable: vi.fn(() => true),
         refreshNow: vi.fn(),
       });
     vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(
@@ -183,6 +184,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
           stopWatch: vi.fn(async () => {}),
           whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
+          isRefreshAvailable: vi.fn(() => true),
           refreshNow: vi.fn(),
         };
       },
@@ -296,6 +298,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
           stopWatch: vi.fn(async () => {}),
           whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
+          isRefreshAvailable: vi.fn(() => true),
           refreshNow: vi.fn(),
         };
       },
@@ -412,6 +415,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
           stopWatch: vi.fn(async () => {}),
           whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
+          isRefreshAvailable: vi.fn(() => true),
           refreshNow: vi.fn(),
         };
       },
@@ -573,6 +577,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
           stopWatch: vi.fn(async () => {}),
           whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
+          isRefreshAvailable: vi.fn(() => true),
           refreshNow: vi.fn(),
         };
       },
@@ -743,6 +748,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
           stopWatch: vi.fn(async () => {}),
           whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
+          isRefreshAvailable: vi.fn(() => true),
           refreshNow: vi.fn(),
         };
       },
@@ -848,6 +854,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
       stopWatch: vi.fn(async () => {}),
       whenIdle: vi.fn(async () => {}),
       drainNow,
+      isRefreshAvailable: vi.fn(() => true),
       refreshNow,
     });
     let app: { locals: Record<string, unknown> } | undefined;
@@ -968,6 +975,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
           stopWatch: vi.fn(async () => {}),
           whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
+          isRefreshAvailable: vi.fn(() => true),
           refreshNow: vi.fn(),
         };
       },

@@ -82,6 +82,7 @@ import {
 } from './dialogs/BindSessionPrDialog';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import {
+  SESSION_PR_REFRESH_FEATURE,
   createSessionPrRefreshAction,
   resolveSessionPrWorkspaceScope,
 } from './sidebar/session-pr-refresh';
@@ -379,6 +380,10 @@ function SessionOverviewPanelInner({
     false;
   const sessionArchiveEnabled =
     connection.capabilities?.features?.includes('session_archive') ?? false;
+  const sessionPrRefreshEnabled =
+    (
+      connection.capabilities?.features ?? workspace.capabilities?.features
+    )?.includes(SESSION_PR_REFRESH_FEATURE) ?? false;
   const workspaceQualifiedRestCoreEnabled =
     connection.capabilities?.features?.includes(
       'workspace_qualified_rest_core',
@@ -793,7 +798,7 @@ function SessionOverviewPanelInner({
               primaryWorkspaceCwd: primaryCwd,
             }),
             client: workspace.client,
-            workspaceQualifiedRestCoreEnabled,
+            sessionPrRefreshEnabled,
             standalone: isStandaloneCard,
             refreshWorkspace: async (cwd) => {
               sessionCatalogController.refreshWorkspace(cwd);
@@ -817,10 +822,10 @@ function SessionOverviewPanelInner({
       sessionByIdentity,
       sessionCatalogController,
       sessionDetailsOwner,
+      sessionPrRefreshEnabled,
       t,
       workspace.client,
       workspaceCwd,
-      workspaceQualifiedRestCoreEnabled,
     ],
   );
 

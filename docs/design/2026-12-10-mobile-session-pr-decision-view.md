@@ -93,9 +93,9 @@ Add `WorkspaceDaemonClient.refreshSessionPr(sessionId, number)` beside the exist
 
 `SessionDetailsContent` accepts a per-PR refresh callback and refresh state. `SessionDetailsTooltip` and `SessionActionSheet` use the same implementation. The shared refresh-action factory wires this callback into all three Web Shell detail entry points — the sidebar (desktop hover popover and mobile action sheet), the chat pane header tooltip, and the sessions overview details popover — using each host’s selected workspace client and catalog controller:
 
-- call `workspaceByCwd(session.workspaceCwd).refreshSessionPr(...)` only for a trusted workspace-bound session whose daemon advertises `workspace_qualified_rest_core`; standalone rows, untrusted/unregistered workspaces, read-only panes, and older daemons do not receive this action;
+- call `workspaceByCwd(session.workspaceCwd).refreshSessionPr(...)` only for a trusted workspace-bound session whose daemon advertises the dedicated `session_pr_refresh` capability (installed dynamically only when the refresh coordinator is active, independent of `workspace_qualified_rest_core`); standalone rows, untrusted/unregistered workspaces, read-only panes, daemons with PR refresh disabled, and older daemons advertising `workspace_qualified_rest_core` without `session_pr_refresh` do not receive this action;
 - disable the clicked PR’s refresh control while its request is in flight and expose an accessible busy label;
-- reconcile that workspace’s session catalog after success so the shared detail view renders the committed snapshot;
+- apply the committed PR returned by the daemon immediately in the open detail view while also reconciling that workspace’s session catalog (yielding automatically once catalog state catches up or advances), so a slow or failing catalog re-fetch never leaves the open view stuck on the pre-refresh snapshot;
 - keep the sheet/popover open on failure, retain the old snapshot and original timestamp, and surface a concise error through the existing notification pattern.
 
 The browser never receives GitHub credentials and never calls GitHub directly. No automatic retry or background polling is introduced by the button.

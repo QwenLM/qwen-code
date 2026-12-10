@@ -618,6 +618,9 @@ function isPendingRollupEntry(entry: GitHubCheckRollupEntry): boolean {
       (state === undefined || !FAILING_STATUS_CONTEXT_STATES.has(state))
     );
   }
+  if (entry.__typename !== 'CheckRun' && entry.__typename !== undefined) {
+    return false;
+  }
   return checkRunConclusion(entry) === undefined;
 }
 
@@ -1464,6 +1467,9 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
           item !== null &&
           typeof item === 'object' &&
           !Array.isArray(item) &&
+          (item.__typename === undefined ||
+            item.__typename === 'CheckRun' ||
+            item.__typename === 'StatusContext') &&
           isOptionalString((item as GhStatusContext).state) &&
           isOptionalString((item as GhCheckRun).conclusion),
       )

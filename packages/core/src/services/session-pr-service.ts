@@ -1183,7 +1183,7 @@ function sameIssues(
   );
 }
 
-function sameActivity(
+export function sameSessionPrActivity(
   left: SessionPrActivity | undefined,
   right: SessionPrActivity | undefined,
 ): boolean {
@@ -1265,7 +1265,7 @@ export function updateSessionPrStates(
       if (
         state === entry.state &&
         sameIssues(issues, entry.issues) &&
-        sameActivity(activity, entry.activity)
+        sameSessionPrActivity(activity, entry.activity)
       ) {
         return entry;
       }

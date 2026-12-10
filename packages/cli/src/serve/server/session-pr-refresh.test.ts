@@ -10049,6 +10049,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     })!;
     handle.dispose();
     try {
+      expect(handle.isRefreshAvailable()).toBe(false);
       const result = await handle.refreshNow(trustedRuntime, SESSION_A, 42);
       expect(result).toMatchObject({
         kind: 'error',
@@ -10060,6 +10061,73 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     } finally {
       handle.dispose();
       await handle.stopWatch();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('isRefreshAvailable reflects observationEnabled and watch deps availability, and refreshNow accepts an identical-timestamp committed open snapshot as idempotent', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-now-idempotent-open-'),
+    );
+    const fixedNow = () => Date.parse('2026-12-10T10:00:00.000Z');
+    let watchAvailable = false;
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      now: fixedNow,
+      getPrWatchDeps: () =>
+        watchAvailable
+          ? {
+              watchDir,
+              locks: new PathMutexRegistry(),
+              allowedHosts: new Set(['github.com']),
+              viewPullRequest: async () => ({
+                kind: 'ok' as const,
+                view: {
+                  url: 'https://github.com/o/r/pull/42',
+                  title: 'PR 42',
+                  state: 'open' as const,
+                  headSha: 'a'.repeat(40),
+                  checks: 'passing' as const,
+                  failingChecks: [],
+                },
+              }),
+              now: fixedNow,
+            }
+          : undefined,
+    })!;
+    const disabledObs = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: false,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+      }),
+    })!;
+    try {
+      expect(handle.isRefreshAvailable()).toBe(false);
+      expect(disabledObs.isRefreshAvailable()).toBe(false);
+
+      watchAvailable = true;
+      expect(handle.isRefreshAvailable()).toBe(true);
+
+      const first = await handle.refreshNow(trustedRuntime, SESSION_A, 42);
+      expect(first.kind).toBe('ok');
+      // Same frozen timestamp & identical open observation must succeed
+      // idempotently instead of reporting pr_refresh_not_committed.
+      const second = await handle.refreshNow(trustedRuntime, SESSION_A, 42);
+      expect(second).toEqual(first);
+    } finally {
+      handle.dispose();
+      disabledObs.dispose();
+      await handle.stopWatch();
+      await disabledObs.stopWatch();
       await removeTempTree(watchDir);
     }
   });

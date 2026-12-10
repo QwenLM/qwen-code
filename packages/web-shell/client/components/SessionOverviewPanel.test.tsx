@@ -5621,6 +5621,7 @@ describe('SessionOverviewPanel PR refresh in session details', () => {
       features: [
         'session_archive',
         'workspace_qualified_rest_core',
+        'session_pr_refresh',
         'standalone_sessions_v1',
       ],
       workspaceCwd: '/w',
@@ -5760,10 +5761,15 @@ describe('SessionOverviewPanel PR refresh in session details', () => {
       document.querySelector('[data-web-shell-session-pr-refresh]'),
     ).toBeNull();
 
-    // Older daemon lacking workspace_qualified_rest_core withholds refresh.
+    // Older daemon advertising workspace_qualified_rest_core without
+    // session_pr_refresh withholds refresh.
     connectionState.capabilities = {
       ...connectionState.capabilities,
-      features: ['session_archive', 'standalone_sessions_v1'],
+      features: [
+        'session_archive',
+        'workspace_qualified_rest_core',
+        'standalone_sessions_v1',
+      ],
     };
     rerender({ includeOtherWorkspaces: true });
     await act(async () =>

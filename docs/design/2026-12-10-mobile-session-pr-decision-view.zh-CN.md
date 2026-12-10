@@ -93,9 +93,9 @@ pending 字段独立于聚合 `checks` 持久化。因此，新观察可以在 `
 
 `SessionDetailsContent` 增加逐 PR 刷新回调和刷新状态，`SessionDetailsTooltip` 与 `SessionActionSheet` 共用同一实现。共享的刷新动作工厂将该回调接入全部三处 Web Shell 详情入口——侧栏（桌面悬停浮层与移动端操作表）、会话页头部详情浮层以及会话总览详情浮层，各自使用所属宿主选定的 workspace client 与目录控制器：
 
-- 仅对属于可信 workspace 且 daemon 声明 `workspace_qualified_rest_core` 的会话调用 `workspaceByCwd(session.workspaceCwd).refreshSessionPr(...)`；standalone 行、不受信任/未注册 workspace、只读面板和旧 daemon 不提供该操作；
+- 仅对属于可信 workspace 且 daemon 声明专用能力 `session_pr_refresh`（独立于 `workspace_qualified_rest_core`，仅在 daemon 实际装配刷新协调器时动态广播）的会话调用 `workspaceByCwd(session.workspaceCwd).refreshSessionPr(...)`；standalone 行、不受信任/未注册 workspace、只读面板、关闭 PR 刷新的 daemon，以及仅广播 `workspace_qualified_rest_core` 但缺少 `session_pr_refresh` 的旧 daemon 均不提供该操作；
 - 请求进行期间禁用该 PR 的刷新控件，并提供可读 busy 标签；
-- 成功后重协调该 workspace 的会话目录，使共享详情展示已提交快照；
+- 刷新成功后将 daemon 返回的已提交 PR 立即应用到已打开的详情视图，并同步重协调所属 workspace 会话目录（待目录追平或前进后自动交回目录驱动），避免目录重载慢或独立失败时视图仍停在旧快照；
 - 失败时保持 Sheet/浮层打开，保留旧快照与原时间戳，并通过现有通知方式展示简短错误。
 
 浏览器不接触 GitHub 凭据，也不直接调用 GitHub。按钮不引入自动重试或后台轮询。

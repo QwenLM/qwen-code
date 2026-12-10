@@ -175,6 +175,7 @@ import { nonEmptyCwd } from '../utils/autofixPrWatches';
 import { PaneHeaderActions } from './PaneHeaderActions';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import {
+  SESSION_PR_REFRESH_FEATURE,
   createSessionPrRefreshAction,
   resolveSessionPrWorkspaceScope,
 } from './sidebar/session-pr-refresh';
@@ -2192,7 +2193,7 @@ export function ChatPane({
   const headerPrWorkspaces =
     workspace.capabilities?.workspaces ?? connection.capabilities?.workspaces;
   const headerPrFeatures =
-    workspace.capabilities?.features ?? connection.capabilities?.features;
+    connection.capabilities?.features ?? workspace.capabilities?.features;
   const headerPrRefreshAction = useMemo(() => {
     if (!showSessionDetails || !sessionSummary || hidden || readOnly) {
       return undefined;
@@ -2211,8 +2212,8 @@ export function ChatPane({
             workspace.workspaceCwd,
         }),
         client: workspace.client,
-        workspaceQualifiedRestCoreEnabled:
-          headerPrFeatures?.includes('workspace_qualified_rest_core') === true,
+        sessionPrRefreshEnabled:
+          headerPrFeatures?.includes(SESSION_PR_REFRESH_FEATURE) === true,
         standalone: connection.sessionContext?.kind === 'standalone',
         refreshWorkspace: sessionCatalogController.refreshWorkspace,
       },

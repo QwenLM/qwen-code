@@ -1484,6 +1484,39 @@ describe('parseGhPrView', () => {
     expect(rerunning.failingChecks).toEqual([]);
     expect(rerunning.pendingChecks).toEqual(['CI / build']);
 
+    const unknownTypename = parse({
+      statusCheckRollup: [
+        42,
+        null,
+        { __typename: 'Mystery' },
+        {
+          __typename: 'CheckRun',
+          name: 'ok',
+          workflowName: 'CI',
+          status: 'IN_PROGRESS',
+          conclusion: '',
+        },
+      ],
+    });
+    expect(unknownTypename.checks).toBe('pending');
+    expect(unknownTypename.pendingChecks).toEqual(['CI / ok']);
+    expect(unknownTypename.pendingChecksTotal).toBeUndefined();
+
+    const unknownWithPassing = parse({
+      statusCheckRollup: [
+        { __typename: 'Mystery' },
+        {
+          __typename: 'CheckRun',
+          name: 'ok',
+          workflowName: 'CI',
+          conclusion: 'SUCCESS',
+        },
+      ],
+    });
+    expect(unknownWithPassing.checks).toBe('passing');
+    expect(unknownWithPassing.pendingChecks).toEqual([]);
+    expect(unknownWithPassing.pendingChecksTotal).toBeUndefined();
+
     const maskedBySkip = parse({
       statusCheckRollup: [
         {

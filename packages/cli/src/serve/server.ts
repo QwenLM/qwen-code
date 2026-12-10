@@ -1430,14 +1430,12 @@ export function createServeApp(
       gitWorkspaceCloneAvailable:
         deps.createWorkspaceRuntime !== undefined && isGitAvailable(),
       // `realtime_voice` keeps meaning "a native Host can attach": shipped
-      // clients answer it with a macOS install prompt.
-      realtimeVoiceEnabled: () =>
-        liveNativeHostAvailable &&
-        (app.locals as { liveVoiceEnabled?: boolean }).liveVoiceEnabled ===
-          true,
-      realtimeVoiceWebEnabled: () =>
-        (app.locals as { liveVoiceEnabled?: boolean }).liveVoiceEnabled ===
-        true,
+      // clients answer it with a macOS install prompt. `appLocals` also feeds
+      // dynamic capabilities installed after boot (e.g. `session_pr_refresh`).
+      appLocals: app.locals,
+      liveNativeHostAvailable,
+      sessionPrRefreshBootPending: () =>
+        app.locals['sessionPrRefreshBootPending'] === true,
       standaloneSessionsAvailable: () => standaloneSessionsAvailable,
       acpHttpEnabled: acpHttpEnabledAtBoot,
       workspaceRuntimeRemovalAvailable:

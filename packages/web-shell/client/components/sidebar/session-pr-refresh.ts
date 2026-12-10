@@ -1,8 +1,11 @@
+import { useMemo } from 'react';
 import type {
   DaemonClient,
   DaemonSessionPrInfo,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
+
+export const SESSION_PR_REFRESH_FEATURE = 'session_pr_refresh' as const;
 
 export type SessionPrWorkspaceScope =
   | { kind: 'primary'; cwd: string }
@@ -17,6 +20,7 @@ export function resolveSessionPrWorkspaceScope(options: {
   workspaceCatalogAdvertised?: boolean;
   primaryWorkspaceCwd?: string;
   lockedWorkspaceCwd?: string;
+  allowImplicitPrimaryFallback?: boolean;
 }): SessionPrWorkspaceScope {
   const explicitCwd = options.sessionWorkspaceCwd?.trim() || undefined;
   const workspaces = options.workspaces;
@@ -40,7 +44,10 @@ export function resolveSessionPrWorkspaceScope(options: {
   }
   if (
     workspaceEntry?.primary ||
-    (!workspaceCatalogAdvertised && !explicitCwd && cwd === primaryCwd)
+    ((options.allowImplicitPrimaryFallback === true ||
+      !workspaceCatalogAdvertised) &&
+      !explicitCwd &&
+      cwd === primaryCwd)
   ) {
     return { kind: 'primary', cwd };
   }
@@ -54,7 +61,7 @@ export function resolveSessionPrWorkspaceScope(options: {
 interface SessionPrRefreshOptions {
   scope: SessionPrWorkspaceScope;
   client: Pick<DaemonClient, 'workspaceByCwd'>;
-  workspaceQualifiedRestCoreEnabled: boolean;
+  sessionPrRefreshEnabled: boolean;
   standalone: boolean;
   refreshWorkspace: (cwd: string) => Promise<void> | void;
 }
@@ -62,11 +69,11 @@ interface SessionPrRefreshOptions {
 export function createSessionPrRefreshAction(
   options: SessionPrRefreshOptions,
   sessionId: string,
-) {
+): ((pr: DaemonSessionPrInfo) => Promise<DaemonSessionPrInfo>) | undefined {
   const { scope } = options;
   if (
     options.standalone ||
-    !options.workspaceQualifiedRestCoreEnabled ||
+    !options.sessionPrRefreshEnabled ||
     !scope.cwd.trim() ||
     (scope.kind !== 'primary' &&
       scope.kind !== 'locked' &&
@@ -74,10 +81,91 @@ export function createSessionPrRefreshAction(
   ) {
     return undefined;
   }
-  return async (pr: DaemonSessionPrInfo): Promise<void> => {
-    await options.client
-      .workspaceByCwd(scope.cwd)
+  const cwd = scope.cwd;
+  return async (pr: DaemonSessionPrInfo): Promise<DaemonSessionPrInfo> => {
+    const refreshed = await options.client
+      .workspaceByCwd(cwd)
       .refreshSessionPr(sessionId, pr.number);
-    await options.refreshWorkspace(scope.cwd);
+    try {
+      await options.refreshWorkspace(cwd);
+    } catch {
+      // Catalog reconciliation is best-effort once the daemon committed the
+      // refreshed snapshot; returning `refreshed` still updates the open view.
+    }
+    return refreshed;
   };
+}
+
+export function createSessionPrRefreshFactory(options: {
+  workspaces?: readonly DaemonWorkspaceCapability[];
+  workspaceCatalogAdvertised?: boolean;
+  primaryWorkspaceCwd?: string;
+  lockedWorkspaceCwd?: string;
+  features?: readonly string[];
+  client: Pick<DaemonClient, 'workspaceByCwd'>;
+  refreshWorkspace: (cwd: string) => Promise<void> | void;
+}) {
+  const sessionPrRefreshEnabled =
+    options.features?.includes(SESSION_PR_REFRESH_FEATURE) === true;
+  return (
+    session: { sessionId: string; workspaceCwd?: string },
+    extra: { standalone?: boolean } = {},
+  ) =>
+    createSessionPrRefreshAction(
+      {
+        scope: resolveSessionPrWorkspaceScope({
+          sessionWorkspaceCwd: session.workspaceCwd,
+          workspaces: options.workspaces,
+          workspaceCatalogAdvertised: options.workspaceCatalogAdvertised,
+          primaryWorkspaceCwd: options.primaryWorkspaceCwd,
+          lockedWorkspaceCwd: options.lockedWorkspaceCwd,
+        }),
+        client: options.client,
+        sessionPrRefreshEnabled,
+        standalone: Boolean(extra.standalone),
+        refreshWorkspace: options.refreshWorkspace,
+      },
+      session.sessionId,
+    );
+}
+
+export function useSessionPrRefreshFactory(options: {
+  workspaces?: readonly DaemonWorkspaceCapability[];
+  workspaceCatalogAdvertised?: boolean;
+  primaryWorkspaceCwd?: string;
+  lockedWorkspaceCwd?: string;
+  features?: readonly string[];
+  client: Pick<DaemonClient, 'workspaceByCwd'>;
+  refreshWorkspace: (cwd: string) => Promise<void> | void;
+}) {
+  const {
+    workspaces,
+    workspaceCatalogAdvertised,
+    primaryWorkspaceCwd,
+    lockedWorkspaceCwd,
+    features,
+    client,
+    refreshWorkspace,
+  } = options;
+  return useMemo(
+    () =>
+      createSessionPrRefreshFactory({
+        workspaces,
+        workspaceCatalogAdvertised,
+        primaryWorkspaceCwd,
+        lockedWorkspaceCwd,
+        features,
+        client,
+        refreshWorkspace,
+      }),
+    [
+      client,
+      features,
+      lockedWorkspaceCwd,
+      primaryWorkspaceCwd,
+      refreshWorkspace,
+      workspaceCatalogAdvertised,
+      workspaces,
+    ],
+  );
 }

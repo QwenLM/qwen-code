@@ -11,10 +11,9 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import {
-  DaemonHttpError,
-  type DaemonSessionPrInfo,
-  type DaemonSessionSummary,
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
   CheckIcon,
@@ -74,13 +73,62 @@ export interface SessionDetailsContentProps {
   workspaceLabel?: string;
   details?: ReactNode;
   readOnly?: boolean;
-  onRefreshPr?: (pr: DaemonSessionPrInfo) => Promise<void>;
+  onRefreshPr?: (
+    pr: DaemonSessionPrInfo,
+  ) => Promise<DaemonSessionPrInfo | void>;
   variant?: 'popover' | 'sheet';
   actionTabIndex?: number;
   copyButtonTabIndex?: number;
   copyButtonRef?: RefObject<HTMLButtonElement | null>;
   resetSignal?: boolean;
   onActionTriggered?: () => void;
+}
+
+function extractRefreshErrorMessage(error: unknown): string {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'body' in error &&
+    typeof (error as { body?: unknown }).body === 'object' &&
+    (error as { body?: unknown }).body !== null
+  ) {
+    const bodyError = (error as { body: { error?: unknown } }).body.error;
+    if (typeof bodyError === 'string' && bodyError.trim()) {
+      return bodyError;
+    }
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+interface RefreshedPrOverride {
+  pr: DaemonSessionPrInfo;
+  baseState?: DaemonSessionPrInfo['state'];
+  baseObservedAt?: string;
+}
+
+function resolveDisplayedPr(
+  catalogPr: DaemonSessionPrInfo,
+  override: RefreshedPrOverride | undefined,
+): DaemonSessionPrInfo {
+  if (!override || override.pr.number !== catalogPr.number) {
+    return catalogPr;
+  }
+  const catalogAdvancedFromBase =
+    catalogPr.state !== override.baseState ||
+    catalogPr.activity?.observedAt !== override.baseObservedAt;
+  if (!catalogAdvancedFromBase) {
+    return override.pr;
+  }
+  const overrideObservedAt = override.pr.activity?.observedAt;
+  const catalogObservedAt = catalogPr.activity?.observedAt;
+  if (overrideObservedAt && catalogObservedAt) {
+    const overrideMs = Date.parse(overrideObservedAt);
+    const catalogMs = Date.parse(catalogObservedAt);
+    if (Number.isFinite(overrideMs) && Number.isFinite(catalogMs)) {
+      return catalogMs >= overrideMs ? catalogPr : override.pr;
+    }
+  }
+  return catalogPr;
 }
 
 function canRefreshPr(pr: DaemonSessionPrInfo): boolean {
@@ -92,7 +140,9 @@ function canRefreshPr(pr: DaemonSessionPrInfo): boolean {
     return false;
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
-  return new RegExp(`^/[^/]+/[^/]+/pull/${pr.number}$`).test(url.pathname);
+  return new RegExp(
+    `^/[^/]+/[^/]+/pull/${pr.number}(?:/|\\.diff$|\\.patch$|$)`,
+  ).test(url.pathname);
 }
 
 export function SessionDetailsContent({
@@ -126,33 +176,60 @@ export function SessionDetailsContent({
     url: string;
     message: string;
   }>();
-  useEffect(() => setRefreshError(undefined), [session.sessionId]);
-  const refreshPr = async (pr: DaemonSessionPrInfo): Promise<void> => {
-    if (!onRefreshPr || refreshingPrUrls.has(pr.url)) return;
-    setRefreshingPrUrls((current) => new Set(current).add(pr.url));
+  const [refreshedPrOverrides, setRefreshedPrOverrides] = useState<
+    Readonly<Record<string, RefreshedPrOverride>>
+  >({});
+  const sessionGenerationRef = useRef(0);
+  useEffect(() => {
+    sessionGenerationRef.current += 1;
+    setRefreshingPrUrls(new Set());
+    setRefreshError(undefined);
+    setRefreshedPrOverrides({});
+  }, [session.sessionId]);
+  const refreshPr = async (
+    catalogPr: DaemonSessionPrInfo,
+    displayedPr: DaemonSessionPrInfo,
+  ): Promise<void> => {
+    if (!onRefreshPr || refreshingPrUrls.has(displayedPr.url)) return;
+    const generation = sessionGenerationRef.current;
+    const baseState = catalogPr.state;
+    const baseObservedAt = catalogPr.activity?.observedAt;
+    setRefreshingPrUrls((current) => new Set(current).add(displayedPr.url));
     setRefreshError(undefined);
     try {
-      await onRefreshPr(pr);
+      const refreshed = await onRefreshPr(displayedPr);
+      if (sessionGenerationRef.current !== generation) return;
+      if (refreshed && typeof refreshed === 'object') {
+        const entry: RefreshedPrOverride = {
+          pr: refreshed,
+          baseState,
+          baseObservedAt,
+        };
+        setRefreshedPrOverrides((current) => ({
+          ...current,
+          [catalogPr.url]: entry,
+          ...(displayedPr.url !== catalogPr.url
+            ? { [displayedPr.url]: entry }
+            : {}),
+          ...(refreshed.url !== catalogPr.url
+            ? { [refreshed.url]: entry }
+            : {}),
+        }));
+      }
     } catch (error) {
+      if (sessionGenerationRef.current !== generation) return;
       setRefreshError({
-        url: pr.url,
-        message:
-          error instanceof DaemonHttpError &&
-          typeof error.body === 'object' &&
-          error.body !== null &&
-          'error' in error.body &&
-          typeof error.body.error === 'string'
-            ? error.body.error
-            : error instanceof Error
-              ? error.message
-              : String(error),
+        url: displayedPr.url,
+        message: extractRefreshErrorMessage(error),
       });
     } finally {
-      setRefreshingPrUrls((current) => {
-        const next = new Set(current);
-        next.delete(pr.url);
-        return next;
-      });
+      if (sessionGenerationRef.current === generation) {
+        setRefreshingPrUrls((current) => {
+          const next = new Set(current);
+          next.delete(displayedPr.url);
+          return next;
+        });
+      }
     }
   };
 
@@ -172,17 +249,20 @@ export function SessionDetailsContent({
   const folderPath = session.workspaceCwd;
   const branch =
     session.worktree?.branch || session.worktree?.slug || session.branch?.name;
-  const prs = openableSessionPrs([...(session.prs ?? [])].reverse());
+  const rawCatalogPrs = openableSessionPrs([...(session.prs ?? [])].reverse());
+  const prs = rawCatalogPrs.map((pr) =>
+    resolveDisplayedPr(pr, refreshedPrOverrides[pr.url]),
+  );
   useSyncExternalStore(
     subscribePrAttentionAck,
     getPrAttentionAckVersion,
     getPrAttentionAckVersion,
   );
   useEffect(() => {
-    for (const pr of openableSessionPrs(session.prs ?? [])) {
+    for (const pr of prs) {
       ensurePrAttentionBaseline(session.sessionId, pr);
     }
-  }, [session.sessionId, session.prs]);
+  }, [session.sessionId, prs]);
   // Stacked PRs can close the same issue; list it once, under its newest PR.
   const seenIssueUrls = new Set<string>();
   const issues = prs
@@ -273,6 +353,7 @@ export function SessionDetailsContent({
         </div>
       )}
       {prs.map((pr, index) => {
+        const catalogPr = rawCatalogPrs[index] ?? pr;
         const attention = derivePrAttention(session.sessionId, pr);
         const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
         const described = describePrAttention(attention, t);
@@ -349,7 +430,7 @@ export function SessionDetailsContent({
                   )}
                   className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11"
                   data-web-shell-session-pr-refresh={pr.url}
-                  onClick={() => void refreshPr(pr)}
+                  onClick={() => void refreshPr(catalogPr, pr)}
                 >
                   <RefreshCwIcon
                     className={refreshing ? 'animate-spin' : undefined}
@@ -522,7 +603,7 @@ interface SessionDetailsTooltipProps {
   workspaceLabel?: string;
   details?: ReactNode;
   readOnly?: boolean;
-  onRefreshPr?: (pr: DaemonSessionPrInfo) => Promise<void>;
+  onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   openOnClick?: boolean;
   ownerToken?: string;
   open?: boolean;

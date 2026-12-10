@@ -73,6 +73,7 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
         'workspace_session_live_state',
         'workspace_session_metadata',
         'workspace_qualified_rest_core',
+        'session_pr_refresh',
       ],
     },
     sessions: [

@@ -3,7 +3,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
+  SESSION_PR_REFRESH_FEATURE,
   createSessionPrRefreshAction,
+  createSessionPrRefreshFactory,
   resolveSessionPrWorkspaceScope,
 } from './session-pr-refresh';
 
@@ -18,9 +20,9 @@ afterEach(() => {
 });
 
 describe('createSessionPrRefreshAction', () => {
-  it('withholds standalone and legacy-daemon refresh entry points', () => {
+  it('withholds standalone and legacy-daemon refresh entry points (including daemons with workspace_qualified_rest_core only)', () => {
     const client = { workspaceByCwd: vi.fn() };
-    for (const [standalone, workspaceQualifiedRestCoreEnabled] of [
+    for (const [standalone, sessionPrRefreshEnabled] of [
       [true, true],
       [false, false],
     ]) {
@@ -29,31 +31,67 @@ describe('createSessionPrRefreshAction', () => {
           scope: { kind: 'primary', cwd: '/repo/legacy' },
           client,
           standalone,
-          workspaceQualifiedRestCoreEnabled,
+          sessionPrRefreshEnabled,
           refreshWorkspace: vi.fn(),
         },
         'standalone-session',
       );
       expect(action).toBeUndefined();
     }
+    const previousReleaseFactory = createSessionPrRefreshFactory({
+      workspaces: undefined,
+      primaryWorkspaceCwd: '/repo/legacy',
+      features: ['workspace_qualified_rest_core'],
+      client,
+      refreshWorkspace: vi.fn(),
+    });
+    expect(
+      previousReleaseFactory({
+        sessionId: 'legacy-s',
+        workspaceCwd: '/repo/legacy',
+      }),
+    ).toBeUndefined();
+    const currentReleaseFactory = createSessionPrRefreshFactory({
+      workspaces: undefined,
+      primaryWorkspaceCwd: '/repo/legacy',
+      features: ['workspace_qualified_rest_core', SESSION_PR_REFRESH_FEATURE],
+      client,
+      refreshWorkspace: vi.fn(),
+    });
+    expect(
+      currentReleaseFactory({
+        sessionId: 'current-s',
+        workspaceCwd: '/repo/legacy',
+      }),
+    ).toBeDefined();
     expect(client.workspaceByCwd).not.toHaveBeenCalled();
   });
 
-  it('reconciles the legacy primary only after the actual successful result', async () => {
+  it('returns the committed PR snapshot even if catalog reconciliation fails, and reconciles only after actual completion', async () => {
     vi.useFakeTimers();
+    const updated: DaemonSessionPrInfo = {
+      ...binding,
+      activity: {
+        observedAt: '2026-12-10T10:05:00Z',
+        headSha: 'b'.repeat(40),
+        checks: 'passing',
+      },
+    };
     let resolveView!: (pr: DaemonSessionPrInfo) => void;
     const view = new Promise<DaemonSessionPrInfo>((resolve) => {
       resolveView = resolve;
     });
     const refreshSessionPr = vi.fn(() => view);
     const workspaceByCwd = vi.fn(() => ({ refreshSessionPr }));
-    const refreshWorkspace = vi.fn(async () => {});
+    const refreshWorkspace = vi.fn(async () => {
+      throw new Error('catalog temporarily unavailable');
+    });
     const action = createSessionPrRefreshAction(
       {
         scope: { kind: 'primary', cwd: '/repo/legacy' },
         client: { workspaceByCwd },
         standalone: false,
-        workspaceQualifiedRestCoreEnabled: true,
+        sessionPrRefreshEnabled: true,
         refreshWorkspace,
       },
       'legacy-primary-session',
@@ -62,8 +100,8 @@ describe('createSessionPrRefreshAction', () => {
     const refreshed = action!(binding);
     await vi.advanceTimersByTimeAsync(31_000);
     expect(refreshWorkspace).not.toHaveBeenCalled();
-    resolveView(binding);
-    await refreshed;
+    resolveView(updated);
+    await expect(refreshed).resolves.toEqual(updated);
     expect(refreshSessionPr).toHaveBeenCalledWith('legacy-primary-session', 42);
     expect(refreshWorkspace).toHaveBeenCalledTimes(1);
     expect(refreshWorkspace).toHaveBeenCalledWith('/repo/legacy');
@@ -144,6 +182,15 @@ describe('resolveSessionPrWorkspaceScope', () => {
         primaryWorkspaceCwd: '/repo/stale',
       }),
     ).toEqual({ kind: 'unknown', cwd: '/repo/stale' });
+
+    expect(
+      resolveSessionPrWorkspaceScope({
+        sessionWorkspaceCwd: undefined,
+        workspaces: [],
+        primaryWorkspaceCwd: '/repo/stale',
+        allowImplicitPrimaryFallback: true,
+      }),
+    ).toEqual({ kind: 'primary', cwd: '/repo/stale' });
   });
 
   it('handles unadvertised legacy single-workspace daemons strictly by primary cwd', () => {

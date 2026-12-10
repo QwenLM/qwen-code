@@ -60,15 +60,19 @@ export function registerSessionPrRefreshRoute(
         });
         return;
       }
-      const refresh = (
-        req.app.locals as {
-          sessionPrRefreshBound?: (
-            selected: WorkspaceRuntime,
-            id: string,
-            number: number,
-          ) => Promise<RefreshBoundSessionPrResult>;
-        }
-      ).sessionPrRefreshBound;
+      const locals = req.app.locals as {
+        sessionPrRefreshBootReady?: boolean;
+        sessionPrRefreshBootPromise?: Promise<unknown>;
+        sessionPrRefreshBound?: (
+          selected: WorkspaceRuntime,
+          id: string,
+          number: number,
+        ) => Promise<RefreshBoundSessionPrResult>;
+      };
+      if (locals.sessionPrRefreshBootReady === false) {
+        await (locals.sessionPrRefreshBootPromise ?? Promise.resolve());
+      }
+      const refresh = locals.sessionPrRefreshBound;
       if (!refresh) {
         res.status(503).json({
           error:

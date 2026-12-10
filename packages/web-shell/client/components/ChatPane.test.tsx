@@ -6030,7 +6030,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
       vi.useFakeTimers();
       try {
         connectionState.capabilities = {
-          features: ['workspace_qualified_rest_core'],
+          features: ['workspace_qualified_rest_core', 'session_pr_refresh'],
           workspaceCwd: '/primary',
           workspaces: [
             { id: 'w-p', cwd: '/primary', primary: true, trusted: true },
@@ -6113,10 +6113,11 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
           document.querySelector('[data-web-shell-session-pr-refresh]'),
         ).toBeNull();
 
-        // Older daemon without workspace_qualified_rest_core withholds refresh.
+        // Older daemon advertising workspace_qualified_rest_core without
+        // session_pr_refresh withholds refresh.
         connectionState.capabilities = {
           ...connectionState.capabilities,
-          features: [],
+          features: ['workspace_qualified_rest_core'],
         };
         renderPane({ workspaceCwd: '/work/second' });
         expect(
@@ -6126,7 +6127,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         // Standalone pane withholds refresh even when capability is present.
         connectionState.capabilities = {
           ...connectionState.capabilities,
-          features: ['workspace_qualified_rest_core'],
+          features: ['workspace_qualified_rest_core', 'session_pr_refresh'],
         };
         connectionState.sessionContext = { kind: 'standalone' };
         renderPane({ workspaceCwd: '/work/second' });
