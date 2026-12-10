@@ -328,6 +328,18 @@ describe('PROJECT_ENV_HARDCODED_EXCLUSIONS', () => {
     expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain('QWEN_SERVER_TOKEN');
   });
 
+  it('excludes IDE companion connection env vars from project .env files', () => {
+    for (const key of [
+      'QWEN_CODE_IDE_SERVER_PORT',
+      'QWEN_CODE_IDE_WORKSPACE_PATH',
+      'QWEN_CODE_IDE_SERVER_STDIO_COMMAND',
+      'QWEN_CODE_IDE_SERVER_STDIO_ARGS',
+    ]) {
+      expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(key);
+      expect(isHardcodedProjectEnvExclusion(key.toLowerCase())).toBe(true);
+    }
+  });
+
   it('does not bootstrap attribution markers from a home .env', () => {
     expect(HOME_ENV_BOOTSTRAP_KEYS).not.toContain('QWEN_CODE_SERVE');
     expect(HOME_ENV_BOOTSTRAP_KEYS).not.toContain('QWEN_CODE_DESKTOP');
