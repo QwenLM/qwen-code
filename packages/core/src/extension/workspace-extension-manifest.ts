@@ -626,7 +626,7 @@ export function resolveWorkspaceManifestActivationForName(
   manifest: WorkspaceExtensionsManifest | null,
   manifestError: string | undefined,
   name: string,
-  snapshot: ExtensionStoreSnapshot,
+  loadedIds: ReadonlySet<string>,
   resolveId: (
     declaredName: string,
     declaration: WorkspaceExtensionDeclaration,
@@ -643,13 +643,10 @@ export function resolveWorkspaceManifestActivationForName(
       id: resolveId(declared.name, declared.declaration),
       name: declared.name,
     };
-    const isLoaded =
-      snapshot.extensions[identity.id]?.name?.toLowerCase() ===
-      identity.name.toLowerCase();
-    if (!isLoaded) {
-      // A declared extension whose artifact is absent cannot be effectively
-      // available; keep the declared intent in `workspace` but report it
-      // inactive so a missing selection never reads back as enabled.
+    // A store policy record does not establish that the artifact is actually
+    // loaded; use the set of loaded extension IDs so a stale policy never
+    // reads back as enabled while Core reports the artifact missing.
+    if (!loadedIds.has(identity.id)) {
       const intent: ExtensionActivation =
         declared.declaration.enabled !== false ? 'enabled' : 'disabled';
       return {

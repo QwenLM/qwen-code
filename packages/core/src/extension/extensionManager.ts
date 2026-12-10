@@ -1233,12 +1233,15 @@ export class ExtensionManager {
         this.enabledExtensionNamesOverride.length > 0
           ? this.isEnabled(name)
           : undefined;
+      const loadedIds = new Set(
+        this.getAllLoadedExtensions().map((extension) => extension.id),
+      );
       const manifestResult =
         workspaceManifest.resolveWorkspaceManifestActivationForName(
           this.workspaceManifest,
           this.workspaceManifestError,
           name,
-          snapshot,
+          loadedIds,
           this.resolveWorkspaceId,
           (id) =>
             this.getExtensionActivationForIdentityFromSnapshot(

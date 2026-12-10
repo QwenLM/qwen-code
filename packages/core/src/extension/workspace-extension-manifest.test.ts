@@ -23,6 +23,7 @@ import {
   removeWorkspaceManifestDeclarationEntry,
   resolveDeclaredInstallMetadata,
   resolveWorkspaceManifestActivation,
+  resolveWorkspaceManifestActivationForName,
   upsertWorkspaceExtensionDeclaration,
   validateWorkspaceExtensionsManifest,
   writeWorkspaceExtensionsManifest,
@@ -399,6 +400,46 @@ describe('workspace-extension-manifest', () => {
     expect(result.workspace).toBe('enabled');
     expect(result.effective).toBe('disabled');
     expect(result.source).toBe('cli_override');
+  });
+
+  it('reports a declared extension inactive when its artifact is not loaded despite a retained store policy', () => {
+    const manifest: WorkspaceExtensionsManifest = {
+      version: 1,
+      extensions: {
+        foo: {
+          source: { type: 'npm', source: '@acme/foo' },
+          versionKey: 'npm:default:foo@9.9.9',
+        },
+      },
+    };
+    const resolveId = (_name: string, _declaration: unknown) =>
+      'npm:default:foo@9.9.9';
+    const getByIdentity = (_identity: { id: string; name: string }) => ({
+      default: 'enabled' as const,
+      workspace: 'enabled' as const,
+      effective: 'enabled' as const,
+      source: 'workspace_override' as const,
+    });
+
+    const inactive = resolveWorkspaceManifestActivationForName(
+      manifest,
+      undefined,
+      'foo',
+      new Set<string>(),
+      resolveId,
+      getByIdentity,
+    );
+    expect(inactive?.effective).toBe('disabled');
+
+    const active = resolveWorkspaceManifestActivationForName(
+      manifest,
+      undefined,
+      'foo',
+      new Set(['npm:default:foo@9.9.9']),
+      resolveId,
+      getByIdentity,
+    );
+    expect(active?.effective).toBe('enabled');
   });
 });
 
