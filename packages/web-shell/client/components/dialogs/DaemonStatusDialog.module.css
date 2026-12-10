@@ -80,12 +80,14 @@
 
 /* Keep the tab strip on one horizontally scrollable row on narrow phones or
    long translations. `flex: 0 0 auto` preserves block height when `overflow-x:
-   auto` zeroes the flex item's automatic minimum size. */
+   auto` zeroes the flex item's automatic minimum size, and an inset bottom
+   hairline lets the active tab's 2px underline sit flush without negative
+   margins getting clipped by `overflow-y: hidden`. */
 .tabs {
   display: flex;
   flex: 0 0 auto;
   gap: 2px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--border) 60%, transparent);
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -148,6 +150,8 @@
   align-items: center;
   gap: 8px;
   min-height: 34px;
+  max-width: 100%;
+  overflow: hidden;
   padding: 4px 10px;
   border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--border) 74%, transparent);
@@ -191,6 +195,7 @@
 }
 
 .metricsSyncRange {
+  flex: 0 1 auto;
   font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
   white-space: nowrap;
@@ -199,8 +204,12 @@
   min-width: 0;
 }
 
+/* Give the secondary hint a much higher shrink priority than the time range so
+   medium widths and long translations truncate the hint before squeezing the
+   timestamps, and never push the chart grid sideways. */
 .metricsSyncHint {
   margin-inline-start: auto;
+  flex: 0 100 auto;
   color: var(--muted-foreground);
   font-size: 11px;
   white-space: nowrap;
@@ -229,7 +238,7 @@
   background: var(--muted);
 }
 
-@media (max-width: 560px) {
+@media (max-width: 640px) {
   .metricsSyncHint {
     display: none;
   }

@@ -44,7 +44,9 @@
 .tooltip {
   position: absolute;
   bottom: calc(100% + 4px);
-  z-index: 6;
+  /* Above neighboring chart cards (auto) while staying beneath the sticky
+     timeline bar (z-index: 5) if a pinned chart scrolls under it. */
+  z-index: 4;
   pointer-events: none;
   padding: 5px 8px;
   border-radius: 6px;
@@ -96,9 +98,12 @@
   stroke-width: 1;
 }
 
-/* Lightweight x-axis time ticks (start — span — end) below the curve. */
+/* Lightweight x-axis time ticks (start — span — end) below the curve.
+   Force LTR so start/end labels always align with the left→right SVG plot
+   even under RTL locales (e.g. Arabic). */
 .timeAxis {
   display: flex;
+  direction: ltr;
   align-items: center;
   justify-content: space-between;
   gap: 8px;

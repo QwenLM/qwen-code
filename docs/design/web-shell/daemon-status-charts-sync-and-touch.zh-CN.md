@@ -51,24 +51,24 @@ Daemon 状态面板的 **Metrics** 页签会基于同一份按时间桶采样的
 - 向全部 12 张图传入 `syncedIndex={resolvedIndex}`、`syncedPinned={isPinned}` 以及 `showTooltip={selection?.sourceId === titleKey}`：所有 12 张图同步绘制竖向游标、高亮圆点与带胶囊高亮样式（`legendValueActive`）的聚焦图例数值，仅当前直接交互的那张图渲染浮动 tooltip。
 - 5 秒轮询滑动窗口防漂移：`mode === 'pin'` 时按锁定时间戳 `selection.timestamp` 在最新 `series` 中查找索引；若该时间桶已滑出环形缓冲，则自动解除锁定。
 - 防跨图切换闪烁：当鼠标从图 A 快速移入图 B、图 A 迟到派发 `pointerleave` 时，若 `prev.sourceId !== chartId` 则忽略旧离开事件。
-- 在图表网格上方常驻一条固定最小高度（`34px`）的吸顶联动状态条（`[data-metrics-sync-bar]`），避免在 **实时（Live）**（展示窗口首末时间、跨度与提示）和 **对比时刻 / 已锁定（Comparing / Pinned）**（展示对比时间戳与触屏 `Clear` 按钮）之间切换时引起布局跳动（CLS）。
-- 状态条标记 `data-chart-sticky-header`，`SvgLineChart` 在计算 tooltip 翻转空间时以滚动容器顶边与吸顶条下沿的较大值为界（小于 `96px` 时自动翻到曲线下方），避免第 1 张图或滚至顶部的图表 tooltip 压盖状态条。
+- 在图表网格上方常驻一条固定最小高度（`34px`）的吸顶联动状态条（`[data-metrics-sync-bar]`，`max-width: 100%; overflow: hidden; z-index: 5`），避免在 **实时（Live）**（展示窗口首末时间、跨度与提示）和 **对比时刻 / 已锁定（Comparing / Pinned）**（展示对比时间戳与触屏 `Clear` 按钮）之间切换时引起布局跳动（CLS）。次要提示使用更高收缩权重（`flex: 0 100 auto`，并在 `<= 640px` 隐藏），确保中等宽度或长译文下优先截断提示而非挤裁时间戳或横向撑出图表网格。
+- 状态条标记 `data-chart-sticky-header`，`SvgLineChart` 在计算 tooltip 翻转空间时以滚动容器顶边与吸顶条下沿的较大值为界（小于 `112px` 时自动翻到曲线下方），并在 tooltip 展示期间监听 passive `scroll` / `resize` 实时重算；同时将 `.tooltip` 置于 `z-index: 4`（低于吸顶条的 `z-index: 5`），确保滚过顶部的旧图 tooltip 不会覆盖 `Clear` 按钮。
 - tooltip 水平定位使用 `transform: translateX(-${tooltipLeftPct}%)`，在 `0%` 左贴齐、`50%` 居中、`100%` 右贴齐，避免在窄屏左右边缘溢出。
 
 ### 2. X 轴起止时间刻度与窗口跨度
 
 当 `timestamps` 非空且对应数据点时间戳有效时：
 
-- 多点序列在曲线底部渲染紧凑时间轴（`[data-chart-time-axis]`，启用 `tabular-nums` 与 `min-width: 0` 省略保护），依次展示 `formatTime(first)`、`formatTimeSpan(last - first)`（如 `45s`、`15m`、`2h 15m`、`7d`）和 `formatTime(last)`。
+- 多点序列在曲线底部渲染紧凑时间轴（`[data-chart-time-axis]`，强制 `direction: ltr` 以在阿拉伯语等 RTL 语言下仍与左→右递增的 SVG 曲线严格对齐，启用 `tabular-nums` 与 `min-width: 0` 省略保护），依次展示 `formatTime(first)`、`formatTimeSpan(last - first)`（如 `45s`、`15m`、`2h 15m`、`7d`）和 `formatTime(last)`。
 - 单点序列仅居中展示一次时间戳，不重复首末标签，也不显示零跨度。
 
 ### 3. 触屏友好读数与原生纵向滚动
 
 - 将 `SvgLineChart.module.css` 中 `.svg` 的 `touch-action: none` 改为 `touch-action: pan-y`，并增加 `-webkit-tap-highlight-color: transparent`。
 - 按 `e.pointerType` 明确区分指针交互：
-  - **鼠标 / 非触屏**：保持原有的 `onPointerMove` 实时跟随与 `onPointerLeave` 自动收起（零星鼠标移出不会清掉已触屏锁定的点；主动鼠标移动会平滑接管为 hover）。
-  - **触屏（`e.pointerType === 'touch'`）**：在 `pointerdown` 记录起点坐标，`pointermove` 不触发 hover（移动超过 `10px` 或触发 `pointercancel` 时作废本次轻点，让 `pan-y` 原生滚动零干扰）。仅当 `pointerup` 位移 `<= 10px` 时锁定该时间桶（若在当前源图再次轻点同一时间桶则解锁）。触屏 `pointerleave` 直接忽略，避免松手即失。
-- 触屏锁点支持四种解除方式：在当前源图再次轻点同一点、点击吸顶状态条的「清除」按钮、按 `Escape` 键、或轻点任意 `[data-chart-interactive]` 之外区域。在外部按下并滑动（位移 `> 10px`）不会解除锁定，确保用户在手机上锁定一个时刻后可以顺畅向下滑屏逐一对照全部 12 张图。
+  - **鼠标 / 非触屏**：保持原有的 `onPointerMove` 实时跟随与 `onPointerLeave` 自动收起（零星鼠标移出不会清掉已触屏锁定的点；触屏锁定期间滚屏时 WebKit 在原触控坐标 `4px` 内派发的合成 `mouse` `pointermove` 会被忽略，而真实鼠标移动超过 `4px` 则无缝接管为 hover）。
+  - **触屏（`e.pointerType === 'touch'`）**：在 `pointerdown` 记录起点坐标，`pointermove` 不触发 hover（移动超过 `10px`、触发 `pointercancel` 或第二根手指按下进入多指缩放手势时作废本次轻点，让 `pan-y` 原生滚动与缩放零干扰）。仅当 `pointerup` 位移 `<= 10px` 时锁定该时间桶（若在当前源图再次轻点同一时间桶则解锁）。触屏 `pointerleave` 直接忽略，避免松手即失。
+- 触屏锁点支持四种解除方式：在当前源图再次轻点同一点、点击吸顶状态条的「清除」按钮、按 `Escape` 键、或轻点任意 `[data-chart-interactive]` 之外区域。在外部按下并滑动（位移 `> 10px`）或多指缩放不会解除锁定，确保用户在手机上锁定一个时刻后可以顺畅向下滑屏逐一对照全部 12 张图。
 
 ### 4. 可点击且防窄屏溢出的 `InfoHint`
 
@@ -76,7 +76,7 @@ Daemon 状态面板的 **Metrics** 页签会基于同一份按时间桶采样的
 
 - 复用 `useWebShellPortalRoot()` 与 `React.forwardRef`（兼容 React 18/19）。
 - 在 `ⓘ` `<button>` 上维护 `aria-expanded` 与 `aria-controls`，保持 `<button>` 为 `<h3>` 的兄弟节点而非子节点，并保留 `aria-label={text}`，确保标题无障碍名称不受污染。
-- 点击/轻点切换 `clickOpen`（再次点击、外部交互或按 `Escape` 均可关闭）；桌面鼠标悬停支持带 `120ms` 关闭延迟的预览，移入气泡时取消关闭。
+- 点击/轻点切换 `clickOpen`（再次点击、外部交互或按 `Escape` 均可关闭，并阻止 `onCloseAutoFocus` 以免外部关闭时移动端页面回弹到触发按钮）；桌面鼠标悬停支持带 `120ms` 关闭延迟的预览，移入气泡时取消关闭。
 - 通过 Floating UI `collisionPadding={8}` 与 `max-width: min(260px, calc(100vw - 24px))` 避免在窄屏右边缘溢出裁切。
 - 使用负纵向外边距将按钮热区扩至 `22px`（`@media (pointer: coarse)` 下扩至 `28px`），在不撑高卡片标题行的前提下提升移动端点击成功率。
 
@@ -84,7 +84,7 @@ Daemon 状态面板的 **Metrics** 页签会基于同一份按时间桶采样的
 
 更新 `DaemonStatusDialog.module.css` 中的 `.tabs` 与 `.tab`：
 
-- `.tabs` 增加 `flex: 0 0 auto`、`overflow-x: auto`、`overflow-y: hidden`、`scrollbar-width: none`、`-webkit-overflow-scrolling: touch` 及隐藏 `::-webkit-scrollbar`。显式 `flex: 0 0 auto` 防止 `overflow-x: auto` 使 flex 自动最小高度归零而被压缩裁切。
+- `.tabs` 增加 `flex: 0 0 auto`、`overflow-x: auto`、`overflow-y: hidden`、`scrollbar-width: none`、`-webkit-overflow-scrolling: touch`、隐藏 `::-webkit-scrollbar`，并用 `box-shadow: inset 0 -1px 0 ...` 替代外底边线，使激活 Tab 的 `2px` 下划线无缝齐平贴合底线而不被裁切。显式 `flex: 0 0 auto` 防止 `overflow-x: auto` 使 flex 自动最小高度归零而被压缩裁切。
 - `.tab` 增加 `white-space: nowrap` 与 `flex-shrink: 0`，移除负 `margin-bottom`，避免激活下划线被 `overflow-y: hidden` 裁掉。
 
 ### 6. 多语言支持

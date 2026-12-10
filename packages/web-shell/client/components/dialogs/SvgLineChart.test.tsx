@@ -40,6 +40,7 @@ function pointerEvent(
   opts: {
     pointerType?: string;
     pointerId?: number;
+    isPrimary?: boolean;
     clientX?: number;
     clientY?: number;
   } = {},
@@ -47,6 +48,7 @@ function pointerEvent(
   const {
     pointerType = 'mouse',
     pointerId = 1,
+    isPrimary = true,
     clientX = 0,
     clientY = 0,
   } = opts;
@@ -58,6 +60,7 @@ function pointerEvent(
   });
   Object.defineProperty(ev, 'pointerType', { value: pointerType });
   Object.defineProperty(ev, 'pointerId', { value: pointerId });
+  Object.defineProperty(ev, 'isPrimary', { value: isPrimary });
   return ev;
 }
 
@@ -435,7 +438,7 @@ describe('SvgLineChart', () => {
     expect(onChange).toHaveBeenCalledWith(0, 'hover');
   });
 
-  it('flips tooltip below the plot when a sticky header sits directly above it', () => {
+  it('flips tooltip below the plot when a sticky header sits directly above it and updates on scroll', () => {
     const el = render(
       <div>
         <div data-chart-sticky-header="" />
@@ -461,7 +464,7 @@ describe('SvgLineChart', () => {
         y: 60,
         toJSON: () => ({}),
       }) as DOMRect;
-    // Plot sits 40px below the sticky bar (< 96px clearance) -> flips below.
+    // Plot sits 40px below the sticky bar (< 112px clearance) -> flips below.
     mockSvgRect(svg, 300, 140);
     act(() => {
       svg.dispatchEvent(
@@ -472,7 +475,7 @@ describe('SvgLineChart', () => {
       el.querySelector('[role="tooltip"]')?.getAttribute('data-tooltip-below'),
     ).toBe('true');
 
-    // Plot sits 240px below the sticky bar (>= 96px clearance) -> opens upward.
+    // Plot sits 240px below the sticky bar (>= 112px clearance) -> opens upward.
     mockSvgRect(svg, 300, 340);
     act(() => {
       svg.dispatchEvent(
@@ -482,21 +485,175 @@ describe('SvgLineChart', () => {
     expect(
       el.querySelector('[role="tooltip"]')?.getAttribute('data-tooltip-below'),
     ).toBe('false');
+
+    // Scrolling the pinned/active plot back within 112px of the sticky bar
+    // flips it below without requiring a new pointer event.
+    mockSvgRect(svg, 300, 150);
+    act(() => {
+      window.dispatchEvent(new Event('scroll'));
+    });
+    expect(
+      el.querySelector('[role="tooltip"]')?.getAttribute('data-tooltip-below'),
+    ).toBe('true');
   });
 
-  it('pins touch-action: pan-y on the SVG stylesheet so vertical touch scrolling is never blocked', () => {
+  it('ignores multi-touch gestures so pinch-zoom never pins or dismisses a chart readout', () => {
+    const el = render(
+      <div>
+        <button type="button" data-outside="">
+          Outside
+        </button>
+        <SvgLineChart
+          series={[{ label: 'CPU', values: [10, 50, 90], color: 'var(--a)' }]}
+          format={(v) => `${v}%`}
+        />
+      </div>,
+    );
+    const svg = el.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    const outside = el.querySelector<HTMLButtonElement>('[data-outside]')!;
+    mockSvgRect(svg, 300);
+
+    // Multi-touch on the chart must not pin.
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 101,
+          isPrimary: true,
+          clientX: 100,
+          clientY: 160,
+        }),
+      );
+      svg.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 102,
+          isPrimary: false,
+          clientX: 200,
+          clientY: 160,
+        }),
+      );
+      svg.dispatchEvent(
+        pointerEvent('pointerup', {
+          pointerType: 'touch',
+          pointerId: 102,
+          isPrimary: false,
+          clientX: 200,
+          clientY: 160,
+        }),
+      );
+      svg.dispatchEvent(
+        pointerEvent('pointerup', {
+          pointerType: 'touch',
+          pointerId: 101,
+          isPrimary: true,
+          clientX: 100,
+          clientY: 160,
+        }),
+      );
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).toBeNull();
+    expect(el.querySelector('[role="tooltip"]')).toBeNull();
+
+    // Single-finger tap pins normally, then an outside multi-touch gesture must
+    // NOT dismiss the pin.
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 103,
+          isPrimary: true,
+          clientX: 150,
+          clientY: 160,
+        }),
+      );
+      svg.dispatchEvent(
+        pointerEvent('pointerup', {
+          pointerType: 'touch',
+          pointerId: 103,
+          isPrimary: true,
+          clientX: 150,
+          clientY: 160,
+        }),
+      );
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).not.toBeNull();
+
+    act(() => {
+      outside.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 104,
+          isPrimary: true,
+          clientX: 20,
+          clientY: 20,
+        }),
+      );
+      outside.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 105,
+          isPrimary: false,
+          clientX: 60,
+          clientY: 20,
+        }),
+      );
+      outside.dispatchEvent(
+        pointerEvent('pointerup', {
+          pointerType: 'touch',
+          pointerId: 105,
+          isPrimary: false,
+          clientX: 60,
+          clientY: 20,
+        }),
+      );
+      outside.dispatchEvent(
+        pointerEvent('pointerup', {
+          pointerType: 'touch',
+          pointerId: 104,
+          isPrimary: true,
+          clientX: 20,
+          clientY: 20,
+        }),
+      );
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).not.toBeNull();
+  });
+
+  it('omits non-finite values from active dots, tooltips, and legend readouts', () => {
+    const el = render(
+      <SvgLineChart
+        series={[
+          { label: 'A', values: [10, Number.NaN, 30], color: 'var(--a)' },
+          { label: 'B', values: [5, 25, 15], color: 'var(--b)' },
+        ]}
+        syncedIndex={1}
+        format={(v) => `${v}ms`}
+      />,
+    );
+    expect(el.querySelectorAll('[data-chart-active-dot]')).toHaveLength(1);
+    expect(el.textContent).not.toContain('NaN');
+    expect(el.querySelector('[role="tooltip"]')?.textContent).toContain('25ms');
+  });
+
+  it('pins touch-action: pan-y, LTR x-axis direction, and tooltip layering in SvgLineChart.module.css', () => {
     const css = readFileSync(
       resolve(__dirname, './SvgLineChart.module.css'),
       'utf8',
     );
-    const touchActions: string[] = [];
-    postcss.parse(css).walkRules((rule) => {
-      if (!rule.selectors.some((s) => s.trim() === '.svg')) return;
-      rule.walkDecls('touch-action', (decl) =>
-        touchActions.push(decl.value.trim()),
-      );
-    });
-    expect(touchActions).toContain('pan-y');
-    expect(touchActions).not.toContain('none');
+    const rootCss = postcss.parse(css);
+    const declsFor = (selector: string): Record<string, string> => {
+      const out: Record<string, string> = {};
+      rootCss.walkRules((rule) => {
+        if (!rule.selectors.some((s) => s.trim() === selector)) return;
+        rule.walkDecls((d) => {
+          out[d.prop] = d.value.trim();
+        });
+      });
+      return out;
+    };
+    expect(declsFor('.svg')['touch-action']).toBe('pan-y');
+    expect(declsFor('.timeAxis')['direction']).toBe('ltr');
+    expect(Number(declsFor('.tooltip')['z-index'])).toBeLessThan(5);
   });
 });

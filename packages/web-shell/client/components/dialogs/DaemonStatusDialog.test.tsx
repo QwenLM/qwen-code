@@ -4197,6 +4197,26 @@ describe('DaemonStatusDialog', () => {
       ).map((n) => n.textContent),
     ).toContain('456ms');
 
+    // WebKit fires a synthetic `mouse` pointermove at the stale tap position
+    // when a lower chart scrolls underneath; it must NOT downgrade the pin to
+    // hover or hide the Clear button.
+    act(() => {
+      const synthMouse = new MouseEvent('pointermove', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 100,
+        clientY: 159,
+      });
+      Object.defineProperty(synthMouse, 'pointerType', { value: 'mouse' });
+      Object.defineProperty(synthMouse, 'pointerId', { value: 1 });
+      svgs[1]!.dispatchEvent(synthMouse);
+    });
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
+    expect(container.querySelector('[data-metrics-sync-clear]')).not.toBeNull();
+    expect(
+      svgs[0]!.parentElement?.querySelector('[role="tooltip"]'),
+    ).not.toBeNull();
+
     // Rolling poll drops bucket 0 and appends bucket 4: the pinned timestamp
     // shifts from index 1 to index 0 without drifting to the wrong bucket.
     summaryState = {
@@ -4359,7 +4379,7 @@ describe('DaemonStatusDialog', () => {
     }
   });
 
-  it('pins narrow-viewport horizontal scrolling on the daemon tab strip without shrinking or wrapping tabs', () => {
+  it('pins narrow-viewport horizontal scrolling, flush tab hairline, and sync-bar overflow guards in DaemonStatusDialog.module.css', () => {
     const css = readFileSync(
       resolve(__dirname, './DaemonStatusDialog.module.css'),
       'utf8',
@@ -4377,10 +4397,17 @@ describe('DaemonStatusDialog', () => {
     };
     const tabs = declsFor('.tabs');
     const tab = declsFor('.tab');
+    const syncBar = declsFor('.metricsSyncBar');
+    const syncHint = declsFor('.metricsSyncHint');
     expect(tabs['overflow-x']).toBe('auto');
     expect(tabs['scrollbar-width']).toBe('none');
     expect(tabs['flex']).toBe('0 0 auto');
+    expect(tabs['box-shadow']).toContain('inset 0 -1px 0');
     expect(tab['white-space']).toBe('nowrap');
     expect(tab['flex-shrink']).toBe('0');
+    expect(syncBar['max-width']).toBe('100%');
+    expect(syncBar['overflow']).toBe('hidden');
+    expect(syncBar['z-index']).toBe('5');
+    expect(syncHint['flex']).toBe('0 100 auto');
   });
 });

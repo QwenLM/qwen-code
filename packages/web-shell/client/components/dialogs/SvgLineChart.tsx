@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent,
+} from 'react';
 import styles from './SvgLineChart.module.css';
 
 export type ChartInteractionMode = 'hover' | 'pin';
@@ -58,11 +65,32 @@ const INNER_H = VIEW_H - PAD * 2;
 // Max pointer travel between touch pointerdown and pointerup that still counts
 // as a tap rather than a scroll or drag gesture.
 const TAP_MOVE_SLOP_PX = 10;
+// If a browser drops pointerup/pointercancel (e.g. window blur mid-gesture),
+// expire any stale pending start so the next single-finger tap still works.
+const STALE_POINTER_MS = 1500;
+// WebKit dispatches synthetic `mouse` pointermove events at the stale touch
+// coordinates when a pinned chart grid scrolls underneath. Ignore mouse moves
+// within this radius of the last touch point while touch-pinned so scrolling
+// never downgrades a pin into hover, while real mouse motion takes over freely.
+const SYNTHETIC_MOUSE_SLOP_PX = 4;
+let lastTouchCoords: { x: number; y: number } | null = null;
+
+function recordTouchCoords(x: number, y: number): void {
+  lastTouchCoords = { x, y };
+}
+
+function isNearLastTouch(x: number, y: number): boolean {
+  return (
+    lastTouchCoords !== null &&
+    Math.hypot(x - lastTouchCoords.x, y - lastTouchCoords.y) <=
+      SYNTHETIC_MOUSE_SLOP_PX
+  );
+}
 
 /**
  * Dismisses a touch-pinned readout on Escape or on a genuine tap/click outside
- * `isInside`, while ignoring vertical scroll drags so users can scroll across
- * charts without losing their pinned timestamp.
+ * `isInside`, while ignoring vertical scroll drags and multi-touch gestures so
+ * users can scroll or zoom across charts without losing their pinned timestamp.
  */
 export function useOutsideTapDismiss(
   enabled: boolean,
@@ -76,18 +104,46 @@ export function useOutsideTapDismiss(
 
   useEffect(() => {
     if (!enabled) return;
-    let outsideStart: { pointerId: number; x: number; y: number } | null = null;
+    let outsideStart: {
+      pointerId: number;
+      x: number;
+      y: number;
+      ts: number;
+    } | null = null;
     let suppressNextClick = false;
     const onDocPointerDown = (e: globalThis.PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        recordTouchCoords(e.clientX, e.clientY);
+      }
+      const now = Date.now();
+      const activeConcurrent =
+        e.isPrimary !== true &&
+        outsideStart !== null &&
+        outsideStart.pointerId !== e.pointerId &&
+        now - outsideStart.ts < STALE_POINTER_MS;
+      if (e.isPrimary === false || activeConcurrent) {
+        // Pinch-zoom or multi-touch gesture must never dismiss a pinned point.
+        outsideStart = null;
+        suppressNextClick = true;
+        return;
+      }
       if (isInsideRef.current(e.target)) {
         outsideStart = null;
         suppressNextClick = true;
         return;
       }
       suppressNextClick = false;
-      outsideStart = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+      outsideStart = {
+        pointerId: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        ts: now,
+      };
     };
     const onDocPointerMove = (e: globalThis.PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        recordTouchCoords(e.clientX, e.clientY);
+      }
       if (!outsideStart || outsideStart.pointerId !== e.pointerId) return;
       if (
         Math.hypot(e.clientX - outsideStart.x, e.clientY - outsideStart.y) >
@@ -104,6 +160,9 @@ export function useOutsideTapDismiss(
       }
     };
     const onDocPointerUp = (e: globalThis.PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        recordTouchCoords(e.clientX, e.clientY);
+      }
       if (!outsideStart || outsideStart.pointerId !== e.pointerId) return;
       const moved = Math.hypot(
         e.clientX - outsideStart.x,
@@ -150,10 +209,10 @@ function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
-// Approx. tooltip height (time header + a few series rows + padding) plus room
-// for a sticky timeline bar above the grid. When the plot sits within this many
-// px of its scroll container's top edge, flip the tooltip below the cursor.
-const TOOLTIP_CLEARANCE_PX = 96;
+// Approx. tooltip height (time header + up to 3 series rows + padding) plus
+// breathing room below a sticky timeline bar above the grid. When the plot top
+// sits within this many px of its scroll/sticky top edge, flip below the plot.
+const TOOLTIP_CLEARANCE_PX = 112;
 
 /** Nearest scrollable ancestor — its top edge is what clips an upward tooltip
  *  (e.g. DialogShell's `overflow-y: auto` body). Null when none is found. */
@@ -229,6 +288,7 @@ export function SvgLineChart({
     pointerId: number;
     x: number;
     y: number;
+    ts: number;
   } | null>(null);
 
   const isControlled = syncedIndex !== undefined;
@@ -296,10 +356,12 @@ export function SvgLineChart({
   const yAt = (v: number): number =>
     PAD + INNER_H - ((finiteOr(v, min) - min) / span) * INNER_H;
 
-  const updateTooltipPlacement = (svg: SVGSVGElement, rect: DOMRect): void => {
-    // Flip the tooltip below the cursor when the plot is too close to the top
-    // of its scroll container (or a sticky timeline bar inside it) for the
-    // default upward tooltip to clear without overlapping or clipping.
+  const syncTooltipPlacement = useCallback((): void => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    // Flip the tooltip below the plot when the plot top is too close to its
+    // scroll container's top edge (or a sticky timeline bar inside it) for the
+    // upward tooltip to clear without overlapping or clipping.
     if (scrollParentRef.current === undefined) {
       scrollParentRef.current = findScrollParent(svg);
     }
@@ -311,35 +373,76 @@ export function SvgLineChart({
     if (stickyHeader) {
       clipTop = Math.max(clipTop, stickyHeader.getBoundingClientRect().bottom);
     }
-    setTooltipBelow(rect.top - clipTop < TOOLTIP_CLEARANCE_PX);
-  };
+    setTooltipBelow(
+      svg.getBoundingClientRect().top - clipTop < TOOLTIP_CLEARANCE_PX,
+    );
+  }, []);
 
-  const resolveBucketIndex = (
-    clientX: number,
-  ): { idx: number; svg: SVGSVGElement; rect: DOMRect } | null => {
+  // Re-evaluate upward/downward flip while a tooltip is visible so scrolling a
+  // touch-pinned chart toward the sticky bar flips cleanly regardless of which
+  // ancestor container scrolls.
+  useEffect(() => {
+    if (active == null || !showTooltip) return;
+    syncTooltipPlacement();
+    const onScroll = (e: Event) => {
+      const svg = svgRef.current;
+      if (!svg) return;
+      if (
+        e.target === document ||
+        e.target === window ||
+        (e.target instanceof Node && e.target.contains(svg))
+      ) {
+        syncTooltipPlacement();
+      }
+    };
+    document.addEventListener('scroll', onScroll, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener('scroll', syncTooltipPlacement, { passive: true });
+    window.addEventListener('resize', syncTooltipPlacement, { passive: true });
+    return () => {
+      document.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('scroll', syncTooltipPlacement);
+      window.removeEventListener('resize', syncTooltipPlacement);
+    };
+  }, [active, showTooltip, syncTooltipPlacement]);
+
+  const resolveBucketIndex = (clientX: number): number | null => {
     const svg = svgRef.current;
     if (!svg || maxLen === 0) return null;
     const rect = svg.getBoundingClientRect();
     if (rect.width === 0) return null;
     const rel = (clientX - rect.left) / rect.width;
-    const idx = Math.max(
-      0,
-      Math.min(maxLen - 1, Math.round(rel * (maxLen - 1))),
-    );
-    return { idx, svg, rect };
+    return Math.max(0, Math.min(maxLen - 1, Math.round(rel * (maxLen - 1))));
   };
 
   const handlePointerDown = (e: PointerEvent<SVGSVGElement>): void => {
     if (e.pointerType !== 'touch') return;
+    recordTouchCoords(e.clientX, e.clientY);
+    const now = Date.now();
+    const prev = touchStartRef.current;
+    const activeConcurrent =
+      e.isPrimary !== true &&
+      prev !== null &&
+      prev.pointerId !== e.pointerId &&
+      now - prev.ts < STALE_POINTER_MS;
+    if (e.isPrimary === false || activeConcurrent) {
+      // Multi-touch (e.g. pinch-zoom) must not pin a bucket on finger release.
+      touchStartRef.current = null;
+      return;
+    }
     touchStartRef.current = {
       pointerId: e.pointerId,
       x: e.clientX,
       y: e.clientY,
+      ts: now,
     };
   };
 
   const handlePointerMove = (e: PointerEvent<SVGSVGElement>): void => {
     if (e.pointerType === 'touch') {
+      recordTouchCoords(e.clientX, e.clientY);
       // Let touch-action: pan-y drive native vertical scrolling cleanly without
       // flashing hover readouts or pinning a point on scroll release.
       const start = touchStartRef.current;
@@ -352,43 +455,53 @@ export function SvgLineChart({
       }
       return;
     }
-    const resolved = resolveBucketIndex(e.clientX);
-    if (!resolved) return;
-    updateTooltipPlacement(resolved.svg, resolved.rect);
-    if (!isControlled) {
-      setLocalSelection({ index: resolved.idx, mode: 'hover' });
+    if (isPinned && isNearLastTouch(e.clientX, e.clientY)) {
+      return;
     }
-    onActiveIndexChange?.(resolved.idx, 'hover');
+    lastTouchCoords = null;
+    const idx = resolveBucketIndex(e.clientX);
+    if (idx === null) return;
+    syncTooltipPlacement();
+    if (!isControlled) {
+      setLocalSelection({ index: idx, mode: 'hover' });
+    }
+    onActiveIndexChange?.(idx, 'hover');
   };
 
   const handlePointerCancel = (e: PointerEvent<SVGSVGElement>): void => {
-    if (e.pointerType === 'touch') {
+    if (
+      e.pointerType === 'touch' &&
+      touchStartRef.current?.pointerId === e.pointerId
+    ) {
       touchStartRef.current = null;
     }
   };
 
   const handlePointerUp = (e: PointerEvent<SVGSVGElement>): void => {
     if (e.pointerType !== 'touch') return;
+    recordTouchCoords(e.clientX, e.clientY);
     const start = touchStartRef.current;
-    touchStartRef.current = null;
+    if (start?.pointerId === e.pointerId) {
+      touchStartRef.current = null;
+    }
     if (!start || start.pointerId !== e.pointerId) return;
     if (
       Math.hypot(e.clientX - start.x, e.clientY - start.y) > TAP_MOVE_SLOP_PX
     ) {
       return;
     }
-    const resolved = resolveBucketIndex(e.clientX);
-    if (!resolved) return;
-    updateTooltipPlacement(resolved.svg, resolved.rect);
-    if (isPinned && showTooltip && active === resolved.idx) {
+    const idx = resolveBucketIndex(e.clientX);
+    if (idx === null) return;
+    syncTooltipPlacement();
+    if (isPinned && showTooltip && active === idx) {
       if (!isControlled) setLocalSelection(null);
       onActiveIndexChange?.(null, 'pin');
       return;
     }
     if (!isControlled) {
-      setLocalSelection({ index: resolved.idx, mode: 'pin' });
+      setLocalSelection({ index: idx, mode: 'pin' });
     }
-    onActiveIndexChange?.(resolved.idx, 'pin');
+    onActiveIndexChange?.(idx, 'pin');
   };
 
   const handlePointerLeave = (e: PointerEvent<SVGSVGElement>): void => {
@@ -488,7 +601,8 @@ export function SvgLineChart({
                 vectorEffect="non-scaling-stroke"
               />
               {series.map((s) =>
-                active < s.values.length ? (
+                active < s.values.length &&
+                Number.isFinite(s.values[active]) ? (
                   <circle
                     key={`${s.label}-hover`}
                     cx={cursorX}
@@ -528,13 +642,15 @@ export function SvgLineChart({
             data-tooltip-below={tooltipBelow ? 'true' : 'false'}
             role="tooltip"
           >
-            {timestamps && timestamps[active] != null && (
-              <div className={styles.tooltipTime}>
-                {formatTime(timestamps[active])}
-              </div>
-            )}
+            {timestamps &&
+              timestamps[active] != null &&
+              Number.isFinite(timestamps[active]) && (
+                <div className={styles.tooltipTime}>
+                  {formatTime(timestamps[active])}
+                </div>
+              )}
             {series.map((s) =>
-              active < s.values.length ? (
+              active < s.values.length && Number.isFinite(s.values[active]) ? (
                 <div key={s.label} className={styles.tooltipRow}>
                   <svg
                     className={styles.swatch}
@@ -591,7 +707,7 @@ export function SvgLineChart({
                 <rect width="8" height="8" rx="1.5" fill={s.color} />
               </svg>
               <span className={styles.legendLabel}>{s.label}</span>
-              {displayed !== undefined && (
+              {displayed !== undefined && Number.isFinite(displayed) && (
                 <span
                   className={`${styles.legendValue} ${
                     active != null ? styles.legendValueActive : ''
