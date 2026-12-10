@@ -50,18 +50,18 @@ PR #19620 通过在当前进程剩余生命周期内退役辅助进程，消除�
 
 连续 `2` 次瞬态失败后的初始冷却仍为 `60 s`。每次**重复瞬态失败**——无论是后台探针失败还是请求路径上单飞恢复扫描失败——都将等待翻倍（`60 → 120 → 240 → 480 → 600 s`），封顶 `10 min`。在请求路径与探针两侧都增长，正是让「启动快但扫描慢」的辅助进程退避、而非每个基础冷却卡顿一次的关键。该上限**按 `(binary, subcommand, targetDir)` key** 而非按辅助进程：每个 key 独立退避，查询 N 个工作区的 daemon 每个间隔最多 N 次探针（受 `256` 条 Map 约束）。
 
-**空输出 `SIGKILL` 与指数退避 ladder 解耦**：它是外部杀手的证据，而非扫描缓慢，因此由熔断负责退役。两条路径在未退役的空 `SIGKILL` 上都武装固定基础 `60 s` 冷却，并保留指数信用不动。固定间隔在 `5 min` 连击窗口下为「探针 + 恢复扫描」交接留出充足余量（第二次击杀发生在到期后的下一个请求，而非到期请求本身），因此连续击杀仍能合并退役。若把空 `SIGKILL` 重武装增长到接近窗口，会把余量压缩到小于请求间隔，熔断永远不触发。
+**空输出 `SIGKILL` 与探针预算击杀均与指数退避 ladder 解耦**：空 `SIGKILL` 是外部杀手的证据（由熔断负责退役），而 `3 s` 探针预算击杀只证明启动超过探针的短预算，并不说明真实扫描超时。两者都经同一个共享 helper（`armFlatBaseCooldown`）武装固定基础 `60 s` 冷却，并保留指数信用不动。在每次辅助进程启动都超过 `3 s` 且真实扫描以空输出 `SIGKILL` 死亡的 EDR 主机上，三次预算击杀耗时约 `189 s`（`3 × (60 + 3 s)`）即恢复第二次真实扫描，稳稳落在 `5 min` 连击窗口内使 2 杀熔断触发（若预算击杀走 `60 → 120 → 240 s` 阶梯会把第二次击杀推到约 `429 s`，熔断永不触发）。如果恢复后的真实扫描以非 `SIGKILL` 失败超时，请求路径照常翻倍保留的信用。
 
 ## 机制
 
-`TransientFailureState` 新增 `backoffMs`（该 key 当前冷却时长）与 `budgetKills`（连续探针预算击杀数）。请求路径（`runSessionScanner`）与探针（`maybeStartBackgroundProbe`）行为如下：
+`TransientFailureState` 新增 `backoffMs`（该 key 当前冷却时长）与 `budgetKills`（连续探针预算击杀数）。所有冷却武装统一经由 `armCooldownState` / `armFlatBaseCooldown` 执行。请求路径（`runSessionScanner`）与探针（`maybeStartBackgroundProbe`）行为如下：
 
-- **请求路径回退：** 若存在状态且 `probeOwner !== undefined`（探针或恢复扫描在途）**或** `cooldownUntil > 0`（冷却已武装，无论是否到期），请求输出一行 `cooldown short-circuit` debug 日志（子命令、目录，以及 `probe in flight` 或剩余冷却），调用 `maybeStartBackgroundProbe`，并立即返回 `undefined`——即 JS 回退。调用方 `AbortSignal` 中止仍在请求路径上 reject 且绝不武装冷却。
+- **请求路径回退：** 若存在状态且 `probeOwner !== undefined`（探针或恢复扫描在途）**或** `cooldownUntil > 0`（冷却已武装，无论是否到期），请求输出一行 `cooldown short-circuit` debug 日志（子命令、目录，以及 `recovery scan in flight`、`probe in flight` 或剩余冷却），调用 `maybeStartBackgroundProbe`，并立即返回 `undefined`——即 JS 回退。调用方 `AbortSignal` 中止仍在请求路径上 reject 且绝不武装冷却。
 - **单飞恢复扫描：** 达到/超过阈值的仅失败计数状态（`cooldownUntil === 0`）表示健康探针已清冷却、但需一次真实扫描确认辅助进程。首个这样的请求认领请求路径占用者 token 并运行辅助进程；并发请求看到 token 即回退，因此并发突发不会全部 spawn（可能缓慢的）辅助进程。低于阈值的状态（单次首失败）不带 token 扫描，与 base 一致。
 - **请求路径重武装：** 恢复扫描的瞬态失败以保留的信用重武装。指数信用**每个恢复周期**（健康探针清冷却后的一次失败）翻倍一次，而非每次并发完成都翻倍，因此冷键突发武装基础间隔而非一路走到封顶；首次武装保持基础值。空 `SIGKILL` 武装固定基础 `60 s` 并保留信用（见上）。恢复扫描的**非瞬态**失败（如过期构建非零退出）以保留信用重武装基础 `60 s`，避免辅助进程被每请求 spawn 一次。成功的恢复扫描清除状态。
 - **探针放行：** 若无状态、已有探针占用该 key、或 `Date.now() < cooldownUntil`（仍在冷却），`maybeStartBackgroundProbe` 不启动即返回。否则认领占用者 token 并启动分离式探针。
 - **探针健康：** **仅**清除被探测 key 的冷却（`cooldownUntil = 0`、`probeOwner = undefined`），同时**保留**其 `consecutiveFailures`/`backoffMs`/`epoch`。兄弟 key 保留各自的冷却。它**不**触碰 binary 级 `SIGKILL` 连击——仅启动的调用不是真实扫描，连击重置属于真实辅助进程运行。下一个请求是单飞恢复扫描。
-- **探针瞬态失败**（`killed`/`signal`、`ENOBUFS`、`ERR_CHILD_PROCESS_STDIO_MAXBUFFER`、`ETIMEDOUT`）：以 `min(backoffMs × 2, 10 min)` 重武装并递增 epoch。不重置 `SIGKILL` 连击。若失败是探针自身的预算击杀，则递增 `budgetKills`；连续 `3` 次预算击杀后恢复一次真实请求路径扫描（使启动慢但可用的辅助进程不被永久停摆），而非重武装。
+- **探针瞬态失败**（`killed`/`signal`、`ENOBUFS`、`ERR_CHILD_PROCESS_STDIO_MAXBUFFER`、`ETIMEDOUT`）：非预算瞬态探针失败以 `min(backoffMs × 2, 10 min)` 重武装并递增 epoch，不重置 `SIGKILL` 连击。若失败是探针自身的 `3 s` 预算击杀，则递增 `budgetKills`；低于 `3` 次时武装固定基础 `60 s` 并保留指数信用（使有界序列在 `5 min` `SIGKILL` 连击窗口内完成），第 `3` 次连续预算击杀时恢复一次真实请求路径扫描（使启动慢但可用的辅助进程不被永久停摆）。
 - **探针空输出 `SIGKILL`：** 经 `recordEmptyOutputSigkill` 参与退役连击；若退役则探针停止。否则武装固定基础 `60 s` 冷却并保留指数信用，使第二次击杀仍落在连击窗口内合并。
 - **探针未分类非零退出**（如未实现 `--source-sha256` 的旧构建从 usage 分支退出）：不是有效健康信号。探针清除该 key 冷却（保留信用）并记录 `health probe inconclusive … restored request-path scan`，使下一个请求运行真实扫描，而非把辅助进程永久停在 JS 回退。
 - **探针永久启动错误**（`ENOENT`/`EACCES`/`ENOEXEC`/`EPERM`/`126`/`127`）：在当前进程内退役该二进制。
@@ -78,8 +78,8 @@ PR #19620 通过在当前进程剩余生命周期内退役辅助进程，消除�
 
 ## 验收与验证
 
-- `packages/core/src/services/session-scanner.test.ts` 单测覆盖（69 条）：带诊断日志的请求路径立即回退；由启动时机上下界钉住的指数推进与 `10 min` 封顶；无内置 `timeout`、句柄 + stdio unref、手动 `3 s` 预算定时器（其 unref 本身也被钉住）的分离式探针；按 key 清除冷却且兄弟存活；保留的退避信用在下一次请求路径失败时增长，且两条路径的空 `SIGKILL` 都不推进或截断它；并发突发下的单飞恢复扫描（含调用方中止时释放 token）；冷键并发失败突发不走满 ladder 到封顶；空 `SIGKILL` 固定基础重武装（探针与请求路径）使连续击杀跨越探针/恢复交接退役；健康探针不重置连击；未分类探针退出与有界预算击杀恢复真实扫描；经探针的永久启动退役；容量淘汰保护待恢复 key；陈旧在途完成无法抹掉在途占用者；同步抛错释放探针位；以及采用固定基础等待的保留 `SIGKILL` 不退役负例。
-- 变异见证：禁用懒触发回退、占用者 token 守卫、恢复周期翻倍、瞬态封顶、句柄/stdio unref、预算定时器 unref、按 key 清除、空 `SIGKILL` 固定基础武装（两条路径）、信用保留（两条路径）、未分类恢复、探针的 `SIGKILL` 连击参与、手动预算击杀、回退日志、单飞 token、中止 token 释放、连击重置移除、淘汰待恢复保护条款，各自至少击杀一条用例。
+- `packages/core/src/services/session-scanner.test.ts` 单测覆盖（72 条，探针/退避用例共用文件内 `makeScanExecFile` 与 `growBackoffTo480s` helper）：带诊断日志的请求路径立即回退（区分 `recovery scan in flight` 与 `probe in flight`）；由启动时机上下界钉住的指数推进与 `10 min` 封顶；无内置 `timeout`、句柄 + stdio unref、手动 `3 s` 预算定时器（其 unref 本身也被钉住）的分离式探针；按 key 清除冷却且兄弟存活并钉住 `health probe healthy` debug 日志；保留的退避信用在下一次请求路径失败时增长，且空 `SIGKILL` 与探针预算击杀都不推进或截断它；并发突发下的单飞恢复扫描（含调用方中止时释放 token）；冷键并发失败突发不走满 ladder 到封顶；空 `SIGKILL` 与探针预算击杀的固定基础重武装使连续真实击杀即便在慢启动 EDR 主机上仍在 `5 min` 窗口内退役；健康探针不重置连击；未分类探针退出与有界预算击杀恢复真实扫描；经探针的永久启动退役；容量淘汰保护待恢复 key（第一轮）并在无低于阈值条目时优先淘汰过期已武装条目（第二轮）；陈旧在途完成无法抹掉在途占用者；同步抛错释放探针位；以及采用固定基础等待的保留 `SIGKILL` 不退役负例。
+- 变异见证：禁用懒触发回退、占用者 token 守卫、恢复周期翻倍、瞬态封顶、句柄/stdio unref、预算定时器 unref、按 key 清除、`health probe healthy` 日志、`recovery scan in flight` 日志区分、空 `SIGKILL` 固定基础武装（两条路径）、探针预算击杀固定基础武装与信用保留、信用保留（两条路径）、未分类恢复、探针的 `SIGKILL` 连击参与、手动预算击杀、回退日志、单飞 token、中止 token 释放、连击重置移除、淘汰第一轮待恢复保护条款、淘汰第二轮过期武装优先条款，各自至少击杀一条用例。
 - 针对 vendored 辅助进程与真实文件系统/启动的真实环境验证（见 PR 测试报告）。
 
 ## 风险与权衡
