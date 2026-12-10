@@ -67,7 +67,7 @@
 
 1. **首帧同步预读（workspace 会话）**：切换逻辑会话时，在与标题预读相同的 layout pass 里从目录缓存预填 `currentSessionSummary`，让移动端按钮和刚折叠的桌面侧栏零延迟呈现 PR 状态。
 2. **后台目录实时同步（workspace 会话）**：订阅工作区目录页提交，用户停留在会话内时，后台 PR watch 刷新结果会自动反映到顶部入口。目录合并在 `next.prs` 缺省（sidecar 不可读/绑定未知）时保留 `prev.prs`，在显式 `prs: []` 时权威解绑清空，同时保留 `worktree`、`branch` 和 `displayName` 回退值。standalone 会话没有工作区目录，直接通过 `getStandaloneSession(sid)` 拉取与刷新。
-3. **打开详情轻量单会话刷新（无倒退）**：打开详情时仅在共享的请求代际、逻辑会话键和 owner 守卫下调用 `sessionStatus(sid)`（standalone 会话调用 `getStandaloneSession(sid)` 并权威替换非 `undefined` 的 `prs`），绝不再触发 200 条 legacy 目录重扫。workspace 状态合并按 PR 编号建键、按 daemon 的 10 条上限门控追加、采信 `/status` 清空的 `worktree`/`branch`、将 `observedAt` 与 `commentsObservedAt` 分开合并、`merged` 永不倒退回 `open`，且仅当双侧均有 `observedAt` 且新值严格更新时才允许重新打开 `closed`。刷新失败保留最后一份有效快照，先前会话的迟到响应会被丢弃。
+3. **打开详情轻量单会话刷新（无倒退）**：打开详情时仅在共享的请求代际、逻辑会话键和 owner 守卫下调用 `sessionStatus(sid)`（standalone 会话调用 `getStandaloneSession(sid)` 并权威替换非 `undefined` 的 `prs`），绝不再触发 200 条 legacy 目录重扫。workspace 状态合并按 PR 编号建键、按 daemon 的 10 条上限门控追加、采信 `/status` 清空的 `worktree`/`branch`、将 `observedAt` 与 `commentsObservedAt` 分开合并，并把 `latestComment`、`unresolvedReviewThreads`、`unresolvedReviewThreadsTruncated` 与较新的 `commentsObservedAt` 一起移植（daemon 仅在同时取得有效线程数观测时才推进该时间戳）、`merged` 永不倒退回 `open`，且仅当双侧均有 `observedAt` 且新值严格更新时才允许重新打开 `closed`。刷新失败保留最后一份有效快照，先前会话的迟到响应会被丢弃。
 
 ## 涉及文件
 
@@ -75,7 +75,7 @@
 - `packages/web-shell/client/hooks/use-session-pr-header-sync.ts` 及其测试：实现 workspace 目录预读、后台订阅、无倒退状态合并、standalone 刷新与轻量单会话刷新。同时承载 `restoreSessionStatusSummary`——`App.tsx` 的状态 effect 调用它完成会话载入时的恢复，使请求代际、逻辑会话键与 owner 守卫与它们保护的合并规则同处一个模块。
 - `packages/web-shell/client/customization.tsx`、`packages/web-shell/client/main.tsx` 与 `packages/web-shell/client/App.tsx`：在 `WebShellChatHeaderItem` 与 `ChatHeaderRenderInfo` 中纳入 `'sessionPr'`，接入 `useSessionPrHeaderSync`，按 `mainView === 'chat'`、`'sessionPr'` 与侧栏可见性门控内置顶栏 PR 展示，桌面折叠态走 `secondaryContent`，移动端走 `renderLeadingAction`（`App.module.css` 零改动）。
 - `packages/web-shell/client/components/ChatContextHeader.tsx` 及其 CSS/测试：支持宽布局标题旁的 `secondaryContent` 且不裁切焦点环，并在窄屏（`<= 420 px`）收紧水平内边距与按钮间距以保证 `320 px` 标题可读。
-- `packages/web-shell/client/components/SessionPrHeaderStatus.tsx` 及其 CSS/测试：实现移动端单图标按钮与优先级状态点、桌面折叠态共享优先级摘要胶囊、终态降噪样式、桌面 Popover 与紧凑底部 Sheet。
+- `packages/web-shell/client/components/SessionPrHeaderStatus.tsx` 及其 CSS/测试：实现移动端单图标按钮与优先级状态点、桌面折叠态共享优先级摘要胶囊、终态降噪样式、桌面 Popover 与紧凑底部 Sheet。同时导出 `isSessionSidebarVisible` / `isHeaderPrEligible` 两个可见性谓词，使每个门控子句都可被直接测试。
 - `packages/web-shell/client/e2e/web-shell.session-pr-status.spec.ts`、`.mobile.spec.ts` 及 `mockDaemon.ts`：覆盖桌面侧栏展开/折叠门控及 Chromium/WebKit 真实触摸链路。
 
 现有 PR 派生、`SessionDetailsContent`、`SessionActionSheet` 与 daemon/SDK 实现只做复用，不改变既有行为。

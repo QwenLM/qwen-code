@@ -221,6 +221,76 @@ describe('mergeSessionSummary', () => {
       clearedCommentMerged.prs?.[0]?.activity?.latestComment,
     ).toBeUndefined();
 
+    // R2-1: the daemon only advances commentsObservedAt together with a thread
+    // count, so the newer stamp must carry the newer counts, not the older ones.
+    // Case A: base observed 3 threads, the newer observation saw none.
+    const threadSkewBase = makeSummary('s1', {
+      prs: [
+        {
+          number: 60,
+          url: 'https://github.com/example/repo/pull/60',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-10T06:40:00.000Z',
+            commentsObservedAt: '2026-12-10T06:20:00.000Z',
+            unresolvedReviewThreads: 3,
+            unresolvedReviewThreadsTruncated: true,
+          },
+        },
+      ],
+    });
+    const threadSkewNewer = makeSummary('s1', {
+      prs: [
+        {
+          number: 60,
+          url: 'https://github.com/example/repo/pull/60',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-10T06:30:00.000Z',
+            commentsObservedAt: '2026-12-10T06:30:00.000Z',
+          },
+        },
+      ],
+    });
+    const skewA = mergeSessionSummary(
+      threadSkewBase,
+      threadSkewNewer,
+      'status',
+    );
+    expect(skewA.prs?.[0]?.activity?.commentsObservedAt).toBe(
+      '2026-12-10T06:30:00.000Z',
+    );
+    expect(skewA.prs?.[0]?.activity?.unresolvedReviewThreads).toBeUndefined();
+    expect(
+      skewA.prs?.[0]?.activity?.unresolvedReviewThreadsTruncated,
+    ).toBeUndefined();
+
+    // Case B (mirror): the newer observation saw 2 threads; dropping them would
+    // hide a real warning.
+    const threadSkewNewerWithCount = makeSummary('s1', {
+      prs: [
+        {
+          number: 60,
+          url: 'https://github.com/example/repo/pull/60',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-10T06:30:00.000Z',
+            commentsObservedAt: '2026-12-10T06:30:00.000Z',
+            unresolvedReviewThreads: 2,
+          },
+        },
+      ],
+    });
+    const skewB = mergeSessionSummary(
+      threadSkewBase,
+      threadSkewNewerWithCount,
+      'status',
+    );
+    expect(skewB.prs?.[0]?.activity?.unresolvedReviewThreads).toBe(2);
+    expect(
+      skewB.prs?.[0]?.activity?.unresolvedReviewThreadsTruncated,
+    ).toBeUndefined();
+
     // A merged PR with no activity stamp must never reopen when /status carries
     // a bind-time open snapshot with an activity timestamp.
     const mergedNoActivity = makeSummary('s1', {
@@ -280,6 +350,34 @@ describe('mergeSessionSummary', () => {
       'https://github.com/example/repo-b/pull/42',
     );
 
+    // R2-7: when /status carries a provably newer activity stamp for the same
+    // number at another repository, its URL must win instead of pinning the
+    // stale repository forever.
+    const reboundCatalogStamped = makeSummary('s1', {
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo-b/pull/42',
+          state: 'open',
+          activity: { observedAt: '2026-12-10T06:00:00.000Z' },
+        },
+      ],
+    });
+    const newerOtherRepoStatus = makeSummary('s1', {
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo-c/pull/42',
+          state: 'open',
+          activity: { observedAt: '2026-12-10T07:00:00.000Z' },
+        },
+      ],
+    });
+    expect(
+      mergeSessionSummary(reboundCatalogStamped, newerOtherRepoStatus, 'status')
+        .prs?.[0]?.url,
+    ).toBe('https://github.com/example/repo-c/pull/42');
+
     // At the 10-PR cap, do not re-append an evicted live-only binding at the tail.
     const tenPrs = Array.from({ length: 10 }, (_, index) => ({
       number: index + 2,
@@ -305,6 +403,27 @@ describe('mergeSessionSummary', () => {
     expect(cappedMerged.prs?.map((pr) => pr.number)).toEqual(
       tenPrs.map((pr) => pr.number),
     );
+
+    // R2-6: below the cap, unseen live-only bindings may push the merged list
+    // past 10, and the tail slice must keep the newest 10 in order.
+    const ninePrs = Array.from({ length: 9 }, (_, index) => ({
+      number: index + 1,
+      url: `https://github.com/example/repo/pull/${index + 1}`,
+      state: 'open' as const,
+    }));
+    const threeUnseen = [10, 11, 12].map((n) => ({
+      number: n,
+      url: `https://github.com/example/repo/pull/${n}`,
+      state: 'open' as const,
+    }));
+    const overflowMerged = mergeSessionSummary(
+      makeSummary('s1', { prs: ninePrs }),
+      makeSummary('s1', { prs: threeUnseen }),
+      'status',
+    );
+    expect(overflowMerged.prs?.map((pr) => pr.number)).toEqual([
+      3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+    ]);
   });
 
   it('reopens a closed PR only when both sides carry observedAt and /status is strictly newer', () => {
@@ -526,9 +645,10 @@ describe('useSessionPrHeaderSync', () => {
       getSessionCatalogStore(client).applyLiveState('/repo/demo', [
         {
           sessionId: 's1',
-          workspaceCwd: '/repo/demo',
           clientCount: 3,
           hasActivePrompt: true,
+          isWaitingForPermission: false,
+          isWaitingForUserQuestion: false,
           updatedAt: '2026-12-10T06:15:00.000Z',
         },
       ]);
@@ -1163,5 +1283,67 @@ describe('restoreSessionStatusSummary', () => {
     });
     expect(args.setSessionWorktree).not.toHaveBeenCalled();
     expect(args.setWorktreeResolvedSessionId).not.toHaveBeenCalled();
+  });
+});
+
+describe('useSessionPrHeaderSync refresh gating', () => {
+  it('issues no request and does not advance the request generation while canRefresh is false', async () => {
+    const sessionStatus = vi.fn().mockResolvedValue(makeSummary('s1'));
+    const client = {
+      listWorkspaceSessionsPage: vi.fn(),
+      sessionStatus,
+      getStandaloneSession: vi.fn(),
+      workspaceByCwd: vi.fn(),
+    } as unknown as DaemonClient;
+
+    let triggerRefresh: (() => void) | undefined;
+    const requestRef = { current: 7 };
+    const keyRef: { current: string | undefined } = { current: 'key-s1' };
+
+    function Harness({ canRefresh }: { canRefresh: boolean }) {
+      const sync = useSessionPrHeaderSync({
+        client,
+        sessionId: 's1',
+        workspaceCwd: '/repo/demo',
+        sessionContextKind: 'workspace',
+        logicalSessionKey: 'key-s1',
+        canRefresh,
+        sessionOwnerGuard: { capture: () => ({ isCurrent: () => true }) },
+        sessionStatusRequestRef: requestRef,
+        worktreeSessionKeyRef: keyRef,
+        setCurrentSessionSummary: vi.fn(),
+        setSessionWorktree: vi.fn(),
+        setSessionBranch: vi.fn(),
+        setSessionStatusDisplayName: vi.fn(),
+      });
+      triggerRefresh = sync.refresh;
+      return null;
+    }
+
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    act(() => root.render(<Harness canRefresh={false} />));
+
+    // Tapping the pill while the transcript is still catching up must not
+    // supersede the App's in-flight status request.
+    await act(async () => {
+      triggerRefresh?.();
+      await Promise.resolve();
+    });
+    expect(sessionStatus).not.toHaveBeenCalled();
+    expect(requestRef.current).toBe(7);
+    expect(keyRef.current).toBe('key-s1');
+
+    // Once the connection settles the same trigger issues exactly one request.
+    act(() => root.render(<Harness canRefresh />));
+    await act(async () => {
+      triggerRefresh?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sessionStatus).toHaveBeenCalledTimes(1);
+    expect(requestRef.current).toBe(8);
   });
 });

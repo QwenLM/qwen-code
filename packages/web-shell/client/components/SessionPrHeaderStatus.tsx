@@ -80,6 +80,45 @@ function selectCompactAttentionDot(
   };
 }
 
+/**
+ * The left session list already shows the PR badge, so the conversation header
+ * carries it only while that list is not on screen.
+ */
+export function isSessionSidebarVisible({
+  compactShell,
+  sidebarEnabled,
+  sidebarCollapsed,
+  sidebarPage,
+}: {
+  compactShell: boolean;
+  sidebarEnabled: boolean;
+  sidebarCollapsed: boolean;
+  sidebarPage: string;
+}): boolean {
+  return (
+    !compactShell &&
+    sidebarEnabled &&
+    !sidebarCollapsed &&
+    sidebarPage === 'home'
+  );
+}
+
+/**
+ * The header block also renders for cockpit and split, but the built-in PR entry
+ * belongs to an active chat conversation only.
+ */
+export function isHeaderPrEligible({
+  mainView,
+  isChatEmptyState,
+  sessionPrHeaderItemVisible,
+}: {
+  mainView: string;
+  isChatEmptyState: boolean;
+  sessionPrHeaderItemVisible: boolean;
+}): boolean {
+  return mainView === 'chat' && !isChatEmptyState && sessionPrHeaderItemVisible;
+}
+
 export function resolveHeaderPrSession(
   summary: DaemonSessionSummary | undefined,
   sessionId: string | undefined,

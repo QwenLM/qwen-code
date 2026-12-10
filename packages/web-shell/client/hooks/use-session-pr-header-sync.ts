@@ -61,6 +61,21 @@ function mergePrActivity(
     } else {
       delete nextActivity.latestComment;
     }
+    // The daemon advances `commentsObservedAt` only alongside a valid
+    // thread-count observation (pr-watch-observation.ts), so the stamp and the
+    // counts must travel together; keeping older counts under the newer stamp
+    // would certify a thread count that observation never saw.
+    if (other.unresolvedReviewThreads !== undefined) {
+      nextActivity.unresolvedReviewThreads = other.unresolvedReviewThreads;
+    } else {
+      delete nextActivity.unresolvedReviewThreads;
+    }
+    if (other.unresolvedReviewThreadsTruncated !== undefined) {
+      nextActivity.unresolvedReviewThreadsTruncated =
+        other.unresolvedReviewThreadsTruncated;
+    } else {
+      delete nextActivity.unresolvedReviewThreadsTruncated;
+    }
     return {
       usedPrevBase,
       activity: nextActivity,

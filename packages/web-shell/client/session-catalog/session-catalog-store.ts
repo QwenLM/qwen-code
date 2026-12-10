@@ -684,6 +684,9 @@ export class SessionCatalogStore {
   ): void {
     const notifiesSummaryMetadata =
       'prs' in patch || 'prsUnreadable' in patch || 'displayName' in patch;
+    // One sequence for the whole patch: stamping each entry separately would
+    // make the last entry in Map insertion order outrank the freshest page.
+    const patchSeq = notifiesSummaryMetadata ? ++this.commitSeq : undefined;
     let notifiedAny = false;
     for (const entry of this.entries.values()) {
       if (entry.query.workspaceCwd !== workspaceCwd || !entry.snapshot.page) {
@@ -701,8 +704,8 @@ export class SessionCatalogStore {
         return { ...session, ...patch };
       });
       if (!changed) continue;
-      if (notifiesSummaryMetadata) {
-        entry.lastCommittedSeq = ++this.commitSeq;
+      if (patchSeq !== undefined) {
+        entry.lastCommittedSeq = patchSeq;
         notifiedAny = true;
       }
       this.setSnapshot(entry, {

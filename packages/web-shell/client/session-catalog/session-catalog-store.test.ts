@@ -673,6 +673,93 @@ describe('SessionCatalogStore', () => {
     unsubQuery2();
   });
 
+  it('keeps the freshest page winning after a metadata patch touches every loaded page', async () => {
+    // The FIRST-inserted page is the freshest. A per-entry commit sequence would
+    // hand the higher sequence to the later-inserted older page, letting Map
+    // insertion order outrank freshness and demote the freshest page.
+    const fresherTarget = query('/work');
+    const olderTarget: SessionCatalogQuery = {
+      ...query('/work'),
+      options: { ...query('/work').options, pageSize: 50 },
+    };
+    legacy.mockResolvedValueOnce({
+      ...page('s1'),
+      sessions: [
+        {
+          sessionId: 's1',
+          workspaceCwd: '/work',
+          prs: [
+            {
+              number: 22,
+              url: 'https://github.com/example/repo/pull/22',
+              state: 'open',
+            },
+          ],
+        },
+      ],
+    });
+    const unsubFresher = store.subscribe(fresherTarget, vi.fn(), {
+      autoLoad: true,
+    });
+    await flushMicrotasks();
+
+    // The second page is loaded later but carries an older server timestamp.
+    legacy.mockResolvedValueOnce({
+      ...page('s1'),
+      sessions: [
+        {
+          sessionId: 's1',
+          workspaceCwd: '/work',
+          prs: [
+            {
+              number: 11,
+              url: 'https://github.com/example/repo/pull/11',
+              state: 'open',
+            },
+          ],
+        },
+      ],
+    });
+    const unsubOlder = store.subscribe(olderTarget, vi.fn(), {
+      autoLoad: true,
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(5_000);
+    legacy.mockResolvedValueOnce({
+      ...page('s1'),
+      sessions: [
+        {
+          sessionId: 's1',
+          workspaceCwd: '/work',
+          prs: [
+            {
+              number: 22,
+              url: 'https://github.com/example/repo/pull/22',
+              state: 'open',
+            },
+          ],
+        },
+      ],
+    });
+    await store.refresh(fresherTarget);
+    await flushMicrotasks();
+
+    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(22);
+    expect(
+      (store.getSnapshot(fresherTarget).updatedAt ?? 0) >
+        (store.getSnapshot(olderTarget).updatedAt ?? 0),
+    ).toBe(true);
+
+    store.patchSession('/work', 's1', { displayName: 'Renamed everywhere' });
+
+    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(22);
+    expect(store.peekSessionSummary('s1', '/work')?.displayName).toBe(
+      'Renamed everywhere',
+    );
+    unsubFresher();
+    unsubOlder();
+  });
+
   it('delegates workspace page subscriptions through the client helper', async () => {
     const client = {
       listWorkspaceSessionsPage: vi.fn().mockResolvedValue(page('s2')),

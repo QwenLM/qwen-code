@@ -242,12 +242,19 @@ test('renders a single-row compact PR action button on touch with zero extra hea
     contentType: 'image/png',
   });
 
+  // The sheet content must actually overflow, otherwise a scroll assertion
+  // would pass vacuously on a non-scrolling container.
+  expect(
+    await scroller.evaluate(
+      (element) => element.scrollHeight > element.clientHeight,
+    ),
+  ).toBe(true);
   await scroller.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
   await expect
     .poll(async () => scroller.evaluate((element) => element.scrollTop))
-    .toBeGreaterThanOrEqual(0);
+    .toBeGreaterThan(0);
   const copyButton = sheet.locator('[data-web-shell-session-id-copy]');
   await expect(copyButton).toBeVisible();
   await expect(copyButton).toBeInViewport();

@@ -16,6 +16,8 @@ import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { resetPrAttentionAckForTests } from '../utils/prAttention';
 import {
+  isHeaderPrEligible,
+  isSessionSidebarVisible,
   resolveHeaderPrSession,
   SessionPrHeaderStatus,
 } from './SessionPrHeaderStatus';
@@ -69,7 +71,7 @@ function renderStatus(overrides: Partial<HeaderStatusProps> = {}) {
   };
   const render = (props: HeaderStatusProps) => {
     root.render(
-      <I18nProvider initialLanguage="en">
+      <I18nProvider language="en">
         <WebShellPortalRootContext.Provider value={portalRoot}>
           <SessionPrHeaderStatus {...props} />
         </WebShellPortalRootContext.Provider>
@@ -371,6 +373,44 @@ describe('SessionPrHeaderStatus', () => {
     expect(dot?.getAttribute('data-pr-attention-tone')).toBe('muted');
     expect(dot?.hasAttribute('data-pr-attention-pulse')).toBe(true);
 
+    // Merge-blocked alone is a static muted dot, never danger and never pulsing.
+    rerender({
+      compact: true,
+      session: makeSession([
+        makePr(56, {
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'e'.repeat(40),
+            mergeable: 'mergeable',
+            mergeStateStatus: 'blocked',
+          },
+        }),
+      ]),
+    });
+    dot = summary(container).querySelector('[data-pr-attention-dot]');
+    expect(dot?.getAttribute('data-pr-attention-tone')).toBe('muted');
+    expect(dot?.hasAttribute('data-pr-attention-pulse')).toBe(false);
+
+    // Review-required alone is likewise a static muted dot.
+    rerender({
+      compact: true,
+      session: makeSession([
+        makePr(57, {
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'f'.repeat(40),
+            mergeable: 'mergeable',
+            reviewDecision: 'review_required',
+          },
+        }),
+      ]),
+    });
+    dot = summary(container).querySelector('[data-pr-attention-dot]');
+    expect(dot?.getAttribute('data-pr-attention-tone')).toBe('muted');
+    expect(dot?.hasAttribute('data-pr-attention-pulse')).toBe(false);
+
     // Approved but behind base stays a static muted dot rather than a green dot.
     rerender({
       compact: true,
@@ -635,5 +675,57 @@ describe('SessionPrHeaderStatus', () => {
 
     expect(trigger.querySelector('[data-pr-signal="comment"]')).not.toBeNull();
     expect(trigger.querySelector('[data-pr-signal="remote"]')).not.toBeNull();
+  });
+});
+
+describe('header PR visibility predicates', () => {
+  const sidebarBase = {
+    compactShell: false,
+    sidebarEnabled: true,
+    sidebarCollapsed: false,
+    sidebarPage: 'home',
+  };
+  const eligibleBase = {
+    mainView: 'chat',
+    isChatEmptyState: false,
+    sessionPrHeaderItemVisible: true,
+  };
+
+  it('treats the session list as visible only on an expanded desktop Home sidebar', () => {
+    expect(isSessionSidebarVisible(sidebarBase)).toBe(true);
+    // Each clause alone must flip the answer.
+    expect(
+      isSessionSidebarVisible({ ...sidebarBase, compactShell: true }),
+    ).toBe(false);
+    expect(
+      isSessionSidebarVisible({ ...sidebarBase, sidebarEnabled: false }),
+    ).toBe(false);
+    expect(
+      isSessionSidebarVisible({ ...sidebarBase, sidebarCollapsed: true }),
+    ).toBe(false);
+    // Live / Channels / panel pages hide the session list, so the header must
+    // carry the PR entry instead.
+    for (const sidebarPage of ['live', 'channels', 'tasks', 'workflow']) {
+      expect(isSessionSidebarVisible({ ...sidebarBase, sidebarPage })).toBe(
+        false,
+      );
+    }
+  });
+
+  it('limits the built-in PR entry to a non-empty chat conversation opted in by the host', () => {
+    expect(isHeaderPrEligible(eligibleBase)).toBe(true);
+    // The header block also renders for cockpit and split; neither may show it.
+    for (const mainView of ['cockpit', 'split', 'settings', 'welcome']) {
+      expect(isHeaderPrEligible({ ...eligibleBase, mainView })).toBe(false);
+    }
+    expect(
+      isHeaderPrEligible({ ...eligibleBase, isChatEmptyState: true }),
+    ).toBe(false);
+    expect(
+      isHeaderPrEligible({
+        ...eligibleBase,
+        sessionPrHeaderItemVisible: false,
+      }),
+    ).toBe(false);
   });
 });

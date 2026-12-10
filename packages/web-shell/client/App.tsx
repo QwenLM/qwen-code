@@ -305,6 +305,8 @@ import {
 } from './components/panels/EnvironmentPanel';
 import { ChatContextHeader } from './components/ChatContextHeader';
 import {
+  isHeaderPrEligible,
+  isSessionSidebarVisible,
   resolveHeaderPrSession,
   SessionPrHeaderStatus,
 } from './components/SessionPrHeaderStatus';
@@ -27230,19 +27232,23 @@ export function App({
     ],
   );
 
-  const sessionSidebarVisible =
-    !compactShell &&
-    sidebarOptions.enabled &&
-    !sidebarCollapsedEffective &&
-    sidebarPage === 'home';
-  const activeHeaderPrSession =
-    mainView === 'chat' && !isChatEmptyState && sessionPrHeaderItemVisible
-      ? resolveHeaderPrSession(
-          currentSessionSummary,
-          connection.sessionId,
-          sessionHasActivePrompt,
-        )
-      : undefined;
+  const sessionSidebarVisible = isSessionSidebarVisible({
+    compactShell,
+    sidebarEnabled: sidebarOptions.enabled,
+    sidebarCollapsed: sidebarCollapsedEffective,
+    sidebarPage,
+  });
+  const activeHeaderPrSession = isHeaderPrEligible({
+    mainView,
+    isChatEmptyState,
+    sessionPrHeaderItemVisible,
+  })
+    ? resolveHeaderPrSession(
+        currentSessionSummary,
+        connection.sessionId,
+        sessionHasActivePrompt,
+      )
+    : undefined;
   const headerPrSession = sessionSidebarVisible
     ? undefined
     : activeHeaderPrSession;
