@@ -1496,6 +1496,15 @@ export interface ComposeReviewInput {
    */
   prevLedger?: Partial<Ledger>;
   /**
+   * Trusted-caller marker indicating an isolated fork COMMENT-only publication
+   * where untrusted container plan/transcript paths were stripped across the
+   * trust boundary. Keeps coverage and incremental `sha` anchors fail-closed
+   * while replacing the generic missing-plan warning with an accurate
+   * isolation disclosure and suppressing the false `anchorChainBroken` alarm.
+   * Stripped from untrusted state JSON by CLI callers.
+   */
+  isolatedForkPublication?: boolean;
+  /**
    * The cumulative reverse-audit findings file at loop end — the same file
    * every round's `agent-prompt --findings` received, after the final merge.
    * compose-review reads it itself for the one fact Step 6's confirmed-only
@@ -5824,14 +5833,29 @@ function composeReviewBody(
     // recorded title could not vouch for leaves its Critical unverified.
     criticalsUnverified = criticalsNeedingVerify >= 1;
   } else if (!input.planPath) {
-    coverageEntries.push({
-      subject: 'coverage',
-      reason:
-        'no plan was given, so this run cannot show that any of the diff ' +
-        'was read',
-      subjectZh: '覆盖情况',
-      reasonZh: '未提供 plan，本次运行无法证明 diff 的任何部分被读过',
-    });
+    coverageEntries.push(
+      input.isolatedForkPublication === true
+        ? {
+            subject: 'coverage',
+            reason:
+              'isolated fork publication omits untrusted container plan and ' +
+              'transcript artifacts, so diff coverage, plan-backed ' +
+              'deterministic gates, and incremental review anchors are ' +
+              'intentionally not certified',
+            subjectZh: '覆盖情况',
+            reasonZh:
+              '隔离 fork 发布不读取不可信容器内的 plan 与转录产物，因此有意不' +
+              '认证 diff 覆盖范围、依赖 plan 的确定性门禁及增量评审锚点',
+          }
+        : {
+            subject: 'coverage',
+            reason:
+              'no plan was given, so this run cannot show that any of the diff ' +
+              'was read',
+            subjectZh: '覆盖情况',
+            reasonZh: '未提供 plan，本次运行无法证明 diff 的任何部分被读过',
+          },
+    );
     criticalsUnverified = criticalsNeedingVerify >= 1;
   } else {
     try {
@@ -7659,11 +7683,17 @@ function composeReviewBody(
     uncoverable.length > 0 ||
     unplannedDeclared.length > 0;
   const coverageOpener: Bi | undefined = nothingCertified
-    ? {
-        keep: 1,
-        en: '⚠️ This run could not certify that any of this diff was reviewed.',
-        zh: '⚠️ 本次运行无法证明这个 diff 的任何部分经过了审查。',
-      }
+    ? input.isolatedForkPublication === true
+      ? {
+          keep: 1,
+          en: 'Isolated fork review — published as comment-only; coverage receipts and incremental anchors are intentionally withheld across the fork isolation boundary.',
+          zh: '隔离 fork 评审 —— 仅以评论发布；跨 fork 隔离边界有意不采信覆盖凭证与增量锚点。',
+        }
+      : {
+          keep: 1,
+          en: '⚠️ This run could not certify that any of this diff was reviewed.',
+          zh: '⚠️ 本次运行无法证明这个 diff 的任何部分经过了审查。',
+        }
     : hasCoverageGaps
       ? {
           keep: 1,
@@ -8235,6 +8265,7 @@ function composeReviewBody(
         // marker's OWN predicate, and the recovered round's recorded anchor.
         anchorChainBroken:
           !planIsFocusedNavigation(input.planPath) &&
+          input.isolatedForkPublication !== true &&
           !convergence.prev.anchored &&
           (convergence.prev.round ?? 0) > 0 &&
           anchorFailsClosed(cappedBy, scopeUnproven, dimensionGapsAreDepthOnly),
@@ -9686,6 +9717,7 @@ export const composeReviewCommand: CommandModule = {
     delete parsed.draftedComments;
     delete parsed.ledgerPrNumber;
     delete parsed.prevLedger;
+    delete parsed.isolatedForkPublication;
     // The inline counts are counted, not accepted — `submit` has refused them
     // since the count-beside-the-comments bug, and this boundary refusing them
     // too is what makes the Step 6 line and the posted verdict the same
