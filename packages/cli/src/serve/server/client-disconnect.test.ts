@@ -74,6 +74,26 @@ describe('isClientDisconnected', () => {
       expected: true,
     },
     {
+      // A delivered response also reports destroyed; writableFinished is
+      // what separates "the caller left" from "we already answered".
+      label: 'response already delivered to a connected caller',
+      res: {
+        destroyed: true,
+        writableFinished: true,
+        socket: { writable: true },
+      },
+      expected: false,
+    },
+    {
+      label: 'delivered and then the caller left',
+      res: {
+        destroyed: true,
+        writableFinished: true,
+        socket: { writable: false },
+      },
+      expected: false,
+    },
+    {
       label: 'socket writable end closed',
       res: { destroyed: false, socket: { writable: false } },
       expected: true,

@@ -945,7 +945,22 @@ export async function restoreSessionCore(options: {
     // multi-second `session/load` would otherwise leave a freshly
     // restored session in `byId` with no client holding its id.
     if (isCancelled()) {
-      void cleanupRestoredSession();
+      void cleanupRestoredSession()
+        .then(() => {
+          daemonLog?.warn('restored session reaped (caller disconnected)', {
+            sessionId,
+            outcome: 'cancelled',
+          });
+        })
+        .catch((cleanupError: unknown) => {
+          daemonLog?.warn('restored session cleanup failed', {
+            sessionId,
+            error:
+              cleanupError instanceof Error
+                ? cleanupError.message
+                : String(cleanupError),
+          });
+        });
       return { kind: 'cancelled' };
     }
     if (runtime.provenance !== 'live-conversation') {

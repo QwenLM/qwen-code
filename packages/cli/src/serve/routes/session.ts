@@ -3860,15 +3860,6 @@ export function registerSessionRoutes(
         );
       }
       if (isClientDisconnected(res)) {
-        if (daemonLog) {
-          daemonLog.warn(
-            'session reaped (client disconnected before response)',
-            {
-              sessionId: session.sessionId,
-              attached: session.attached,
-            },
-          );
-        }
         if (!session.attached) {
           // `requireZeroAttaches: true` closes a race: if
           // a second client called `spawnOrAttach` for the same
@@ -3909,14 +3900,51 @@ export function registerSessionRoutes(
                   daemonLog,
                 );
               }
-            } else if (branchMeta) {
+              daemonLog?.warn(
+                'session reaped (client disconnected before response)',
+                { sessionId: session.sessionId, outcome: 'removed' },
+              );
+            } else {
               // Another client attached before we could reap — the session
-              // is alive. Transfer the in-flight reservation to the active
-              // map so the workspace is tracked, not permanently blocked.
-              activeBranchSessions.set(workspaceCwd, session.sessionId);
-              inFlightBranchWorkspaces.delete(workspaceCwd);
+              // is alive, so the checkout it now owns must stay. Name it, so
+              // a kept checkout is never indistinguishable from a lost one.
+              daemonLog?.warn(
+                'session kept (client disconnected but another client attached)',
+                { sessionId: session.sessionId, outcome: 'attached' },
+              );
+              if (worktreeMeta) {
+                wtInit.logPreservedWorktreeWarning(
+                  daemonLog,
+                  'preserving worktree because the disconnected session was adopted by another client',
+                  { ...worktreeMeta, sessionId: session.sessionId },
+                );
+              }
+              if (branchMeta) {
+                // Transfer the in-flight reservation to the active map so the
+                // workspace is tracked, not permanently blocked.
+                activeBranchSessions.set(workspaceCwd, session.sessionId);
+                inFlightBranchWorkspaces.delete(workspaceCwd);
+              }
             }
-          } catch {
+          } catch (reapError) {
+            daemonLog?.warn(
+              'session reap inconclusive (client disconnected before response)',
+              {
+                sessionId: session.sessionId,
+                outcome: 'inconclusive',
+                error:
+                  reapError instanceof Error
+                    ? reapError.message
+                    : String(reapError),
+              },
+            );
+            if (worktreeMeta) {
+              wtInit.logPreservedWorktreeWarning(
+                daemonLog,
+                'preserving worktree because the disconnected session cleanup was inconclusive',
+                { ...worktreeMeta, sessionId: session.sessionId },
+              );
+            }
             // Best-effort cleanup; channel.exited will eventually reap the
             // session, but it has no awareness of this route-local in-flight
             // reservation. Pessimistically track the session so the workspace
@@ -3936,10 +3964,23 @@ export function registerSessionRoutes(
           // subscribers). Without this, both-coalesced-callers-
           // disconnect leaves an orphan agent child no client knows
           // the id of.
-          runtime.bridge
+          void runtime.bridge
             .detachClient(session.sessionId, session.clientId)
-            .catch(() => {
+            .then(() => {
+              daemonLog?.warn(
+                'session reaped (client disconnected before response)',
+                { sessionId: session.sessionId, outcome: 'detached' },
+              );
+            })
+            .catch((detachError: unknown) => {
               // Best-effort cleanup; channel.exited will eventually reap.
+              daemonLog?.warn('disconnect detach failed', {
+                sessionId: session.sessionId,
+                error:
+                  detachError instanceof Error
+                    ? detachError.message
+                    : String(detachError),
+              });
             });
           // Unreachable for branch sessions (sessionScope='thread' forces a
           // fresh spawn, never attach), but kept as a safety net: release the
@@ -7450,7 +7491,22 @@ export function registerSessionRoutes(
               .catch(() => false);
           };
           if (isClientDisconnected(res)) {
-            void releaseLiveBranch();
+            void releaseLiveBranch()
+              .then(() => {
+                daemonLog?.warn('branch session reaped (caller disconnected)', {
+                  sessionId: restored.sessionId,
+                  attached: restored.attached,
+                });
+              })
+              .catch((releaseError: unknown) => {
+                daemonLog?.warn('branch session release failed', {
+                  sessionId: restored.sessionId,
+                  error:
+                    releaseError instanceof Error
+                      ? releaseError.message
+                      : String(releaseError),
+                });
+              });
             return;
           }
         }
@@ -7519,20 +7575,55 @@ export function registerSessionRoutes(
         }
         if (isClientDisconnected(res)) {
           if (!result.attached) {
-            runtime.bridge
+            void runtime.bridge
               .killSession(result.sessionId, { requireZeroAttaches: true })
               .then(async (killed) => {
-                if (!killed) return;
+                if (!killed) {
+                  // Another client attached in the window; the side task is
+                  // now theirs, so neither the transcript nor the catalog
+                  // entry may be dropped.
+                  daemonLog?.warn(
+                    'side task kept (caller disconnected but another client attached)',
+                    { sessionId: result.sessionId, outcome: 'attached' },
+                  );
+                  return;
+                }
                 const removed = await createWorkspaceRuntimeSessionService(
                   runtime,
                 ).removeSession(result.sessionId);
                 if (removed) runtime.bridge.markSessionCatalogChanged();
+                daemonLog?.warn('side task reaped (caller disconnected)', {
+                  sessionId: result.sessionId,
+                  outcome: removed ? 'removed' : 'transcript-kept',
+                });
               })
-              .catch(() => {});
+              .catch((reapError: unknown) => {
+                daemonLog?.warn('side task cleanup failed', {
+                  sessionId: result.sessionId,
+                  error:
+                    reapError instanceof Error
+                      ? reapError.message
+                      : String(reapError),
+                });
+              });
           } else {
-            runtime.bridge
+            void runtime.bridge
               .detachClient(result.sessionId, result.clientId)
-              .catch(() => {});
+              .then(() => {
+                daemonLog?.warn('side task reaped (caller disconnected)', {
+                  sessionId: result.sessionId,
+                  outcome: 'detached',
+                });
+              })
+              .catch((detachError: unknown) => {
+                daemonLog?.warn('side task detach failed', {
+                  sessionId: result.sessionId,
+                  error:
+                    detachError instanceof Error
+                      ? detachError.message
+                      : String(detachError),
+                });
+              });
           }
           return;
         }

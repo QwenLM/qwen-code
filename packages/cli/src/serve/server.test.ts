@@ -18262,6 +18262,199 @@ describe('createServeApp', () => {
     });
 
     it.each([
+      {
+        label: 'another client adopted the session',
+        killFails: false,
+        expectedMessage:
+          'session kept (client disconnected but another client attached)',
+        expectedPreserve:
+          'preserving worktree because the disconnected session was adopted by another client',
+      },
+      {
+        label: 'the cleanup threw',
+        killFails: true,
+        expectedMessage:
+          'session reap inconclusive (client disconnected before response)',
+        expectedPreserve:
+          'preserving worktree because the disconnected session cleanup was inconclusive',
+      },
+    ])(
+      'names the kept checkout when the post-spawn reap is inconclusive: $label',
+      async ({ killFails, expectedMessage, expectedPreserve }) => {
+        const daemonLog = fakeDaemonLog();
+        const bridge = fakeBridge({
+          killImpl: async () => {
+            if (killFails) throw new Error('kill boom');
+            return false;
+          },
+          summaryImpl: (sessionId) => ({
+            sessionId,
+            workspaceCwd: WS_BOUND,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            clientCount: 2,
+            hasActivePrompt: false,
+          }),
+        });
+        const wtPath = `${WS_BOUND}/.qwen/worktrees/kept-wt`;
+        let spawnStarted!: () => void;
+        const started = new Promise<void>((r) => {
+          spawnStarted = r;
+        });
+        let releaseSpawn!: () => void;
+        const gate = new Promise<void>((r) => {
+          releaseSpawn = r;
+        });
+        const origSpawn = bridge.spawnOrAttach.bind(bridge);
+        vi.spyOn(bridge, 'spawnOrAttach').mockImplementation(async (req) => {
+          const spawned = await origSpawn(req);
+          spawnStarted();
+          await gate;
+          return { ...spawned, currentCwd: wtPath };
+        });
+        const app = createServeApp(
+          { ...baseOpts, workspace: WS_BOUND },
+          undefined,
+          { bridge, daemonLog },
+        );
+        mockWt.impl = () => ({
+          isGitRepository: () => Promise.resolve(true),
+          getCurrentBranch: () => Promise.resolve('main'),
+          getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+          createUserWorktree: () =>
+            Promise.resolve({
+              success: true,
+              worktree: { path: wtPath, branch: 'worktree-kept-wt' },
+            }),
+          removeUserWorktree: async () => ({ success: true }),
+        });
+        mockWt.realpath = (p) => p;
+        const server = app.listen(0, '127.0.0.1');
+        await new Promise<void>((resolve) => server.once('listening', resolve));
+        const port = (server.address() as AddressInfo).port;
+        let responseClosed!: () => void;
+        const closed = new Promise<void>((r) => {
+          responseClosed = r;
+        });
+        server.on('request', (_req, res) => {
+          res.once('close', () => responseClosed());
+        });
+
+        try {
+          const http = await import('node:http');
+          const body = JSON.stringify({ worktree: { slug: 'kept-wt' } });
+          const httpReq = http.request({
+            host: '127.0.0.1',
+            port,
+            method: 'POST',
+            path: '/session',
+            headers: {
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(body),
+              host: `127.0.0.1:${baseOpts.port}`,
+            },
+          });
+          httpReq.on('error', () => {});
+          httpReq.write(body);
+          httpReq.end();
+          await started;
+          httpReq.destroy();
+          await closed;
+          releaseSpawn();
+          await vi.waitFor(() =>
+            expect(daemonLog.warn.mock.calls.map((c) => c[0])).toContain(
+              expectedMessage,
+            ),
+          );
+          expect(daemonLog.warn).toHaveBeenCalledWith(
+            expectedPreserve,
+            expect.objectContaining({
+              slug: 'kept-wt',
+              path: wtPath,
+              branch: 'worktree-kept-wt',
+            }),
+          );
+        } finally {
+          releaseSpawn();
+          mockWt.realpath = undefined;
+          mockWt.impl = undefined;
+          await new Promise((resolve) => server.close(resolve));
+        }
+      },
+    );
+
+    it('detaches instead of killing when an attaching caller disconnects post-spawn', async () => {
+      // The attached arm of the post-spawn reap: the attachCount bump done
+      // inside spawnOrAttach is fictitious once that caller is gone, so it
+      // must be rolled back rather than killing a session another client owns.
+      const daemonLog = fakeDaemonLog();
+      const bridge = fakeBridge();
+      let spawnStarted!: () => void;
+      const started = new Promise<void>((r) => {
+        spawnStarted = r;
+      });
+      let releaseSpawn!: () => void;
+      const gate = new Promise<void>((r) => {
+        releaseSpawn = r;
+      });
+      const origSpawn = bridge.spawnOrAttach.bind(bridge);
+      vi.spyOn(bridge, 'spawnOrAttach').mockImplementation(async (req) => {
+        const spawned = await origSpawn(req);
+        spawnStarted();
+        await gate;
+        return { ...spawned, attached: true };
+      });
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, daemonLog },
+      );
+      const server = app.listen(0, '127.0.0.1');
+      await new Promise<void>((resolve) => server.once('listening', resolve));
+      const port = (server.address() as AddressInfo).port;
+      let responseClosed!: () => void;
+      const closed = new Promise<void>((r) => {
+        responseClosed = r;
+      });
+      server.on('request', (_req, res) => {
+        res.once('close', () => responseClosed());
+      });
+
+      try {
+        const http = await import('node:http');
+        const body = JSON.stringify({});
+        const httpReq = http.request({
+          host: '127.0.0.1',
+          port,
+          method: 'POST',
+          path: '/session',
+          headers: {
+            'content-type': 'application/json',
+            'content-length': Buffer.byteLength(body),
+            host: `127.0.0.1:${baseOpts.port}`,
+          },
+        });
+        httpReq.on('error', () => {});
+        httpReq.write(body);
+        httpReq.end();
+        await started;
+        httpReq.destroy();
+        await closed;
+        releaseSpawn();
+        await vi.waitFor(() => expect(bridge.detachCalls).toHaveLength(1));
+        expect(bridge.killCalls).toEqual([]);
+        await vi.waitFor(() =>
+          expect(daemonLog.warn.mock.calls).toContainEqual([
+            'session reaped (client disconnected before response)',
+            expect.objectContaining({ outcome: 'detached' }),
+          ]),
+        );
+      } finally {
+        releaseSpawn();
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+
+    it.each([
       { removedSession: true, expectedRemoved: ['my-task'] },
       { removedSession: false, expectedRemoved: [] },
     ])(

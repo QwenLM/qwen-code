@@ -18,7 +18,16 @@ import type { ServerResponse } from 'node:http';
  * a long spawn would slip past it. `req.destroyed` is too eager — callers
  * close their writable end after sending the body while still waiting for
  * the response.
+ *
+ * `writableFinished` is excluded first because a response that was already
+ * DELIVERED also reports `destroyed === true` (measured on Node 22.23.4:
+ * after `end()` flushes, `destroyed: true, writableFinished: true`). Without
+ * that exclusion a post-write caller would read "disconnected" for a request
+ * that succeeded. Every current call site runs before the response is
+ * written; the exclusion keeps the predicate correct if one ever moves.
  */
 export function isClientDisconnected(res: ServerResponse): boolean {
-  return res.destroyed || res.socket?.writable === false;
+  return (
+    !res.writableFinished && (res.destroyed || res.socket?.writable === false)
+  );
 }
