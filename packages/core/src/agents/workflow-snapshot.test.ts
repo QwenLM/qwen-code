@@ -976,3 +976,107 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
     await expect(fs.access(snapshotPath(runIds[1]))).resolves.toBeUndefined();
   });
 });
+
+const dirLogStub = vi.hoisted(() => ({ warns: [] as string[] }));
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  const real = actual.createDebugLogger('TEST');
+  return {
+    ...actual,
+    createDebugLogger: () => ({
+      ...real,
+      warn: (...args: unknown[]) => {
+        dirLogStub.warns.push(args.map(String).join(' '));
+      },
+    }),
+  };
+});
+
+describe('listWorkflowSnapshotsInDirDetailed failure logging', () => {
+  it('warns for real directory read failures and stays silent for absent dirs', async () => {
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    const dirPath = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qws-dir-logging-'),
+    );
+    try {
+      dirLogStub.warns.length = 0;
+      // The absent-dir silence assertion needs no filesystem privilege, so
+      // it must run on Windows and as root too; only the chmod arm is gated.
+      const absent = path.join(dirPath, 'does-not-exist');
+      await listWorkflowSnapshotsInDirDetailed(absent);
+      expect(dirLogStub.warns).toEqual([]);
+
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      dirLogStub.warns.length = 0;
+      try {
+        await fs.chmod(dirPath, 0o000);
+        const failed = await listWorkflowSnapshotsInDirDetailed(dirPath);
+        expect(failed.readErrors).toBe(1);
+        expect(dirLogStub.warns.length).toBe(1);
+        expect(dirLogStub.warns[0]).toContain(
+          'skipping unreadable workflow dir',
+        );
+      } finally {
+        await fs.chmod(dirPath, 0o700);
+      }
+    } finally {
+      await fs.rm(dirPath, { recursive: true, force: true });
+    }
+  });
+
+  it('distinguishes permanent non-file and JSON skips from read errors', async () => {
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qws-skip-taxonomy-'));
+    try {
+      await fs.mkdir(path.join(dir, 'directory.json'));
+      await fs.writeFile(path.join(dir, 'malformed.json'), '{', 'utf8');
+      let invalidExpected = 2;
+      // Windows can require an additional privilege to create symlinks.
+      if (process.platform !== 'win32') {
+        await fs.symlink(
+          'missing-target.json',
+          path.join(dir, 'dangling.json'),
+        );
+        invalidExpected += 1;
+      }
+      expect(await listWorkflowSnapshotsInDirDetailed(dir)).toEqual({
+        snapshots: [],
+        readErrors: 0,
+        invalid: invalidExpected,
+      });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps vanishing during a regular-file read retryable', async () => {
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qws-file-vanishes-'));
+    const file = path.join(dir, 'vanished.json');
+    const realLstat = fs.lstat.bind(fs);
+    const lstatSpy = vi.spyOn(fs, 'lstat');
+    try {
+      await fs.writeFile(file, '{}', 'utf8');
+      lstatSpy.mockImplementationOnce(async (filePath) => {
+        const stat = await realLstat(filePath);
+        await fs.unlink(filePath);
+        return stat;
+      });
+      expect(await listWorkflowSnapshotsInDirDetailed(dir)).toEqual({
+        snapshots: [],
+        readErrors: 1,
+        invalid: 0,
+      });
+    } finally {
+      lstatSpy.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
