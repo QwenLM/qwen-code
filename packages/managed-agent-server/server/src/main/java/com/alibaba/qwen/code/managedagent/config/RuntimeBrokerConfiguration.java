@@ -39,6 +39,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 
 import javax.sql.DataSource;
 
+import java.net.http.HttpClient;
 import java.util.concurrent.CompletableFuture;
 
 @Configuration
@@ -66,14 +67,17 @@ public class RuntimeBrokerConfiguration {
             @Qualifier("managedAgentDataSource") DataSource dataSource, SecretProtector secretProtector,
             @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             ObjectProvider<ToolPublicationObjectStore> objects,
-            ObjectProvider<ManagedAgentSettings> settings) {
+            ObjectProvider<ManagedAgentSettings> settings,
+            ObjectProvider<ManagedTracer> tracer) {
         // Same bundle construction as JdbcManagedSessionStore: without session-resource
         // settings the bundle stays null and CSI admission keeps its fail-closed behavior.
         var sessionResourceSettings = settings.getIfAvailable();
-        return new JdbcRuntimeBindingRepository(dataSource, secretProtector,
+        var bindings = new JdbcRuntimeBindingRepository(dataSource, secretProtector,
                 sessionResourceSettings == null ? null
                         : new JdbcJournalPacks(
                                 jdbc, objects.getIfAvailable(), sessionResourceSettings));
+        bindings.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+        return bindings;
     }
 
     @Bean
@@ -152,8 +156,10 @@ public class RuntimeBrokerConfiguration {
             ManagedAgentService sessions,
             RuntimeBrokerService broker,
             WorkspaceTerminalRelayService terminal,
-            @Qualifier("managedAgentObjectMapper") ObjectMapper json) {
-        return new WorkspaceUserShellService(sessions, broker, terminal, json);
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json,
+            ObjectProvider<HttpClient> httpClient) {
+        return new WorkspaceUserShellService(sessions, broker, terminal, json,
+                httpClient.getIfAvailable());
     }
 
     @Bean

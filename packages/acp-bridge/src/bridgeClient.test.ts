@@ -6208,7 +6208,7 @@ describe('session recency notifications', () => {
     ];
     args[9] = () => owned;
     args[21] = changed;
-    args[29] = recorded;
+    args[30] = recorded;
     return { bridge: new BridgeClient(...args), changed, recorded };
   }
   it('updates the owning session before invalidating the catalog', async () => {

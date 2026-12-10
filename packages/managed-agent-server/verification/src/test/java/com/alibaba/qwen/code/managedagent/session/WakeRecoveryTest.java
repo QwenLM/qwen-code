@@ -124,6 +124,23 @@ class WakeRecoveryTest {
     }
 
     @Test
+    void aFailedTraceLookupStillWakesTheSessionWithoutALink() {
+        var row = new Candidate("tenant", "workspace", "session", 40, 80, 0, null, null, true);
+        when(harness.isAvailable()).thenReturn(true);
+        when(store.findPending("workspace", 8)).thenReturn(List.of(row));
+        when(store.claim(row)).thenReturn(true);
+        when(store.latestTurnTraceContext(row)).thenThrow(new IllegalStateException("connection lost"));
+        var spans = new SpanRecorder();
+        var recovery = recovery();
+        recovery.configureTracer(spans.tracer);
+        recovery.scan();
+        var wake = spans.spans("managed_agent.turn.wake");
+        assertEquals(1, wake.size());
+        assertEquals(List.of(), SpanRecorder.links(wake.getFirst()));
+        verify(harness).recoverForWake("tenant", "session");
+    }
+
+    @Test
     void aStampedHeadLoadsWithoutReplayingItsJournal() {
         var row = new Candidate("tenant", "workspace", "session", 40, 80, 0, null, null, true);
         when(harness.isAvailable()).thenReturn(true);

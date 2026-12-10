@@ -1687,8 +1687,8 @@ function findLastLineBreakByte(buffer: Buffer, length: number): number {
  * {@link CATALOG_HEAD_WINDOW_BUF_SIZE} bytes; throws {@link RangeError}
  * otherwise.
  *
- * Mirrors `scan_one_catalog_entry` in `qwen-session-scan.rs` so the JS and
- * Rust tracks stay identical on both metadata and fallback counts.
+ * Mirrors `scan_one_catalog_entry` in `vendor/session-scan/src/catalog.rs` so
+ * the JS and Rust tracks stay identical on both metadata and fallback counts.
  */
 export async function readCatalogHeadWindow(
   handle: FileHandle,

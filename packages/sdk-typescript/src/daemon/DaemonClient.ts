@@ -8009,25 +8009,24 @@ export class DaemonClient {
     );
   }
 
-  async detachSession(sessionId: string, clientId?: string): Promise<void> {
+  async detachSession(
+    sessionId: string,
+    clientId?: string,
+    opts?: { keepalive?: boolean },
+  ): Promise<void> {
     if (!clientId) return;
-    return await this.fetchWithTimeout(
+    const headers = this.headers({}, clientId);
+    return this.fetchWithTimeout(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/detach`,
-      {
-        method: 'POST',
-        headers: this.headers({}, clientId),
-      },
+      opts?.keepalive
+        ? { method: 'POST', headers, keepalive: true }
+        : { method: 'POST', headers },
       async (res) => {
-        if (res.status === 204 || res.status === 404) {
-          try {
-            await res.body?.cancel();
-          } catch {
-            /* body already consumed or no body */
-          }
-          return;
-        }
-        throw await this.failOnError(res, 'POST /session/:id/detach');
+        if (res.status !== 204 && res.status !== 404)
+          throw await this.failOnError(res, 'POST /session/:id/detach');
+        await res.body?.cancel().catch(() => {});
       },
+      opts?.keepalive ? 0 : undefined,
     );
   }
 

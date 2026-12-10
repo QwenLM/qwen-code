@@ -28,6 +28,12 @@ import {
   MAX_SCHEDULED_TASK_DELIVERIES,
   SESSION_PR_URL_MAX_LENGTH,
 } from '@qwen-code/qwen-code-core';
+import {
+  hasOwnMetaKey,
+  readAndUnlinkStagedPayload,
+  STAGED_WRITE_MAX_BYTES,
+  STAGED_WRITE_META_KEY,
+} from './same-host-staging.js';
 import type { BridgeEvent, EventBus } from './eventBus.js';
 // Wire constants shared with the child-side caller (`Session.ts`) and, for the
 // SSE event type, the SDK validator + browser consumer — single sources of truth
@@ -1131,6 +1137,7 @@ export class BridgeClient implements Client {
       timestamp: string | undefined,
     ) => Promise<void>,
     private readonly onResolveSubSessionWorkspace?: ResolveSubSessionWorkspaceHandler,
+    private readonly getSameHostStagingDir?: () => string | undefined,
     private readonly onRecencyRecorded?: (
       entry: BridgeClientSessionEntry,
       timestamp: string,
@@ -4001,6 +4008,45 @@ export class BridgeClient implements Client {
   async writeTextFile(
     params: WriteTextFileRequest,
   ): Promise<WriteTextFileResponse> {
+    if (hasOwnMetaKey(params._meta, STAGED_WRITE_META_KEY)) {
+      const stagingDir = this.getSameHostStagingDir?.();
+      if (!stagingDir) {
+        throw RequestError.invalidParams(
+          { errorKind: 'staged_write_failed' },
+          'Staged write metadata is not enabled for this client',
+        );
+      }
+      if (params.content !== '') {
+        throw RequestError.invalidParams(
+          { errorKind: 'staged_write_failed' },
+          'Staged write request must carry empty inline content',
+        );
+      }
+      const rawMeta = params._meta as Record<string, unknown>;
+      let stagedContent: string;
+      try {
+        stagedContent = await readAndUnlinkStagedPayload(
+          stagingDir,
+          rawMeta[STAGED_WRITE_META_KEY],
+          'txt',
+          STAGED_WRITE_MAX_BYTES,
+        );
+      } catch (err) {
+        throw RequestError.invalidParams(
+          { errorKind: 'staged_write_failed' },
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+      const nextMeta = { ...rawMeta };
+      delete nextMeta[STAGED_WRITE_META_KEY];
+      params =
+        Object.keys(nextMeta).length > 0
+          ? { ...params, content: stagedContent, _meta: nextMeta }
+          : (() => {
+              const { _meta: _omitted, ...rest } = params;
+              return { ...rest, content: stagedContent };
+            })();
+    }
     // Delegate to the injected `BridgeFileSystem` when present.
     // Production `qwen serve` wires `WorkspaceFileSystem` through a
     // serve-side adapter so writes get the trust-gate + TOCTOU +
