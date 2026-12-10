@@ -40,6 +40,7 @@ vi.mock('../daemon/session/DaemonSessionProvider', async () => {
   );
   const store = createDaemonTurnNavigationStore();
   return {
+    useDaemonConnection: () => ({ sessionId: 'session' }),
     useDaemonHistoryNavigationStore: () => store,
     useOptionalDaemonHistoryNavigationStore: () => store,
   };
