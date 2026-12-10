@@ -470,7 +470,9 @@ describe('getEnvironmentContext', () => {
 
     const parts = await getEnvironmentContext(mockConfig as Config);
 
-    expect(parts[0].text).toContain('Qwen Code version: 9.9.9');
+    // The trailing newline is part of the contract: without it the version
+    // runs into the next line instead of standing on its own.
+    expect(parts[0].text).toContain('Qwen Code version: 9.9.9\n');
   });
 
   it('places the version between the date and the operating system', async () => {
