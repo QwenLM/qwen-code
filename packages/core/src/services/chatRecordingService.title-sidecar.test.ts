@@ -32,7 +32,7 @@ import {
 import {
   readSessionPromptTimeSidecarAsync,
   sessionPromptTimeSidecarPath,
-  writeSessionPromptTimeSidecar,
+  writeSessionPromptTimeSidecarAsync,
 } from './session-prompt-time-sidecar.js';
 import { SessionService } from './sessionService.js';
 
@@ -639,7 +639,7 @@ describe('ChatRecordingService - list title sidecar', () => {
     // undefined expected SHA and the best-effort catch swallows it. The combined
     // mutation (guard removed AND catch-up tolerating an empty SHA) reproduces
     // the real hazard — catch-up returns `unverified`, execution falls through to
-    // writeSessionPromptTimeSidecar, and the digest is dropped at the new size.
+    // writeSessionPromptTimeSidecarAsync, and the digest is dropped at the new size.
     // This fixture is red under that combined mutation.
     service.recordUserMessage([{ text: 'first prompt' }]);
     await service.flush();
@@ -649,7 +649,7 @@ describe('ChatRecordingService - list title sidecar', () => {
       SESSION_ID,
     );
     expect(
-      writeSessionPromptTimeSidecar(promptSidecarPath, {
+      await writeSessionPromptTimeSidecarAsync(promptSidecarPath, {
         fileIdentity: { dev: before.dev, ino: before.ino },
         snapshotSize: before.size,
         lastUpdated: new Date(before.mtimeMs).toISOString(),
