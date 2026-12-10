@@ -1894,11 +1894,17 @@ describe('release workflow', () => {
     expect(step['continue-on-error']).toBe(true);
     // The preflight can fail on a saturated pool instance; the close step
     // (and the script checkout it depends on) must still run so a stale
-    // release-failure issue is not stranded (#15705).
-    expect(step.if).toBe('${{ always() }}');
+    // release-failure issue is not stranded (#15705). It must not, however,
+    // run against a failed trusted checkout: the script it executes lives in
+    // the path that checkout populates, so the close step gates on checkout
+    // success rather than running unconditionally.
+    expect(step.if).toBe(
+      "${{ always() && steps.scripts.outcome == 'success' }}",
+    );
     const checkoutStep = job.steps.find(
       (entry) => entry.name === 'Checkout release workflow scripts',
     );
+    expect(checkoutStep.id).toBe('scripts');
     expect(checkoutStep.if).toBe('${{ always() }}');
   });
 
