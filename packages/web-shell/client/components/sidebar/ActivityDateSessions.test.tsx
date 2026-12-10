@@ -379,3 +379,29 @@ describe('ActivityDateSessions', () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 });
+
+it('groups and orders recency rows by turn start while preserving explicit update sorting', () => {
+  const old = entry('old', '/one', on(0), {
+    recencyAt: on(-40),
+    lastUserPromptAt: on(0),
+  });
+  const fresh = entry('fresh', '/one', on(-1), {
+    recencyAt: on(0),
+    lastUserPromptAt: on(-40),
+  });
+  expect(
+    groupActivityDateSessions([old, fresh], 'recencyAt', NOW.getTime()).map(
+      (group) => [
+        group.id,
+        group.entries.map((item) => item.session.sessionId),
+      ],
+    ),
+  ).toEqual([
+    ['today', ['fresh']],
+    ['older', ['old']],
+  ]);
+  expect(
+    groupActivityDateSessions([old, fresh], 'updatedAt', NOW.getTime())[0]
+      .entries[0].session.sessionId,
+  ).toBe('old');
+});
