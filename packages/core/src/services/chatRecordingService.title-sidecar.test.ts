@@ -6,7 +6,15 @@
 
 import { readSessionRecency, sessionRecencyPath } from './session-recency.js';
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -23,6 +31,12 @@ import {
   sessionTitleSidecarPath,
   writeSessionTitleSidecar,
 } from './session-title-sidecar.js';
+import {
+  readSessionPromptTimeSidecarAsync,
+  sessionPromptTimeSidecarPath,
+  writeSessionPromptTimeSidecarAsync,
+} from './session-prompt-time-sidecar.js';
+import { OpenSslPrefixChunkHasher } from './session-transcript-prefix-hash.js';
 import { SessionService } from './sessionService.js';
 
 const SESSION_ID = '550e8400-e29b-41d4-a716-446655440000';
@@ -613,5 +627,39 @@ describe('ChatRecordingService - list title sidecar', () => {
       displayName: '恢复后的文本 prompt',
       source: 'prompt',
     });
+  });
+
+  it('preserves a digest-only prompt-time sidecar when a fresh recorder appends past an incomplete tail', async () => {
+    service.recordUserMessage([{ text: 'first prompt' }]);
+    await service.flush();
+    const promptSidecarPath = sessionPromptTimeSidecarPath(
+      path.join(projectDir, 'chats'),
+      SESSION_ID,
+    );
+    const first = await readSessionPromptTimeSidecarAsync(promptSidecarPath);
+    expect(first?.prefixUuidBloom).toBeDefined();
+    const { prefixSha256: _prefixSha256, ...checkpoint } = first!;
+    const hasher = OpenSslPrefixChunkHasher.create();
+    hasher.update(readFileSync(transcriptPath));
+    const prefixChunkDigest = hasher.toSerializedDigest();
+    expect(prefixChunkDigest).toBeDefined();
+    const digestOnly = { ...checkpoint, prefixChunkDigest };
+    expect(
+      await writeSessionPromptTimeSidecarAsync(promptSidecarPath, digestOnly),
+    ).toBe(true);
+
+    // A partial JSONL record prevents catch-up from extending the UUID bloom.
+    appendFileSync(transcriptPath, '{"uuid":\n');
+    const sizeBeforeAppend = statSync(transcriptPath).size;
+    const second = newService(
+      makeConfig({ getSessionService: () => sessionService }),
+    );
+    second.recordUserMessage([{ text: 'second prompt' }]);
+    await second.flush();
+
+    expect(statSync(transcriptPath).size).toBeGreaterThan(sizeBeforeAppend);
+    expect(
+      await readSessionPromptTimeSidecarAsync(promptSidecarPath),
+    ).toStrictEqual(digestOnly);
   });
 });

@@ -97,8 +97,9 @@ import {
   SettingsIcon,
   SquarePenIcon,
   SunIcon,
-  TriangleAlertIcon,
 } from 'lucide-react';
+import type { DaemonDiskSpaceSnapshot } from '../../daemon/index.js';
+import { hasActiveDiskAlert, SidebarHealthStrips } from './SidebarHealthStrips';
 import { WebShellThemeId, type WebShellTheme } from '../../themeContext';
 import { useBrand, useBrandName } from '../../brandContext';
 import { useI18n } from '../../i18n';
@@ -215,7 +216,7 @@ import {
   SESSION_ORGANIZATION_FEATURE,
   SIDEBAR_SESSION_EXPAND_STEP,
   SIDEBAR_SESSION_PREVIEW_LIMIT,
-  WEB_SHELL_SESSION_SOURCE_TYPE,
+  isWebShellSessionSource,
 } from '../../constants/sessions';
 import styles from './WebShellSidebar.module.css';
 import { UpdateControl } from './UpdateControl';
@@ -816,6 +817,10 @@ interface WebShellSidebarProps {
   /** Opens overload diagnostics when the user clicks the warning strip.
    * Defaults to `onOpenDaemonStatus`. */
   onInspectOverload?: () => void;
+  /** Advisory daemon disk-space snapshot for the top-left warning strip. */
+  diskSpace?: DaemonDiskSpaceSnapshot;
+  /** Opens disk diagnostics when the user clicks the disk warning strip. */
+  onInspectDiskSpace?: () => void;
   onNewStandaloneSession?: () => Promise<boolean> | boolean;
   standaloneSessionsReloadToken?: number;
   onLoadSession: (
@@ -1514,6 +1519,8 @@ export function WebShellSidebar({
   overloadDetail,
   onOverloadRefused,
   onInspectOverload,
+  diskSpace,
+  onInspectDiskSpace,
   onNewStandaloneSession,
   standaloneSessionsReloadToken = 0,
   onLoadSession,
@@ -1946,6 +1953,9 @@ export function WebShellSidebar({
     connection.capabilities?.features?.includes(
       SESSION_LIVE_STATE_BATCH_FEATURE,
     ) && typeof workspace.client.getSessionsLiveState === 'function',
+  );
+  const sessionCatalogBatchSupported = Boolean(
+    connection.capabilities?.features?.includes('session_catalog_batch'),
   );
   const sessionCatalogRequestsEnabled =
     sessionContent === undefined && connection.capabilities !== undefined;
@@ -2961,6 +2971,7 @@ export function WebShellSidebar({
     currentRowIdentity,
     pendingRecentCreation,
   ]);
+  const [catalogChangeToken, setCatalogChangeToken] = useState(0);
   const liveStateGroupCatalogs = useWorkspaceSessionLiveState(
     workspace.client,
     {
@@ -2969,6 +2980,7 @@ export function WebShellSidebar({
       pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
       workspaceCwds: liveStateWorkspaceCwds,
       groupWorkspaceCwds: liveStateGroupWorkspaceCwds,
+      onCatalogVersionChange: () => setCatalogChangeToken((count) => count + 1),
     },
   );
   const primaryLiveStateGroupCatalog = primaryWorkspaceCwd
@@ -3864,37 +3876,25 @@ export function WebShellSidebar({
     '--web-shell-sidebar-max-width': `${getSidebarMaxWidth()}px`,
   } as CSSProperties;
   const newSessionDisabled = creatingSession || overloadPaused;
-  const renderOverloadStrip = (compactRail = false) => {
-    const showLabel = !compactRail && (!collapsed || homePreviewOpen);
-    const railTitle = overloadDetail
-      ? `${t('sidebar.overloadPaused')}: ${overloadDetail}`
-      : t('sidebar.overloadPaused');
-    return (
-      <button
-        type="button"
-        className={styles.overloadStrip}
-        data-web-shell-overload-strip
-        title={compactRail ? railTitle : overloadDetail}
-        aria-label={railTitle}
-        onClick={() => openNavigation(onInspectOverload ?? onOpenDaemonStatus)}
-      >
-        <TriangleAlertIcon size={14} strokeWidth={1.5} aria-hidden="true" />
-        {showLabel && (
-          <>
-            <span className={styles.overloadStripLabel}>
-              {t('sidebar.overloadPaused')}
-            </span>
-            <ChevronRightIcon
-              size={12}
-              strokeWidth={1.75}
-              className={`${styles.overloadStripChevron} rtl:-scale-x-100`}
-              aria-hidden="true"
-            />
-          </>
-        )}
-      </button>
-    );
-  };
+  const diskAlertActive = hasActiveDiskAlert(diskSpace);
+  const renderHealthStrips = (compactRail = false) => (
+    <SidebarHealthStrips
+      overloadPaused={overloadPaused}
+      overloadLabel={t('sidebar.overloadPaused')}
+      overloadDetail={overloadDetail}
+      onInspectOverload={() =>
+        openNavigation(onInspectOverload ?? onOpenDaemonStatus)
+      }
+      diskSpace={diskSpace}
+      onInspectDiskSpace={() =>
+        openNavigation(onInspectDiskSpace ?? onOpenDaemonStatus)
+      }
+      language={language}
+      compactRail={compactRail}
+      showLabel={!compactRail && (!collapsed || homePreviewOpen)}
+      styles={styles}
+    />
+  );
 
   useEffect(() => {
     if (!currentSessionId) return;
@@ -7366,8 +7366,7 @@ export function WebShellSidebar({
       const showSplit =
         !standalone &&
         !isArchived &&
-        (session.sourceType === undefined ||
-          session.sourceType === WEB_SHELL_SESSION_SOURCE_TYPE) &&
+        isWebShellSessionSource(session.sourceType) &&
         canOpenSplitView &&
         Boolean(onAddSessionToSplitView) &&
         sessionActionItems.has('split') &&
@@ -9296,6 +9295,8 @@ export function WebShellSidebar({
   const RAIL_SECTION_GAP = 16;
   const overloadInRail =
     overloadPaused && (homeHidden || sectionView) && !homePreviewOpen;
+  const diskInRail =
+    diskAlertActive && (homeHidden || sectionView) && !homePreviewOpen;
   const railBaseFooterSlots =
     (railSettingsVisible ? 1 : 0) +
     (hasBaseMoreContent ? 1 : 0) +
@@ -9309,6 +9310,7 @@ export function WebShellSidebar({
     railHeight -
     RAIL_ITEM_HEIGHT -
     (overloadInRail ? 38 : 0) -
+    (diskInRail ? 38 : 0) -
     (railBaseFooterHeight > 0 ? railBaseFooterHeight + RAIL_SECTION_GAP : 0) -
     RAIL_ITEM_GAP;
   const railNavTotalHeight =
@@ -9673,8 +9675,7 @@ export function WebShellSidebar({
       showGroup = !standalone && canOrganizeSession(session, 'group');
       const showSplit =
         !standalone &&
-        (session.sourceType === undefined ||
-          session.sourceType === WEB_SHELL_SESSION_SOURCE_TYPE) &&
+        isWebShellSessionSource(session.sourceType) &&
         canOpenSplitView &&
         Boolean(onAddSessionToSplitView) &&
         sessionActionItems.has('split') &&
@@ -10384,6 +10385,7 @@ export function WebShellSidebar({
                 setNavigationHint(
                   !moreOpen &&
                     !button?.hasAttribute('data-web-shell-overload-strip') &&
+                    !button?.hasAttribute('data-web-shell-disk-strip') &&
                     !(
                       homePreviewAvailable &&
                       button?.hasAttribute('data-web-shell-home-trigger')
@@ -10422,7 +10424,7 @@ export function WebShellSidebar({
               data-web-shell-navigation-rail
             >
               <div className={styles.railPrimary}>
-                {overloadInRail && renderOverloadStrip(true)}
+                {(overloadInRail || diskInRail) && renderHealthStrips(true)}
                 <button
                   type="button"
                   className={styles.pluginButton}
@@ -10735,9 +10737,9 @@ export function WebShellSidebar({
           )}
           {!sectionView &&
             !selectionMode &&
-            overloadPaused &&
+            (overloadPaused || diskAlertActive) &&
             (!homeHidden || homePreviewOpen) &&
-            renderOverloadStrip()}
+            renderHealthStrips()}
           {!sectionView &&
             (selectionMode ||
               primaryNavItems.has('newTask') ||
@@ -11936,11 +11938,15 @@ export function WebShellSidebar({
                     includeStandalone={standaloneSessionsVisible}
                     sourceMetadataEnabled={sourceMetadataEnabled}
                     organizationEnabled={organizationEnabled}
+                    batchCatalogEnabled={sessionCatalogBatchSupported}
+                    liveStateEnabled={workspaceSessionLiveStateEnabled}
+                    liveStateWorkspaceCwds={liveStateWorkspaceCwds}
                     currentSessionId={connection.sessionId}
                     refreshKey={
                       standaloneRefreshKey +
                       standaloneSessionsReloadToken +
-                      workspaceSessionsReloadToken
+                      workspaceSessionsReloadToken +
+                      catalogChangeToken
                     }
                     renderSession={(entry) => {
                       const isStandalone = entry.workspaceCwd === undefined;

@@ -14687,8 +14687,8 @@ export function createSessionControlPlane(
       return out;
     },
 
-    async queryWorkspaceStatus(method, idle) {
-      return requestWorkspaceStatus(method, idle);
+    async queryWorkspaceStatus(method, idle, params) {
+      return requestWorkspaceStatus(method, idle, params);
     },
 
     async invokeWorkspaceCommand<T>(
@@ -18185,7 +18185,7 @@ export function createSessionControlPlane(
       // bumps it, the spawn-owner's disconnect-reaper becomes a
       // permanent no-op even if the attaching client itself
       // disconnected. This is the symmetric rollback the server's
-      // `!res.writable && session.attached` path calls into.
+      // `isClientDisconnected(res) && session.attached` path calls into.
       //
       // BkwQP: detachClient decrements attachCount and unregisters the
       // client. Two close paths:

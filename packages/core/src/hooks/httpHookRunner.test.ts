@@ -427,6 +427,18 @@ describe('HttpHookRunner', () => {
       expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
+    it('runs each once hook when the same URL has two conditions', async () => {
+      mockFetch.mockResolvedValue(okJson());
+      const runGitHook = () => run({ once: true, if: 'Bash(git *)' });
+      const runReadHook = () => run({ once: true, if: 'Read' });
+
+      await runGitHook();
+      await runReadHook();
+      await runGitHook();
+      await runReadHook();
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
     it('should parse JSON response with hook output', async () => {
       mockFetch.mockResolvedValueOnce(
         okJson({
