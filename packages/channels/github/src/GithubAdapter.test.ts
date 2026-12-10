@@ -12364,6 +12364,106 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         ),
       ).toHaveLength(0);
     });
+
+    it('emits one prune summary and enforces the per-poll journal bound when denied public tasks interleave with bound-session tasks', async () => {
+      await initChannel(
+        {
+          deliverToBoundSessions: true,
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+
+      const pairCount = 25;
+      const interleaved: Array<ReturnType<typeof makeInboundTaskRecord>> = [];
+      for (let i = 1; i <= pairCount; i++) {
+        interleaved.push(
+          makeInboundTaskRecord({
+            id: `noise-interleaved-${i}`,
+            issueNumber: i,
+            source: {
+              chatId: 'noise/archive',
+              threadId: `issue:${i}`,
+              messageId: `issue-body-${i}`,
+            },
+            envelope: {
+              channelName: 'test-github',
+              senderId: 'bob',
+              senderName: 'bob',
+              chatId: 'noise/archive',
+              threadId: `issue:${i}`,
+              messageId: `issue-body-${i}`,
+              text: `noise ${i}`,
+              isGroup: true,
+              isMentioned: false,
+              isReplyToBot: false,
+              metadata: 'Trigger: subscribed.',
+            },
+            dedupe: { dispatchedBodies: [`noise/archive|issue:${i}`] },
+          }),
+          makeInboundTaskRecord({
+            id: `bound-interleaved-${i}`,
+            issueNumber: 42,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `bound-msg-${i}`,
+            },
+            envelope: {
+              channelName: 'test-github',
+              senderId: 'alice',
+              senderName: 'alice',
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `bound-msg-${i}`,
+              text: `bound comment ${i}`,
+              isGroup: true,
+              isMentioned: true,
+              isExplicitMention: true,
+              isReplyToBot: false,
+              metadata: 'Trigger: mention.',
+            },
+            delivery: { kind: 'bound-session', sessionId: 'bound-session' },
+            dedupe: { dispatchedComments: [`IC_bound_${i}`] },
+          }),
+        );
+      }
+      writeInboundTasks(interleaved);
+
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(pairCount);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+
+      const pruneSummaries = stderrLines.filter((line) =>
+        line.includes('persisted inbound task(s) excluded by groupPolicy'),
+      );
+      expect(pruneSummaries).toEqual([
+        `[Channel:test-github] pruned ${pairCount} persisted inbound task(s) excluded by groupPolicy (group_not_allowlisted)\n`,
+      ]);
+
+      const prunedEvents = readChannelEvents().filter(
+        (event) => event['reason'] === 'group_not_allowlisted',
+      );
+      expect(prunedEvents).toHaveLength(21);
+      expect(prunedEvents[20]).toMatchObject({
+        type: 'inbound',
+        outcome: 'skipped',
+        reason: 'group_not_allowlisted',
+        detail: { filtered: pairCount - 20 },
+      });
+    });
   });
 
   describe('bound-session delivery', () => {

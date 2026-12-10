@@ -51,11 +51,13 @@ import {
   evictDispatchedComments as evictCursorDispatchedComments,
   isInboundTaskRecord,
   pruneCommentTimes as pruneCursorCommentTimes,
+  reportPrunedGroupPolicyTasks,
   staticGroupDenialReason,
   yieldToEventLoop,
   type InboundTaskDedupe,
   type InboundTaskRecord,
   type InboundTaskState,
+  type PrunedGroupPolicyEntry,
   type StaticGroupDenialReason,
 } from './inbound-task-helpers.js';
 import { testBotMention, stripBotMention } from './mention.js';
@@ -2967,6 +2969,8 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         }
         continue;
       }
+      // `groupGate.admits` shares the disabled/allowlist check with
+      // `GroupGate.check` without pairing/mention side effects.
       const groupDenial = staticGroupDenialReason(
         this.config.groupPolicy,
         (groupId) => this.groupGate.admits(groupId),
@@ -4738,10 +4742,8 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       () => this.pruneCommentTimes(),
     );
     const batchRemovals = new Set<string>();
-    const prunedByGroupPolicy: Array<{
-      task: InboundTaskRecord;
-      reason: StaticGroupDenialReason;
-    }> = [];
+    const prunedByGroupPolicy: PrunedGroupPolicyEntry[] = [];
+    const committedPruned: PrunedGroupPolicyEntry[] = [];
     const publicTasksToEnqueue: InboundTaskRecord[] = [];
     const flushBatchRemovals = (): void => {
       if (batchRemovals.size === 0) return;
@@ -4750,34 +4752,8 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         records.filter((record) => !toRemove.has(record.id)),
       );
       batchRemovals.clear();
-      if (prunedByGroupPolicy.length === 0) return;
-      const pruned = prunedByGroupPolicy.splice(0);
-      const summaryReason = pruned[0]!.reason;
-      process.stderr.write(
-        `[Channel:${this.name}] pruned ${pruned.length} persisted inbound task(s) excluded by groupPolicy (${summaryReason})\n`,
-      );
-      const limit = Math.min(pruned.length, MAX_REPO_FILTER_EVENTS_PER_POLL);
-      for (let i = 0; i < limit; i++) {
-        const { task: prunedTask, reason } = pruned[i]!;
-        this.recordChannelEvent({
-          type: 'inbound',
-          outcome: 'skipped',
-          reason,
-          triggerKind: parseTriggerKind(prunedTask.envelope?.metadata),
-          repository: prunedTask.source.chatId,
-          thread: prunedTask.source.threadId,
-          number: prunedTask.issueNumber,
-          messageId: prunedTask.source.messageId,
-          actor: prunedTask.envelope?.senderId,
-        });
-      }
-      if (pruned.length > limit) {
-        this.recordChannelEvent({
-          type: 'inbound',
-          outcome: 'skipped',
-          reason: summaryReason,
-          detail: { filtered: pruned.length - limit },
-        });
+      if (prunedByGroupPolicy.length > 0) {
+        committedPruned.push(...prunedByGroupPolicy.splice(0));
       }
     };
 
@@ -5003,6 +4979,13 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       }
     } finally {
       batchDedupe.flush();
+      reportPrunedGroupPolicyTasks(
+        this.name,
+        committedPruned,
+        MAX_REPO_FILTER_EVENTS_PER_POLL,
+        parseTriggerKind,
+        (event) => this.recordChannelEvent(event),
+      );
     }
   }
 

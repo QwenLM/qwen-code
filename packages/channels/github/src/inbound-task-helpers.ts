@@ -4,6 +4,7 @@ import type {
   PrBindingRole,
 } from '@qwen-code/channel-base';
 import { PR_BINDING_ROLES } from '@qwen-code/channel-base';
+import process from 'node:process';
 
 export type StaticGroupDenialReason =
   | 'group_disabled'
@@ -306,4 +307,59 @@ export function createBatchDedupeApplier(
       seen.clear();
     },
   };
+}
+
+export interface PrunedGroupPolicyEntry {
+  task: InboundTaskRecord;
+  reason: StaticGroupDenialReason;
+}
+
+export interface PrunedGroupPolicyEvent {
+  type: 'inbound';
+  outcome: 'skipped';
+  reason: StaticGroupDenialReason;
+  triggerKind?: string;
+  repository?: string;
+  thread?: string;
+  number?: number;
+  messageId?: string;
+  actor?: string;
+  detail?: { filtered: number };
+}
+
+export function reportPrunedGroupPolicyTasks(
+  channelName: string,
+  pruned: readonly PrunedGroupPolicyEntry[],
+  maxIndividualEvents: number,
+  parseTrigger: (metadata: string | undefined) => string | undefined,
+  recordEvent: (event: PrunedGroupPolicyEvent) => void,
+): void {
+  if (pruned.length === 0) return;
+  const summaryReason = pruned[0]!.reason;
+  process.stderr.write(
+    `[Channel:${channelName}] pruned ${pruned.length} persisted inbound task(s) excluded by groupPolicy (${summaryReason})\n`,
+  );
+  const limit = Math.min(pruned.length, maxIndividualEvents);
+  for (let i = 0; i < limit; i++) {
+    const { task: prunedTask, reason } = pruned[i]!;
+    recordEvent({
+      type: 'inbound',
+      outcome: 'skipped',
+      reason,
+      triggerKind: parseTrigger(prunedTask.envelope?.metadata),
+      repository: prunedTask.source.chatId,
+      thread: prunedTask.source.threadId,
+      number: prunedTask.issueNumber,
+      messageId: prunedTask.source.messageId,
+      actor: prunedTask.envelope?.senderId,
+    });
+  }
+  if (pruned.length > limit) {
+    recordEvent({
+      type: 'inbound',
+      outcome: 'skipped',
+      reason: summaryReason,
+      detail: { filtered: pruned.length - limit },
+    });
+  }
 }
