@@ -147,6 +147,7 @@ interface CallState {
   modeUpdateBeforeStart?: boolean;
   /** Why the session cancelled the call, shown on its card. */
   cancelMessage?: string;
+  nestedPermissionRejectionReason?: string;
 }
 
 /**
@@ -278,7 +279,10 @@ export async function runAcpToolBatch(
       host.client,
       call.request.callId,
       (call.request.args['subagent_type'] as string) ?? '',
-      stopBatch,
+      (rejectionReason) => {
+        state.nestedPermissionRejectionReason = rejectionReason;
+        stopBatch();
+      },
       (params, requestSignal) => host.requestPermission(params, requestSignal),
       host.permissionPersistencePolicy,
     );
@@ -658,6 +662,36 @@ export async function runAcpToolBatch(
   };
 
   const results = new Map<ToolCallRequestInfo, AgentLoopToolResult>();
+  const preserveNestedRejectionReason = (result: AgentLoopToolResult) => {
+    const reason = states.get(
+      result.request.callId,
+    )?.nestedPermissionRejectionReason;
+    if (result.status !== 'cancelled' || reason === undefined) return;
+    const { response } = result;
+    result.response = {
+      ...response,
+      responseParts: response.responseParts.map((part) => {
+        const functionResponse = part.functionResponse;
+        const error = functionResponse?.response?.['error'];
+        if (
+          functionResponse?.id !== result.request.callId ||
+          typeof error !== 'string'
+        ) {
+          return part;
+        }
+        return {
+          ...part,
+          functionResponse: {
+            ...functionResponse,
+            response: {
+              ...functionResponse.response,
+              error: `${error}\nRejection reason: ${reason}`,
+            },
+          },
+        };
+      }),
+    };
+  };
   try {
     const batch = await options.loop.runBatch({
       ...options.duplicates,
@@ -706,6 +740,8 @@ export async function runAcpToolBatch(
         return true;
       },
       onToolResult: (result) => {
+        // The loop finalizes and records this result after the host callback.
+        preserveNestedRejectionReason(result);
         results.set(result.request, result);
         if (result.origin === 'replayed' || result.origin === 'duplicate') {
           options.onCallSettled?.(result.request.callId, result.status);
@@ -752,6 +788,7 @@ export async function runAcpToolBatch(
               origin: 'executed',
             };
           }
+          if (result) preserveNestedRejectionReason(result);
           if (result && result.response.executionStatus !== 'not_started') {
             const { name, args } = result.executionRequest;
             config.getLlmClient().recordCompletedToolCall(name, args);

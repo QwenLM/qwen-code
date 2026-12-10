@@ -609,7 +609,8 @@ export class MultiClientPermissionMediator implements PermissionMediator {
         {
           kind: 'cancelled',
           reason: 'agent_cancelled',
-          ...(vote.rejectionReason !== undefined
+          ...(vote.rejectionReason !== undefined &&
+          this.canAttributeCancellationReason(pending, vote)
             ? { rejectionReason: vote.rejectionReason }
             : {}),
         },
@@ -902,6 +903,33 @@ export class MultiClientPermissionMediator implements PermissionMediator {
   // Shared vote-resolution helpers
   // ===========================================================
 
+  private canAttributeCancellationReason(
+    pending: MediatorPending,
+    vote: PermissionVote,
+  ): boolean {
+    switch (pending.policy) {
+      case 'first-responder':
+        return true;
+      case 'designated':
+        return (
+          pending.originatorClientId === undefined ||
+          vote.clientId === pending.originatorClientId
+        );
+      case 'consensus':
+        return (
+          vote.clientId !== undefined &&
+          pending.votersAtIssue.has(vote.clientId)
+        );
+      case 'local-only':
+        return vote.fromLoopback;
+      default: {
+        const _exhaustive: never = pending.policy;
+        void _exhaustive;
+        return false;
+      }
+    }
+  }
+
   private resolveWithVote(
     pending: MediatorPending,
     vote: PermissionVote,
@@ -920,6 +948,9 @@ export class MultiClientPermissionMediator implements PermissionMediator {
         kind: 'option',
         optionId: vote.optionId,
         ...(vote.metadata ? { metadata: vote.metadata } : {}),
+        ...(vote.rejectionReason !== undefined
+          ? { rejectionReason: vote.rejectionReason }
+          : {}),
       },
       decisionReason,
       vote.clientId,

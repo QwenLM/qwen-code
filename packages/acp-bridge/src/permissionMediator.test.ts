@@ -279,6 +279,74 @@ describe('MultiClientPermissionMediator — voter cancel sentinel', () => {
     vi.useRealTimers();
   });
 
+  it.each([
+    {
+      policy: 'first-responder',
+      clientId: 'client_B',
+      fromLoopback: false,
+      allowed: true,
+    },
+    {
+      policy: 'designated',
+      clientId: 'client_A',
+      fromLoopback: false,
+      allowed: true,
+    },
+    {
+      policy: 'designated',
+      clientId: 'client_B',
+      fromLoopback: false,
+      allowed: false,
+    },
+    {
+      policy: 'consensus',
+      clientId: 'client_B',
+      fromLoopback: false,
+      allowed: true,
+    },
+    {
+      policy: 'consensus',
+      clientId: 'client_late_join',
+      fromLoopback: false,
+      allowed: false,
+    },
+    {
+      policy: 'local-only',
+      clientId: 'client_A',
+      fromLoopback: true,
+      allowed: true,
+    },
+    {
+      policy: 'local-only',
+      clientId: 'client_A',
+      fromLoopback: false,
+      allowed: false,
+    },
+  ] as const)(
+    'only preserves a cancel reason for an eligible $policy voter ($clientId, loopback=$fromLoopback)',
+    async ({ policy, clientId, fromLoopback, allowed }) => {
+      const { mediator } = makeMediator(policy);
+      const pending = mediator.request(makeRecord(), 5_000);
+      const rejectionReason = 'Use a read-only operation.';
+
+      expect(
+        mediator.vote({
+          ...makeVote({
+            clientId,
+            fromLoopback,
+            optionId: CANCEL_VOTE_SENTINEL,
+          }),
+          rejectionReason,
+        }),
+      ).toEqual({ kind: 'resolved', resolvedOptionId: CANCEL_VOTE_SENTINEL });
+      await expect(pending).resolves.toEqual({
+        kind: 'cancelled',
+        reason: 'agent_cancelled',
+        ...(allowed ? { rejectionReason } : {}),
+      });
+    },
+  );
+
   it('resolves cancelled on cancel sentinel regardless of policy', async () => {
     for (const policy of [
       'first-responder',

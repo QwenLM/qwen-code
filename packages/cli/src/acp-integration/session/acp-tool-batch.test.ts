@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   Config,
@@ -11,9 +12,11 @@ import type {
   ToolCallRequestInfo,
 } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { AgentEventType } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
 import { makeFakeConfig } from '@qwen-code/qwen-code-core/test-utils/config.js';
 import { MockTool } from '@qwen-code/qwen-code-core/test-utils/mock-tool.js';
 import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
@@ -1038,7 +1041,61 @@ describe('runAcpToolBatch', () => {
     },
   );
 
-  it('preserves the rejection reason in the model result from the real scheduler', async () => {
+  it.each([
+    { outcome: 'cancelled' },
+    { outcome: 'selected', optionId: ToolConfirmationOutcome.Cancel },
+  ] as const)(
+    'preserves the rejection reason in the model result from the real scheduler ($outcome)',
+    async (outcome) => {
+      batch.useRealExecutor = true;
+      const config = makeFakeConfig({
+        approvalMode: ApprovalMode.DEFAULT,
+        chatRecording: false,
+        interactive: true,
+        cwd: process.cwd(),
+        targetDir: process.cwd(),
+      });
+      const registry = new ToolRegistry(config);
+      vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+      vi.spyOn(config, 'isEventBusAgentLoopEnabled').mockReturnValue(true);
+      host = { ...host, ctx: { ...host.ctx, config } };
+      const rejected = { ...write, name: 'write_probe', args: {} };
+      const remaining = { ...read, name: 'read_probe', args: {} };
+      const executeRejected = vi.fn();
+      const executeRemaining = vi.fn();
+      registry.registerTool(
+        new MockTool({
+          name: rejected.name,
+          getDefaultPermission: async () => 'ask',
+          getConfirmationDetails: async () => editDetails(),
+          execute: executeRejected,
+        }),
+      );
+      registry.registerTool(
+        new MockTool({ name: remaining.name, execute: executeRemaining }),
+      );
+      const rejectionReason = 'Use a read-only operation.';
+      requestPermission.mockResolvedValue({
+        outcome,
+        _meta: { 'qwen-code/rejectionReason': rejectionReason },
+      });
+      const turn = new AbortController();
+      const result = await runOnKernel([rejected, remaining], turn.signal);
+
+      expect(
+        result.parts.find(
+          (part) => part.functionResponse?.id === rejected.callId,
+        )?.functionResponse?.response,
+      ).toEqual({ error: `[Operation Cancelled] Reason: ${rejectionReason}` });
+      expect(requestPermission).toHaveBeenCalledOnce();
+      expect(executeRejected).not.toHaveBeenCalled();
+      expect(executeRemaining).not.toHaveBeenCalled();
+      expect(turn.signal.aborted).toBe(false);
+      expect(result.stopAfterPermissionCancel).toBe(true);
+    },
+  );
+
+  it('keeps a nested rejection reason in the parent Agent result and recording', async () => {
     batch.useRealExecutor = true;
     const config = makeFakeConfig({
       approvalMode: ApprovalMode.DEFAULT,
@@ -1050,39 +1107,74 @@ describe('runAcpToolBatch', () => {
     const registry = new ToolRegistry(config);
     vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
     vi.spyOn(config, 'isEventBusAgentLoopEnabled').mockReturnValue(true);
+    vi.spyOn(config, 'getChatRecordingService').mockReturnValue(
+      host.ctx.config.getChatRecordingService(),
+    );
     host = { ...host, ctx: { ...host.ctx, config } };
-    const rejected = { ...write, name: 'write_probe', args: {} };
-    const remaining = { ...read, name: 'read_probe', args: {} };
-    const executeRejected = vi.fn();
-    const executeRemaining = vi.fn();
-    registry.registerTool(
-      new MockTool({
-        name: rejected.name,
-        getDefaultPermission: async () => 'ask',
-        getConfirmationDetails: async () => editDetails(),
-        execute: executeRejected,
-      }),
+
+    const agent = {
+      ...read,
+      name: ToolNames.AGENT,
+      args: { subagent_type: 'explore' },
+    };
+    const eventEmitter = new EventEmitter();
+    const respond = vi.fn().mockResolvedValue(undefined);
+    const execute = vi.fn(async (signal: AbortSignal) => {
+      eventEmitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, {
+        subagentId: 'child',
+        round: 1,
+        callId: 'nested_call',
+        name: ToolNames.SHELL,
+        description: 'Shell permission',
+        args: {},
+        confirmationDetails: {
+          type: 'info',
+          title: 'Shell permission',
+          prompt: 'Allow shell?',
+        },
+        respond,
+        timestamp: Date.now(),
+      });
+      await vi.waitFor(() => expect(signal.aborted).toBe(true));
+      return { llmContent: 'Agent stopped.', returnDisplay: 'Agent stopped.' };
+    });
+    const agentTool = new MockTool({ name: agent.name });
+    const build = agentTool.build.bind(agentTool);
+    vi.spyOn(agentTool, 'build').mockImplementation((args) =>
+      Object.assign(build(args), { eventEmitter, execute }),
     );
-    registry.registerTool(
-      new MockTool({ name: remaining.name, execute: executeRemaining }),
-    );
-    const rejectionReason = 'Use a read-only operation.';
+    registry.registerTool(agentTool);
+
+    const rejectionReason = 'Leave the workspace as is.';
     requestPermission.mockResolvedValue({
       outcome: { outcome: 'cancelled' },
       _meta: { 'qwen-code/rejectionReason': rejectionReason },
     });
     const turn = new AbortController();
-    const result = await runOnKernel([rejected, remaining], turn.signal);
+    const result = await runOnKernel([agent], turn.signal);
 
-    expect(
-      result.parts.find((part) => part.functionResponse?.id === rejected.callId)
-        ?.functionResponse?.response,
-    ).toEqual({ error: `[Operation Cancelled] Reason: ${rejectionReason}` });
-    expect(requestPermission).toHaveBeenCalledOnce();
-    expect(executeRejected).not.toHaveBeenCalled();
-    expect(executeRemaining).not.toHaveBeenCalled();
-    expect(turn.signal.aborted).toBe(false);
     expect(result.stopAfterPermissionCancel).toBe(true);
+    expect(turn.signal.aborted).toBe(false);
+    expect(execute).toHaveBeenCalledOnce();
+    await expect(execute.mock.results[0]?.value).resolves.toMatchObject({
+      llmContent: 'Agent stopped.',
+    });
+    expect(respond).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel, {
+      answers: undefined,
+      cancelMessage: rejectionReason,
+    });
+    const parentResult = result.parts.find(
+      (part) => part.functionResponse?.id === agent.callId,
+    );
+    expect(parentResult?.functionResponse?.response).toEqual({
+      error: expect.stringContaining(`Rejection reason: ${rejectionReason}`),
+    });
+    expect(parentResult?.functionResponse?.response?.['error']).toMatch(
+      /^\[Operation Cancelled\] Reason:/,
+    );
+    expect(
+      recordToolResult.mock.calls.map(([parts]) => parts).flat(),
+    ).toContainEqual(parentResult);
   });
 
   it('stops the batch at a call whose plan approval went stale before its launch', async () => {

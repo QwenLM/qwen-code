@@ -78,7 +78,7 @@ export class SubAgentTracker {
     private readonly client: AgentSideConnection,
     parentToolCallId: string,
     subagentType: string,
-    private readonly onPermissionCancel?: () => void,
+    private readonly onPermissionCancel?: (rejectionReason?: string) => void,
     private readonly permissionRequester: PermissionRequester = (
       params,
       signal,
@@ -401,7 +401,7 @@ export class SubAgentTracker {
           outcome === ToolConfirmationOutcome.Cancel &&
           !abortSignal.aborted
         ) {
-          this.onPermissionCancel?.();
+          this.onPermissionCancel?.(rejectionReason);
         }
       } catch (error) {
         // If permission request fails, cancel the tool call

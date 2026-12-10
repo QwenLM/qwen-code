@@ -17877,6 +17877,7 @@ export class Session implements SessionContext {
     let spanError: string | undefined;
     let activeToolAbortSignal = abortSignal;
     let nestedPermissionCancelled = false;
+    let nestedPermissionRejectionReason: string | undefined;
     let agentToolAbortController: AbortController | undefined;
     let removeAgentToolAbortPropagation: (() => void) | undefined;
     let todoPlanApprovalGeneration: number | undefined;
@@ -18558,8 +18559,9 @@ export class Session implements SessionContext {
               this.client,
               parentToolCallId,
               subagentType,
-              () => {
+              (rejectionReason) => {
                 nestedPermissionCancelled = true;
+                nestedPermissionRejectionReason = rejectionReason;
                 agentToolAbortController?.abort(USER_CANCEL_ABORT_REASON);
                 onStopAfterPermissionCancel?.();
               },
@@ -20789,13 +20791,17 @@ export class Session implements SessionContext {
             toolResult.interruptedBeforeCompletion === true;
           const forUserMessage =
             activeToolAbortSignal.reason === MID_TURN_SEND_NOW_ABORT_REASON;
-          const cancelReason = !interruptedBeforeCompletion
+          const cancellationNotice = !interruptedBeforeCompletion
             ? forUserMessage
               ? TOOL_DISCARDED_FOR_USER_MESSAGE
               : TOOL_POST_EXECUTION_CANCELLED_MESSAGE
             : forUserMessage
               ? TOOL_INTERRUPTED_FOR_USER_MESSAGE
               : TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE;
+          const cancelReason =
+            nestedPermissionRejectionReason === undefined
+              ? cancellationNotice
+              : `${cancellationNotice}\nRejection reason: ${nestedPermissionRejectionReason}`;
           if (
             activeToolAbortSignal.aborted &&
             !(isExecutionTimeout && parentAbortedAtExecutionSettle)
@@ -21057,10 +21063,16 @@ export class Session implements SessionContext {
                       ? ToolErrorType.INVALID_TOOL_PARAMS
                       : ToolErrorType.UNHANDLED_EXCEPTION))));
           return earlyErrorResponse(
-            status === 'cancelled' &&
-              activeToolAbortSignal.reason === MID_TURN_SEND_NOW_ABORT_REASON
-              ? new Error(TOOL_INTERRUPTED_FOR_USER_MESSAGE)
-              : error,
+            status !== 'cancelled'
+              ? error
+              : nestedPermissionRejectionReason !== undefined
+                ? new Error(
+                    `${error.message}\nRejection reason: ${nestedPermissionRejectionReason}`,
+                  )
+                : activeToolAbortSignal.reason ===
+                    MID_TURN_SEND_NOW_ABORT_REASON
+                  ? new Error(TOOL_INTERRUPTED_FOR_USER_MESSAGE)
+                  : error,
             toolName,
             {
               status,

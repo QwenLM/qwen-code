@@ -5518,7 +5518,18 @@ describe('Session', () => {
           cancelMessage: 'Leave the workspace as is.',
         },
       );
-      expect(result.parts[0]?.functionResponse?.id).toBe('agent_call');
+      expect(result.parts[0]?.functionResponse).toMatchObject({
+        id: 'agent_call',
+        response: {
+          error:
+            'The tool had already completed; its output was discarded.\nRejection reason: Leave the workspace as is.',
+        },
+      });
+      expect(
+        mockChatRecordingService.recordToolResult.mock.calls
+          .map(([parts]) => parts)
+          .flat(),
+      ).toContainEqual(result.parts[0]);
     });
 
     it('ignores later subagent tool events after nested ask_user_question cancellation', async () => {
@@ -6303,6 +6314,7 @@ describe('Session', () => {
       });
       vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
         outcome: { outcome: 'cancelled' },
+        _meta: { 'qwen-code/rejectionReason': 'Choose a different approach.' },
       });
 
       const result = await (
@@ -6316,6 +6328,13 @@ describe('Session', () => {
       ]);
 
       expect(result.stopAfterPermissionCancel).toBe(true);
+      expect(result.parts[0]?.functionResponse).toMatchObject({
+        id: 'agent_call',
+        response: {
+          error:
+            'agent aborted after question cancel\nRejection reason: Choose a different approach.',
+        },
+      });
       expect(messageBus.request).toHaveBeenCalledWith(
         expect.objectContaining({
           eventName: 'PostToolUseFailure',

@@ -26995,6 +26995,26 @@ describe('createAcpSessionBridge', () => {
         },
         expected: `${'x'.repeat(1023)}😀`,
       },
+      {
+        label: 'control characters',
+        metadata: {
+          rejectionReason:
+            '  \u001b[31mUse read-only mode.\u001b[0m\n No writes.  ',
+        },
+        expected: 'Use read-only mode. No writes.',
+      },
+      {
+        label: 'explicit Reject option',
+        optionId: 'cancel',
+        metadata: { 'qwen-code/rejectionReason': 'Use read-only mode.' },
+        expected: 'Use read-only mode.',
+      },
+      {
+        label: 'approval option ignores the reason',
+        optionId: 'allow',
+        metadata: { 'qwen-code/rejectionReason': 'Use read-only mode.' },
+        expected: undefined,
+      },
       { label: 'missing field', metadata: undefined, expected: undefined },
       {
         label: 'non-string field',
@@ -27003,7 +27023,7 @@ describe('createAcpSessionBridge', () => {
       },
     ])(
       'round-trips optional rejection reasons on cancellation ($label)',
-      async ({ metadata, expected }) => {
+      async ({ metadata, expected, optionId }) => {
         const { bridge, session, conn } = await setupForPermission();
         const signal = new AbortController();
         try {
@@ -27013,14 +27033,20 @@ describe('createAcpSessionBridge', () => {
           const pending = conn.requestPermission({
             sessionId: session.sessionId,
             toolCall: { toolCallId: 'tool-rejection', title: 'Write a file' },
-            options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+            options: [
+              { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+              { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+            ],
           });
           const event = (await events[Symbol.asyncIterator]().next()).value!;
           expect(event.type).toBe('permission_request');
           const { requestId } = event.data as { requestId: string };
+          const outcome = optionId
+            ? ({ outcome: 'selected', optionId } as const)
+            : ({ outcome: 'cancelled' } as const);
           expect(
             bridge.respondToSessionPermission(session.sessionId, requestId, {
-              outcome: { outcome: 'cancelled' },
+              outcome,
               ...(metadata !== undefined
                 ? {
                     _meta: {
@@ -27032,13 +27058,22 @@ describe('createAcpSessionBridge', () => {
             }),
           ).toBe(true);
           await expect(pending).resolves.toEqual({
-            outcome: { outcome: 'cancelled' },
-            _meta: {
-              'qwen.daemon.permissionCancelReason': 'agent_cancelled',
-              ...(expected !== undefined
-                ? { 'qwen-code/rejectionReason': expected }
-                : {}),
-            },
+            outcome,
+            ...(!optionId || expected !== undefined
+              ? {
+                  _meta: {
+                    ...(!optionId
+                      ? {
+                          'qwen.daemon.permissionCancelReason':
+                            'agent_cancelled',
+                        }
+                      : {}),
+                    ...(expected !== undefined
+                      ? { 'qwen-code/rejectionReason': expected }
+                      : {}),
+                  },
+                }
+              : {}),
           });
         } finally {
           signal.abort();

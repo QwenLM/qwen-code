@@ -5,6 +5,8 @@
  */
 
 import type { RequestPermissionResponse } from '@agentclientprotocol/sdk';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 
 export const PERMISSION_REJECTION_REASON_META_KEY = 'qwen-code/rejectionReason';
 const MAX_PERMISSION_REJECTION_REASON_CHARS = 1024;
@@ -12,13 +14,19 @@ const MAX_PERMISSION_REJECTION_REASON_CHARS = 1024;
 export function readPermissionRejectionReason(
   response: RequestPermissionResponse,
 ): string | undefined {
-  if (response.outcome.outcome !== 'cancelled') {
+  const { outcome } = response;
+  if (
+    outcome.outcome !== 'cancelled' &&
+    (outcome.outcome !== 'selected' ||
+      outcome.optionId !== ToolConfirmationOutcome.Cancel)
+  ) {
     return undefined;
   }
   const reason =
     response._meta?.[PERMISSION_REJECTION_REASON_META_KEY] ??
     response._meta?.['rejectionReason'];
-  const trimmed = typeof reason === 'string' ? reason.trim() : '';
+  const trimmed =
+    typeof reason === 'string' ? stripAnsiAndControl(reason).trim() : '';
   if (!trimmed) return undefined;
   if (trimmed.length <= MAX_PERMISSION_REJECTION_REASON_CHARS) return trimmed;
 
@@ -166,6 +174,7 @@ export type PermissionResolution =
       readonly kind: 'option';
       readonly optionId: string;
       readonly metadata?: Readonly<Record<string, unknown>>;
+      readonly rejectionReason?: string;
     }
   | {
       readonly kind: 'cancelled';
