@@ -13,5 +13,8 @@ export function formatRelativeTime(iso: string, t: Translate): string {
   if (hours < 24) return t('time.hoursAgo', { count: hours });
   const days = Math.floor(hours / 24);
   if (days < 7) return t('time.daysAgo', { count: days });
-  return new Date(timestamp).toLocaleDateString();
+  // ISO, not toLocaleDateString(): the system locale renders the same day as
+  // 10/12/2026 in Italy and 12/10/2026 in the US, so the reader cannot tell
+  // which is the day. ISO reads the same everywhere.
+  return new Date(timestamp).toISOString().slice(0, 10);
 }
