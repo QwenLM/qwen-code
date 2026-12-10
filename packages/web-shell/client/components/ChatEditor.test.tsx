@@ -1033,16 +1033,57 @@ describe('ChatEditor simple composer', () => {
     }
   });
 
+  it('immediately retries a refused send with the draft retained', () => {
+    vi.useFakeTimers();
+    try {
+      composerCoreState.hasContent = true;
+      const onSubmit = vi.fn().mockReturnValue(false);
+      const onCancel = vi.fn();
+      composerCoreState.submitText.mockImplementation(() => {
+        const submit = latestComposerCoreOptions.current
+          ?.onSubmit as ComponentProps<typeof ChatEditor>['onSubmit'];
+        return submit('Keep this prompt for retry');
+      });
+      const container = renderChatEditor({
+        customization: simple,
+        onSubmit,
+        onCancel,
+      });
+      const submit = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-composer-submit]',
+      )!;
+      act(() => submit.click());
+      expect(composerCoreState.submitText).toHaveBeenCalledOnce();
+      expect(composerCoreState.hasContent).toBe(true);
+      expect(submit.disabled).toBe(false);
+      act(() => submit.click());
+      expect(composerCoreState.submitText).toHaveBeenCalledTimes(2);
+      expect(onSubmit).toHaveBeenCalledTimes(2);
+      expect(onSubmit).toHaveBeenLastCalledWith('Keep this prompt for retry');
+      expect(onCancel).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     { key: 'Enter', shiftKey: false, stops: true, label: 'Enter' },
     { key: 'Enter', shiftKey: true, stops: false, label: 'Shift+Enter' },
     { key: 'Enter', altKey: true, stops: false, label: 'Alt+Enter' },
     { key: 'Enter', ctrlKey: true, stops: false, label: 'Ctrl+Enter' },
+    { key: 'Enter', metaKey: true, stops: false, label: 'Cmd+Enter' },
     { key: ' ', shiftKey: false, stops: true, label: 'Space' },
     { key: ' ', shiftKey: true, stops: true, label: 'Shift+Space' },
   ])(
     'after submitting a held $label never stops and a fresh $label stops=$stops',
-    ({ key, shiftKey = false, altKey = false, ctrlKey = false, stops }) => {
+    ({
+      key,
+      shiftKey = false,
+      altKey = false,
+      ctrlKey = false,
+      metaKey = false,
+      stops,
+    }) => {
       vi.useFakeTimers();
       try {
         composerCoreState.hasContent = true;
@@ -1052,7 +1093,7 @@ describe('ChatEditor simple composer', () => {
         const submit = container.querySelector<HTMLButtonElement>(
           '[data-web-shell-composer-submit]',
         )!;
-        const modifiers = { key, shiftKey, altKey, ctrlKey };
+        const modifiers = { key, shiftKey, altKey, ctrlKey, metaKey };
         pressButtonKey(submit, modifiers);
         expect(composerCoreState.submitText).toHaveBeenCalledOnce();
 
@@ -1090,11 +1131,19 @@ describe('ChatEditor simple composer', () => {
     { key: 'Enter', shiftKey: true, stops: false, label: 'Shift+Enter' },
     { key: 'Enter', altKey: true, stops: false, label: 'Alt+Enter' },
     { key: 'Enter', ctrlKey: true, stops: false, label: 'Ctrl+Enter' },
+    { key: 'Enter', metaKey: true, stops: false, label: 'Cmd+Enter' },
     { key: ' ', shiftKey: false, stops: true, label: 'Space' },
     { key: ' ', shiftKey: true, stops: true, label: 'Shift+Space' },
   ])(
     'on the separate stop button a held $label never stops and a fresh $label stops=$stops',
-    ({ key, shiftKey = false, altKey = false, ctrlKey = false, stops }) => {
+    ({
+      key,
+      shiftKey = false,
+      altKey = false,
+      ctrlKey = false,
+      metaKey = false,
+      stops,
+    }) => {
       composerCoreState.hasContent = true;
       const onCancel = vi.fn();
       const container = renderChatEditor({
@@ -1105,7 +1154,7 @@ describe('ChatEditor simple composer', () => {
       const stop = container.querySelector<HTMLButtonElement>(
         '[data-web-shell-composer-stop]',
       )!;
-      const modifiers = { key, shiftKey, altKey, ctrlKey };
+      const modifiers = { key, shiftKey, altKey, ctrlKey, metaKey };
       const held = pressButtonKey(stop, modifiers, { repeat: true });
       expect(held.defaultPrevented).toBe(true);
       expect(onCancel).not.toHaveBeenCalled();
@@ -1152,6 +1201,35 @@ describe('ChatEditor simple composer', () => {
         );
       });
       expect(onCancel).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows separate Stop in a new turn without advancing time', () => {
+    vi.useFakeTimers();
+    try {
+      composerCoreState.hasContent = true;
+      const onSubmit = vi.fn().mockReturnValue(true);
+      const onCancel = vi.fn();
+      const props = { customization: simple, onSubmit, onCancel };
+      const container = renderChatEditor({ ...props, isRunning: true });
+      const stop = () =>
+        container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-composer-stop]',
+        )!;
+      act(() => stop().click());
+      expect(onCancel).toHaveBeenCalledOnce();
+      rerenderChatEditor(container, props);
+      const submit = latestComposerCoreOptions.current
+        ?.onSubmit as ComponentProps<typeof ChatEditor>['onSubmit'];
+      act(() => {
+        expect(submit('Next turn')).toBe(true);
+      });
+      expect(onSubmit).toHaveBeenCalledWith('Next turn');
+      rerenderChatEditor(container, { ...props, isRunning: true });
+      act(() => stop().click());
+      expect(onCancel).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }

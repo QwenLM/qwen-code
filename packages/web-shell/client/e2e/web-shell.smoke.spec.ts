@@ -2389,6 +2389,56 @@ test('drops ordered PNG and BMP images and submits them without text @smoke', as
   await expectImagesDecoded(transcriptImages);
 });
 
+for (const activation of ['held Enter', 'deliberate double-click'] as const) {
+  test(`composer handles ${activation} after Enter submission @smoke`, async ({
+    page,
+  }, testInfo) => {
+    const scenario = createWebShellDaemonScenario();
+    const daemon = await installScenario(page, scenario, testInfo);
+    await gotoSession(page, scenario, daemon);
+    await fillComposer(page, 'Keep this turn running');
+    const submit = page.locator('[data-web-shell-composer-submit]');
+    await submit.focus();
+    await page.keyboard.down('Enter');
+    await expect.poll(() => daemon.promptRequests().length).toBe(1);
+    await expect(submit).toHaveAttribute('aria-label', /stop|cancel/i);
+    const cancels = () =>
+      daemon.requests.filter((request) => request.path.endsWith('/cancel'));
+    expect(cancels()).toHaveLength(0);
+
+    // Outlast the click window so it cannot mask a broken repeat-key guard.
+    await page.waitForTimeout(550);
+    if (activation === 'held Enter') {
+      await submit.focus();
+      await submit.evaluate((element) => {
+        element.addEventListener(
+          'keydown',
+          (event) => {
+            element.setAttribute(
+              'data-test-repeat',
+              String((event as KeyboardEvent).repeat),
+            );
+          },
+          { once: true },
+        );
+      });
+      await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
+      await expect(submit).toHaveAttribute('data-test-repeat', 'true');
+      await page.waitForTimeout(100);
+      expect(cancels()).toHaveLength(0);
+      await expect(submit).toHaveAttribute('aria-label', /stop|cancel/i);
+    } else {
+      await page.keyboard.up('Enter');
+      await submit.dblclick();
+      await expect.poll(() => cancels().length).toBe(1);
+      await page.waitForTimeout(100);
+      expect(cancels()).toHaveLength(1);
+    }
+    expect(daemon.promptRequests()).toHaveLength(1);
+  });
+}
+
 async function installScenario(
   page: Page,
   scenario: WebShellDaemonScenario,
