@@ -128,7 +128,7 @@ final class JournalCommit {
         validateHead(head, request);
         long revision = JournalStoreRows.increment(head.journalRevision(),
                 "journal revision");
-        resourceWrites.commitResources(tenantId, sessionId, request, revision,
+        var heldResources = resourceWrites.commitResources(tenantId, sessionId, request, revision,
                 now, validated.resources());
         Set<String> declaredResources = new HashSet<>();
         for (var resource : request.resources() == null ? List.<CommitResource>of() : request.resources()) {
@@ -137,7 +137,8 @@ final class JournalCommit {
         var resourceCache = new HashMap<String, StoredResource>();
         var hostedReferences = new HashMap<String, JsonNode>();
         Function<String, StoredResource> reader = resourceId -> resourceCache.computeIfAbsent(resourceId,
-                id -> storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id));
+                id -> storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id,
+                        heldResources.get(id)));
         ManagedHostedRecoveryRecords.HistoricalResources closureReader = new ManagedHostedRecoveryRecords.HistoricalResources() {
             @Override
             public StoredResource apply(String resourceId) {
