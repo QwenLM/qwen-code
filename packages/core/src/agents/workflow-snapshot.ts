@@ -24,7 +24,10 @@ import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { openNoFollow } from '../utils/no-follow-open.js';
+import {
+  isUnverifiableIdentityError,
+  openNoFollow,
+} from '../utils/no-follow-open.js';
 import { deleteInlineWorkflowScript } from './runtime/workflow-saved.js';
 import type { WorkflowMeta } from './runtime/workflow-sandbox.js';
 import {
@@ -328,16 +331,22 @@ export async function readWorkflowSnapshot(
   if (!storage) return undefined;
   try {
     const file = storage.getWorkflowRunSnapshotPath(runId);
-    // The two checks the checkpoint reader makes, for the same reasons: the
-    // path is named by an id from outside the process, and what the file
-    // holds is now started as a run rather than only displayed. A symlink
-    // planted at the path would be read through to wherever it points, and
-    // a file that names another run would answer for this one.
-    if ((await fs.lstat(file)).isSymbolicLink()) return undefined;
-    const parsed: unknown = JSON.parse(await fs.readFile(file, 'utf8'));
-    return isWorkflowSnapshot(parsed) && parsed.runId === runId
-      ? parsed
-      : undefined;
+    // Keep identity validation and content reads on one handle; a separate
+    // lstat/read pair could follow a link swapped between those calls.
+    const handle = await openNoFollow(file, { nonBlocking: true });
+    try {
+      if (!(await handle.stat()).isFile()) return undefined;
+      const parsed: unknown = JSON.parse(await handle.readFile('utf8'));
+      return isWorkflowSnapshot(parsed) && parsed.runId === runId
+        ? parsed
+        : undefined;
+    } finally {
+      try {
+        await handle.close();
+      } catch (closeError) {
+        debugLogger.warn(`closing snapshot ${runId} failed: ${closeError}`);
+      }
+    }
   } catch {
     return undefined;
   }
@@ -345,9 +354,11 @@ export async function readWorkflowSnapshot(
 
 export interface WorkflowSnapshotListing {
   snapshots: WorkflowSnapshot[];
-  /** Files whose stat or read failed; a later poll can still succeed. */
+  /** Open/stat/read failures on regular snapshots; a later poll can recover. */
   readErrors: number;
-  /** Permanent skips: a non-file entry, bad JSON, or a schema mismatch. */
+  /**
+   * Permanent skips: a non-file entry, bad JSON, or a schema/identity mismatch.
+   */
   invalid: number;
 }
 
@@ -383,23 +394,50 @@ export async function listWorkflowSnapshotsInDirDetailed(
     let raw: string;
     try {
       const filePath = path.join(dir, file);
-      const stat = await fs.lstat(filePath);
-      if (!stat.isFile()) {
+      // Preserve the permanent non-file taxonomy at the named entry. The
+      // opened handle remains authoritative if that entry changes before open.
+      const namedStat = await fs.lstat(filePath);
+      if (!namedStat.isFile()) {
         invalid += 1;
         debugLogger.warn(`skipping non-file snapshot ${file}`);
         continue;
       }
-      // A dangling symlink and a concurrently removed file both give ENOENT.
-      // Classify the entry itself before reading, not the resulting errno.
-      raw = await fs.readFile(filePath, 'utf8');
+      const handle = await openNoFollow(filePath, { nonBlocking: true });
+      try {
+        const stat = await handle.stat();
+        if (!stat.isFile()) {
+          invalid += 1;
+          debugLogger.warn(`skipping non-file snapshot ${file}`);
+          continue;
+        }
+        raw = await handle.readFile('utf8');
+      } finally {
+        try {
+          await handle.close();
+        } catch (closeError) {
+          // A close rejection cannot replace the already-decided read result.
+          debugLogger.warn(`closing snapshot ${file} failed: ${closeError}`);
+        }
+      }
     } catch (e) {
+      if (
+        (e as NodeJS.ErrnoException).code === 'ELOOP' ||
+        isUnverifiableIdentityError(e)
+      ) {
+        invalid += 1;
+        debugLogger.warn(`skipping unverifiable snapshot ${file}`);
+        continue;
+      }
       readErrors += 1;
       debugLogger.warn(`skipping unreadable snapshot ${file}: ${e}`);
       continue;
     }
     try {
       const parsed: unknown = JSON.parse(raw);
-      if (!isWorkflowSnapshot(parsed)) {
+      if (
+        !isWorkflowSnapshot(parsed) ||
+        parsed.runId !== file.slice(0, -'.json'.length)
+      ) {
         invalid += 1;
         debugLogger.warn(`skipping invalid workflow snapshot ${file}`);
         continue;
@@ -737,12 +775,14 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
   const candidates = entries.filter((f) => f.endsWith('.json'));
   if (candidates.length <= MAX_RETAINED_SNAPSHOTS) return;
   // Only well-formed snapshots count toward the cap. `listWorkflowSnapshots`
-  // filters `.json` too, but then skips whatever `isWorkflowSnapshot` rejects,
-  // so a malformed file never reaches the user's history. Counting it here
+  // filters `.json` too, but then skips schema failures and run-id mismatches,
+  // so an invalid file never reaches the user's history. Counting it here
   // would push the project over the cap and evict a real run in its place —
-  // oldest-mtime-first, so the newest malformed file survives while a
+  // oldest-mtime-first, so the newest invalid file survives while a
   // legitimate snapshot is silently lost. Such a file is left on disk: prune
-  // is best-effort and only ever removes what this module wrote.
+  // is best-effort and only ever removes what this module wrote. When file
+  // identity cannot be verified, it may exceed the cap rather than weaken
+  // no-follow to force retention.
   const settled = await Promise.all(
     candidates.map(async (f) => {
       try {
@@ -755,11 +795,16 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
             return undefined;
           }
           const parsed: unknown = JSON.parse(await handle.readFile('utf8'));
-          return isWorkflowSnapshot(parsed)
+          return isWorkflowSnapshot(parsed) &&
+            parsed.runId === f.slice(0, -'.json'.length)
             ? { f, mtime: stat.mtimeMs }
             : undefined;
         } finally {
-          await handle.close();
+          try {
+            await handle.close();
+          } catch (closeError) {
+            debugLogger.warn(`prune close failed for ${f}: ${closeError}`);
+          }
         }
       } catch (e) {
         debugLogger.warn(`prune skipped unreadable snapshot ${f}: ${e}`);

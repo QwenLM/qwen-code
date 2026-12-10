@@ -204,20 +204,39 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   symlink or directory), bad JSON, or a schema-invalid snapshot — are counted
   separately (`listWorkflowSnapshotsInDirDetailed` returns `readErrors` and
   `invalid`) and do **not** bypass the cache, so a persistently invalid entry
-  cannot force a full directory re-parse on every poll. Entry type is checked
-  with `lstat` before reading, rather than inferring permanence from `ENOENT`
-  or `EISDIR`; deletion of a regular file during a read remains retryable.
+  cannot force a full directory re-parse on every poll. Listing first uses
+  the named entry's own `lstat` to preserve permanent non-file
+  classification, then opens potentially regular files with
+  `openNoFollow(..., { nonBlocking: true })`, verifies the opened handle is a
+  regular file, and reads that same handle. Closing is best effort and cannot
+  replace the already-decided read result. `ELOOP` and `EUNVERIFIABLE`
+  refusals are permanent skips; deleting a regular file before its open is
+  retryable. Where the helper must compensate for no native `O_NOFOLLOW`,
+  inode-0 filesystems therefore refuse rather than trust an unverifiable
+  identity: history can omit those snapshots instead of retaining content it
+  could not safely attribute. The parsed `runId` must also equal the filename
+  without `.json`; valid JSON for a different run cannot enter this
+  directory's history or count toward its retention cap. The single-run reader
+  also opens with non-blocking no-follow, checks and reads that same handle,
+  and keeps its requested-run-ID equality check and `undefined`-on-refusal
+  behavior. A snapshot swapped to a foreign link before its open therefore
+  cannot become the snapshot used for a restart.
   Directory signatures likewise use `lstat` on each entry, so modifying a
   skipped symlink's target cannot invalidate the cache while replacing the
   directory entry itself remains visible through its own metadata.
   Retention pruning opens each candidate with the repository's
   `openNoFollow` non-blocking helper, verifies the opened handle is a regular
-  file, reads and schema-validates through that same handle, and sorts using
-  its mtime instead of a second followed path `stat`. Handles close in
-  `finally`. A candidate replaced by a foreign symlink after a prior type
-  check cannot enter the local retention budget by following valid JSON
-  elsewhere. Unreadable, non-regular, or schema-invalid candidates are still
-  skipped individually without stopping best-effort pruning.
+  file, reads and schema-validates through that same handle, requires the
+  parsed run id to match the filename, and sorts using its mtime instead of a
+  second followed path `stat`. Handles close best effort without replacing a
+  verified candidate result. A candidate replaced by a foreign symlink after
+  the directory was enumerated cannot enter the local retention budget by
+  following valid JSON elsewhere. Unreadable, non-regular, or schema-invalid
+  candidates are still skipped individually without stopping best-effort
+  pruning. On the compensating fallback where identity is unverifiable (for
+  example an inode-0 volume), pruning can retain more than the cap: those
+  candidates stay on disk rather than weakening no-follow or deleting files
+  whose identity cannot be established.
 - Workflow directory `readdir` failures are reported at the daemon decision
   point, with the directory and errno in its existing log. The optional
   raw-error callback of `listWorkflowSnapshotsInDirDetailed` forwards the

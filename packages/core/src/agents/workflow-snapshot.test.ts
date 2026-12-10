@@ -5,7 +5,9 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { promises as fs } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { constants as fsConstants, promises as fs } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import vm from 'node:vm';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -438,6 +440,109 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
 
     // The run's own snapshot still reads.
     expect((await read('wf_real'))?.runId).toBe('wf_real');
+  });
+
+  it('refuses a snapshot swapped to a foreign link before a single-run open', async () => {
+    if (process.platform === 'win32') return;
+    const file = snapshotPath('wf_resume');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, '{}\n', 'utf8');
+    const foreignRoot = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qws-single-swap-'),
+    );
+    const foreign = path.join(foreignRoot, 'planted.json');
+    await fs.writeFile(
+      foreign,
+      JSON.stringify(
+        toSnapshot(task({ runId: 'wf_resume', script: 'FOREIGN_SCRIPT' })),
+      ),
+      'utf8',
+    );
+    const originalOpen = fs.open.bind(fs);
+    const originalReadFile = fs.readFile.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open');
+    const readFileSpy = vi.spyOn(fs, 'readFile');
+    let swapped = false;
+    const swapToForeignLink = async () => {
+      if (swapped) return;
+      swapped = true;
+      await fs.rename(file, path.join(projectDir, 'original.json'));
+      await fs.symlink(foreign, file);
+    };
+    try {
+      // Arm both the legacy fs.readFile route and the guarded fs.open route,
+      // so the A/B fixture cannot lose its swap at a tool-binding boundary.
+      openSpy.mockImplementationOnce(async (...args) => {
+        await swapToForeignLink();
+        return originalOpen(...args);
+      });
+      readFileSpy.mockImplementationOnce(async (...args) => {
+        expect((await fs.lstat(file)).isFile()).toBe(true);
+        await swapToForeignLink();
+        return originalReadFile(...args);
+      });
+      await expect(read('wf_resume')).resolves.toBeUndefined();
+      expect(openSpy).toHaveBeenCalledOnce();
+      expect(openSpy.mock.calls[0][0]).toBe(file);
+      expect(typeof openSpy.mock.calls[0][1]).toBe('number');
+      const flags = openSpy.mock.calls[0][1] as number;
+      expect(flags & fsConstants.O_NOFOLLOW).toBe(fsConstants.O_NOFOLLOW);
+      expect(await fs.readlink(file)).toBe(foreign);
+    } finally {
+      readFileSpy.mockRestore();
+      openSpy.mockRestore();
+      await fs.rm(foreignRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a valid single-run snapshot when its close rejects', async () => {
+    const file = snapshotPath('wf_resume_close');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, '{}\n', 'utf8');
+    const identity = await fs.lstat(file, { bigint: true });
+    const handle = {
+      stat: vi.fn().mockResolvedValue(identity),
+      readFile: vi.fn(async () =>
+        JSON.stringify(toSnapshot(task({ runId: 'wf_resume_close' }))),
+      ),
+      close: vi.fn().mockRejectedValue(
+        Object.assign(new Error('simulated single-run close rejection'), {
+          code: 'EIO',
+        }),
+      ),
+    };
+    const openSpy = vi.spyOn(fs, 'open');
+    try {
+      openSpy.mockResolvedValueOnce(handle as unknown as FileHandle);
+      const result = await read('wf_resume_close');
+      expect(result?.runId).toBe('wf_resume_close');
+      expect(result?.script).toBe('return 1;');
+      expect(handle.close).toHaveBeenCalledOnce();
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('does not block a single-run read on a FIFO', async () => {
+    if (process.platform === 'win32') return;
+    const file = snapshotPath('wf_fifo');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    execFileSync('mkfifo', [file]);
+    const originalOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open');
+    try {
+      openSpy.mockImplementationOnce(async (...args) => originalOpen(...args));
+      await expect(read('wf_fifo')).resolves.toBeUndefined();
+      expect(openSpy).toHaveBeenCalledOnce();
+      expect(openSpy.mock.calls[0][0]).toBe(file);
+      const flags = openSpy.mock.calls[0][1];
+      expect(typeof flags).toBe('number');
+      expect((flags as number) & fsConstants.O_NONBLOCK).toBe(
+        fsConstants.O_NONBLOCK,
+      );
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 
   it('loads a legacy snapshot without an event ledger', async () => {
@@ -889,6 +994,66 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
     }
   });
 
+  it('does not count a filename/run ID mismatch toward the retention cap', async () => {
+    await writeCapOfRuns('z', 1_700_000_000_000);
+    await fs.rename(snapshotPath('wf_z0'), snapshotPath('wf_mismatch'));
+    const future = new Date(Date.now() + 60_000);
+    await fs.utimes(snapshotPath('wf_mismatch'), future, future);
+
+    await write({ runId: 'wf_trigger' });
+
+    await expect(fs.access(snapshotPath('wf_z1'))).resolves.toBeUndefined();
+    expect((await fs.lstat(snapshotPath('wf_mismatch'))).isFile()).toBe(true);
+    expect((await list()).map((snapshot) => snapshot.runId)).not.toContain(
+      'wf_z0',
+    );
+  });
+
+  it('keeps a verified retention candidate when its close rejects', async () => {
+    await writeCapOfRuns('c', 2_000);
+    const candidate = snapshotPath('wf_close');
+    await fs.writeFile(
+      candidate,
+      JSON.stringify(toSnapshot(task({ runId: 'wf_close' }))),
+      'utf8',
+    );
+    const identity = await fs.lstat(candidate, { bigint: true });
+    const handle = {
+      stat: vi.fn(async () => ({
+        dev: identity.dev,
+        ino: identity.ino,
+        mtimeMs: Date.now() + 60_000,
+        isFile: () => true,
+      })),
+      readFile: vi.fn(async () =>
+        JSON.stringify(toSnapshot(task({ runId: 'wf_close' }))),
+      ),
+      close: vi.fn().mockRejectedValue(
+        Object.assign(new Error('simulated retention close rejection'), {
+          code: 'EIO',
+        }),
+      ),
+    };
+    const originalOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open');
+    try {
+      openSpy.mockImplementation(async (...args) =>
+        args[0] === candidate
+          ? (handle as unknown as FileHandle)
+          : originalOpen(...args),
+      );
+      await write({ runId: 'wf_commit' });
+      const remaining = (await fs.readdir(runsDir())).filter((file) =>
+        file.endsWith('.json'),
+      );
+      expect(remaining).toHaveLength(MAX_RETAINED_SNAPSHOTS);
+      await expect(fs.access(candidate)).resolves.toBeUndefined();
+      expect(handle.close).toHaveBeenCalledOnce();
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
   it('prunes the oldest beyond MAX_RETAINED_SNAPSHOTS, journal dirs too', async () => {
     const dir = runsDir();
     const total = MAX_RETAINED_SNAPSHOTS + 4;
@@ -1164,28 +1329,101 @@ describe('listWorkflowSnapshotsInDirDetailed failure logging', () => {
     }
   });
 
-  it('keeps vanishing during a regular-file read retryable', async () => {
+  it('keeps vanishing before a regular-file open retryable', async () => {
     const { listWorkflowSnapshotsInDirDetailed } = await import(
       './workflow-snapshot.js'
     );
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qws-file-vanishes-'));
     const file = path.join(dir, 'vanished.json');
-    const realLstat = fs.lstat.bind(fs);
-    const lstatSpy = vi.spyOn(fs, 'lstat');
+    const realOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open');
     try {
       await fs.writeFile(file, '{}', 'utf8');
-      lstatSpy.mockImplementationOnce(async (filePath) => {
-        const stat = await realLstat(filePath);
-        await fs.unlink(filePath);
-        return stat;
+      openSpy.mockImplementationOnce(async (...args) => {
+        expect((await fs.lstat(file)).isFile()).toBe(true);
+        await fs.unlink(file);
+        return realOpen(...args);
       });
       expect(await listWorkflowSnapshotsInDirDetailed(dir)).toEqual({
         snapshots: [],
         readErrors: 1,
         invalid: 0,
       });
+      expect(openSpy).toHaveBeenCalledOnce();
+    } finally {
+      openSpy.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a snapshot swapped to a foreign link before its open', async () => {
+    if (process.platform === 'win32') return;
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'qws-list-swap-'));
+    const dir = path.join(root, 'workflows');
+    await fs.mkdir(dir);
+    const file = path.join(dir, 'wf_listing.json');
+    await fs.writeFile(file, '{}\n', 'utf8');
+    const foreign = path.join(root, 'foreign.json');
+    await fs.writeFile(
+      foreign,
+      JSON.stringify(toSnapshot(task({ runId: 'wf_listing' }))),
+      'utf8',
+    );
+    let swapped = false;
+    const swapToForeignLink = async () => {
+      if (swapped) return;
+      swapped = true;
+      await fs.rename(file, path.join(root, 'original.json'));
+      await fs.symlink(foreign, file);
+    };
+    const realLstat = fs.lstat.bind(fs);
+    const lstatSpy = vi.spyOn(fs, 'lstat');
+    const realOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open');
+    try {
+      lstatSpy.mockImplementationOnce(async (filePath) => {
+        const stat = await realLstat(filePath);
+        await swapToForeignLink();
+        return stat;
+      });
+      openSpy.mockImplementationOnce(async (...args) => {
+        await swapToForeignLink();
+        return realOpen(...args);
+      });
+      expect(await listWorkflowSnapshotsInDirDetailed(dir)).toEqual({
+        snapshots: [],
+        readErrors: 0,
+        invalid: 1,
+      });
+      expect(swapped).toBe(true);
+      expect((await fs.lstat(file)).isSymbolicLink()).toBe(true);
     } finally {
       lstatSpy.mockRestore();
+      openSpy.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a listed snapshot whose run id does not match its filename', async () => {
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qws-list-id-'));
+    try {
+      await fs.writeFile(
+        path.join(dir, 'wf_listing.json'),
+        JSON.stringify(toSnapshot(task({ runId: 'wf_other' }))),
+        'utf8',
+      );
+      expect(await listWorkflowSnapshotsInDirDetailed(dir)).toEqual({
+        snapshots: [],
+        readErrors: 0,
+        invalid: 1,
+      });
+    } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
@@ -1239,4 +1477,198 @@ describe('listWorkflowSnapshotsInDirDetailed failure logging', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('classifies an EUNVERIFIABLE fallback refusal as invalid, not retryable', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qws-inode0-list-'));
+    try {
+      await fs.writeFile(
+        path.join(dir, 'wf_inode.json'),
+        JSON.stringify(toSnapshot(task({ runId: 'wf_inode' }))),
+        'utf8',
+      );
+      // Simulates the helper's documented inode-0 fallback, not a physical
+      // Windows/FAT/SMB run. The helper itself follows its real code path.
+      expect(await listWithoutNativeNoFollow(dir, true)).toEqual({
+        snapshots: [],
+        readErrors: 0,
+        invalid: 1,
+      });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads a verifiable regular file without a native no-follow flag', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qws-fallback-list-'));
+    try {
+      await fs.writeFile(
+        path.join(dir, 'wf_fallback.json'),
+        JSON.stringify(toSnapshot(task({ runId: 'wf_fallback' }))),
+        'utf8',
+      );
+      const result = await listWithoutNativeNoFollow(dir);
+      expect(result.snapshots.map((snapshot) => snapshot.runId)).toEqual([
+        'wf_fallback',
+      ]);
+      expect(result).toMatchObject({ readErrors: 0, invalid: 0 });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([true, false])(
+    'does not let a close rejection replace an ordinary (%s) outcome',
+    async (regular) => {
+      const { listWorkflowSnapshotsInDirDetailed } = await import(
+        './workflow-snapshot.js'
+      );
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qws-close-list-'));
+      const openSpy = vi.spyOn(fs, 'open');
+      try {
+        const file = path.join(dir, 'wf_close.json');
+        await fs.writeFile(file, '{}\n', 'utf8');
+        const identity = await fs.lstat(file, { bigint: true });
+        const handle = {
+          stat: vi.fn(async () => ({
+            dev: identity.dev,
+            ino: identity.ino,
+            isFile: () => regular,
+          })),
+          readFile: vi.fn(async () =>
+            JSON.stringify(toSnapshot(task({ runId: 'wf_close' }))),
+          ),
+          close: vi.fn().mockRejectedValue(
+            Object.assign(new Error('simulated close rejection'), {
+              code: 'EIO',
+            }),
+          ),
+        };
+        openSpy.mockResolvedValueOnce(handle as unknown as FileHandle);
+        const result = await listWorkflowSnapshotsInDirDetailed(dir);
+        expect(result.readErrors).toBe(0);
+        expect(result.invalid).toBe(regular ? 0 : 1);
+        expect(result.snapshots.map((snapshot) => snapshot.runId)).toEqual(
+          regular ? ['wf_close'] : [],
+        );
+        expect(handle.close).toHaveBeenCalledOnce();
+      } finally {
+        openSpy.mockRestore();
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('keeps a read error retryable when close also rejects', async () => {
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qws-read-close-'));
+    const openSpy = vi.spyOn(fs, 'open');
+    try {
+      const file = path.join(dir, 'wf_read_close.json');
+      await fs.writeFile(file, '{}\n', 'utf8');
+      const identity = await fs.lstat(file, { bigint: true });
+      const handle = {
+        stat: vi.fn(async () => ({
+          dev: identity.dev,
+          ino: identity.ino,
+          isFile: () => true,
+        })),
+        readFile: vi.fn().mockRejectedValue(
+          Object.assign(new Error('simulated read rejection'), {
+            code: 'EIO',
+          }),
+        ),
+        close: vi.fn().mockRejectedValue(
+          Object.assign(new Error('simulated close rejection'), {
+            code: 'EIO',
+          }),
+        ),
+      };
+      openSpy.mockResolvedValueOnce(handle as unknown as FileHandle);
+      expect(await listWorkflowSnapshotsInDirDetailed(dir)).toEqual({
+        snapshots: [],
+        readErrors: 1,
+        invalid: 0,
+      });
+      expect(handle.readFile).toHaveBeenCalledOnce();
+      expect(handle.close).toHaveBeenCalledOnce();
+    } finally {
+      openSpy.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a FIFO substituted before open non-blocking and invalid', async () => {
+    if (process.platform === 'win32') return;
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qws-fifo-list-'));
+    const file = path.join(dir, 'wf_fifo.json');
+    await fs.writeFile(file, '{}\n', 'utf8');
+    const originalLstat = fs.lstat.bind(fs);
+    const originalOpen = fs.open.bind(fs);
+    const lstatSpy = vi.spyOn(fs, 'lstat');
+    const openSpy = vi.spyOn(fs, 'open');
+    try {
+      lstatSpy.mockImplementationOnce(async (filePath) => {
+        const stat = await originalLstat(filePath);
+        await fs.unlink(file);
+        execFileSync('mkfifo', [file]);
+        return stat;
+      });
+      openSpy.mockImplementationOnce(async (...args) => originalOpen(...args));
+      expect(await listWorkflowSnapshotsInDirDetailed(dir)).toEqual({
+        snapshots: [],
+        readErrors: 0,
+        invalid: 1,
+      });
+      expect(lstatSpy).toHaveBeenCalledOnce();
+      expect(openSpy).toHaveBeenCalledOnce();
+      const flags = openSpy.mock.calls[0][1];
+      expect(typeof flags).toBe('number');
+      expect((flags as number) & fsConstants.O_NOFOLLOW).toBe(
+        fsConstants.O_NOFOLLOW,
+      );
+      expect((flags as number) & fsConstants.O_NONBLOCK).toBe(
+        fsConstants.O_NONBLOCK,
+      );
+    } finally {
+      lstatSpy.mockRestore();
+      openSpy.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });
+
+async function listWithoutNativeNoFollow(dir: string, inodeZero = false) {
+  vi.resetModules();
+  vi.doMock('node:fs', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    const modified = {
+      ...actual,
+      promises: {
+        ...actual.promises,
+        lstat: inodeZero
+          ? async (...args: Parameters<typeof actual.promises.lstat>) => {
+              const stats = await actual.promises.lstat(...args);
+              stats.ino = typeof stats.ino === 'bigint' ? 0n : 0;
+              return stats;
+            }
+          : actual.promises.lstat,
+      },
+      constants: { ...actual.constants, O_NOFOLLOW: undefined },
+    };
+    return { ...modified, default: modified };
+  });
+  try {
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    return await listWorkflowSnapshotsInDirDetailed(dir);
+  } finally {
+    vi.doUnmock('node:fs');
+    vi.resetModules();
+  }
+}
