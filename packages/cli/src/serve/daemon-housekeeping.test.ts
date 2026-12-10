@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getSubagentsRootDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import * as housekeepingCleanup from '@qwen-code/serve/support/utils/housekeeping/cleanup.js';
 import {
   cleanupOldFileHistoryBackups,
   getCutoffDate,
@@ -48,6 +49,17 @@ const MS_PER_DAY = 24 * MS_PER_HOUR;
 const UUID_LIVE = '11111111-1111-4111-8111-111111111111';
 const UUID_STALE = '22222222-2222-4222-8222-222222222222';
 const UUID_RECENT = '33333333-3333-4333-8333-333333333333';
+
+function deferred(): {
+  promise: Promise<void>;
+  resolve: () => void;
+} {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 function makeSettings(opts: {
   cleanupPeriodDays?: number;
@@ -1015,5 +1027,133 @@ describe('daemon-housekeeping', () => {
     expect(fs.existsSync(getSubagentMarkerPath(fakeQwenDir, projectDir))).toBe(
       false,
     );
+  });
+
+  it('preserves malformed settings of a trusted workspace in both bootstrap and a daemon sweep', async () => {
+    const settingsPath = path.join(wsA, '.qwen', 'settings.json');
+    const original = '{"general":{"cleanupPeriodDays":365,"unused":true,},}\n';
+    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+    fs.writeFileSync(settingsPath, original);
+    fs.writeFileSync(
+      path.join(fakeQwenDir, 'settings.json'),
+      JSON.stringify({ general: { cleanupPeriodDays: 365 } }),
+    );
+    const oldHistory = path.join(fakeQwenDir, 'file-history', UUID_STALE);
+    seedDirWithAge(oldHistory, 100 * MS_PER_DAY, 'snapshot');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const controller = startDaemonHousekeeping({
+      getWorkspaces: () => [
+        {
+          workspaceCwd: wsA,
+          trusted: true,
+          sessionRuntimeBaseDir: fakeQwenDir,
+        },
+      ],
+      loadSettings: loadRealSettings,
+    });
+    await vi.advanceTimersByTimeAsync(STARTUP_DELAY_CATCHUP_MS);
+    await controller.stop();
+
+    expect(fs.readFileSync(settingsPath, 'utf8')).toBe(original);
+    expect(fs.existsSync(`${settingsPath}.corrupted`)).toBe(false);
+    expect(fs.existsSync(oldHistory)).toBe(true);
+  });
+
+  it('drains an in-flight sweep on stop and does not write that phase marker', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const sweepStarted = deferred();
+    const finishSweep = deferred();
+    let capturedSignal: AbortSignal | undefined;
+    vi.spyOn(
+      housekeepingCleanup,
+      'cleanupOldFileHistoryBackups',
+    ).mockImplementation(async (options) => {
+      capturedSignal = options.signal;
+      sweepStarted.resolve();
+      await finishSweep.promise;
+      return { removed: 0, errors: 0 };
+    });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    const controller = startDaemonHousekeeping({
+      getWorkspaces: () => [
+        {
+          workspaceCwd: wsA,
+          trusted: true,
+          sessionRuntimeBaseDir: fakeQwenDir,
+        },
+      ],
+      loadSettings: () => makeSettings({}),
+    });
+    await waitForRealIo(() => timerSpy.mock.calls.length >= 1);
+    await vi.advanceTimersByTimeAsync(STARTUP_DELAY_CATCHUP_MS);
+    await sweepStarted.promise;
+
+    const stopping = controller.stop();
+    let stopped = false;
+    void stopping.then(() => {
+      stopped = true;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(stopped).toBe(false);
+
+    finishSweep.resolve();
+    await stopping;
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER))).toBe(
+      false,
+    );
+  });
+
+  it('fails closed when a settings loader throws instead of performing any sweep', async () => {
+    const oldHistory = path.join(fakeQwenDir, 'file-history', UUID_STALE);
+    seedDirWithAge(oldHistory, 100 * MS_PER_DAY, 'snapshot');
+    await expect(
+      runDaemonHousekeepingPass(
+        {
+          getWorkspaces: () => [
+            {
+              workspaceCwd: wsA,
+              trusted: true,
+              sessionRuntimeBaseDir: fakeQwenDir,
+            },
+          ],
+          loadSettings: () => {
+            throw new Error('permission denied');
+          },
+        },
+        new AbortController().signal,
+      ),
+    ).resolves.toBeUndefined();
+    expect(fs.existsSync(oldHistory)).toBe(true);
+    expect(fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER))).toBe(
+      false,
+    );
+  });
+
+  it('sweeps the runtime OpenAI logging directory override instead of the unused default directory', async () => {
+    const overrideDir = path.join(tempRoot, 'runtime-openai-override');
+    const expired = path.join(
+      overrideDir,
+      'openai-2025-01-01T00-00-00.000Z-a1b2c3d4.json',
+    );
+    seedFileWithAge(expired, 45 * MS_PER_DAY, '{}');
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+            openAILoggingDir: overrideDir,
+          },
+        ],
+        loadSettings: () => makeSettings({}),
+      },
+      new AbortController().signal,
+    );
+    expect(fs.existsSync(expired)).toBe(false);
+    expect(
+      fs.existsSync(getOpenAILogsMarkerPath(fakeQwenDir, overrideDir)),
+    ).toBe(true);
   });
 });

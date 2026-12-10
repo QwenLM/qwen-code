@@ -49,6 +49,7 @@ export function resolveIdleSessionTimingOptions(opts: {
 export interface IdleEvictionLocalState {
   readonly sessionId: string;
   readonly promptActive: boolean;
+  readonly branchSourceCapacityHoldCount?: number;
   readonly goalTurnActive?: boolean;
   readonly hasRunningBackgroundTasks?: boolean;
   readonly pendingPermissionIds: { readonly size: number };
@@ -62,6 +63,7 @@ export function hasLocalIdleEvictionBlocker(
   retiringSessions: ReadonlyMap<string, unknown>,
 ): boolean {
   return (
+    (entry.branchSourceCapacityHoldCount ?? 0) > 0 ||
     entry.promptActive ||
     entry.goalTurnActive === true ||
     entry.hasRunningBackgroundTasks === true ||
@@ -165,6 +167,7 @@ export interface IdleEvictionCandidateSnapshot {
   readonly sessionLastSeenAt?: number;
   readonly lastSubscriberLeftAt?: number;
   readonly lastTurnEndedAtMs?: number;
+  readonly lastClientAttachedAt?: number;
 }
 
 export function getIdleEvictionLastActiveAt(
@@ -190,6 +193,13 @@ export function getIdleEvictionLastActiveAt(
     candidate.lastTurnEndedAtMs > lastActive
   ) {
     lastActive = candidate.lastTurnEndedAtMs;
+  }
+  if (
+    candidate.lastClientAttachedAt !== undefined &&
+    Number.isFinite(candidate.lastClientAttachedAt) &&
+    candidate.lastClientAttachedAt > lastActive
+  ) {
+    lastActive = candidate.lastClientAttachedAt;
   }
   return lastActive;
 }

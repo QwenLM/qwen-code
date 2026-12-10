@@ -45,6 +45,7 @@ export interface DaemonHousekeepingWorkspace {
   readonly workspaceCwd: string;
   readonly trusted: boolean;
   readonly sessionRuntimeBaseDir: string;
+  readonly openAILoggingDir?: string;
   readonly liveSessionIds?: () => Iterable<string>;
 }
 
@@ -56,6 +57,7 @@ export interface DaemonHousekeepingOptions {
       workspaceTrusted: boolean;
       skipLoadEnvironment: boolean;
       skipWorkspaceSettings?: boolean;
+      preserveInvalidWorkspaceSettings?: boolean;
     },
   ) => LoadedSettings;
 }
@@ -86,6 +88,7 @@ function safeLoadSettings(
       workspaceTrusted,
       skipLoadEnvironment: true,
       skipWorkspaceSettings,
+      preserveInvalidWorkspaceSettings: true,
     });
   } catch (err) {
     debugLogger.error(
@@ -171,7 +174,11 @@ async function getDaemonFirstPassDelay(
       !ws.trusted,
     );
     if (!wsSettings) continue;
-    const target = resolveOpenAILogCleanupTarget(wsSettings, ws.workspaceCwd);
+    const target = resolveOpenAILogCleanupTarget(
+      wsSettings,
+      ws.workspaceCwd,
+      ws.openAILoggingDir,
+    );
     if (target) {
       markerPaths.add(getOpenAILogsMarkerPath(qwenDir, target.logDir));
     }
@@ -326,6 +333,7 @@ export async function runDaemonHousekeepingPass(
       const openaiTarget = resolveOpenAILogCleanupTarget(
         wsSettings,
         ws.workspaceCwd,
+        ws.openAILoggingDir,
       );
       if (openaiTarget) {
         const key = resolve(openaiTarget.logDir);
@@ -462,6 +470,7 @@ export function attachServeDaemonHousekeeping(
   serveAppLifecycle: Pick<ServeAppLifecycleController, 'addAppDrain'>,
   workspaceRegistry: Pick<WorkspaceRegistry, 'listManaged'>,
   loadSettings: DaemonHousekeepingOptions['loadSettings'],
+  openAILoggingDir?: string,
 ): DaemonHousekeepingController {
   const controller = startDaemonHousekeeping({
     getWorkspaces: () =>
@@ -469,6 +478,7 @@ export function attachServeDaemonHousekeeping(
         workspaceCwd: runtime.workspaceCwd,
         trusted: runtime.trusted,
         sessionRuntimeBaseDir: runtime.sessionRuntimeBaseDir,
+        openAILoggingDir,
         liveSessionIds: () => {
           const snapshot = runtime.bridge.getDaemonStatusSnapshot?.();
           return snapshot?.sessions?.map((session) => session.sessionId) ?? [];

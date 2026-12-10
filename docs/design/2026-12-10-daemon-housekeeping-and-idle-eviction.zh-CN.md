@@ -10,7 +10,7 @@
 长驻运行的 `qwen serve` Daemon 目前存在两处相互独立的资源累积缺口：
 
 1. **纯 Daemon 宿主机从未执行每日存储清理。** `packages/cli/src/services/housekeeping/scheduler.ts` 中的 `startBackgroundHousekeeping` 负责清理过期的 `file-history` 备份、debug 日志、subagent 转录、OpenAI 日志及过期空项目目录，但该入口目前仅在交互式 CLI 启动路径（`packages/cli/src/startup/startup-prefetch.ts`）中调用。只运行 `qwen serve`、不启动交互式 TUI 会话的宿主机，这些附属产物会持续累积。
-2. **`maxSessions` 触顶时即便存在零订阅空闲会话也会直接硬拒绝。** `packages/acp-bridge/src/session-control-plane.ts` 在 `byId.size + inFlightSpawns.size + inFlightRestores.size + abandonedNewSessionSettlements.size >= maxSessions`（默认 `32`）时直接抛出 `SessionLimitExceededError`（映射为 HTTP `503 session_limit_exceeded`）。即使内存里躺着已经完全空闲、零 SSE/事件流订阅且无进行中 prompt 或后台任务的旧会话，也只能干等 30 分钟空闲回收器（`DEFAULT_SESSION_IDLE_TIMEOUT_MS`），导致新建或加载历史会话被不必要地拒绝。
+2. **`maxSessions` 触顶时即便存在零订阅空闲会话也会直接硬拒绝。** `packages/acp-bridge/src/session-control-plane.ts` 按工作区在 `byId.size + inFlightSpawns.size + inFlightRestores.size + abandonedNewSessionSettlements.size >= maxSessions`（默认 `32`）时直接抛出 `SessionLimitExceededError`（映射为 HTTP `503 session_limit_exceeded`）。即使内存里躺着已经完全空闲、零 SSE/事件流订阅且无进行中 prompt 或后台任务的旧会话，也只能干等 30 分钟空闲回收器（`DEFAULT_SESSION_IDLE_TIMEOUT_MS`），导致新建或加载历史会话被不必要地拒绝。
 
 ## 2. 范围边界与正交性
 
@@ -40,7 +40,7 @@
 
 ### 3.2 多工作区去重、配置作用域与安全边界
 
-每轮执行时惰性快照 `workspaceRegistry.list()` 当前注册的工作区（自动感知动态增删工作区，无需新增定时器），并汇总所有工作区 bridge 的活跃 `sessionId` 到 `excludeSessionIds`：
+每轮执行时惰性快照 `workspaceRegistry.listManaged()` 当前注册的工作区（自动感知动态增删工作区，无需新增定时器），并汇总所有工作区 bridge 的活跃 `sessionId` 到 `excludeSessionIds`：
 
 | 清理目标       | 去重维度                                              | 保留期配置作用域                                                                                                                                                                                   | 标记/锁文件共享                                                                                                          |
 | -------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
@@ -54,7 +54,8 @@
 
 - **绝不删除用户 `.jsonl` 主会话记录：** 仅清理附属目录（`file-history`、`debug`、`subagents`、OpenAI 日志）以及经 `cleanupEmptyProjectDirs` 校验无会话记录的过期空项目目录。
 - **不与 `startNonInteractiveOpenAILogHousekeeping` 冲突或重复清扫：** Daemon OpenAI 日志清理使用与 ACP 子进程完全一致的 `runThrottledOnce` 标记及 `.lock` 文件（`getOpenAILogsMarkerPath`），24 小时内同一目录只会清扫一次且跨进程互斥。
-- **非受信任工作区隔离：** 所有 `loadSettings` 均携带 `skipLoadEnvironment: true`；全局与 runtime-base 级清理固定以 `workspaceTrusted: false` 读取保留期；自定义 `openAILoggingDir` 保留既有防越权缩短保留期守卫。
+- **非受信任工作区隔离：** 所有 `loadSettings` 均携带 `skipLoadEnvironment: true`；全局与 runtime-base 级清理固定以 `workspaceTrusted: false` 且完全跳过工作区配置文件来读取保留期；自定义 `openAILoggingDir` 保留既有防越权缩短保留期守卫。每次读取还固定携带 `preserveInvalidWorkspaceSettings: true`，因此无论受信任还是不受信任的工作区，其损坏配置都不会被截断或静默重置。读取失败时 fail-closed，跳过对应的全局或该工作区清理，而不是回退到更短的默认保留期。
+- **规范路径、全 runtime 覆盖与 CLI 覆盖目录：** 已存在的 runtime base 与 OpenAI 日志根目录先经 realpath 规范化，再做分组、去重与 marker 键推导。非受信任工作区的默认日志目录和词法上位于工作区内的相对自定义日志目录，规范化后必须仍在该工作区实体内。内部 runtime 与 draining runtime 同样纳入活跃会话排除；Daemon 的 `--openai-logging-dir` 启动参数会传入每条 OpenAI 清理目标。
 - **活跃会话与已注册工作区保护：** 全部在线 `sessionId` 均排除在 `file-history` / `debug` / `subagents` 清扫之外（同时与 `scheduler.ts` 一致，将过期的 `PSEUDO_DEBUG_SESSION_STEMS` 纳入 debug 日志清理校验集合）；所有已注册工作区的 `projectDir` 与 `workspaceCwd` 均传入 `cleanupEmptyProjectDirs` 排除列表。
 - **日志上下文隔离：** 每轮在 `sessionIdContext.exit(...)` 中运行，避免清理日志串入任何用户会话上下文。
 
@@ -81,7 +82,7 @@
    - `entry.midTurnMessageQueue.length === 0`；
    - `!entry.attachments.hasRetirementHold()` 且 `!retiringSessions.has(entry.sessionId)`。
 4. **最小空闲宽限窗（`effectiveMinIdleMs`）：**
-   - `lastActiveAt = max(entry.sessionLastSeenAt ?? Date.parse(entry.createdAt), entry.lastSubscriberLeftAt ?? 0, entry.lastTurnEndedAtMs ?? 0)`（若 `createdAt` 无法解析则 fail-closed 绝不驱逐）。
+   - `lastActiveAt = max(entry.sessionLastSeenAt ?? Date.parse(entry.createdAt), entry.lastSubscriberLeftAt ?? 0, entry.lastTurnEndedAtMs ?? 0, entry.lastClientAttachedAt ?? 0)`（若 `createdAt` 无法解析则 fail-closed 绝不驱逐）。
    - `now - lastActiveAt >= effectiveMinIdleMs`，其中 `DEFAULT_IDLE_EVICTION_MIN_IDLE_MS = 60_000` ms（Web Shell 30 秒心跳间隔的 2 倍）；当 `0 < sessionIdleTimeoutMs < 60_000` 时取 `sessionIdleTimeoutMs`。
    - **取舍依据：** 刚创建/加载的会话在 `POST /session` 与 `GET /session/:id/events` 之间天然有短暂 `subscriberCount === 0` 窗口，移动端重连也会出现瞬断。60 秒最小空闲门槛既能保护刚创建与刚断线的会话、守住 `#4175` 突发创建回压防线，又能在 30 分钟空闲回收器之前 29 分钟及时释放闲置槽位。
 
@@ -101,7 +102,7 @@
 - **未满额零 `await` 同步快路径：** 当 `queueDepth === 0 && usedSlots < maxSessions` 时，`tryReserveSlotSync()` 同步预留槽位，零 `await` 开销，完整保留正常流量的同 tick 合并语义。
 - **触顶串行化驱逐 + 槽位预留：** `usedSlots` 计入 `capacityEviction.reservedSlots`。一旦存在排队或进行中的驱逐（`queueDepth > 0`），新到达请求进入串行队列，避免在关闭中途 `byId.delete` 刚执行完时插队突破上限。
 - **并发合并免重复驱逐：** `restoreSession` 与 `spawnOrAttach` 将驱逐互斥锁保持到同步注册 `inFlightRestores` / `inFlightSpawns` 之后的 `finally` 才释放；排队等待者唤醒后先复查 `shouldBypass()`（命中已有 `byId`、`inFlightRestores`、`inFlightSpawns` 或 `inFlightSessionIdReservations`），因此同 `sessionId` 并发恢复或 `single` 作用域并发新建会自动合并，不会多驱逐第二条空闲会话。
-- **分支/侧任务预留交接：** `branchSession` / `createSideTaskSession` 排除源 `sessionId`，在异步 `extMethod` 前释放互斥锁同时保持槽位预留（`pendingReservations`），随后把预留句柄直接交接给 `restoreSession`（或在异常/`persistOnly` 时释放），避免并发请求抢占已腾出的槽位。
+- **分支/侧任务预留交接：** `branchSession` / `createSideTaskSession` 排除源 `sessionId`，在异步 `extMethod` 前释放互斥锁同时保持槽位预留（`pendingReservations`），随后把预留句柄直接交接给 `restoreSession`（或在异常/`persistOnly` 时释放），避免并发请求抢占已腾出的槽位。已 dispatch 的分支在其 Promise 落定前（含失败清理路径）持有容量驱逐专用的 `branchSourceCapacityHoldCount`，既防止源会话被容量 LRU 误逐，又不扩大既有条件关闭对排队分支的阻塞语义。
 
 ## 5. 约束、风险与缓解措施
 
@@ -112,7 +113,7 @@
 | 并发新建/加载在异步驱逐期间突破 `maxSessions`          | 串行化驱逐互斥锁 + `reservedSlots` 计入 `usedSlots` + 全错误路径 `finally` 释放                                                          |
 | 静态导入污染 `qwen serve` fast-path                    | 在 `loadServeRuntimeModules()` 中动态导入 `daemon-housekeeping.ts`                                                                       |
 | 触碰 `server.ts` / `session-control-plane.ts` 行数棘轮 | 零修改 `server.ts`；新逻辑独立落于 `daemon-housekeeping.ts` 与 `idle-session-eviction.ts`；`session-control-plane.ts` 保持 `<= 18396` 行 |
-| 与切片 1 PR #19834 产生合并冲突                        | 与 PR #19834 的 16 个文件严格零重叠                                                                                                      |
+| 与切片 1 PR #19834 产生合并冲突                        | 与 PR #19834 零文件重叠（可通过 `gh pr view 19834 --json files` 核验）                                                                   |
 
 ## 6. 验证计划与验收标准
 

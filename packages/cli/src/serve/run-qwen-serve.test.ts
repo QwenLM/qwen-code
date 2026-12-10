@@ -8065,6 +8065,7 @@ describe('runQwenServe deployment profiles', () => {
         daemonHousekeeping,
         'attachServeDaemonHousekeeping',
       );
+      const openaiLoggingDir = path.join(workspace, 'custom-openai-logs');
       let handle: RunHandle | undefined;
       try {
         handle = await runQwenServe(
@@ -8073,6 +8074,7 @@ describe('runQwenServe deployment profiles', () => {
             hostname: '127.0.0.1',
             mode: 'http-bridge',
             workspace,
+            openaiLoggingDir,
             serveWebShell: false,
             ...(hosted
               ? {
@@ -8090,6 +8092,15 @@ describe('runQwenServe deployment profiles', () => {
           },
         );
         expect(attach).toHaveBeenCalledTimes(expectedCalls);
+        if (!hosted) {
+          expect(attach).toHaveBeenLastCalledWith(
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+            openaiLoggingDir,
+          );
+        }
       } finally {
         await handle?.close();
         attach.mockRestore();

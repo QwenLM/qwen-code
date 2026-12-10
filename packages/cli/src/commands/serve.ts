@@ -422,6 +422,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Bearer token required on every request. Falls back to the QWEN_SERVER_TOKEN env var; a non-loopback bind with neither generates an ephemeral token at startup, while loopback keeps the trusted tokenless mode unless --require-auth is set.',
       })
+      .option('openai-logging-dir', {
+        type: 'string',
+        description:
+          'Directory of OpenAI API logs managed by daemon background housekeeping. Defaults to model.openAILoggingDir or <workspace>/logs/openai.',
+      })
       .option('max-sessions', {
         type: 'number',
         description:
@@ -1285,6 +1290,10 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         hostname: argv.hostname,
         profile: argv.profile,
         token: argv.token,
+        openaiLoggingDir:
+          typeof argv['openai-logging-dir'] === 'string'
+            ? argv['openai-logging-dir']
+            : undefined,
         mode: 'http-bridge',
         maxSessions: argv['max-sessions'],
         ...(argv['max-total-sessions'] !== undefined

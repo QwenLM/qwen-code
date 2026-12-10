@@ -31,11 +31,13 @@ import {
   createCapacityEvictionController,
   DEFAULT_IDLE_EVICTION_MIN_IDLE_MS,
   getIdleEvictionLastActiveAt,
+  hasLocalIdleEvictionBlocker,
   parseMaxSessions,
   resolveEffectiveIdleEvictionMinIdleMs,
   selectOldestIdleEvictionCandidate,
   type CapacityEvictionController,
   type IdleEvictionCandidateSnapshot,
+  type IdleEvictionLocalState,
 } from './idle-session-eviction.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 
@@ -181,6 +183,17 @@ describe('idle-session-eviction helpers', () => {
         isEligible: () => true,
       })?.sessionId,
     ).toBe('s-refreshed-turn');
+  });
+  it('tracks attachment time separately from a heartbeat observation', () => {
+    const createdAt = Date.parse('2026-01-01T00:00:00.000Z');
+    const attachedAt = createdAt + 120_000;
+    expect(
+      getIdleEvictionLastActiveAt({
+        sessionId: 'warm-reattached',
+        createdAt: new Date(createdAt).toISOString(),
+        lastClientAttachedAt: attachedAt,
+      }),
+    ).toBe(attachedAt);
   });
 });
 
@@ -554,14 +567,19 @@ describe('maxSessions LRU idle session eviction', () => {
       sessionIdPrefix: 'race',
       extMethodImpl: async (method) => {
         if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          peakSessions = Math.max(peakSessions, bridge.sessionCount);
           await Promise.resolve();
+          peakSessions = Math.max(peakSessions, bridge.sessionCount);
           return { closed: true };
         }
         return {};
       },
     });
     const bridge = makeBridge({
-      channelFactory: async () => handle.channel,
+      channelFactory: async () => {
+        peakSessions = Math.max(peakSessions, bridge.sessionCount);
+        return handle.channel;
+      },
       maxSessions: 2,
       sessionScope: 'thread',
       sessionReapIntervalMs: 0,
@@ -584,7 +602,6 @@ describe('maxSessions LRU idle session eviction', () => {
         bridge.spawnOrAttach({ workspaceCwd: WS_A }),
         bridge.spawnOrAttach({ workspaceCwd: WS_A }),
       ]);
-      peakSessions = Math.max(peakSessions, bridge.sessionCount);
 
       const fulfilled = results.filter((r) => r.status === 'fulfilled');
       const rejected = results.filter((r) => r.status === 'rejected');
@@ -1407,7 +1424,7 @@ describe('maxSessions LRU idle session eviction', () => {
     }
   });
 
-  it('releases the source work hold after branch admission fails', async () => {
+  it('releases the branch source capacity hold after admission fails', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
     const first = makeChannel({ sessionIdPrefix: 'failed-branch' });
@@ -1430,7 +1447,6 @@ describe('maxSessions LRU idle session eviction', () => {
       await expect(
         bridge.branchSession(source.sessionId, { persistOnly: true }),
       ).rejects.toBeInstanceOf(SessionLimitExceededError);
-      await bridge.detachClient(source.sessionId, source.clientId);
 
       const replacement = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       expect(replacement.sessionId).not.toBe(source.sessionId);
@@ -1484,5 +1500,41 @@ describe('maxSessions LRU idle session eviction', () => {
     } finally {
       await bridge.shutdown();
     }
+  });
+});
+
+describe('idle eviction local eligibility clauses', () => {
+  function entry(
+    overrides: Partial<IdleEvictionLocalState> = {},
+  ): IdleEvictionLocalState {
+    return {
+      sessionId: 'idle-candidate',
+      promptActive: false,
+      pendingPermissionIds: new Set(),
+      pendingInteractions: new Set(),
+      midTurnMessageQueue: [],
+      attachments: { hasRetirementHold: () => false },
+      ...overrides,
+    };
+  }
+
+  it('accepts a fully idle candidate', () => {
+    expect(hasLocalIdleEvictionBlocker(entry(), new Map())).toBe(false);
+  });
+
+  it.each([
+    ['a goal turn', { goalTurnActive: true }],
+    ['background tasks', { hasRunningBackgroundTasks: true }],
+    ['pending interactions', { pendingInteractions: new Set(['question']) }],
+    ['queued mid-turn input', { midTurnMessageQueue: ['queued'] }],
+    ['a retirement hold', { attachments: { hasRetirementHold: () => true } }],
+  ])('blocks with %s', (_name, override) => {
+    expect(hasLocalIdleEvictionBlocker(entry(override), new Map())).toBe(true);
+  });
+
+  it('blocks a session tracked for retirement', () => {
+    expect(
+      hasLocalIdleEvictionBlocker(entry(), new Map([['idle-candidate', true]])),
+    ).toBe(true);
   });
 });

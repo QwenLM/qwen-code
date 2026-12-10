@@ -30,4 +30,10 @@ describe('acpChildExtraArgs', () => {
       }),
     ).toEqual(['--experimental-lsp', '--restore-ask-user-question']);
   });
+
+  it('forwards the OpenAI logging directory to the child config parser', () => {
+    expect(
+      acpChildExtraArgs({ openaiLoggingDir: '/tmp/session-openai-logs' }),
+    ).toEqual(['--openai-logging-dir', '/tmp/session-openai-logs']);
+  });
 });

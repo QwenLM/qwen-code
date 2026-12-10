@@ -80,6 +80,7 @@ const STRING_OPTION_BY_FLAG = new Map<string, keyof ServeOptions>([
   ['workspace', 'workspace'],
   ['conversations-dir', 'conversationsDir'],
   ['memory-project-scope', 'memoryProjectScope'],
+  ['openai-logging-dir', 'openaiLoggingDir'],
   ['tls-cert', 'tlsCert'],
   ['tls-key', 'tlsKey'],
 ]);

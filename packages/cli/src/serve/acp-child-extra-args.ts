@@ -11,11 +11,15 @@
 export function acpChildExtraArgs(opts: {
   experimentalLsp?: boolean;
   restoreAskUserQuestion?: boolean;
+  openaiLoggingDir?: string;
 }): string[] | undefined {
   const extraArgs = [
     ...(opts.experimentalLsp === true ? ['--experimental-lsp'] : []),
     ...(opts.restoreAskUserQuestion === true
       ? ['--restore-ask-user-question']
+      : []),
+    ...(opts.openaiLoggingDir
+      ? ['--openai-logging-dir', opts.openaiLoggingDir]
       : []),
   ];
   return extraArgs.length > 0 ? extraArgs : undefined;

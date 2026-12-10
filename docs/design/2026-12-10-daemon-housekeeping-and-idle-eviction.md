@@ -40,7 +40,7 @@ A dedicated serve-side module `packages/cli/src/serve/daemon-housekeeping.ts` ex
 
 ### 3.2 Deduplication, Retention Settings, and Safety Boundaries
 
-At each pass, the controller snapshots currently registered workspaces from `workspaceRegistry.list()` (so dynamically registered or removed workspaces are picked up automatically without spawning extra timers) and collects all live `sessionId`s across workspace bridges into `excludeSessionIds`:
+At each pass, the controller snapshots currently registered workspaces from `workspaceRegistry.listManaged()` (so dynamically registered or removed workspaces are picked up automatically without spawning extra timers) and collects all live `sessionId`s across workspace bridges into `excludeSessionIds`:
 
 | Target               | Deduplication key                                                 | Retention setting scope                                                                                                                                                                           | Marker / lock sharing                                                                                                                   |
 | -------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -54,7 +54,8 @@ Key safety invariants:
 
 - **Never deletes user `.jsonl` main session transcripts:** Only auxiliary directories (`file-history`, `debug`, `subagents`, OpenAI logs) and empty project directories verified empty of chats by `cleanupEmptyProjectDirs` are cleaned.
 - **No conflict with `startNonInteractiveOpenAILogHousekeeping`:** Because daemon OpenAI log sweeps use the exact same `runThrottledOnce` marker and `.lock` path (`getOpenAILogsMarkerPath`), an ACP child process and the daemon never sweep the same directory simultaneously or twice within 24 hours.
-- **Untrusted workspace isolation:** All `loadSettings` calls pass `skipLoadEnvironment: true`; global/runtime-base tasks always load with `workspaceTrusted: false`, and custom `openAILoggingDir` preserves the existing workspace-retention-override guard.
+- **Untrusted workspace isolation:** All `loadSettings` calls pass `skipLoadEnvironment: true`; global/runtime-base tasks always load with `workspaceTrusted: false` and skip workspace files entirely, and custom `openAILoggingDir` preserves the existing workspace-retention-override guard. Every load also sets `preserveInvalidWorkspaceSettings: true`, so malformed trusted or untrusted configuration is never truncated or silently reset. Unreadable settings fail closed: the affected global or per-workspace sweep is skipped rather than shortening retention to a default.
+- **Canonical paths, active runtime coverage, and runtime CLI overrides:** Existing runtime-base and OpenAI log roots are realpath-canonicalized before grouping, deduplication, and marker-key derivation. Untrusted default log dirs and lexically workspace-local custom log dirs must remain inside the workspace after canonicalization. Internal and draining runtimes participate in live-session exclusion, and the daemon's `--openai-logging-dir` argument is propagated into every OpenAI cleanup target.
 - **Live session & registered workspace protection:** Live `sessionId`s are excluded from file-history, debug log, and subagent sweeps (while expired `PSEUDO_DEBUG_SESSION_STEMS` debug logs are included in the debug-log stem predicate just as in `scheduler.ts`); all registered workspaces' `projectDir` and `workspaceCwd` are passed to `cleanupEmptyProjectDirs` as exclusions.
 - **Context hygiene:** Each pass runs inside `sessionIdContext.exit(...)` so housekeeping diagnostics never bleed into any session's log context.
 
@@ -81,7 +82,7 @@ Before throwing `SessionLimitExceededError`, the bridge searches live sessions i
    - `entry.midTurnMessageQueue.length === 0`;
    - `!entry.attachments.hasRetirementHold()` and `!retiringSessions.has(entry.sessionId)`.
 4. **Minimum idle grace window (`effectiveMinIdleMs`):**
-   - `lastActiveAt = max(entry.sessionLastSeenAt ?? Date.parse(entry.createdAt), entry.lastSubscriberLeftAt ?? 0, entry.lastTurnEndedAtMs ?? 0)` (unparseable `createdAt` fails closed and is never evicted).
+   - `lastActiveAt = max(entry.sessionLastSeenAt ?? Date.parse(entry.createdAt), entry.lastSubscriberLeftAt ?? 0, entry.lastTurnEndedAtMs ?? 0, entry.lastClientAttachedAt ?? 0)` (unparseable `createdAt` fails closed and is never evicted).
    - `now - lastActiveAt >= effectiveMinIdleMs`, where `DEFAULT_IDLE_EVICTION_MIN_IDLE_MS = 60_000` ms (2× Web Shell's 30 s heartbeat interval), capped to `sessionIdleTimeoutMs` when `0 < sessionIdleTimeoutMs < 60_000`.
    - **Rationale:** Freshly created sessions have `subscriberCount === 0` between `POST /session` and `GET /session/:id/events`, and mobile clients can experience brief SSE reconnects. A 60 s minimum idle age protects newly-spawned and recently-disconnected sessions, preserves the `#4175` rapid-spawn amplification backpressure guard, and still reclaims truly idle sessions 29 minutes ahead of the 30-minute idle reaper.
 
@@ -101,7 +102,7 @@ All three `maxSessions` admission points (`restoreSession`, `spawnOrAttach`, `br
 - **Zero-await fast path under cap:** When `queueDepth === 0 && usedSlots < maxSessions`, `tryReserveSlotSync()` reserves a slot synchronously with zero `await`s, preserving same-tick coalescing semantics for normal traffic.
 - **Serialized at-cap eviction with slot reservations:** `usedSlots` includes `capacityEviction.reservedSlots`. While an eviction is queued or in progress (`queueDepth > 0`), new callers enter the serialized queue instead of racing past `byId.delete` mid-close.
 - **Coalescing without double eviction:** For `restoreSession` and `spawnOrAttach`, the eviction mutex stays held through the synchronous registration of `inFlightRestores` / `inFlightSpawns` and is released immediately in `finally`. Queued waiters re-check `shouldBypass()` (existing `byId`, `inFlightRestores`, `inFlightSpawns`, or `inFlightSessionIdReservations`) before evicting, so concurrent restores for the same `sessionId` or concurrent `single`-scope spawns coalesce without evicting a second session.
-- **Branch/side-task reservation handoff:** `branchSession` / `createSideTaskSession` excludes its source `sessionId`, releases the eviction mutex before its async `extMethod` call while holding its reserved slot (`pendingReservations`), and hands that reservation directly into `restoreSession` (or releases it on error/`persistOnly`) so no concurrent caller can steal the freed slot.
+- **Branch/side-task reservation handoff:** `branchSession` / `createSideTaskSession` excludes its source `sessionId`, releases the eviction mutex before its async `extMethod` call while holding its reserved slot (`pendingReservations`), and hands that reservation directly into `restoreSession` (or releases it on error/`persistOnly`) so no concurrent caller can steal the freed slot. A dispatched branch holds capacity-specific `branchSourceCapacityHoldCount` until its Promise settles, including failure cleanup; it prevents fork-source eviction without enlarging the pre-existing conditional-close blockers applied to queued branches.
 
 ## 5. Constraints, Risks, and Mitigations
 
@@ -112,7 +113,7 @@ All three `maxSessions` admission points (`restoreSession`, `spawnOrAttach`, `br
 | Concurrent `spawnOrAttach`/`loadSession` exceeding `maxSessions` during async eviction       | Serialized eviction mutex + `reservedSlots` counted in `usedSlots` + `finally` release on every error path                                                           |
 | Serve fast-path regression from static imports                                               | `daemon-housekeeping.ts` loaded dynamically inside `loadServeRuntimeModules()`                                                                                       |
 | TypeScript file-size ratchet violation on `server.ts` / `session-control-plane.ts`           | Zero edits to `server.ts`; new logic isolated in `daemon-housekeeping.ts` and `idle-session-eviction.ts`; `session-control-plane.ts` stays at or below `18396` lines |
-| Conflict with Slice 1 PR #19834                                                              | Strict zero file overlap with all 16 files in PR #19834                                                                                                              |
+| Conflict with Slice 1 PR #19834                                                              | Strict zero file overlap with PR #19834 (matching files checked via `gh pr view 19834 --json files`)                                                                 |
 
 ## 6. Validation Plan and Acceptance Criteria
 

@@ -860,6 +860,7 @@ interface SessionEntry {
    * workflow actions and goal control. A quarantine drain waits for them.
    */
   sideRequestCount: number;
+  branchSourceCapacityHoldCount: number;
   /**
    * Optional prompt terminal ledger sink (injected via BridgeOptions).
    * Best-effort synchronous appends; absence keeps pre-existing behavior.
@@ -1137,6 +1138,7 @@ interface SessionEntry {
    */
   sessionLastSeenAt?: number;
   lastSubscriberLeftAt?: number;
+  lastClientAttachedAt?: number;
   /**
    * Per-`clientId` last heartbeat (Date.now() epoch ms). Only populated
    * when the heartbeat carried a trusted `X-Qwen-Client-Id`. Entries are
@@ -4859,7 +4861,7 @@ export function createSessionControlPlane(
     entry: SessionEntry,
     requestedClientId?: string,
   ): string => {
-    entry.sessionLastSeenAt = Date.now();
+    entry.lastClientAttachedAt = Date.now();
     promptSettledClose.clearDetachedOnAttach(entry);
     if (requestedClientId && entry.clientIds.has(requestedClientId)) {
       entry.clientIds.set(
@@ -7712,6 +7714,7 @@ export function createSessionControlPlane(
       cancelGeneration: 0,
       pendingAgentNotificationCount: 0,
       sideRequestCount: 0,
+      branchSourceCapacityHoldCount: 0,
       ...(opts.promptLedger ? { promptLedger: opts.promptLedger } : {}),
       pendingPromptList: [],
       terminalTurnStatuses: new Map(),
@@ -13182,341 +13185,351 @@ export function createSessionControlPlane(
       ) {
         throw new BranchWhilePromptActiveError(sessionId);
       }
-      const endBranchSourceRequest = beginSideRequest(entry);
       const branchResult = (
         concurrentSideTask ? Promise.resolve() : entry.promptQueue
-      ).then(async () => {
-        const assertBranchReady = () => {
-          if (shuttingDown)
-            throw new Error('AcpSessionBridge is shutting down');
-          const ci = assertLivePromptEntry(sessionId, entry);
-          if (isClosingOrAuthorizingClose(entry)) {
-            throw new SessionNotFoundError(sessionId, 'The session is closing');
-          }
-          if ((entry.promptActive || entry.backgroundTurn) && !isSideTask) {
-            throw new BranchWhilePromptActiveError(sessionId);
-          }
-          assertFreshSessionsAvailable(ci.harness.executionEngine);
-          return ci;
-        };
-        let sourceCi = assertBranchReady();
-        let releaseBranchCapacity: (() => void) | undefined;
-        if (restoreBranch || req.persistOnly) {
-          releaseBranchCapacity =
-            capacityEviction.tryReserveSlotSync() ?? undefined;
-          if (!releaseBranchCapacity) {
-            const acquired = await capacityEviction.acquireSlotWithEviction({
-              excludeSessionId: sessionId,
-              beforeCheck: () => {
-                sourceCi = assertBranchReady();
-              },
-              holdMutexUntilRelease: false,
-            });
-            releaseBranchCapacity = acquired.release;
-          }
-        }
-        let admission: ReturnType<typeof reserveFreshSession> | undefined;
-        let admissionReleased = false;
-        const releaseAdmissionOnce = () => {
-          if (admissionReleased || !admission) return;
-          admissionReleased = true;
-          releaseFreshSessionReservation(admission);
-        };
-        try {
-          if (restoreBranch) {
-            admission = reserveFreshSession({
-              operation: 'branch',
-              workspaceCwd: boundWorkspace,
-              sourceSessionId: sessionId,
-            });
-          }
-          harness.reserveRuntimeOperation(sourceCi.harness.executionEngine);
-        } catch (error) {
-          releaseBranchCapacity?.();
-          releaseAdmissionOnce();
-          throw error;
-        }
-        try {
-          // HAZARD: dispatch the source-session mutation on the entry's
-          // OWN connection, not `ci.connection` (the current attach
-          // target). During the channel-overlap window (A dying, B
-          // freshly spawned as `channelInfo`) the source session still
-          // lives on A; routing through B reports session-not-found or
-          // operates on the wrong runtime state. The NEW session's
-          // restore below stays on the intended channel.
-          const mutation = entry.connection.extMethod(
-            isSideTask
-              ? SERVE_CONTROL_EXT_METHODS.sessionSideTask
-              : SERVE_CONTROL_EXT_METHODS.sessionBranch,
-            {
-              sessionId,
-              cwd: boundWorkspace,
-              name: req.name,
-              ...(req.atRecordId !== undefined
-                ? { atRecordId: req.atRecordId }
-                : {}),
-              ...(req.targetSessionId !== undefined
-                ? { targetSessionId: req.targetSessionId }
-                : {}),
-            },
-          );
-          // ACP cannot cancel a branch after dispatch. Keep the queue and
-          // reservation until its real outcome is known so a caller never sees
-          // a timeout followed by an unobserved committed session. The
-          // transport-closed race rejects only when the channel exits — a
-          // branch whose channel died cannot be observed or delivered anyway —
-          // so a slow-but-alive fork still waits for its real outcome.
-          const result = await harness.withWorkspaceControl(
-            sourceCi.harness,
-            async () => {
-              let settled: {
-                newSessionId: string;
-                title?: string;
-                displayName?: string;
-              };
-              try {
-                settled = (await raceLongLived(
-                  mutation,
-                  getTransportClosedReject(entry),
-                )) as typeof settled;
-              } catch (err) {
-                const data = (err as { data?: unknown })?.data;
-                if (
-                  !isSideTask &&
-                  data &&
-                  typeof data === 'object' &&
-                  (data as { errorKind?: unknown }).errorKind === 'session_busy'
-                ) {
-                  const msg =
-                    (err as { message?: string })?.message ?? 'Branch failed';
-                  throw new SessionBusyError(sessionId, msg);
-                }
-                throw err;
-              }
-              return settled;
-            },
-          );
-
-          if (!result || typeof result.newSessionId !== 'string') {
-            throw new Error(
-              `branchSession: agent returned invalid response: ${JSON.stringify(result)}`,
-            );
-          }
-          if (
-            req.targetSessionId !== undefined &&
-            result.newSessionId !== req.targetSessionId
-          ) {
-            throw new Error(
-              'branchSession: agent returned a different target session id',
-            );
-          }
-          // The fork is durably committed at this point, including the
-          // persisted-only path that never becomes a live session. Mark
-          // before any restore attempt so a committed branch is visible to
-          // catalog-version watchers even when the restore later fails.
-          markSessionCatalogChanged();
-          const sourceWarnings: string[] = [];
-          const copySources = async (attachments?: SessionAttachmentStore) => {
-            try {
-              const attachmentIds = attachments
-                ? (await attachments.list()).map((item) => item.attachmentId)
-                : [];
-              // Let the child release the target writer before restore, even
-              // if copying sources exceeds the normal request timeout.
-              const copied = (await raceLongLived(
-                entry.connection.extMethod('qwen/session/sources/copy', {
-                  sessionId,
-                  targetSessionId: result.newSessionId,
-                  targetCwd: boundWorkspace,
-                  attachmentIds,
-                }),
-                getTransportClosedReject(entry),
-              )) as { warnings?: string[]; sourceError?: unknown };
-              if (copied.sourceError) {
-                sourceWarnings.push('Session sources could not be copied.');
-              } else {
-                sourceWarnings.push(...(copied.warnings ?? []));
-              }
-            } catch {
-              sourceWarnings.push('Session sources could not be copied.');
-            }
-          };
-          if (opts.sessionAttachmentsRoot) {
-            const branchAttachments = new SessionAttachmentStore(
-              opts.sessionAttachmentsRoot,
-              result.newSessionId,
-              opts.sessionAttachmentsFallbackRoot,
-            );
-            try {
-              await branchAttachments.copyFrom(entry.attachments);
-            } catch (error) {
-              writeStderrLine(
-                `qwen serve: failed to copy attachments for branched session ${result.newSessionId}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+        .then(async () => {
+          entry.branchSourceCapacityHoldCount++;
+          const assertBranchReady = () => {
+            if (shuttingDown)
+              throw new Error('AcpSessionBridge is shutting down');
+            const ci = assertLivePromptEntry(sessionId, entry);
+            if (isClosingOrAuthorizingClose(entry)) {
+              throw new SessionNotFoundError(
+                sessionId,
+                'The session is closing',
               );
-            } finally {
-              await copySources(branchAttachments);
-              await branchAttachments.close();
             }
-          } else if (!restoreBranch) {
-            await copySources();
+            if ((entry.promptActive || entry.backgroundTurn) && !isSideTask) {
+              throw new BranchWhilePromptActiveError(sessionId);
+            }
+            assertFreshSessionsAvailable(ci.harness.executionEngine);
+            return ci;
+          };
+          let sourceCi = assertBranchReady();
+          // Queued branches must not defer a conditional close on their source.
+          // A dispatched fork nevertheless protects its source from capacity LRU.
+          let releaseBranchCapacity: (() => void) | undefined;
+          if (restoreBranch || req.persistOnly) {
+            releaseBranchCapacity =
+              capacityEviction.tryReserveSlotSync() ?? undefined;
+            if (!releaseBranchCapacity) {
+              const acquired = await capacityEviction.acquireSlotWithEviction({
+                excludeSessionId: sessionId,
+                beforeCheck: () => {
+                  sourceCi = assertBranchReady();
+                },
+                holdMutexUntilRelease: false,
+              });
+              releaseBranchCapacity = acquired.release;
+            }
           }
-          const rawBranchName = result.displayName ?? result.title;
-          const branchDisplayName =
-            typeof rawBranchName === 'string'
-              ? rawBranchName
-              : result.newSessionId.slice(0, 8);
+          let admission: ReturnType<typeof reserveFreshSession> | undefined;
+          let admissionReleased = false;
+          const releaseAdmissionOnce = () => {
+            if (admissionReleased || !admission) return;
+            admissionReleased = true;
+            releaseFreshSessionReservation(admission);
+          };
+          try {
+            if (restoreBranch) {
+              admission = reserveFreshSession({
+                operation: 'branch',
+                workspaceCwd: boundWorkspace,
+                sourceSessionId: sessionId,
+              });
+            }
+            harness.reserveRuntimeOperation(sourceCi.harness.executionEngine);
+          } catch (error) {
+            releaseBranchCapacity?.();
+            releaseAdmissionOnce();
+            throw error;
+          }
+          try {
+            // HAZARD: dispatch the source-session mutation on the entry's
+            // OWN connection, not `ci.connection` (the current attach
+            // target). During the channel-overlap window (A dying, B
+            // freshly spawned as `channelInfo`) the source session still
+            // lives on A; routing through B reports session-not-found or
+            // operates on the wrong runtime state. The NEW session's
+            // restore below stays on the intended channel.
+            const mutation = entry.connection.extMethod(
+              isSideTask
+                ? SERVE_CONTROL_EXT_METHODS.sessionSideTask
+                : SERVE_CONTROL_EXT_METHODS.sessionBranch,
+              {
+                sessionId,
+                cwd: boundWorkspace,
+                name: req.name,
+                ...(req.atRecordId !== undefined
+                  ? { atRecordId: req.atRecordId }
+                  : {}),
+                ...(req.targetSessionId !== undefined
+                  ? { targetSessionId: req.targetSessionId }
+                  : {}),
+              },
+            );
+            // ACP cannot cancel a branch after dispatch. Keep the queue and
+            // reservation until its real outcome is known so a caller never sees
+            // a timeout followed by an unobserved committed session. The
+            // transport-closed race rejects only when the channel exits — a
+            // branch whose channel died cannot be observed or delivered anyway —
+            // so a slow-but-alive fork still waits for its real outcome.
+            const result = await harness.withWorkspaceControl(
+              sourceCi.harness,
+              async () => {
+                let settled: {
+                  newSessionId: string;
+                  title?: string;
+                  displayName?: string;
+                };
+                try {
+                  settled = (await raceLongLived(
+                    mutation,
+                    getTransportClosedReject(entry),
+                  )) as typeof settled;
+                } catch (err) {
+                  const data = (err as { data?: unknown })?.data;
+                  if (
+                    !isSideTask &&
+                    data &&
+                    typeof data === 'object' &&
+                    (data as { errorKind?: unknown }).errorKind ===
+                      'session_busy'
+                  ) {
+                    const msg =
+                      (err as { message?: string })?.message ?? 'Branch failed';
+                    throw new SessionBusyError(sessionId, msg);
+                  }
+                  throw err;
+                }
+                return settled;
+              },
+            );
 
-          if (!restoreBranch) {
+            if (!result || typeof result.newSessionId !== 'string') {
+              throw new Error(
+                `branchSession: agent returned invalid response: ${JSON.stringify(result)}`,
+              );
+            }
+            if (
+              req.targetSessionId !== undefined &&
+              result.newSessionId !== req.targetSessionId
+            ) {
+              throw new Error(
+                'branchSession: agent returned a different target session id',
+              );
+            }
+            // The fork is durably committed at this point, including the
+            // persisted-only path that never becomes a live session. Mark
+            // before any restore attempt so a committed branch is visible to
+            // catalog-version watchers even when the restore later fails.
+            markSessionCatalogChanged();
+            const sourceWarnings: string[] = [];
+            const copySources = async (
+              attachments?: SessionAttachmentStore,
+            ) => {
+              try {
+                const attachmentIds = attachments
+                  ? (await attachments.list()).map((item) => item.attachmentId)
+                  : [];
+                // Let the child release the target writer before restore, even
+                // if copying sources exceeds the normal request timeout.
+                const copied = (await raceLongLived(
+                  entry.connection.extMethod('qwen/session/sources/copy', {
+                    sessionId,
+                    targetSessionId: result.newSessionId,
+                    targetCwd: boundWorkspace,
+                    attachmentIds,
+                  }),
+                  getTransportClosedReject(entry),
+                )) as { warnings?: string[]; sourceError?: unknown };
+                if (copied.sourceError) {
+                  sourceWarnings.push('Session sources could not be copied.');
+                } else {
+                  sourceWarnings.push(...(copied.warnings ?? []));
+                }
+              } catch {
+                sourceWarnings.push('Session sources could not be copied.');
+              }
+            };
+            if (opts.sessionAttachmentsRoot) {
+              const branchAttachments = new SessionAttachmentStore(
+                opts.sessionAttachmentsRoot,
+                result.newSessionId,
+                opts.sessionAttachmentsFallbackRoot,
+              );
+              try {
+                await branchAttachments.copyFrom(entry.attachments);
+              } catch (error) {
+                writeStderrLine(
+                  `qwen serve: failed to copy attachments for branched session ${result.newSessionId}: ${error instanceof Error ? error.message : String(error)}`,
+                );
+              } finally {
+                await copySources(branchAttachments);
+                await branchAttachments.close();
+              }
+            } else if (!restoreBranch) {
+              await copySources();
+            }
+            const rawBranchName = result.displayName ?? result.title;
+            const branchDisplayName =
+              typeof rawBranchName === 'string'
+                ? rawBranchName
+                : result.newSessionId.slice(0, 8);
+
+            if (!restoreBranch) {
+              return {
+                ...(sourceWarnings.length > 0 ? { sourceWarnings } : {}),
+                sessionId: result.newSessionId,
+                displayName: branchDisplayName,
+                forkedFrom: {
+                  sessionId,
+                  displayName: entry.displayName ?? sessionId.slice(0, 8),
+                },
+              };
+            }
+
+            const ci = getChannelInfo(await harness.ensure());
+            let restored;
+            try {
+              const hideInheritedHistory = req.replayInheritedHistory === false;
+              restored = await restoreSession(
+                'load',
+                {
+                  sessionId: result.newSessionId,
+                  workspaceCwd: boundWorkspace,
+                  clientId: context?.clientId,
+                  ...(hideInheritedHistory
+                    ? {
+                        historyReplay: 'response',
+                        hideInheritedHistory: true,
+                      }
+                    : {}),
+                  ...source,
+                },
+                {
+                  skipFreshSessionAdmission: true,
+                  capacityReservation: releaseBranchCapacity,
+                  expectedExecutionEngine: sourceCi.harness.executionEngine,
+                  // A fork inherits the parent's dangling ask_user_question
+                  // tail, but forks cannot run that tool — never fire a
+                  // restore prompt into a brand-new branch.
+                  suppressRestorePrompt: true,
+                },
+              );
+              releaseAdmissionOnce();
+            } catch (restoreErr) {
+              writeStderrLine(
+                `qwen serve: branchSession load failed for ${result.newSessionId}; closing partial live state while preserving the committed session...`,
+              );
+              try {
+                if (!ci.harness.isDying) {
+                  await harness.withWorkspaceControl(ci.harness, () =>
+                    withTimeout(
+                      raceChannelUnavailable(
+                        ci.channel,
+                        ci.connection.extMethod(
+                          SERVE_CONTROL_EXT_METHODS.sessionClose,
+                          {
+                            sessionId: result.newSessionId,
+                            cwd: boundWorkspace,
+                            drainTimeoutMs:
+                              sessionCloseDrainBudgetMs(initTimeoutMs),
+                          },
+                        ),
+                        'during branchSession cleanup',
+                      ),
+                      initTimeoutMs,
+                      'branchSession cleanup',
+                    ),
+                  );
+                }
+              } catch (cleanupErr) {
+                // Same wire-shape hazard as `notifyAgentSessionClose`: a
+                // child refusal arrives as a plain JSON-RPC error record.
+                writeStderrLine(
+                  `qwen serve: branchSession live-state close for ${result.newSessionId} failed: ${extractErrorMessage(cleanupErr)}`,
+                );
+              }
+              throw restoreErr;
+            }
+
+            const newEntry = byId.get(result.newSessionId);
+            if (newEntry && !opts.sessionAttachmentsRoot) {
+              try {
+                await newEntry.attachments.copyFrom(entry.attachments);
+              } catch (error) {
+                writeStderrLine(
+                  `qwen serve: failed to copy attachments for branched session ${result.newSessionId}: ${error instanceof Error ? error.message : String(error)}`,
+                );
+              }
+            }
+            if (!opts.sessionAttachmentsRoot) {
+              await copySources(newEntry?.attachments);
+            }
+            if (newEntry) newEntry.displayName = branchDisplayName;
+            let sourcePersisted: boolean | undefined;
+            if (newEntry?.sourceType) {
+              try {
+                const sourceResult = await withTimeout(
+                  newEntry.connection.extMethod(
+                    SERVE_CONTROL_EXT_METHODS.sessionSource,
+                    {
+                      sessionId: newEntry.sessionId,
+                      sourceType: newEntry.sourceType,
+                      ...(newEntry.sourceId !== undefined
+                        ? { sourceId: newEntry.sourceId }
+                        : {}),
+                    },
+                  ),
+                  initTimeoutMs,
+                  'sessionSource',
+                );
+                sourcePersisted =
+                  (sourceResult as { persisted?: boolean } | undefined)
+                    ?.persisted === true;
+              } catch (error) {
+                sourcePersisted = false;
+                writeStderrLine(
+                  `qwen serve: source metadata for branched session ${result.newSessionId} was not persisted: ${
+                    error instanceof Error ? error.message : String(error)
+                  }`,
+                );
+              }
+            }
+
             return {
+              ...restored,
               ...(sourceWarnings.length > 0 ? { sourceWarnings } : {}),
-              sessionId: result.newSessionId,
               displayName: branchDisplayName,
               forkedFrom: {
                 sessionId,
                 displayName: entry.displayName ?? sessionId.slice(0, 8),
               },
+              ...(sourcePersisted !== undefined ? { sourcePersisted } : {}),
             };
-          }
-
-          const ci = getChannelInfo(await harness.ensure());
-          let restored;
-          try {
-            const hideInheritedHistory = req.replayInheritedHistory === false;
-            restored = await restoreSession(
-              'load',
-              {
-                sessionId: result.newSessionId,
-                workspaceCwd: boundWorkspace,
-                clientId: context?.clientId,
-                ...(hideInheritedHistory
-                  ? {
-                      historyReplay: 'response',
-                      hideInheritedHistory: true,
-                    }
-                  : {}),
-                ...source,
-              },
-              {
-                skipFreshSessionAdmission: true,
-                capacityReservation: releaseBranchCapacity,
-                expectedExecutionEngine: sourceCi.harness.executionEngine,
-                // A fork inherits the parent's dangling ask_user_question
-                // tail, but forks cannot run that tool — never fire a
-                // restore prompt into a brand-new branch.
-                suppressRestorePrompt: true,
-              },
-            );
+          } finally {
+            releaseBranchCapacity?.();
             releaseAdmissionOnce();
-          } catch (restoreErr) {
-            writeStderrLine(
-              `qwen serve: branchSession load failed for ${result.newSessionId}; closing partial live state while preserving the committed session...`,
+            await harness.releaseRuntimeOperationReservation(
+              'session branch',
+              sourceCi.harness.executionEngine,
             );
-            try {
-              if (!ci.harness.isDying) {
-                await harness.withWorkspaceControl(ci.harness, () =>
-                  withTimeout(
-                    raceChannelUnavailable(
-                      ci.channel,
-                      ci.connection.extMethod(
-                        SERVE_CONTROL_EXT_METHODS.sessionClose,
-                        {
-                          sessionId: result.newSessionId,
-                          cwd: boundWorkspace,
-                          drainTimeoutMs:
-                            sessionCloseDrainBudgetMs(initTimeoutMs),
-                        },
-                      ),
-                      'during branchSession cleanup',
-                    ),
-                    initTimeoutMs,
-                    'branchSession cleanup',
-                  ),
-                );
-              }
-            } catch (cleanupErr) {
-              // Same wire-shape hazard as `notifyAgentSessionClose`: a
-              // child refusal arrives as a plain JSON-RPC error record.
-              writeStderrLine(
-                `qwen serve: branchSession live-state close for ${result.newSessionId} failed: ${extractErrorMessage(cleanupErr)}`,
-              );
-            }
-            throw restoreErr;
           }
-
-          const newEntry = byId.get(result.newSessionId);
-          if (newEntry && !opts.sessionAttachmentsRoot) {
-            try {
-              await newEntry.attachments.copyFrom(entry.attachments);
-            } catch (error) {
-              writeStderrLine(
-                `qwen serve: failed to copy attachments for branched session ${result.newSessionId}: ${error instanceof Error ? error.message : String(error)}`,
-              );
-            }
-          }
-          if (!opts.sessionAttachmentsRoot) {
-            await copySources(newEntry?.attachments);
-          }
-          if (newEntry) newEntry.displayName = branchDisplayName;
-          let sourcePersisted: boolean | undefined;
-          if (newEntry?.sourceType) {
-            try {
-              const sourceResult = await withTimeout(
-                newEntry.connection.extMethod(
-                  SERVE_CONTROL_EXT_METHODS.sessionSource,
-                  {
-                    sessionId: newEntry.sessionId,
-                    sourceType: newEntry.sourceType,
-                    ...(newEntry.sourceId !== undefined
-                      ? { sourceId: newEntry.sourceId }
-                      : {}),
-                  },
-                ),
-                initTimeoutMs,
-                'sessionSource',
-              );
-              sourcePersisted =
-                (sourceResult as { persisted?: boolean } | undefined)
-                  ?.persisted === true;
-            } catch (error) {
-              sourcePersisted = false;
-              writeStderrLine(
-                `qwen serve: source metadata for branched session ${result.newSessionId} was not persisted: ${
-                  error instanceof Error ? error.message : String(error)
-                }`,
-              );
-            }
-          }
-
-          return {
-            ...restored,
-            ...(sourceWarnings.length > 0 ? { sourceWarnings } : {}),
-            displayName: branchDisplayName,
-            forkedFrom: {
-              sessionId,
-              displayName: entry.displayName ?? sessionId.slice(0, 8),
-            },
-            ...(sourcePersisted !== undefined ? { sourcePersisted } : {}),
-          };
-        } finally {
-          releaseBranchCapacity?.();
-          releaseAdmissionOnce();
-          await harness.releaseRuntimeOperationReservation(
-            'session branch',
-            sourceCi.harness.executionEngine,
-          );
-        }
-      });
+        })
+        .finally(() => {
+          entry.branchSourceCapacityHoldCount--;
+          sessionStatsCache.invalidate(entry);
+          void maybeCloseIdleSession(entry, 'side_request_settled');
+        });
       if (!concurrentSideTask) {
         entry.promptQueue = branchResult.then(
           () => undefined,
           () => undefined,
         );
       }
-      try {
-        return await branchResult;
-      } finally {
-        endBranchSourceRequest();
-      }
+      return branchResult;
     },
 
     async createSideTaskSession(sessionId, req, context) {
