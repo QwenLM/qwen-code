@@ -9729,6 +9729,19 @@ export function App({
     },
     [closeArtifactPanelTabs],
   );
+  useEffect(() => {
+    if (
+      archivedSideTaskCatalog.parentSessionId !== connection.sessionId ||
+      archivedSideTaskCatalog.items.length === 0
+    ) {
+      return;
+    }
+    // The daemon can confirm an archive that happened in another client.
+    removeSideTaskTabs(
+      new Set(archivedSideTaskCatalog.items.map((task) => task.sessionId)),
+    );
+  }, [archivedSideTaskCatalog, connection.sessionId, removeSideTaskTabs]);
+
   const closeUsageTabs = useCallback(
     (sessionIds?: readonly string[], paneOnly = false) => {
       const sessions = sessionIds ? new Set(sessionIds) : undefined;

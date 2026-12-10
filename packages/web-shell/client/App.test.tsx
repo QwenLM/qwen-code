@@ -8132,6 +8132,62 @@ describe('task activity key', () => {
     ).toEqual(['review:stored', expect.stringMatching(/^side-task:draft:/)]);
   });
 
+  it('drops a persisted side-task tab when its session is confirmed archived', async () => {
+    mockConnection.capabilities.features = [
+      'session_side_task',
+      'session_archive',
+    ];
+    const sideTasks = ['archived', 'active'].map((state) => ({
+      id: `side-task:${state}`,
+      kind: 'side_task',
+      title: `${state} side task`,
+      sessionId: `${state}-side-session`,
+      parentSessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+    }));
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: sideTasks[0].id,
+          tabs: sideTasks,
+        },
+      }),
+    );
+    mockWorkspace.client.listWorkspaceSessionsPage = vi.fn(
+      async (_cwd: string, options?: { archiveState?: string }) => ({
+        sessions: sideTasks
+          .filter((tab) => tab.id === `side-task:${options?.archiveState}`)
+          .map((tab) => ({
+            sessionId: tab.sessionId,
+            displayName: tab.title,
+            workspaceCwd: tab.workspaceCwd,
+          })),
+      }),
+    );
+
+    renderApp();
+    await flush();
+    await flush();
+
+    expect(mockWorkspace.client.listWorkspaceSessionsPage).toHaveBeenCalledWith(
+      '/tmp/project',
+      expect.objectContaining({
+        archiveState: 'archived',
+        sourceId: 'session-1',
+      }),
+    );
+    const saved = JSON.parse(
+      window.localStorage.getItem('qwen-code-web-shell-right-panel-state') ??
+        '{}',
+    )['/tmp/project\0session-1'];
+    expect(saved?.tabs.map((tab: { id: string }) => tab.id)).toEqual([
+      'side-task:active',
+    ]);
+    expect(saved?.activeTabId).toBe('side-task:active');
+  });
+
   it('shows an error when a restored attachment cannot be read', async () => {
     mockSessionActions.readAttachment.mockRejectedValueOnce(
       new Error('attachment gone'),
