@@ -29,7 +29,6 @@ import { basicSetup, EditorView } from 'codemirror';
 import { DownloadIcon } from 'lucide-react';
 import {
   ArchiveIcon,
-  ArchiveRestoreIcon,
   ChevronRightIcon,
   CircleHelpIcon,
   CirclePlusIcon,
@@ -135,6 +134,7 @@ import {
 } from './TurnOutputs';
 import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
+import { SideTaskArchiveMenuItems } from './SideTaskArchiveMenuItems';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
 import { ArtifactIcon } from './ArtifactIcon';
 import DocxPreview from './DocxPreview';
@@ -551,6 +551,8 @@ interface ArtifactPanelProps {
   archivedSideTasks?: readonly SideTaskListItem[];
   sideTasksLoading?: boolean;
   sideTaskArchiveLoadFailed?: boolean;
+  sideTaskArchiveRetrying?: boolean;
+  onRetrySideTaskArchive?: () => void;
   /** Disables New side task controls while daemon load admission is paused. */
   overloadPaused?: boolean;
   onCreateSideTask?: () => void;
@@ -801,6 +803,8 @@ export function ArtifactPanel({
   archivedSideTasks = [],
   sideTasksLoading = false,
   sideTaskArchiveLoadFailed = false,
+  sideTaskArchiveRetrying = false,
+  onRetrySideTaskArchive,
   overloadPaused = false,
   onCreateSideTask,
   onOpenSideTask,
@@ -1483,7 +1487,8 @@ export function ArtifactPanel({
               onCreateSideTask &&
               (sideTasks.length === 0 &&
               archivedSideTasks.length === 0 &&
-              !sideTaskArchiveLoadFailed ? (
+              !sideTaskArchiveLoadFailed &&
+              !sideTaskArchiveRetrying ? (
                 <button
                   type="button"
                   className={styles.emptyAction}
@@ -1617,49 +1622,16 @@ export function ArtifactPanel({
                         </span>
                       </DropdownMenuItem>
                     )}
-                    {sideTaskArchiveLoadFailed && (
-                      <DropdownMenuItem onSelect={onSideTaskMenuOpen}>
-                        <span className={styles.sideTaskListTitle}>
-                          {t('sidebar.loadFailed')}
-                        </span>
-                      </DropdownMenuItem>
-                    )}
-                    {onUnarchiveSideTasks && archivedSideTasks.length > 0 && (
-                      <>
-                        {sideTasks.length > 0 && <DropdownMenuSeparator />}
-                        <DropdownMenuSub>
-                          <DropdownMenuSubTrigger>
-                            <ArchiveRestoreIcon />
-                            <span className={styles.sideTaskListTitle}>
-                              {t('sidebar.archivedTitle')} (
-                              {archivedSideTasks.length})
-                            </span>
-                          </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent
-                            className="max-h-(--radix-dropdown-menu-content-available-height) overflow-x-hidden overflow-y-auto"
-                            onMouseEnter={openSideTaskMenu}
-                            onMouseLeave={scheduleSideTaskMenuClose}
-                          >
-                            {archivedSideTasks.map((sideTask) => (
-                              <DropdownMenuItem
-                                key={sideTask.sessionId}
-                                onSelect={() => {
-                                  void onUnarchiveSideTasks([sideTask]);
-                                }}
-                              >
-                                <ArchiveRestoreIcon />
-                                <span className={styles.sideTaskListTitle}>
-                                  {sideTask.title}
-                                </span>
-                                <span className={styles.sideTaskListTime}>
-                                  {t('sidebar.unarchive')}
-                                </span>
-                              </DropdownMenuItem>
-                            ))}
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                      </>
-                    )}
+                    <SideTaskArchiveMenuItems
+                      archivedSideTasks={archivedSideTasks}
+                      hasActiveSideTasks={sideTasks.length > 0}
+                      loadFailed={sideTaskArchiveLoadFailed}
+                      retrying={sideTaskArchiveRetrying}
+                      onRetry={onRetrySideTaskArchive}
+                      onUnarchiveSideTasks={onUnarchiveSideTasks}
+                      onMouseEnter={openSideTaskMenu}
+                      onMouseLeave={scheduleSideTaskMenuClose}
+                    />
                     {sideTasks.length > 0 && <DropdownMenuSeparator />}
                     <DropdownMenuItem
                       disabled={sideTasksLoading || overloadPaused}

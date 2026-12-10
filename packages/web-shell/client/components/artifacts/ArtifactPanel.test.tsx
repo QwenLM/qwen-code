@@ -3867,14 +3867,14 @@ describe('ArtifactPanel add menu', () => {
     expect(onCreateSideTask).toHaveBeenCalledOnce();
   });
 
-  it('offers an archive retry when the side-task lists are empty', () => {
-    const refreshCatalog = vi.fn();
+  it('keeps the archive menu open and shows progress after selecting retry', () => {
+    const retryArchive = vi.fn();
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
     mounted.push({ root, container });
 
-    act(() => {
+    const render = (retrying: boolean) =>
       root.render(
         <I18nProvider language="en">
           <ArtifactPanel
@@ -3884,9 +3884,10 @@ describe('ArtifactPanel add menu', () => {
             reviewChanges={[]}
             selectedReviewPath={null}
             sideTaskAvailable
-            sideTaskArchiveLoadFailed
+            sideTaskArchiveLoadFailed={!retrying}
+            sideTaskArchiveRetrying={retrying}
             onCreateSideTask={vi.fn()}
-            onSideTaskMenuOpen={refreshCatalog}
+            onRetrySideTaskArchive={retryArchive}
             onSelectTab={() => {}}
             onCloseTab={() => {}}
             onOpenFilePreview={() => {}}
@@ -3894,7 +3895,7 @@ describe('ArtifactPanel add menu', () => {
           />
         </I18nProvider>,
       );
-    });
+    act(() => render(false));
     const trigger = Array.from(
       container.querySelectorAll<HTMLButtonElement>(
         '[data-testid="right-panel-empty-actions"] button',
@@ -3907,9 +3908,16 @@ describe('ArtifactPanel add menu', () => {
       document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     ).find((item) => item.textContent?.includes('Click to retry'));
     expect(retry).toBeDefined();
-    refreshCatalog.mockClear();
-    act(() => retry!.click());
-    expect(refreshCatalog).toHaveBeenCalledOnce();
+    act(() => {
+      retry!.click();
+      render(true);
+    });
+    expect(retryArchive).toHaveBeenCalledOnce();
+    const loading = document.body.querySelector(
+      '[role="menuitem"][aria-busy="true"]',
+    );
+    expect(loading?.textContent).toBe('Loading...');
+    expect(loading?.getAttribute('aria-disabled')).toBe('true');
   });
 
   it('offers reversible archive actions for completed side tasks', () => {

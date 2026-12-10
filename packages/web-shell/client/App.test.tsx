@@ -8256,7 +8256,7 @@ describe('task activity key', () => {
     expect(testState.latestArtifactPanelProps?.tabs).toEqual([]);
   });
 
-  it.each(['open', 'closed', 'reopened'] as const)(
+  it.each(['open', 'closed', 'reopened', 'reopened during a scan'] as const)(
     'cleans a saved side-task tab from a later archive page with the panel %s',
     async (panel) => {
       mockConnection.capabilities.features = [
@@ -8273,17 +8273,34 @@ describe('task activity key', () => {
       };
       const storageKey = 'qwen-code-web-shell-right-panel-state';
       const sessionKey = '/tmp/project\0session-1';
+      const retainedTabs =
+        panel === 'reopened during a scan'
+          ? [
+              {
+                id: 'file:notes',
+                kind: 'file',
+                title: 'notes.md',
+                workspacePath: 'notes.md',
+              },
+            ]
+          : [];
       window.localStorage.setItem(
         storageKey,
         JSON.stringify({
           [sessionKey]: {
             open: panel !== 'closed',
             activeTabId: tab.id,
-            tabs: [tab],
+            tabs: [...retainedTabs, tab],
           },
         }),
       );
-      let archived = panel !== 'reopened';
+      const reopens =
+        panel === 'reopened' || panel === 'reopened during a scan';
+      let archived = !reopens;
+      let finishStaleScan!: () => void;
+      const staleScan = new Promise<void>((resolve) => {
+        finishStaleScan = resolve;
+      });
       mockWorkspace.client.listWorkspaceSessionsPage = vi.fn(
         async (
           _cwd: string,
@@ -8292,7 +8309,15 @@ describe('task activity key', () => {
           if (options?.archiveState !== 'archived') {
             return { sessions: archived ? [] : [tab] };
           }
-          if (!archived) return { sessions: [] };
+          if (options.cursor === 'stale') {
+            await staleScan;
+            return { sessions: [] };
+          }
+          if (!archived) {
+            return panel === 'reopened during a scan'
+              ? { sessions: [], nextCursor: 'stale' }
+              : { sessions: [] };
+          }
           return options.cursor === 'next'
             ? { sessions: [tab] }
             : {
@@ -8307,8 +8332,23 @@ describe('task activity key', () => {
 
       const { container } = renderApp();
       await flush();
-      if (panel === 'reopened') {
-        expect(savedTabs()).toEqual([expect.objectContaining({ id: tab.id })]);
+      if (reopens) {
+        const archivedCalls = () =>
+          vi
+            .mocked(mockWorkspace.client.listWorkspaceSessionsPage)
+            .mock.calls.filter(
+              ([, options]) => options?.archiveState === 'archived',
+            ).length;
+        const beforeMenu = archivedCalls();
+        await act(async () => {
+          testState.latestArtifactPanelProps?.onSideTaskMenuOpen?.();
+        });
+        await flush();
+        expect(archivedCalls()).toBe(beforeMenu);
+        expect(savedTabs().map((saved: { id: string }) => saved.id)).toEqual([
+          ...retainedTabs.map((retained) => retained.id),
+          tab.id,
+        ]);
         const togglePanel = () => {
           const toggle = container.querySelector<HTMLButtonElement>(
             'button[aria-label="Toggle right panel"]',
@@ -8318,6 +8358,7 @@ describe('task activity key', () => {
         };
         togglePanel();
         await flush();
+        expect(archivedCalls()).toBe(beforeMenu);
         archived = true;
         togglePanel();
       }
@@ -8328,7 +8369,20 @@ describe('task activity key', () => {
         '/tmp/project',
         expect.objectContaining({ archiveState: 'archived', cursor: 'next' }),
       );
-      expect(savedTabs()).toEqual([]);
+      expect(savedTabs().map((saved: { id: string }) => saved.id)).toEqual(
+        retainedTabs.map((retained) => retained.id),
+      );
+      finishStaleScan();
+      await flush();
+      if (panel === 'reopened during a scan') {
+        const archivedItems =
+          testState.latestArtifactPanelProps?.archivedSideTasks;
+        expect(archivedItems).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ sessionId: tab.sessionId }),
+          ]),
+        );
+      }
     },
   );
 
@@ -8349,14 +8403,37 @@ describe('task activity key', () => {
         parentSessionId: 'session-1',
         workspaceCwd: '/tmp/project',
       };
+      const earlyTab = {
+        ...tab,
+        id: 'side-task:early',
+        sessionId: 'another-archived-task',
+      };
+      const retainedTab = {
+        id: 'file:notes',
+        kind: 'file',
+        title: 'notes.md',
+        workspacePath: 'notes.md',
+      };
       window.localStorage.setItem(
         storageKey,
         JSON.stringify({
-          [sessionKey]: { open: true, activeTabId: tab.id, tabs: [tab] },
+          [sessionKey]: {
+            open: true,
+            activeTabId: tab.id,
+            tabs: [retainedTab, earlyTab, tab],
+          },
         }),
       );
       let laterPageCalls = 0;
       let recovered = false;
+      let allowFirstPage!: () => void;
+      const firstPage = new Promise<void>((resolve) => {
+        allowFirstPage = resolve;
+      });
+      let allowRetry!: () => void;
+      const retryPage = new Promise<void>((resolve) => {
+        allowRetry = resolve;
+      });
       mockWorkspace.client.listWorkspaceSessionsPage = vi.fn(
         async (
           _cwd: string,
@@ -8364,12 +8441,14 @@ describe('task activity key', () => {
         ) => {
           if (options?.archiveState !== 'archived') return { sessions: [] };
           if (options.cursor === undefined) {
+            if (recovered) await retryPage;
             return {
-              sessions: [{ ...tab, sessionId: 'another-archived-task' }],
+              sessions: [earlyTab],
               nextCursor: 'next',
             };
           }
           laterPageCalls += 1;
+          await firstPage;
           if (recovered || (failure === 'transient' && laterPageCalls === 2)) {
             return { sessions: [tab] };
           }
@@ -8384,17 +8463,47 @@ describe('task activity key', () => {
       await flush();
       await flush();
 
+      expect(laterPageCalls).toBe(1);
+      expect(testState.latestArtifactPanelProps?.sideTasksLoading).toBe(false);
+      allowFirstPage();
+      await flush();
+
       if (failure !== 'transient') {
         expect(testState.latestArtifactPanelProps).toMatchObject({
-          archivedSideTasks: [],
+          archivedSideTasks: [
+            expect.objectContaining({ sessionId: 'another-archived-task' }),
+            ...(failure === 'repeated cursor'
+              ? [expect.objectContaining({ sessionId: tab.sessionId })]
+              : []),
+          ],
           sideTaskArchiveLoadFailed: true,
           sideTasksLoading: false,
-          tabs: [expect.objectContaining({ id: tab.id })],
+          tabs: [
+            expect.objectContaining({ id: retainedTab.id }),
+            ...(failure === 'repeated cursor'
+              ? []
+              : [expect.objectContaining({ id: tab.id })]),
+          ],
         });
         recovered = true;
+        const list = vi.mocked(mockWorkspace.client.listWorkspaceSessionsPage);
+        const countFirstPageCalls = () =>
+          list.mock.calls.filter(
+            ([, options]) =>
+              options?.archiveState === 'archived' &&
+              options.cursor === undefined,
+          ).length;
+        const retryFirstPageCalls = countFirstPageCalls();
         await act(async () => {
-          testState.latestArtifactPanelProps?.onSideTaskMenuOpen?.();
+          testState.latestArtifactPanelProps?.onRetrySideTaskArchive?.();
+          testState.latestArtifactPanelProps?.onRetrySideTaskArchive?.();
         });
+        expect(countFirstPageCalls()).toBe(retryFirstPageCalls + 1);
+        expect(testState.latestArtifactPanelProps).toMatchObject({
+          sideTaskArchiveLoadFailed: false,
+          sideTaskArchiveRetrying: true,
+        });
+        allowRetry();
         await flush();
         await flush();
       }
@@ -8406,11 +8515,14 @@ describe('task activity key', () => {
           expect.objectContaining({ sessionId: tab.sessionId }),
         ],
         sideTaskArchiveLoadFailed: false,
+        sideTaskArchiveRetrying: false,
       });
       const stored = JSON.parse(
         window.localStorage.getItem(storageKey) ?? '{}',
       );
-      expect(stored[sessionKey]?.tabs ?? []).toEqual([]);
+      expect(stored[sessionKey]?.tabs).toEqual([
+        expect.objectContaining({ id: retainedTab.id }),
+      ]);
     },
   );
 
