@@ -20,6 +20,7 @@ import {
   buildWorkspaceExtensionDeclaration,
   getWorkspaceExtensionsManifestPath,
   readWorkspaceExtensionsManifest,
+  removeWorkspaceManifestDeclarationEntry,
   resolveDeclaredInstallMetadata,
   resolveWorkspaceManifestActivation,
   upsertWorkspaceExtensionDeclaration,
@@ -90,6 +91,39 @@ describe('workspace-extension-manifest', () => {
     const result = readWorkspaceExtensionsManifest(ws);
     expect(result.error).toBeUndefined();
     expect(result.manifest).toEqual(manifest);
+  });
+
+  it('keeps a declaration when the store mutation fails during uninstall', async () => {
+    const ws = await makeTempDir('qwen-ws-uninstall-fail-');
+    await writeWorkspaceExtensionsManifest(ws, {
+      version: 1,
+      extensions: {
+        foo: {
+          source: { type: 'npm', source: '@acme/foo' },
+          versionKey: 'npm:default:foo@9.9.9',
+        },
+      },
+    });
+
+    const failingStore = {
+      clearDeclarationWorkspaceOverrides: vi
+        .fn()
+        .mockRejectedValue(new Error('store write failed')),
+    } as unknown as ExtensionStore;
+
+    await expect(
+      removeWorkspaceManifestDeclarationEntry({
+        name: 'foo',
+        workspacePath: ws,
+        clearLocalSettings: false,
+        extensionStore: failingStore,
+        resolveId: (_name, _declaration, _workspacePath) =>
+          'npm:default:foo@9.9.9',
+      }),
+    ).rejects.toThrow('store write failed');
+
+    const after = readWorkspaceExtensionsManifest(ws);
+    expect(after.manifest?.extensions['foo']).toBeDefined();
   });
 
   it('rejects embedded credentials, credentialPersistence, snapshot sources, unsupported versions, and duplicate names', () => {

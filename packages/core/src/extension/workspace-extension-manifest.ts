@@ -808,30 +808,40 @@ export async function removeWorkspaceManifestDeclarationEntry(params: {
   ) => string;
   onManifestUpdated?: (manifest: WorkspaceExtensionsManifest | null) => void;
 }): Promise<ExtensionStoreSnapshot | null> {
-  const removed = await removeWorkspaceExtensionDeclaration(
+  const { manifest } = readWorkspaceExtensionsManifest(params.workspacePath);
+  const found = findWorkspaceExtensionDeclaration(manifest, params.name);
+  if (!found) return null;
+  const id = params.resolveId(
+    found.name,
+    found.declaration,
     params.workspacePath,
-    params.name,
   );
-  if (!removed) return null;
-  const { name: removedName, declaration, manifest } = removed;
-  const id = params.resolveId(removedName, declaration, params.workspacePath);
+  // Clear the store overrides before removing the declaration so a store
+  // mutation failure does not leave the selection permanently removed while
+  // the operation reports failure and stale host-local bindings remain.
+  const snapshot =
+    await params.extensionStore.clearDeclarationWorkspaceOverrides(
+      id,
+      found.name,
+      params.workspacePath,
+    );
   if (params.clearLocalSettings) {
     const envPath = params.extensionStore.workspaceEnvFilePath(
       id,
       params.workspacePath,
     );
     await fsp.rm(envPath, { force: true }).catch(() => undefined);
-    await clearWorkspaceExtensionSettings(removedName, id, {
+    await clearWorkspaceExtensionSettings(found.name, id, {
       workspaceDir: params.workspacePath,
       workspaceEnvFilePath: envPath,
     }).catch(() => undefined);
   }
-  params.onManifestUpdated?.(manifest);
-  return await params.extensionStore.clearDeclarationWorkspaceOverrides(
-    id,
-    removedName,
+  const removed = await removeWorkspaceExtensionDeclaration(
     params.workspacePath,
+    params.name,
   );
+  params.onManifestUpdated?.(removed?.manifest ?? manifest);
+  return snapshot;
 }
 
 export async function syncWorkspaceManifestDeclarations<
