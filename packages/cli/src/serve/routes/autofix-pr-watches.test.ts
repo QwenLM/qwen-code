@@ -1781,4 +1781,57 @@ describe('autofix-pr watch routes', () => {
       rmSync(otherClone, { recursive: true, force: true });
     }
   });
+
+  // `git worktree list` keeps a worktree whose directory was deleted (marked
+  // prunable), so the realpath fan-out meets an ENOENT member as a stable
+  // real state rather than a race. Both listing paths must drop it and still
+  // serve the clone, not fail the whole request.
+  it('tolerates a prunable worktree whose directory is gone on both listing paths', async () => {
+    const gone = join(dirname(root), `${basename(root)}-prunable`);
+    git(root, 'worktree', 'add', '-q', '--detach', gone);
+    rmSync(gone, { recursive: true, force: true });
+    try {
+      // Git prints worktree paths forward-slashed on Windows; `gone` is a
+      // backslash `join` there. Compare slash-normalized (identity on POSIX).
+      expect(
+        git(root, 'worktree', 'list', '--porcelain').replace(/\\/g, '/'),
+      ).toContain(gone.replace(/\\/g, '/'));
+
+      const single = await listAutofixPrWatches(root);
+      expect(single.watches.map((w) => w.pr)).toEqual([7]);
+
+      // The batch path must run its own fan-out, not join the entry above.
+      clearAutofixPrWatchesCacheForTesting();
+      const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+      const app = express();
+      app.use(express.json());
+      registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+        workspaceRegistry: createWorkspaceRegistry([
+          runtime('primary', root, true),
+        ]),
+      });
+      const res = await request(app)
+        .post('/autofix-pr/watches')
+        .send({ workspaces: ['primary'] });
+      expect(res.status).toBe(200);
+      expect(res.body.workspaces).toMatchObject([
+        { workspace: 'primary', available: true },
+      ]);
+      // `cloneKey` is the clone root straight from git's listing, so it needs
+      // the same slash normalization as the premise above.
+      expect(res.body.workspaces[0].cloneKey.replace(/\\/g, '/')).toBe(
+        root.replace(/\\/g, '/'),
+      );
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      // A 200 alone would also be served by the per-member fallback, which
+      // stores nothing. Reusing the entry proves the batch kept the resolvable
+      // worktrees and served the clone itself.
+      const after = await listAutofixPrWatches(root);
+      expect(after.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      git(root, 'worktree', 'prune');
+    }
+  });
 });

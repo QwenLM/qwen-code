@@ -164,7 +164,7 @@ interface WorkspaceSectionProps {
   sessionCatalogRequestsEnabled?: boolean;
   sessionGroupCatalog?: DaemonSessionGroupCatalog;
   sessionLiveStateEnabled?: boolean;
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   sourceType?: string;
   channelGroupingEnabled?: boolean;
   ungroupedLabel: string;
@@ -959,7 +959,9 @@ export function WorkspaceSection({
     const accessibleLabel = session.displayName?.trim()
       ? `${label}. ${trustToOpenLabel}`
       : `${label} (${session.sessionId.slice(0, 8)}). ${trustToOpenLabel}`;
-    const stamp = session.updatedAt || session.createdAt;
+    const stamp =
+      (sortBy === 'recencyAt' ? session.recencyAt : session.updatedAt) ||
+      session.createdAt;
     const row = (
       <div
         key={session.sessionId}

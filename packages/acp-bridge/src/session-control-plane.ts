@@ -1141,6 +1141,7 @@ interface SessionEntry {
    * Undefined until the first running turn settles in this bridge.
    */
   lastTurnEndedAtMs?: number;
+  recencyAt?: string;
   /**
    * DAEMON-005: timestamp (Date.now()) when the last prompt settled with no
    * active subscriber attached, or `null` when no deferred close is pending.
@@ -4721,6 +4722,7 @@ export function createSessionControlPlane(
       sessionId: entry.sessionId,
       workspaceCwd: entry.workspaceCwd,
       createdAt: entry.createdAt,
+      ...(entry.recencyAt !== undefined ? { recencyAt: entry.recencyAt } : {}),
       ...(entry.lastTurnEndedAtMs !== undefined
         ? { updatedAt: new Date(entry.lastTurnEndedAtMs).toISOString() }
         : {}),
@@ -5273,6 +5275,16 @@ export function createSessionControlPlane(
       },
       opts.onResolveSubSessionWorkspace,
       () => staging.getDir(),
+      (reportedEntry, timestamp) => {
+        const entry = byId.get(reportedEntry.sessionId);
+        if (entry !== reportedEntry) return;
+        if (
+          Date.parse(timestamp) > Date.parse(entry.recencyAt ?? '') ||
+          entry.recencyAt === undefined
+        ) {
+          entry.recencyAt = timestamp;
+        }
+      },
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -7722,6 +7734,7 @@ export function createSessionControlPlane(
     options: {
       drainEarlyEvents?: boolean;
       lifecycleReason?: string;
+      recencyAt?: string;
       effectiveCwd?: string;
       parentSessionId?: string;
       sourceType?: string;
@@ -7733,11 +7746,24 @@ export function createSessionControlPlane(
   ): SessionEntry => {
     const childSnapshot = ci.harness.activeWork?.snapshot;
     const reportedChildHolds = childSnapshot?.sessions.get(sessionId);
+    const createdAt = new Date().toISOString();
+    const service = new SessionService(workspaceCwd, {
+      runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
+    });
+    const recencyAt =
+      ci.harness.executionEngine === 'managed'
+        ? undefined
+        : (options.recencyAt ??
+          (options.lifecycleReason === undefined
+            ? (service.initializeSessionRecencyAt(sessionId, createdAt) ??
+              createdAt)
+            : service.readSessionRecencyAt(sessionId)));
     const entry: SessionEntry = {
       sessionId,
       workspaceCwd,
       effectiveCwd: options.effectiveCwd ?? workspaceCwd,
-      createdAt: new Date().toISOString(),
+      createdAt,
+      ...(recencyAt !== undefined ? { recencyAt } : {}),
       ...(options.parentSessionId
         ? { parentSessionId: options.parentSessionId }
         : {}),
@@ -9733,6 +9759,14 @@ export function createSessionControlPlane(
         throw err;
       }
 
+      const restoredRecencyAt =
+        ci.harness.executionEngine === 'managed'
+          ? undefined
+          : await new SessionService(workspaceKey, {
+              runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
+            })
+              .getSessionRecencyAt(req.sessionId)
+              .catch(() => undefined);
       if (shuttingDown) {
         restoreEvents.close();
         throw new Error('AcpSessionBridge is shutting down');
@@ -9873,6 +9907,7 @@ export function createSessionControlPlane(
         {
           drainEarlyEvents: replayUpdates.length === 0,
           lifecycleReason: action,
+          recencyAt: restoredRecencyAt,
           // Re-seed the persisted parent lineage the caller recovered from the
           // transcript, so a restored sub-session's status reports its parent.
           ...(req.parentSessionId
@@ -15051,7 +15086,6 @@ export function createSessionControlPlane(
     },
 
     async getSessionTasksStatus(sessionId, reqOpts) {
-      const entry = byId.get(sessionId);
       return resolveSessionTasksStatus({
         includeWorkflows: reqOpts?.includeWorkflows === true,
         request: (p) =>
@@ -15061,8 +15095,8 @@ export function createSessionControlPlane(
             p,
           ),
         readLocalWorkflowHistory: opts.readLocalWorkflowHistory,
-        workspaceCwd: entry?.workspaceCwd ?? boundWorkspace,
-        effectiveCwd: entry?.effectiveCwd ?? boundWorkspace,
+        lookupEntry: () => byId.get(sessionId),
+        fallbackCwd: boundWorkspace,
       });
     },
 
@@ -18151,7 +18185,7 @@ export function createSessionControlPlane(
       // bumps it, the spawn-owner's disconnect-reaper becomes a
       // permanent no-op even if the attaching client itself
       // disconnected. This is the symmetric rollback the server's
-      // `!res.writable && session.attached` path calls into.
+      // `isClientDisconnected(res) && session.attached` path calls into.
       //
       // BkwQP: detachClient decrements attachCount and unregisters the
       // client. Two close paths:

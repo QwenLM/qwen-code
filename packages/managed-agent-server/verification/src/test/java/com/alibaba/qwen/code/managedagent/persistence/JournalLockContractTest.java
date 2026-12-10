@@ -58,10 +58,11 @@ class JournalLockContractTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"commit", "seal", "block", "publication", "tool-result", "renew"})
+    @ValueSource(strings = {"commit", "authorize", "seal", "block", "publication", "tool-result", "renew"})
     void journalEntriesUseOneRootAndHeadInTheSameTransaction(String route) {
         switch (route) {
             case "commit" -> proxy.commit(TENANT, SESSION, TOKEN, genesis());
+            case "authorize" -> authorize();
             case "seal" -> proxy.sealWriter(TENANT, SESSION, TOKEN, new SealWriterRequest("workspace", "writer", 1));
             case "block" -> proxy.blockRecovery(TENANT, SESSION, TOKEN,
                     new BlockRecoveryRequest("workspace", "writer", 1, "BLOCKED_EXECUTION", "failure"));
@@ -139,6 +140,23 @@ class JournalLockContractTest {
         assertThat(statements.getFirst()).contains(" from ma_session ").endsWith(" for update");
         assertThat(statements).filteredOn(sql -> sql.matches(".*\\b(from|into|update) ma_session .*")).hasSize(1);
         assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
+    }
+
+    @Test
+    void authorizationReadsItsSessionRowOnce() {
+        authorize();
+        var statements = trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .map(StoreLockTrace.Event::sql).toList();
+        assertThat(statements.getFirst()).contains(" from ma_session ").endsWith(" for update");
+        assertThat(statements).filteredOn(sql -> sql.matches(".*\\b(from|into|update) ma_session .*")).hasSize(1);
+    }
+
+    @Test
+    void authorizationRefusesARetiredSession() {
+        new ManagedSchemaJdbcTemplate(trace).update("UPDATE ma_session SET retired_at = 1 WHERE tenant_id = ?", TENANT);
+        assertThatThrownBy(this::authorize)
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("tool_output_session_retired"));
     }
 
     @Test
@@ -355,6 +373,10 @@ class JournalLockContractTest {
     private static void place(ManagedSchemaJdbcTemplate jdbc, String state) {
         jdbc.update("UPDATE ma_session SET harness_instance_id = 'instance', harness_owner_boot_id = 'writer',"
                 + " harness_placement_epoch = 3, harness_placement_state = ? WHERE tenant_id = ?", state, TENANT);
+    }
+
+    private void authorize() {
+        proxy.authorizeOrdinary(TENANT, SESSION, TOKEN, new AuthorizeLifecycleRequest("workspace", "writer", 1));
     }
 
     private static long authenticateIngest(JdbcManagedSessionStore store, String token, String writer, boolean sealed) {
