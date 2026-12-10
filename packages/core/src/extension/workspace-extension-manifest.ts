@@ -724,6 +724,7 @@ export async function commitWorkspaceInstallDeclaration(params: {
   workspacePath: string;
   declaration: WorkspaceExtensionDeclaration;
   snapshot: ExtensionStoreSnapshot;
+  previousActivation?: WorkspaceActivation;
   onManifestUpdated?: (manifest: WorkspaceExtensionsManifest) => void;
 }): Promise<ExtensionStoreSnapshot> {
   const { extensionStore, identity, workspacePath, declaration } = params;
@@ -737,9 +738,19 @@ export async function commitWorkspaceInstallDeclaration(params: {
     );
     params.onManifestUpdated?.(manifest);
   } catch (error) {
-    await extensionStore
-      .clearWorkspaceActivation(identity, workspacePath)
-      .catch(() => undefined);
+    // A failed write must not drop a selection that predates this adoption
+    // (for example a host-local install of the same version); restore it
+    // instead of unconditionally clearing the just-committed activation.
+    const rollback =
+      params.previousActivation === 'enabled' ||
+      params.previousActivation === 'disabled'
+        ? extensionStore.setWorkspaceActivation(
+            identity,
+            workspacePath,
+            params.previousActivation,
+          )
+        : extensionStore.clearWorkspaceActivation(identity, workspacePath);
+    await rollback.catch(() => undefined);
     throw error;
   }
   let snapshot = params.snapshot;

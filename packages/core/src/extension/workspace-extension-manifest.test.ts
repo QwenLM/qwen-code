@@ -23,6 +23,7 @@ import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 import {
   adoptDeclaredWorkspaceSlots,
   buildWorkspaceExtensionDeclaration,
+  commitWorkspaceInstallDeclaration,
   getWorkspaceExtensionsManifestPath,
   readWorkspaceExtensionsManifest,
   removeWorkspaceManifestDeclarationEntry,
@@ -520,6 +521,85 @@ describe('workspace-extension-manifest', () => {
     expect(markOwned).not.toHaveBeenCalled();
     expect(clearActivation).toHaveBeenCalledWith(loaded[0], ws);
   });
+
+  it.each(['enabled', 'disabled'] as const)(
+    'restores a pre-existing %s workspace activation when the declaration write fails',
+    async (previousActivation) => {
+      const ws = await makeTempDir('qwen-ws-rollback-');
+      // A file at the workspace .qwen path makes the manifest unreadable, so
+      // the declaration write fails deterministically without permission bits
+      // (which root bypasses).
+      await fs.writeFile(path.join(ws, '.qwen'), 'not a directory');
+      const identity = { id: 'local:default:foo@1.0.0', name: 'foo' };
+      const declaration = {
+        source: { type: 'local' as const, source: '/tmp/foo' },
+        versionKey: 'local:default:foo@1.0.0',
+        enabled: true,
+      };
+      const snapshot = {} as ExtensionStoreSnapshot;
+      const setActivation = vi.fn().mockResolvedValue(snapshot);
+      const clearActivation = vi.fn().mockResolvedValue(snapshot);
+      const markOwned = vi.fn().mockResolvedValue(snapshot);
+      const store = {
+        setWorkspaceActivation: setActivation,
+        clearWorkspaceActivation: clearActivation,
+        markDeclarationOwned: markOwned,
+      } as unknown as ExtensionStore;
+
+      await expect(
+        commitWorkspaceInstallDeclaration({
+          extensionStore: store,
+          identity,
+          workspacePath: ws,
+          declaration,
+          snapshot,
+          previousActivation,
+        }),
+      ).rejects.toThrow(/Cannot update|ENOTDIR/i);
+
+      expect(setActivation).toHaveBeenCalledWith(
+        identity,
+        ws,
+        previousActivation,
+      );
+      expect(clearActivation).not.toHaveBeenCalled();
+      expect(markOwned).not.toHaveBeenCalled();
+    },
+  );
+
+  it('clears the just-committed activation when the declaration write fails without a prior selection', async () => {
+    const ws = await makeTempDir('qwen-ws-rollback-clear-');
+    await fs.writeFile(path.join(ws, '.qwen'), 'not a directory');
+    const identity = { id: 'local:default:foo@1.0.0', name: 'foo' };
+    const declaration = {
+      source: { type: 'local' as const, source: '/tmp/foo' },
+      versionKey: 'local:default:foo@1.0.0',
+      enabled: true,
+    };
+    const snapshot = {} as ExtensionStoreSnapshot;
+    const setActivation = vi.fn().mockResolvedValue(snapshot);
+    const clearActivation = vi.fn().mockResolvedValue(snapshot);
+    const markOwned = vi.fn().mockResolvedValue(snapshot);
+    const store = {
+      setWorkspaceActivation: setActivation,
+      clearWorkspaceActivation: clearActivation,
+      markDeclarationOwned: markOwned,
+    } as unknown as ExtensionStore;
+
+    await expect(
+      commitWorkspaceInstallDeclaration({
+        extensionStore: store,
+        identity,
+        workspacePath: ws,
+        declaration,
+        snapshot,
+      }),
+    ).rejects.toThrow(/Cannot update|ENOTDIR/i);
+
+    expect(clearActivation).toHaveBeenCalledWith(identity, ws);
+    expect(setActivation).not.toHaveBeenCalled();
+    expect(markOwned).not.toHaveBeenCalled();
+  });
 });
 
 describe('ExtensionManager workspace manifest selection precedence', () => {
@@ -853,6 +933,44 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       await mgr.disposePreparedExtension(prepared);
     }
   });
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'preserves a host-local selection when adopting it into a declaration whose write fails',
+    async () => {
+      const { sourcesDir, wsMain, makeManager } = await setupHarness();
+      const src = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+      const mgr = await makeManager(wsMain);
+
+      // Install the same version host-local first, so the store already holds
+      // a workspace selection that the later declaration adoption must not
+      // drop.
+      const local = await install(mgr, wsMain, src, 'local-only');
+      const localId = local.id;
+      const workspace = canonicalizeWorkspacePath(wsMain);
+      expect(
+        (await mgr.getExtensionStoreSnapshot()).extensions[localId]
+          .workspaceOverrides[workspace],
+      ).toBe('enabled');
+
+      const qwenDir = path.join(wsMain, '.qwen');
+      await fs.mkdir(qwenDir, { recursive: true });
+      await fs.chmod(qwenDir, 0o555);
+      try {
+        await expect(install(mgr, wsMain, src)).rejects.toThrow(
+          /EACCES|permission denied/i,
+        );
+
+        // The failed declaration write must preserve the pre-existing
+        // host-local selection instead of clearing it.
+        const after = await mgr.getExtensionStoreSnapshot();
+        expect(after.extensions[localId].workspaceOverrides[workspace]).toBe(
+          'enabled',
+        );
+      } finally {
+        await fs.chmod(qwenDir, 0o755);
+      }
+    },
+  );
 
   it('toggles a declared extension whose artifact is not installed', async () => {
     const { wsMain, makeManager } = await setupHarness();

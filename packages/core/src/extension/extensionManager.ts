@@ -4196,6 +4196,12 @@ export class ExtensionManager {
             initialActivation,
             prepared.installMetadata,
           );
+        const previousActivation = workspaceInstall
+          ? (await this.extensionStore.readSnapshot()).extensions[identity.id]
+              ?.workspaceOverrides[
+              canonicalizeWorkspacePath(workspaceInstall.workspacePath)
+            ]
+          : undefined;
         snapshot = await this.extensionStore.commitArtifact({
           operation: prepared.operation,
           identity,
@@ -4222,6 +4228,7 @@ export class ExtensionManager {
             identity,
             ...workspaceInstall,
             snapshot,
+            previousActivation,
             onManifestUpdated: (m) =>
               this.syncCurrentWorkspaceManifest(
                 workspaceInstall.workspacePath,
