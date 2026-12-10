@@ -290,6 +290,7 @@ export interface ExtensionsController {
         runtime: WorkspaceRuntime,
         desiredGeneration: number,
         desiredManifestRevision: string | null,
+        storeGeneration: number,
       ) => void;
       captureDesiredState?: (
         runtime: WorkspaceRuntime,
@@ -297,6 +298,7 @@ export interface ExtensionsController {
       ) => {
         desiredGeneration: number;
         desiredManifestRevision: string | null;
+        storeGeneration: number;
       };
       assertGenerationOpen?: () => void;
     },
@@ -612,6 +614,7 @@ export function createExtensionsController(
         runtime: WorkspaceRuntime,
         desiredGeneration: number,
         desiredManifestRevision: string | null,
+        storeGeneration: number,
       ) => void;
       captureDesiredState?: (
         runtime: WorkspaceRuntime,
@@ -619,6 +622,7 @@ export function createExtensionsController(
       ) => {
         desiredGeneration: number;
         desiredManifestRevision: string | null;
+        storeGeneration: number;
       };
       assertGenerationOpen?: () => void;
     } = {},
@@ -868,6 +872,7 @@ export function createExtensionsController(
               : {
                   desiredGeneration: generation,
                   desiredManifestRevision: null,
+                  storeGeneration: generation,
                 },
           );
           const results = await runReconciliation(
@@ -923,6 +928,7 @@ export function createExtensionsController(
                   runtime,
                   desired.desiredGeneration,
                   desired.desiredManifestRevision,
+                  desired.storeGeneration,
                 );
               }
             } else {

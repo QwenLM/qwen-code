@@ -8,17 +8,27 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
-import { Mutex } from 'async-mutex';
+import lockfile from 'proper-lockfile';
 import type { ExtensionInstallMetadata } from '../config/config.js';
+import { createDebugLogger } from '../utils/debugLogger.js';
 import { QWEN_DIR } from '../utils/paths.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { realPathWithin } from './gemini-converter.js';
 import {
+  ExtensionStoreInUseError,
   canonicalizeWorkspacePath,
   type ExtensionActivation,
   type ExtensionActivationResult,
+  type ExtensionIdentity,
+  type ExtensionStore,
+  type ExtensionStoreSnapshot,
+  type InitialExtensionActivation,
+  type WorkspaceActivation,
 } from './extension-store.js';
+import { clearWorkspaceExtensionSettings } from './extensionSettings.js';
 import { computeVersionKey } from './extension-version-key.js';
+
+const debugLogger = createDebugLogger('WORKSPACE_EXTENSIONS');
 
 export const WORKSPACE_EXTENSIONS_FILENAME = 'extensions.json';
 export const WORKSPACE_EXTENSIONS_SCHEMA_VERSION = 1;
@@ -294,16 +304,56 @@ export function readWorkspaceExtensionsManifest(
   }
 }
 
-const manifestMutexes = new Map<string, Mutex>();
+export const WORKSPACE_MANIFEST_LOCK_FILENAME = '.extensions-manifest.lock';
 
-function getManifestMutex(workspaceDir: string): Mutex {
-  const key = canonicalizeWorkspacePath(workspaceDir);
-  let mutex = manifestMutexes.get(key);
-  if (!mutex) {
-    mutex = new Mutex();
-    manifestMutexes.set(key, mutex);
+const MANIFEST_LOCK_OPTIONS: lockfile.LockOptions = {
+  realpath: false,
+  retries: {
+    retries: 8,
+    minTimeout: 25,
+    maxTimeout: 500,
+    factor: 2,
+    randomize: true,
+  },
+  stale: 10_000,
+  onCompromised: (error) => {
+    debugLogger.warn('workspace manifest lock compromised:', error);
+  },
+};
+
+// The declaration is authoritative for workspace selection, and independent
+// CLI processes read-modify-write the same `.qwen/extensions.json`. An
+// in-memory mutex cannot serialize those processes; lock the file so atomic
+// replacement cannot lose a concurrent update.
+async function withWorkspaceManifestLock<T>(
+  workspaceDir: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const qwenDir = path.join(workspaceDir, QWEN_DIR);
+  try {
+    await fsp.mkdir(qwenDir, { recursive: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      // A file already occupies the .qwen path, so the manifest cannot be
+      // read or written. Run without the lock and let the read below surface
+      // the corruption with its own error rather than masking it here.
+      return await operation();
+    }
+    throw error;
   }
-  return mutex;
+  const lockPath = path.join(qwenDir, WORKSPACE_MANIFEST_LOCK_FILENAME);
+  // proper-lockfile acquires `${lockPath}.lock` with an atomic mkdir; do not
+  // create `lockPath` itself or every operation would leave a placeholder.
+  const release = await lockfile.lock(lockPath, MANIFEST_LOCK_OPTIONS);
+  try {
+    return await operation();
+  } finally {
+    try {
+      await release();
+    } catch {
+      // The mutation already committed; stale-lock cleanup is non-fatal.
+    }
+  }
 }
 
 export async function writeWorkspaceExtensionsManifest(
@@ -461,37 +511,37 @@ export function buildWorkspaceExtensionDeclaration(
   };
 }
 
+function readManifestForUpdate(workspaceDir: string) {
+  const { manifest, filePath, error } =
+    readWorkspaceExtensionsManifest(workspaceDir);
+  if (error) throw new Error(`Cannot update ${filePath}: ${error}`);
+  return manifest;
+}
+
 export function upsertWorkspaceExtensionDeclaration(
   workspaceDir: string,
   name: string,
   declaration: WorkspaceExtensionDeclaration,
 ): Promise<WorkspaceExtensionsManifest> {
-  return getManifestMutex(workspaceDir).runExclusive(async () => {
-    const existing = readWorkspaceExtensionsManifest(workspaceDir);
-    if (existing.error) {
-      throw new Error(`Cannot update ${existing.filePath}: ${existing.error}`);
-    }
-    const extensions: Record<string, WorkspaceExtensionDeclaration> = {
-      ...(existing.manifest?.extensions ?? {}),
+  return withWorkspaceManifestLock(workspaceDir, async () => {
+    const manifest: WorkspaceExtensionsManifest = readManifestForUpdate(
+      workspaceDir,
+    ) ?? {
+      version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
+      extensions: {},
     };
-    const previous = findWorkspaceExtensionDeclaration(existing.manifest, name);
+    const previous = findWorkspaceExtensionDeclaration(manifest, name);
     // `enabled` is a user preference managed by enable/disable; a reinstall must
     // not flip a deliberately disabled declaration back to enabled.
-    const preservedEnabled =
-      previous?.declaration.enabled ?? declaration.enabled;
     if (previous && previous.name !== name) {
-      delete extensions[previous.name];
+      delete manifest.extensions[previous.name];
     }
-    extensions[name] = {
+    manifest.extensions[name] = {
       ...declaration,
-      enabled: preservedEnabled,
+      enabled: previous?.declaration.enabled ?? declaration.enabled,
     };
-    const next: WorkspaceExtensionsManifest = {
-      version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
-      extensions,
-    };
-    await writeWorkspaceExtensionsManifest(workspaceDir, next);
-    return next;
+    await writeWorkspaceExtensionsManifest(workspaceDir, manifest);
+    return manifest;
   });
 }
 
@@ -500,27 +550,13 @@ export function setWorkspaceExtensionDeclarationEnabled(
   name: string,
   enabled: boolean,
 ): Promise<WorkspaceExtensionsManifest | null> {
-  return getManifestMutex(workspaceDir).runExclusive(async () => {
-    const existing = readWorkspaceExtensionsManifest(workspaceDir);
-    if (existing.error) {
-      throw new Error(`Cannot update ${existing.filePath}: ${existing.error}`);
-    }
-    const found = findWorkspaceExtensionDeclaration(existing.manifest, name);
-    if (!found || !existing.manifest) {
-      return null;
-    }
-    const next: WorkspaceExtensionsManifest = {
-      version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
-      extensions: {
-        ...existing.manifest.extensions,
-        [found.name]: {
-          ...found.declaration,
-          enabled,
-        },
-      },
-    };
-    await writeWorkspaceExtensionsManifest(workspaceDir, next);
-    return next;
+  return withWorkspaceManifestLock(workspaceDir, async () => {
+    const manifest = readManifestForUpdate(workspaceDir);
+    const found = findWorkspaceExtensionDeclaration(manifest, name);
+    if (!manifest || !found) return null;
+    found.declaration.enabled = enabled;
+    await writeWorkspaceExtensionsManifest(workspaceDir, manifest);
+    return manifest;
   });
 }
 
@@ -532,7 +568,7 @@ export function removeWorkspaceExtensionDeclaration(
   declaration: WorkspaceExtensionDeclaration;
   manifest: WorkspaceExtensionsManifest;
 } | null> {
-  return getManifestMutex(workspaceDir).runExclusive(async () => {
+  return withWorkspaceManifestLock(workspaceDir, async () => {
     const { manifest } = readWorkspaceExtensionsManifest(workspaceDir);
     const found = findWorkspaceExtensionDeclaration(manifest, name);
     // A malformed manifest must not block uninstall of a host-local extension.
@@ -633,6 +669,7 @@ export function resolveWorkspaceManifestActivationForName(
   manifest: WorkspaceExtensionsManifest | null,
   manifestError: string | undefined,
   name: string,
+  loadedIds: ReadonlySet<string>,
   resolveId: (
     declaredName: string,
     declaration: WorkspaceExtensionDeclaration,
@@ -641,7 +678,6 @@ export function resolveWorkspaceManifestActivationForName(
     id: string;
     name: string;
   }) => ExtensionActivationResult,
-  isLoaded: (identity: { id: string; name: string }) => boolean,
   cliOverride?: boolean,
 ): ExtensionActivationResult | null {
   const declared = findWorkspaceExtensionDeclaration(manifest, name);
@@ -650,10 +686,10 @@ export function resolveWorkspaceManifestActivationForName(
       id: resolveId(declared.name, declared.declaration),
       name: declared.name,
     };
-    if (!isLoaded(identity)) {
-      // A declared extension whose artifact is absent cannot be effectively
-      // available; keep the declared intent in `workspace` but report it
-      // inactive so a missing selection never reads back as enabled.
+    // A store policy record does not establish that the artifact is actually
+    // loaded; use the set of loaded extension IDs so a stale policy never
+    // reads back as enabled while Core reports the artifact missing.
+    if (!loadedIds.has(identity.id)) {
       const intent: ExtensionActivation =
         declared.declaration.enabled !== false ? 'enabled' : 'disabled';
       return {
@@ -696,4 +732,470 @@ export function getWorkspaceManifestRevision(
       .digest('hex')
       .slice(0, 16);
   }
+}
+
+export function buildWorkspaceInstallDeclaration(
+  isWorkspaceTrusted: boolean,
+  activation: InitialExtensionActivation & {
+    declarationOwned?: boolean;
+    skipManifestWrite?: boolean;
+  },
+  metadata: ExtensionInstallMetadata,
+): {
+  workspacePath: string;
+  declaration: WorkspaceExtensionDeclaration;
+} | null {
+  if (
+    !isWorkspaceTrusted ||
+    activation.scope !== 'workspace' ||
+    !activation.declarationOwned ||
+    activation.skipManifestWrite
+  ) {
+    return null;
+  }
+  const { workspacePath } = activation;
+  const declaration = buildWorkspaceExtensionDeclaration(
+    metadata,
+    workspacePath,
+  );
+  return declaration ? { workspacePath, declaration } : null;
+}
+
+export async function commitWorkspaceInstallDeclaration(params: {
+  extensionStore: ExtensionStore;
+  identity: ExtensionIdentity;
+  workspacePath: string;
+  declaration: WorkspaceExtensionDeclaration;
+  snapshot: ExtensionStoreSnapshot;
+  previousActivation?: WorkspaceActivation;
+  onManifestUpdated?: (manifest: WorkspaceExtensionsManifest) => void;
+}): Promise<ExtensionStoreSnapshot> {
+  const { extensionStore, identity, workspacePath, declaration } = params;
+  // Mark ownership only after the manifest write, so a failed write doesn't
+  // leave a slot that prune can never reclaim.
+  try {
+    const manifest = await upsertWorkspaceExtensionDeclaration(
+      workspacePath,
+      identity.name,
+      declaration,
+    );
+    params.onManifestUpdated?.(manifest);
+  } catch (error) {
+    // A failed write must not drop a selection that predates this adoption
+    // (for example a host-local install of the same version); restore it
+    // instead of unconditionally clearing the just-committed activation.
+    const rollback =
+      params.previousActivation === 'enabled' ||
+      params.previousActivation === 'disabled'
+        ? extensionStore.setWorkspaceActivation(
+            identity,
+            workspacePath,
+            params.previousActivation,
+          )
+        : extensionStore.clearWorkspaceActivation(identity, workspacePath);
+    await rollback.catch(() => undefined);
+    throw error;
+  }
+  let snapshot = params.snapshot;
+  try {
+    snapshot = await extensionStore.markDeclarationOwned(identity);
+    snapshot = await extensionStore.clearWorkspaceActivation(
+      identity,
+      workspacePath,
+    );
+  } catch (error) {
+    // Keep the temporary override if a turn lease blocks adoption.
+    if (!(error instanceof ExtensionStoreInUseError)) throw error;
+  }
+  return snapshot;
+}
+
+export async function adoptDeclaredWorkspaceSlots<
+  TExtension extends ExtensionIdentity,
+>(params: {
+  isWorkspaceTrusted: boolean;
+  manifest: WorkspaceExtensionsManifest | null;
+  loadedExtensions: readonly TExtension[];
+  extensionStore: ExtensionStore;
+  snapshot: ExtensionStoreSnapshot;
+  workspacePath: string;
+  resolveId: (
+    name: string,
+    declaration: WorkspaceExtensionDeclaration,
+  ) => string;
+}): Promise<ExtensionStoreSnapshot> {
+  if (!params.isWorkspaceTrusted || !params.manifest) return params.snapshot;
+  let current = params.snapshot;
+  const loadedById = new Map(
+    params.loadedExtensions.map((extension) => [extension.id, extension]),
+  );
+  const workspace = canonicalizeWorkspacePath(params.workspacePath);
+  for (const [name, declaration] of Object.entries(
+    params.manifest.extensions,
+  )) {
+    const id = params.resolveId(name, declaration);
+    const policy = current.extensions[id];
+    const loaded = loadedById.get(id);
+    if (!policy?.versionSlot || !loaded) continue;
+    const hasWorkspaceBinding = Object.hasOwn(
+      policy.workspaceOverrides,
+      workspace,
+    );
+    if (!policy.declarationOwned || hasWorkspaceBinding) {
+      try {
+        // A copied declaration needs cross-workspace prune protection even
+        // before the user explicitly runs sync.
+        if (!policy.declarationOwned) {
+          current = await params.extensionStore.markDeclarationOwned(loaded);
+        }
+        // A turn lease can block the install-time cleanup, leaving the
+        // temporary workspace activation behind. Clear it on a later refresh
+        // once the lease is free.
+        if (hasWorkspaceBinding) {
+          current = await params.extensionStore.clearWorkspaceActivation(
+            loaded,
+            params.workspacePath,
+          );
+        }
+      } catch (error) {
+        if (error instanceof ExtensionStoreInUseError) return current;
+        throw error;
+      }
+    }
+  }
+  return current;
+}
+
+export async function removeWorkspaceManifestDeclarationEntry(params: {
+  name: string;
+  workspacePath: string;
+  clearLocalSettings: boolean;
+  extensionStore: ExtensionStore;
+  resolveId: (
+    name: string,
+    declaration: WorkspaceExtensionDeclaration,
+    workspacePath: string,
+  ) => string;
+  onManifestUpdated?: (manifest: WorkspaceExtensionsManifest | null) => void;
+}): Promise<ExtensionStoreSnapshot | null> {
+  // The manifest write is the commit point: remove the declaration first so a
+  // failed write preserves both the declaration and its host-local
+  // configuration, then clear the store overrides and workspace settings.
+  const removed = await removeWorkspaceExtensionDeclaration(
+    params.workspacePath,
+    params.name,
+  );
+  if (!removed) return null;
+  const { name: removedName, declaration, manifest } = removed;
+  const id = params.resolveId(removedName, declaration, params.workspacePath);
+  const snapshot =
+    await params.extensionStore.clearDeclarationWorkspaceOverrides(
+      id,
+      removedName,
+      params.workspacePath,
+    );
+  if (params.clearLocalSettings) {
+    const envPath = params.extensionStore.workspaceEnvFilePath(
+      id,
+      params.workspacePath,
+    );
+    await fsp.rm(envPath, { force: true }).catch(() => undefined);
+    await clearWorkspaceExtensionSettings(removedName, id, {
+      workspaceDir: params.workspacePath,
+      workspaceEnvFilePath: envPath,
+    }).catch(() => undefined);
+  }
+  params.onManifestUpdated?.(manifest);
+  return snapshot;
+}
+
+export async function syncWorkspaceManifestDeclarations<
+  TExtension extends ExtensionIdentity,
+>(params: {
+  manifest: WorkspaceExtensionsManifest | null;
+  manifestError: string | undefined;
+  workspaceDir: string;
+  extensionStore: ExtensionStore;
+  getAllLoadedExtensions: () => readonly TExtension[];
+  resolveExpectedId: (
+    name: string,
+    metadata: ExtensionInstallMetadata,
+  ) => string;
+  install: (metadata: ExtensionInstallMetadata) => Promise<TExtension>;
+  extractCommittedWarnings: (error: unknown) =>
+    | {
+        identity: ExtensionIdentity;
+        warnings: ReadonlyArray<{ code: string; error: string }>;
+      }
+    | undefined;
+}): Promise<{
+  installed: TExtension[];
+  alreadyPresent: string[];
+  disabledCount: number;
+  warnings?: ReadonlyArray<{ code: string; error: string }>;
+}> {
+  if (params.manifestError) {
+    throw new Error(params.manifestError);
+  }
+  const loadedById = new Map(
+    params
+      .getAllLoadedExtensions()
+      .map((extension) => [extension.id, extension]),
+  );
+  const installed: TExtension[] = [];
+  const alreadyPresent: string[] = [];
+  const warnings: Array<{ code: string; error: string }> = [];
+  const cwd = params.workspaceDir;
+  const workspaceKey = canonicalizeWorkspacePath(cwd);
+  // A rejected mismatched install must not discard a host-local workspace
+  // selection that predated this sync. Capture the pre-sync bindings so the
+  // rollback can restore them instead of unconditionally clearing.
+  const startSnapshot = await params.extensionStore.readSnapshot();
+  const rollbackMismatchedInstall = async (
+    identity: ExtensionIdentity,
+  ): Promise<void> => {
+    const previous =
+      startSnapshot.extensions[identity.id]?.workspaceOverrides[workspaceKey];
+    if (previous === 'enabled' || previous === 'disabled') {
+      await params.extensionStore.setWorkspaceActivation(
+        identity,
+        cwd,
+        previous,
+      );
+    } else {
+      await params.extensionStore.clearWorkspaceActivation(identity, cwd);
+    }
+  };
+  let disabledCount = 0;
+  let mismatch: Error | undefined;
+  for (const [name, declaration] of Object.entries(
+    params.manifest?.extensions ?? {},
+  )) {
+    if (declaration.enabled === false) {
+      disabledCount++;
+      continue;
+    }
+    const metadata = resolveDeclaredInstallMetadata(name, declaration, cwd);
+    const expectedId = params.resolveExpectedId(name, metadata);
+    let extension = loadedById.get(expectedId);
+    if (extension) {
+      alreadyPresent.push(name);
+    } else {
+      try {
+        extension = await params.install({
+          ...metadata,
+          versionKey: undefined,
+        });
+      } catch (error) {
+        const committed = params.extractCommittedWarnings(error);
+        if (!committed) throw error;
+        if (committed.identity.id !== expectedId) {
+          await rollbackMismatchedInstall(committed.identity);
+          mismatch ??= new Error(
+            `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
+          );
+          continue;
+        }
+        await params.extensionStore.markDeclarationOwned(committed.identity);
+        await params.extensionStore.clearWorkspaceActivation(
+          committed.identity,
+          cwd,
+        );
+        warnings.push(...committed.warnings);
+        const committedExtension = params
+          .getAllLoadedExtensions()
+          .find((candidate) => candidate.id === expectedId);
+        if (committedExtension) installed.push(committedExtension);
+        continue;
+      }
+      if (extension.id !== expectedId) {
+        await rollbackMismatchedInstall(extension);
+        mismatch ??= new Error(
+          `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
+        );
+        continue;
+      }
+      installed.push(extension);
+    }
+    await params.extensionStore.markDeclarationOwned(extension);
+    await params.extensionStore.clearWorkspaceActivation(extension, cwd);
+  }
+  if (mismatch) throw mismatch;
+  return warnings.length > 0
+    ? { installed, alreadyPresent, disabledCount, warnings }
+    : { installed, alreadyPresent, disabledCount };
+}
+
+export function collectDeclaredExtensionIds(
+  manifest: WorkspaceExtensionsManifest | null,
+  resolveId: (
+    name: string,
+    declaration: WorkspaceExtensionDeclaration,
+  ) => string,
+): Set<string> | undefined {
+  if (!manifest) return undefined;
+  const ids = new Set(
+    Object.entries(manifest.extensions).map(([name, declaration]) =>
+      resolveId(name, declaration),
+    ),
+  );
+  return ids.size > 0 ? ids : undefined;
+}
+
+export function findDeclaredExtensionNameById(
+  workspaceDir: string,
+  extensionName: string,
+  extensionId: string,
+  resolveId: (
+    name: string,
+    declaration: WorkspaceExtensionDeclaration,
+    workspaceDir: string,
+  ) => string,
+): string | undefined {
+  const declared = findWorkspaceExtensionDeclaration(
+    readWorkspaceExtensionsManifest(workspaceDir).manifest,
+    extensionName,
+  );
+  return declared &&
+    resolveId(declared.name, declared.declaration, workspaceDir) === extensionId
+    ? declared.name
+    : undefined;
+}
+
+export function partitionWorkspaceActivationBatch(
+  isWorkspaceTrusted: boolean,
+  manifest: WorkspaceExtensionsManifest | null,
+  names: readonly string[],
+): { declaredNames: string[]; storeNames: string[] } {
+  const declaredNames: string[] = [];
+  const storeNames: string[] = [];
+  for (const name of names) {
+    const declared = isWorkspaceTrusted
+      ? findWorkspaceExtensionDeclaration(manifest, name)?.name
+      : undefined;
+    if (declared) declaredNames.push(declared);
+    else storeNames.push(name);
+  }
+  return { declaredNames, storeNames };
+}
+
+export async function applyWorkspaceOrStoreToggle(params: {
+  name: string;
+  workspaceScoped: boolean;
+  enabled: boolean;
+  currentDir: string;
+  homedir: string;
+  isWorkspaceTrusted: boolean;
+  manifest: WorkspaceExtensionsManifest | null;
+  extension: { id: string; name: string } | undefined;
+  extensionStore: ExtensionStore;
+  onManifestUpdated: (manifest: WorkspaceExtensionsManifest) => void;
+}): Promise<ExtensionStoreSnapshot> {
+  const targetName =
+    params.extension?.name ??
+    (params.workspaceScoped
+      ? findWorkspaceExtensionDeclaration(params.manifest, params.name)?.name
+      : undefined);
+  if (!targetName) {
+    throw new Error(`Extension with name ${params.name} does not exist.`);
+  }
+  if (params.workspaceScoped && params.isWorkspaceTrusted) {
+    const updated = await setWorkspaceExtensionDeclarationEnabled(
+      params.currentDir,
+      targetName,
+      params.enabled,
+    );
+    if (updated) {
+      params.onManifestUpdated(updated);
+      return await params.extensionStore.readSnapshot();
+    }
+  }
+  if (!params.extension) {
+    throw new Error(`Extension with name ${params.name} does not exist.`);
+  }
+  const identity = { id: params.extension.id, name: params.extension.name };
+  const activation = params.enabled ? 'enabled' : 'disabled';
+  return params.workspaceScoped
+    ? await params.extensionStore.setWorkspaceActivation(
+        identity,
+        params.currentDir,
+        activation,
+      )
+    : await params.extensionStore.setLegacyPathActivation(
+        identity,
+        params.homedir,
+        activation,
+      );
+}
+
+export function prepareWorkspaceInstallDeclaration(
+  isWorkspaceTrusted: boolean,
+  operation: 'install' | 'update' | 'uninstall',
+  versionSlot: string | undefined,
+  activation: InitialExtensionActivation & {
+    declarationOwned?: boolean;
+    skipManifestWrite?: boolean;
+  },
+  metadata: ExtensionInstallMetadata,
+): {
+  workspacePath: string;
+  declaration: WorkspaceExtensionDeclaration;
+} | null {
+  if (operation !== 'install' || !versionSlot) return null;
+  const workspaceInstall = buildWorkspaceInstallDeclaration(
+    isWorkspaceTrusted,
+    activation,
+    metadata,
+  );
+  if (workspaceInstall) {
+    const { filePath, error } = readWorkspaceExtensionsManifest(
+      workspaceInstall.workspacePath,
+    );
+    if (error) throw new Error(`Cannot update ${filePath}: ${error}`);
+  }
+  return workspaceInstall;
+}
+
+export async function applyWorkspaceManifestBatchActivation(params: {
+  isWorkspaceTrusted: boolean;
+  manifest: WorkspaceExtensionsManifest | null;
+  names: readonly string[];
+  activation: WorkspaceActivation;
+  workspacePath: string;
+  extensionStore: ExtensionStore;
+  resolveStoreIdentities: (names: readonly string[]) => ExtensionIdentity[];
+  validateStoreName: (name: string) => void;
+  removeEntry: (name: string) => Promise<ExtensionStoreSnapshot | null>;
+  toggleEntry: (
+    name: string,
+    enabled: boolean,
+  ) => Promise<ExtensionStoreSnapshot | null>;
+}): Promise<{
+  snapshot: ExtensionStoreSnapshot;
+  updated: boolean;
+  storeIdentities: ExtensionIdentity[];
+}> {
+  const { declaredNames, storeNames } = partitionWorkspaceActivationBatch(
+    params.isWorkspaceTrusted,
+    params.manifest,
+    params.names,
+  );
+  const storeIdentities = storeNames.length
+    ? params.resolveStoreIdentities(storeNames)
+    : [];
+  for (const identity of storeIdentities) {
+    params.validateStoreName(identity.name);
+  }
+  let snapshot = await params.extensionStore.readSnapshot();
+  for (const declaredName of declaredNames) {
+    const next =
+      params.activation === 'inherit'
+        ? await params.removeEntry(declaredName)
+        : await params.toggleEntry(
+            declaredName,
+            params.activation === 'enabled',
+          );
+    if (next) snapshot = next;
+  }
+  return { snapshot, updated: declaredNames.length > 0, storeIdentities };
 }

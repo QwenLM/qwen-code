@@ -55,6 +55,7 @@ import {
   isNonEmptyString,
   isNonNegativeInt,
   isPersistedTranscriptIndexCacheDisabled,
+  makeTranscriptSnapshotCacheKey as makeProjectionCacheKey,
   parseHeaderLine,
   persistedTranscriptTurnProjectionCachePath,
   publishPersistedCacheFile,
@@ -246,6 +247,25 @@ export interface CompactTurnHookProjection {
   readonly appendState?: CompactProjectionAppendState;
 }
 
+/**
+ * Single source of truth for "this cached snapshot can serve as an append base".
+ * The retention sweep and findExtendableTurnProjectionBase must agree, so
+ * tightening the requirements here moves both together instead of silently
+ * desyncing retention from what the finder will actually accept.
+ */
+function isExtendableAppendBase(candidate: CompactTurnHookProjection): boolean {
+  const st = candidate.appendState;
+  return (
+    !candidate.hasManagedHeader &&
+    !!st &&
+    st.endsWithNewline &&
+    !!st.uuidBloom &&
+    (st.prefixSha256.length > 0 ||
+      st.chunkState !== undefined ||
+      st.chunkDigest !== undefined)
+  );
+}
+
 export type TurnProjectionModeEvent = {
   filePath: string;
   mode: 'memory_hit' | 'disk_hit' | 'incremental' | 'fallback';
@@ -277,15 +297,6 @@ interface TurnProjectionCacheEntry {
 
 const turnProjectionCache = new Map<string, TurnProjectionCacheEntry>();
 let turnProjectionCacheTotalBytes = 0;
-
-function makeProjectionCacheKey(
-  filePath: string,
-  fileIdentity: PersistedTranscriptFileIdentity,
-  snapshotSize: number,
-  lastUpdated: string,
-): string {
-  return `${filePath}:${fileIdentity.dev}:${fileIdentity.ino}:${snapshotSize}:${lastUpdated}`;
-}
 
 function estimateStringBytes(value: string | undefined): number {
   return value ? value.length * TURN_PROJECTION_STRING_BYTES : 0;
@@ -417,18 +428,40 @@ export function putCachedTurnProjection(
     projection.lastUpdated,
   );
   deleteTurnProjectionCacheEntry(key);
-  // Evict superseded shorter snapshots of the same live file identity so one
-  // actively appending session cannot fill the 64-entry / 32 MiB LRU with its
-  // own older snapshots and evict sibling sessions.
+  // Bound retention per live file identity instead of clearing it. The sweep
+  // runs for every admission — including mid-write snapshots with no
+  // appendState, which otherwise accumulate one entry per polled size until the
+  // global LRU evicts other sessions. Retention is chosen by capability, not
+  // size alone: keep the newest shorter snapshot (a backward frozen cursor) and
+  // the newest shorter snapshot findExtendableTurnProjectionBase would accept.
   if (projection.fileIdentity.ino !== 0) {
+    const sameIdentity = (candidate: CompactTurnHookProjection): boolean =>
+      candidate.filePath === projection.filePath &&
+      candidate.fileIdentity.dev === projection.fileIdentity.dev &&
+      candidate.fileIdentity.ino === projection.fileIdentity.ino &&
+      candidate.snapshotSize < projection.snapshotSize;
+    let newestKey: string | undefined;
+    let newestSize = -1;
+    let extendableKey: string | undefined;
+    let extendableSize = -1;
     for (const [existingKey, existing] of turnProjectionCache) {
       const candidate = existing.projection;
+      if (!sameIdentity(candidate)) continue;
+      if (candidate.snapshotSize > newestSize) {
+        newestSize = candidate.snapshotSize;
+        newestKey = existingKey;
+      }
       if (
-        candidate.filePath === projection.filePath &&
-        candidate.fileIdentity.dev === projection.fileIdentity.dev &&
-        candidate.fileIdentity.ino === projection.fileIdentity.ino &&
-        candidate.snapshotSize < projection.snapshotSize
+        isExtendableAppendBase(candidate) &&
+        candidate.snapshotSize > extendableSize
       ) {
+        extendableSize = candidate.snapshotSize;
+        extendableKey = existingKey;
+      }
+    }
+    for (const [existingKey, existing] of turnProjectionCache) {
+      if (existingKey === newestKey || existingKey === extendableKey) continue;
+      if (sameIdentity(existing.projection)) {
         deleteTurnProjectionCacheEntry(existingKey);
       }
     }
@@ -505,20 +538,11 @@ function findExtendableTurnProjectionBase(params: {
       candidate.filePath !== params.filePath ||
       candidate.fileIdentity.dev !== params.fileIdentity.dev ||
       candidate.fileIdentity.ino !== params.fileIdentity.ino ||
-      candidate.snapshotSize >= params.snapshotSize ||
-      candidate.hasManagedHeader
+      candidate.snapshotSize >= params.snapshotSize
     ) {
       continue;
     }
-    const st = candidate.appendState;
-    if (
-      !st ||
-      !st.endsWithNewline ||
-      !st.uuidBloom ||
-      (st.prefixSha256.length === 0 &&
-        st.chunkState === undefined &&
-        st.chunkDigest === undefined)
-    ) {
+    if (!isExtendableAppendBase(candidate)) {
       continue;
     }
     if (!best || candidate.snapshotSize > best.snapshotSize) {
@@ -1255,9 +1279,20 @@ export function isAssistantPreviewCandidate(record: ChatRecord): boolean {
 
 function compactPreviewText(text: string, maxCodePoints: number): string {
   const compacted = text.replace(/\s+/gu, ' ').trim();
-  const codePoints = Array.from(compacted);
-  if (codePoints.length <= maxCodePoints) return compacted;
-  return `${codePoints.slice(0, maxCodePoints - 1).join('')}…`;
+  // Walk at most maxCodePoints + 1 code points: materialising the whole prompt
+  // (megabytes on a large turn) just to slice a short label is the cost this
+  // projection exists to avoid.
+  let index = 0;
+  let count = 0;
+  let cut = 0;
+  while (index < compacted.length) {
+    if (count === maxCodePoints - 1) cut = index;
+    index += compacted.codePointAt(index)! > 0xffff ? 2 : 1;
+    count += 1;
+    if (count > maxCodePoints) break;
+  }
+  if (count <= maxCodePoints) return compacted;
+  return `${compacted.slice(0, cut)}…`;
 }
 
 export function projectNavigationLabel(

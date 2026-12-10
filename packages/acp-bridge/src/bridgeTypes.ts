@@ -952,6 +952,12 @@ export interface BridgeSessionTranscriptPageRequest {
   /** Internal newest-page read used to refresh an attached session's UI. */
   direction?: 'backward';
   limit?: number;
+  /**
+   * Flush the child recorder without reading or replaying transcript records.
+   * Older children that do not recognize `flushOnly` ignore it and honor
+   * `limit`/`direction`.
+   */
+  flushOnly?: boolean;
 }
 
 export interface BridgeSessionTranscriptPage {
@@ -1293,6 +1299,8 @@ export interface BridgeSessionSummary {
   workspaceCwd: string;
   createdAt: string;
   updatedAt?: string;
+  /** Latest logical turn start, independent of output and maintenance writes. */
+  recencyAt?: string;
   /** Recorded ISO time of the latest real user input on the active main branch.
    * Absent when unavailable; never substitute createdAt or updatedAt. */
   lastUserPromptAt?: string;

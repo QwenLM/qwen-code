@@ -730,16 +730,19 @@ describe('WorkspaceRegistrationStore', () => {
         }),
       },
     }));
-    // The read path uses the leaf noFollowOpen export, so this barrel mock
-    // remains limited to the deferred write helper under test.
-    vi.doMock('@qwen-code/qwen-code-core', async (importOriginal) => {
-      const actual =
-        await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-      return {
-        ...actual,
-        atomicWriteFile: vi.fn().mockRejectedValue(writeError),
-      };
-    });
+    vi.doMock(
+      '@qwen-code/qwen-code-core/atomicFileWrite',
+      async (importOriginal) => {
+        const actual =
+          await importOriginal<
+            typeof import('@qwen-code/qwen-code-core/atomicFileWrite')
+          >();
+        return {
+          ...actual,
+          atomicWriteFile: vi.fn().mockRejectedValue(writeError),
+        };
+      },
+    );
     try {
       const storeModule = await import('./workspace-registration-store.js');
       const store = new storeModule.WorkspaceRegistrationStore(
@@ -764,7 +767,7 @@ describe('WorkspaceRegistrationStore', () => {
       expect(writeError.cause).toBe(releaseError);
     } finally {
       vi.doUnmock('proper-lockfile');
-      vi.doUnmock('@qwen-code/qwen-code-core');
+      vi.doUnmock('@qwen-code/qwen-code-core/atomicFileWrite');
       vi.resetModules();
     }
   });
