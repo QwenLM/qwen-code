@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.QueuedRequest;
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.Registration;
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.Status;
@@ -312,6 +313,29 @@ class ClientFilesRelayServiceTest {
         String answer = service.mcp(tenant, session, registration.token(), request("9"))
                 .get(5, TimeUnit.SECONDS);
         assertThat(answer).contains("client_files_offline").contains("\"id\":\"9\"");
+    }
+
+    @Test
+    void everyRelayedRequestEndsOneSpanWithItsOutcome() throws Exception {
+        SpanRecorder recorder = new SpanRecorder();
+        service.configureTracer(recorder.tracer);
+        properties.getClientFiles().setQueueDepth(1);
+        Registration registration = service.register(tenant, ACTOR, session, CONNECTION);
+        CompletableFuture<String> answered = service.mcp(tenant, session, registration.token(), request("1"));
+        assertThat(recorder.spans("managed_agent.client_files.relay")).isEmpty();
+        assertThatThrownBy(() -> service.mcp(tenant, session, registration.token(), request("2")))
+                .hasFieldOrPropertyWithValue("code", "client_files_queue_full");
+        service.respond(tenant, ACTOR, session, registration.generation(), CONNECTION, "1",
+                "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{}}", null);
+        answered.get(5, TimeUnit.SECONDS);
+        CompletableFuture<String> offline = service.mcp(tenant, session, registration.token(), request("3"));
+        service.respond(tenant, ACTOR, session, registration.generation(), CONNECTION, "3", null, "denied");
+        offline.get(5, TimeUnit.SECONDS);
+        service.mcp(tenant, session, registration.token(),
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").get(5, TimeUnit.SECONDS);
+        assertThat(recorder.spans("managed_agent.client_files.relay"))
+                .extracting(span -> SpanRecorder.attribute(span, "error.type"))
+                .containsExactly("ManagedAgentException", null, "client_files_offline", null);
     }
 
     @Test

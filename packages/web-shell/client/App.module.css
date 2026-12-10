@@ -900,6 +900,12 @@
   }
 }
 
+@media (max-width: 560px) {
+  .scrollToBottomLayerCollapsedStacked {
+    bottom: calc(100% + var(--web-shell-collapsed-composer-inset, 0px) + 8px);
+  }
+}
+
 .scrollToBottomLayerWithTodos {
   bottom: calc(
     100% + var(--web-shell-collapsed-composer-inset, 0px) +
@@ -916,6 +922,42 @@
   display: inline-flex;
   align-items: center;
   pointer-events: none;
+}
+
+.collapsedComposerBarCapsule {
+  bottom: calc(100% + 8px);
+  box-sizing: border-box;
+  height: 48px;
+  gap: 2px;
+  padding: 1px 2px;
+  max-width: calc(
+    100vw - max(32px, env(safe-area-inset-left) + env(safe-area-inset-right))
+  );
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--background) 96%, transparent);
+  box-shadow: 0 8px 24px color-mix(in srgb, #000 10%, transparent);
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+}
+
+.collapsedComposerSlot {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.collapsedComposerSlot:empty {
+  display: none;
+}
+
+.collapsedComposerBarVoiceActive
+  [data-web-shell-collapsed-live-trigger][data-active='false'] {
+  display: none;
+}
+
+.collapsedComposerBarLiveActive [data-web-shell-collapsed-voice-trigger] {
+  display: none;
 }
 
 .collapsedComposerButton {
@@ -952,6 +994,24 @@
   box-shadow:
     0 0 0 2px var(--ring, var(--agent-blue-500)),
     0 10px 28px color-mix(in srgb, #000 14%, transparent);
+}
+
+.collapsedComposerBarCapsule .collapsedComposerButton {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.collapsedComposerBarCapsule .collapsedComposerButton:hover,
+.collapsedComposerBarCapsule .collapsedComposerButton:focus-visible {
+  border-color: transparent;
+  background: var(--secondary);
+  box-shadow: none;
+}
+
+.collapsedComposerBarCapsule .collapsedComposerButton:focus-visible {
+  box-shadow: 0 0 0 2px var(--ring, var(--agent-blue-500));
 }
 
 .collapsedComposerIcon {
@@ -1056,6 +1116,15 @@
 
 @media (max-width: 280px) {
   .btwPanel {
+    padding-bottom: calc(
+      4px + var(--web-shell-collapsed-composer-inset, 0px) +
+        var(--web-shell-collapsed-scroll-clearance, 0px)
+    );
+  }
+}
+
+@media (max-width: 560px) {
+  .btwPanelCollapsedStacked {
     padding-bottom: calc(
       4px + var(--web-shell-collapsed-composer-inset, 0px) +
         var(--web-shell-collapsed-scroll-clearance, 0px)

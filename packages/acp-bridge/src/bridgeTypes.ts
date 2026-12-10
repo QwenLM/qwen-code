@@ -952,6 +952,12 @@ export interface BridgeSessionTranscriptPageRequest {
   /** Internal newest-page read used to refresh an attached session's UI. */
   direction?: 'backward';
   limit?: number;
+  /**
+   * Flush the child recorder without reading or replaying transcript records.
+   * Older children that do not recognize `flushOnly` ignore it and honor
+   * `limit`/`direction`.
+   */
+  flushOnly?: boolean;
 }
 
 export interface BridgeSessionTranscriptPage {
