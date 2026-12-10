@@ -4066,10 +4066,6 @@ export class ExtensionManager {
           initialActivation,
           workspaceDeclaration,
         );
-        // Commit the artifact before writing the declaration: a failed commit
-        // must not replace a working declaration with a missing version. A
-        // failed declaration write afterwards leaves only an orphaned artifact,
-        // which prune conservatively retains by design.
         const snapshot = await this.extensionStore.commitArtifact({
           operation: isUpdate ? 'update' : 'install',
           identity: { id: extensionId, name: newExtensionName },
@@ -4082,11 +4078,6 @@ export class ExtensionManager {
             ? {}
             : { expectedArtifactGeneration }),
         });
-        await this.commitWorkspaceManifestDeclaration(
-          initialActivation,
-          newExtensionName,
-          workspaceDeclaration,
-        );
         preparedGitCredential?.commit();
         preparedGitCredential = undefined;
         await (commitWorkspaceSettings ?? preparedSettings?.commit)?.().catch(
