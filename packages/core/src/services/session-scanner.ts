@@ -90,10 +90,6 @@ const SCAN_SIGKILL_STREAK_WINDOW_MS = 5 * 60_000;
 const SCAN_TRANSIENT_COOLDOWN_MS = 60_000;
 const SCAN_TRANSIENT_COOLDOWN_MAX_MS = 10 * 60_000;
 const SCAN_HEALTH_PROBE_TIMEOUT_MS = 3_000;
-// An empty-SIGKILL re-arm must stay strictly below the streak window so the next
-// kill still lands inside it; leave headroom for the probe/spawn latency.
-const SCAN_SIGKILL_SAFE_COOLDOWN_MS =
-  SCAN_SIGKILL_STREAK_WINDOW_MS - SCAN_HEALTH_PROBE_TIMEOUT_MS;
 // After this many consecutive probe budget-kills, restore one real request-path
 // scan so a slow-to-start (but usable) helper is not parked on the JS fallback.
 const SCAN_PROBE_BUDGET_KILL_LIMIT = 3;
@@ -178,13 +174,21 @@ function setTransientFailureState(
     transientFailureStates.size >= MAX_TRANSIENT_FAILURE_ENTRIES
   ) {
     const now = Date.now();
-    // Evict failure-count-only entries first: they carry no armed cooldown, so
-    // dropping them loses nothing. Expired-but-armed entries are evicted only
-    // afterwards — under the lazy-probe semantics they are the keys waiting for
-    // their next request to launch a probe, and evicting them first would return
-    // those keys to a request-path scan and discard their grown backoff (R2-9).
+    // Evict below-threshold failure-count-only entries first: they carry no
+    // armed cooldown and no backoff credit, so dropping them loses nothing.
+    // A cooldownUntil === 0 entry at/above the threshold is a recovery-pending
+    // key (a healthy probe cleared it, credit + single-flight retained), so it
+    // is NOT lossless and must not be evicted here (R2-9). Expired-but-armed
+    // entries are evicted next — under the lazy-probe semantics they are the
+    // keys waiting for their next request to launch a probe; evicting them
+    // first would return those keys to a request-path scan and discard their
+    // grown backoff. Recovery-pending entries fall to the hard-cap pass only.
     for (const [key, entry] of transientFailureStates) {
-      if (entry.probeOwner === undefined && entry.cooldownUntil === 0) {
+      if (
+        entry.probeOwner === undefined &&
+        entry.cooldownUntil === 0 &&
+        entry.consecutiveFailures < SCAN_TRANSIENT_FAILURE_THRESHOLD
+      ) {
         transientFailureStates.delete(key);
         if (transientFailureStates.size < MAX_TRANSIENT_FAILURE_ENTRIES) break;
       }
@@ -718,26 +722,32 @@ function runSessionScanner(
                   (latest?.consecutiveFailures ?? 0) + 1;
                 const shouldCooldown =
                   consecutiveFailures >= SCAN_TRANSIENT_FAILURE_THRESHOLD;
-                let backoffMs = latest?.backoffMs ?? SCAN_TRANSIENT_COOLDOWN_MS;
-                // Grow the interval on repeat failures so a spawn-fast/scan-slow
-                // helper backs off instead of stalling once per base cooldown
-                // (R2-4); the first arm stays at the base interval.
-                if (consecutiveFailures > SCAN_TRANSIENT_FAILURE_THRESHOLD) {
-                  backoffMs = Math.min(
-                    backoffMs * 2,
+                // Grow the exponential credit only once per recovery cycle (a
+                // failure after a healthy probe cleared the cooldown), not per
+                // concurrent completion, so a cold-key burst does not walk the
+                // whole ladder to the cap (R3-3). The first arm stays at base.
+                const isRecoveryCycle =
+                  latest !== undefined &&
+                  latest.cooldownUntil === 0 &&
+                  latest.consecutiveFailures >=
+                    SCAN_TRANSIENT_FAILURE_THRESHOLD;
+                let creditMs = latest?.backoffMs ?? SCAN_TRANSIENT_COOLDOWN_MS;
+                if (isRecoveryCycle) {
+                  creditMs = Math.min(
+                    creditMs * 2,
                     SCAN_TRANSIENT_COOLDOWN_MAX_MS,
                   );
                 }
-                // Keep an empty-SIGKILL re-arm strictly below the streak window
-                // so the next kill can still combine and retire (R2-1).
-                if (emptySigkill) {
-                  backoffMs = Math.min(
-                    backoffMs,
-                    SCAN_SIGKILL_SAFE_COOLDOWN_MS,
-                  );
-                }
+                // An empty-SIGKILL is evidence of an external killer, not a slow
+                // scan: the circuit breaker owns retirement, so arm the flat base
+                // interval (ample headroom under the streak window for the probe
+                // + recovery-scan handoff) and retain the exponential credit
+                // untouched (R2-1, R3-1).
+                const armMs = emptySigkill
+                  ? SCAN_TRANSIENT_COOLDOWN_MS
+                  : creditMs;
                 const cooldownUntil = shouldCooldown
-                  ? Date.now() + backoffMs
+                  ? Date.now() + armMs
                   : (latest?.cooldownUntil ?? 0);
                 const epoch = shouldCooldown
                   ? (latest?.epoch ?? 0) + 1
@@ -746,11 +756,11 @@ function runSessionScanner(
                   consecutiveFailures,
                   cooldownUntil,
                   epoch,
-                  backoffMs,
+                  backoffMs: creditMs,
                 });
                 if (shouldCooldown) {
                   debugLogger.debug(
-                    `session-scan cooldown armed for ${backoffMs}ms (${subcommand} ${targetDir}) after ${consecutiveFailures} consecutive transient failures (${String(code ?? error.signal ?? 'killed')})`,
+                    `session-scan cooldown armed for ${armMs}ms (${subcommand} ${targetDir}) after ${consecutiveFailures} consecutive transient failures (${String(code ?? error.signal ?? 'killed')})`,
                   );
                 }
               }
@@ -901,12 +911,22 @@ function maybeStartBackgroundProbe(
             release();
             return;
           }
-          // Cap the re-arm strictly below the streak window (headroom for the
-          // probe/spawn latency) so a second empty-stdout SIGKILL still lands
-          // inside the window and can retire (R1-4).
-          rearm(
-            SCAN_SIGKILL_SAFE_COOLDOWN_MS,
-            `empty SIGKILL, ${String(error.signal ?? 'killed')}`,
+          // An empty-SIGKILL is evidence of an external killer, not a slow scan:
+          // the circuit breaker owns retirement. Arm the flat base interval
+          // (ample headroom under the streak window for the probe + recovery-scan
+          // handoff) and retain the exponential credit untouched (R2-1, R3-1).
+          const latest = transientFailureStates.get(stateKey);
+          setTransientFailureState(stateKey, {
+            consecutiveFailures: Math.max(
+              latest?.consecutiveFailures ?? 0,
+              SCAN_TRANSIENT_FAILURE_THRESHOLD,
+            ),
+            cooldownUntil: Date.now() + SCAN_TRANSIENT_COOLDOWN_MS,
+            epoch: (latest?.epoch ?? 0) + 1,
+            backoffMs: latest?.backoffMs ?? SCAN_TRANSIENT_COOLDOWN_MS,
+          });
+          debugLogger.debug(
+            `session-scan health probe failed (${subcommand} ${targetDir}); empty SIGKILL, cooldown re-armed for ${SCAN_TRANSIENT_COOLDOWN_MS}ms (base, credit retained)`,
           );
           return;
         }
