@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { audit } from '../session-scan-split-audit.mjs';
+import { audit, validateAllow } from '../session-scan-split-audit.mjs';
 
 // A minimal monolith and its faithful two-module split. The foundation module
 // carries the shared helpers; the capability module carries two subcommands so
@@ -259,5 +259,53 @@ describe('session-scan split audit', () => {
       allow,
     );
     expect(other.some((f) => f.startsWith('line-multiset:'))).toBe(true);
+  });
+
+  it('exempts an item only for the exact stack it names, not for later drift', () => {
+    const doc =
+      '/// Parses a strict ISO-8601 timestamp; callers fall back to V8 Date.parse.';
+    const rewritten = FOUNDATION.replace(doc, '/// Rewritten contract.');
+    const allow = [
+      { kind: 'line', key: doc, reason: 'deliberate rewrite' },
+      {
+        kind: 'item',
+        key: 'fn parse_ts',
+        stack: '/// Rewritten contract.|#[inline]',
+        reason: 'the same deliberate rewrite',
+      },
+    ];
+    expect(run({ 'json.rs': rewritten }, allow)).toEqual([]);
+    // Further drift on the very same item must still be reported.
+    const drifted = rewritten.replace(
+      '#[inline]\npub(crate) fn parse_ts',
+      '#[inline(always)]\npub(crate) fn parse_ts',
+    );
+    expect(drifted).not.toBe(rewritten);
+    const findings = run({ 'json.rs': drifted }, allow);
+    expect(
+      findings.some((f) => f.startsWith('attribute-stack: fn parse_ts')),
+    ).toBe(true);
+  });
+
+  it('rejects allow kinds no comparator reads, and item entries without a stack', () => {
+    expect(() =>
+      validateAllow([{ kind: 'fn-body', key: 'x', reason: 'y' }]),
+    ).toThrow(/unknown allow kind/);
+    expect(() =>
+      validateAllow([{ kind: 'items', key: 'x', reason: 'y' }]),
+    ).toThrow(/unknown allow kind/);
+    expect(() =>
+      validateAllow([{ kind: 'item', key: 'fn parse_ts', reason: 'y' }]),
+    ).toThrow(/needs a stack/);
+    expect(() => validateAllow([{ kind: 'line', key: 'x' }])).toThrow(
+      /needs kind, key and reason/,
+    );
+    expect(() =>
+      audit({
+        monolithLines: MONOLITH.split('\n'),
+        moduleMap: modules(),
+        allow: [{ kind: 'order', key: 'x', reason: 'y' }],
+      }),
+    ).toThrow(/unknown allow kind/);
   });
 });

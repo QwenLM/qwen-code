@@ -161,11 +161,37 @@ function tally(lines) {
   return m;
 }
 
+// Only these two comparators honour exemptions; anything else would validate
+// and then be silently ignored.
+const ALLOW_KINDS = new Set(['line', 'item']);
+
+export function validateAllow(allow) {
+  for (const a of allow) {
+    if (!a.kind || !a.key || !a.reason)
+      throw new Error(
+        `allow entry needs kind, key and reason: ${JSON.stringify(a)}`,
+      );
+    if (!ALLOW_KINDS.has(a.kind))
+      throw new Error(`unknown allow kind: ${JSON.stringify(a)}`);
+    // An item exemption must name the exact stack it excuses, otherwise it
+    // would waive every future attribute/doc drift on that item.
+    if (a.kind === 'item' && typeof a.stack !== 'string')
+      throw new Error(`item allow entry needs a stack: ${JSON.stringify(a)}`);
+  }
+  return allow;
+}
+
 export function audit({ monolithLines, moduleMap, allow = [] }) {
+  validateAllow(allow);
   // Deliberate post-migration corrections are exempted by an explicit, reasoned
   // entry; everything else still has to match the monolith byte for byte.
-  const allowed = (kind, key) =>
-    allow.some((a) => a.kind === kind && a.key === key);
+  const allowed = (kind, key, stack) =>
+    allow.some(
+      (a) =>
+        a.kind === kind &&
+        a.key === key &&
+        (kind !== 'item' || a.stack === stack),
+    );
   const findings = [];
   const up = tally(monolithLines);
   const ourLines = [...moduleMap.values()].flat();
@@ -194,7 +220,8 @@ export function audit({ monolithLines, moduleMap, allow = [] }) {
     }
     const upStacks = entries.map((e) => e.attrs.join('|'));
     for (const e of mine) {
-      if (!upStacks.includes(e.attrs.join('|')) && !allowed('item', key))
+      const stack = e.attrs.join('|');
+      if (!upStacks.includes(stack) && !allowed('item', key, stack))
         findings.push(`attribute-stack: ${key} @ ${e.file}:${e.line} differs`);
     }
   }
@@ -274,15 +301,11 @@ function main() {
     repoRoot,
     'scripts/session-scan-split-audit.allow.json',
   );
-  const allow = fs.existsSync(allowPath)
-    ? JSON.parse(fs.readFileSync(allowPath, 'utf8'))
-    : [];
-  for (const a of allow) {
-    if (!a.kind || !a.key || !a.reason)
-      throw new Error(
-        `allow entry needs kind, key and reason: ${JSON.stringify(a)}`,
-      );
-  }
+  const allow = validateAllow(
+    fs.existsSync(allowPath)
+      ? JSON.parse(fs.readFileSync(allowPath, 'utf8'))
+      : [],
+  );
   const findings = audit({ monolithLines: monolith, moduleMap, allow });
   if (findings.length) {
     console.error(`session-scan split audit: ${findings.length} difference(s)`);

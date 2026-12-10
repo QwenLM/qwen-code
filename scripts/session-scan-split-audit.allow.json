@@ -12,6 +12,7 @@
   {
     "kind": "item",
     "key": "fn parse_key",
-    "reason": "Its /// stack is the rewritten contract above; the signature and body are unchanged."
+    "reason": "Its /// stack is exactly the rewritten parse_key contract (the two line entries above); any other attribute or doc drift on this item is still reported.",
+    "stack": "/// Parses a JSON object key by delegating to `parse_string`, so it always|/// allocates and applies the same lone-surrogate rejection."
   }
 ]
